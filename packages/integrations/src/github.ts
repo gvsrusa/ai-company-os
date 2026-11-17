@@ -88,7 +88,6 @@ export class GitHubRepositoryService implements RepositoryService {
   }
 
   async whoAmI() {
-    let scopes: string[] = [];
     const res = await this.fetchImpl(`${this.baseUrl}/user`, {
       headers: {
         Authorization: `Bearer ${this.token}`,
@@ -102,7 +101,7 @@ export class GitHubRepositoryService implements RepositoryService {
     });
     if (!res.ok)
       throw new ProviderError(`GitHub returned ${res.status}`, res.status, res.status >= 500);
-    scopes = (res.headers.get('x-oauth-scopes') ?? '')
+    const scopes = (res.headers.get('x-oauth-scopes') ?? '')
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
