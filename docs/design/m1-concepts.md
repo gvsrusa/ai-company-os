@@ -47,16 +47,17 @@ narrow (<760px): rail becomes a disclosure above the record.
 
 ## Tokens
 
-| Token                                                                              | Value     | Use                                                   |
-| ---------------------------------------------------------------------------------- | --------- | ----------------------------------------------------- |
-| ink                                                                                | `#17212F` | text, header                                          |
-| fog                                                                                | `#EDF0F3` | page ground                                           |
-| paper                                                                              | `#FFFFFF` | record surfaces                                       |
-| slate                                                                              | `#566375` | secondary text (7.0:1 on paper)                       |
-| line                                                                               | `#C7CFD9` | dividers, input borders                               |
-| teal                                                                               | `#0B6B66` | primary action, version stamp, focus (6.4:1 on paper) |
-| alert                                                                              | `#A4251C` | errors                                                |
-| Dark scheme mirrors the roles (ground `#111820`, paper `#18212C`, teal `#4FC2B8`). |
+| Token | Value     | Use                                                   |
+| ----- | --------- | ----------------------------------------------------- |
+| ink   | `#17212F` | text, header                                          |
+| fog   | `#EDF0F3` | page ground                                           |
+| paper | `#FFFFFF` | record surfaces                                       |
+| slate | `#566375` | secondary text (7.0:1 on paper)                       |
+| line  | `#C7CFD9` | dividers, input borders                               |
+| teal  | `#0B6B66` | primary action, version stamp, focus (6.4:1 on paper) |
+| alert | `#A4251C` | errors                                                |
+
+Dark scheme mirrors the roles (ground `#111820`, paper `#18212C`, teal `#4FC2B8`).
 
 Type: Atkinson Hyperlegible Next (designed for low-vision legibility) for everything; scale 14/16/20/28,
 weights 400/600/700, sentence case, no all-caps labels. Left-aligned throughout.
