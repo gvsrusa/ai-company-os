@@ -55,6 +55,16 @@ import {
   ServiceTokenRequest,
 } from './reuse.js';
 import {
+  ApprovalDecisionCreate,
+  ApprovalPolicy,
+  ApprovalPolicyList,
+  ApprovalPolicyUpdate,
+  ApprovalRequest,
+  ApprovalRequestCreate,
+  ApprovalRequestList,
+  ApprovalRequestQuery,
+} from './approvals.js';
+import {
   ApprovalList,
   AuditEventPage,
   OperationsSummary,
@@ -273,6 +283,13 @@ export const API_ROUTES = [
   ['get', '/v1/companies/:companyId/knowledge/ingest-failures'],
   ['post', '/v1/companies/:companyId/asset-relations'],
   ['get', '/v1/assets/:assetType/:assetId/graph'],
+  ['get', '/v1/companies/:companyId/approval-policies'],
+  ['put', '/v1/companies/:companyId/approval-policies/:action'],
+  ['post', '/v1/companies/:companyId/approval-requests'],
+  ['get', '/v1/companies/:companyId/approval-requests'],
+  ['get', '/v1/approval-requests/:requestId'],
+  ['post', '/v1/approval-requests/:requestId/decisions'],
+  ['post', '/v1/approval-requests/:requestId/execute'],
 ] as const;
 
 const tenantPost = (
@@ -862,6 +879,68 @@ export function buildOpenApi(): OpenApiDocument {
           responses: {
             '200': { description: 'Operations summary', ...json(OperationsSummary) },
             ...errors,
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/approval-policies': {
+        get: tenantGet({ companyId: Uuid }, ApprovalPolicyList),
+      },
+      '/v1/companies/{companyId}/approval-policies/{action}': {
+        put: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid, action: z.string() }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(ApprovalPolicyUpdate),
+          responses: {
+            '200': { description: 'Stored policy', headers: etag, ...json(ApprovalPolicy) },
+            ...errors,
+            '412': problem('Stale version ("0" while the default applies)'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/approval-requests': {
+        post: tenantCreate({ companyId: Uuid }, ApprovalRequestCreate, ApprovalRequest),
+        get: tenantGet({ companyId: Uuid }, ApprovalRequestList, ApprovalRequestQuery),
+      },
+      '/v1/approval-requests/{requestId}': {
+        get: tenantGet({ requestId: Uuid }, ApprovalRequest),
+      },
+      '/v1/approval-requests/{requestId}/decisions': {
+        post: op({
+          requestParams: {
+            path: z.object({ requestId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(ApprovalDecisionCreate),
+          responses: {
+            '200': { description: 'Decision recorded', headers: etag, ...json(ApprovalRequest) },
+            ...errors,
+            '409': problem('Not pending, expired, or already decided by you'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/approval-requests/{requestId}/execute': {
+        post: op({
+          requestParams: {
+            path: z.object({ requestId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          responses: {
+            '200': {
+              description: 'Executed (or already executed)',
+              headers: etag,
+              ...json(ApprovalRequest),
+            },
+            ...errors,
+            '409': problem(
+              'Not approved, expired, policy changed, target changed or provider refused',
+            ),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
           },
         }),
       },

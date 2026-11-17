@@ -21,6 +21,8 @@ import {
   type WorkEnvelope,
   WORKSPACE_TOOLS,
   DESIGN_TOOLS,
+  modelTool,
+  PULL_REQUEST_TOOLS,
 } from '@aicos/agent-runtime';
 import {
   knowledgeProvenance,
@@ -39,6 +41,7 @@ import {
   ToolInputError,
   workspaceTool,
 } from './coding.js';
+import { requestPullRequestMerge } from './approvals.js';
 
 export type Outcome = 'completed_unverified' | 'failed' | 'cancelled' | 'budget_exhausted';
 
@@ -179,7 +182,9 @@ export function createActivities(deps: Deps) {
         return {
           ...base,
           terminal: false,
-          tools: run.effective_tools.flatMap((t) => (TOOL_SPECS[t] ? [TOOL_SPECS[t]] : [])),
+          tools: run.effective_tools.flatMap((t) =>
+            TOOL_SPECS[t] ? [modelTool(TOOL_SPECS[t])] : [],
+          ),
           messages: [
             {
               role: 'system',
@@ -284,7 +289,7 @@ export function createActivities(deps: Deps) {
           argumentsPreview: preview(JSON.stringify(input.call.arguments)),
         });
         // Re-check against the run's stored grants, not the workflow's copy.
-        const decision = authorizeToolCall(name, run.effective_tools);
+        const decision = authorizeToolCall(name, run.effective_tools, TOOL_SPECS);
         if (!decision.allowed) {
           await emit(trx, env, run.company_id, input.seq + 1, 'TOOL_REJECTED', {
             tool: name,
@@ -310,6 +315,14 @@ export function createActivities(deps: Deps) {
               run.company_id,
               target,
               name,
+              input.call.arguments,
+            ));
+          } else if (PULL_REQUEST_TOOLS.includes(name)) {
+            // High risk: records an approval request only; nothing outside the run changes.
+            ({ data, event: extra } = await requestPullRequestMerge(
+              trx,
+              env,
+              run,
               input.call.arguments,
             ));
           } else if (DESIGN_TOOLS.includes(name)) {
@@ -574,11 +587,26 @@ async function executeTool(
         .select(['title', 'description', 'acceptance_criteria', 'state'])
         .where('id', '=', taskId)
         .executeTakeFirstOrThrow();
+      // Pull requests earlier runs opened for this task, as last observed (not live).
+      const prs = await trx
+        .selectFrom('pull_requests')
+        .select(['number', 'url', 'state', 'head_sha', 'checks_status', 'observed_at'])
+        .where('task_id', '=', taskId)
+        .orderBy('created_at')
+        .execute();
       return {
         title: t.title,
         description: t.description,
         acceptanceCriteria: t.acceptance_criteria,
         state: t.state,
+        pullRequests: prs.map((p) => ({
+          number: p.number,
+          url: p.url,
+          state: p.state,
+          headSha: p.head_sha,
+          checks: p.checks_status,
+          observedAt: p.observed_at.toISOString(),
+        })),
       };
     }
     default:

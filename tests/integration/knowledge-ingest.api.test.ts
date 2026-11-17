@@ -43,6 +43,9 @@ let bh: Record<string, string>;
 const ids: Record<string, string> = {};
 const webhookSecret = `test-only-webhook-secret-${randomUUID()}`;
 const prHead = 'd'.repeat(40);
+/** Process environment this file changes; restored in afterAll so later files see the original. */
+const savedSharedRefs = process.env.SHARED_SECRET_REFS;
+const setSecretVars: string[] = [];
 const defaultHead = 'e'.repeat(40);
 
 /**
@@ -250,6 +253,9 @@ afterAll(async () => {
   await api.close();
   await db.drop();
   await new Promise((r) => github.server?.close(r));
+  for (const name of setSecretVars) Reflect.deleteProperty(process.env, name);
+  if (savedSharedRefs === undefined) delete process.env.SHARED_SECRET_REFS;
+  else process.env.SHARED_SECRET_REFS = savedSharedRefs;
 });
 
 describe('asset relations (KNW-004)', () => {
@@ -607,6 +613,7 @@ describe('automatic ingestion and invalidation (KNW-005, KNW-010)', () => {
   it('a webhook only flags the PR; a merged-PR refresh stales older knowledge, not newer', async () => {
     delete process.env.SHARED_SECRET_REFS;
     const ref = (name: string) => `env:${tenantSecretPrefix(p.tenant)}${name}`;
+    setSecretVars.push(ref('GH_TOKEN').slice(4), ref('WEBHOOK').slice(4));
     process.env[ref('GH_TOKEN').slice(4)] = 'test-only-token';
     process.env[ref('WEBHOOK').slice(4)] = webhookSecret;
     const conn = await ok(

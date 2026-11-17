@@ -835,6 +835,62 @@ export interface AssetRelationsTable {
 }
 
 /** Tables reachable by the runtime role. `users` is intentionally absent (ADR-0020). */
+/** ORG-005: per company and action; no row means the domain default (version 0). */
+export interface ApprovalPoliciesTable {
+  tenant_id: string;
+  company_id: string;
+  action: string;
+  required_approvals: number;
+  approver_role: 'owner' | 'admin' | 'member';
+  expires_after_hours: number;
+  version: Generated<number>;
+  updated_by: string;
+  updated_at: Generated<Date>;
+}
+
+export type ApprovalRequestStatus =
+  'pending' | 'approved' | 'rejected' | 'expired' | 'revoked' | 'executed' | 'failed';
+
+/** SAD §9.2: one gated action's exact target, requester, policy version and lifecycle. */
+export interface ApprovalRequestsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  action: string;
+  target: Json;
+  target_digest: string;
+  requested_by_type: 'human' | 'agent';
+  requested_by_id: string;
+  run_id: string | null;
+  reason: string;
+  policy_version: number;
+  required_approvals: number;
+  approver_role: 'owner' | 'admin' | 'member';
+  evidence_ids: ColumnType<string[], string[] | undefined, never>;
+  status: Generated<ApprovalRequestStatus>;
+  expires_at: Date;
+  executed_by: string | null;
+  executed_at: Date | null;
+  execution_result: ColumnType<Record<string, unknown> | null, never, string | null>;
+  error: string | null;
+  version: Generated<number>;
+  created_at: CreatedAt;
+  updated_at: Generated<Date>;
+}
+
+/** Append-only decisions; one per person per policy version. */
+export interface ApprovalDecisionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  request_id: string;
+  actor_id: string;
+  decision: 'approved' | 'rejected';
+  reason: string;
+  policy_version: number;
+  created_at: CreatedAt;
+}
+
 export interface DB {
   tenants: TenantsTable;
   memberships: MembershipsTable;
@@ -881,4 +937,7 @@ export interface DB {
   knowledge_evidence: KnowledgeEvidenceTable;
   knowledge_ingest_failures: KnowledgeIngestFailuresTable;
   asset_relations: AssetRelationsTable;
+  approval_policies: ApprovalPoliciesTable;
+  approval_requests: ApprovalRequestsTable;
+  approval_decisions: ApprovalDecisionsTable;
 }

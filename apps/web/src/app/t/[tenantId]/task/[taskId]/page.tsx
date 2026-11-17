@@ -12,6 +12,7 @@ import {
   transitionTaskAction,
 } from '@/app/work-actions';
 import { refreshPullRequestAction } from '@/app/engineering-actions';
+import { requestMergeAction } from '@/app/approval-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, canSelfReview, loadPeople, loadTenant, must } from '@/server/data';
 
@@ -415,6 +416,30 @@ export default async function TaskRecord({
                 submit="Refresh from GitHub"
                 pending="Reading GitHub…"
                 fields={[]}
+              />
+            )}
+            {write && pr.state === 'open' && (
+              <ActionForm
+                id={`merge-${pr.id}`}
+                action={requestMergeAction.bind(
+                  null,
+                  tenantId,
+                  d.task.companyId,
+                  pr.id,
+                  pr.headSha,
+                )}
+                submit="Ask for merge approval"
+                pending="Requesting…"
+                idempotencyKey={randomUUID()}
+                fields={[
+                  {
+                    kind: 'textarea',
+                    name: 'reason',
+                    label: `Why #${pr.number} is ready to merge at ${pr.headSha.slice(0, 12)}`,
+                    help: 'Merging needs the approvals the company policy requires; you cannot approve your own request.',
+                    maxLength: 2000,
+                  },
+                ]}
               />
             )}
           </div>

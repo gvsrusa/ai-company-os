@@ -8,6 +8,8 @@ export const ApprovalKind = z.enum([
   'capability_decision',
   'capability_verification',
   'task_review',
+  /** A gated high-risk action (approval_requests, ADR-0033): pending, or approved and awaiting execution. */
+  'gated_action',
 ]);
 /** One pending human decision. The decision itself is taken on the owning resource's endpoint. */
 export const ApprovalItem = z

@@ -33,6 +33,15 @@ export const ACTIONS = [
   'reuse.decide',
   /** Read the tenant audit trail (owners, admins, auditors). */
   'audit.read',
+  /** Read approval policies and gated-action requests (ORG-005, OPS-003). */
+  'approval.read',
+  /** Ask for a gated action (e.g. a pull request merge) to be approved. */
+  'approval.request',
+  /**
+   * Decide or execute a gated action. The route only admits the role; the request's policy
+   * (minimum approver role) and separation of duties are enforced on the record itself.
+   */
+  'approval.decide',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -64,6 +73,9 @@ const MATRIX: Readonly<Record<Role, ReadonlySet<Action>>> = {
     'run.read',
     'design.write',
     'design.review',
+    'approval.read',
+    'approval.request',
+    'approval.decide',
   ]),
   auditor: new Set<Action>([
     'tenant.read',
@@ -73,6 +85,7 @@ const MATRIX: Readonly<Record<Role, ReadonlySet<Action>>> = {
     'catalog.read',
     'run.read',
     'audit.read',
+    'approval.read',
   ]),
 };
 

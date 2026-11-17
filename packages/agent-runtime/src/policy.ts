@@ -15,10 +15,29 @@ export function effectiveTools(
 
 export type ToolDecision = { allowed: true } | { allowed: false; reason: string };
 
-/** Decided server-side for every call, immediately before execution. */
-export function authorizeToolCall(name: string, effective: readonly string[]): ToolDecision {
+/** Risk metadata the gateway needs (see CatalogTool in tools.ts). */
+export interface ToolRiskInfo {
+  risk: 'read' | 'sandboxed' | 'high';
+  approvalAction?: string;
+}
+
+/**
+ * Decided server-side for every call, immediately before execution. A `high` tool is refused
+ * unless it is wired to an approval action (NFR-002): it may only ask, never act.
+ */
+export function authorizeToolCall(
+  name: string,
+  effective: readonly string[],
+  catalog: Readonly<Record<string, ToolRiskInfo>> = {},
+): ToolDecision {
   if (!effective.includes(name))
     return { allowed: false, reason: `tool "${name.slice(0, 64)}" is not granted to this run` };
+  const spec = Object.hasOwn(catalog, name) ? catalog[name] : undefined;
+  if (spec?.risk === 'high' && !spec.approvalAction)
+    return {
+      allowed: false,
+      reason: `tool "${name.slice(0, 64)}" is high-risk and has no approval path`,
+    };
   return { allowed: true };
 }
 

@@ -25,6 +25,10 @@ const TOOLS = [
   },
   { value: 'run_tests', label: 'Run tests in the isolated sandbox' },
   { value: 'submit_design_concept', label: 'Submit design concepts for review' },
+  {
+    value: 'request_pull_request_merge',
+    label: 'Ask people to approve a pull request merge (never merges itself)',
+  },
 ];
 
 export default async function Agents({

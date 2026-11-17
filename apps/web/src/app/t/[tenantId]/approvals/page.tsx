@@ -14,6 +14,7 @@ const KIND: Record<string, string> = {
   capability_decision: 'Capability request',
   capability_verification: 'Consumer verification',
   task_review: 'Work review',
+  gated_action: 'Gated action',
 };
 
 function href(tenantId: string, a: z.infer<typeof ApprovalList>['items'][number]) {
@@ -24,6 +25,8 @@ function href(tenantId: string, a: z.infer<typeof ApprovalList>['items'][number]
       return `/t/${tenantId}/a/${a.subject.applicationId}`;
     case 'task_review':
       return `/t/${tenantId}/task/${a.subject.taskId}`;
+    case 'gated_action':
+      return `/t/${tenantId}/approvals/${a.id}`;
     default:
       return `/t/${tenantId}/cr/${a.id}`;
   }
@@ -67,7 +70,8 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
       <h1>Approvals</h1>
       <p className="hint">
         Decisions people and agents are waiting on. Open one to decide it on its own record, where
-        the evidence is. You never decide something you raised yourself.
+        the evidence is. You never decide something you raised yourself. High-risk actions such as
+        merging a pull request run only after the approvals their policy requires.
       </p>
       <section className="section" aria-labelledby="yours-h">
         <h2 id="yours-h">Waiting for you</h2>

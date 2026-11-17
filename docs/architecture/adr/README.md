@@ -21,12 +21,13 @@
 | [0024](0024-artifacts-in-postgres.md)                           | Evidence artifacts in PostgreSQL                                                                 | Proposed default                         |
 | [0025](0025-flag-gated-definer-functions.md)                    | Flag-gated definer functions for webhooks and invitations                                        | Proposed default                         |
 | [0026](0026-cross-team-reuse.md)                                | Cross-team reuse: grants, service tokens, change gate, capability requests                       | Proposed default (M5)                    |
-| [0027](0027-operations-read-models.md)                          | Approval center read model, role-restricted audit reads, on-demand reconciliation                | Proposed default (M6)                    |
+| [0027](0027-operations-read-models.md)                          | Approval center read model, role-restricted audit reads, on-demand reconciliation                | Proposed default (M6); amended by 0033   |
 | [0028](0028-tenant-namespaced-secret-references.md)             | Tenant-chosen secret references are namespaced per tenant                                        | Accepted                                 |
 | [0029](0029-work-structure-invariants-in-the-database.md)       | Organization and work invariants in the database; migrations relax FORCE RLS only in-transaction | Accepted                                 |
 | [0030](0030-member-directory-and-requirement-traceability.md)   | Member directory through a flag-gated definer; requirement trace derived on read                 | Accepted                                 |
 | [0031](0031-knowledge-store-provenance-and-kinds.md)            | Knowledge store: immutable versions, authority rules as constraints, role-filtered visibility    | Accepted                                 |
 | [0032](0032-asset-relations-and-automatic-knowledge.md)         | Asset relations in PostgreSQL, ingestion behind a savepoint, rule-based invalidation             | Accepted                                 |
+| [0033](0033-approval-policies-and-gated-actions.md)             | Approval policies and gated high-risk actions; the first gated action is a pull request merge    | Accepted (amends 0027)                   |
 
 ADR-0006…0012 and 0015 (Temporal, adapters, object store, graph, product communication,
 sandboxes, Paperclip spike, capability requests) are recorded in SAD §21 and will be written

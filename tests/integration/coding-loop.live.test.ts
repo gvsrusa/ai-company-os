@@ -1,7 +1,15 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { AgentRun, Connection, PullRequest, Repository, TaskEvidence } from '@aicos/contracts';
+import {
+  AgentRun,
+  ApprovalRequest,
+  Connection,
+  InvitationCreated,
+  PullRequest,
+  Repository,
+  TaskEvidence,
+} from '@aicos/contracts';
 import { GitHubRepositoryService } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
@@ -32,6 +40,8 @@ const dockerUp = (() => {
   }
 })();
 const enabled = Boolean(token && demo && dockerUp);
+/** The gated merge needs only GitHub (no sandbox). */
+const mergeEnabled = Boolean(token && demo);
 
 const MONEY = `/** Formats integer cents as a US dollar string, e.g. 1234 -> "$12.34". */
 export function formatCents(cents) {
@@ -329,3 +339,203 @@ it.skipIf(enabled)(
     expect(enabled).toBe(false);
   },
 );
+
+/**
+ * NFR-002 / OPS-003 live gate: a pull request created through the adapter on the real demo
+ * repository is merged only after a second person approves, and only through the approval
+ * execution path (which re-reads the live head first). Needs GITHUB_TOKEN and AICOS_DEMO_REPO.
+ */
+describe.skipIf(!mergeEnabled)('gated merge against a real GitHub repository', () => {
+  let db: TestDatabase;
+  let api: TestApi;
+  let alice: ApiClient;
+  let carol: ApiClient;
+  let h: Record<string, string>;
+  let p: Portfolio;
+  let branch: string | undefined;
+  const savedShared = process.env.SHARED_SECRET_REFS;
+  const [owner, name] = (demo ?? '/').split('/') as [string, string];
+
+  beforeAll(async () => {
+    process.env.SHARED_SECRET_REFS = 'env:GITHUB_TOKEN';
+    db = await createTestDatabase();
+    api = await startApi(db);
+    alice = await api.as('alice@alpha.test');
+    carol = await api.as('carol@alpha.test');
+    const tenant = await createTenant(alice, 'merge-tenant');
+    const inv = InvitationCreated.parse(
+      (await alice.post(`/v1/tenants/${tenant}/invitations`, { role: 'admin' }).expect(201)).body,
+    );
+    await carol.post('/v1/invitations/redeem', { code: inv.code }).expect(200);
+    p = await seedPortfolio(alice, tenant);
+    h = { 'X-Tenant-Id': tenant };
+  }, 120_000);
+
+  afterAll(async () => {
+    if (branch && token) {
+      // Merged or not, the check branch is removed; an unmerged PR is closed by the deletion.
+      await fetch(`https://api.github.com/repos/${owner}/${name}/git/refs/heads/${branch}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
+      });
+    }
+    await api?.close();
+    await db?.drop();
+    if (savedShared === undefined) delete process.env.SHARED_SECRET_REFS;
+    else process.env.SHARED_SECRET_REFS = savedShared;
+  });
+
+  it(
+    'merges only after a second person approves, at the approved head',
+    { timeout: 180_000 },
+    async () => {
+      const conn = Connection.parse(
+        (
+          await alice
+            .post(
+              `/v1/companies/${p.company}/connections`,
+              { displayName: 'GitHub', credentialRef: 'env:GITHUB_TOKEN' },
+              h,
+            )
+            .expect(201)
+        ).body,
+      );
+      await alice.post(`/v1/connections/${conn.id}/verify`, {}, h).expect(200);
+      const repo = Repository.parse(
+        (
+          await alice
+            .post(
+              `/v1/applications/${p.commerceApp}/repositories`,
+              { url: `https://github.com/${owner}/${name}` },
+              h,
+            )
+            .expect(201)
+        ).body,
+      );
+      await alice
+        .post(`/v1/repositories/${repo.id}/verify`, { connectionId: conn.id }, h)
+        .expect(200);
+      const taskId = (
+        await alice
+          .post(
+            `/v1/projects/${p.commerceProject}/tasks`,
+            { title: 'Record a merge check', repositoryId: repo.id },
+            h,
+          )
+          .expect(201)
+      ).body.id as string;
+
+      // A branch and pull request created through the adapter, as the repository owner.
+      const gh = new GitHubRepositoryService(token!);
+      const live = await gh.getRepository(owner, name);
+      branch = `aicos/merge-check-${randomUUID().slice(0, 8)}`;
+      const commit = await gh.commitToNewBranch(
+        owner,
+        name,
+        branch,
+        live.headSha,
+        'Record an approved merge check',
+        [
+          {
+            path: 'docs/merge-check.md',
+            content: `Approved merge check at ${new Date().toISOString()}\n`,
+          },
+        ],
+        { name: 'Venkata Subbarao Gorantla', email: 'gvsrusa@gmail.com' },
+      );
+      const opened = await gh.openPullRequest(owner, name, {
+        head: branch,
+        base: live.defaultBranch,
+        title: 'Approved merge check',
+        body: 'Opened by the AI Company OS live test; merged only through an approved request.',
+      });
+      // Arrange: the run that would have opened it (superuser), so the PR is tracked for the task.
+      const agent = await db.su.query<{ id: string }>(
+        `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, model_route, created_by)
+       SELECT $1, $2, 'merge-agent', 'M', 'E', 'x', $3, 'test:scripted', user_id FROM memberships WHERE tenant_id = $1 AND role = 'owner' RETURNING id`,
+        [h['X-Tenant-Id'], p.company, `sha256:${'a'.repeat(64)}`],
+      );
+      const run = await db.su.query<{ id: string }>(
+        `INSERT INTO agent_runs (tenant_id, company_id, project_id, task_id, agent_id, agent_version, instructions_digest, model_provider, model_id, adapter_id, workflow_id, limits, effective_tools, initiated_by, state, outcome, ended_at)
+       SELECT t.tenant_id, t.company_id, t.project_id, t.id, $2, 1, $3, 'test', 'scripted', 'x', $4, '{}', '{}', t.created_by, 'succeeded', 'completed_unverified', now() FROM tasks t WHERE t.id = $1 RETURNING id`,
+        [taskId, agent.rows[0]!.id, `sha256:${'a'.repeat(64)}`, `wf-${randomUUID()}`],
+      );
+      const pr = await db.su.query<{ id: string }>(
+        `INSERT INTO pull_requests (tenant_id, company_id, repository_id, task_id, run_id, number, url, head_branch, head_sha, base_branch, base_sha, state, observed_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'open',now()) RETURNING id`,
+        [
+          h['X-Tenant-Id'],
+          p.company,
+          repo.id,
+          taskId,
+          run.rows[0]!.id,
+          opened.number,
+          opened.url,
+          branch,
+          commit.sha,
+          live.defaultBranch,
+          live.headSha,
+        ],
+      );
+
+      const req = ApprovalRequest.parse(
+        (
+          await alice
+            .post(
+              `/v1/companies/${p.company}/approval-requests`,
+              {
+                action: 'pull_request.merge',
+                target: { pullRequestId: pr.rows[0]!.id, headSha: commit.sha },
+                reason: 'Live merge check',
+              },
+              h,
+            )
+            .expect(201)
+        ).body,
+      );
+      await alice
+        .post(
+          `/v1/approval-requests/${req.id}/decisions`,
+          { decision: 'approve', reason: 'mine' },
+          { ...h, 'If-Match': `"${req.version}"` },
+        )
+        .expect(403);
+      expect((await gh.getPullRequest(owner, name, opened.number)).state).toBe('open');
+      const approved = ApprovalRequest.parse(
+        (
+          await carol
+            .post(
+              `/v1/approval-requests/${req.id}/decisions`,
+              { decision: 'approve', reason: 'Reviewed' },
+              { ...h, 'If-Match': `"${req.version}"` },
+            )
+            .expect(200)
+        ).body,
+      );
+      expect(approved.status).toBe('approved');
+      const done = ApprovalRequest.parse(
+        (
+          await alice
+            .post(
+              `/v1/approval-requests/${req.id}/execute`,
+              {},
+              { ...h, 'If-Match': `"${approved.version}"` },
+            )
+            .expect(200)
+        ).body,
+      );
+      expect(done.status).toBe('executed');
+      expect(done.execution?.result).toMatchObject({
+        merged: true,
+        alreadyMerged: false,
+        headSha: commit.sha,
+      });
+      expect(String(done.execution?.result?.mergeCommitSha)).toMatch(/^[0-9a-f]{40}$/);
+      expect((await gh.getPullRequest(owner, name, opened.number)).state).toBe('merged');
+    },
+  );
+});
+
+it.skipIf(mergeEnabled)('live gated merge needs GITHUB_TOKEN and AICOS_DEMO_REPO (skipped)', () => {
+  expect(mergeEnabled).toBe(false);
+});

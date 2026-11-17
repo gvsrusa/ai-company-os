@@ -35,6 +35,7 @@ import {
   DESIGN_TOOLS,
   effectiveTools,
   IMPLEMENTED_TOOLS,
+  PULL_REQUEST_TOOLS,
   signEnvelope,
   WORKSPACE_TOOLS,
 } from '@aicos/agent-runtime';
@@ -876,7 +877,7 @@ export class RuntimeService {
     // Context-dependent tools exist only when the task has the context they act on.
     const available = IMPLEMENTED_TOOLS.filter(
       (t) =>
-        (task.repository_id || !WORKSPACE_TOOLS.includes(t)) &&
+        (task.repository_id || (!WORKSPACE_TOOLS.includes(t) && !PULL_REQUEST_TOOLS.includes(t))) &&
         (task.design_brief_id || !DESIGN_TOOLS.includes(t)),
     );
     const tools = effectiveTools(agent.allowed_tools, policy.allowedTools, available);

@@ -14,6 +14,7 @@ import { DB } from '../tokens.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { recordChange } from '../audit/record.js';
 import { EngineeringService } from '../engineering/engineering.service.js';
+import { ApprovalsService } from '../approvals/approvals.service.js';
 
 type Item = z.infer<typeof ApprovalItem>;
 const iso = (d: Date) => d.toISOString();
@@ -34,6 +35,7 @@ export class OperationsService {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(EngineeringService) private readonly eng: EngineeringService,
+    @Inject(ApprovalsService) private readonly gated: ApprovalsService,
   ) {}
 
   /** Every pending human decision in the tenant, newest first (OPS-003). */
@@ -172,6 +174,9 @@ export class OperationsService {
           canDecide: can(role, 'task.review'),
           subject: { interfaceId: null, applicationId: null, taskId: t.id },
         });
+
+      // Gated high-risk actions (ADR-0033): pending decisions, and approvals awaiting execution.
+      items.push(...(await this.gated.centerItems(trx, { scope, role })));
 
       return items.sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
     });

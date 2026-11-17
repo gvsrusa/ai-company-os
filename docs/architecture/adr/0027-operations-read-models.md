@@ -1,6 +1,6 @@
 # ADR-0027: The approval center is a read model; reconciliation runs on demand; the audit trail is readable by role
 
-- **Status:** Proposed default (M6)
+- **Status:** Proposed default (M6); decision 1 amended by ADR-0033 (generic approval requests for gated actions)
 - **Date:** 2026-11-17
 - **Requirements:** OPS-001, OPS-002, OPS-003, NFR-011; SAD §8.1 (M6 routes), §9.2, §12.3, §18
 
@@ -24,6 +24,9 @@ The platform performs no production deployments, destructive operations or money
    - Each item carries `canDecide`, computed from the role and the "not your own request" rule.
    - The decision is taken on the owning resource's endpoint, which re-checks everything. The list never authorizes anything.
    - A generic `approvals` table and `/v1/approvals/:id/decisions` are deferred until the first action that has no record of its own, such as a production deployment.
+   - **Amended by ADR-0033:** the first such action (a pull request merge) introduced
+     `approval_requests` with `/v1/approval-requests/:id/decisions` and `/execute`. The center
+     lists them as `gated_action` items; records with their own lifecycle keep it.
 2. **Audit trail is readable by role, enforced twice.**
    - The API requires the `audit.read` action (owner, admin, auditor).
    - Migration 0008 grants `app_runtime` SELECT behind a row policy that checks the tenant, active membership _and_ `auth.membership_role(...) IN ('owner','admin','auditor')`.

@@ -11,6 +11,7 @@ export const ToolName = z.enum([
   'run_tests',
   'submit_design_concept',
   'knowledge_search',
+  'request_pull_request_merge',
 ]);
 export const ModelRoute = z
   .string()

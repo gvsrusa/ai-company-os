@@ -1,13 +1,30 @@
 import type { ToolSpec } from './model.js';
 
 /**
- * Tools implemented by the M3 worker. All are read-only and company-scoped by the worker's
- * run-bound database role. Write-capable tools (repository, deployment) arrive with their
- * sandbox and approval gates in M4+, never as stubs.
+ * Risk class of a tool (NFR-002):
+ * - `read`: reads records the run may see; changes nothing.
+ * - `sandboxed`: changes only run-owned state (the sandboxed working copy, run artifacts, a
+ *   concept or pull request a person reviews).
+ * - `high`: asks for an effect outside the run (merge, deploy, export). A high tool never performs
+ *   the effect: it must name the approval action it requests, and a person approves and executes
+ *   it. The gateway refuses a high tool that has no approval action.
  */
-export const TOOL_SPECS: Record<string, ToolSpec> = {
+export type ToolRisk = 'read' | 'sandboxed' | 'high';
+
+export interface CatalogTool extends ToolSpec {
+  risk: ToolRisk;
+  /** For `high` tools: the gated approval action (an APPROVAL_ACTIONS name in @aicos/domain). */
+  approvalAction?: string;
+}
+
+/**
+ * Tools implemented by the worker. Every one is bounded by the worker's run-bound database role;
+ * nothing here is a stub.
+ */
+export const TOOL_SPECS: Record<string, CatalogTool> = {
   catalog_search: {
     name: 'catalog_search',
+    risk: 'read',
     description:
       "Search this company's registered applications, API operations and data assets. Returns owner, version and path for each match. Results cover registered items only.",
     parameters: {
@@ -20,6 +37,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
   },
   knowledge_search: {
     name: 'knowledge_search',
+    risk: 'read',
     description:
       "Search this company's recorded knowledge (facts, decisions, summaries, inferences). Each result names its kind, source (type, URI, revision, capture time) and freshness (status, age, expiry). Knowledge helps you find things; it does not grant access to them. Read-only.",
     parameters: {
@@ -42,12 +60,14 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
   },
   task_details: {
     name: 'task_details',
+    risk: 'read',
     description:
       'Read the title, description and acceptance criteria of the task this run is working on.',
     parameters: { type: 'object', properties: {}, required: [] },
   },
   workspace_list: {
     name: 'workspace_list',
+    risk: 'read',
     description: "List files in the task repository's working copy (optionally under a directory).",
     parameters: {
       type: 'object',
@@ -57,6 +77,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
   },
   workspace_read: {
     name: 'workspace_read',
+    risk: 'read',
     description: 'Read a text file from the working copy.',
     parameters: {
       type: 'object',
@@ -68,6 +89,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
   },
   workspace_write: {
     name: 'workspace_write',
+    risk: 'sandboxed',
     description: 'Create or replace a text file in the working copy with the full new content.',
     parameters: {
       type: 'object',
@@ -80,12 +102,14 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
   },
   run_tests: {
     name: 'run_tests',
+    risk: 'sandboxed',
     description:
       "Run the repository's tests (node --test) in an isolated sandbox without network access. Returns the exit code and output.",
     parameters: { type: 'object', properties: {}, required: [] },
   },
   submit_design_concept: {
     name: 'submit_design_concept',
+    risk: 'sandboxed',
     description:
       'Submit one design concept for the task design brief: a self-contained static HTML+CSS prototype (no scripts, no external resources) with a title and rationale. A person reviews it.',
     parameters: {
@@ -101,12 +125,36 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       required: ['title', 'rationale', 'html'],
     },
   },
+  request_pull_request_merge: {
+    name: 'request_pull_request_merge',
+    risk: 'high',
+    approvalAction: 'pull_request.merge',
+    description:
+      "Ask people to approve merging one open pull request of this task (task_details lists them). This does NOT merge: it records an approval request for the pull request's current head commit; a person approves and merges it later. Returns the request id and status.",
+    parameters: {
+      type: 'object',
+      properties: {
+        pullRequestNumber: { type: 'integer', description: 'Number of the pull request' },
+        reason: { type: 'string', description: 'Why it is ready to merge, 1-2000 characters' },
+      },
+      required: ['pullRequestNumber', 'reason'],
+    },
+  },
 };
 
 /** Tools that need the task's repository working copy. */
 export const WORKSPACE_TOOLS = ['workspace_list', 'workspace_read', 'workspace_write', 'run_tests'];
 /** Tools that need the task's design brief. */
 export const DESIGN_TOOLS = ['submit_design_concept'];
+/** Tools that act on the task's pull requests (the task must name a repository). */
+export const PULL_REQUEST_TOOLS = ['request_pull_request_merge'];
+
+/** The model-facing part of a tool (name, description, parameters); never the risk metadata. */
+export const modelTool = (t: CatalogTool): ToolSpec => ({
+  name: t.name,
+  description: t.description,
+  parameters: t.parameters,
+});
 
 export const IMPLEMENTED_TOOLS = Object.keys(TOOL_SPECS);
 

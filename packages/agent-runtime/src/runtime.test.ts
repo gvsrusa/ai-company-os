@@ -8,6 +8,8 @@ import {
   parseModelRoute,
   signEnvelope,
   stripReasoning,
+  TOOL_SPECS,
+  modelTool,
   verifyEnvelope,
 } from './index.js';
 
@@ -39,6 +41,28 @@ describe('capability policy', () => {
         ['catalog_search', 'task_details'],
       ),
     ).toEqual(['catalog_search']);
+  });
+  it('refuses a high-risk tool that has no approval path, and wires every high tool to one', () => {
+    const catalog = {
+      merge_now: { risk: 'high' as const },
+      ask_merge: { risk: 'high' as const, approvalAction: 'pull_request.merge' },
+    };
+    expect(authorizeToolCall('merge_now', ['merge_now'], catalog)).toMatchObject({
+      allowed: false,
+      reason: expect.stringMatching(/no approval path/),
+    });
+    expect(authorizeToolCall('ask_merge', ['ask_merge'], catalog)).toEqual({ allowed: true });
+    for (const spec of Object.values(TOOL_SPECS)) {
+      if (spec.risk === 'high')
+        expect(spec.approvalAction, spec.name).toMatch(/^[a-z_]+\.[a-z_]+$/);
+      else expect(spec.approvalAction, spec.name).toBeUndefined();
+    }
+    // The model never sees risk metadata.
+    expect(Object.keys(modelTool(TOOL_SPECS.request_pull_request_merge!)).sort()).toEqual([
+      'description',
+      'name',
+      'parameters',
+    ]);
   });
   it('denies anything outside the effective set, including invented names', () => {
     expect(authorizeToolCall('catalog_search', ['catalog_search'])).toEqual({ allowed: true });

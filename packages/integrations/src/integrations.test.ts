@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   GitHubRepositoryService,
+  ProviderConflict,
   ProviderError,
   redact,
   resolveSecret,
@@ -124,5 +125,46 @@ describe('GitHub adapter', () => {
       baseBranch: 'main',
       mergedAt: '2026-01-01T00:00:00Z',
     });
+  });
+  it('merges with the expected head SHA and maps 405/409 to a conflict', async () => {
+    const sent: { method: string; url: string; body: unknown }[] = [];
+    let status = 200;
+    const gh = new GitHubRepositoryService('t', async (url, init) => {
+      sent.push({
+        method: String(init?.method),
+        url: String(url),
+        body: JSON.parse(String(init?.body)),
+      });
+      if (status !== 200) return Response.json({ message: 'Head branch was modified' }, { status });
+      return Response.json({
+        sha: 'c'.repeat(40),
+        merged: true,
+        message: 'Pull Request successfully merged',
+      });
+    });
+    expect(await gh.mergePullRequest('acme', 'shop', 7, 'a'.repeat(40), 'Merge #7')).toEqual({
+      merged: true,
+      mergeCommitSha: 'c'.repeat(40),
+    });
+    expect(sent[0]).toEqual({
+      method: 'PUT',
+      url: 'https://api.github.com/repos/acme/shop/pulls/7/merge',
+      body: { sha: 'a'.repeat(40), merge_method: 'merge', commit_title: 'Merge #7' },
+    });
+    for (status of [405, 409]) {
+      const e = await gh
+        .mergePullRequest('acme', 'shop', 7, 'a'.repeat(40))
+        .catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(ProviderConflict);
+      expect(e).toMatchObject({ status, transient: false });
+    }
+    status = 502;
+    await expect(gh.mergePullRequest('acme', 'shop', 7, 'a'.repeat(40))).rejects.toMatchObject({
+      transient: true,
+    });
+    await expect(gh.mergePullRequest('acme', 'shop', 7, 'main')).rejects.toBeInstanceOf(
+      ProviderError,
+    );
+    expect(sent).toHaveLength(4);
   });
 });

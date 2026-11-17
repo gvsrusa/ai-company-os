@@ -1,0 +1,142 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type { Transaction } from 'kysely';
+import type { WorkEnvelope } from '@aicos/agent-runtime';
+import type { DB } from '@aicos/database';
+import { canonicalJson, DEFAULT_APPROVAL_POLICY, DEFAULT_POLICY_VERSION } from '@aicos/domain';
+import { ToolInputError } from './coding.js';
+
+type Trx = Transaction<DB>;
+
+/**
+ * `request_pull_request_merge` (high risk, NFR-002): records a pending approval request for the
+ * exact head of one open pull request of the run's task. The worker never merges: a person
+ * approves, and a person executes through the API, which re-checks everything first.
+ * The insert is admitted by a run-bound row policy (this run, its agent, its company, pending).
+ */
+export async function requestPullRequestMerge(
+  trx: Trx,
+  env: WorkEnvelope,
+  run: { company_id: string; task_id: string; agent_id: string },
+  args: Record<string, unknown>,
+): Promise<{ data: unknown; event: Record<string, unknown> }> {
+  const number = args.pullRequestNumber;
+  if (typeof number !== 'number' || !Number.isInteger(number) || number <= 0)
+    throw new ToolInputError('pullRequestNumber must be a positive integer');
+  const reason = typeof args.reason === 'string' ? args.reason.trim() : '';
+  if (reason.length < 1 || reason.length > 2000)
+    throw new ToolInputError('reason must be 1-2000 characters');
+
+  const pr = await trx
+    .selectFrom('pull_requests as p')
+    .innerJoin('repositories as r', 'r.id', 'p.repository_id')
+    .select([
+      'p.id',
+      'p.repository_id',
+      'p.number',
+      'p.head_sha',
+      'p.base_branch',
+      'p.state',
+      'r.owner_name',
+      'r.repo_name',
+    ])
+    .where('p.task_id', '=', run.task_id)
+    .where('p.number', '=', number)
+    .executeTakeFirst();
+  if (!pr) throw new ToolInputError(`this task has no pull request #${number}`);
+  if (pr.state !== 'open') throw new ToolInputError(`pull request #${number} is ${pr.state}`);
+
+  const target = {
+    pullRequestId: pr.id,
+    repositoryId: pr.repository_id,
+    owner: pr.owner_name,
+    repo: pr.repo_name,
+    number: pr.number,
+    headSha: pr.head_sha,
+    baseBranch: pr.base_branch,
+  };
+  const digest = `sha256:${createHash('sha256').update(canonicalJson(target)).digest('hex')}`;
+  const policy = await trx
+    .selectFrom('approval_policies')
+    .select(['version', 'required_approvals', 'approver_role', 'expires_after_hours'])
+    .where('company_id', '=', run.company_id)
+    .where('action', '=', 'pull_request.merge')
+    .executeTakeFirst();
+  const hours = policy?.expires_after_hours ?? DEFAULT_APPROVAL_POLICY.expiresAfterHours;
+  const expiresAt = new Date(Date.now() + hours * 3_600_000);
+  const row = await trx
+    .insertInto('approval_requests')
+    .values({
+      tenant_id: env.tenantId,
+      company_id: run.company_id,
+      action: 'pull_request.merge',
+      target: JSON.stringify(target),
+      target_digest: digest,
+      requested_by_type: 'agent',
+      requested_by_id: run.agent_id,
+      run_id: env.runId,
+      reason,
+      policy_version: policy?.version ?? DEFAULT_POLICY_VERSION,
+      required_approvals: policy?.required_approvals ?? DEFAULT_APPROVAL_POLICY.requiredApprovals,
+      approver_role: policy?.approver_role ?? DEFAULT_APPROVAL_POLICY.approverRole,
+      expires_at: expiresAt,
+    })
+    .onConflict((oc) =>
+      oc
+        .columns(['tenant_id', 'action', 'target_digest'])
+        .where('status', 'in', ['pending', 'approved'])
+        .doNothing(),
+    )
+    .returning(['id', 'status'])
+    .executeTakeFirst();
+  if (!row)
+    throw new ToolInputError(
+      `an approval request to merge pull request #${number} at ${pr.head_sha.slice(0, 12)} is already open`,
+    );
+  const correlationId = randomUUID();
+  await trx
+    .insertInto('audit_events')
+    .values({
+      tenant_id: env.tenantId,
+      actor_type: 'agent',
+      actor_id: run.agent_id,
+      action: 'approval_request.created',
+      resource_type: 'approval_request',
+      resource_id: row.id,
+      correlation_id: correlationId,
+      event_metadata: JSON.stringify({
+        action: 'pull_request.merge',
+        targetDigest: digest,
+        runId: env.runId,
+        pullRequestId: pr.id,
+      }),
+    })
+    .execute();
+  await trx
+    .insertInto('outbox_events')
+    .values({
+      tenant_id: env.tenantId,
+      event_type: 'ApprovalRequested',
+      aggregate_type: 'approval_request',
+      aggregate_id: row.id,
+      aggregate_version: 1,
+      payload: JSON.stringify({
+        id: row.id,
+        action: 'pull_request.merge',
+        targetDigest: digest,
+        runId: env.runId,
+        correlationId,
+      }),
+    })
+    .execute();
+  return {
+    data: {
+      status: 'approval pending',
+      approvalRequestId: row.id,
+      pullRequest: { number: pr.number, headSha: pr.head_sha },
+      requiredApprovals: policy?.required_approvals ?? DEFAULT_APPROVAL_POLICY.requiredApprovals,
+      expiresAt: expiresAt.toISOString(),
+      note: 'Nothing was merged. People decide and execute the merge; continue with your task.',
+    },
+    event: { approvalRequestId: row.id, targetDigest: digest },
+  };
+}

@@ -1,7 +1,9 @@
 import {
   summarizeChecks,
   type ChecksSummary,
+  type CommitAuthor,
   type FileChange,
+  type MergeResult,
   type PullRequestInfo,
   type RepositoryCapability,
   type RepositoryInfo,
@@ -15,6 +17,16 @@ export class ProviderError extends Error {
     readonly transient: boolean,
   ) {
     super(message);
+  }
+}
+
+/**
+ * The provider refused because the target is not in the expected state (GitHub 405 "not
+ * mergeable" or 409 "head branch was modified"). Never transient: the caller must re-check.
+ */
+export class ProviderConflict extends ProviderError {
+  constructor(message: string, status: number) {
+    super(message, status, false);
   }
 }
 
@@ -152,6 +164,7 @@ export class GitHubRepositoryService implements RepositoryService {
     baseSha: string,
     message: string,
     changes: FileChange[],
+    author?: CommitAuthor,
   ) {
     check('owner', owner, NAME);
     check('repository', name, NAME);
@@ -185,6 +198,7 @@ export class GitHubRepositoryService implements RepositoryService {
       message,
       tree: tree.sha,
       parents: [baseSha],
+      ...(author ? { author: { name: author.name, email: author.email } } : {}),
     });
     await this.call('POST', `${base}/git/refs`, { ref: `refs/heads/${branch}`, sha: commit.sha });
     return { sha: commit.sha };
@@ -242,6 +256,45 @@ export class GitHubRepositoryService implements RepositoryService {
     if (!Number.isInteger(number) || number <= 0)
       throw new ProviderError('invalid pull request number', 400, false);
     return this.toPr(await this.call('GET', `/repos/${enc(owner)}/${enc(name)}/pulls/${number}`));
+  }
+
+  /**
+   * Merges the pull request only if its head is still `expectedHeadSha` (GitHub enforces the
+   * `sha` precondition). 405 (not mergeable) and 409 (head changed) become ProviderConflict.
+   */
+  async mergePullRequest(
+    owner: string,
+    name: string,
+    number: number,
+    expectedHeadSha: string,
+    commitTitle?: string,
+  ): Promise<MergeResult> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    check('sha', expectedHeadSha, SHA);
+    if (!Number.isInteger(number) || number <= 0)
+      throw new ProviderError('invalid pull request number', 400, false);
+    try {
+      const r = await this.call<{ sha: string; merged: boolean; message: string }>(
+        'PUT',
+        `/repos/${enc(owner)}/${enc(name)}/pulls/${number}/merge`,
+        {
+          sha: expectedHeadSha,
+          merge_method: 'merge',
+          ...(commitTitle ? { commit_title: commitTitle.slice(0, 250) } : {}),
+        },
+      );
+      if (!r.merged) throw new ProviderConflict(`GitHub did not merge: ${r.message}`, 405);
+      return { merged: true, mergeCommitSha: r.sha };
+    } catch (e) {
+      if (
+        e instanceof ProviderError &&
+        !(e instanceof ProviderConflict) &&
+        [405, 409].includes(e.status)
+      )
+        throw new ProviderConflict(e.message, e.status);
+      throw e;
+    }
   }
 
   async getChecks(owner: string, name: string, sha: string): Promise<ChecksSummary> {

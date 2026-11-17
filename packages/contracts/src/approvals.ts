@@ -1,0 +1,145 @@
+import { z } from 'zod';
+import { APPROVAL_STATUSES, APPROVER_ROLES } from '@aicos/domain';
+import { Timestamp, Uuid } from './common.js';
+
+/** Open action name (`noun.verb`); the API accepts only actions registered with an executor. */
+export const ApprovalActionName = z
+  .string()
+  .regex(
+    /^[a-z][a-z_]{0,30}\.[a-z][a-z_]{0,30}$/,
+    'must look like noun.verb, e.g. pull_request.merge',
+  )
+  .meta({ example: 'pull_request.merge' });
+export const ApprovalStatus = z.enum(APPROVAL_STATUSES);
+export const ApproverRole = z.enum(APPROVER_ROLES);
+const Sha = z.string().regex(/^[0-9a-f]{40}$/, 'must be a 40-character commit SHA');
+const Reason = z.string().trim().min(1).max(2000);
+
+// ------------------------------------------------------------------ targets per action
+/** What a person asks for: a tracked pull request, optionally pinned to the head they reviewed. */
+export const PullRequestMergeRequest = z
+  .object({ pullRequestId: Uuid, headSha: Sha.optional() })
+  .strict()
+  .meta({ id: 'PullRequestMergeRequest' });
+/** The exact, stored target of `pull_request.merge`; its digest binds the approval. */
+export const PullRequestMergeTarget = z
+  .object({
+    pullRequestId: Uuid,
+    repositoryId: Uuid,
+    owner: z.string().min(1).max(100),
+    repo: z.string().min(1).max(100),
+    number: z.number().int().positive(),
+    headSha: Sha,
+    baseBranch: z.string().min(1).max(200),
+  })
+  .strict()
+  .meta({ id: 'PullRequestMergeTarget' });
+
+// ------------------------------------------------------------------ policies (ORG-005)
+export const ApprovalPolicy = z
+  .object({
+    action: z.string(),
+    requiredApprovals: z.number().int(),
+    approverRole: ApproverRole,
+    expiresAfterHours: z.number().int(),
+    /** 0 while the company uses the default; the first stored policy is version 1. */
+    version: z.number().int().nonnegative(),
+    isDefault: z.boolean(),
+    updatedAt: Timestamp.nullable(),
+  })
+  .strict()
+  .meta({ id: 'ApprovalPolicy' });
+export const ApprovalPolicyList = z
+  .object({ items: z.array(ApprovalPolicy) })
+  .strict()
+  .meta({ id: 'ApprovalPolicyList' });
+export const ApprovalPolicyUpdate = z
+  .object({
+    requiredApprovals: z.number().int().min(1).max(3),
+    approverRole: ApproverRole,
+    expiresAfterHours: z.number().int().min(1).max(720),
+  })
+  .strict()
+  .meta({ id: 'ApprovalPolicyUpdate' });
+
+// ------------------------------------------------------------------ requests (SAD §9.2)
+export const ApprovalRequestCreate = z
+  .object({
+    action: ApprovalActionName,
+    /** Validated by the action's own target schema. */
+    target: z.record(z.string(), z.unknown()),
+    reason: Reason,
+    evidenceIds: z.array(Uuid).max(20).default([]),
+  })
+  .strict()
+  .meta({ id: 'ApprovalRequestCreate' });
+export const ApprovalDecisionCreate = z
+  .object({ decision: z.enum(['approve', 'reject']), reason: Reason })
+  .strict()
+  .meta({ id: 'ApprovalDecisionCreate' });
+export const ApprovalRequestQuery = z
+  .object({
+    status: ApprovalStatus.optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  })
+  .strict();
+
+export const ApprovalDecision = z
+  .object({
+    id: Uuid,
+    actorId: Uuid,
+    decision: z.enum(['approved', 'rejected']),
+    reason: z.string(),
+    policyVersion: z.number().int(),
+    createdAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'ApprovalDecision' });
+export const ApprovalRequest = z
+  .object({
+    id: Uuid,
+    companyId: Uuid,
+    action: z.string(),
+    title: z.string(),
+    target: z.record(z.string(), z.unknown()),
+    targetDigest: z.string(),
+    requestedBy: z.object({ type: z.enum(['human', 'agent']), id: Uuid }).strict(),
+    /** Set when an agent asked; the person who started that run may not decide. */
+    runId: Uuid.nullable(),
+    reason: z.string(),
+    evidenceIds: z.array(Uuid),
+    status: ApprovalStatus,
+    expiresAt: Timestamp,
+    /** The policy the request is decided under (the current one while it is open). */
+    policy: z
+      .object({
+        version: z.number().int(),
+        requiredApprovals: z.number().int(),
+        approverRole: ApproverRole,
+      })
+      .strict(),
+    /** Distinct approvals that count under the request's policy version. */
+    approvals: z.number().int(),
+    decisions: z.array(ApprovalDecision),
+    execution: z
+      .object({
+        by: Uuid,
+        at: Timestamp,
+        result: z.record(z.string(), z.unknown()).nullable(),
+        error: z.string().nullable(),
+      })
+      .strict()
+      .nullable(),
+    /** Whether the caller may approve or reject now (role, separation of duties, not yet decided). */
+    canDecide: z.boolean(),
+    /** Whether the caller may execute now (approved, approver role or the human requester). */
+    canExecute: z.boolean(),
+    version: z.number().int().positive(),
+    createdAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'ApprovalRequest' });
+export const ApprovalRequestList = z
+  .object({ items: z.array(ApprovalRequest) })
+  .strict()
+  .meta({ id: 'ApprovalRequestList' });

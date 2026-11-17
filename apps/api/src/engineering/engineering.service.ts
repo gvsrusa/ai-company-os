@@ -83,7 +83,7 @@ export const defaultGitHubClient: GitHubClientFactory = (token) =>
   new GitHubRepositoryService(token);
 
 /** Turns a credential problem into a stable, secret-free API error. */
-function github(
+export function github(
   ref: string,
   tenantId: string,
   client: GitHubClientFactory,

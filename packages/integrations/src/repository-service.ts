@@ -20,6 +20,12 @@ export interface FileChange {
   content: string | null;
 }
 
+/** Explicit commit identity; omitted, the provider uses the authenticated account. */
+export interface CommitAuthor {
+  name: string;
+  email: string;
+}
+
 export interface PullRequestInfo {
   number: number;
   url: string;
@@ -29,6 +35,11 @@ export interface PullRequestInfo {
   baseBranch: string;
   /** When the pull request was merged (ISO 8601); null unless merged. */
   mergedAt: string | null;
+}
+
+export interface MergeResult {
+  merged: true;
+  mergeCommitSha: string;
 }
 
 export interface CheckRunInfo {
@@ -58,6 +69,7 @@ export interface RepositoryService {
     baseSha: string,
     message: string,
     changes: FileChange[],
+    author?: CommitAuthor,
   ): Promise<{ sha: string }>;
   openPullRequest(
     owner: string,
@@ -67,6 +79,14 @@ export interface RepositoryService {
   findPullRequest(owner: string, name: string, head: string): Promise<PullRequestInfo | null>;
   getPullRequest(owner: string, name: string, number: number): Promise<PullRequestInfo>;
   getChecks(owner: string, name: string, sha: string): Promise<ChecksSummary>;
+  /** Merges only while the head is still `expectedHeadSha`; refusals are ProviderConflict. */
+  mergePullRequest(
+    owner: string,
+    name: string,
+    number: number,
+    expectedHeadSha: string,
+    commitTitle?: string,
+  ): Promise<MergeResult>;
 }
 
 export function summarizeChecks(runs: CheckRunInfo[]): ChecksSummary['status'] {

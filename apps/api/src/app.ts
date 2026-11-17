@@ -62,6 +62,8 @@ import { KnowledgeService } from './knowledge/knowledge.service.js';
 import { KnowledgeIngestService } from './knowledge/knowledge-ingest.service.js';
 import { AssetGraphService } from './knowledge/asset-graph.service.js';
 import { AssetsController } from './knowledge/assets.controller.js';
+import { ApprovalsController } from './approvals/approvals.controller.js';
+import { ApprovalsService } from './approvals/approvals.service.js';
 import { Client, Connection } from '@temporalio/client';
 
 export interface AppDeps {
@@ -136,6 +138,7 @@ function appModule(deps: AppDeps) {
       MembersController,
       KnowledgeController,
       AssetsController,
+      ApprovalsController,
     ],
     providers: [
       { provide: ENV, useValue: deps.env },
@@ -163,6 +166,7 @@ function appModule(deps: AppDeps) {
       ImpactService,
       CapabilityService,
       OperationsService,
+      ApprovalsService,
       { provide: TEMPORAL, useValue: deps.temporal },
       { provide: GITHUB_CLIENT, useValue: deps.github ?? defaultGitHubClient },
       // Order matters: authenticate, then resolve tenant + authorize.
