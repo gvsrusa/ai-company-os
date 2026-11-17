@@ -43,7 +43,16 @@ import {
   ReconciliationResult,
 } from './operations.js';
 import { Company, CompanyCreate, CompanyPage, CompanyUpdate } from './companies.js';
-import { Project, ProjectCreate, ProjectPage } from './projects.js';
+import { Project, ProjectCreate, ProjectPage, ProjectUpdate } from './projects.js';
+import {
+  Objective,
+  ObjectiveCreate,
+  ObjectiveDetail,
+  ObjectiveList,
+  ObjectiveUpdate,
+  TaskDependency,
+  TaskDependencyCreate,
+} from './work.js';
 import {
   Connection,
   ConnectionCreate,
@@ -65,6 +74,7 @@ import {
   AgentCreate,
   AgentList,
   AgentRun,
+  AgentUpdate,
   ExecutionPolicy,
   ExecutionPolicyUpdate,
   RunEventList,
@@ -74,6 +84,8 @@ import {
   TaskDetail,
   TaskPage,
   TaskTransitionRequest,
+  TaskTransitionResult,
+  TaskUpdate,
 } from './runtime.js';
 import {
   ApplicationCreate,
@@ -85,6 +97,7 @@ import {
   Department,
   DepartmentCreate,
   DepartmentList,
+  DepartmentUpdate,
   DependencyDeclare,
   DependencyEdge,
   Interface,
@@ -206,6 +219,16 @@ export const API_ROUTES = [
   ['get', '/v1/tenants/:tenantId/audit-events'],
   ['get', '/v1/tenants/:tenantId/operations'],
   ['post', '/v1/companies/:companyId/reconciliation'],
+  ['patch', '/v1/departments/:departmentId'],
+  ['patch', '/v1/agents/:agentId'],
+  ['post', '/v1/companies/:companyId/objectives'],
+  ['get', '/v1/companies/:companyId/objectives'],
+  ['get', '/v1/objectives/:objectiveId'],
+  ['patch', '/v1/objectives/:objectiveId'],
+  ['patch', '/v1/projects/:projectId'],
+  ['patch', '/v1/tasks/:taskId'],
+  ['post', '/v1/tasks/:taskId/dependencies'],
+  ['delete', '/v1/tasks/:taskId/dependencies/:dependsOnTaskId'],
 ] as const;
 
 const tenantPost = (
@@ -238,6 +261,23 @@ const tenantCreate = (path: Record<string, z.ZodType>, body: z.ZodType, schema: 
       ...errors,
       '409': problem('Conflicts with an existing record'),
       '422': problem('Idempotency key reused with different body'),
+    },
+  });
+
+/** Optimistic update of a versioned record: If-Match required (428), stale version 412. */
+const tenantPatch = (path: Record<string, z.ZodType>, body: z.ZodType, schema: z.ZodType) =>
+  op({
+    requestParams: {
+      path: z.object(path),
+      header: tenantHeader.extend({ 'if-match': z.string() }),
+    },
+    requestBody: json(body),
+    responses: {
+      '200': { description: 'Updated', headers: etag, ...json(schema) },
+      ...errors,
+      '409': problem('Conflict (cycle, terminal state or illegal transition)'),
+      '412': problem('Stale version'),
+      '428': problem('If-Match required'),
     },
   });
 
@@ -344,6 +384,18 @@ export function buildOpenApi(): OpenApiDocument {
             ...errors,
           },
         }),
+        patch: tenantPatch({ projectId: Uuid }, ProjectUpdate, Project),
+      },
+      '/v1/companies/{companyId}/objectives': {
+        post: tenantCreate({ companyId: Uuid }, ObjectiveCreate, Objective),
+        get: tenantGet({ companyId: Uuid }, ObjectiveList),
+      },
+      '/v1/objectives/{objectiveId}': {
+        get: tenantGet({ objectiveId: Uuid }, ObjectiveDetail),
+        patch: tenantPatch({ objectiveId: Uuid }, ObjectiveUpdate, Objective),
+      },
+      '/v1/departments/{departmentId}': {
+        patch: tenantPatch({ departmentId: Uuid }, DepartmentUpdate, Department),
       },
       '/v1/companies/{companyId}/departments': {
         post: tenantCreate({ companyId: Uuid }, DepartmentCreate, Department),
@@ -391,7 +443,10 @@ export function buildOpenApi(): OpenApiDocument {
         post: tenantCreate({ companyId: Uuid }, AgentCreate, Agent),
         get: tenantGet({ companyId: Uuid }, AgentList),
       },
-      '/v1/agents/{agentId}': { get: tenantGet({ agentId: Uuid }, Agent) },
+      '/v1/agents/{agentId}': {
+        get: tenantGet({ agentId: Uuid }, Agent),
+        patch: tenantPatch({ agentId: Uuid }, AgentUpdate, Agent),
+      },
       '/v1/companies/{companyId}/execution-policy': {
         get: tenantGet({ companyId: Uuid }, ExecutionPolicy),
         put: op({
@@ -412,7 +467,22 @@ export function buildOpenApi(): OpenApiDocument {
         post: tenantCreate({ projectId: Uuid }, TaskCreate, Task),
         get: tenantGet({ projectId: Uuid }, TaskPage, ListQuery),
       },
-      '/v1/tasks/{taskId}': { get: tenantGet({ taskId: Uuid }, TaskDetail) },
+      '/v1/tasks/{taskId}': {
+        get: tenantGet({ taskId: Uuid }, TaskDetail),
+        patch: tenantPatch({ taskId: Uuid }, TaskUpdate, Task),
+      },
+      '/v1/tasks/{taskId}/dependencies': {
+        post: tenantCreate({ taskId: Uuid }, TaskDependencyCreate, TaskDependency),
+      },
+      '/v1/tasks/{taskId}/dependencies/{dependsOnTaskId}': {
+        delete: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid, dependsOnTaskId: Uuid }),
+            header: tenantHeader,
+          },
+          responses: { '204': { description: 'Removed' }, ...errors },
+        }),
+      },
       '/v1/tasks/{taskId}/transitions': {
         post: op({
           requestParams: {
@@ -421,9 +491,9 @@ export function buildOpenApi(): OpenApiDocument {
           },
           requestBody: json(TaskTransitionRequest),
           responses: {
-            '200': { description: 'Transitioned', ...json(Task) },
+            '200': { description: 'Transitioned', ...json(TaskTransitionResult) },
             ...errors,
-            '409': problem('Transition not allowed'),
+            '409': problem('Transition not allowed or blocked by an unaccepted dependency'),
             '412': problem('Stale version'),
             '428': problem('If-Match required'),
           },

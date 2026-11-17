@@ -5,6 +5,7 @@ import {
   HttpCode,
   Inject,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -18,6 +19,7 @@ import {
   CatalogSearchQuery,
   DataAssetCreate,
   DepartmentCreate,
+  DepartmentUpdate,
   DependencyDeclare,
   InterfaceCreate,
   InterfaceVersionPublish,
@@ -30,7 +32,7 @@ import { CURSORS, DB } from '../tokens.js';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
 import { runIdempotent } from '../common/idempotency.js';
-import { send } from '../common/http.js';
+import { expectedVersion, send } from '../common/http.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { CatalogService, type Ctx } from './catalog.service.js';
@@ -101,6 +103,26 @@ export class CatalogController {
   @RequireAction('catalog.read')
   listDepartments(@Req() req: AppRequest, @Param('companyId') id: string) {
     return this.catalog.listDepartments(this.scope(req), uuidParam('companyId', id));
+  }
+
+  @Patch('departments/:departmentId')
+  @RequireAction('catalog.write')
+  async updateDepartment(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('departmentId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const departmentId = uuidParam('departmentId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(DepartmentUpdate, raw);
+    const d = await this.catalog.updateDepartment(
+      { scope: this.scope(req), correlationId: req.correlationId },
+      departmentId,
+      expected,
+      input,
+    );
+    return send(res, { status: 200, body: d });
   }
 
   @Post('companies/:companyId/products')

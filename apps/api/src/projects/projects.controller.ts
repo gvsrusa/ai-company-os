@@ -5,6 +5,7 @@ import {
   HttpCode,
   Inject,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -12,13 +13,19 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import type { Kysely } from 'kysely';
-import { ListQuery, ProjectCreate, type Project, type ProjectPage } from '@aicos/contracts';
+import {
+  ListQuery,
+  ProjectCreate,
+  ProjectUpdate,
+  type Project,
+  type ProjectPage,
+} from '@aicos/contracts';
 import { withTenantTx, type DB as Schema } from '@aicos/database';
 import { DB, CURSORS } from '../tokens.js';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
 import { runIdempotent } from '../common/idempotency.js';
-import { etagFor, send } from '../common/http.js';
+import { etagFor, expectedVersion, send } from '../common/http.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { ProjectsService } from './projects.service.js';
@@ -99,5 +106,25 @@ export class ProjectsController {
     const p = await this.projects.get(scopeOf(req), uuidParam('projectId', id));
     res.setHeader('ETag', etagFor(p.version));
     return p;
+  }
+
+  @Patch('projects/:projectId')
+  @RequireAction('project.update')
+  async update(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('projectId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const projectId = uuidParam('projectId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(ProjectUpdate, raw);
+    const p = await this.projects.update(
+      { scope: scopeOf(req), correlationId: req.correlationId },
+      projectId,
+      expected,
+      input,
+    );
+    return send(res, { status: 200, body: p });
   }
 }

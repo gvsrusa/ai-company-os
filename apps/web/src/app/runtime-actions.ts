@@ -87,6 +87,7 @@ export async function createTaskAction(
       .filter(Boolean),
     repositoryId: text(fd, 'repositoryId') || null,
     designBriefId: text(fd, 'designBriefId') || null,
+    reviewerUserId: text(fd, 'reviewerUserId') || null,
   };
   const r = await api(Task, `/v1/projects/${encodeURIComponent(projectId)}/tasks`, {
     method: 'POST',
@@ -97,33 +98,6 @@ export async function createTaskAction(
   });
   if (!r.ok) return fromProblem(r.problem, values(fd));
   redirect(`/t/${tenantId}/task/${r.data.id}`);
-}
-
-export async function transitionTaskAction(
-  tenantId: string,
-  taskId: string,
-  version: number,
-  _p: FormState,
-  fd: FormData,
-): Promise<FormState> {
-  const body = { to: text(fd, 'to'), reason: text(fd, 'reason') };
-  const r = await api(Task, `/v1/tasks/${encodeURIComponent(taskId)}/transitions`, {
-    method: 'POST',
-    body,
-    tenantId,
-    ifMatch: version,
-    canWriteCookies: true,
-  });
-  if (!r.ok) {
-    if (r.status === 412)
-      return {
-        error:
-          'This task changed since you opened it. The page has been refreshed; review the current state and try again.',
-      };
-    return fromProblem(r.problem, values(fd));
-  }
-  revalidatePath(`/t/${tenantId}/task/${taskId}`);
-  redirect(`/t/${tenantId}/task/${taskId}`);
 }
 
 export async function startRunAction(

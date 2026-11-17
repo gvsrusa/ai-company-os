@@ -12,15 +12,25 @@ import type {
   Agent,
   AgentCreate,
   AgentRun,
+  AgentUpdate,
   ExecutionPolicy,
   ExecutionPolicyUpdate,
   RunEvent,
   Task,
   TaskCreate,
   TaskDetail,
+  TaskOutcome,
   TaskTransition,
+  TaskTransitionResult,
+  TaskUpdate,
 } from '@aicos/contracts';
-import { canTransition, DomainError, type TaskState } from '@aicos/domain';
+import {
+  canTransition,
+  DomainError,
+  TERMINAL_TASK_STATES,
+  type Role,
+  type TaskState,
+} from '@aicos/domain';
 import {
   DESIGN_TOOLS,
   effectiveTools,
@@ -29,6 +39,7 @@ import {
   WORKSPACE_TOOLS,
 } from '@aicos/agent-runtime';
 import {
+  isCheckViolation,
   isForeignKeyViolation,
   isUniqueViolation,
   withTenantTx,
@@ -42,6 +53,7 @@ import { DB, ENV, LOGGER, TEMPORAL } from '../tokens.js';
 import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
 import type { CursorCodec } from '../common/cursor.js';
+import { assertActiveMember, cycle } from '../common/members.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -68,6 +80,8 @@ export const DEFAULT_POLICY = {
 const toAgent = (r: Selectable<AgentsTable>): In<typeof Agent> => ({
   id: r.id,
   companyId: r.company_id,
+  departmentId: r.department_id,
+  reportsToAgentId: r.reports_to_agent_id,
   slug: r.slug,
   name: r.name,
   roleTitle: r.role_title,
@@ -91,10 +105,47 @@ const toTask = (r: Selectable<TasksTable>): In<typeof Task> => ({
   assigneeAgentId: r.assignee_agent_id,
   repositoryId: r.repository_id,
   designBriefId: r.design_brief_id,
+  reviewerUserId: r.reviewer_user_id,
+  source: r.source,
+  sourceRef: r.source_ref,
+  createdBy: r.created_by,
   version: r.version,
   createdAt: iso(r.created_at),
   updatedAt: iso(r.updated_at),
 });
+
+const stale = (what: string, version?: number) =>
+  new DomainError(
+    'precondition_failed',
+    `The ${what} changed since you loaded it. Reload and retry.`,
+    version === undefined ? {} : { etag: `"${version}"` },
+  );
+
+/** Outcome (WORK-002): the decision recorded by the last transition, plus how much evidence exists. */
+function outcomeOf(
+  state: TaskState,
+  transitions: In<typeof TaskTransition>[],
+  evidenceCount: number,
+): In<typeof TaskOutcome> {
+  const status =
+    state === 'accepted' || state === 'failed' || state === 'cancelled'
+      ? state
+      : state === 'in_review'
+        ? 'awaiting_review'
+        : 'open';
+  const decided =
+    status === 'open' || status === 'awaiting_review'
+      ? undefined
+      : transitions.findLast((t) => t.toState === state);
+  return {
+    status,
+    decidedBy: decided?.actorId ?? null,
+    decidedByType: decided?.actorType ?? null,
+    decidedAt: decided?.createdAt ?? null,
+    reason: decided?.reason ?? null,
+    evidenceCount,
+  };
+}
 
 type RunRow = Selectable<AgentRunsTable> & { agent_name: string; task_title: string };
 const toRun = (r: RunRow): In<typeof AgentRun> => ({
@@ -228,6 +279,106 @@ export class RuntimeService {
     return toAgent(r);
   }
 
+  /**
+   * Changes the persistent configuration of an agent (ORG-002, RUN-001). The row version bumps
+   * on every change; runs already recorded keep the version and digest they ran with.
+   * Retirement is terminal.
+   */
+  async updateAgent(ctx: Ctx, id: string, expected: number, input: In<typeof AgentUpdate>) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const cur = await trx
+        .selectFrom('agents')
+        .selectAll()
+        .where('id', '=', id)
+        .executeTakeFirst();
+      if (!cur) throw notFound();
+      if (cur.version !== expected) throw stale('agent', cur.version);
+      if (cur.status === 'retired')
+        throw new DomainError(
+          'conflict',
+          `Agent ${cur.name} is retired; a retired agent cannot be changed.`,
+        );
+      if (input.reportsToAgentId === id) throw cycle('agent reporting line');
+      if (input.departmentId) {
+        const d = await trx
+          .selectFrom('departments')
+          .select('id')
+          .where('id', '=', input.departmentId)
+          .where('company_id', '=', cur.company_id)
+          .executeTakeFirst();
+        if (!d) throw new DomainError('not_found', 'The department was not found in this company.');
+      }
+      if (input.reportsToAgentId) {
+        const m = await trx
+          .selectFrom('agents')
+          .select('id')
+          .where('id', '=', input.reportsToAgentId)
+          .where('company_id', '=', cur.company_id)
+          .executeTakeFirst();
+        if (!m)
+          throw new DomainError('not_found', 'The manager agent was not found in this company.');
+      }
+      const changes: Partial<{
+        name: string;
+        role_title: string;
+        instructions: string;
+        instructions_digest: string;
+        allowed_tools: string[];
+        model_route: string;
+        status: 'active' | 'paused' | 'retired';
+        department_id: string | null;
+        reports_to_agent_id: string | null;
+      }> = {};
+      if (input.name !== undefined) changes.name = input.name;
+      if (input.roleTitle !== undefined) changes.role_title = input.roleTitle;
+      if (input.instructions !== undefined) {
+        changes.instructions = input.instructions;
+        changes.instructions_digest = digest(input.instructions);
+      }
+      if (input.allowedTools !== undefined)
+        changes.allowed_tools = [...new Set(input.allowedTools)];
+      if (input.modelRoute !== undefined) changes.model_route = input.modelRoute;
+      if (input.status !== undefined) changes.status = input.status;
+      if (input.departmentId !== undefined) changes.department_id = input.departmentId;
+      if (input.reportsToAgentId !== undefined)
+        changes.reports_to_agent_id = input.reportsToAgentId;
+      let row: Selectable<AgentsTable> | undefined;
+      try {
+        row = await trx
+          .updateTable('agents')
+          .set(changes)
+          .where('id', '=', id)
+          .where('version', '=', expected)
+          .returningAll()
+          .executeTakeFirst();
+      } catch (e) {
+        if (isCheckViolation(e)) throw cycle('agent reporting line');
+        if (isForeignKeyViolation(e)) throw notFound();
+        throw e;
+      }
+      if (!row) throw stale('agent');
+      // Instructions are logged by digest only.
+      const logged = { ...input, instructions: undefined };
+      await this.audit(
+        trx,
+        ctx,
+        'agent.updated',
+        'agent',
+        id,
+        {
+          changed: Object.keys(changes),
+          ...logged,
+          instructionsDigest: row.instructions_digest,
+          fromVersion: expected,
+          toVersion: row.version,
+        },
+        'AgentUpdated',
+        { agentId: id, companyId: row.company_id, version: row.version },
+      );
+      return toAgent(row);
+    });
+  }
+
   // ------------------------------------------------------------------ policy
   private async policyFor(trx: Trx, companyId: string): Promise<In<typeof ExecutionPolicy>> {
     const p = await trx
@@ -338,6 +489,7 @@ export class RuntimeService {
           'This repository belongs to another team’s application. Raise a capability request instead.',
         );
     }
+    if (input.reviewerUserId) await assertActiveMember(trx, input.reviewerUserId, 'reviewerUserId');
     const row = await trx
       .insertInto('tasks')
       .values({
@@ -350,6 +502,8 @@ export class RuntimeService {
         assignee_agent_id: null,
         repository_id: input.repositoryId,
         design_brief_id: input.designBriefId,
+        reviewer_user_id: input.reviewerUserId,
+        source: 'human',
         created_by: ctx.scope.userId,
       })
       .returningAll()
@@ -368,7 +522,7 @@ export class RuntimeService {
       'task.created',
       'task',
       row.id,
-      { projectId, title: row.title },
+      { projectId, title: row.title, source: row.source, reviewerUserId: row.reviewer_user_id },
       'TaskCreated',
       { taskId: row.id, projectId },
     );
@@ -440,36 +594,154 @@ export class RuntimeService {
         .where('r.task_id', '=', id)
         .orderBy('r.created_at', 'desc')
         .execute();
+      const link = (col: 'task_id' | 'depends_on_task_id') => {
+        const other = col === 'task_id' ? 'd.depends_on_task_id' : 'd.task_id';
+        return trx
+          .selectFrom('task_dependencies as d')
+          .innerJoin('tasks as o', 'o.id', other)
+          .select(['o.id as taskId', 'o.title', 'o.state', 'd.reason'])
+          .where(`d.${col}`, '=', id)
+          .orderBy('d.created_at')
+          .execute();
+      };
+      const [dependsOn, blocks] = await Promise.all([link('task_id'), link('depends_on_task_id')]);
+      const ev = await trx
+        .selectFrom('evidence_records')
+        .select((eb) => eb.fn.countAll<string>().as('n'))
+        .where('subject_id', 'in', [id, ...runs.map((r) => r.id)])
+        .executeTakeFirstOrThrow();
+      const history = transitions.map((x): In<typeof TaskTransition> => ({
+        id: x.id,
+        fromState: x.from_state,
+        toState: x.to_state,
+        actorType: x.actor_type,
+        actorId: x.actor_id,
+        reason: x.reason,
+        runId: x.run_id,
+        createdAt: iso(x.created_at),
+      }));
       return {
         task: toTask(t),
-        transitions: transitions.map((x): In<typeof TaskTransition> => ({
-          id: x.id,
-          fromState: x.from_state,
-          toState: x.to_state,
-          actorType: x.actor_type,
-          actorId: x.actor_id,
-          reason: x.reason,
-          runId: x.run_id,
-          createdAt: iso(x.created_at),
-        })),
+        transitions: history,
         runs: (runs as RunRow[]).map(toRun),
+        dependsOn,
+        blocks,
+        outcome: outcomeOf(t.state, history, Number(ev.n)),
       };
     });
   }
 
+  /** First dependency of `taskId` that is not accepted yet, if any. */
+  private openDependency(trx: Trx, taskId: string) {
+    return trx
+      .selectFrom('task_dependencies as d')
+      .innerJoin('tasks as t', 't.id', 'd.depends_on_task_id')
+      .select(['t.id', 't.title', 't.state'])
+      .where('d.task_id', '=', taskId)
+      .where('t.state', '!=', 'accepted')
+      .orderBy('d.created_at')
+      .executeTakeFirst();
+  }
+
+  /** ORG-003: work waits for its dependencies. 409 names the task it is waiting for. */
+  private async assertDependenciesAccepted(trx: Trx, taskId: string, to: TaskState) {
+    const open = await this.openDependency(trx, taskId);
+    if (open)
+      throw new DomainError(
+        'conflict',
+        `This task cannot become ${to}: it depends on "${open.title}" (${open.id}), which is ${open.state} and not accepted yet.`,
+        { blockingTaskId: open.id },
+      );
+  }
+
+  /** Edits task content and the reviewer (WORK-002). Accepted or cancelled work is closed. */
+  async updateTask(
+    ctx: Ctx,
+    role: Role,
+    id: string,
+    expected: number,
+    input: In<typeof TaskUpdate>,
+  ) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const cur = await trx.selectFrom('tasks').selectAll().where('id', '=', id).executeTakeFirst();
+      if (!cur) throw notFound();
+      if (cur.version !== expected) throw stale('task', cur.version);
+      if (TERMINAL_TASK_STATES.includes(cur.state))
+        throw new DomainError('conflict', `The task is ${cur.state}; it can no longer be edited.`);
+      if (input.reviewerUserId)
+        await assertActiveMember(trx, input.reviewerUserId, 'reviewerUserId');
+      // Once named, a reviewer is replaced only by themselves or an owner/admin; otherwise anyone
+      // could swap in themselves and accept (WORK-002 reviewer-only acceptance).
+      if (
+        input.reviewerUserId !== undefined &&
+        cur.reviewer_user_id &&
+        input.reviewerUserId !== cur.reviewer_user_id &&
+        cur.reviewer_user_id !== ctx.scope.userId &&
+        role !== 'owner' &&
+        role !== 'admin'
+      )
+        throw new DomainError(
+          'forbidden',
+          'Only the current reviewer or an owner/admin can change the reviewer.',
+        );
+      const changes: Partial<{
+        title: string;
+        description: string;
+        acceptance_criteria: string;
+        reviewer_user_id: string | null;
+      }> = {};
+      if (input.title !== undefined) changes.title = input.title;
+      if (input.description !== undefined) changes.description = input.description;
+      if (input.acceptanceCriteria !== undefined)
+        changes.acceptance_criteria = JSON.stringify(input.acceptanceCriteria);
+      if (input.reviewerUserId !== undefined) changes.reviewer_user_id = input.reviewerUserId;
+      const row = await trx
+        .updateTable('tasks')
+        .set(changes)
+        .where('id', '=', id)
+        .where('version', '=', expected)
+        .returningAll()
+        .executeTakeFirst();
+      if (!row) throw stale('task');
+      await this.audit(
+        trx,
+        ctx,
+        'task.updated',
+        'task',
+        id,
+        {
+          changed: Object.keys(changes),
+          reviewerUserId: row.reviewer_user_id,
+          fromVersion: expected,
+          toVersion: row.version,
+        },
+        'TaskUpdated',
+        { taskId: id, version: row.version },
+      );
+      return toTask(row);
+    });
+  }
+
   /** Human transitions only (accept, rework, retry, cancel...). Agents can never accept (WORK-005). */
-  async transitionTask(ctx: Ctx, id: string, expected: number, to: TaskState, reason: string) {
+  async transitionTask(
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    to: TaskState,
+    reason: string,
+  ): Promise<In<typeof TaskTransitionResult>> {
     return withTenantTx(this.db, ctx.scope, async (trx) => {
       const t = await trx.selectFrom('tasks').selectAll().where('id', '=', id).executeTakeFirst();
       if (!t) throw notFound();
-      if (t.version !== expected)
-        throw new DomainError(
-          'precondition_failed',
-          'The task changed since you loaded it. Reload and retry.',
-          { etag: `"${t.version}"` },
-        );
+      if (t.version !== expected) throw stale('task', t.version);
       if (!canTransition(t.state, to, 'human'))
         throw new DomainError('conflict', `A person cannot move a task from ${t.state} to ${to}.`);
+      if (to === 'ready') await this.assertDependenciesAccepted(trx, id, to);
+      if (to === 'accepted' && t.reviewer_user_id && t.reviewer_user_id !== ctx.scope.userId)
+        throw new DomainError(
+          'forbidden',
+          'Only the assigned reviewer can accept this task (WORK-002).',
+        );
       const row = await trx
         .updateTable('tasks')
         .set({ state: to })
@@ -477,11 +749,7 @@ export class RuntimeService {
         .where('version', '=', expected)
         .returningAll()
         .executeTakeFirst();
-      if (!row)
-        throw new DomainError(
-          'precondition_failed',
-          'The task changed since you loaded it. Reload and retry.',
-        );
+      if (!row) throw stale('task');
       await trx
         .insertInto('task_transitions')
         .values({
@@ -497,17 +765,45 @@ export class RuntimeService {
           correlation_id: ctx.correlationId,
         })
         .execute();
+      // Dependents whose dependencies are now all accepted. Listed, never moved: a person decides.
+      const unblockedDependents =
+        to === 'accepted'
+          ? await trx
+              .selectFrom('task_dependencies as d')
+              .innerJoin('tasks as w', 'w.id', 'd.task_id')
+              .select(['w.id as taskId', 'w.title', 'w.state'])
+              .where('d.depends_on_task_id', '=', id)
+              .where('w.state', 'not in', TERMINAL_TASK_STATES)
+              .where(({ not, exists, selectFrom }) =>
+                not(
+                  exists(
+                    selectFrom('task_dependencies as d2')
+                      .innerJoin('tasks as u', 'u.id', 'd2.depends_on_task_id')
+                      .select('u.id')
+                      .whereRef('d2.task_id', '=', 'w.id')
+                      .where('u.state', '!=', 'accepted'),
+                  ),
+                ),
+              )
+              .orderBy('w.created_at')
+              .execute()
+          : [];
       await this.audit(
         trx,
         ctx,
         `task.${to}`,
         'task',
         id,
-        { from: t.state, to, reason },
+        {
+          from: t.state,
+          to,
+          reason,
+          unblockedDependents: unblockedDependents.map((x) => x.taskId),
+        },
         'TaskTransitioned',
         { taskId: id, from: t.state, to },
       );
-      return toTask(row);
+      return { ...toTask(row), unblockedDependents };
     });
   }
 
@@ -538,6 +834,7 @@ export class RuntimeService {
         'conflict',
         `Only a ready task can be run (this one is ${task.state}).`,
       );
+    await this.assertDependenciesAccepted(trx, taskId, 'running');
     const policy = await this.policyFor(trx, task.company_id);
     if (!policy.allowedModelRoutes.includes(agent.model_route)) {
       throw new DomainError(

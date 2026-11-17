@@ -5,6 +5,7 @@ import {
   HttpCode,
   Inject,
   Param,
+  Patch,
   Post,
   Put,
   Query,
@@ -16,19 +17,21 @@ import type { Kysely, Transaction } from 'kysely';
 import type { z } from 'zod';
 import {
   AgentCreate,
+  AgentUpdate,
   ExecutionPolicyUpdate,
   ListQuery,
   RunEventsQuery,
   RunStart,
   TaskCreate,
   TaskTransitionRequest,
+  TaskUpdate,
 } from '@aicos/contracts';
 import { withTenantTx, type DB as Schema } from '@aicos/database';
 import { CURSORS, DB } from '../tokens.js';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
 import { runIdempotent } from '../common/idempotency.js';
-import { etagFor, send } from '../common/http.js';
+import { etagFor, expectedVersion, send } from '../common/http.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { RuntimeService, type Ctx } from './runtime.service.js';
@@ -117,6 +120,23 @@ export class RuntimeController {
     return this.runtime.getAgent(this.scope(req), uuidParam('agentId', id));
   }
 
+  @Patch('agents/:agentId')
+  @RequireAction('agent.manage')
+  async updateAgent(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('agentId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const agentId = uuidParam('agentId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(AgentUpdate, raw);
+    return send(res, {
+      status: 200,
+      body: await this.runtime.updateAgent(this.ctx(req), agentId, expected, input),
+    });
+  }
+
   @Get('companies/:companyId/execution-policy')
   @RequireAction('run.read')
   async getPolicy(
@@ -190,6 +210,29 @@ export class RuntimeController {
     const t = await this.runtime.getTask(this.scope(req), uuidParam('taskId', id));
     res.setHeader('ETag', etagFor(t.task.version));
     return t;
+  }
+
+  @Patch('tasks/:taskId')
+  @RequireAction('task.write')
+  async updateTask(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('taskId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const taskId = uuidParam('taskId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(TaskUpdate, raw);
+    return send(res, {
+      status: 200,
+      body: await this.runtime.updateTask(
+        this.ctx(req),
+        requireTenant(req).role,
+        taskId,
+        expected,
+        input,
+      ),
+    });
   }
 
   @Post('tasks/:taskId/transitions')

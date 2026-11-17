@@ -8,6 +8,7 @@ import type {
   CatalogSearchResult,
   DataAssetCreate,
   DepartmentCreate,
+  DepartmentUpdate,
   DependencyDeclare,
   InterfaceCreate,
   InterfaceDetail,
@@ -20,6 +21,7 @@ import { contractDigest, validateOpenApi } from '@aicos/application-catalog';
 import { DomainError } from '@aicos/domain';
 import {
   searchCatalog,
+  isCheckViolation,
   isForeignKeyViolation,
   isUniqueViolation,
   withTenantTx,
@@ -28,6 +30,7 @@ import {
 } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
+import { assertActiveMember, cycle } from '../common/members.js';
 import { ImpactService } from '../reuse/impact.service.js';
 import { CapabilityService } from '../reuse/capability.service.js';
 import type { CursorCodec } from '../common/cursor.js';
@@ -127,6 +130,7 @@ export class CatalogService {
     input: In<typeof DepartmentCreate>,
   ) {
     await this.company(trx, companyId);
+    if (input.managerUserId) await assertActiveMember(trx, input.managerUserId, 'managerUserId');
     const row = await guarded(
       () =>
         trx
@@ -136,10 +140,13 @@ export class CatalogService {
             company_id: companyId,
             slug: input.slug,
             name: input.name,
+            parent_department_id: input.parentDepartmentId,
+            manager_user_id: input.managerUserId,
           })
           .returningAll()
           .executeTakeFirstOrThrow(),
       'A department with this slug already exists in the company.',
+      'The parent department was not found in this company.',
     );
     await this.audit(
       trx,
@@ -147,11 +154,83 @@ export class CatalogService {
       'department.created',
       'department',
       row.id,
-      { slug: row.slug },
+      {
+        slug: row.slug,
+        parentDepartmentId: row.parent_department_id,
+        managerUserId: row.manager_user_id,
+      },
       'DepartmentCreated',
       { departmentId: row.id, companyId },
     );
     return toDepartment(row);
+  }
+
+  /** Optimistic update of name, parent (same company, acyclic) and manager (ORG-002). */
+  async updateDepartment(
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    input: In<typeof DepartmentUpdate>,
+  ) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const cur = await trx
+        .selectFrom('departments')
+        .selectAll()
+        .where('id', '=', id)
+        .executeTakeFirst();
+      if (!cur) throw notFound();
+      if (cur.version !== expected)
+        throw new DomainError(
+          'precondition_failed',
+          'The department changed since you loaded it. Reload and retry.',
+          { etag: `"${cur.version}"` },
+        );
+      if (input.managerUserId) await assertActiveMember(trx, input.managerUserId, 'managerUserId');
+      if (input.parentDepartmentId === id) throw cycle('department hierarchy');
+      const changes: {
+        name?: string;
+        parent_department_id?: string | null;
+        manager_user_id?: string | null;
+      } = {};
+      if (input.name !== undefined) changes.name = input.name;
+      if (input.parentDepartmentId !== undefined)
+        changes.parent_department_id = input.parentDepartmentId;
+      if (input.managerUserId !== undefined) changes.manager_user_id = input.managerUserId;
+      let row;
+      try {
+        row = await trx
+          .updateTable('departments')
+          .set(changes)
+          .where('id', '=', id)
+          .where('version', '=', expected)
+          .returningAll()
+          .executeTakeFirst();
+      } catch (e) {
+        if (isCheckViolation(e)) throw cycle('department hierarchy');
+        if (isForeignKeyViolation(e))
+          throw new DomainError(
+            'not_found',
+            'The parent department was not found in this company.',
+          );
+        throw e;
+      }
+      if (!row)
+        throw new DomainError(
+          'precondition_failed',
+          'The department changed since you loaded it. Reload and retry.',
+        );
+      await this.audit(
+        trx,
+        ctx,
+        'department.updated',
+        'department',
+        id,
+        { changed: Object.keys(changes), ...input, fromVersion: expected, toVersion: row.version },
+        'DepartmentUpdated',
+        { departmentId: id, companyId: row.company_id, version: row.version },
+      );
+      return toDepartment(row);
+    });
   }
 
   // ponytail: departments are few per company; unpaginated with a hard cap of 500.

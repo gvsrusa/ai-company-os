@@ -9,3 +9,4 @@ export * from './engineering.js';
 export * from './reuse.js';
 export * from './openapi.js';
 export * from './operations.js';
+export * from './work.js';

@@ -11,7 +11,7 @@ export function must<T>(r: ApiResult<T>): T {
     r.status === 400 &&
     r.problem.code === 'validation_failed' &&
     (r.problem.errors ?? []).every((e) =>
-      /^(tenantId|companyId|projectId|X-Tenant-Id)$/.test(e.path),
+      /^(tenantId|companyId|projectId|objectiveId|X-Tenant-Id)$/.test(e.path),
     ) &&
     (r.problem.errors ?? []).length > 0;
   if (r.status === 404 || badId) notFound();

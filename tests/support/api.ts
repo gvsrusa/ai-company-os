@@ -45,6 +45,7 @@ export interface ApiClient {
   post(path: string, body?: unknown, headers?: Record<string, string>): request.Test;
   patch(path: string, body?: unknown, headers?: Record<string, string>): request.Test;
   put(path: string, body?: unknown, headers?: Record<string, string>): request.Test;
+  delete(path: string, headers?: Record<string, string>): request.Test;
 }
 
 function client(server: Server, token?: string): ApiClient {
@@ -58,6 +59,7 @@ function client(server: Server, token?: string): ApiClient {
     post: (p, b, h) => auth(request(server).post(p), h).send(b as object),
     patch: (p, b, h) => auth(request(server).patch(p), h).send(b as object),
     put: (p, b, h) => auth(request(server).put(p), h).send(b as object),
+    delete: (p, h) => auth(request(server).delete(p), h),
   };
 }
 

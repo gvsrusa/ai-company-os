@@ -5,6 +5,7 @@ import {
   ApplicationPage,
   Company,
   DesignBriefList,
+  ObjectiveList,
   Project,
   TaskPage,
 } from '@aicos/contracts';
@@ -12,6 +13,7 @@ import { VersionStamp, label, when } from '@/components/chrome';
 import { ActionForm } from '@/components/action-form';
 import { createTaskAction } from '@/app/runtime-actions';
 import { createBriefAction } from '@/app/engineering-actions';
+import { linkObjectiveAction } from '@/app/work-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
 
@@ -32,14 +34,18 @@ export default async function ProjectRecord({
       must,
     ),
   ]);
-  const [company, apps] = await Promise.all([
+  const [company, apps, objectives] = await Promise.all([
     api(Company, `/v1/companies/${encodeURIComponent(project.companyId)}`, t).then(must),
     api(
       ApplicationPage,
       `/v1/companies/${encodeURIComponent(project.companyId)}/applications?limit=100`,
       t,
     ).then(must),
+    api(ObjectiveList, `/v1/companies/${encodeURIComponent(project.companyId)}/objectives`, t).then(
+      must,
+    ),
   ]);
+  const objective = objectives.items.find((o) => o.id === project.objectiveId);
   // Repositories of the applications this project owns: the ones its tasks may change.
   const owned = apps.items.filter((a) => a.owningProjectId === projectId);
   const details = await Promise.all(
@@ -73,6 +79,41 @@ export default async function ProjectRecord({
           <p style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{project.description}</p>
         ) : (
           <p className="empty">No description.</p>
+        )}
+      </section>
+
+      <section className="section" aria-labelledby="objective-h">
+        <h2 id="objective-h">Objective</h2>
+        {objective ? (
+          <p>
+            Serves <Link href={`/t/${tenantId}/o/${objective.id}`}>{objective.title}</Link> (
+            {objective.status})
+          </p>
+        ) : (
+          <p className="empty">Not linked to a company objective.</p>
+        )}
+        {write && objectives.items.length > 0 && (
+          <ActionForm
+            id="objective"
+            action={linkObjectiveAction.bind(null, tenantId, projectId, project.version)}
+            submit="Save link"
+            pending="Saving…"
+            fields={[
+              {
+                kind: 'select',
+                name: 'objectiveId',
+                label: 'Objective',
+                defaultValue: project.objectiveId ?? '',
+                options: [
+                  { value: '', label: 'None' },
+                  ...objectives.items.map((o) => ({
+                    value: o.id,
+                    label: `${o.title} (${o.status})`,
+                  })),
+                ],
+              },
+            ]}
+          />
         )}
       </section>
 

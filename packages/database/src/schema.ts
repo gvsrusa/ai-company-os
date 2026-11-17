@@ -46,6 +46,7 @@ export interface ProjectsTable {
   name: string;
   description: Generated<string>;
   status: Generated<ProjectStatus>;
+  objective_id: ColumnType<string | null, string | null | undefined, string | null>;
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
@@ -97,7 +98,28 @@ export interface DepartmentsTable {
   company_id: string;
   slug: string;
   name: string;
+  parent_department_id: ColumnType<string | null, string | null | undefined, string | null>;
+  manager_user_id: ColumnType<string | null, string | null | undefined, string | null>;
+  version: ColumnType<number, never, never>;
   created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export type ObjectiveStatus = 'proposed' | 'active' | 'achieved' | 'abandoned';
+export interface ObjectivesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  title: string;
+  description: Generated<string>;
+  owner_user_id: string;
+  status: Generated<ObjectiveStatus>;
+  /** `date` column. Select it as `target_date::text` (YYYY-MM-DD); pg would build a local Date. */
+  target_date: string | null;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
 }
 
 export interface ProductsTable {
@@ -231,6 +253,7 @@ export interface AgentsTable {
   tenant_id: string;
   company_id: string;
   department_id: string | null;
+  reports_to_agent_id: ColumnType<string | null, string | null | undefined, string | null>;
   slug: string;
   name: string;
   role_title: string;
@@ -271,6 +294,9 @@ export interface TasksTable {
   assignee_agent_id: string | null;
   repository_id: ColumnType<string | null, string | null | undefined, string | null>;
   design_brief_id: ColumnType<string | null, string | null | undefined, string | null>;
+  reviewer_user_id: ColumnType<string | null, string | null | undefined, string | null>;
+  source: Generated<TaskSource>;
+  source_ref: ColumnType<string | null, string | null | undefined, string | null>;
   version: ColumnType<number, never, never>;
   created_by: string;
   created_at: CreatedAt;
@@ -595,6 +621,9 @@ export interface ChangeProposalsTable {
   updated_at: ColumnType<Date, never, never>;
 }
 
+export type TaskSource =
+  'human' | 'capability_request' | 'change_proposal' | 'incident' | 'tracker' | 'blueprint';
+
 export interface TaskDependenciesTable {
   tenant_id: string;
   company_id: string;
@@ -678,6 +707,7 @@ export interface DB {
   outbox_events: OutboxEventsTable;
   idempotency_keys: IdempotencyKeysTable;
   departments: DepartmentsTable;
+  objectives: ObjectivesTable;
   products: ProductsTable;
   applications: ApplicationsTable;
   repositories: RepositoriesTable;

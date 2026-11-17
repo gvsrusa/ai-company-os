@@ -1,14 +1,37 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
-import { AgentList, Project, TaskDetail, TaskEvidence } from '@aicos/contracts';
+import { AgentList, Project, TaskDetail, TaskEvidence, TaskPage } from '@aicos/contracts';
 import { VersionStamp, label, when } from '@/components/chrome';
 import { ActionForm } from '@/components/action-form';
-import { startRunAction, transitionTaskAction } from '@/app/runtime-actions';
+import { personFields, personLabel } from '@/components/person';
+import { startRunAction } from '@/app/runtime-actions';
+import {
+  addDependencyAction,
+  removeDependencyAction,
+  setReviewerAction,
+  transitionTaskAction,
+} from '@/app/work-actions';
 import { refreshPullRequestAction } from '@/app/engineering-actions';
 import { api } from '@/server/api';
-import { canCreateProjects, loadTenant, must } from '@/server/data';
+import { canCreateProjects, loadMe, loadTenant, must } from '@/server/data';
 
 export const dynamic = 'force-dynamic';
+
+const SOURCE_TEXT: Record<string, string> = {
+  human: 'created by a person',
+  capability_request: 'cross-team capability request',
+  change_proposal: 'contract change impact',
+  incident: 'incident',
+  tracker: 'external tracker',
+  blueprint: 'blueprint',
+};
+const OUTCOME_TEXT: Record<string, string> = {
+  open: 'Open: no decision yet',
+  awaiting_review: 'Awaiting review',
+  accepted: 'Accepted',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+};
 
 /** Human transitions the UI offers per state (the API enforces the same rules). */
 const HUMAN_MOVES: Record<string, { to: string; label: string }[]> = {
@@ -41,10 +64,16 @@ export default async function TaskRecord({
 }) {
   const { tenantId, taskId } = await params;
   const t = { tenantId };
-  const [tenant, d] = await Promise.all([
+  const [tenant, d, me] = await Promise.all([
     loadTenant(tenantId),
     api(TaskDetail, `/v1/tasks/${encodeURIComponent(taskId)}`, t).then(must),
+    loadMe(),
   ]);
+  const siblings = must(
+    await api(TaskPage, `/v1/projects/${encodeURIComponent(d.task.projectId)}/tasks?limit=100`, t),
+  ).items.filter((x) => x.id !== taskId && !d.dependsOn.some((dep) => dep.taskId === x.id));
+  const waitingOn = d.dependsOn.filter((x) => x.state !== 'accepted');
+  const reviewerIsOther = d.task.reviewerUserId !== null && d.task.reviewerUserId !== me.id;
   const project = must(
     await api(Project, `/v1/projects/${encodeURIComponent(d.task.projectId)}`, t),
   );
@@ -69,6 +98,21 @@ export default async function TaskRecord({
             State <strong>{label(d.task.state.replace('_', ' '))}</strong>, last changed{' '}
             {when(d.task.updatedAt)}
           </p>
+          <p className="record-meta">
+            Source <strong>{SOURCE_TEXT[d.task.source] ?? d.task.source}</strong>
+            {d.task.sourceRef ? (
+              <>
+                {' '}
+                (<span className="digest">{d.task.sourceRef}</span>)
+              </>
+            ) : null}
+            , created by {personLabel(d.task.createdBy, me)}, reviewer{' '}
+            <strong>
+              {d.task.reviewerUserId
+                ? personLabel(d.task.reviewerUserId, me)
+                : 'anyone who may review'}
+            </strong>
+          </p>
         </div>
         <VersionStamp version={d.task.version} />
       </div>
@@ -77,8 +121,110 @@ export default async function TaskRecord({
         <p className="notice ok">
           An agent finished this task. Its output is unverified until a person checks it against the
           acceptance criteria and accepts it.
+          {reviewerIsOther && ' Only the assigned reviewer can accept it.'}
         </p>
       )}
+      {waitingOn.length > 0 && !['accepted', 'cancelled'].includes(d.task.state) && (
+        <p className="notice">
+          Waiting on{' '}
+          {waitingOn.map((x) => `"${x.title}" (${x.state.replace('_', ' ')})`).join(', ')}. This
+          task cannot become ready or run until those are accepted.
+        </p>
+      )}
+
+      <section className="section" aria-labelledby="outcome-h">
+        <h2 id="outcome-h">Outcome</h2>
+        <p>
+          <strong>{OUTCOME_TEXT[d.outcome.status]}</strong>
+          {d.outcome.decidedAt && d.outcome.decidedBy && (
+            <>
+              {' '}
+              by{' '}
+              {d.outcome.decidedByType === 'agent'
+                ? 'an agent run'
+                : personLabel(d.outcome.decidedBy, me)}{' '}
+              on {when(d.outcome.decidedAt)}: “{d.outcome.reason}”
+            </>
+          )}
+          .{' '}
+          {d.outcome.evidenceCount === 0
+            ? 'No recorded evidence backs this task.'
+            : `${d.outcome.evidenceCount} evidence record${d.outcome.evidenceCount === 1 ? '' : 's'} recorded.`}
+        </p>
+      </section>
+
+      <section className="section" aria-labelledby="deps-h">
+        <h2 id="deps-h">Dependencies</h2>
+        <h3>Waits for</h3>
+        {d.dependsOn.length === 0 ? (
+          <p className="empty">Nothing. This task does not wait on other work.</p>
+        ) : (
+          <ul>
+            {d.dependsOn.map((x) => (
+              <li key={x.taskId}>
+                <Link href={`/t/${tenantId}/task/${x.taskId}`}>{x.title}</Link>:{' '}
+                <span className={`tag state-${x.state}`}>{label(x.state.replace('_', ' '))}</span>,
+                “{x.reason}”
+                {write && (
+                  <ActionForm
+                    id={`undep-${x.taskId}`}
+                    action={removeDependencyAction.bind(null, tenantId, taskId, x.taskId)}
+                    submit="Remove dependency"
+                    pending="Removing…"
+                    fields={[]}
+                  />
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        <h3>Blocks</h3>
+        {d.blocks.length === 0 ? (
+          <p className="empty">No other task waits for this one.</p>
+        ) : (
+          <ul>
+            {d.blocks.map((x) => (
+              <li key={x.taskId}>
+                <Link href={`/t/${tenantId}/task/${x.taskId}`}>{x.title}</Link>:{' '}
+                <span className={`tag state-${x.state}`}>{label(x.state.replace('_', ' '))}</span>,
+                “{x.reason}”
+              </li>
+            ))}
+          </ul>
+        )}
+        {write && siblings.length > 0 && !['accepted', 'cancelled'].includes(d.task.state) && (
+          <details>
+            <summary>Add a dependency</summary>
+            <div style={{ marginTop: '1rem' }}>
+              <ActionForm
+                id="dep"
+                action={addDependencyAction.bind(null, tenantId, taskId)}
+                idempotencyKey={randomUUID()}
+                submit="Add dependency"
+                pending="Adding…"
+                fields={[
+                  {
+                    kind: 'select',
+                    name: 'dependsOnTaskId',
+                    label: 'Waits for',
+                    options: siblings.map((x) => ({
+                      value: x.id,
+                      label: `${x.title} (${x.state.replace('_', ' ')})`,
+                    })),
+                  },
+                  {
+                    kind: 'text',
+                    name: 'reason',
+                    label: 'Why',
+                    required: true,
+                    maxLength: 500,
+                  },
+                ]}
+              />
+            </div>
+          </details>
+        )}
+      </section>
 
       <div className="grid-2">
         <section className="section" aria-labelledby="desc-h">
@@ -170,6 +316,25 @@ export default async function TaskRecord({
                 maxLength: 2000,
               },
             ]}
+          />
+        </section>
+      )}
+
+      {write && !['accepted', 'cancelled'].includes(d.task.state) && (
+        <section className="section" aria-labelledby="reviewer-h">
+          <h2 id="reviewer-h">Reviewer</h2>
+          <p className="hint">
+            When a reviewer is named, only that person can accept the task. Once named, only the
+            reviewer or an owner/admin can hand the review to someone else.
+          </p>
+          <ActionForm
+            id="reviewer"
+            action={setReviewerAction.bind(null, tenantId, taskId, d.task.version)}
+            submit="Save reviewer"
+            pending="Saving…"
+            fields={personFields('reviewerUserId', 'Reviewer', me, d.task.reviewerUserId, {
+              noneLabel: 'No named reviewer',
+            })}
           />
         </section>
       )}

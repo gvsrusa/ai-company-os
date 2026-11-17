@@ -94,10 +94,16 @@ describe('change impact and release gate (LIF-006, NFR-012)', () => {
       owningProjectId: p.analyticsProject,
     });
     expect(c.migrationTaskId).toBeTruthy();
-    const t = await db.su.query(`SELECT project_id, state FROM tasks WHERE id = $1`, [
-      c.migrationTaskId,
-    ]);
-    expect(t.rows[0]).toEqual({ project_id: p.analyticsProject, state: 'proposed' });
+    const t = await db.su.query(
+      `SELECT project_id, state, source, source_ref FROM tasks WHERE id = $1`,
+      [c.migrationTaskId],
+    );
+    expect(t.rows[0]).toEqual({
+      project_id: p.analyticsProject,
+      state: 'proposed',
+      source: 'change_proposal',
+      source_ref: proposal.id,
+    });
     expect(proposal.coverageNote).toMatch(/Only registered consumers are known/);
     expect(proposal.status).toBe('pending_review');
   });
@@ -523,14 +529,25 @@ describe('capability requests (CAP-001..011)', () => {
     cr = CapabilityRequest.parse((await act(alice, 'accept').expect(200)).body);
     expect(cr.state).toBe('accepted');
     expect(cr.providerTaskId).toBeTruthy();
-    const pt = await db.su.query(`SELECT project_id FROM tasks WHERE id = $1`, [cr.providerTaskId]);
-    expect(pt.rows[0].project_id).toBe(p.commerceProject);
+    const pt = await db.su.query(`SELECT project_id, source, source_ref FROM tasks WHERE id = $1`, [
+      cr.providerTaskId,
+    ]);
+    expect(pt.rows[0]).toEqual({
+      project_id: p.commerceProject,
+      source: 'capability_request',
+      source_ref: cr.id,
+    });
     const dep = await db.su.query(
       `SELECT 1 FROM task_dependencies WHERE task_id = $1 AND depends_on_task_id = $2`,
       [blocked, cr.providerTaskId],
     );
     expect(dep.rowCount).toBe(1);
     expect(await taskState(blocked)).toBe('blocked');
+    // The edge belongs to the request (CAP-005): it is released by delivery, not removed by hand.
+    const del = await dave
+      .delete(`/v1/tasks/${blocked}/dependencies/${cr.providerTaskId}`, h)
+      .expect(409);
+    expect(del.body.detail).toMatch(/capability request/);
   });
 
   it('delivery needs a published provider version and evidence, and releases the consumer task', async () => {

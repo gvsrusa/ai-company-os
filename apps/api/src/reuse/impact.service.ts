@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Kysely, Selectable, Transaction } from 'kysely';
 import type { z } from 'zod';
@@ -121,6 +121,8 @@ export class ImpactService {
         .where('e.provenance', '!=', 'inferred_candidate')
         .execute();
       const breakingish = diff.compatibility !== 'compatible';
+      // Known up front so migration tasks can name the proposal they come from (WORK-002).
+      const proposalId = randomUUID();
       const consumers = [];
       for (const e of edges) {
         let migrationTaskId: string | null = null;
@@ -141,6 +143,8 @@ export class ImpactService {
                 'Consumer contract tests pass against the candidate contract',
               ]),
               assignee_agent_id: null,
+              source: 'change_proposal',
+              source_ref: proposalId,
               created_by: ctx.scope.userId,
             })
             .returning('id')
@@ -185,6 +189,7 @@ export class ImpactService {
       const p = await trx
         .insertInto('change_proposals')
         .values({
+          id: proposalId,
           tenant_id: ctx.scope.tenantId,
           company_id: iface.company_id,
           interface_id: interfaceId,

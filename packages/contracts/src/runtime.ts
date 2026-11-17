@@ -29,10 +29,31 @@ export const AgentCreate = z
   })
   .strict()
   .meta({ id: 'AgentCreate' });
+export const AgentStatus = z.enum(['active', 'paused', 'retired']);
+/** Persistent employee configuration (RUN-001). Each change bumps the version; runs keep theirs. */
+export const AgentUpdate = z
+  .object({
+    name: DisplayName.optional(),
+    roleTitle: DisplayName.optional(),
+    instructions: z.string().trim().min(1).max(20000).optional(),
+    allowedTools: z.array(ToolName).max(10).optional(),
+    modelRoute: ModelRoute.optional(),
+    /** `retired` is terminal. */
+    status: AgentStatus.optional(),
+    departmentId: Uuid.nullable().optional(),
+    reportsToAgentId: Uuid.nullable().optional(),
+  })
+  .strict()
+  .refine((v) => Object.values(v).some((x) => x !== undefined), {
+    message: 'at least one field is required',
+  })
+  .meta({ id: 'AgentUpdate' });
 export const Agent = z
   .object({
     id: Uuid,
     companyId: Uuid,
+    departmentId: Uuid.nullable(),
+    reportsToAgentId: Uuid.nullable(),
     slug: Slug,
     name: z.string(),
     roleTitle: z.string(),
@@ -40,7 +61,7 @@ export const Agent = z
     instructionsDigest: z.string(),
     allowedTools: z.array(z.string()),
     modelRoute: z.string(),
-    status: z.enum(['active', 'paused', 'retired']),
+    status: AgentStatus,
     version: Version,
     createdAt: Timestamp,
   })
@@ -81,9 +102,32 @@ export const TaskCreate = z
     repositoryId: Uuid.nullable().default(null),
     /** Design brief the task explores or implements (DES-008 link). */
     designBriefId: Uuid.nullable().default(null),
+    /** Person who must accept the work (WORK-002): an active tenant member. */
+    reviewerUserId: Uuid.nullable().default(null),
   })
   .strict()
   .meta({ id: 'TaskCreate' });
+export const TaskUpdate = z
+  .object({
+    title: z.string().trim().min(1).max(300).optional(),
+    description: z.string().trim().max(10000).optional(),
+    acceptanceCriteria: z.array(z.string().trim().min(1).max(500)).max(20).optional(),
+    reviewerUserId: Uuid.nullable().optional(),
+  })
+  .strict()
+  .refine((v) => Object.values(v).some((x) => x !== undefined), {
+    message: 'at least one field is required',
+  })
+  .meta({ id: 'TaskUpdate' });
+/** Where a work item came from (WORK-002). */
+export const TaskSource = z.enum([
+  'human',
+  'capability_request',
+  'change_proposal',
+  'incident',
+  'tracker',
+  'blueprint',
+]);
 export const Task = z
   .object({
     id: Uuid,
@@ -96,6 +140,11 @@ export const Task = z
     assigneeAgentId: Uuid.nullable(),
     repositoryId: Uuid.nullable(),
     designBriefId: Uuid.nullable(),
+    reviewerUserId: Uuid.nullable(),
+    source: TaskSource,
+    /** Originating record (capability request, change proposal, incident, tracker key...). */
+    sourceRef: z.string().nullable(),
+    createdBy: Uuid,
     version: Version,
     createdAt: Timestamp,
     updatedAt: Timestamp,
@@ -184,7 +233,47 @@ export const RunEventsQuery = z
   .object({ after: z.coerce.number().int().min(-1).default(-1) })
   .strict();
 
+/** One edge of the dependency graph, seen from the task being read. */
+export const TaskLink = z
+  .object({ taskId: Uuid, title: z.string(), state: TaskState, reason: z.string() })
+  .strict()
+  .meta({ id: 'TaskLink' });
+/**
+ * Outcome (WORK-002), derived from the last transition and recorded evidence. `accepted` is
+ * a human decision; evidenceCount says how much recorded evidence backs it.
+ */
+export const TaskOutcome = z
+  .object({
+    status: z.enum(['open', 'awaiting_review', 'accepted', 'failed', 'cancelled']),
+    decidedBy: Uuid.nullable(),
+    decidedByType: z.enum(['human', 'agent', 'service']).nullable(),
+    decidedAt: Timestamp.nullable(),
+    reason: z.string().nullable(),
+    evidenceCount: z.number().int().nonnegative(),
+  })
+  .strict()
+  .meta({ id: 'TaskOutcome' });
 export const TaskDetail = z
-  .object({ task: Task, transitions: z.array(TaskTransition), runs: z.array(AgentRun) })
+  .object({
+    task: Task,
+    transitions: z.array(TaskTransition),
+    runs: z.array(AgentRun),
+    /** Tasks this one waits for. */
+    dependsOn: z.array(TaskLink),
+    /** Tasks waiting for this one. */
+    blocks: z.array(TaskLink),
+    outcome: TaskOutcome,
+  })
   .strict()
   .meta({ id: 'TaskDetail' });
+/**
+ * Transition result. After an acceptance, `unblockedDependents` lists the dependents whose
+ * dependencies are now all accepted. They are not moved automatically; a person moves them.
+ */
+export const TaskTransitionResult = Task.extend({
+  unblockedDependents: z.array(
+    z.object({ taskId: Uuid, title: z.string(), state: TaskState }).strict(),
+  ),
+})
+  .strict()
+  .meta({ id: 'TaskTransitionResult' });

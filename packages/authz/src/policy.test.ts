@@ -10,6 +10,8 @@ const expected: Record<Role, Action[]> = {
     'company.read',
     'project.read',
     'project.create',
+    'project.update',
+    'objective.write',
     'catalog.read',
     'catalog.write',
     'task.write',

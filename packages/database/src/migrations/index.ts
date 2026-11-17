@@ -7,6 +7,7 @@ import * as m0005 from './0005_engineering.js';
 import * as m0006 from './0006_invitations.js';
 import * as m0007 from './0007_reuse.js';
 import * as m0008 from './0008_operations.js';
+import * as m0009 from './0009_work.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -18,4 +19,5 @@ export const migrations: Record<string, Migration> = {
   '0006_invitations': m0006,
   '0007_reuse': m0007,
   '0008_operations': m0008,
+  '0009_work': m0009,
 };

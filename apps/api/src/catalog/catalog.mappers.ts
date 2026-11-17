@@ -29,7 +29,11 @@ export const toDepartment = (r: Selectable<DepartmentsTable>): z.infer<typeof De
   companyId: r.company_id,
   slug: r.slug,
   name: r.name,
+  parentDepartmentId: r.parent_department_id,
+  managerUserId: r.manager_user_id,
+  version: r.version,
   createdAt: iso(r.created_at),
+  updatedAt: iso(r.updated_at),
 });
 
 export const toProduct = (r: Selectable<ProductsTable>): z.infer<typeof Product> => ({

@@ -447,6 +447,8 @@ export class CapabilityService {
                 description: `Requested by another team.\n\nOutcome: ${r.requested_outcome}\n\nGap: ${r.gap_evidence}`,
                 acceptance_criteria: JSON.stringify(r.acceptance_criteria),
                 assignee_agent_id: null,
+                source: 'capability_request',
+                source_ref: r.id,
                 created_by: ctx.scope.userId,
               })
               .returning('id')
@@ -593,10 +595,12 @@ export class CapabilityService {
       if (r.provider_task_id) {
         const pt = await trx
           .selectFrom('tasks')
-          .select('state')
+          .select(['state', 'reviewer_user_id'])
           .where('id', '=', r.provider_task_id)
           .executeTakeFirst();
-        if (pt?.state === 'in_review')
+        // A named reviewer accepts the provider task themselves (WORK-002); nobody accepts for them.
+        const reviewerOk = !pt?.reviewer_user_id || pt.reviewer_user_id === ctx.scope.userId;
+        if (pt?.state === 'in_review' && reviewerOk)
           await this.setTask(
             trx,
             ctx,

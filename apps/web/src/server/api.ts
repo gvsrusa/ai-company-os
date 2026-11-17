@@ -10,7 +10,7 @@ export type ApiResult<T> =
   { ok: true; status: number; data: T } | { ok: false; status: number; problem: Problem };
 
 export interface ApiOptions {
-  method?: 'GET' | 'POST' | 'PATCH' | 'PUT';
+  method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   body?: unknown;
   tenantId?: string;
   ifMatch?: number;
@@ -65,7 +65,8 @@ export async function api<S extends z.ZodType>(
     cache: 'no-store',
   });
   if (res.status === 401) return loginRedirect();
-  const json: unknown = await res.json().catch(() => null);
+  // 204 No Content parses as null (callers pass a schema that accepts it).
+  const json: unknown = res.status === 204 ? null : await res.json().catch(() => null);
   if (res.ok) return { ok: true, status: res.status, data: schema.parse(json) };
   const problem = Problem.safeParse(json);
   if (problem.success) return { ok: false, status: res.status, problem: problem.data };

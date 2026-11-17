@@ -10,10 +10,26 @@ export const ProjectCreate = z
     name: DisplayName,
     description: z.string().trim().max(2000).default(''),
     status: ProjectStatus.default('active'),
+    /** Objective this project serves (same company). */
+    objectiveId: Uuid.nullable().default(null),
   })
   .strict()
   .meta({ id: 'ProjectCreate' });
 export type ProjectCreate = z.infer<typeof ProjectCreate>;
+
+export const ProjectUpdate = z
+  .object({
+    name: DisplayName.optional(),
+    description: z.string().trim().max(2000).optional(),
+    status: ProjectStatus.optional(),
+    objectiveId: Uuid.nullable().optional(),
+  })
+  .strict()
+  .refine((v) => Object.values(v).some((x) => x !== undefined), {
+    message: 'at least one of name, description, status, objectiveId is required',
+  })
+  .meta({ id: 'ProjectUpdate' });
+export type ProjectUpdate = z.infer<typeof ProjectUpdate>;
 
 export const Project = z
   .object({
@@ -24,6 +40,7 @@ export const Project = z
     name: z.string(),
     description: z.string(),
     status: ProjectStatus,
+    objectiveId: Uuid.nullable(),
     version: Version,
     createdAt: Timestamp,
     updatedAt: Timestamp,

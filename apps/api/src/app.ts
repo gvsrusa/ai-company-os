@@ -38,6 +38,8 @@ import { ImpactService } from './reuse/impact.service.js';
 import { CapabilityService } from './reuse/capability.service.js';
 import { OperationsController } from './operations/operations.controller.js';
 import { OperationsService } from './operations/operations.service.js';
+import { WorkController } from './work/work.controller.js';
+import { WorkService } from './work/work.service.js';
 import { Client, Connection } from '@temporalio/client';
 
 export interface AppDeps {
@@ -105,6 +107,7 @@ function appModule(deps: AppDeps) {
       ReuseController,
       ServiceJwksController,
       OperationsController,
+      WorkController,
     ],
     providers: [
       { provide: ENV, useValue: deps.env },
@@ -118,6 +121,7 @@ function appModule(deps: AppDeps) {
       },
       CompaniesService,
       ProjectsService,
+      WorkService,
       CatalogService,
       RuntimeService,
       DesignService,

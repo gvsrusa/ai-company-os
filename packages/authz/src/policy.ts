@@ -7,6 +7,10 @@ export const ACTIONS = [
   'company.update',
   'project.create',
   'project.read',
+  /** Edit a project (name, status, objective link). */
+  'project.update',
+  /** Create and edit company objectives (ORG-003). */
+  'objective.write',
   'catalog.read',
   'catalog.write',
   'agent.manage',
@@ -29,7 +33,7 @@ export type Action = (typeof ACTIONS)[number];
 /**
  * Role matrix. Deny by default: anything not listed is refused.
  * owner/admin: everything, including agent identities and the execution policy.
- * member: read, register catalog entries, create/review tasks and start runs.
+ * member: read, register catalog entries, plan objectives/projects, create/review tasks, start runs.
  * auditor: read-only.
  * Job titles grant nothing (SAD §5.2); only the verified tenant membership role is evaluated.
  */
@@ -41,6 +45,8 @@ const MATRIX: Readonly<Record<Role, ReadonlySet<Action>>> = {
     'company.read',
     'project.read',
     'project.create',
+    'project.update',
+    'objective.write',
     'catalog.read',
     'catalog.write',
     'task.write',

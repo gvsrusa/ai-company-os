@@ -14,11 +14,39 @@ export const Provenance = z.enum([
 export const VerificationStatus = z.enum(['unverified', 'verified', 'stale', 'unreachable']);
 
 export const DepartmentCreate = z
-  .object({ slug: Slug, name: DisplayName })
+  .object({
+    slug: Slug,
+    name: DisplayName,
+    /** Parent department in the same company (ORG-002 hierarchy). */
+    parentDepartmentId: Uuid.nullable().default(null),
+    /** Manager: an active member of the tenant. */
+    managerUserId: Uuid.nullable().default(null),
+  })
   .strict()
   .meta({ id: 'DepartmentCreate' });
+export const DepartmentUpdate = z
+  .object({
+    name: DisplayName.optional(),
+    parentDepartmentId: Uuid.nullable().optional(),
+    managerUserId: Uuid.nullable().optional(),
+  })
+  .strict()
+  .refine((v) => Object.values(v).some((x) => x !== undefined), {
+    message: 'at least one of name, parentDepartmentId, managerUserId is required',
+  })
+  .meta({ id: 'DepartmentUpdate' });
 export const Department = z
-  .object({ id: Uuid, companyId: Uuid, slug: Slug, name: z.string(), createdAt: Timestamp })
+  .object({
+    id: Uuid,
+    companyId: Uuid,
+    slug: Slug,
+    name: z.string(),
+    parentDepartmentId: Uuid.nullable(),
+    managerUserId: Uuid.nullable(),
+    version: Version,
+    createdAt: Timestamp,
+    updatedAt: Timestamp,
+  })
   .strict()
   .meta({ id: 'Department' });
 export const DepartmentList = z
