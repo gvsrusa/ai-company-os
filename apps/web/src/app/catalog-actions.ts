@@ -118,6 +118,7 @@ export async function createInterfaceAction(
     name: text(fd, 'name'),
     description: text(fd, 'description'),
     classification: text(fd, 'classification') || 'internal',
+    protocol: text(fd, 'protocol') || 'openapi',
   };
   const r = await post(
     Interface,
@@ -171,7 +172,7 @@ export async function publishVersionAction(
     contract = JSON.parse(raw);
   } catch {
     return {
-      error: 'The contract is not valid JSON. Paste an OpenAPI 3.x document in JSON format.',
+      error: 'The contract is not valid JSON. Paste the contract document in JSON format.',
       fieldErrors: { contract: 'not valid JSON' },
       values: values(fd),
     };

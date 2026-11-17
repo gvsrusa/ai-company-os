@@ -1,0 +1,283 @@
+import { describe, expect, it } from 'vitest';
+import {
+  affectedOperations,
+  diffAsyncApi,
+  diffEventSchemas,
+  diffForProtocol,
+  EVENT_DIFF_RULES_VERSION,
+} from './index.js';
+import { asyncApi2, asyncApi3, orderCreatedEvent } from './test-fixtures.js';
+
+type Async = ReturnType<typeof asyncApi3>;
+type Event = ReturnType<typeof orderCreatedEvent>;
+const asyncWith = (fn: (d: Async) => void) => {
+  const d = asyncApi3();
+  fn(d);
+  return d;
+};
+const eventWith = (fn: (d: Event) => void) => {
+  const d = orderCreatedEvent();
+  fn(d);
+  return d;
+};
+const props = (d: Async) => d.components.schemas.Order.properties as Record<string, unknown>;
+const payment = (d: Async) =>
+  d.channels.paymentRequested.messages.PaymentRequested.payload as {
+    required: string[];
+    properties: Record<string, { type?: string; enum?: string[] }>;
+  };
+const rules = (r: ReturnType<typeof diffAsyncApi>) => r.findings.map((f) => f.rule);
+
+describe('event schema diff aicos-event-diff@1 (LIF-011)', () => {
+  it('identical contracts are compatible', () => {
+    expect(diffAsyncApi(asyncApi3(), asyncApi3())).toEqual({
+      compatibility: 'compatible',
+      findings: [],
+      rulesVersion: EVENT_DIFF_RULES_VERSION,
+    });
+    expect(diffEventSchemas(orderCreatedEvent(), orderCreatedEvent()).compatibility).toBe(
+      'compatible',
+    );
+  });
+
+  it('removing a field consumers read is breaking', () => {
+    const r = diffEventSchemas(
+      orderCreatedEvent(),
+      eventWith((d) => {
+        delete (d.properties as Partial<Event['properties']>).totalCents;
+        d.required = ['id', 'status'];
+      }),
+    );
+    expect(r.compatibility).toBe('breaking');
+    expect(r.findings).toContainEqual(
+      expect.objectContaining({
+        rule: 'event-field-removed',
+        location: 'EVENT orders.order-created payload.totalCents',
+      }),
+    );
+  });
+
+  it('changing a field type is breaking (through local $refs too)', () => {
+    const r = diffEventSchemas(
+      orderCreatedEvent(),
+      eventWith((d) => {
+        d.$defs.Customer.properties.id = { type: 'integer' } as never;
+      }),
+    );
+    expect(r.compatibility).toBe('breaking');
+    expect(r.findings[0]).toMatchObject({
+      rule: 'event-field-type-changed',
+      location: 'EVENT orders.order-created payload.customer.id',
+    });
+  });
+
+  it('a field no longer guaranteed is breaking', () => {
+    const r = diffEventSchemas(
+      orderCreatedEvent(),
+      eventWith((d) => {
+        d.required = ['id', 'status'];
+      }),
+    );
+    expect(rules(r)).toEqual(['event-field-optional']);
+    expect(r.compatibility).toBe('breaking');
+  });
+
+  it('a new required field the producer must send is compatible for consumers', () => {
+    const r = diffEventSchemas(
+      orderCreatedEvent(),
+      eventWith((d) => {
+        (d.properties as Record<string, unknown>).currency = { type: 'string' };
+        d.required = [...d.required, 'currency'];
+        (d.properties as Record<string, unknown>).note = { type: 'string' };
+      }),
+    );
+    expect(r.compatibility).toBe('compatible');
+    expect(rules(r)).toEqual(['event-required-field-added', 'event-field-added']);
+  });
+
+  it('an enum widening is potentially breaking; a narrowing is compatible for readers', () => {
+    const wider = diffEventSchemas(
+      orderCreatedEvent(),
+      eventWith((d) => {
+        d.properties.status.enum = ['open', 'paid', 'refunded'];
+      }),
+    );
+    expect(wider.compatibility).toBe('potentially_breaking');
+    expect(wider.findings[0]).toMatchObject({ rule: 'event-enum-widened' });
+    const unrestricted = diffEventSchemas(
+      orderCreatedEvent(),
+      eventWith((d) => {
+        delete (d.properties.status as { enum?: string[] }).enum;
+      }),
+    );
+    expect(unrestricted.compatibility).toBe('potentially_breaking');
+    expect(
+      diffEventSchemas(
+        orderCreatedEvent(),
+        eventWith((d) => {
+          d.properties.status.enum = ['open'];
+        }),
+      ).compatibility,
+    ).toBe('compatible');
+  });
+
+  it('composed or unknown constructs that change are unknown', () => {
+    const r = diffEventSchemas(
+      orderCreatedEvent(),
+      eventWith((d) => {
+        (d.properties as Record<string, unknown>).customer = {
+          oneOf: [{ $ref: '#/$defs/Customer' }, { type: 'null' }],
+        };
+      }),
+    );
+    expect(r.compatibility).toBe('unknown');
+    expect(rules(r)).toEqual(['event-composed-schema-changed']);
+    const cond = diffEventSchemas(
+      orderCreatedEvent(),
+      eventWith((d) => {
+        (d as Record<string, unknown>).if = { properties: { status: { const: 'paid' } } };
+      }),
+    );
+    expect(cond.compatibility).toBe('unknown');
+    expect(diffEventSchemas([], orderCreatedEvent()).compatibility).toBe('unknown');
+  });
+
+  it('renaming the event removes the granted operation (breaking)', () => {
+    const r = diffEventSchemas(
+      orderCreatedEvent(),
+      eventWith((d) => {
+        d.title = 'orders.placed';
+      }),
+    );
+    expect(r.findings.map((f) => [f.rule, f.location])).toEqual([
+      ['operation-removed', 'EVENT orders.order-created'],
+      ['operation-added', 'EVENT orders.placed'],
+    ]);
+  });
+
+  describe('AsyncAPI operations', () => {
+    it('removing a SEND operation or one of its messages is breaking; adding one is info', () => {
+      const r = diffAsyncApi(
+        asyncApi3(),
+        asyncWith((d) => {
+          delete (d.operations as Partial<Async['operations']>).publishOrderCreated;
+          (d.operations as Record<string, unknown>).sendShipped = {
+            action: 'send',
+            channel: { $ref: '#/channels/orderCreated' },
+            messages: [],
+          };
+        }),
+      );
+      // The channel is still sent on (with no messages), so the message disappeared.
+      expect(r.findings.map((f) => [f.rule, f.location])).toEqual([
+        ['event-message-removed', 'SEND orders.created OrderCreated'],
+      ]);
+      const gone = diffAsyncApi(
+        asyncApi3(),
+        asyncWith((d) => {
+          delete (d.operations as Partial<Async['operations']>).publishOrderCreated;
+        }),
+      );
+      expect(gone.findings).toEqual([
+        expect.objectContaining({ rule: 'operation-removed', location: 'SEND orders.created' }),
+      ]);
+    });
+
+    it('a field removed from a sent message is breaking; a new message on the channel is potentially breaking', () => {
+      const r = diffAsyncApi(
+        asyncApi3(),
+        asyncWith((d) => {
+          delete props(d).totalCents;
+          d.components.schemas.Order.required = ['id', 'status'];
+        }),
+      );
+      expect(r.findings).toContainEqual(
+        expect.objectContaining({
+          rule: 'event-field-removed',
+          location: 'SEND orders.created OrderCreated.totalCents',
+        }),
+      );
+      const added = diffAsyncApi(
+        asyncApi3(),
+        asyncWith((d) => {
+          (d.channels.orderCreated.messages as Record<string, unknown>).OrderAmended = {
+            payload: { type: 'object' },
+          };
+        }),
+      );
+      expect(added.compatibility).toBe('potentially_breaking');
+      expect(rules(added)).toEqual(['event-message-added']);
+    });
+
+    it('changing additionalProperties on a sent payload is unknown', () => {
+      const r = diffAsyncApi(
+        asyncApi3(),
+        asyncWith((d) => {
+          (d.components.schemas.Order as Record<string, unknown>).additionalProperties = true;
+        }),
+      );
+      expect(r.compatibility).toBe('unknown');
+    });
+
+    it('for RECEIVE operations consumers are senders: new required fields and narrowed enums break them', () => {
+      const required = diffAsyncApi(
+        asyncApi3(),
+        asyncWith((d) => {
+          payment(d).properties.currency = { type: 'string' };
+          payment(d).required.push('currency');
+        }),
+      );
+      expect(required.findings).toEqual([
+        expect.objectContaining({
+          severity: 'breaking',
+          rule: 'event-field-required',
+          location: 'RECEIVE payments.requested PaymentRequested.currency',
+        }),
+      ]);
+      const narrowed = diffAsyncApi(
+        asyncApi3(),
+        asyncWith((d) => {
+          payment(d).properties.method!.enum = ['card'];
+        }),
+      );
+      expect(rules(narrowed)).toEqual(['event-enum-narrowed']);
+      expect(narrowed.compatibility).toBe('breaking');
+      const widened = diffAsyncApi(
+        asyncApi3(),
+        asyncWith((d) => {
+          payment(d).properties.method!.enum = ['card', 'invoice', 'wallet'];
+          payment(d).required = ['orderId'];
+        }),
+      );
+      expect(widened.compatibility).toBe('compatible');
+    });
+
+    it('2.x documents diff by the same rules', () => {
+      const d = asyncApi2();
+      delete (d.components.messages.OrderCreated.payload.properties as Record<string, unknown>)
+        .totalCents;
+      const r = diffAsyncApi(asyncApi2(), d);
+      expect(r.findings).toEqual([
+        expect.objectContaining({
+          rule: 'event-field-removed',
+          location: 'SEND orders.created OrderCreated.totalCents',
+        }),
+      ]);
+    });
+  });
+
+  it('dispatches by protocol and names the operations a change affects', () => {
+    const r = diffForProtocol(
+      'asyncapi',
+      asyncApi3(),
+      asyncWith((d) => {
+        delete props(d).totalCents;
+      }),
+    );
+    expect(r.rulesVersion).toBe('aicos-event-diff@1');
+    expect(
+      affectedOperations(r.findings, ['SEND orders.created', 'RECEIVE payments.requested']),
+    ).toEqual(['SEND orders.created']);
+    expect(diffForProtocol('openapi', {}, {}).rulesVersion).toBe('aicos-openapi-diff@1');
+  });
+});

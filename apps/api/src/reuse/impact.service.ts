@@ -1,23 +1,35 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import type { Kysely, Selectable, Transaction } from 'kysely';
+import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type {
   ChangeProposal,
   ChangeProposalCreate,
   ChangeProposalDecision,
+  ChangeSimulation,
+  ChangeSimulationRequest,
+  EnvironmentConsumers,
 } from '@aicos/contracts';
-import { contractDigest, diffContracts, validateOpenApi } from '@aicos/application-catalog';
+import {
+  affectedOperations,
+  contractDigest,
+  diffForProtocol,
+  PROTOCOL_LABEL,
+  validateContract,
+  type DiffResult,
+} from '@aicos/application-catalog';
 import { DomainError } from '@aicos/domain';
 import {
   withTenantTx,
   type ChangeProposalsTable,
   type DB as Schema,
+  type InterfacesTable,
   type TenantScope,
 } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
 import { AssetGraphService } from '../knowledge/asset-graph.service.js';
+import { PROVIDER_OPEN_STATES } from './capability.service.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -26,6 +38,28 @@ export interface Ctx {
   correlationId: string;
 }
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
+
+const ENV_ORDER = ['development', 'staging', 'production'];
+/** Direct consumers grouped by the environment of their dependency (LIF-011). */
+export function consumersByEnvironment(
+  consumers: { edgeId: string; consumerApplicationId: string; environment: string }[],
+): In<typeof EnvironmentConsumers>[] {
+  const out = new Map<string, In<typeof EnvironmentConsumers>>();
+  for (const c of consumers) {
+    const e = out.get(c.environment) ?? {
+      environment: c.environment,
+      consumerApplicationIds: [],
+      edgeIds: [],
+    };
+    if (!e.consumerApplicationIds.includes(c.consumerApplicationId))
+      e.consumerApplicationIds.push(c.consumerApplicationId);
+    e.edgeIds.push(c.edgeId);
+    out.set(c.environment, e);
+  }
+  return [...out.values()].sort(
+    (a, b) => ENV_ORDER.indexOf(a.environment) - ENV_ORDER.indexOf(b.environment),
+  );
+}
 
 /** Never "safe": the catalog can only speak for consumers that were registered (SAD §13.3). */
 export const COVERAGE_NOTE =
@@ -37,6 +71,19 @@ export const COVERAGE_NOTE =
  * projects, and records a proposal that must be approved by someone other than the proposer
  * before a breaking or unknown change can be published.
  */
+function requiredChecks(diff: DiffResult): string[] {
+  const breakingish = diff.compatibility !== 'compatible';
+  return [
+    ...(breakingish
+      ? ['Consumer contract tests for every known consumer pass against the candidate']
+      : []),
+    ...(diff.compatibility === 'unknown'
+      ? ['Manual compatibility review of the changes the rules could not decide']
+      : []),
+    'Provider tests pass for the candidate',
+  ];
+}
+
 @Injectable()
 export class ImpactService {
   constructor(
@@ -65,6 +112,7 @@ export class ImpactService {
       findings: p.findings,
       rulesVersion: p.rules_version,
       knownConsumers: p.known_consumers,
+      consumersByEnvironment: consumersByEnvironment(p.known_consumers),
       indirectConsumers: p.indirect_consumers,
       coverageNote: p.coverage_note,
       requiredChecks: p.required_checks,
@@ -78,53 +126,83 @@ export class ImpactService {
     };
   }
 
+  /** Validates a candidate under the interface's protocol (ADR-0044). */
+  private async validated(iface: Selectable<InterfacesTable>, contract: unknown) {
+    const check = await validateContract(iface.protocol, contract);
+    if (!check.ok)
+      throw new DomainError(
+        'validation_failed',
+        `The candidate is not a valid, self-contained ${PROTOCOL_LABEL[iface.protocol]}.`,
+        { errors: check.errors.map((message) => ({ path: 'contract', message })) },
+      );
+    return check;
+  }
+
+  /**
+   * What a candidate changes versus the latest version, and who consumes the interface: shared
+   * by proposals (which then record it) and simulations (which only return it). Reads only.
+   */
+  private async analyse(trx: Trx, interfaceId: string, contract: unknown) {
+    const iface = await trx
+      .selectFrom('interfaces')
+      .selectAll()
+      .where('id', '=', interfaceId)
+      .executeTakeFirst();
+    if (!iface) throw notFound();
+    await this.validated(iface, contract);
+    const baseline = await trx
+      .selectFrom('interface_versions')
+      .selectAll()
+      .where('interface_id', '=', interfaceId)
+      .orderBy('published_at', 'desc')
+      .executeTakeFirst();
+    if (!baseline)
+      throw new DomainError('conflict', 'Publish a first version before proposing changes.');
+    const diff = diffForProtocol(iface.protocol, baseline.contract, contract);
+    // Known consumers: active edges on ANY version of this interface (they may migrate at different paces).
+    const edges = await trx
+      .selectFrom('dependency_edges as e')
+      .innerJoin('interface_versions as v', 'v.id', 'e.interface_version_id')
+      .innerJoin('applications as a', 'a.id', 'e.consumer_application_id')
+      .select([
+        'e.id',
+        'e.consumer_application_id',
+        'a.name',
+        'a.owning_project_id',
+        'v.semantic_version',
+        'e.environment',
+        'e.provenance',
+      ])
+      .where('v.interface_id', '=', interfaceId)
+      .where('e.retired_at', 'is', null)
+      .where('e.provenance', '!=', 'inferred_candidate')
+      .orderBy('e.environment')
+      .orderBy('a.name')
+      .orderBy('e.id')
+      .execute();
+    // Transitive consumers through consumes + derives_from (KNW-007, LIF-011), listed with the
+    // path that reaches them. The coverage note still applies: only recorded relations count.
+    const indirect = await this.assets.indirectConsumers(
+      trx,
+      iface.company_id,
+      interfaceId,
+      new Set(edges.map((e) => e.consumer_application_id)),
+    );
+    return { iface, baseline, diff, edges, indirect, requiredChecks: requiredChecks(diff) };
+  }
+
   async propose(
     ctx: Ctx,
     interfaceId: string,
     input: In<typeof ChangeProposalCreate>,
     outer?: Trx,
   ) {
-    const check = await validateOpenApi(input.contract);
-    if (!check.ok)
-      throw new DomainError(
-        'validation_failed',
-        'The candidate is not a valid, self-contained OpenAPI document.',
-        { errors: check.errors.map((message) => ({ path: 'contract', message })) },
-      );
     const run = async (trx: Trx) => {
-      const iface = await trx
-        .selectFrom('interfaces')
-        .selectAll()
-        .where('id', '=', interfaceId)
-        .executeTakeFirst();
-      if (!iface) throw notFound();
-      const baseline = await trx
-        .selectFrom('interface_versions')
-        .selectAll()
-        .where('interface_id', '=', interfaceId)
-        .orderBy('published_at', 'desc')
-        .executeTakeFirst();
-      if (!baseline)
-        throw new DomainError('conflict', 'Publish a first version before proposing changes.');
-      const diff = diffContracts(baseline.contract, input.contract);
-      // Known consumers: active edges on ANY version of this interface (they may migrate at different paces).
-      const edges = await trx
-        .selectFrom('dependency_edges as e')
-        .innerJoin('interface_versions as v', 'v.id', 'e.interface_version_id')
-        .innerJoin('applications as a', 'a.id', 'e.consumer_application_id')
-        .select([
-          'e.id',
-          'e.consumer_application_id',
-          'a.name',
-          'a.owning_project_id',
-          'v.semantic_version',
-          'e.environment',
-          'e.provenance',
-        ])
-        .where('v.interface_id', '=', interfaceId)
-        .where('e.retired_at', 'is', null)
-        .where('e.provenance', '!=', 'inferred_candidate')
-        .execute();
+      const { iface, baseline, diff, edges, indirect, requiredChecks } = await this.analyse(
+        trx,
+        interfaceId,
+        input.contract,
+      );
       const breakingish = diff.compatibility !== 'compatible';
       // Known up front so migration tasks can name the proposal they come from (WORK-002).
       const proposalId = randomUUID();
@@ -167,14 +245,6 @@ export class ImpactService {
           migrationTaskId,
         });
       }
-      // Transitive consumers through consumes + derives_from (KNW-007, LIF-011), listed with the
-      // path that reaches them. The coverage note still applies: only recorded relations count.
-      const indirect = await this.assets.indirectConsumers(
-        trx,
-        iface.company_id,
-        interfaceId,
-        new Set(edges.map((e) => e.consumer_application_id)),
-      );
       const artBytes = Buffer.from(JSON.stringify(input.contract), 'utf8');
       const art = await trx
         .insertInto('artifacts')
@@ -190,15 +260,6 @@ export class ImpactService {
         })
         .returning('id')
         .executeTakeFirstOrThrow();
-      const requiredChecks = [
-        ...(breakingish
-          ? ['Consumer contract tests for every known consumer pass against the candidate']
-          : []),
-        ...(diff.compatibility === 'unknown'
-          ? ['Manual compatibility review of the changes the rules could not decide']
-          : []),
-        'Provider tests pass for the candidate',
-      ];
       const p = await trx
         .insertInto('change_proposals')
         .values({
@@ -245,6 +306,130 @@ export class ImpactService {
       return this.toProposal(trx, p);
     };
     return outer ? run(outer) : withTenantTx(this.db, ctx.scope, run);
+  }
+
+  /**
+   * Change simulation (LIF-011): the full impact report of a candidate — diff, direct consumers
+   * per environment, indirect consumers (ADR-0032 traversal), affected grants and affected open
+   * capability requests — computed in a READ ONLY transaction, so nothing can be written: no
+   * proposal, no migration task, no artifact, no audit or outbox event.
+   */
+  async simulate(
+    scope: TenantScope,
+    interfaceId: string,
+    input: In<typeof ChangeSimulationRequest>,
+  ): Promise<In<typeof ChangeSimulation>> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      await sql`SET TRANSACTION READ ONLY`.execute(trx);
+      const { iface, baseline, diff, edges, indirect, requiredChecks } = await this.analyse(
+        trx,
+        interfaceId,
+        input.contract,
+      );
+      const grants = await trx
+        .selectFrom('access_grants')
+        .select([
+          'id',
+          'consumer_application_id',
+          'environment',
+          'status',
+          'operations',
+          'expires_at',
+        ])
+        .where('interface_id', '=', interfaceId)
+        .where('status', 'in', ['requested', 'approved'])
+        .where((eb) => eb.or([eb('expires_at', 'is', null), eb('expires_at', '>', new Date())]))
+        .orderBy('created_at')
+        .orderBy('id')
+        .execute();
+      const affectedGrants = grants.flatMap((g) => {
+        const ops = affectedOperations(diff.findings, g.operations);
+        return ops.length
+          ? [
+              {
+                grantId: g.id,
+                consumerApplicationId: g.consumer_application_id,
+                environment: g.environment,
+                status: g.status as 'requested' | 'approved',
+                operations: g.operations,
+                affectedOperations: ops,
+                expiresAt: g.expires_at ? g.expires_at.toISOString() : null,
+              },
+            ]
+          : [];
+      });
+      const requests = await trx
+        .selectFrom('capability_requests as c')
+        .leftJoin('interface_versions as v', 'v.id', 'c.delivered_version_id')
+        .select([
+          'c.id',
+          'c.title',
+          'c.state',
+          'c.consumer_application_id',
+          'c.provider_application_id',
+          'v.interface_id',
+        ])
+        .where((eb) =>
+          eb.or([
+            eb.and([
+              eb('c.provider_application_id', '=', iface.application_id),
+              eb('c.state', 'in', PROVIDER_OPEN_STATES),
+            ]),
+            eb.and([
+              eb('v.interface_id', '=', interfaceId),
+              eb('c.state', '=', 'consumer_integration'),
+            ]),
+          ]),
+        )
+        .orderBy('c.created_at')
+        .orderBy('c.id')
+        .execute();
+      return {
+        interfaceId,
+        applicationId: iface.application_id,
+        protocol: iface.protocol,
+        baselineVersionId: baseline.id,
+        baselineSemanticVersion: baseline.semantic_version,
+        candidateSemanticVersion: input.semanticVersion ?? null,
+        candidateDigest: contractDigest(input.contract),
+        compatibility: diff.compatibility,
+        findings: diff.findings,
+        rulesVersion: diff.rulesVersion,
+        knownConsumers: edges.map((e) => ({
+          edgeId: e.id,
+          consumerApplicationId: e.consumer_application_id,
+          consumerName: e.name,
+          owningProjectId: e.owning_project_id,
+          semanticVersion: e.semantic_version,
+          environment: e.environment,
+          provenance: e.provenance,
+          migrationTaskId: null,
+        })),
+        consumersByEnvironment: consumersByEnvironment(
+          edges.map((e) => ({
+            edgeId: e.id,
+            consumerApplicationId: e.consumer_application_id,
+            environment: e.environment,
+          })),
+        ),
+        indirectConsumers: indirect,
+        affectedGrants,
+        affectedCapabilityRequests: requests.map((r) => ({
+          requestId: r.id,
+          title: r.title,
+          state: r.state,
+          consumerApplicationId: r.consumer_application_id,
+          reason:
+            r.interface_id === interfaceId && r.state === 'consumer_integration'
+              ? ('delivered_on_interface' as const)
+              : ('open_request' as const),
+        })),
+        coverageNote: COVERAGE_NOTE,
+        requiredChecks,
+        requiresApprovedProposal:
+          diff.compatibility === 'breaking' || diff.compatibility === 'unknown',
+      };
+    });
   }
 
   async decide(ctx: Ctx, id: string, expected: number, input: In<typeof ChangeProposalDecision>) {
@@ -337,13 +522,14 @@ export class ImpactService {
     changeProposalId: string | undefined,
   ): Promise<string | null> {
     const latest = await trx
-      .selectFrom('interface_versions')
-      .select(['contract', 'semantic_version'])
-      .where('interface_id', '=', interfaceId)
-      .orderBy('published_at', 'desc')
+      .selectFrom('interface_versions as v')
+      .innerJoin('interfaces as i', 'i.id', 'v.interface_id')
+      .select(['v.contract', 'v.semantic_version', 'i.protocol'])
+      .where('v.interface_id', '=', interfaceId)
+      .orderBy('v.published_at', 'desc')
       .executeTakeFirst();
     if (!latest) return null;
-    const diff = diffContracts(latest.contract, contract);
+    const diff = diffForProtocol(latest.protocol, latest.contract, contract);
     const digest = contractDigest(contract);
     if (diff.compatibility === 'compatible' || diff.compatibility === 'potentially_breaking') {
       if (!changeProposalId) return null;

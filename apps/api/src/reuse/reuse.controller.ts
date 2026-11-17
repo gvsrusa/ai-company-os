@@ -7,6 +7,7 @@ import {
   CapabilityRequestCreate,
   ChangeProposalCreate,
   ChangeProposalDecision,
+  ChangeSimulationRequest,
   ConsumerVerification,
   Escalation,
   ProviderDelivery,
@@ -189,6 +190,19 @@ export class ReuseController {
     const input = parse(ChangeProposalCreate, raw);
     return this.idempotent(req, res, input, (trx) =>
       this.impact.propose(this.ctx(req), interfaceId, input, trx),
+    );
+  }
+
+  /** Read-only impact report of a candidate contract; records nothing (LIF-011). */
+  @Post('interfaces/:interfaceId/change-simulations')
+  @HttpCode(200)
+  @RequireAction('catalog.read')
+  simulate(@Req() req: AppRequest, @Param('interfaceId') id: string, @Body() raw: unknown) {
+    const interfaceId = uuidParam('interfaceId', id);
+    return this.impact.simulate(
+      this.ctx(req).scope,
+      interfaceId,
+      parse(ChangeSimulationRequest, raw),
     );
   }
 

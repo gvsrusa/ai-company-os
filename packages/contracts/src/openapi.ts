@@ -120,6 +120,8 @@ import {
   ChangeProposalCreate,
   ChangeProposalDecision,
   ChangeProposalList,
+  ChangeSimulation,
+  ChangeSimulationRequest,
   ConsumerVerification,
   Escalation,
   ProviderDelivery,
@@ -391,6 +393,7 @@ export const API_ROUTES = [
   ['post', '/v1/interfaces/:interfaceId/change-proposals'],
   ['get', '/v1/interfaces/:interfaceId/change-proposals'],
   ['get', '/v1/change-proposals/:proposalId'],
+  ['post', '/v1/interfaces/:interfaceId/change-simulations'],
   ['post', '/v1/change-proposals/:proposalId/decision'],
   ['post', '/v1/companies/:companyId/capability-requests'],
   ['get', '/v1/companies/:companyId/capability-requests'],
@@ -1165,6 +1168,10 @@ export function buildOpenApi(): OpenApiDocument {
         get: tenantGet({ interfaceId: Uuid }, ChangeProposalList),
       },
       '/v1/change-proposals/{proposalId}': { get: tenantGet({ proposalId: Uuid }, ChangeProposal) },
+      // Read-only: computes the impact report of a candidate and records nothing (LIF-011).
+      '/v1/interfaces/{interfaceId}/change-simulations': {
+        post: tenantPost({ interfaceId: Uuid }, ChangeSimulationRequest, ChangeSimulation),
+      },
       '/v1/change-proposals/{proposalId}/decision': {
         post: tenantPost({ proposalId: Uuid }, ChangeProposalDecision, ChangeProposal),
       },

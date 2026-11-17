@@ -48,7 +48,7 @@ export const CLOSED_CAPABILITY_STATES: CapabilityState[] = [
   'verified_closed',
 ];
 /** States in which the provider still owes a decision or delivery (the provider queue). */
-const PROVIDER_OPEN_STATES: CapabilityState[] = [
+export const PROVIDER_OPEN_STATES: CapabilityState[] = [
   'submitted',
   'triage',
   'needs_clarification',

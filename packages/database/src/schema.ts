@@ -183,12 +183,15 @@ export interface RepositoriesTable {
   created_at: CreatedAt;
 }
 
+export type InterfaceProtocol = 'openapi' | 'asyncapi' | 'json_schema_event';
+
 export interface InterfacesTable {
   id: Generated<string>;
   tenant_id: string;
   company_id: string;
   application_id: string;
-  protocol: Generated<'openapi'>;
+  /** Set at creation, never changed (ADR-0044). */
+  protocol: ColumnType<InterfaceProtocol, InterfaceProtocol | undefined, never>;
   slug: string;
   name: string;
   description: Generated<string>;

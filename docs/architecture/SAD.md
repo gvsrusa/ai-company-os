@@ -1312,6 +1312,8 @@ approved design.
 | Operational signals | §18 operations | Signals from members, signed webhooks and Dependabot; change records with rollback and verification plans; on-call ownership; immutable policy attestations | ADR-0041 |
 | Blueprints and trackers | §9 company templates; §12 adapters | Versioned company blueprints keyed by template slug that never weaken policies silently; GitHub Issues sync with explicit conflict policies; neutral interfaces for INT-008 systems (blocked externally) | ADR-0042 |
 | Observability | §18.1, §18.2, §18.4 | Prometheus metrics on the management port only, DB heartbeats for platform loops, SLO with burn-rate alerts (`docs/runbooks/slo.md`); correlation id carried from the request through run, approval and execution | ADR-0043 |
+| Contract protocols and change simulation | §13 OpenAPI contracts; §13.3 impact | Interfaces are OpenAPI, AsyncAPI (2.0–2.6/3.0 JSON) or JSON Schema 2020-12 events, fixed per interface; event diff rules `aicos-event-diff@1`; environment-filtered asset graph; read-only change simulation with affected grants and capability requests | ADR-0044 |
+| CLI harness adapters | §10.3 adapters | Not shipped: no third-party harness available to verify; extension points are `ModelAdapter` and the sandboxed workspace-tool harness (BLOCKED-EXTERNAL) | ADR-0045 |
 
 PRD requirement status: see `docs/product/traceability.md`. PRD completion delivery record:
 `docs/milestones/PRD-completion-report.md`.

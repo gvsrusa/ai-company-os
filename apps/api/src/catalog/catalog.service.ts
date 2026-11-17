@@ -19,7 +19,7 @@ import type {
   ProductCreate,
   RepositoryRegister,
 } from '@aicos/contracts';
-import { contractDigest, validateOpenApi } from '@aicos/application-catalog';
+import { contractDigest, PROTOCOL_LABEL, validateContract } from '@aicos/application-catalog';
 import { DomainError } from '@aicos/domain';
 import {
   searchCatalog,
@@ -738,6 +738,7 @@ export class CatalogService {
             name: input.name,
             description: input.description,
             classification: input.classification,
+            protocol: input.protocol,
           })
           .returningAll()
           .executeTakeFirstOrThrow(),
@@ -757,9 +758,9 @@ export class CatalogService {
       'interface.created',
       'interface',
       row.id,
-      { slug: row.slug, applicationId },
+      { slug: row.slug, applicationId, protocol: row.protocol },
       'InterfaceCreated',
-      { interfaceId: row.id, applicationId },
+      { interfaceId: row.id, applicationId, protocol: row.protocol },
     );
     return toInterface(row);
   }
@@ -819,11 +820,12 @@ export class CatalogService {
       .where('id', '=', interfaceId)
       .executeTakeFirst();
     if (!i) throw notFound();
-    const check = await validateOpenApi(input.contract);
+    // Validated under the interface's own (immutable) protocol (LIF-011, ADR-0044).
+    const check = await validateContract(i.protocol, input.contract);
     if (!check.ok) {
       throw new DomainError(
         'validation_failed',
-        'The contract is not a valid, self-contained OpenAPI document.',
+        `The contract is not a valid, self-contained ${PROTOCOL_LABEL[i.protocol]}.`,
         {
           errors: check.errors.map((message) => ({ path: 'contract', message })),
         },
@@ -898,7 +900,8 @@ export class CatalogService {
         origin: 'api:publish',
         content_sha256: digest,
         summary: JSON.stringify({
-          openapi: check.openapi,
+          protocol: check.protocol,
+          specVersion: check.specVersion,
           title: check.title,
           operationCount: check.operations.length,
         }),

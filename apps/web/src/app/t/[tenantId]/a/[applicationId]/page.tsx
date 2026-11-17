@@ -283,6 +283,17 @@ export default async function ApplicationRecord({
                   options: classifications,
                 },
                 {
+                  kind: 'select',
+                  name: 'protocol',
+                  label: 'Contract protocol (fixed once created)',
+                  defaultValue: 'openapi',
+                  options: [
+                    { value: 'openapi', label: 'OpenAPI (HTTP)' },
+                    { value: 'asyncapi', label: 'AsyncAPI (event channels)' },
+                    { value: 'json_schema_event', label: 'JSON Schema event' },
+                  ],
+                },
+                {
                   kind: 'textarea',
                   name: 'description',
                   label: 'Description',

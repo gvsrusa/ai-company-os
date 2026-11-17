@@ -38,6 +38,8 @@
 | [0041](0041-signals-remediation-and-attestations.md)              | Operational signals, remediation change records, service ownership and policy attestations                     | Accepted                                     |
 | [0042](0042-blueprints-tracker-sync-and-neutral-integrations.md)  | Company blueprints, external tracker sync (GitHub Issues) and neutral integration interfaces (INT-008 blocked) | Accepted                                     |
 | [0043](0043-operational-metrics-and-correlation.md)               | Management-port Prometheus metrics, platform loop heartbeats and end-to-end correlation ids                    | Accepted                                     |
+| [0044](0044-event-protocols-environment-graphs-and-change-simulation.md) | AsyncAPI and JSON Schema event contracts, aicos-event-diff@1, environment-filtered graphs, read-only change simulation | Accepted |
+| [0045](0045-cli-harness-adapters-blocked-external.md) | Third-party CLI harness adapters blocked by unavailable harnesses (RUN-007) | Accepted (BLOCKED-EXTERNAL) |
 
 Numbers 0007–0012 and 0015 (adapters, object store, graph, product communication, sandboxes,
 Paperclip spike, capability requests) are proposals recorded only in SAD §21. No separate file

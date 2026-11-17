@@ -1,15 +1,19 @@
 import { z } from 'zod';
 import { Timestamp, Uuid, Version } from './common.js';
-import { Environment } from './catalog.js';
+import { Environment, InterfaceProtocol } from './catalog.js';
 import { AssetPathStep, AssetType } from './assets.js';
 
 const Reason = z.string().trim().min(1).max(2000);
-/** `METHOD /path` as listed in the published contract's operations. */
-const OperationKey = z
+/**
+ * An operation as listed in the published contract, per protocol (ADR-0044): `METHOD /path`
+ * (OpenAPI), `SEND <channel>` / `RECEIVE <channel>` (AsyncAPI), `EVENT <name>` (JSON Schema
+ * event). Whether it exists for the interface's protocol is checked against published versions.
+ */
+export const OperationKey = z
   .string()
   .regex(
-    /^(GET|PUT|POST|DELETE|OPTIONS|HEAD|PATCH|TRACE) \/\S{0,300}$/,
-    'must look like "GET /orders/{orderId}"',
+    /^(?:(?:GET|PUT|POST|DELETE|OPTIONS|HEAD|PATCH|TRACE) \/\S{0,300}|(?:SEND|RECEIVE) \S{1,300}|EVENT [A-Za-z0-9][A-Za-z0-9._:-]{0,199})$/,
+    'must look like "GET /orders/{orderId}", "SEND orders.created" or "EVENT orders.order-created"',
   );
 
 // ------------------------------------------------------------------ access grants (LIF-007, INT-010)
@@ -139,6 +143,14 @@ export const IndirectConsumer = z
   })
   .strict()
   .meta({ id: 'IndirectConsumer' });
+export const EnvironmentConsumers = z
+  .object({
+    environment: z.string(),
+    consumerApplicationIds: z.array(Uuid),
+    edgeIds: z.array(Uuid),
+  })
+  .strict()
+  .meta({ id: 'EnvironmentConsumers' });
 export const ChangeProposalCreate = z
   .object({
     semanticVersion: z
@@ -165,6 +177,8 @@ export const ChangeProposal = z
     findings: z.array(ContractFinding),
     rulesVersion: z.string(),
     knownConsumers: z.array(KnownConsumer),
+    /** Direct consumers grouped by the environment of their dependency (LIF-011). */
+    consumersByEnvironment: z.array(EnvironmentConsumers),
     /** Transitive consumers (up to 4 relations away); no migration tasks are created for them. */
     indirectConsumers: z.array(IndirectConsumer),
     /** Never "safe": states that only registered consumers are known. */
@@ -184,6 +198,7 @@ export const ChangeProposalList = z
   .object({ items: z.array(ChangeProposal) })
   .strict()
   .meta({ id: 'ChangeProposalList' });
+
 
 // ------------------------------------------------------------------ capability requests (CAP-001..011)
 export const CapabilityState = z.enum([
@@ -530,3 +545,73 @@ export const MigrationPlanApprove = z
   .object({ reason: Reason })
   .strict()
   .meta({ id: 'MigrationPlanApprove' });
+
+// ------------------------------------------------------------------ change simulation (LIF-011)
+/** A candidate contract to assess without recording anything (LIF-011). */
+export const ChangeSimulationRequest = z
+  .object({
+    contract: z.record(z.string(), z.unknown()),
+    semanticVersion: z
+      .string()
+      .regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$/)
+      .optional(),
+  })
+  .strict()
+  .meta({ id: 'ChangeSimulationRequest' });
+/** An access grant whose operations the candidate changes or removes. */
+export const AffectedGrant = z
+  .object({
+    grantId: Uuid,
+    consumerApplicationId: Uuid,
+    environment: z.string(),
+    status: z.enum(['requested', 'approved']),
+    operations: z.array(z.string()),
+    /** The granted operations with breaking, unknown or potentially breaking findings. */
+    affectedOperations: z.array(z.string()),
+    expiresAt: Timestamp.nullable(),
+  })
+  .strict();
+/** An open capability request the candidate bears on. */
+export const AffectedCapabilityRequest = z
+  .object({
+    requestId: Uuid,
+    title: z.string(),
+    state: CapabilityState,
+    consumerApplicationId: Uuid,
+    /**
+     * open_request: open work asked of this interface's application; delivered_on_interface:
+     * delivered on a version of this interface and awaiting consumer verification, which a new
+     * version would invalidate.
+     */
+    reason: z.enum(['open_request', 'delivered_on_interface']),
+  })
+  .strict();
+/**
+ * The impact report a change proposal would carry, computed and returned without writing
+ * anything: no proposal, no migration tasks, no artifact, no audit event.
+ */
+export const ChangeSimulation = z
+  .object({
+    interfaceId: Uuid,
+    applicationId: Uuid,
+    protocol: InterfaceProtocol,
+    baselineVersionId: Uuid,
+    baselineSemanticVersion: z.string(),
+    candidateSemanticVersion: z.string().nullable(),
+    candidateDigest: z.string(),
+    compatibility: z.enum(['compatible', 'potentially_breaking', 'breaking', 'unknown']),
+    findings: z.array(ContractFinding),
+    rulesVersion: z.string(),
+    /** As on a proposal; migrationTaskId is always null (nothing is created). */
+    knownConsumers: z.array(KnownConsumer),
+    consumersByEnvironment: z.array(EnvironmentConsumers),
+    indirectConsumers: z.array(IndirectConsumer),
+    affectedGrants: z.array(AffectedGrant),
+    affectedCapabilityRequests: z.array(AffectedCapabilityRequest),
+    coverageNote: z.string(),
+    requiredChecks: z.array(z.string()),
+    /** Whether publishing this candidate would need an approved change proposal (SAD §13.3). */
+    requiresApprovedProposal: z.boolean(),
+  })
+  .strict()
+  .meta({ id: 'ChangeSimulation' });

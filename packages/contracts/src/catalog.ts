@@ -4,6 +4,13 @@ import { DisplayName, pageOf, Slug, Timestamp, Uuid, Version } from './common.js
 const Description = z.string().trim().max(2000).default('');
 export const Classification = z.enum(['public', 'internal', 'confidential', 'restricted']);
 export const Environment = z.enum(['development', 'staging', 'production']);
+/**
+ * The contract language of an interface (LIF-011, ADR-0044), fixed when the interface is created:
+ * an OpenAPI 3.0/3.1 document, an AsyncAPI 2.0–2.6/3.0 JSON document, or one JSON Schema (Draft
+ * 2020-12) event payload. Operations are `METHOD /path`, `SEND|RECEIVE <channel>` or
+ * `EVENT <name>` respectively.
+ */
+export const InterfaceProtocol = z.enum(['openapi', 'asyncapi', 'json_schema_event']);
 export const Provenance = z.enum([
   'declared',
   'verified_contract',
@@ -173,6 +180,8 @@ export const InterfaceCreate = z
     name: DisplayName,
     description: Description,
     classification: Classification.default('internal'),
+    /** Immutable once the interface exists. */
+    protocol: InterfaceProtocol.default('openapi'),
   })
   .strict()
   .meta({ id: 'InterfaceCreate' });
@@ -244,7 +253,7 @@ export const Interface = z
   .object({
     id: Uuid,
     applicationId: Uuid,
-    protocol: z.literal('openapi'),
+    protocol: InterfaceProtocol,
     slug: Slug,
     name: z.string(),
     description: z.string(),

@@ -227,6 +227,23 @@ export class AssetGraphService {
       const root = await this.names(trx, [{ type, id }]);
       if (!root.has(key(type, id))) throw notFound();
       const [here, there] = q.direction === 'down' ? ['from', 'to'] : ['to', 'from'];
+      // LIF-011: in an environment, a relation is wired only when the environment says so.
+      const wired = (r: string) =>
+        q.environment === undefined
+          ? sql<boolean>`true`
+          : sql<boolean>`(
+              (${sql.raw(r)}.relation <> 'consumes' OR EXISTS (
+                SELECT 1 FROM dependency_edges e
+                JOIN interface_versions v ON v.tenant_id = e.tenant_id AND v.id = e.interface_version_id
+                WHERE e.tenant_id = ${sql.raw(r)}.tenant_id
+                  AND e.consumer_application_id = ${sql.raw(r)}.from_id
+                  AND ${sql.raw(r)}.to_type = 'interface' AND v.interface_id = ${sql.raw(r)}.to_id
+                  AND e.environment = ${q.environment} AND e.retired_at IS NULL
+                  AND e.provenance <> 'inferred_candidate'))
+              AND (${sql.raw(r)}.relation <> 'deployed_as' OR EXISTS (
+                SELECT 1 FROM deployments d
+                WHERE d.tenant_id = ${sql.raw(r)}.tenant_id AND d.id = ${sql.raw(r)}.to_id
+                  AND d.environment = ${q.environment})))`;
       const walked = await sql<{ node_type: AssetType; node_id: string; depth: number }>`
         WITH RECURSIVE walk(node_type, node_id, depth, path) AS (
           SELECT ${type}::text, ${id}::uuid, 0, ARRAY[${key(type, id)}::text]
@@ -238,6 +255,7 @@ export class AssetGraphService {
             ON r.${sql.raw(here)}_type = w.node_type AND r.${sql.raw(here)}_id = w.node_id
           WHERE w.depth < ${q.depth}
             AND NOT ((r.${sql.raw(there)}_type || ':' || r.${sql.raw(there)}_id) = ANY (w.path))
+            AND ${wired('r')}
         )
         SELECT node_type, node_id, min(depth)::int AS depth FROM walk
         GROUP BY node_type, node_id
@@ -256,6 +274,7 @@ export class AssetGraphService {
         .selectAll()
         .where(sql<boolean>`(from_type, from_id) IN ${nodeSet}`)
         .where(sql<boolean>`(to_type, to_id) IN ${nodeSet}`)
+        .where(wired('asset_relations'))
         .orderBy('observed_at')
         .orderBy('id')
         .execute();
@@ -263,6 +282,7 @@ export class AssetGraphService {
         root: { type, id },
         direction: q.direction,
         depth: q.depth,
+        environment: q.environment ?? null,
         nodes: nodes.map((n) => ({
           type: n.node_type,
           id: n.node_id,

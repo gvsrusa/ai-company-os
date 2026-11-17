@@ -7,6 +7,7 @@ import {
   AccessGrant,
   CapabilityRequest,
   ChangeProposal,
+  ChangeSimulation,
   ServiceCredentialIssued,
 } from '@aicos/contracts';
 import { api } from '@/server/api';
@@ -186,6 +187,46 @@ export async function proposeChangeAction(
   return {
     nextKey: randomUUID(),
     done: `Assessed as ${r.data.compatibility.replace(/_/g, ' ')} with ${r.data.knownConsumers.length} known consumer(s). Proposal id ${r.data.id}.`,
+  };
+}
+
+/** Impact of a candidate contract without recording anything (LIF-011). */
+export async function simulateChangeAction(
+  tenantId: string,
+  interfaceId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  let contract: unknown;
+  try {
+    contract = JSON.parse(text(fd, 'contract'));
+  } catch {
+    return {
+      error: 'The contract is not valid JSON.',
+      fieldErrors: { contract: 'not valid JSON' },
+      values: values(fd),
+    };
+  }
+  const r = await api(
+    ChangeSimulation,
+    `/v1/interfaces/${encodeURIComponent(interfaceId)}/change-simulations`,
+    { method: 'POST', body: { contract }, tenantId, canWriteCookies: true },
+  );
+  if (!r.ok) return fromProblem(r.problem, values(fd));
+  const s = r.data;
+  const perEnv = s.consumersByEnvironment
+    .map((e) => `${e.environment}: ${e.consumerApplicationIds.length}`)
+    .join(', ');
+  return {
+    values: values(fd),
+    done: [
+      `Simulation only, nothing was recorded. ${s.compatibility.replace(/_/g, ' ')} versus ${s.baselineSemanticVersion} (${s.findings.filter((f) => f.severity !== 'info').length} finding(s), ${s.rulesVersion}).`,
+      `${s.knownConsumers.length} known consumer(s)${perEnv ? ` (${perEnv})` : ''}, ${s.indirectConsumers.length} indirect, ${s.affectedGrants.length} affected grant(s), ${s.affectedCapabilityRequests.length} affected capability request(s).`,
+      s.requiresApprovedProposal
+        ? 'Publishing it needs an approved change proposal.'
+        : 'Publishing it does not need a change proposal.',
+      s.coverageNote,
+    ].join(' '),
   };
 }
 

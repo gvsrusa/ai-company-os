@@ -8,6 +8,7 @@ import {
   decideGrantAction,
   issueCredentialAction,
   proposeChangeAction,
+  simulateChangeAction,
   requestGrantAction,
   revokeGrantAction,
 } from '@/app/reuse-actions';
@@ -167,7 +168,26 @@ export async function ChangeProposals({
               {
                 kind: 'textarea',
                 name: 'contract',
-                label: 'Candidate OpenAPI document (JSON)',
+                label: 'Candidate contract (JSON)',
+                code: true,
+                maxLength: 1_000_000,
+              },
+            ]}
+          />
+          <h3>Simulate a change</h3>
+          <p className="hint">
+            Shows the same impact without recording a proposal, migration tasks or anything else.
+          </p>
+          <ActionForm
+            id="simulate"
+            action={simulateChangeAction.bind(null, tenantId, interfaceId)}
+            submit="Simulate impact"
+            pending="Comparing…"
+            fields={[
+              {
+                kind: 'textarea',
+                name: 'contract',
+                label: 'Candidate contract (JSON)',
                 code: true,
                 maxLength: 1_000_000,
               },

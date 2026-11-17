@@ -16,6 +16,31 @@ export const metadata: Metadata = { title: 'Interface' };
 
 export const dynamic = 'force-dynamic';
 
+/** How each protocol's contract and operations are named (ADR-0044). */
+const PROTOCOL = {
+  openapi: {
+    name: 'OpenAPI',
+    document: 'OpenAPI document (JSON)',
+    help: 'OpenAPI 3.0 or 3.1. References must point inside the document.',
+    method: 'Method',
+    path: 'Path',
+  },
+  asyncapi: {
+    name: 'AsyncAPI',
+    document: 'AsyncAPI document (JSON)',
+    help: 'AsyncAPI 2.0–2.6 or 3.0 with JSON Schema payloads. References must point inside the document.',
+    method: 'Action',
+    path: 'Channel',
+  },
+  json_schema_event: {
+    name: 'JSON Schema event',
+    document: 'Event payload schema (JSON)',
+    help: 'JSON Schema Draft 2020-12; its title names the event. References must point inside the document.',
+    method: 'Kind',
+    path: 'Event',
+  },
+} as const;
+
 const ENVIRONMENTS = [
   { value: 'development', label: 'Development' },
   { value: 'staging', label: 'Staging' },
@@ -46,6 +71,7 @@ export default async function InterfaceRecord({
   const latest = i.versions[0];
   const write = canCreateProjects(tenant.role);
   const consumers = apps.items.filter((a) => a.id !== i.applicationId);
+  const protocol = PROTOCOL[i.protocol];
   return (
     <>
       <p>
@@ -53,7 +79,8 @@ export default async function InterfaceRecord({
       </p>
       <h1>{i.name}</h1>
       <p className="record-meta">
-        OpenAPI interface owned by {i.applicationName}, classified {label(i.classification)}
+        {protocol.name} interface owned by {i.applicationName}, classified{' '}
+        {label(i.classification)}
       </p>
 
       <section className="section" aria-labelledby="versions-h">
@@ -105,8 +132,8 @@ export default async function InterfaceRecord({
             <table>
               <thead>
                 <tr>
-                  <th scope="col">Method</th>
-                  <th scope="col">Path</th>
+                  <th scope="col">{protocol.method}</th>
+                  <th scope="col">{protocol.path}</th>
                   <th scope="col">Operation</th>
                 </tr>
               </thead>
@@ -169,8 +196,8 @@ export default async function InterfaceRecord({
                 {
                   kind: 'textarea',
                   name: 'contract',
-                  label: 'OpenAPI document (JSON)',
-                  help: 'OpenAPI 3.0 or 3.1. References must point inside the document.',
+                  label: protocol.document,
+                  help: protocol.help,
                   code: true,
                   maxLength: 1_000_000,
                 },
