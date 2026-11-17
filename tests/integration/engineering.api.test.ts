@@ -302,7 +302,7 @@ describe('Integration Hub: connections and webhooks (INT-001, INT-011)', () => {
         .expect(201)
     ).body.id;
     const run = await db.su.query<{ id: string }>(
-      `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, model_route, created_by) SELECT tenant_id, id, 'wh-agent', 'A', 'E', 'x', $2, 'ollama:qwen3:4b', gen_random_uuid() FROM companies WHERE id = $1 RETURNING id`,
+      `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, model_routes, created_by) SELECT tenant_id, id, 'wh-agent', 'A', 'E', 'x', $2, ARRAY['ollama:qwen3:4b'], gen_random_uuid() FROM companies WHERE id = $1 RETURNING id`,
       [p.company, `sha256:${'a'.repeat(64)}`],
     );
     const runRow = await db.su.query<{ id: string }>(

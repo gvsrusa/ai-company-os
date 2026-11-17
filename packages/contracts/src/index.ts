@@ -13,3 +13,4 @@ export * from './work.js';
 export * from './knowledge.js';
 export * from './assets.js';
 export * from './approvals.js';
+export * from './models.js';

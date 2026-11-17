@@ -39,8 +39,8 @@ async function seedRun(t: Seeded, suffix: string) {
     [t.tenantId, t.companyId, `proj-${suffix}`],
   );
   const agent = await one(
-    `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, allowed_tools, model_route, created_by)
-     VALUES ($1,$2,$3,'Agent','Engineer','Do work',$4,ARRAY['catalog_search'],'ollama:qwen3:4b',$5)`,
+    `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, allowed_tools, model_routes, created_by)
+     VALUES ($1,$2,$3,'Agent','Engineer','Do work',$4,ARRAY['catalog_search'],ARRAY['ollama:qwen3:4b'],$5)`,
     [t.tenantId, t.companyId, `agent-${suffix}`, `sha256:${'a'.repeat(64)}`, t.userId],
   );
   const task = await one(

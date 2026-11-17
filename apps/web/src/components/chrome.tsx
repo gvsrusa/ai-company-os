@@ -54,3 +54,6 @@ const fmt = new Intl.DateTimeFormat('en-GB', {
 });
 export const when = (iso: string) => `${fmt.format(new Date(iso))} UTC`;
 export const label = (s: string) => `${s[0]?.toUpperCase() ?? ''}${s.slice(1)}`;
+/** Integer micro-dollars as US dollars; sub-cent amounts keep their precision (OPS-002). */
+export const usd = (micros: number) =>
+  `$${(micros / 1e6).toFixed(micros !== 0 && Math.abs(micros) < 10_000 ? 6 : 2)}`;

@@ -1,6 +1,6 @@
 import { AuditEventPage, OperationsSummary } from '@aicos/contracts';
 import Link from 'next/link';
-import { label as cap, when } from '@/components/chrome';
+import { label as cap, usd, when } from '@/components/chrome';
 import { api } from '@/server/api';
 import { loadTenant, must } from '@/server/data';
 
@@ -85,6 +85,7 @@ export default async function Operations({
                   <th scope="col">Tool calls</th>
                   <th scope="col">Prompt tokens</th>
                   <th scope="col">Completion tokens</th>
+                  <th scope="col">Model cost</th>
                 </tr>
               </thead>
               <tbody>
@@ -98,6 +99,7 @@ export default async function Operations({
                     <td>{n(u.toolCalls)}</td>
                     <td>{n(u.promptTokens)}</td>
                     <td>{n(u.completionTokens)}</td>
+                    <td>{usd(u.costMicros)}</td>
                   </tr>
                 ))}
               </tbody>

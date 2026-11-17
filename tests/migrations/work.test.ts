@@ -196,8 +196,8 @@ describe('0009 constraints', () => {
   it('agents: acyclic reporting line in one company; retirement is terminal', async () => {
     const agent = (slug: string) =>
       one(
-        `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, model_route, created_by)
-         VALUES ($1,$2,$3,$3,'r','i',$4,'ollama:qwen3:4b',$5)`,
+        `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, model_routes, created_by)
+         VALUES ($1,$2,$3,$3,'r','i',$4,ARRAY['ollama:qwen3:4b'],$5)`,
         [a.tenantId, a.companyId, slug, digest(9), a.userId],
       );
     const lead = await agent('lead');

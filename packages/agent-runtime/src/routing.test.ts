@@ -1,0 +1,210 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import {
+  AGENT_RUNTIME_VERSION,
+  callCostMicros,
+  ModelError,
+  nextFallback,
+  OllamaAdapter,
+  OpenAICompatibleAdapter,
+  orderRoutes,
+  parseOpenAICompatibleRoute,
+  type RouteStats,
+} from './index.js';
+
+const stat = (route: string, over: Partial<RouteStats> = {}): RouteStats => ({
+  route,
+  samples: 50,
+  successRate: 1,
+  p50LatencyMs: 100,
+  meanCostMicros: 0,
+  ...over,
+});
+
+describe('route ordering (RUN-009)', () => {
+  const routes = ['a:m', 'b:m', 'c:m'];
+  it('keeps the configured order in ordered mode, whatever the statistics say', () => {
+    expect(orderRoutes(routes, 'ordered', [stat('c:m'), stat('a:m', { successRate: 0 })])).toEqual(
+      routes,
+    );
+  });
+  it('ranks by success rate, then median latency, then cost', () => {
+    expect(
+      orderRoutes(routes, 'observed', [
+        stat('a:m', { successRate: 0.8 }),
+        stat('b:m', { successRate: 1, p50LatencyMs: 300 }),
+        stat('c:m', { successRate: 1, p50LatencyMs: 200 }),
+      ]),
+    ).toEqual(['c:m', 'b:m', 'a:m']);
+    expect(
+      orderRoutes(routes, 'observed', [
+        stat('a:m', { meanCostMicros: 30 }),
+        stat('b:m', { meanCostMicros: 10 }),
+        stat('c:m', { meanCostMicros: 20 }),
+      ]),
+    ).toEqual(['b:m', 'c:m', 'a:m']);
+  });
+  it('ranks a route with no successful call (no latency) after one that answers', () => {
+    expect(
+      orderRoutes(['a:m', 'b:m'], 'observed', [
+        stat('a:m', { successRate: 0, p50LatencyMs: null }),
+        stat('b:m', { successRate: 0, p50LatencyMs: 900 }),
+      ]),
+    ).toEqual(['b:m', 'a:m']);
+  });
+  it('keeps routes with fewer than 5 samples at their configured position', () => {
+    expect(
+      orderRoutes(routes, 'observed', [
+        stat('a:m', { successRate: 0.1 }),
+        stat('b:m', { samples: 4, successRate: 1 }),
+        stat('c:m', { successRate: 0.9 }),
+      ]),
+    ).toEqual(['c:m', 'b:m', 'a:m']);
+    expect(orderRoutes(routes, 'observed', [])).toEqual(routes);
+  });
+  it('keeps the configured order on ties', () => {
+    expect(
+      orderRoutes(
+        routes,
+        'observed',
+        routes.map((r) => stat(r)),
+      ),
+    ).toEqual(routes);
+  });
+});
+
+describe('fallback (RUN-008, NFR-010)', () => {
+  it('moves only to the next route, and only when the policy allows it', () => {
+    expect(nextFallback(['a:m', 'b:m'], 0, ['a:m', 'b:m'])).toEqual({
+      fallback: true,
+      index: 1,
+      route: 'b:m',
+    });
+    expect(nextFallback(['a:m', 'b:m', 'c:m'], 0, ['a:m', 'c:m'])).toMatchObject({
+      fallback: false,
+      reason: expect.stringMatching(/b:m is not allowed/),
+    });
+    expect(nextFallback(['a:m'], 0, ['a:m'])).toMatchObject({ fallback: false });
+  });
+});
+
+describe('cost (RUN-003, OPS-002)', () => {
+  it('computes integer micro-dollars, rounded up', () => {
+    expect(
+      callCostMicros(
+        { promptTokens: 100, completionTokens: 20 },
+        { promptPer1kMicros: 1000, completionPer1kMicros: 5000 },
+      ),
+    ).toBe(200);
+    expect(
+      callCostMicros(
+        { promptTokens: 1, completionTokens: 0 },
+        { promptPer1kMicros: 1, completionPer1kMicros: 0 },
+      ),
+    ).toBe(1);
+  });
+  it('declares local Ollama inference free, explicitly', () => {
+    expect(new OllamaAdapter('m', 'http://x').pricing).toEqual({
+      promptPer1kMicros: 0,
+      completionPer1kMicros: 0,
+    });
+  });
+  it('records the package version', () => {
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    expect(AGENT_RUNTIME_VERSION).toBe(`${pkg.name}@${pkg.version}`);
+  });
+});
+
+describe('OpenAI-compatible adapter (RUN-007)', () => {
+  const price = { promptPer1kMicros: 1, completionPer1kMicros: 2 };
+  it('parses its route form', () => {
+    expect(parseOpenAICompatibleRoute('openai-compatible:local:qwen3:4b')).toEqual({
+      alias: 'local',
+      model: 'qwen3:4b',
+    });
+    expect(parseOpenAICompatibleRoute('ollama:qwen3:4b')).toBeNull();
+    expect(parseOpenAICompatibleRoute('openai-compatible:BAD:m')).toBeNull();
+  });
+  it('sends chat completions with tools and maps tool calls and usage', async () => {
+    let seen: { url: string; init: RequestInit } | undefined;
+    const a = new OpenAICompatibleAdapter(
+      'm1',
+      'https://llm.example/v1',
+      price,
+      'sk-secret',
+      async (url, init) => {
+        seen = { url: String(url), init: init! };
+        return Response.json({
+          choices: [
+            {
+              message: {
+                content: '<think>x</think>ok',
+                tool_calls: [
+                  {
+                    id: 'c9',
+                    type: 'function',
+                    function: { name: 'catalog_search', arguments: '{"query":"orders"}' },
+                  },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 12, completion_tokens: 3 },
+        });
+      },
+    );
+    const r = await a.chat({
+      messages: [
+        { role: 'user', content: 'hi' },
+        {
+          role: 'assistant',
+          content: '',
+          toolCalls: [{ id: 'c1', name: 'task_details', arguments: {} }],
+        },
+        { role: 'tool', toolCallId: 'c1', name: 'task_details', content: 'data' },
+      ],
+      tools: [{ name: 'catalog_search', description: 'd', parameters: { type: 'object' } }],
+      timeoutMs: 1000,
+    });
+    expect(r).toMatchObject({
+      content: 'ok',
+      toolCalls: [{ id: 'c9', name: 'catalog_search', arguments: { query: 'orders' } }],
+      promptTokens: 12,
+      completionTokens: 3,
+    });
+    expect(seen?.url).toBe('https://llm.example/v1/chat/completions');
+    expect((seen?.init.headers as Record<string, string>).authorization).toBe('Bearer sk-secret');
+    const body = JSON.parse(String(seen?.init.body));
+    expect(body.model).toBe('m1');
+    expect(body.tools[0]).toEqual({
+      type: 'function',
+      function: { name: 'catalog_search', description: 'd', parameters: { type: 'object' } },
+    });
+    expect(body.messages[1].tool_calls[0]).toEqual({
+      id: 'c1',
+      type: 'function',
+      function: { name: 'task_details', arguments: '{}' },
+    });
+    expect(body.messages[2]).toEqual({ role: 'tool', tool_call_id: 'c1', content: 'data' });
+  });
+  it('classifies unavailability as transient and refusals as permanent, without the key', async () => {
+    const at = (status: number) =>
+      new OpenAICompatibleAdapter(
+        'm',
+        'https://x/v1',
+        price,
+        'sk-secret',
+        async () => new Response('nope sk-secret', { status }),
+      ).chat({ messages: [], tools: [], timeoutMs: 1000 });
+    for (const s of [500, 503, 429]) await expect(at(s)).rejects.toMatchObject({ transient: true });
+    for (const s of [400, 401, 403, 404, 422])
+      await expect(at(s)).rejects.toMatchObject({ transient: false });
+    const refused = new OpenAICompatibleAdapter('m', 'http://127.0.0.1:9/v1', price);
+    const e = await refused
+      .chat({ messages: [], tools: [], timeoutMs: 2000 })
+      .catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ModelError);
+    expect(e).toMatchObject({ transient: true });
+    await at(401).catch((x: Error) => expect(x.message).not.toContain('sk-secret'));
+  });
+});

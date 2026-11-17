@@ -37,6 +37,7 @@ export interface CodingTarget {
 export async function codingTarget(
   trx: Trx,
   repositoryId: string | null,
+  run: { authz_ctx: { connectionIds?: string[] } },
 ): Promise<CodingTarget | null> {
   if (!repositoryId) return null;
   const r = await trx
@@ -44,6 +45,7 @@ export async function codingTarget(
     .leftJoin('connections as c', 'c.id', 'r.connection_id')
     .select([
       'r.id',
+      'r.connection_id',
       'r.owner_name',
       'r.repo_name',
       'r.verification_status',
@@ -64,6 +66,12 @@ export async function codingTarget(
       'RepositoryNotReady',
     );
   }
+  // Only the connection recorded in the run's authorization context when it was queued (RUN-010).
+  if (!r.connection_id || !(run.authz_ctx.connectionIds ?? []).includes(r.connection_id))
+    throw ApplicationFailure.nonRetryable(
+      "the repository's connection is not in this run's authorization context",
+      'RepositoryNotReady',
+    );
   return {
     repositoryId: r.id,
     owner: r.owner_name,

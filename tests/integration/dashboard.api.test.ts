@@ -240,12 +240,19 @@ describe('project dashboard (WORK-001)', () => {
     const read = async (id: string) =>
       AgentRun.parse((await alice.get(`/v1/agent-runs/${id}`, h).expect(200)).body).usage;
     const [a, b] = [await read(runs.schema.id), await read(runs.flaky.id)];
-    expect(a).toEqual({ steps: 1, toolCalls: 0, promptTokens: 300, completionTokens: 45 });
+    expect(a).toEqual({
+      steps: 1,
+      toolCalls: 0,
+      promptTokens: 300,
+      completionTokens: 45,
+      costMicros: 0,
+    });
     expect(d.usage).toEqual({
       steps: a.steps + b.steps,
       toolCalls: a.toolCalls + b.toolCalls,
       promptTokens: a.promptTokens + b.promptTokens,
       completionTokens: a.completionTokens + b.completionTokens,
+      costMicros: a.costMicros + b.costMicros,
     });
   });
 

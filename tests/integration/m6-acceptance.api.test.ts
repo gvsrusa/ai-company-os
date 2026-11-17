@@ -276,6 +276,8 @@ describe('M6 acceptance: breaking change and missing capability across two teams
         toolCalls: 0,
         promptTokens: 300,
         completionTokens: 45,
+        // The scripted test route declares no price.
+        costMicros: 0,
       },
     ]);
   }, 60_000);

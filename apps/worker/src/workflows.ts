@@ -48,7 +48,12 @@ const model = proxyActivities<Activities>({
     initialInterval: '2 seconds',
     backoffCoefficient: 2,
     maximumAttempts: 3,
-    nonRetryableErrorTypes: ['PermanentModelError', 'EnvelopeRejected', 'RunNotFound'],
+    nonRetryableErrorTypes: [
+      'PermanentModelError',
+      'EnvelopeRejected',
+      'RunNotFound',
+      'ModelRouteUnavailable',
+    ],
   },
 });
 
@@ -75,7 +80,7 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
         token,
         seq: 2,
         outcome: 'failed',
-        usage: { steps: 0, toolCalls: 0, promptTokens: 0, completionTokens: 0 },
+        usage: { steps: 0, toolCalls: 0, promptTokens: 0, completionTokens: 0, costMicros: 0 },
         reason: failureMessage(e),
       }),
     );
@@ -84,7 +89,15 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
   if (ctx.terminal) return 'already-finished';
 
   let seq = ctx.nextSeq;
-  const usage: RunUsage = { steps: 0, toolCalls: 0, promptTokens: 0, completionTokens: 0 };
+  const usage: RunUsage = {
+    steps: 0,
+    toolCalls: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    costMicros: 0,
+  };
+  // Index into the run's ordered routes; a fallback moves it forward for later steps too.
+  let routeIndex = 0;
   const messages: ChatMessage[] = [...ctx.messages];
   const startedAt = Date.now(); // workflow time: deterministic on replay
 
@@ -108,18 +121,20 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       // Reserve sequence numbers before awaiting, so an interruption (cancel, failure) can never
       // reuse a number already written by the in-flight activity.
       const modelSeq = seq;
-      seq += 2;
+      seq += 3;
       const res = await model.modelStep({
         token,
         seq: modelSeq,
-        route: ctx.modelRoute,
+        routeIndex,
         messages,
         tools: ctx.tools,
         usage: { ...usage },
       });
+      routeIndex = res.routeIndex;
       usage.steps += 1;
       usage.promptTokens += res.promptTokens;
       usage.completionTokens += res.completionTokens;
+      usage.costMicros += res.costMicros;
       messages.push({ role: 'assistant', content: res.content, toolCalls: res.toolCalls });
 
       if (res.toolCalls.length === 0) {

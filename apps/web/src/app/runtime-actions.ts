@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
-import { Agent, AgentRun, ExecutionPolicy, Task } from '@aicos/contracts';
+import { Agent, AgentRun, ExecutionPolicy, ModelEndpoint, Task } from '@aicos/contracts';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
 
@@ -29,7 +29,13 @@ export async function createAgentAction(
     roleTitle: text(fd, 'roleTitle'),
     instructions: text(fd, 'instructions'),
     allowedTools: strings(fd, 'allowedTools'),
-    modelRoute: text(fd, 'modelRoute'),
+    // Preferred first; fallbacks follow in the order given (RUN-008).
+    modelRoutes: [
+      text(fd, 'modelRoute'),
+      ...text(fd, 'fallbackRoutes')
+        .split(/[\s,]+/)
+        .filter(Boolean),
+    ],
   };
   const r = await api(Agent, `/v1/companies/${encodeURIComponent(companyId)}/agents`, {
     method: 'POST',
@@ -59,6 +65,9 @@ export async function savePolicyAction(
     maxToolCalls: int(fd, 'maxToolCalls'),
     maxTotalTokens: int(fd, 'maxTotalTokens'),
     maxDurationSeconds: int(fd, 'maxDurationSeconds'),
+    maxCostMicros: int(fd, 'maxCostMicros'),
+    routing: text(fd, 'routing'),
+    sandboxNetwork: 'none',
   };
   const r = await api(
     ExecutionPolicy,
@@ -69,6 +78,38 @@ export async function savePolicyAction(
   revalidatePath(`/t/${tenantId}/c/${companyId}/agents`);
   return {
     done: `Policy saved (version ${r.data.version}). New runs use it; running ones keep their limits.`,
+  };
+}
+
+export async function createEndpointAction(
+  tenantId: string,
+  companyId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const body = {
+    alias: text(fd, 'alias').trim(),
+    baseUrl: text(fd, 'baseUrl').trim(),
+    credentialRef: text(fd, 'credentialRef').trim() || null,
+    pricePer1kPromptMicros: int(fd, 'pricePer1kPromptMicros'),
+    pricePer1kCompletionMicros: int(fd, 'pricePer1kCompletionMicros'),
+  };
+  const r = await api(
+    ModelEndpoint,
+    `/v1/companies/${encodeURIComponent(companyId)}/model-endpoints`,
+    {
+      method: 'POST',
+      body,
+      tenantId,
+      idempotencyKey: text(fd, 'idempotencyKey'),
+      canWriteCookies: true,
+    },
+  );
+  if (!r.ok) return fromProblem(r.problem, values(fd));
+  revalidatePath(`/t/${tenantId}/c/${companyId}/agents`);
+  return {
+    nextKey: randomUUID(),
+    done: `Added endpoint ${r.data.alias}. Use routes like ${r.data.routePrefix}<model>.`,
   };
 }
 

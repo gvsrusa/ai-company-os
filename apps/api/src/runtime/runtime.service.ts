@@ -15,6 +15,9 @@ import type {
   AgentUpdate,
   ExecutionPolicy,
   ExecutionPolicyUpdate,
+  ModelEndpoint,
+  ModelEndpointCreate,
+  ModelEndpointUpdate,
   RunEvent,
   Task,
   TaskCreate,
@@ -26,6 +29,8 @@ import type {
 } from '@aicos/contracts';
 import {
   canTransition,
+  DEFAULT_ALLOWED_MODEL_ROUTES,
+  DEFAULT_MAX_COST_MICROS,
   DomainError,
   TERMINAL_TASK_STATES,
   type Role,
@@ -35,7 +40,9 @@ import {
   DESIGN_TOOLS,
   effectiveTools,
   IMPLEMENTED_TOOLS,
+  orderRoutes,
   PULL_REQUEST_TOOLS,
+  STATS_WINDOW,
   signEnvelope,
   WORKSPACE_TOOLS,
 } from '@aicos/agent-runtime';
@@ -47,6 +54,8 @@ import {
   type AgentRunsTable,
   type AgentsTable,
   type DB as Schema,
+  type ModelEndpointsTable,
+  type RunAuthzCtx,
   type TasksTable,
   type TenantScope,
 } from '@aicos/database';
@@ -56,6 +65,7 @@ import { recordChange } from '../audit/record.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { assertActiveMember, cycle } from '../common/members.js';
 import { KnowledgeIngestService } from '../knowledge/knowledge-ingest.service.js';
+import { tenantMayUse, tenantSecretPrefix } from '@aicos/integrations';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -86,11 +96,14 @@ const digest = (s: string) => `sha256:${createHash('sha256').update(s).digest('h
 /** Conservative defaults until an owner saves a policy: read-only tools, local model only. */
 export const DEFAULT_POLICY = {
   allowedTools: ['catalog_search', 'task_details'] as ('catalog_search' | 'task_details')[],
-  allowedModelRoutes: ['ollama:qwen3:4b'],
+  allowedModelRoutes: [...DEFAULT_ALLOWED_MODEL_ROUTES],
   maxSteps: 8,
   maxToolCalls: 10,
   maxTotalTokens: 60_000,
   maxDurationSeconds: 600,
+  maxCostMicros: DEFAULT_MAX_COST_MICROS,
+  routing: 'ordered' as const,
+  sandboxNetwork: 'none' as const,
 };
 
 const toAgent = (r: Selectable<AgentsTable>): In<typeof Agent> => ({
@@ -104,7 +117,8 @@ const toAgent = (r: Selectable<AgentsTable>): In<typeof Agent> => ({
   instructions: r.instructions,
   instructionsDigest: r.instructions_digest,
   allowedTools: r.allowed_tools,
-  modelRoute: r.model_route,
+  modelRoute: r.model_routes[0] ?? '',
+  modelRoutes: r.model_routes,
   status: r.status,
   version: r.version,
   createdAt: iso(r.created_at),
@@ -176,11 +190,20 @@ const toRun = (r: RunRow): In<typeof AgentRun> => ({
   modelProvider: r.model_provider,
   modelId: r.model_id,
   adapterId: r.adapter_id,
+  adapterVersion: r.adapter_version,
+  modelRoutes: r.model_routes,
+  routing: r.routing,
+  authzCtx: {
+    policyVersion: r.authz_ctx.policyVersion ?? 0,
+    connectionIds: r.authz_ctx.connectionIds ?? [],
+    grantIds: r.authz_ctx.grantIds ?? [],
+  },
   state: r.state,
   outcome: r.outcome,
   effectiveTools: r.effective_tools,
-  limits: r.limits,
-  usage: r.usage,
+  // Runs queued before cost budgets (0015) have no cost limit and recorded no cost.
+  limits: { ...r.limits, maxCostMicros: r.limits.maxCostMicros ?? null },
+  usage: { ...r.usage, costMicros: r.usage.costMicros ?? 0 },
   output: r.output,
   failureReason: r.failure_reason,
   initiatedBy: r.initiated_by,
@@ -189,6 +212,34 @@ const toRun = (r: RunRow): In<typeof AgentRun> => ({
   startedAt: isoOrNull(r.started_at),
   endedAt: isoOrNull(r.ended_at),
 });
+
+const toEndpoint = (r: Selectable<ModelEndpointsTable>): In<typeof ModelEndpoint> => ({
+  id: r.id,
+  companyId: r.company_id,
+  alias: r.alias,
+  routePrefix: `openai-compatible:${r.alias}:`,
+  baseUrl: r.base_url,
+  credentialRef: r.credential_ref,
+  pricePer1kPromptMicros: r.price_per_1k_prompt_micros,
+  pricePer1kCompletionMicros: r.price_per_1k_completion_micros,
+  version: r.version,
+  createdAt: iso(r.created_at),
+  updatedAt: iso(r.updated_at),
+});
+
+/** Secret references are chosen by the tenant: only its own namespace or operator-shared refs. */
+function assertTenantRef(ref: string | null | undefined, tenantId: string) {
+  if (typeof ref === 'string' && !tenantMayUse(ref, tenantId))
+    throw new DomainError(
+      'validation_failed',
+      `Secret references must be in this organization's namespace (env:${tenantSecretPrefix(tenantId)}…) or shared by the operator.`,
+      {
+        errors: [
+          { path: 'credentialRef', message: 'reference not permitted for this organization' },
+        ],
+      },
+    );
+}
 
 @Injectable()
 export class RuntimeService {
@@ -250,7 +301,7 @@ export class RuntimeService {
           instructions: input.instructions,
           instructions_digest: digest(input.instructions),
           allowed_tools: [...new Set(input.allowedTools)],
-          model_route: input.modelRoute,
+          model_routes: input.modelRoutes ?? [input.modelRoute ?? ''],
           created_by: ctx.scope.userId,
         })
         .returningAll()
@@ -266,7 +317,7 @@ export class RuntimeService {
       'agent.created',
       'agent',
       row.id,
-      { slug: row.slug, allowedTools: row.allowed_tools, modelRoute: row.model_route },
+      { slug: row.slug, allowedTools: row.allowed_tools, modelRoutes: row.model_routes },
       'AgentCreated',
       { agentId: row.id, companyId },
     );
@@ -341,7 +392,7 @@ export class RuntimeService {
         instructions: string;
         instructions_digest: string;
         allowed_tools: string[];
-        model_route: string;
+        model_routes: string[];
         status: 'active' | 'paused' | 'retired';
         department_id: string | null;
         reports_to_agent_id: string | null;
@@ -354,7 +405,8 @@ export class RuntimeService {
       }
       if (input.allowedTools !== undefined)
         changes.allowed_tools = [...new Set(input.allowedTools)];
-      if (input.modelRoute !== undefined) changes.model_route = input.modelRoute;
+      if (input.modelRoutes !== undefined) changes.model_routes = input.modelRoutes;
+      else if (input.modelRoute !== undefined) changes.model_routes = [input.modelRoute];
       if (input.status !== undefined) changes.status = input.status;
       if (input.departmentId !== undefined) changes.department_id = input.departmentId;
       if (input.reportsToAgentId !== undefined)
@@ -414,6 +466,9 @@ export class RuntimeService {
       maxToolCalls: p.max_tool_calls,
       maxTotalTokens: p.max_total_tokens,
       maxDurationSeconds: p.max_duration_seconds,
+      maxCostMicros: Number(p.max_cost_micros),
+      routing: p.routing,
+      sandboxNetwork: p.sandbox_network,
     } as In<typeof ExecutionPolicy>;
   }
 
@@ -447,6 +502,8 @@ export class RuntimeService {
         max_tool_calls: input.maxToolCalls,
         max_total_tokens: input.maxTotalTokens,
         max_duration_seconds: input.maxDurationSeconds,
+        max_cost_micros: input.maxCostMicros,
+        routing: input.routing,
         updated_by: ctx.scope.userId,
         updated_at: new Date(),
       };
@@ -841,6 +898,97 @@ export class RuntimeService {
 
   // ------------------------------------------------------------------ runs
   /**
+   * Route candidates for a run (RUN-008/009). `ordered`: the agent's list as configured; its
+   * preferred route must be allowed, and a later route is used only if the policy allows it when
+   * the worker would fall back. `observed`: the agent's allowed routes, ranked by the company's
+   * own recent calls (routes with fewer than 5 samples keep their position).
+   */
+  private async runRoutes(
+    trx: Trx,
+    companyId: string,
+    agentRoutes: string[],
+    policy: In<typeof ExecutionPolicy>,
+  ): Promise<string[]> {
+    if (policy.routing === 'ordered') {
+      const preferred = agentRoutes[0] ?? '';
+      if (!policy.allowedModelRoutes.includes(preferred))
+        throw new DomainError(
+          'conflict',
+          `Model route ${preferred} is not allowed by the company execution policy.`,
+        );
+      return agentRoutes;
+    }
+    const allowed = agentRoutes.filter((r) => policy.allowedModelRoutes.includes(r));
+    if (allowed.length === 0)
+      throw new DomainError(
+        'conflict',
+        `None of the agent's model routes (${agentRoutes.join(', ')}) is allowed by the company execution policy.`,
+      );
+    const stats = await sql<{
+      route: string;
+      samples: number;
+      success_rate: number;
+      p50: number | null;
+      mean_cost: number;
+    }>`
+      SELECT route, count(*)::int AS samples, avg(ok::int)::float8 AS success_rate,
+             (percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms) FILTER (WHERE ok))::float8 AS p50,
+             avg(cost_micros)::float8 AS mean_cost
+      FROM (SELECT route, ok, latency_ms, cost_micros,
+                   row_number() OVER (PARTITION BY route ORDER BY created_at DESC, id) AS n
+            FROM model_call_stats
+            WHERE company_id = ${companyId} AND route = ANY(${allowed}::text[])) recent
+      WHERE n <= ${STATS_WINDOW}
+      GROUP BY route`.execute(trx);
+    return orderRoutes(
+      allowed,
+      'observed',
+      stats.rows.map((r) => ({
+        route: r.route,
+        samples: r.samples,
+        successRate: r.success_rate,
+        p50LatencyMs: r.p50,
+        meanCostMicros: r.mean_cost,
+      })),
+    );
+  }
+
+  /**
+   * Authorization context (RUN-010, RUN-011): what this run may use, fixed at queue time. Only the
+   * task repository's own active connection, and only approved, unexpired grants whose consumer
+   * application is owned by the task's project.
+   */
+  private async authzFor(
+    trx: Trx,
+    task: { project_id: string; repository_id: string | null },
+    policyVersion: number,
+  ): Promise<RunAuthzCtx> {
+    const connections = task.repository_id
+      ? await trx
+          .selectFrom('repositories as r')
+          .innerJoin('connections as c', 'c.id', 'r.connection_id')
+          .select('c.id')
+          .where('r.id', '=', task.repository_id)
+          .where('c.status', '=', 'active')
+          .execute()
+      : [];
+    const grants = await trx
+      .selectFrom('access_grants as g')
+      .innerJoin('applications as a', 'a.id', 'g.consumer_application_id')
+      .select('g.id')
+      .where('a.owning_project_id', '=', task.project_id)
+      .where('g.status', '=', 'approved')
+      .where((eb) => eb.or([eb('g.expires_at', 'is', null), eb('g.expires_at', '>', new Date())]))
+      .orderBy('g.id')
+      .execute();
+    return {
+      policyVersion,
+      connectionIds: connections.map((c) => c.id),
+      grantIds: grants.map((g) => g.id),
+    };
+  }
+
+  /**
    * Starts a bounded run (SAD §10.5 steps 1-4): validates task, agent and policy, records the
    * immutable run configuration and RUN_QUEUED, then dispatches the durable workflow with a
    * signed envelope. Tools = agent grants ∩ company policy ∩ implemented tools.
@@ -868,12 +1016,7 @@ export class RuntimeService {
       );
     await this.assertDependenciesAccepted(trx, taskId, 'running');
     const policy = await this.policyFor(trx, task.company_id);
-    if (!policy.allowedModelRoutes.includes(agent.model_route)) {
-      throw new DomainError(
-        'conflict',
-        `Model route ${agent.model_route} is not allowed by the company execution policy.`,
-      );
-    }
+    const routes = await this.runRoutes(trx, task.company_id, agent.model_routes, policy);
     // Context-dependent tools exist only when the task has the context they act on.
     const available = IMPLEMENTED_TOOLS.filter(
       (t) =>
@@ -882,7 +1025,8 @@ export class RuntimeService {
     );
     const tools = effectiveTools(agent.allowed_tools, policy.allowedTools, available);
     const runId = randomUUID();
-    const [provider, ...rest] = agent.model_route.split(':');
+    const authz = await this.authzFor(trx, task, policy.version);
+    const [provider, ...rest] = (routes[0] ?? '').split(':');
     let run: Selectable<AgentRunsTable>;
     try {
       run = await trx
@@ -906,8 +1050,12 @@ export class RuntimeService {
             maxToolCalls: policy.maxToolCalls,
             maxTotalTokens: policy.maxTotalTokens,
             maxDurationSeconds: policy.maxDurationSeconds,
+            maxCostMicros: policy.maxCostMicros,
           }),
           effective_tools: tools,
+          model_routes: routes,
+          routing: policy.routing,
+          authz_ctx: JSON.stringify(authz),
           initiated_by: ctx.scope.userId,
         })
         .returningAll()
@@ -926,7 +1074,14 @@ export class RuntimeService {
         run_id: runId,
         seq: 0,
         type: 'RUN_QUEUED',
-        payload: JSON.stringify({ initiatedBy: ctx.scope.userId, tools, limits: run.limits }),
+        payload: JSON.stringify({
+          initiatedBy: ctx.scope.userId,
+          tools,
+          limits: run.limits,
+          modelRoutes: routes,
+          routing: policy.routing,
+          authz,
+        }),
       })
       .execute();
     await trx
@@ -955,7 +1110,7 @@ export class RuntimeService {
       'agent_run.queued',
       'agent_run',
       runId,
-      { taskId, agentId, tools, modelRoute: agent.model_route },
+      { taskId, agentId, tools, modelRoutes: routes, routing: policy.routing, authz },
       'AgentRunQueued',
       { runId, taskId, agentId },
     );
@@ -1079,5 +1234,123 @@ export class RuntimeService {
       if (!(e instanceof WorkflowNotFoundError)) throw e;
     }
     return this.getRun(ctx.scope, id);
+  }
+  // ------------------------------------------------------------------ model endpoints (RUN-007)
+  async createEndpoint(
+    trx: Trx,
+    ctx: Ctx,
+    companyId: string,
+    input: In<typeof ModelEndpointCreate>,
+  ) {
+    await this.company(trx, companyId);
+    assertTenantRef(input.credentialRef, ctx.scope.tenantId);
+    let row: Selectable<ModelEndpointsTable>;
+    try {
+      row = await trx
+        .insertInto('model_endpoints')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: companyId,
+          alias: input.alias,
+          base_url: input.baseUrl,
+          credential_ref: input.credentialRef,
+          price_per_1k_prompt_micros: input.pricePer1kPromptMicros,
+          price_per_1k_completion_micros: input.pricePer1kCompletionMicros,
+          created_by: ctx.scope.userId,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    } catch (e) {
+      if (isUniqueViolation(e))
+        throw new DomainError(
+          'conflict',
+          'A model endpoint with this alias already exists in the company.',
+        );
+      throw e;
+    }
+    const out = toEndpoint(row);
+    await this.audit(
+      trx,
+      ctx,
+      'model_endpoint.created',
+      'model_endpoint',
+      row.id,
+      { ...input },
+      'ModelEndpointCreated',
+      { endpointId: row.id, companyId, alias: row.alias },
+    );
+    return out;
+  }
+
+  async listEndpoints(scope: TenantScope, companyId: string) {
+    return withTenantTx(this.db, scope, async (trx) => {
+      await this.company(trx, companyId);
+      // ponytail: endpoints per company are few; unpaginated with a hard cap of 200.
+      const rows = await trx
+        .selectFrom('model_endpoints')
+        .selectAll()
+        .where('company_id', '=', companyId)
+        .orderBy('alias')
+        .limit(200)
+        .execute();
+      return { items: rows.map(toEndpoint) };
+    });
+  }
+
+  async getEndpoint(scope: TenantScope, id: string) {
+    const r = await withTenantTx(this.db, scope, (trx) =>
+      trx.selectFrom('model_endpoints').selectAll().where('id', '=', id).executeTakeFirst(),
+    );
+    if (!r) throw notFound();
+    return toEndpoint(r);
+  }
+
+  async updateEndpoint(
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    input: In<typeof ModelEndpointUpdate>,
+  ) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const cur = await trx
+        .selectFrom('model_endpoints')
+        .select(['id', 'version'])
+        .where('id', '=', id)
+        .executeTakeFirst();
+      if (!cur) throw notFound();
+      if (cur.version !== expected) throw stale('model endpoint', cur.version);
+      assertTenantRef(input.credentialRef, ctx.scope.tenantId);
+      const changes: Partial<{
+        base_url: string;
+        credential_ref: string | null;
+        price_per_1k_prompt_micros: number;
+        price_per_1k_completion_micros: number;
+      }> = {};
+      if (input.baseUrl !== undefined) changes.base_url = input.baseUrl;
+      if (input.credentialRef !== undefined) changes.credential_ref = input.credentialRef;
+      if (input.pricePer1kPromptMicros !== undefined)
+        changes.price_per_1k_prompt_micros = input.pricePer1kPromptMicros;
+      if (input.pricePer1kCompletionMicros !== undefined)
+        changes.price_per_1k_completion_micros = input.pricePer1kCompletionMicros;
+      const row = await trx
+        .updateTable('model_endpoints')
+        .set(changes)
+        .where('id', '=', id)
+        .where('version', '=', expected)
+        .returningAll()
+        .executeTakeFirst();
+      if (!row) throw stale('model endpoint');
+      await this.audit(
+        trx,
+        ctx,
+        'model_endpoint.updated',
+        'model_endpoint',
+        id,
+        { changed: Object.keys(changes), ...input, fromVersion: expected, toVersion: row.version },
+        'ModelEndpointUpdated',
+        { endpointId: id, companyId: row.company_id, version: row.version },
+      );
+      return toEndpoint(row);
+    });
   }
 }

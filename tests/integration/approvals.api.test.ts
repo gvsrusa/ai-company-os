@@ -246,8 +246,8 @@ beforeAll(async () => {
   // Arrange: an earlier, finished run of the task opened the pull requests (superuser).
   ids.priorAgent = (
     await db.su.query<{ id: string }>(
-      `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, model_route, created_by)
-       VALUES ($1,$2,'prior-agent','Prior','Engineer','x',$3,'test:scripted',$4) RETURNING id`,
+      `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, model_routes, created_by)
+       VALUES ($1,$2,'prior-agent','Prior','Engineer','x',$3,ARRAY['test:scripted'],$4) RETURNING id`,
       [p.tenant, p.company, `sha256:${'a'.repeat(64)}`, ids.alice],
     )
   ).rows[0]!.id;

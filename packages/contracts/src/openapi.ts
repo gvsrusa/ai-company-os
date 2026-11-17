@@ -125,6 +125,12 @@ import {
   TaskUpdate,
 } from './runtime.js';
 import {
+  ModelEndpoint,
+  ModelEndpointCreate,
+  ModelEndpointList,
+  ModelEndpointUpdate,
+} from './models.js';
+import {
   ApplicationCreate,
   ApplicationDetail,
   ApplicationPage,
@@ -206,6 +212,10 @@ export const API_ROUTES = [
   ['get', '/v1/agents/:agentId'],
   ['get', '/v1/companies/:companyId/execution-policy'],
   ['put', '/v1/companies/:companyId/execution-policy'],
+  ['post', '/v1/companies/:companyId/model-endpoints'],
+  ['get', '/v1/companies/:companyId/model-endpoints'],
+  ['get', '/v1/model-endpoints/:endpointId'],
+  ['patch', '/v1/model-endpoints/:endpointId'],
   ['post', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/tasks/:taskId'],
@@ -580,6 +590,14 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/agents/{agentId}': {
         get: tenantGet({ agentId: Uuid }, Agent),
         patch: tenantPatch({ agentId: Uuid }, AgentUpdate, Agent),
+      },
+      '/v1/companies/{companyId}/model-endpoints': {
+        post: tenantCreate({ companyId: Uuid }, ModelEndpointCreate, ModelEndpoint),
+        get: tenantGet({ companyId: Uuid }, ModelEndpointList),
+      },
+      '/v1/model-endpoints/{endpointId}': {
+        get: tenantGet({ endpointId: Uuid }, ModelEndpoint),
+        patch: tenantPatch({ endpointId: Uuid }, ModelEndpointUpdate, ModelEndpoint),
       },
       '/v1/companies/{companyId}/execution-policy': {
         get: tenantGet({ companyId: Uuid }, ExecutionPolicy),

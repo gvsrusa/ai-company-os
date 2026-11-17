@@ -4,11 +4,13 @@ import { createDb } from '@aicos/database';
 import type {
   ChatMessage,
   ModelAdapter,
+  ModelPricing,
   ModelRequest,
   ModelResponse,
   ToolCall,
 } from '@aicos/agent-runtime';
 import { createWorker } from '../../apps/worker/src/worker.js';
+import type { ModelRegistry } from '../../apps/worker/src/models.js';
 import { pgUrl } from './env.js';
 import { TEST_ENVELOPE_KEY, type ApiClient } from './api.js';
 import type { TestDatabase } from './db.js';
@@ -27,6 +29,8 @@ export class ScriptedModel implements ModelAdapter {
       step: number,
       messages: ChatMessage[],
     ) => Partial<ModelResponse> & { delayMs?: number },
+    /** Declared price; an `openai-compatible:` route is charged at its endpoint's price instead. */
+    readonly pricing: ModelPricing = { promptPer1kMicros: 0, completionPer1kMicros: 0 },
   ) {}
   async chat(req: ModelRequest): Promise<ModelResponse> {
     const step = this.calls++;
@@ -57,7 +61,7 @@ export interface TestWorker {
 export async function startTestWorker(
   db: TestDatabase,
   taskQueue: string,
-  modelFor: (route: string) => ModelAdapter,
+  modelFor: ModelRegistry,
 ): Promise<TestWorker> {
   const wdb = createDb(pgUrl('aicos_worker', db.name), { max: 4 });
   const { worker, connection } = await createWorker({

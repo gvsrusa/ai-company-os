@@ -91,8 +91,8 @@ beforeAll(async () => {
     [b.tenantId, b.companyId],
   );
   ids.agent = await one(
-    `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, allowed_tools, model_route, created_by)
-     VALUES ($1,$2,'scribe','Scribe','Writer','Write',$3,ARRAY['knowledge_search'],'ollama:qwen3:4b',$4)`,
+    `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, allowed_tools, model_routes, created_by)
+     VALUES ($1,$2,'scribe','Scribe','Writer','Write',$3,ARRAY['knowledge_search'],ARRAY['ollama:qwen3:4b'],$4)`,
     [a.tenantId, a.companyId, `sha256:${'a'.repeat(64)}`, a.userId],
   );
   ids.task = await one(

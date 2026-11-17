@@ -20,6 +20,8 @@ import {
   AgentUpdate,
   ExecutionPolicyUpdate,
   ListQuery,
+  ModelEndpointCreate,
+  ModelEndpointUpdate,
   RunEventsQuery,
   RunStart,
   TaskCreate,
@@ -134,6 +136,59 @@ export class RuntimeController {
     return send(res, {
       status: 200,
       body: await this.runtime.updateAgent(this.ctx(req), agentId, expected, input),
+    });
+  }
+
+  @Post('companies/:companyId/model-endpoints')
+  @HttpCode(201)
+  @RequireAction('policy.manage')
+  async createEndpoint(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('companyId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const companyId = uuidParam('companyId', id);
+    return send(
+      res,
+      await this.create(req, raw, ModelEndpointCreate, 201, (trx, ctx, input) =>
+        this.runtime.createEndpoint(trx, ctx, companyId, input),
+      ),
+    );
+  }
+
+  @Get('companies/:companyId/model-endpoints')
+  @RequireAction('run.read')
+  listEndpoints(@Req() req: AppRequest, @Param('companyId') id: string) {
+    return this.runtime.listEndpoints(this.scope(req), uuidParam('companyId', id));
+  }
+
+  @Get('model-endpoints/:endpointId')
+  @RequireAction('run.read')
+  async getEndpoint(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('endpointId') id: string,
+  ) {
+    const e = await this.runtime.getEndpoint(this.scope(req), uuidParam('endpointId', id));
+    res.setHeader('ETag', etagFor(e.version));
+    return e;
+  }
+
+  @Patch('model-endpoints/:endpointId')
+  @RequireAction('policy.manage')
+  async updateEndpoint(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('endpointId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const endpointId = uuidParam('endpointId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(ModelEndpointUpdate, raw);
+    return send(res, {
+      status: 200,
+      body: await this.runtime.updateEndpoint(this.ctx(req), endpointId, expected, input),
     });
   }
 

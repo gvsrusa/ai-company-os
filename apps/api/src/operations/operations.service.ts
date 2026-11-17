@@ -256,6 +256,8 @@ export class OperationsService {
           sql<number>`coalesce(sum((r.usage->>'completionTokens')::bigint), 0)::int`.as(
             'completion',
           ),
+          // Integer micro-dollars; float8 keeps the sum exact well past any realistic window.
+          sql<number>`coalesce(sum((r.usage->>'costMicros')::bigint), 0)::float8`.as('cost'),
         ])
         .where('r.created_at', '>=', since)
         .groupBy(['r.project_id', 'p.name'])
@@ -301,6 +303,7 @@ export class OperationsService {
           toolCalls: u.tool_calls,
           promptTokens: u.prompt,
           completionTokens: u.completion,
+          costMicros: u.cost,
         })),
         pendingApprovals: pending,
         integrations: {

@@ -10,9 +10,11 @@ import { sql, type Kysely } from 'kysely';
  *   resets the expiry. Otherwise the expiry may only move earlier.
  * - expires_at is capped at created_at + 720 hours (the policy maximum) for every row.
  * - The worker may close (expire) an open request of its run's company whose expiry has passed,
- *   so a stale request does not block a new one; it sees no other request of people.
+ *   so a stale request does not block a new one. To do so it can read lapsed requests, including
+ *   ones people raised; 0015 narrows this to merge requests for its own task's pull requests.
  *
- * Defaults are mirrored from DEFAULT_APPROVAL_POLICY in @aicos/domain (unit-tested there).
+ * Defaults are mirrored from DEFAULT_APPROVAL_POLICY and DEFAULT_POLICY_VERSION in @aicos/domain;
+ * tests/migrations/approvals.test.ts asserts approval_policy_now() returns exactly those values.
  */
 export async function up(db: Kysely<unknown>): Promise<void> {
   await sql`

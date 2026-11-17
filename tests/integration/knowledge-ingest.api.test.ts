@@ -640,8 +640,8 @@ describe('automatic ingestion and invalidation (KNW-005, KNW-010)', () => {
       alice.post(`/v1/projects/${p.commerceProject}/tasks`, { title: 'Ship export' }, h),
     );
     const agent = await db.su.query<{ id: string }>(
-      `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, model_route, created_by)
-       VALUES ($1,$2,'pr-agent','A','E','x',$3,'ollama:qwen3:4b',$4) RETURNING id`,
+      `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, model_routes, created_by)
+       VALUES ($1,$2,'pr-agent','A','E','x',$3,ARRAY['ollama:qwen3:4b'],$4) RETURNING id`,
       [p.tenant, p.company, `sha256:${'a'.repeat(64)}`, ids.alice],
     );
     const run = await db.su.query<{ id: string }>(

@@ -33,15 +33,39 @@ export interface ModelResponse {
   durationMs: number;
 }
 
+/** Integer micro-dollars per 1000 tokens (RUN-003, OPS-002). */
+export interface ModelPricing {
+  promptPer1kMicros: number;
+  completionPer1kMicros: number;
+}
+
 export interface ModelAdapter {
   /** Adapter identity + version, persisted on every run (RUN-011). */
   readonly id: string;
   readonly provider: string;
   readonly model: string;
+  /** Explicit, never implied: local inference declares zero. */
+  readonly pricing: ModelPricing;
   chat(req: ModelRequest): Promise<ModelResponse>;
 }
 
-/** Transient failures may be retried with backoff; permanent ones must not be (SAD §10.6). */
+/** Cost of one call in integer micro-dollars, rounded up. */
+export function callCostMicros(
+  usage: { promptTokens: number; completionTokens: number },
+  pricing: ModelPricing,
+): number {
+  return Math.ceil(
+    (usage.promptTokens * pricing.promptPer1kMicros +
+      usage.completionTokens * pricing.completionPer1kMicros) /
+      1000,
+  );
+}
+
+/**
+ * Transient failures may be retried with backoff; permanent ones must not be (SAD §10.6).
+ * Transient means the provider is unavailable (connection refused or reset, timeout, HTTP 5xx or
+ * 429): the only failures that may fall back to the next allowed route (RUN-008).
+ */
 export class ModelError extends Error {
   constructor(
     message: string,
@@ -49,6 +73,15 @@ export class ModelError extends Error {
   ) {
     super(message);
   }
+}
+
+/** Version of this package, recorded on every run as `adapter_version` (RUN-011). */
+export const AGENT_RUNTIME_VERSION = '@aicos/agent-runtime@0.1.0';
+
+/** `openai-compatible:<connectionAlias>:<model>` (RUN-007). */
+export function parseOpenAICompatibleRoute(route: string): { alias: string; model: string } | null {
+  const m = /^openai-compatible:([a-z0-9][a-z0-9-]{1,39}):(.+)$/.exec(route);
+  return m?.[1] && m[2] ? { alias: m[1], model: m[2] } : null;
 }
 
 /** `provider:model`, e.g. `ollama:qwen3:4b`. */

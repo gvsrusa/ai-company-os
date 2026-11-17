@@ -83,15 +83,29 @@ describe('capability policy', () => {
 });
 
 describe('budgets', () => {
-  const limits = { maxSteps: 3, maxToolCalls: 2, maxTotalTokens: 1000, maxDurationSeconds: 10 };
+  const limits = {
+    maxSteps: 3,
+    maxToolCalls: 2,
+    maxTotalTokens: 1000,
+    maxDurationSeconds: 10,
+    maxCostMicros: 500,
+  };
   it('detects each exhausted budget', () => {
-    const u = { steps: 0, toolCalls: 0, promptTokens: 0, completionTokens: 0 };
+    const u = { steps: 0, toolCalls: 0, promptTokens: 0, completionTokens: 0, costMicros: 0 };
     expect(exhaustedBudget(u, limits, 0)).toBeNull();
     expect(exhaustedBudget({ ...u, steps: 3 }, limits, 0)).toMatch(/step/);
     expect(exhaustedBudget({ ...u, promptTokens: 600, completionTokens: 400 }, limits, 0)).toMatch(
       /token/,
     );
     expect(exhaustedBudget(u, limits, 10_000)).toMatch(/duration/);
+    expect(exhaustedBudget({ ...u, costMicros: 499 }, limits, 0)).toBeNull();
+    expect(exhaustedBudget({ ...u, costMicros: 500 }, limits, 0)).toMatch(/cost limit of 500/);
+  });
+  it('treats a zero cost budget as "free models only"', () => {
+    const zero = { ...limits, maxCostMicros: 0 };
+    const u = { steps: 0, toolCalls: 0, promptTokens: 0, completionTokens: 0, costMicros: 0 };
+    expect(exhaustedBudget(u, zero, 0)).toBeNull();
+    expect(exhaustedBudget({ ...u, costMicros: 1 }, zero, 0)).toMatch(/cost/);
   });
 });
 

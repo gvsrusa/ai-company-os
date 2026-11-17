@@ -302,6 +302,7 @@ export class InsightsService {
           sql<number>`coalesce(sum((usage->>'completionTokens')::bigint), 0)::bigint`.as(
             'completion',
           ),
+          sql<number>`coalesce(sum((usage->>'costMicros')::bigint), 0)::bigint`.as('cost'),
         ])
         .where('project_id', '=', projectId)
         .executeTakeFirstOrThrow();
@@ -372,6 +373,7 @@ export class InsightsService {
           toolCalls: Number(totals.tool_calls),
           promptTokens: Number(totals.prompt),
           completionTokens: Number(totals.completion),
+          costMicros: Number(totals.cost),
         },
         blockers: blockedTasks.map((t) => ({ task: t, reasons: reasons.get(t.id) ?? [] })),
         capabilityRequests: { asConsumer: side(true), asProvider: side(false) },
@@ -383,7 +385,7 @@ export class InsightsService {
           agentName: r.name,
           state: r.state,
           outcome: r.outcome,
-          usage: r.usage,
+          usage: { ...r.usage, costMicros: r.usage.costMicros ?? 0 },
           failureReason: r.failure_reason,
           createdAt: iso(r.created_at),
           endedAt: isoOrNull(r.ended_at),

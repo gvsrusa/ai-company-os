@@ -154,7 +154,14 @@ describe('bounded agent run (RUN-001..006)', () => {
       adapterId: 'scripted-test@1',
     });
     expect(done.output).toContain('catalog lists GET /orders');
-    expect(done.usage).toEqual({ steps: 2, toolCalls: 1, promptTokens: 200, completionTokens: 40 });
+    expect(done.usage).toEqual({
+      steps: 2,
+      toolCalls: 1,
+      promptTokens: 200,
+      completionTokens: 40,
+      // The scripted test route declares no price.
+      costMicros: 0,
+    });
     const ev = await events(alice, h['X-Tenant-Id']!, run.id);
     expect(ev.map((e) => e.type)).toEqual([
       'RUN_QUEUED',

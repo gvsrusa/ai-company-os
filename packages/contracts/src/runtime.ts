@@ -1,5 +1,12 @@
 import { z } from 'zod';
-import { RUN_OUTCOMES, RUN_STATES, TASK_STATES } from '@aicos/domain';
+import {
+  DEFAULT_MAX_COST_MICROS,
+  ROUTING_MODES,
+  RUN_OUTCOMES,
+  RUN_STATES,
+  SANDBOX_NETWORK,
+  TASK_STATES,
+} from '@aicos/domain';
 import { DisplayName, pageOf, Slug, Timestamp, Uuid, Version } from './common.js';
 
 export const ToolName = z.enum([
@@ -19,6 +26,16 @@ export const ModelRoute = z
     /^[a-z0-9-]+:[A-Za-z0-9._:/-]{1,100}$/,
     'must look like provider:model, e.g. ollama:qwen3:4b',
   );
+/** Ordered model routes, preferred first (RUN-008). */
+export const ModelRoutes = z
+  .array(ModelRoute)
+  .min(1)
+  .max(5)
+  .refine((r) => new Set(r).size === r.length, { message: 'routes must be distinct' });
+const oneRouteField = (v: {
+  modelRoute?: string | undefined;
+  modelRoutes?: string[] | undefined;
+}) => !(v.modelRoute !== undefined && v.modelRoutes !== undefined);
 
 export const AgentCreate = z
   .object({
@@ -27,9 +44,16 @@ export const AgentCreate = z
     roleTitle: DisplayName,
     instructions: z.string().trim().min(1).max(20000),
     allowedTools: z.array(ToolName).max(10).default([]),
-    modelRoute: ModelRoute,
+    /** Single preferred route (kept for compatibility); same as `modelRoutes: [route]`. */
+    modelRoute: ModelRoute.optional(),
+    /** Ordered routes, preferred first; later ones are fallbacks (RUN-008). */
+    modelRoutes: ModelRoutes.optional(),
   })
   .strict()
+  .refine((v) => (v.modelRoute === undefined) !== (v.modelRoutes === undefined), {
+    message: 'give exactly one of modelRoute or modelRoutes',
+    path: ['modelRoutes'],
+  })
   .meta({ id: 'AgentCreate' });
 export const AgentStatus = z.enum(['active', 'paused', 'retired']);
 /** Persistent employee configuration (RUN-001). Each change bumps the version; runs keep theirs. */
@@ -40,6 +64,7 @@ export const AgentUpdate = z
     instructions: z.string().trim().min(1).max(20000).optional(),
     allowedTools: z.array(ToolName).max(10).optional(),
     modelRoute: ModelRoute.optional(),
+    modelRoutes: ModelRoutes.optional(),
     /** `retired` is terminal. */
     status: AgentStatus.optional(),
     departmentId: Uuid.nullable().optional(),
@@ -48,6 +73,10 @@ export const AgentUpdate = z
   .strict()
   .refine((v) => Object.values(v).some((x) => x !== undefined), {
     message: 'at least one field is required',
+  })
+  .refine(oneRouteField, {
+    message: 'give at most one of modelRoute or modelRoutes',
+    path: ['modelRoutes'],
   })
   .meta({ id: 'AgentUpdate' });
 export const Agent = z
@@ -62,7 +91,9 @@ export const Agent = z
     instructions: z.string(),
     instructionsDigest: z.string(),
     allowedTools: z.array(z.string()),
+    /** The preferred route (first of modelRoutes). */
     modelRoute: z.string(),
+    modelRoutes: z.array(z.string()),
     status: AgentStatus,
     version: Version,
     createdAt: Timestamp,
@@ -82,6 +113,12 @@ export const ExecutionPolicyUpdate = z
     maxToolCalls: z.number().int().min(0).max(100),
     maxTotalTokens: z.number().int().min(1000).max(2_000_000),
     maxDurationSeconds: z.number().int().min(10).max(7200),
+    /** Cost budget per run in integer micro-dollars (RUN-003). 0 allows free models only. */
+    maxCostMicros: z.number().int().min(0).max(1_000_000_000_000).default(DEFAULT_MAX_COST_MICROS),
+    /** `observed` ranks allowed routes by measured success, latency and cost (RUN-009). */
+    routing: z.enum(ROUTING_MODES).default('ordered'),
+    /** The sandbox has no network; no other value is accepted. */
+    sandboxNetwork: z.literal(SANDBOX_NETWORK).default(SANDBOX_NETWORK),
   })
   .strict()
   .meta({ id: 'ExecutionPolicyUpdate' });
@@ -178,6 +215,8 @@ export const RunUsage = z
     toolCalls: z.number(),
     promptTokens: z.number(),
     completionTokens: z.number(),
+    /** Integer micro-dollars (OPS-002). */
+    costMicros: z.number(),
   })
   .strict();
 export const RunLimits = z
@@ -186,6 +225,16 @@ export const RunLimits = z
     maxToolCalls: z.number(),
     maxTotalTokens: z.number(),
     maxDurationSeconds: z.number(),
+    /** Integer micro-dollars; null for runs queued before cost budgets existed. */
+    maxCostMicros: z.number().nullable(),
+  })
+  .strict();
+/** What the run may use, fixed when it was queued (RUN-010). */
+export const RunAuthzCtx = z
+  .object({
+    policyVersion: z.number().int(),
+    connectionIds: z.array(Uuid),
+    grantIds: z.array(Uuid),
   })
   .strict();
 export const AgentRun = z
@@ -201,6 +250,12 @@ export const AgentRun = z
     modelProvider: z.string(),
     modelId: z.string(),
     adapterId: z.string(),
+    /** @aicos/agent-runtime version that served the run (RUN-011). */
+    adapterVersion: z.string(),
+    /** Ordered route candidates; fallbacks are run events (RUN-008). */
+    modelRoutes: z.array(z.string()),
+    routing: z.enum(ROUTING_MODES),
+    authzCtx: RunAuthzCtx,
     state: z.enum(RUN_STATES),
     outcome: z.enum(RUN_OUTCOMES).nullable(),
     effectiveTools: z.array(z.string()),

@@ -90,8 +90,11 @@ revoked | pending` (policy changed). One open request per action and target (par
     - The gateway fails closed: `authorizeToolCall` requires the tool catalog and refuses a tool
       without catalog metadata.
     - A lapsed open request no longer blocks a new one: the API closes it (audited) on create, and
-      the worker may set only `status = 'expired'` on open requests of its run's company whose
-      expiry has passed (narrow row policy), also audited. `canonicalJson` drops undefined keys,
+      the worker may set only `status = 'expired'` on a lapsed open request, also audited. To do
+      that it can read lapsed requests (pending, approved or expired past their expiry), including
+      ones people raised: PostgreSQL checks the new row of an UPDATE with a WHERE clause against
+      the SELECT policies too. Migration 0015 (ADR-0034) narrows both the read and the close to
+      `pull_request.merge` requests for pull requests of the run's own task. `canonicalJson` drops undefined keys,
       like jsonb, so a digest survives storage.
 
 ## Alternatives considered
@@ -125,6 +128,10 @@ together with the limitations the implementation reported:
   open").
 - After a merge the pull request row is only flagged `needs_refresh`; nothing refreshes it
   automatically.
+- A policy change committed concurrently with an execution is not seen by that execution: the
+  policy row is not read `FOR SHARE`, so the execution uses the policy it read (review minor 5).
+- The `alreadyMerged` path (the pull request was merged outside the platform at the approved head
+  and the request is recorded as executed) has no automated test (review minor 6).
 
 ## Verification
 

@@ -6,3 +6,4 @@ export * from './tasks.js';
 export * from './knowledge.js';
 export * from './assets.js';
 export * from './approvals.js';
+export * from './models.js';

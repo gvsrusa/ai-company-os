@@ -260,7 +260,8 @@ export interface AgentsTable {
   instructions: string;
   instructions_digest: string;
   allowed_tools: string[];
-  model_route: string;
+  /** Ordered, preferred first (RUN-008). */
+  model_routes: string[];
   status: Generated<'active' | 'paused' | 'retired'>;
   version: ColumnType<number, never, never>;
   created_by: string;
@@ -277,6 +278,14 @@ export interface ExecutionPoliciesTable {
   max_tool_calls: number;
   max_total_tokens: number;
   max_duration_seconds: number;
+  /** Integer micro-dollars; pg returns int8 as a string. */
+  max_cost_micros: ColumnType<string, number | undefined, number>;
+  routing: ColumnType<
+    'ordered' | 'observed',
+    'ordered' | 'observed' | undefined,
+    'ordered' | 'observed'
+  >;
+  sandbox_network: ColumnType<'none', never, never>;
   version: ColumnType<number, never, never>;
   updated_by: string;
   updated_at: ColumnType<Date, Date | undefined, Date>;
@@ -323,6 +332,15 @@ export interface RunUsage {
   toolCalls: number;
   promptTokens: number;
   completionTokens: number;
+  /** Integer micro-dollars (OPS-002); absent on runs from before migration 0015 (backfilled). */
+  costMicros?: number;
+}
+
+/** What a run may use, fixed when it is queued (RUN-010). */
+export interface RunAuthzCtx {
+  policyVersion: number;
+  connectionIds: string[];
+  grantIds: string[];
 }
 
 export interface AgentRunsTable {
@@ -342,6 +360,12 @@ export interface AgentRunsTable {
   outcome: RunOutcome | null;
   limits: ColumnType<RunLimits, string, string>;
   effective_tools: string[];
+  /** Ordered route candidates (RUN-008/009). */
+  model_routes: string[];
+  routing: 'ordered' | 'observed';
+  /** @aicos/agent-runtime package version that served the run (RUN-011). */
+  adapter_version: ColumnType<string, string | undefined, string>;
+  authz_ctx: ColumnType<RunAuthzCtx, string, never>;
   usage: ColumnType<RunUsage, string | undefined, string>;
   output: string | null;
   failure_reason: string | null;
@@ -357,6 +381,8 @@ export interface RunLimits {
   maxToolCalls: number;
   maxTotalTokens: number;
   maxDurationSeconds: number;
+  /** Integer micro-dollars; absent on runs from before migration 0015 (backfilled). */
+  maxCostMicros?: number;
 }
 
 export interface RunEventsTable {
@@ -377,6 +403,7 @@ export const RUN_EVENT_TYPES = [
   'MODEL_REQUESTED',
   'MODEL_COMPLETED',
   'MODEL_FAILED',
+  'MODEL_FALLBACK',
   'TOOL_REQUESTED',
   'TOOL_ALLOWED',
   'TOOL_REJECTED',
@@ -410,6 +437,35 @@ export interface ConnectionsTable {
   created_by: string;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
+}
+
+export interface ModelEndpointsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  alias: string;
+  base_url: string;
+  credential_ref: string | null;
+  price_per_1k_prompt_micros: number;
+  price_per_1k_completion_micros: number;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface ModelCallStatsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  run_id: string;
+  route: string;
+  ok: boolean;
+  latency_ms: number;
+  /** pg returns int8 as a string. */
+  cost_micros: ColumnType<string, number, never>;
+  error: string | null;
+  created_at: CreatedAt;
 }
 
 export interface ArtifactsTable {
@@ -940,4 +996,6 @@ export interface DB {
   approval_policies: ApprovalPoliciesTable;
   approval_requests: ApprovalRequestsTable;
   approval_decisions: ApprovalDecisionsTable;
+  model_endpoints: ModelEndpointsTable;
+  model_call_stats: ModelCallStatsTable;
 }

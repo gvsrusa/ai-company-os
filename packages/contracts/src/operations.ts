@@ -67,6 +67,8 @@ export const ProjectUsage = z
     toolCalls: z.number().int(),
     promptTokens: z.number().int(),
     completionTokens: z.number().int(),
+    /** Integer micro-dollars, next to tokens (OPS-002). */
+    costMicros: z.number().int(),
   })
   .strict();
 export const OperationsSummary = z

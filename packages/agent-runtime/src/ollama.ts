@@ -53,6 +53,8 @@ export function stripReasoning(text: string): string {
 export class OllamaAdapter implements ModelAdapter {
   readonly id = 'ollama-chat@1';
   readonly provider = 'ollama';
+  /** Local inference: explicitly free (RUN-003). */
+  readonly pricing = { promptPer1kMicros: 0, completionPer1kMicros: 0 };
 
   constructor(
     readonly model: string,

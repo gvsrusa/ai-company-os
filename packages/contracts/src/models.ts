@@ -1,0 +1,60 @@
+import { z } from 'zod';
+import { isAllowedEndpointUrl } from '@aicos/domain';
+import { Timestamp, Uuid, Version } from './common.js';
+import { SecretRef } from './engineering.js';
+
+/** Company-scoped OpenAI-compatible endpoints (RUN-007, ADR-0034). */
+export const EndpointAlias = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{1,39}$/, 'lowercase letters, digits and dashes (2-40)');
+export const EndpointBaseUrl = z.string().max(500).refine(isAllowedEndpointUrl, {
+  message: 'must be an https URL, or http on a loopback host (127.0.0.1, localhost, [::1])',
+});
+const Price = z.number().int().min(0).max(1_000_000_000);
+
+export const ModelEndpointCreate = z
+  .object({
+    alias: EndpointAlias,
+    baseUrl: EndpointBaseUrl,
+    /** Tenant-namespaced secret reference (ADR-0028); null for a keyless local server. */
+    credentialRef: SecretRef.nullable().default(null),
+    /** Integer micro-dollars per 1000 prompt tokens. */
+    pricePer1kPromptMicros: Price,
+    /** Integer micro-dollars per 1000 completion tokens. */
+    pricePer1kCompletionMicros: Price,
+  })
+  .strict()
+  .meta({ id: 'ModelEndpointCreate' });
+export const ModelEndpointUpdate = z
+  .object({
+    baseUrl: EndpointBaseUrl.optional(),
+    credentialRef: SecretRef.nullable().optional(),
+    pricePer1kPromptMicros: Price.optional(),
+    pricePer1kCompletionMicros: Price.optional(),
+  })
+  .strict()
+  .refine((v) => Object.values(v).some((x) => x !== undefined), {
+    message: 'at least one field is required',
+  })
+  .meta({ id: 'ModelEndpointUpdate' });
+export const ModelEndpoint = z
+  .object({
+    id: Uuid,
+    companyId: Uuid,
+    alias: z.string(),
+    /** Use as `openai-compatible:<alias>:<model>`. */
+    routePrefix: z.string(),
+    baseUrl: z.string(),
+    credentialRef: z.string().nullable(),
+    pricePer1kPromptMicros: z.number().int(),
+    pricePer1kCompletionMicros: z.number().int(),
+    version: Version,
+    createdAt: Timestamp,
+    updatedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'ModelEndpoint' });
+export const ModelEndpointList = z
+  .object({ items: z.array(ModelEndpoint) })
+  .strict()
+  .meta({ id: 'ModelEndpointList' });

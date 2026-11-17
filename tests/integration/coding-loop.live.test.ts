@@ -451,8 +451,8 @@ describe.skipIf(!mergeEnabled)('gated merge against a real GitHub repository', (
       });
       // Arrange: the run that would have opened it (superuser), so the PR is tracked for the task.
       const agent = await db.su.query<{ id: string }>(
-        `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, model_route, created_by)
-       SELECT $1, $2, 'merge-agent', 'M', 'E', 'x', $3, 'test:scripted', user_id FROM memberships WHERE tenant_id = $1 AND role = 'owner' RETURNING id`,
+        `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, model_routes, created_by)
+       SELECT $1, $2, 'merge-agent', 'M', 'E', 'x', $3, ARRAY['test:scripted'], user_id FROM memberships WHERE tenant_id = $1 AND role = 'owner' RETURNING id`,
         [h['X-Tenant-Id'], p.company, `sha256:${'a'.repeat(64)}`],
       );
       const run = await db.su.query<{ id: string }>(

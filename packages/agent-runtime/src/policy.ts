@@ -49,6 +49,8 @@ export interface RunLimits {
   maxToolCalls: number;
   maxTotalTokens: number;
   maxDurationSeconds: number;
+  /** Integer micro-dollars; absent on runs queued before cost budgets existed. */
+  maxCostMicros?: number;
 }
 
 export interface RunUsage {
@@ -56,6 +58,8 @@ export interface RunUsage {
   toolCalls: number;
   promptTokens: number;
   completionTokens: number;
+  /** Integer micro-dollars. */
+  costMicros: number;
 }
 
 /** Returns the exhausted budget, or null. Checked before every model step and tool call (RUN-003). */
@@ -68,6 +72,12 @@ export function exhaustedBudget(
     return `duration limit of ${limits.maxDurationSeconds}s reached`;
   if (usage.promptTokens + usage.completionTokens >= limits.maxTotalTokens)
     return `token limit of ${limits.maxTotalTokens} reached`;
+  // Like tokens, checked before each step: the step that crosses the limit completes. Free
+  // (local) inference never exhausts it, so a zero budget means "free models only". Runs queued
+  // before cost budgets existed carry no limit.
+  const cost = usage.costMicros;
+  if (cost > 0 && cost >= (limits.maxCostMicros ?? Number.POSITIVE_INFINITY))
+    return `cost limit of ${limits.maxCostMicros} micro-dollars reached`;
   if (usage.steps >= limits.maxSteps) return `step limit of ${limits.maxSteps} reached`;
   return null;
 }

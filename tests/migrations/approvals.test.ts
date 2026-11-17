@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DEFAULT_APPROVAL_POLICY, DEFAULT_POLICY_VERSION } from '@aicos/domain';
 import { pgUrl } from '../support/env.js';
 import {
   asRuntime,
@@ -83,8 +85,8 @@ beforeAll(async () => {
     [...t, ids.project, a.userId],
   );
   ids.agent = await one(
-    `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, model_route, created_by)
-     VALUES ($1,$2,'dev-agent','A','E','x',$3,'ollama:qwen3:4b',$4)`,
+    `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, model_routes, created_by)
+     VALUES ($1,$2,'dev-agent','A','E','x',$3,ARRAY['ollama:qwen3:4b'],$4)`,
     [...t, digest(9), a.userId],
   );
   // The run was started by the tenant owner (a.userId).
@@ -97,6 +99,19 @@ beforeAll(async () => {
 afterAll(async () => db.drop());
 
 describe('approval requests', () => {
+  it('mirrors the in-code default policy in SQL when no policy row exists', async () => {
+    const r = await db.su.query(`SELECT * FROM approval_policy_now($1, $2, 'no_policy.for_this')`, [
+      a.tenantId,
+      a.companyId,
+    ]);
+    expect(r.rows[0]).toEqual({
+      version: DEFAULT_POLICY_VERSION,
+      required_approvals: DEFAULT_APPROVAL_POLICY.requiredApprovals,
+      approver_role: DEFAULT_APPROVAL_POLICY.approverRole,
+      expires_after_hours: DEFAULT_APPROVAL_POLICY.expiresAfterHours,
+    });
+  });
+
   it('checks action names, the agent run link and the policy snapshot', async () => {
     expect(await sqlState(request(a, 1, { action: 'Merge-PR' }))).toBe('23514');
     expect(await sqlState(request(a, 1, { type: 'agent', by: ids.agent! }))).toBe('23514');
@@ -280,7 +295,8 @@ describe('approval requests', () => {
         ),
       ).toBe('42501');
     });
-    // The worker sees requests of its own run only, never those people raised.
+    // Besides its own run's requests, the worker sees only lapsed merge requests for pull
+    // requests of its own task (to close them, 0015); none exist here, so nothing people raised.
     await asWorker(ids.run!, a.tenantId, async (c) => {
       const r = await c.query<{ requested_by_type: string }>(
         `SELECT requested_by_type FROM approval_requests`,
@@ -325,12 +341,39 @@ describe('approval requests', () => {
     });
   });
 
-  it('lets the worker close only lapsed open requests of its company', async () => {
-    const lapsed = (await request(a, 30)).rows[0]!.id;
-    const live = (await request(a, 31)).rows[0]!.id;
+  it("lets the worker close only lapsed open merge requests for its own task's pull requests", async () => {
+    const t = [a.tenantId, a.companyId];
+    const product = await one(
+      `INSERT INTO products (tenant_id, company_id, slug, name) VALUES ($1,$2,'prod','P')`,
+      t,
+    );
+    const app = await one(
+      `INSERT INTO applications (tenant_id, company_id, product_id, owning_project_id, slug, name) VALUES ($1,$2,$3,$4,'app','A')`,
+      [...t, product, ids.project],
+    );
+    const repo = await one(
+      `INSERT INTO repositories (tenant_id, company_id, application_id, provider, owner_name, repo_name, source_system, source_uri, created_by)
+       VALUES ($1,$2,$3,'github','acme','shop','manual','https://github.com/acme/shop',$4)`,
+      [...t, app, a.userId],
+    );
+    const pr = await one(
+      `INSERT INTO pull_requests (tenant_id, company_id, repository_id, task_id, run_id, number, url, head_branch, head_sha, base_branch, base_sha, state, observed_at)
+       VALUES ($1,$2,$3,$4,$5,7,'https://github.com/acme/shop/pull/7','b',$6,'main',$6,'open',now())`,
+      [...t, repo, ids.task, ids.run, 'a'.repeat(40)],
+    );
+    const forPr = (d: number, prId: string) =>
+      db.su.query<{ id: string }>(
+        `INSERT INTO approval_requests (tenant_id, company_id, action, target, target_digest, requested_by_type, requested_by_id, reason, policy_version, required_approvals, approver_role, expires_at)
+         VALUES ($1,$2,'pull_request.merge',jsonb_build_object('pullRequestId',$3::text),$4,'human',$5,'ready',0,1,'admin',now() + interval '1 day') RETURNING id`,
+        [a.tenantId, a.companyId, prId, digest(d), a.userId],
+      );
+    // A person raised these; the first two target the run's task pull request.
+    const lapsed = (await forPr(30, pr)).rows[0]!.id;
+    const live = (await forPr(31, pr)).rows[0]!.id;
+    const elsewhere = (await forPr(32, randomUUID())).rows[0]!.id;
     await db.su.query(
-      `UPDATE approval_requests SET expires_at = now() - interval '1 minute' WHERE id = $1`,
-      [lapsed],
+      `UPDATE approval_requests SET expires_at = now() - interval '1 minute' WHERE id = ANY($1)`,
+      [[lapsed, elsewhere]],
     );
     await asWorker(ids.run!, a.tenantId, async (c) => {
       expect(
@@ -340,9 +383,21 @@ describe('approval requests', () => {
       ).toBe('42501');
     });
     await asWorker(ids.run!, a.tenantId, async (c) => {
+      // Visible: only the lapsed request for its own task's pull request, nothing live.
+      const seen = await c.query<{ id: string }>(
+        `SELECT id FROM approval_requests WHERE requested_by_type = 'human'`,
+      );
+      expect(seen.rows.map((r) => r.id)).toEqual([lapsed]);
       expect(
         (await c.query(`UPDATE approval_requests SET status = 'expired' WHERE id = $1`, [live]))
           .rowCount,
+      ).toBe(0);
+      expect(
+        (
+          await c.query(`UPDATE approval_requests SET status = 'expired' WHERE id = $1`, [
+            elsewhere,
+          ])
+        ).rowCount,
       ).toBe(0);
       expect(
         (await c.query(`UPDATE approval_requests SET status = 'expired' WHERE id = $1`, [lapsed]))

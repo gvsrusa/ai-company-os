@@ -4,8 +4,12 @@ import { ApplicationFailure } from '@temporalio/common';
 import type { Kysely, Transaction } from 'kysely';
 import type { Logger } from 'pino';
 import {
+  AGENT_RUNTIME_VERSION,
   authorizeToolCall,
+  callCostMicros,
   ModelError,
+  nextFallback,
+  parseOpenAICompatibleRoute,
   systemPrompt,
   TOOL_SPECS,
   untrusted,
@@ -32,7 +36,12 @@ import {
   type DB,
   type RunEventType,
 } from '@aicos/database';
-import { KNOWLEDGE_KINDS, KNOWLEDGE_SCOPE_TYPES } from '@aicos/domain';
+import {
+  DEFAULT_ALLOWED_MODEL_ROUTES,
+  KNOWLEDGE_KINDS,
+  KNOWLEDGE_SCOPE_TYPES,
+} from '@aicos/domain';
+import type { ModelRegistry } from './models.js';
 import {
   codingTarget,
   prepareWorkspace,
@@ -51,7 +60,8 @@ export interface RunContext {
   tools: ToolSpec[];
   effectiveTools: string[];
   messages: ChatMessage[];
-  modelRoute: string;
+  /** Ordered route candidates recorded on the run (RUN-008). */
+  modelRoutes: string[];
   nextSeq: number;
   /** True when the task changes a repository: the workflow prepares a working copy and publishes a PR. */
   coding: boolean;
@@ -61,8 +71,8 @@ export interface RunContext {
 export interface Deps {
   db: Kysely<DB>;
   envelopeKey: string;
-  /** Resolves a model route (`provider:model`) recorded on the run to an adapter. */
-  modelFor(route: string): ModelAdapter;
+  /** Resolves a model route recorded on the run (and its company endpoint) to an adapter. */
+  modelFor: ModelRegistry;
   log: Logger;
 }
 
@@ -117,8 +127,86 @@ async function runRow(trx: Transaction<DB>, env: WorkEnvelope) {
   return r;
 }
 
+/** Model step result: the response plus which route served it and what it cost. */
+export interface StepResult extends ModelResponse {
+  routeIndex: number;
+  costMicros: number;
+}
+
+const routesOf = (run: { model_routes: string[]; model_provider: string; model_id: string }) =>
+  run.model_routes.length ? run.model_routes : [`${run.model_provider}:${run.model_id}`];
+
+/**
+ * The adapter for one of the run's routes. An `openai-compatible:<alias>:<model>` route reads its
+ * company endpoint through the run-bound policy (only endpoints the run's routes name). The price
+ * is the endpoint's for those routes and the adapter's declared one otherwise (RUN-003).
+ */
+async function adapterFor(
+  trx: Transaction<DB>,
+  deps: Deps,
+  env: WorkEnvelope,
+  route: string,
+): Promise<{ adapter: ModelAdapter; pricing: ModelAdapter['pricing'] }> {
+  try {
+    const compatible = parseOpenAICompatibleRoute(route);
+    const e = compatible
+      ? await trx
+          .selectFrom('model_endpoints')
+          .selectAll()
+          .where('alias', '=', compatible.alias)
+          .executeTakeFirst()
+      : undefined;
+    const endpoint = e
+      ? {
+          alias: e.alias,
+          baseUrl: e.base_url,
+          credentialRef: e.credential_ref,
+          pricing: {
+            promptPer1kMicros: e.price_per_1k_prompt_micros,
+            completionPer1kMicros: e.price_per_1k_completion_micros,
+          },
+        }
+      : null;
+    const adapter = deps.modelFor(route, { tenantId: env.tenantId, endpoint });
+    return { adapter, pricing: endpoint?.pricing ?? adapter.pricing };
+  } catch (e) {
+    throw ApplicationFailure.nonRetryable(
+      `model route ${route} is unavailable: ${(e as Error).message}`,
+      'ModelRouteUnavailable',
+    );
+  }
+}
+
 export function createActivities(deps: Deps) {
   const { db, envelopeKey } = deps;
+
+  /** One row per model call for observed routing (RUN-009); never blocks the run. */
+  async function recordCall(
+    env: WorkEnvelope,
+    companyId: string,
+    route: string,
+    r: { ok: boolean; latencyMs: number; costMicros: number; error?: string },
+  ) {
+    try {
+      await withRunTx(db, env, (trx) =>
+        trx
+          .insertInto('model_call_stats')
+          .values({
+            tenant_id: env.tenantId,
+            company_id: companyId,
+            run_id: env.runId,
+            route,
+            ok: r.ok,
+            latency_ms: Math.max(0, Math.round(r.latencyMs)),
+            cost_micros: r.costMicros,
+            error: r.ok ? null : (r.error ?? 'failed').slice(0, 200),
+          })
+          .execute(),
+      );
+    } catch (e) {
+      deps.log.warn({ err: e, runId: env.runId, route }, 'model call statistics not recorded');
+    }
+  }
 
   return {
     /** Verifies the envelope, marks the run running, and assembles the bounded context. */
@@ -129,7 +217,7 @@ export function createActivities(deps: Deps) {
         const base = {
           limits: run.limits,
           effectiveTools: run.effective_tools,
-          modelRoute: `${run.model_provider}:${run.model_id}`,
+          modelRoutes: routesOf(run),
         };
         if (run.state !== 'queued' && run.state !== 'running')
           return {
@@ -154,26 +242,26 @@ export function createActivities(deps: Deps) {
         const coding =
           run.effective_tools.some((t) => WORKSPACE_TOOLS.includes(t)) &&
           task.repository_id !== null;
-        if (coding) await codingTarget(trx, task.repository_id); // fails the run early if not verified
-        let adapterId: string;
-        try {
-          adapterId = deps.modelFor(base.modelRoute).id;
-        } catch (e) {
-          throw ApplicationFailure.nonRetryable(
-            `model route ${base.modelRoute} is unavailable: ${(e as Error).message}`,
-            'ModelRouteUnavailable',
-          );
-        }
+        if (coding) await codingTarget(trx, task.repository_id, run); // fails the run early if not verified
+        const adapterId = (await adapterFor(trx, deps, env, base.modelRoutes[0] ?? '')).adapter.id;
         if (run.state === 'queued') {
           await trx
             .updateTable('agent_runs')
-            .set({ state: 'running', started_at: new Date(), adapter_id: adapterId })
+            .set({
+              state: 'running',
+              started_at: new Date(),
+              adapter_id: adapterId,
+              adapter_version: AGENT_RUNTIME_VERSION,
+            })
             .where('id', '=', run.id)
             .execute();
         }
         await emit(trx, env, run.company_id, 1, 'RUN_STARTED', {
           agentVersion: run.agent_version,
-          modelRoute: base.modelRoute,
+          modelRoute: base.modelRoutes[0],
+          modelRoutes: base.modelRoutes,
+          routing: run.routing,
+          adapterVersion: AGENT_RUNTIME_VERSION,
           tools: run.effective_tools,
         });
         const criteria = (task.acceptance_criteria ?? [])
@@ -205,60 +293,143 @@ export function createActivities(deps: Deps) {
       });
     },
 
-    /** One model call, recorded as MODEL_REQUESTED/COMPLETED with token usage (RUN-005). */
+    /**
+     * One model step, recorded as MODEL_REQUESTED/COMPLETED with token usage and cost (RUN-005,
+     * OPS-002). If the route is unavailable (connection error, timeout, HTTP 5xx or 429), the step
+     * falls back once to the next route of the run, only if the company policy allows it, and
+     * says so with MODEL_FALLBACK (RUN-008, NFR-010). Refusals (4xx) never fall back.
+     * Sequence numbers: seq REQUESTED, seq+1 FALLBACK or FAILED, seq+2 COMPLETED.
+     */
     async modelStep(input: {
       token: string;
       seq: number;
-      route: string;
+      routeIndex: number;
       messages: ChatMessage[];
       tools: ToolSpec[];
       usage: RunUsage;
-    }): Promise<ModelResponse> {
+    }): Promise<StepResult> {
       const env = envelope(input.token, envelopeKey);
-      const adapter = deps.modelFor(input.route);
-      const companyId = await withRunTx(db, env, async (trx) => {
+      const first = await withRunTx(db, env, async (trx) => {
         const run = await runRow(trx, env);
+        const routes = routesOf(run);
+        const route = routes[input.routeIndex] ?? routes[0] ?? '';
+        const { adapter, pricing } = await adapterFor(trx, deps, env, route);
         await emit(trx, env, run.company_id, input.seq, 'MODEL_REQUESTED', {
+          route,
           provider: adapter.provider,
           model: adapter.model,
           adapter: adapter.id,
           messages: input.messages.length,
         });
-        return run.company_id;
+        return { companyId: run.company_id, routes, route, adapter, pricing };
       });
-      let res: ModelResponse;
-      // Heartbeats let Temporal detect a dead worker quickly and deliver cancellation, which
-      // aborts the in-flight model request.
+      const { companyId, routes } = first;
       const activity = Context.current();
-      const beat = setInterval(() => activity.heartbeat(), 5000);
+
+      const attempt = async (a: {
+        route: string;
+        adapter: ModelAdapter;
+        pricing: ModelAdapter['pricing'];
+      }) => {
+        const started = Date.now();
+        // Heartbeats let Temporal detect a dead worker quickly and deliver cancellation, which
+        // aborts the in-flight model request.
+        const beat = setInterval(() => activity.heartbeat(), 5000);
+        try {
+          const res = await a.adapter.chat({
+            messages: input.messages,
+            tools: input.tools,
+            timeoutMs: 150_000,
+            signal: activity.cancellationSignal,
+          });
+          const costMicros = callCostMicros(res, a.pricing);
+          await recordCall(env, companyId, a.route, {
+            ok: true,
+            latencyMs: Date.now() - started,
+            costMicros,
+          });
+          return { res, costMicros };
+        } catch (e) {
+          if (!activity.cancellationSignal.aborted)
+            await recordCall(env, companyId, a.route, {
+              ok: false,
+              latencyMs: Date.now() - started,
+              costMicros: 0,
+              error: e instanceof ModelError ? e.message : 'model call failed',
+            });
+          throw e;
+        } finally {
+          clearInterval(beat);
+        }
+      };
+      const permanent = (e: unknown) => {
+        if (e instanceof ModelError && !e.transient)
+          return ApplicationFailure.nonRetryable(e.message, 'PermanentModelError');
+        return e;
+      };
+
+      let index = routes.indexOf(first.route);
+      let served = first.route;
+      let out: { res: ModelResponse; costMicros: number };
       try {
-        res = await adapter.chat({
-          messages: input.messages,
-          tools: input.tools,
-          timeoutMs: 150_000,
-          signal: activity.cancellationSignal,
-        });
+        out = await attempt(first);
       } catch (e) {
         if (activity.cancellationSignal.aborted) throw e;
-        if (e instanceof ModelError && !e.transient)
-          throw ApplicationFailure.nonRetryable(e.message, 'PermanentModelError');
-        throw e;
-      } finally {
-        clearInterval(beat);
+        if (!(e instanceof ModelError) || !e.transient) throw permanent(e);
+        // The provider is unavailable: at most one fallback per step, within the policy.
+        const next = await withRunTx(db, env, async (trx) => {
+          const policy = await trx
+            .selectFrom('execution_policies')
+            .select('allowed_model_routes')
+            .where('company_id', '=', companyId)
+            .executeTakeFirst();
+          const decision = nextFallback(
+            routes,
+            index,
+            policy?.allowed_model_routes ?? DEFAULT_ALLOWED_MODEL_ROUTES,
+          );
+          if (!decision.fallback) {
+            await emit(trx, env, companyId, input.seq + 1, 'MODEL_FAILED', {
+              route: first.route,
+              error: e.message,
+              fallback: decision.reason,
+            });
+            return null;
+          }
+          const target = await adapterFor(trx, deps, env, decision.route);
+          await emit(trx, env, companyId, input.seq + 1, 'MODEL_FALLBACK', {
+            from: first.route,
+            to: decision.route,
+            reason: e.message,
+          });
+          return { ...decision, ...target };
+        });
+        if (!next) throw e; // transient: Temporal retries the step from its route
+        try {
+          out = await attempt(next);
+        } catch (e2) {
+          throw permanent(e2);
+        }
+        index = next.index;
+        served = next.route;
       }
+      const { res, costMicros } = out;
       await withRunTx(db, env, async (trx) => {
-        await emit(trx, env, companyId, input.seq + 1, 'MODEL_COMPLETED', {
+        await emit(trx, env, companyId, input.seq + 2, 'MODEL_COMPLETED', {
+          route: served,
           promptTokens: res.promptTokens,
           completionTokens: res.completionTokens,
+          costMicros,
           durationMs: res.durationMs,
           toolCalls: res.toolCalls.map((c) => c.name.slice(0, 64)),
           contentPreview: preview(res.content),
         });
-        const usage = {
+        const usage: RunUsage = {
           ...input.usage,
           steps: input.usage.steps + 1,
           promptTokens: input.usage.promptTokens + res.promptTokens,
           completionTokens: input.usage.completionTokens + res.completionTokens,
+          costMicros: (input.usage.costMicros ?? 0) + costMicros,
         };
         await trx
           .updateTable('agent_runs')
@@ -267,7 +438,7 @@ export function createActivities(deps: Deps) {
           .where('state', '=', 'running')
           .execute();
       });
-      return res;
+      return { ...res, routeIndex: index, costMicros };
     },
 
     /**
@@ -307,7 +478,7 @@ export function createActivities(deps: Deps) {
               .select('repository_id')
               .where('id', '=', run.task_id)
               .executeTakeFirstOrThrow();
-            const target = await codingTarget(trx, task.repository_id);
+            const target = await codingTarget(trx, task.repository_id, run);
             if (!target) throw new ToolInputError('this task has no repository');
             ({ data, event: extra } = await workspaceTool(
               trx,
@@ -479,7 +650,7 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id);
+        const target = await codingTarget(trx, task.repository_id, run);
         if (!target)
           throw ApplicationFailure.nonRetryable(
             'this task has no repository',
@@ -506,7 +677,7 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id);
+        const target = await codingTarget(trx, task.repository_id, run);
         if (!target) return null;
         const r = await publishChanges(
           trx,

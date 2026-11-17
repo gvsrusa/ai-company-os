@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { AgentRun, RunEventList } from '@aicos/contracts';
-import { label, when } from '@/components/chrome';
+import { label, usd, when } from '@/components/chrome';
 import { ActionForm } from '@/components/action-form';
 import { LiveRefresh } from '@/components/live-refresh';
 import { cancelRunAction } from '@/app/runtime-actions';
@@ -15,6 +15,7 @@ const EVENT_TEXT: Record<string, string> = {
   MODEL_REQUESTED: 'Asked the model',
   MODEL_COMPLETED: 'Model answered',
   MODEL_FAILED: 'Model call failed',
+  MODEL_FALLBACK: 'Fell back to another model',
   TOOL_REQUESTED: 'Requested a tool',
   TOOL_ALLOWED: 'Tool allowed by policy',
   TOOL_REJECTED: 'Tool refused by policy',
@@ -34,9 +35,13 @@ function detail(type: string, p: Record<string, unknown>): string {
     typeof p[k] === 'string' || typeof p[k] === 'number' ? String(p[k]) : '';
   switch (type) {
     case 'MODEL_REQUESTED':
-      return `${s('provider')}:${s('model')} via ${s('adapter')}`;
+      return `${s('route') || `${s('provider')}:${s('model')}`} via ${s('adapter')}`;
     case 'MODEL_COMPLETED':
-      return `${s('promptTokens')} prompt + ${s('completionTokens')} completion tokens, ${s('durationMs')} ms${Array.isArray(p.toolCalls) && p.toolCalls.length ? `, wants ${p.toolCalls.join(', ')}` : ''}`;
+      return `${s('route') ? `${s('route')}: ` : ''}${s('promptTokens')} prompt + ${s('completionTokens')} completion tokens${typeof p.costMicros === 'number' ? ` (${usd(p.costMicros)})` : ''}, ${s('durationMs')} ms${Array.isArray(p.toolCalls) && p.toolCalls.length ? `, wants ${p.toolCalls.join(', ')}` : ''}`;
+    case 'MODEL_FALLBACK':
+      return `${s('from')} was unavailable (${s('reason')}); used ${s('to')}`;
+    case 'MODEL_FAILED':
+      return `${s('route')}: ${s('error')}${s('fallback') ? `; no fallback: ${s('fallback')}` : ''}`;
     case 'TOOL_REQUESTED':
       return `${s('tool')} ${s('argumentsPreview')}`;
     case 'TOOL_REJECTED':
@@ -119,8 +124,23 @@ export default async function RunInspector({
                 {run.modelProvider}:{run.modelId}
               </code>
             </dd>
+            <dt>Routes</dt>
+            <dd>
+              {run.modelRoutes.length ? run.modelRoutes.join(' → ') : '—'} ({run.routing})
+            </dd>
             <dt>Adapter</dt>
-            <dd>{run.adapterId === 'pending' ? 'Not started yet' : run.adapterId}</dd>
+            <dd>
+              {run.adapterId === 'pending'
+                ? 'Not started yet'
+                : `${run.adapterId}, ${run.adapterVersion}`}
+            </dd>
+            <dt>May use</dt>
+            <dd>
+              {run.authzCtx.connectionIds.length} connection
+              {run.authzCtx.connectionIds.length === 1 ? '' : 's'}, {run.authzCtx.grantIds.length}{' '}
+              access grant{run.authzCtx.grantIds.length === 1 ? '' : 's'}, execution policy version{' '}
+              {run.authzCtx.policyVersion}
+            </dd>
             <dt>Tools allowed</dt>
             <dd>{run.effectiveTools.length ? run.effectiveTools.join(', ') : 'None'}</dd>
             <dt>Agent version</dt>
@@ -130,7 +150,9 @@ export default async function RunInspector({
             </dd>
             <dt>Cost</dt>
             <dd>
-              {run.modelProvider === 'ollama' ? 'Local inference, no metered cost' : 'Not metered'}
+              {usd(run.usage.costMicros)} for{' '}
+              {(run.usage.promptTokens + run.usage.completionTokens).toLocaleString('en')} tokens
+              {run.usage.costMicros === 0 ? ' (local inference is free)' : ''}
             </dd>
           </dl>
         </section>
@@ -143,6 +165,19 @@ export default async function RunInspector({
             used={run.usage.promptTokens + run.usage.completionTokens}
             limit={run.limits.maxTotalTokens}
           />
+          {run.limits.maxCostMicros !== null && (
+            <div className="budget">
+              <span>Cost</span>
+              <progress
+                max={Math.max(run.limits.maxCostMicros, 1)}
+                value={Math.min(run.usage.costMicros, run.limits.maxCostMicros)}
+                aria-label={`Cost: ${usd(run.usage.costMicros)} of ${usd(run.limits.maxCostMicros)}`}
+              />
+              <span>
+                {usd(run.usage.costMicros)} / {usd(run.limits.maxCostMicros)}
+              </span>
+            </div>
+          )}
           <p className="coverage">Time limit: {run.limits.maxDurationSeconds} seconds.</p>
           {live && canCreateProjects(tenant.role) && !run.cancelRequestedAt && (
             <ActionForm
@@ -190,6 +225,7 @@ export default async function RunInspector({
                   key={e.seq}
                   className={
                     e.type === 'TOOL_REJECTED' ||
+                    e.type === 'MODEL_FALLBACK' ||
                     e.type.endsWith('FAILED') ||
                     e.type === 'BUDGET_EXHAUSTED'
                       ? 'row-alert'
