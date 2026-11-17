@@ -84,6 +84,10 @@ import { IntegrationsService } from './integrations/integrations.service.js';
 import { IncidentsController, SignalWebhookController } from './incidents/incidents.controller.js';
 import { SignalsService } from './incidents/signals.service.js';
 import { ChangeRecordsService } from './incidents/change-records.service.js';
+import { BlueprintsController } from './blueprints/blueprints.controller.js';
+import { BlueprintsService } from './blueprints/blueprints.service.js';
+import { TrackersController } from './trackers/trackers.controller.js';
+import { TrackersService } from './trackers/trackers.service.js';
 import { Client, Connection } from '@temporalio/client';
 
 export interface AppDeps {
@@ -168,6 +172,8 @@ function appModule(deps: AppDeps) {
       PortfolioController,
       IntegrationsController,
       IncidentsController,
+      BlueprintsController,
+      TrackersController,
       SignalWebhookController,
     ],
     providers: [
@@ -219,6 +225,8 @@ function appModule(deps: AppDeps) {
       IntegrationsService,
       SignalsService,
       ChangeRecordsService,
+      BlueprintsService,
+      TrackersService,
       { provide: TEMPORAL, useValue: deps.temporal },
       { provide: GITHUB_CLIENT, useValue: deps.github ?? defaultGitHubClient },
       // Order matters: authenticate, then resolve tenant + authorize.

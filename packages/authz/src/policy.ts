@@ -48,6 +48,10 @@ export const ACTIONS = [
   'integration.query',
   /** Report operational signals and record remediation change records (OPS-004, OPS-005). */
   'signal.write',
+  /** Capture and apply company/department blueprints (ORG-006). Owners and admins only. */
+  'blueprint.manage',
+  /** Resolve a tracker sync conflict by picking a side (WORK-003). Owners and admins only. */
+  'tracker.resolve',
   // ---- background actions of the per-tenant service principal only (ADR-0036)
   /** Deliver outbox events to event subscriptions (INT-012). */
   'events.relay',

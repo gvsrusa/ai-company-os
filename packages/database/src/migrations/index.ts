@@ -24,6 +24,7 @@ import * as m0022 from './0022_design_systems.js';
 import * as m0023 from './0023_design_acceptance_gate.js';
 import * as m0024 from './0024_signals.js';
 import * as m0025 from './0025_signal_fixes.js';
+import * as m0026 from './0026_blueprints_trackers.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -52,4 +53,5 @@ export const migrations: Record<string, Migration> = {
   '0023_design_acceptance_gate': m0023,
   '0024_signals': m0024,
   '0025_signal_fixes': m0025,
+  '0026_blueprints_trackers': m0026,
 };

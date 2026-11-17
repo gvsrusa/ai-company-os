@@ -609,6 +609,7 @@ export class EngineeringService {
       action?: unknown;
       number?: unknown;
       pull_request?: { number?: unknown };
+      issue?: { number?: unknown };
       repository?: { full_name?: unknown };
     };
     try {
@@ -626,18 +627,37 @@ export class EngineeringService {
       typeof payload.repository?.full_name === 'string'
         ? payload.repository.full_name.slice(0, 200)
         : null;
+    // WORK-003: an `issues` delivery flags the linked tasks for sync (never syncs here).
+    const issueNumber =
+      headers.event === 'issues' &&
+      typeof payload.issue?.number === 'number' &&
+      Number.isInteger(payload.issue.number) &&
+      payload.issue.number > 0 &&
+      payload.issue.number <= 2_147_483_647
+        ? payload.issue.number
+        : null;
     const summary = {
       action: typeof payload.action === 'string' ? payload.action.slice(0, 50) : null,
       prNumber,
       repository: repoName,
+      ...(issueNumber !== null ? { issueNumber } : {}),
     };
     const digest = `sha256:${createHash('sha256').update(raw).digest('hex')}`;
-    const r = await sql<{
-      inserted: boolean;
-    }>`SELECT auth.record_webhook(${connectionId}::uuid, ${headers.delivery}, ${headers.event}, ${digest}, ${JSON.stringify(summary)}::jsonb, ${repoName}, ${prNumber}) AS inserted`.execute(
-      this.db,
-    );
-    return r.rows[0]?.inserted ? 'recorded' : 'duplicate';
+    // Recording the delivery and flagging linked issues commit together, so a retried delivery
+    // (a duplicate) never leaves a recorded issue change unflagged.
+    return this.db.transaction().execute(async (trx) => {
+      const r = await sql<{
+        inserted: boolean;
+      }>`SELECT auth.record_webhook(${connectionId}::uuid, ${headers.delivery}, ${headers.event}, ${digest}, ${JSON.stringify(summary)}::jsonb, ${repoName}, ${prNumber}) AS inserted`.execute(
+        trx,
+      );
+      if (!r.rows[0]?.inserted) return 'duplicate' as const;
+      if (issueNumber !== null && repoName)
+        await sql`SELECT auth.flag_tracker_links(${connectionId}::uuid, ${headers.delivery}, ${repoName}, ${issueNumber}::integer)`.execute(
+          trx,
+        );
+      return 'recorded' as const;
+    });
   }
 
   // ------------------------------------------------------------------ artifacts

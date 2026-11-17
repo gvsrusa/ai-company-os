@@ -51,6 +51,8 @@ export interface ProjectsTable {
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
+  blueprint_version_id: ColumnType<string | null, string | null | undefined, never>;
+  blueprint_key: ColumnType<string | null, string | null | undefined, never>;
 }
 
 export interface AuditEventsTable {
@@ -109,6 +111,8 @@ export interface DepartmentsTable {
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
+  blueprint_version_id: ColumnType<string | null, string | null | undefined, never>;
+  blueprint_key: ColumnType<string | null, string | null | undefined, never>;
 }
 
 export type ObjectiveStatus = 'proposed' | 'active' | 'achieved' | 'abandoned';
@@ -290,6 +294,8 @@ export interface AgentsTable {
   created_by: string;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
+  blueprint_version_id: ColumnType<string | null, string | null | undefined, never>;
+  blueprint_key: ColumnType<string | null, string | null | undefined, never>;
 }
 
 export interface ExecutionPoliciesTable {
@@ -333,6 +339,8 @@ export interface TasksTable {
   created_by: string;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
+  blueprint_version_id: ColumnType<string | null, string | null | undefined, never>;
+  blueprint_key: ColumnType<string | null, string | null | undefined, never>;
 }
 
 export interface TaskTransitionsTable {
@@ -1048,6 +1056,8 @@ export interface RequirementsTable {
   created_by: string;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
+  blueprint_version_id: ColumnType<string | null, string | null | undefined, never>;
+  blueprint_key: ColumnType<string | null, string | null | undefined, never>;
 }
 
 export interface RequirementLinksTable {
@@ -1284,6 +1294,11 @@ export interface DB {
   change_records: ChangeRecordsTable;
   policy_attestations: PolicyAttestationsTable;
   security_alert_syncs: SecurityAlertSyncsTable;
+  blueprints: BlueprintsTable;
+  blueprint_versions: BlueprintVersionsTable;
+  blueprint_applications: BlueprintApplicationsTable;
+  tracker_links: TrackerLinksTable;
+  tracker_conflicts: TrackerConflictsTable;
 }
 
 /** A CI or reported build of an application's repository at an exact revision (ADR-0038). */
@@ -1528,4 +1543,80 @@ export interface SecurityAlertSyncsTable {
   detail: string | null;
   synced_by: string;
   synced_at: ColumnType<Date, never, never>;
+}
+
+// ------------------------------------------------------------------ 0026 blueprints, trackers
+export interface BlueprintsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  name: string;
+  description: Generated<string>;
+  created_by: string;
+  created_at: CreatedAt;
+}
+
+export interface BlueprintVersionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  blueprint_id: string;
+  number: number;
+  captured_from_company_id: string;
+  content: ColumnType<Record<string, unknown>, string, never>;
+  digest: string;
+  created_by: string;
+  created_at: CreatedAt;
+}
+
+export interface BlueprintApplicationsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  blueprint_version_id: string;
+  created_count: number;
+  present_count: number;
+  kept_count: number;
+  applied_by: string;
+  applied_at: CreatedAt;
+}
+
+export interface TrackerLinksTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  provider: 'github_issues';
+  repository_id: string;
+  issue_number: number;
+  issue_url: string;
+  conflict_policy: Generated<'platform_wins' | 'tracker_wins' | 'manual'>;
+  needs_sync: Generated<boolean>;
+  last_synced_at: Date | null;
+  external_updated_at: Date | null;
+  local_version_synced: number | null;
+  last_sync_status: 'in_sync' | 'pushed' | 'pulled' | 'conflict' | 'failed' | null;
+  last_sync_error: string | null;
+  tracker_text_at: Date | null;
+  created_by: string;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface TrackerConflictsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  link_id: string;
+  task_id: string;
+  reason: 'both_changed' | 'closed_in_review' | 'closed_not_cancellable' | 'task_closed';
+  local_snapshot: ColumnType<Record<string, unknown>, string, never>;
+  external_snapshot: ColumnType<Record<string, unknown>, string, never>;
+  status: Generated<'open' | 'resolved'>;
+  resolution: 'platform' | 'tracker' | null;
+  resolved_by: string | null;
+  resolved_at: Date | null;
+  detected_by: string;
+  detected_at: CreatedAt;
+  version: ColumnType<number, never, never>;
 }

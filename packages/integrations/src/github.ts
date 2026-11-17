@@ -17,6 +17,12 @@ import {
   type RepositoryService,
   type WorkflowRunInfo,
 } from './repository-service.js';
+import type {
+  TrackerContainer,
+  TrackerItem,
+  TrackerItemWrite,
+  TrackerService,
+} from './tracker-service.js';
 
 export class ProviderError extends Error {
   constructor(
@@ -107,6 +113,11 @@ export class GitHubRepositoryService implements RepositoryService {
     const res = await this.send(method, path, body, accept);
     if (accept.includes('json')) return (await res.json()) as T;
     return new Uint8Array(await res.arrayBuffer()) as T;
+  }
+
+  /** A JSON request to a GitHub REST path (used by the GitHub Issues tracker). */
+  request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    return this.call<T>(method, path, body);
   }
 
   /** One page of a paginated GET plus the `rel="next"` path from the Link header, if any. */
@@ -689,5 +700,104 @@ export class GitHubRepositoryService implements RepositoryService {
       .sort(
         (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || Number(b.id) - Number(a.id),
       );
+  }
+}
+
+type RawIssue = {
+  number?: unknown;
+  html_url?: unknown;
+  title?: unknown;
+  body?: unknown;
+  state?: unknown;
+  labels?: unknown;
+  updated_at?: unknown;
+  pull_request?: unknown;
+};
+
+/** A GitHub issue as a tracker item; a pull request (same number space) is refused. */
+function toIssue(r: RawIssue): TrackerItem {
+  if (r.pull_request !== undefined && r.pull_request !== null)
+    throw new ProviderError('the number names a pull request, not an issue', 422, false);
+  if (
+    typeof r.number !== 'number' ||
+    typeof r.html_url !== 'string' ||
+    typeof r.title !== 'string' ||
+    (r.state !== 'open' && r.state !== 'closed') ||
+    typeof r.updated_at !== 'string' ||
+    Number.isNaN(Date.parse(r.updated_at))
+  )
+    throw new ProviderError('GitHub returned an unexpected issue shape', 502, false);
+  return {
+    number: r.number,
+    url: r.html_url,
+    title: r.title,
+    body: typeof r.body === 'string' ? r.body : '',
+    state: r.state,
+    labels: Array.isArray(r.labels)
+      ? r.labels.flatMap((l: unknown) =>
+          typeof l === 'string'
+            ? [l]
+            : l && typeof (l as { name?: unknown }).name === 'string'
+              ? [(l as { name: string }).name]
+              : [],
+        )
+      : [],
+    updatedAt: new Date(r.updated_at).toISOString(),
+  };
+}
+
+/**
+ * GitHub Issues as a TrackerService (`/repos/{o}/{r}/issues`, API version 2022-11-28). Labels the
+ * platform sets that do not exist yet are created by GitHub on write.
+ */
+export class GitHubIssuesTracker implements TrackerService {
+  readonly provider = 'github_issues';
+
+  /** Uses the repository adapter's HTTP client (token, base URL, timeouts, error mapping). */
+  constructor(private readonly github: GitHubRepositoryService) {}
+
+  private gh() {
+    return this.github;
+  }
+
+  private path(where: TrackerContainer, number?: number) {
+    check('owner', where.owner, NAME);
+    check('repository', where.name, NAME);
+    if (number !== undefined && (!Number.isInteger(number) || number <= 0))
+      throw new ProviderError('invalid issue number', 400, false);
+    return `/repos/${enc(where.owner)}/${enc(where.name)}/issues${number === undefined ? '' : `/${number}`}`;
+  }
+
+  async getItem(where: TrackerContainer, number: number): Promise<TrackerItem> {
+    return toIssue(await this.gh().request<RawIssue>('GET', this.path(where, number)));
+  }
+
+  async createItem(
+    where: TrackerContainer,
+    item: Pick<TrackerItemWrite, 'title' | 'body' | 'labels'>,
+  ): Promise<TrackerItem> {
+    return toIssue(
+      await this.gh().request<RawIssue>('POST', this.path(where), {
+        title: item.title,
+        body: item.body,
+        labels: item.labels,
+      }),
+    );
+  }
+
+  async updateItem(
+    where: TrackerContainer,
+    number: number,
+    item: TrackerItemWrite,
+  ): Promise<TrackerItem> {
+    return toIssue(
+      await this.gh().request<RawIssue>('PATCH', this.path(where, number), {
+        title: item.title,
+        body: item.body,
+        state: item.state,
+        ...(item.state === 'closed' && item.stateReason ? { state_reason: item.stateReason } : {}),
+        labels: item.labels,
+      }),
+    );
   }
 }

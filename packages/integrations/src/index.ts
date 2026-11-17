@@ -9,3 +9,4 @@ export * from './http.js';
 export * from './mcp.js';
 export * from './events.js';
 export * from './postgres-readonly.js';
+export * from './tracker-service.js';

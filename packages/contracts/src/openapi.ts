@@ -32,6 +32,26 @@ import {
   SignalWebhookBody,
 } from './signals.js';
 import {
+  BlueprintApply,
+  BlueprintCapture,
+  BlueprintCreate,
+  Blueprint,
+  BlueprintDetail,
+  BlueprintList,
+  BlueprintPlan,
+  BlueprintVersion,
+  BlueprintVersionSummary,
+} from './blueprints.js';
+import {
+  TrackerConflict,
+  TrackerConflictList,
+  TrackerConflictResolve,
+  TrackerLink,
+  TrackerLinkCreate,
+  TrackerLinkUpdate,
+  TrackerSyncResult,
+} from './trackers.js';
+import {
   Invitation,
   InvitationCreate,
   InvitationCreated,
@@ -472,6 +492,18 @@ export const API_ROUTES = [
   ['post', '/v1/change-records/:changeRecordId/verify'],
   ['post', '/v1/change-records/:changeRecordId/rollback'],
   ['post', '/webhooks/signals/:sourceId'],
+  ['post', '/v1/companies/:companyId/blueprints'],
+  ['get', '/v1/blueprints'],
+  ['get', '/v1/blueprints/:blueprintId'],
+  ['post', '/v1/companies/:companyId/blueprints/:blueprintId/versions'],
+  ['get', '/v1/blueprint-versions/:versionId'],
+  ['post', '/v1/companies/:companyId/apply-blueprint'],
+  ['post', '/v1/tasks/:taskId/tracker-link'],
+  ['get', '/v1/tasks/:taskId/tracker-link'],
+  ['patch', '/v1/tracker-links/:linkId'],
+  ['post', '/v1/tracker-links/:linkId/sync'],
+  ['get', '/v1/tracker-links/:linkId/conflicts'],
+  ['post', '/v1/tracker-conflicts/:conflictId/resolve'],
 ] as const;
 
 const tenantPost = (
@@ -1539,6 +1571,92 @@ export function buildOpenApi(): OpenApiDocument {
             '429': problem('Too many deliveries from this client IP'),
           },
         },
+      },
+      '/v1/companies/{companyId}/blueprints': {
+        post: tenantCreate({ companyId: Uuid }, BlueprintCreate, Blueprint),
+      },
+      '/v1/blueprints': { get: tenantGet({}, BlueprintList) },
+      '/v1/blueprints/{blueprintId}': { get: tenantGet({ blueprintId: Uuid }, BlueprintDetail) },
+      '/v1/companies/{companyId}/blueprints/{blueprintId}/versions': {
+        post: tenantCreate(
+          { companyId: Uuid, blueprintId: Uuid },
+          BlueprintCapture,
+          BlueprintVersionSummary,
+        ),
+      },
+      '/v1/blueprint-versions/{versionId}': {
+        get: tenantGet({ versionId: Uuid }, BlueprintVersion),
+      },
+      '/v1/companies/{companyId}/apply-blueprint': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(BlueprintApply),
+          responses: {
+            '200': {
+              description:
+                'The plan (dry run, or nothing left to create), or the applied plan: created, already present, kept policies',
+              ...json(BlueprintPlan),
+            },
+            '201': {
+              description: 'Applied; at least one object was created',
+              ...json(BlueprintPlan),
+            },
+            ...errors,
+            '409': problem(
+              'The plan has conflicts (a slug held by another object); nothing applied',
+            ),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+      },
+      '/v1/tasks/{taskId}/tracker-link': {
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(TrackerLinkCreate),
+          responses: {
+            '201': {
+              description: 'Linked (and the issue created when asked)',
+              ...json(TrackerLink),
+            },
+            ...errors,
+            '409': problem(
+              'Already linked, not a GitHub repository, or no active GitHub connection',
+            ),
+            '422': problem('Idempotency key reused with different body'),
+            '503': problem('GitHub unavailable'),
+          },
+        }),
+        get: tenantGet({ taskId: Uuid }, TrackerLink),
+      },
+      '/v1/tracker-links/{linkId}': {
+        patch: tenantPatch({ linkId: Uuid }, TrackerLinkUpdate, TrackerLink),
+      },
+      '/v1/tracker-links/{linkId}/sync': {
+        post: op({
+          requestParams: { path: z.object({ linkId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': {
+              description:
+                'Recorded sync: in sync, pushed, pulled, conflict (nothing changed) or failed (recorded)',
+              ...json(TrackerSyncResult),
+            },
+            ...errors,
+            '409': problem('The task changed during the sync; retry'),
+            '503': problem('GitHub unavailable (the failure is recorded)'),
+          },
+        }),
+      },
+      '/v1/tracker-links/{linkId}/conflicts': {
+        get: tenantGet({ linkId: Uuid }, TrackerConflictList),
+      },
+      '/v1/tracker-conflicts/{conflictId}/resolve': {
+        post: tenantIfMatch({ conflictId: Uuid }, TrackerConflictResolve, TrackerConflict),
       },
       '/health/live': {
         get: {

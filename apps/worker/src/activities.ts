@@ -13,6 +13,7 @@ import {
   nextFallback,
   parseOpenAICompatibleRoute,
   systemPrompt,
+  taskMessage,
   TOOL_SPECS,
   untrusted,
   verifyEnvelope,
@@ -391,9 +392,15 @@ export function createActivities(deps: Deps) {
           ...(pool ? { workerPool: pool.task_queue } : {}),
         });
         const integ = await integrationCatalog(trx, run.company_id, run.effective_tools);
-        const criteria = (task.acceptance_criteria ?? [])
-          .map((c, i) => `${i + 1}. ${c}`)
-          .join('\n');
+        // WORK-003: text copied from a tracker issue reaches the model as untrusted data.
+        const trackerText = Boolean(
+          await trx
+            .selectFrom('tracker_links')
+            .select('id')
+            .where('task_id', '=', task.id)
+            .where('tracker_text_at', 'is not', null)
+            .executeTakeFirst(),
+        );
         return {
           ...base,
           terminal: false,
@@ -411,7 +418,7 @@ export function createActivities(deps: Deps) {
             },
             {
               role: 'user',
-              content: `Task: ${task.title}\n\n${task.description || '(no description)'}\n\nAcceptance criteria:\n${criteria || '(none recorded)'}`,
+              content: taskMessage(task, task.acceptance_criteria ?? [], { trackerText }),
             },
           ],
           nextSeq: 2,
