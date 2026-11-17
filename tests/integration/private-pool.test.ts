@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { pino } from 'pino';
 import { NativeConnection, Worker } from '@temporalio/worker';
@@ -691,7 +691,7 @@ describe('WORKER_POOLS_ENABLED=false (the production default until Temporal isol
   beforeAll(async () => {
     off = await startApi(db, {
       taskQueue,
-      env: { WORKER_POOLS_ENABLED: 'false', POOL_HEARTBEAT_LIMIT_PER_MIN: '2' },
+      env: { WORKER_POOLS_ENABLED: 'false', POOL_HEARTBEAT_IP_LIMIT_PER_MIN: '2' },
     });
     offAlice = await off.as('alice@alpha.test');
   });
@@ -761,4 +761,42 @@ describe('WORKER_POOLS_ENABLED=false (the production default until Temporal isol
     expect(last.status).toBe(429);
     expect(last.body.code).toBe('rate_limited');
   });
+});
+
+describe('heartbeat rate limits', () => {
+  let limited: TestApi;
+  beforeAll(async () => {
+    limited = await startApi(db, {
+      taskQueue,
+      env: { POOL_HEARTBEAT_IP_LIMIT_PER_MIN: '150', POOL_HEARTBEAT_LIMIT_PER_MIN: '3' },
+    });
+  });
+  afterAll(async () => limited?.close());
+  const beat = (target: TestApi, token: string) =>
+    target.anon
+      .post('/v1/worker-pools/heartbeat', { version: 'v1' })
+      .set('Authorization', `Bearer ${token}`);
+  const fake = () => `aicos_pool_${randomBytes(32).toString('base64url')}`;
+
+  it('a legitimate pool keeps heartbeating under normal load (default limits)', async () => {
+    const pool = await createPool('Normal load');
+    // Unknown well-formed tokens from the same address meanwhile do not crowd it out.
+    for (let i = 0; i < 40; i += 1) await beat(api, fake()).expect(401);
+    for (let i = 0; i < 5; i += 1) await beat(api, pool.token!).expect(200);
+  });
+
+  it('caps each pool, counted only after its token matched', async () => {
+    const pool = await createPool('Per-pool cap');
+    const codes: number[] = [];
+    for (let i = 0; i < 4; i += 1) codes.push((await beat(limited, pool.token!)).status);
+    expect(codes).toEqual([200, 200, 200, 429]);
+  });
+
+  it('200 requests with a different well-formed fake token each are cut off per address (429)', async () => {
+    const codes: number[] = [];
+    for (let i = 0; i < 200; i += 1) codes.push((await beat(limited, fake())).status);
+    expect(codes.slice(0, 100).every((c) => c === 401)).toBe(true);
+    expect(codes.slice(-40).every((c) => c === 429)).toBe(true);
+    expect(codes.filter((c) => c === 429).length).toBeGreaterThanOrEqual(200 - 150 + 4);
+  }, 60_000);
 });

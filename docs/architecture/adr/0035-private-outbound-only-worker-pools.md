@@ -104,11 +104,14 @@ only outbound, and never be trusted with anything it returns.
     agent to a pool, the heartbeat, and starting a run for an agent bound to a pool answer 409
     with an explanation; the platform worker refuses a pool run (`PoolUnavailable`). A pool run is
     never moved to the platform worker instead (a pool may exist to keep code off the platform).
-13. **Hardening.** The heartbeat is rate-limited per client address and token-digest prefix
-    (`POOL_HEARTBEAT_LIMIT_PER_MIN`, default 120, 429 `rate_limited`), so many pools behind one
-    NAT or load balancer do not share one budget. Behind a proxy the client address is what
-    Express reports (`req.ip`); without a configured `trust proxy` that is the proxy's address,
-    which the digest component keeps per pool. Pool tool-call arguments
+13. **Hardening.** The heartbeat has two rate limits. Every request first consumes a bucket for
+    its client address (`POOL_HEARTBEAT_IP_LIMIT_PER_MIN`, default 600, high enough for many pools
+    behind one NAT or load balancer), whatever token it carries, so rotating fake tokens cannot
+    buy fresh buckets. Malformed tokens are then refused before any database work. A per-pool
+    bucket (`POOL_HEARTBEAT_LIMIT_PER_MIN`, default 120) is keyed by pool id only after the token
+    matched an active pool, so the limiter's memory is bounded by the number of real pools. Both
+    answer 429 `rate_limited`. Behind a proxy the address is Express's `req.ip` (the proxy's,
+    unless `trust proxy` is configured). Pool tool-call arguments
     are capped at 64 KB serialized and 8 levels of nesting. A publication is accepted only for an
     `open` pull request at `https://github.com/<owner>/<repo>/pull/<n>` of the run's repository.
     `poolStepRecord` and `poolToolRecord` re-check the pool (active, the run's company) before

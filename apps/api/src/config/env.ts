@@ -25,9 +25,17 @@ const EnvSchema = z.object({
   TEMPORAL_TLS_CERT: z.string().min(1).optional(),
   TEMPORAL_TLS_KEY: z.string().min(1).optional(),
   TEMPORAL_TLS_SERVER_NAME: z.string().min(1).optional(),
-  /** Private worker pools (ADR-0035). Unset: on outside production, off in production. */
+  /**
+   * Private worker pools (ADR-0035). Unset: on only when the raw NODE_ENV is development or
+   * test (see POOLS_ENABLED below), off otherwise, including when NODE_ENV is unset.
+   */
   WORKER_POOLS_ENABLED: z.enum(['true', 'false']).optional(),
-  /** Pool heartbeats accepted per client IP per minute. */
+  /**
+   * Pool heartbeats per client IP per minute, consumed first by every request (malformed and
+   * unknown tokens included). High enough for many pools behind one NAT or load balancer.
+   */
+  POOL_HEARTBEAT_IP_LIMIT_PER_MIN: z.coerce.number().int().min(1).max(100000).default(600),
+  /** Heartbeats per pool per minute, counted only after the token matched an active pool. */
   POOL_HEARTBEAT_LIMIT_PER_MIN: z.coerce.number().int().min(1).max(10000).default(120),
   /** Signs work envelopes for the worker (ADR-0023); must match the worker's key. */
   WORKER_ENVELOPE_KEY: z.string().min(32, 'must be at least 32 characters'),

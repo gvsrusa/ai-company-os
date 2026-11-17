@@ -160,7 +160,10 @@ function appModule(deps: AppDeps) {
       },
       {
         provide: POOL_HEARTBEAT_LIMITER,
-        useValue: new RateLimiter(deps.env.POOL_HEARTBEAT_LIMIT_PER_MIN, 60_000),
+        useValue: {
+          ip: new RateLimiter(deps.env.POOL_HEARTBEAT_IP_LIMIT_PER_MIN, 60_000),
+          pool: new RateLimiter(deps.env.POOL_HEARTBEAT_LIMIT_PER_MIN, 60_000),
+        },
       },
       CompaniesService,
       WorkerPoolsService,

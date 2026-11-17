@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { Body, Controller, Get, HttpCode, Inject, Param, Post, Req, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import type { Kysely } from 'kysely';
@@ -21,7 +20,8 @@ export class WorkerPoolsController {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(WorkerPoolsService) private readonly pools: WorkerPoolsService,
-    @Inject(POOL_HEARTBEAT_LIMITER) private readonly limiter: RateLimiter,
+    @Inject(POOL_HEARTBEAT_LIMITER)
+    private readonly limiter: { ip: RateLimiter; pool: RateLimiter },
   ) {}
 
   private ctx(req: AppRequest): Ctx {
@@ -92,12 +92,16 @@ export class WorkerPoolsController {
     @Body() raw: unknown,
   ) {
     res.setHeader('Cache-Control', 'no-store');
-    // Unauthenticated endpoint: bounded before any work (429), per client address AND token
-    // digest prefix, so many pools behind one NAT/load balancer do not share a budget.
-    const auth = req.header('authorization') ?? '';
-    const digest = createHash('sha256').update(auth).digest('hex').slice(0, 16);
-    this.limiter.consume(`pool-heartbeat:${req.ip ?? 'unknown'}:${digest}`);
-    // The token format is checked before the body is parsed; the digest lookup comes last.
-    return this.pools.heartbeat(req.header('authorization'), () => parse(WorkerPoolHeartbeat, raw));
+    // 1. Every request first consumes its client address's bucket (high ceiling, so many pools
+    //    behind one NAT or load balancer fit), whatever token it carries: rotating fake tokens
+    //    cannot buy fresh buckets. Malformed tokens are then refused before any database work.
+    this.limiter.ip.consume(`pool-heartbeat-ip:${req.ip ?? 'unknown'}`);
+    const result = await this.pools.heartbeat(req.header('authorization'), () =>
+      parse(WorkerPoolHeartbeat, raw),
+    );
+    // 2. A per-pool bucket, keyed only after the token matched an active pool: the map is
+    //    bounded by the number of real pools, never by what callers send.
+    this.limiter.pool.consume(`pool-heartbeat:${result.poolId}`);
+    return result;
   }
 }
