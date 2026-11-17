@@ -142,3 +142,9 @@ from the SAD baseline.
 M2 Application catalog (SAD §7.1/§8.2 M2): products, applications, repositories, interfaces and
 immutable versioned contracts, data assets, evidence and provenance, scoped catalog search, and
 cross-tenant catalog negatives. It is blocked on the M1 sign-off above.
+
+## Founder direction (2026-11-17)
+
+The founder instructed: continue through all milestones without stopping. M2 work proceeds on that
+instruction. Formal design approval and security-owner sign-off are still recorded as open items
+rather than assumed.
