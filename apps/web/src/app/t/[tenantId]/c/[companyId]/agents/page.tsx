@@ -206,7 +206,7 @@ export default async function Agents({
                     kind: 'number',
                     name: 'maxCostMicros',
                     label: 'Cost per run (micro-dollars)',
-                    help: '1,000,000 = $1. 0 allows free (local) models only.',
+                    help: '1,000,000 = $1. At 0 a run stops after its first paid step.',
                     min: 0,
                     max: 1_000_000_000_000,
                     defaultValue: policy.maxCostMicros,

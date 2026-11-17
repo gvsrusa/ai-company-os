@@ -48,6 +48,8 @@ export const AgentCreate = z
     modelRoute: ModelRoute.optional(),
     /** Ordered routes, preferred first; later ones are fallbacks (RUN-008). */
     modelRoutes: ModelRoutes.optional(),
+    /** Private worker pool of the company that serves this agent's model and workspace work. */
+    workerPoolId: Uuid.nullable().default(null),
   })
   .strict()
   .refine((v) => (v.modelRoute === undefined) !== (v.modelRoutes === undefined), {
@@ -69,6 +71,8 @@ export const AgentUpdate = z
     status: AgentStatus.optional(),
     departmentId: Uuid.nullable().optional(),
     reportsToAgentId: Uuid.nullable().optional(),
+    /** null moves the agent back to the platform worker. */
+    workerPoolId: Uuid.nullable().optional(),
   })
   .strict()
   .refine((v) => Object.values(v).some((x) => x !== undefined), {
@@ -94,6 +98,8 @@ export const Agent = z
     /** The preferred route (first of modelRoutes). */
     modelRoute: z.string(),
     modelRoutes: z.array(z.string()),
+    /** Private worker pool (RUN-012); null = the platform worker. */
+    workerPoolId: Uuid.nullable(),
     status: AgentStatus,
     version: Version,
     createdAt: Timestamp,
@@ -113,7 +119,7 @@ export const ExecutionPolicyUpdate = z
     maxToolCalls: z.number().int().min(0).max(100),
     maxTotalTokens: z.number().int().min(1000).max(2_000_000),
     maxDurationSeconds: z.number().int().min(10).max(7200),
-    /** Cost budget per run in integer micro-dollars (RUN-003). 0 allows free models only. */
+    /** Cost budget per run in integer micro-dollars (RUN-003). At 0 a run may still make one paid step (checked before each step). */
     maxCostMicros: z.number().int().min(0).max(1_000_000_000_000).default(DEFAULT_MAX_COST_MICROS),
     /** `observed` ranks allowed routes by measured success, latency and cost (RUN-009). */
     routing: z.enum(ROUTING_MODES).default('ordered'),
@@ -259,6 +265,8 @@ export const AgentRun = z
     modelRoutes: z.array(z.string()),
     routing: z.enum(ROUTING_MODES),
     authzCtx: RunAuthzCtx,
+    /** Private worker pool the run was queued for (RUN-012); null = the platform worker. */
+    workerPoolId: Uuid.nullable(),
     state: z.enum(RUN_STATES),
     outcome: z.enum(RUN_OUTCOMES).nullable(),
     effectiveTools: z.array(z.string()),

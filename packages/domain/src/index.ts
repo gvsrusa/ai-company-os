@@ -7,3 +7,4 @@ export * from './knowledge.js';
 export * from './assets.js';
 export * from './approvals.js';
 export * from './models.js';
+export * from './pools.js';

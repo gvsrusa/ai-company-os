@@ -1,0 +1,645 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { pino } from 'pino';
+import { NativeConnection, Worker } from '@temporalio/worker';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  AgentRun,
+  ExecutionPolicy,
+  InvitationCreated,
+  WorkerPool,
+  WorkerPoolIssued,
+  WorkerPoolList,
+} from '@aicos/contracts';
+import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations';
+import { createPoolActivities } from '../../apps/worker/src/pool.js';
+import { modelRegistry } from '../../apps/worker/src/models.js';
+import { workspaceDir } from '../../apps/worker/src/workspace.js';
+import { createTestDatabase, type TestDatabase } from '../support/db.js';
+import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { seedPortfolio, type Portfolio } from '../support/catalog.js';
+import {
+  call,
+  events,
+  ScriptedModel,
+  startTestWorker,
+  waitForRun,
+  type TestWorker,
+} from '../support/runtime.js';
+
+/**
+ * Task 7 (RUN-012): private outbound-only worker pools. Real PostgreSQL, Keycloak tokens,
+ * Temporal and platform worker (aicos_worker role, production model registry only). The private
+ * worker is started as a SEPARATE OS PROCESS (`apps/worker/src/private-main.ts`) without any
+ * database URL or envelope key; it serves the run's model step with its TEST-ONLY scripted model
+ * (AICOS_PRIVATE_POOL_TEST_MODEL), and, when Ollama is up, with real local inference.
+ *
+ * In-process pool workers (the same pool activities, on their own pool queues) cover what a
+ * separate process cannot make deterministic: a pool that returns malformed data, and a coding
+ * run whose repository host is a local in-memory stand-in for the GitHub API.
+ */
+const OLLAMA = process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434';
+const ollamaUp = await fetch(`${OLLAMA}/api/tags`).then(
+  async (r) =>
+    r.ok &&
+    ((await r.json()) as { models: { name: string }[] }).models.some((m) => m.name === 'qwen3:4b'),
+  () => false,
+);
+const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0;
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const PRIVATE_ANSWER = 'Answer from the private pool.';
+
+let db: TestDatabase;
+let api: TestApi;
+let apiUrl: string;
+let worker: TestWorker;
+let alice: ApiClient; // owner
+let dave: ApiClient; // member
+let bob: ApiClient; // another tenant
+let p: Portfolio;
+let h: Record<string, string>;
+let bh: Record<string, string>;
+const taskQueue = `test-pool-platform-${randomUUID()}`;
+const ids: Record<string, string> = {};
+const stops: (() => Promise<void>)[] = [];
+let processWorker: ReturnType<typeof startPrivateWorker> | undefined;
+
+async function readyTask(title: string, repositoryId: string | null = null): Promise<string> {
+  const t = await alice
+    .post(
+      `/v1/projects/${repositoryId ? p.commerceProject : p.analyticsProject}/tasks`,
+      { title, description: 'Answer briefly.', acceptanceCriteria: ['One sentence'], repositoryId },
+      h,
+    )
+    .expect(201);
+  await alice
+    .post(
+      `/v1/tasks/${t.body.id}/transitions`,
+      { to: 'ready', reason: 'scope agreed' },
+      { ...h, 'If-Match': '"1"' },
+    )
+    .expect(200);
+  return t.body.id;
+}
+
+async function agent(
+  slug: string,
+  modelRoutes: string[],
+  workerPoolId: string | null,
+  allowedTools = ['task_details'],
+) {
+  const r = await alice
+    .post(
+      `/v1/companies/${p.company}/agents`,
+      {
+        slug,
+        name: slug,
+        roleTitle: 'Analyst',
+        instructions: 'Answer in one short sentence.',
+        allowedTools,
+        modelRoutes,
+        workerPoolId,
+      },
+      h,
+    )
+    .expect(201);
+  return r.body.id as string;
+}
+
+async function createPool(name: string) {
+  return WorkerPoolIssued.parse(
+    (await alice.post(`/v1/companies/${p.company}/worker-pools`, { name }, h).expect(201)).body,
+  );
+}
+
+const heartbeat = (token: string, version = 'test-pool/1') =>
+  api.anon.post('/v1/worker-pools/heartbeat', { version }).set('Authorization', `Bearer ${token}`);
+
+const finished = (id: string, timeoutMs = 60_000) =>
+  waitForRun(
+    alice,
+    h['X-Tenant-Id']!,
+    id,
+    (r) => r.state !== 'queued' && r.state !== 'running',
+    timeoutMs,
+  ).then((r) => AgentRun.parse(r));
+
+/** A pool worker inside the test process (same pool activities; no workflows, no database). */
+async function inProcessPool(
+  queue: string,
+  activities: ReturnType<typeof createPoolActivities>,
+): Promise<void> {
+  const connection = await NativeConnection.connect({
+    address: process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
+  });
+  const w = await Worker.create({ connection, namespace: 'aicos', taskQueue: queue, activities });
+  const running = w.run();
+  stops.push(async () => {
+    w.shutdown();
+    await running;
+    await connection.close();
+  });
+}
+
+/** The separate private worker process: an environment built from scratch (no database URL). */
+function startPrivateWorker(token: string, extra: Record<string, string> = {}) {
+  const child = spawn(
+    process.execPath,
+    ['--import', 'tsx', path.join(ROOT, 'apps/worker/src/private-main.ts')],
+    {
+      cwd: ROOT,
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: process.env.HOME ?? '',
+        NODE_ENV: 'test',
+        PRIVATE_POOL_TOKEN: token,
+        AICOS_API_URL: apiUrl,
+        TEMPORAL_ADDRESS: process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
+        TEMPORAL_NAMESPACE: 'aicos',
+        OLLAMA_URL: OLLAMA,
+        WORKER_HEALTH_PORT: String(20_000 + Math.floor(Math.random() * 20_000)),
+        HEARTBEAT_INTERVAL_SECONDS: '5',
+        // TEST-ONLY scripted answer for the `test:scripted` route (refused in production).
+        AICOS_PRIVATE_POOL_TEST_MODEL: `scripted:${PRIVATE_ANSWER}`,
+        LOG_LEVEL: 'info',
+        ...extra,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+  let output = '';
+  child.stdout?.on('data', (d: Buffer) => (output += d.toString()));
+  child.stderr?.on('data', (d: Buffer) => (output += d.toString()));
+  const exited = new Promise<number | null>((res) => child.once('exit', (code) => res(code)));
+  return { child, exited, output: () => output };
+}
+
+async function waitOnline(poolId: string, timeoutMs = 60_000) {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const r = WorkerPool.parse((await alice.get(`/v1/worker-pools/${poolId}`, h).expect(200)).body);
+    if (r.online) return r;
+    if (Date.now() > until) throw new Error('pool did not come online');
+    await new Promise((res) => setTimeout(res, 250));
+  }
+}
+
+async function putPolicy(over: Record<string, unknown>) {
+  const cur = ExecutionPolicy.parse(
+    (await alice.get(`/v1/companies/${p.company}/execution-policy`, h).expect(200)).body,
+  );
+  const body = {
+    allowedTools: cur.allowedTools,
+    allowedModelRoutes: cur.allowedModelRoutes,
+    maxSteps: cur.maxSteps,
+    maxToolCalls: cur.maxToolCalls,
+    maxTotalTokens: cur.maxTotalTokens,
+    maxDurationSeconds: cur.maxDurationSeconds,
+    maxCostMicros: cur.maxCostMicros,
+    routing: cur.routing,
+    sandboxNetwork: cur.sandboxNetwork,
+  };
+  await alice
+    .put(
+      `/v1/companies/${p.company}/execution-policy`,
+      { ...body, ...over },
+      { ...h, 'If-Match': `"${cur.version}"` },
+    )
+    .expect(200);
+}
+
+beforeAll(async () => {
+  db = await createTestDatabase();
+  api = await startApi(db, { taskQueue });
+  await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
+  apiUrl = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+  // The platform worker has no scripted model: `test:scripted` can only be served by a pool.
+  worker = await startTestWorker(db, taskQueue, modelRegistry(OLLAMA));
+  alice = await api.as('alice@alpha.test');
+  dave = await api.as('dave@alpha.test');
+  bob = await api.as('bob@beta.test');
+  const tenant = await createTenant(alice, 'pool-tenant');
+  const inv = InvitationCreated.parse(
+    (await alice.post(`/v1/tenants/${tenant}/invitations`, { role: 'member' }).expect(201)).body,
+  );
+  await dave.post('/v1/invitations/redeem', { code: inv.code }).expect(200);
+  p = await seedPortfolio(alice, tenant);
+  h = { 'X-Tenant-Id': tenant };
+  const bobTenant = await createTenant(bob, 'pool-other');
+  ids.bobCompany = (await seedPortfolio(bob, bobTenant, 'other')).company;
+  bh = { 'X-Tenant-Id': bobTenant };
+  await putPolicy({
+    allowedTools: ['task_details', 'workspace_read', 'workspace_write', 'workspace_list'],
+    allowedModelRoutes: ['test:scripted', 'ollama:qwen3:4b'],
+    maxSteps: 6,
+    maxToolCalls: 6,
+  });
+});
+
+afterAll(async () => {
+  for (const stop of stops.reverse()) await stop().catch(() => undefined);
+  await worker?.stop();
+  await api?.close();
+  await db?.drop();
+});
+
+describe('worker pools API', () => {
+  it('issues a one-time token and a generated queue; never stores or replays the token', async () => {
+    const key = `pool-${randomUUID()}`;
+    const first = WorkerPoolIssued.parse(
+      (
+        await alice
+          .post(
+            `/v1/companies/${p.company}/worker-pools`,
+            { name: 'Laptop pool' },
+            { ...h, 'Idempotency-Key': key },
+          )
+          .expect(201)
+      ).body,
+    );
+    expect(first.token).toMatch(/^aicos_pool_[A-Za-z0-9_-]{43}$/);
+    expect(first.taskQueue).toMatch(/^pool-[0-9a-f-]{36}$/);
+    expect(first).toMatchObject({ status: 'active', online: false, lastSeenAt: null });
+    const replay = WorkerPoolIssued.parse(
+      (
+        await alice
+          .post(
+            `/v1/companies/${p.company}/worker-pools`,
+            { name: 'Laptop pool' },
+            { ...h, 'Idempotency-Key': key },
+          )
+          .expect(201)
+      ).body,
+    );
+    expect(replay).toMatchObject({ id: first.id, token: null });
+    const stored = await db.su.query(
+      `SELECT 1 FROM worker_pools WHERE token_sha256 LIKE $1 UNION ALL
+       SELECT 1 FROM idempotency_keys WHERE response_body::text LIKE $1 UNION ALL
+       SELECT 1 FROM audit_events WHERE event_metadata::text LIKE $1`,
+      [`%${first.token}%`],
+    );
+    expect(stored.rowCount).toBe(0);
+    const list = WorkerPoolList.parse(
+      (await dave.get(`/v1/companies/${p.company}/worker-pools`, h).expect(200)).body,
+    );
+    expect(list.items.map((x) => x.id)).toContain(first.id);
+    expect(JSON.stringify(list)).not.toContain(first.token!);
+    ids.listedPool = first.id;
+  });
+
+  it('heartbeat: records last seen and version for a valid token only', async () => {
+    const pool = await createPool('Heartbeat pool');
+    await api.anon.post('/v1/worker-pools/heartbeat', { version: 'v1' }).expect(401);
+    await heartbeat(`aicos_pool_${'A'.repeat(43)}`).expect(401);
+    await heartbeat('not-a-pool-token').expect(401);
+    await heartbeat(pool.token!, 'bad version!').expect(400);
+    const ok = await heartbeat(pool.token!, 'test-pool/1.2').expect(200);
+    expect(ok.body).toEqual({
+      poolId: pool.id,
+      tenantId: h['X-Tenant-Id'],
+      taskQueue: pool.taskQueue,
+      offlineAfterSeconds: 120,
+    });
+    const seen = WorkerPool.parse((await alice.get(`/v1/worker-pools/${pool.id}`, h)).body);
+    expect(seen).toMatchObject({ online: true, lastVersion: 'test-pool/1.2' });
+  });
+
+  it('is tenant- and role-scoped: other tenant 404, member 403', async () => {
+    const id = ids.listedPool!;
+    await bob.get(`/v1/worker-pools/${id}`, bh).expect(404);
+    await bob.post(`/v1/worker-pools/${id}/revoke`, {}, bh).expect(404);
+    await bob.get(`/v1/companies/${p.company}/worker-pools`, bh).expect(404);
+    await bob.post(`/v1/companies/${p.company}/worker-pools`, { name: 'x' }, bh).expect(404);
+    // Another tenant's agent cannot name this pool (composite company reference).
+    await bob
+      .post(
+        `/v1/companies/${ids.bobCompany}/agents`,
+        {
+          slug: 'pool-thief',
+          name: 'Thief',
+          roleTitle: 'Analyst',
+          instructions: 'x',
+          modelRoutes: ['test:scripted'],
+          workerPoolId: id,
+        },
+        bh,
+      )
+      .expect(404);
+    await dave.post(`/v1/companies/${p.company}/worker-pools`, { name: 'x' }, h).expect(403);
+    await dave.post(`/v1/worker-pools/${id}/revoke`, {}, h).expect(403);
+    await alice.post(`/v1/companies/${p.company}/worker-pools`, { name: '' }, h).expect(400);
+    await alice
+      .post(`/v1/companies/${p.company}/worker-pools`, { name: 'x', tenantId: 'y' }, h)
+      .expect(400);
+  });
+});
+
+describe('runs on a private pool', () => {
+  it('fails fast with pool_offline when the pool has not been seen', async () => {
+    const pool = await createPool('Never connected');
+    const agentId = await agent('offline-agent', ['test:scripted'], pool.id);
+    const taskId = await readyTask('Offline pool task');
+    const r = await alice.post(`/v1/tasks/${taskId}/runs`, { agentId }, h).expect(503);
+    expect(r.body.code).toBe('pool_offline');
+    const runId = /Run ([0-9a-f-]{36})/.exec(r.body.detail as string)?.[1];
+    expect(runId).toBeDefined();
+    const run = AgentRun.parse((await alice.get(`/v1/agent-runs/${runId}`, h).expect(200)).body);
+    expect(run).toMatchObject({
+      state: 'failed',
+      outcome: 'dispatch_failed',
+      workerPoolId: pool.id,
+    });
+    expect(run.failureReason).toMatch(/^pool_offline: /);
+    const ev = await events(alice, h['X-Tenant-Id']!, run.id);
+    expect(ev.map((e) => e.type)).toEqual(['RUN_QUEUED', 'RUN_FAILED']);
+    const task = (await alice.get(`/v1/tasks/${taskId}`, h).expect(200)).body;
+    expect(task.task.state).toBe('ready');
+  });
+
+  it('runs the model step in a separately started private worker process (no database URL)', async () => {
+    const pool = await createPool('Private process');
+    const proc = startPrivateWorker(pool.token!);
+    processWorker = proc;
+    stops.push(async () => {
+      proc.child.kill('SIGTERM');
+      await proc.exited;
+    });
+    const online = await waitOnline(pool.id);
+    expect(online.lastVersion).toBe('aicos-private-worker/0.1.0');
+    const agentId = await agent('pool-agent', ['test:scripted'], pool.id);
+    ids.poolAgent = agentId;
+    const taskId = await readyTask('Pool task');
+    const started = AgentRun.parse(
+      (await alice.post(`/v1/tasks/${taskId}/runs`, { agentId }, h).expect(202)).body,
+    );
+    expect(started.workerPoolId).toBe(pool.id);
+    const run = await finished(started.id);
+    expect(run.state, run.failureReason ?? '').toBe('succeeded');
+    expect(run.output).toBe(PRIVATE_ANSWER);
+    expect(run.adapterId).toBe('scripted-test@1');
+    expect(run.usage).toMatchObject({ steps: 1, promptTokens: 12, completionTokens: 6 });
+    const ev = await events(alice, h['X-Tenant-Id']!, run.id);
+    expect(ev.find((e) => e.type === 'RUN_STARTED')?.payload.workerPool).toBe(pool.taskQueue);
+    expect(ev.find((e) => e.type === 'MODEL_COMPLETED')?.payload).toMatchObject({
+      route: 'test:scripted',
+      adapter: 'scripted-test@1',
+      workerPool: true,
+    });
+    // The process never had database credentials: it said so only through its own log.
+    expect(proc.output()).toContain('private worker started');
+    expect(proc.output()).not.toMatch(/postgres(ql)?:\/\//);
+    ids.processPool = pool.id;
+    ids.processToken = pool.token!;
+  });
+
+  it.skipIf(!ollamaUp)(
+    'live: real local inference (Ollama qwen3:4b) on the private worker process',
+    async () => {
+      const agentId = await agent('pool-ollama', ['ollama:qwen3:4b'], ids.processPool!);
+      const taskId = await readyTask('Say hello in five words or fewer');
+      const started = AgentRun.parse(
+        (await alice.post(`/v1/tasks/${taskId}/runs`, { agentId }, h).expect(202)).body,
+      );
+      const run = await finished(started.id, 180_000);
+      expect(run.state, run.failureReason ?? '').toBe('succeeded');
+      expect(run.adapterId).toMatch(/^ollama/);
+      const ev = await events(alice, h['X-Tenant-Id']!, run.id);
+      expect(ev.find((e) => e.type === 'MODEL_COMPLETED')?.payload.workerPool).toBe(true);
+    },
+    200_000,
+  );
+
+  it('re-validates pool results: a malformed model result fails the run visibly', async () => {
+    const pool = await createPool('Malformed results');
+    await heartbeat(pool.token!).expect(200);
+    const honest = createPoolActivities({
+      tenantId: h['X-Tenant-Id']!,
+      modelFor: modelRegistry(OLLAMA),
+      log: pino({ level: 'silent' }),
+    });
+    await inProcessPool(pool.taskQueue, {
+      ...honest,
+      // A compromised or broken pool: content is not text and token counts are negative.
+      poolModelCall: async () =>
+        ({
+          ok: true,
+          adapter: { id: 'x', provider: 'x', model: 'x' },
+          response: {
+            content: 42,
+            toolCalls: [],
+            promptTokens: -1,
+            completionTokens: 0,
+            durationMs: 1,
+          },
+          latencyMs: 1,
+        }) as never,
+    });
+    const agentId = await agent('malformed-agent', ['test:scripted'], pool.id);
+    const taskId = await readyTask('Malformed task');
+    const started = AgentRun.parse(
+      (await alice.post(`/v1/tasks/${taskId}/runs`, { agentId }, h).expect(202)).body,
+    );
+    const run = await finished(started.id);
+    expect(run.state).toBe('failed');
+    expect(run.failureReason).toMatch(
+      /PoolResultInvalid: the private worker returned an invalid model result/,
+    );
+    expect(run.usage.steps).toBe(0);
+    const ev = await events(alice, h['X-Tenant-Id']!, run.id);
+    expect(ev.find((e) => e.type === 'MODEL_FAILED')?.payload.error).toMatch(
+      /invalid model result/,
+    );
+    expect(ev.some((e) => e.type === 'MODEL_COMPLETED')).toBe(false);
+  });
+
+  it.skipIf(!dockerUp)(
+    'coding run on a pool: workspace tools and publication run on the pool with its own token; a lost working copy is rebuilt',
+    async () => {
+      // Repository and connection (tenant-namespaced reference; the value lives only in the
+      // pool's environment here, since the platform never resolves it for a pool run).
+      const ref = `env:${tenantSecretPrefix(h['X-Tenant-Id']!)}POOL_GH_TOKEN`;
+      process.env[ref.slice(4)] = 'test-only-pool-repo-token';
+      const connection = (
+        await alice
+          .post(
+            `/v1/companies/${p.company}/connections`,
+            { displayName: 'GitHub', credentialRef: ref },
+            h,
+          )
+          .expect(201)
+      ).body.id;
+      const repo = (
+        await alice
+          .post(
+            `/v1/applications/${p.commerceApp}/repositories`,
+            { url: 'https://github.com/acme/orders' },
+            h,
+          )
+          .expect(201)
+      ).body.id;
+      await db.su.query(
+        `UPDATE connections SET status = 'active', account_login = 'acme-bot', last_verified_at = now() WHERE id = $1`,
+        [connection],
+      );
+      await db.su.query(
+        `UPDATE repositories SET connection_id = $2, verification_status = 'verified', source_system = 'github', observed_at = now() WHERE id = $1`,
+        [repo, connection],
+      );
+
+      // The repository archive the stand-in serves: one passing node:test file.
+      const src = mkdtempSync(path.join(tmpdir(), 'aicos-pool-repo-'));
+      mkdirSync(path.join(src, 'orders-abc'));
+      writeFileSync(
+        path.join(src, 'orders-abc', 'ok.test.mjs'),
+        "import test from 'node:test';\ntest('ok', () => {});\n",
+      );
+      spawnSync('tar', ['-czf', path.join(src, 'repo.tgz'), '-C', src, 'orders-abc']);
+      const tarball = new Uint8Array(readFileSync(path.join(src, 'repo.tgz')));
+      const seen = {
+        tokens: new Set<string>(),
+        commits: [] as { branch: string; files: string[] }[],
+      };
+      const head = 'a'.repeat(40);
+      const standIn = (token: string) => {
+        seen.tokens.add(token);
+        return {
+          provider: 'github',
+          getRepository: async () => ({
+            providerRepoId: '1',
+            owner: 'acme',
+            name: 'orders',
+            defaultBranch: 'main',
+            visibility: 'private' as const,
+            headSha: head,
+          }),
+          downloadTarball: async () => tarball,
+          commitToNewBranch: async (
+            _o: string,
+            _n: string,
+            branch: string,
+            _b: string,
+            _m: string,
+            changes: { path: string }[],
+          ) => {
+            seen.commits.push({ branch, files: changes.map((c) => c.path) });
+            return { sha: 'b'.repeat(40) };
+          },
+          findPullRequest: async () => null,
+          openPullRequest: async (_o: string, _n: string, input: { head: string }) => ({
+            number: 7,
+            url: 'https://github.com/acme/orders/pull/7',
+            state: 'open' as const,
+            headBranch: input.head,
+            headSha: 'b'.repeat(40),
+            baseBranch: 'main',
+            mergedAt: null,
+          }),
+        } as unknown as RepositoryService;
+      };
+
+      let runId = '';
+      const model = new ScriptedModel((step) => {
+        if (step === 0)
+          return {
+            toolCalls: [
+              call('workspace_write', { path: 'notes/hello.txt', content: 'hi from the pool' }),
+            ],
+          };
+        if (step === 1) return { toolCalls: [call('workspace_read', { path: 'notes/hello.txt' })] };
+        // The pool restarts and loses its working copy before publishing.
+        rmSync(workspaceDir(runId), { recursive: true, force: true });
+        return { content: 'Wrote the note.' };
+      });
+      const pool = await createPool('Coding pool');
+      await heartbeat(pool.token!).expect(200);
+      await inProcessPool(
+        pool.taskQueue,
+        createPoolActivities({
+          tenantId: h['X-Tenant-Id']!,
+          modelFor: () => model,
+          log: pino({ level: 'silent' }),
+          repoFor: standIn,
+        }),
+      );
+      const agentId = await agent('coding-pool-agent', ['test:scripted'], pool.id, [
+        'workspace_read',
+        'workspace_write',
+      ]);
+      const taskId = await readyTask('Write a note', repo);
+      const started = AgentRun.parse(
+        (await alice.post(`/v1/tasks/${taskId}/runs`, { agentId }, h).expect(202)).body,
+      );
+      runId = started.id;
+      const run = await finished(started.id, 180_000);
+      expect(run.state, run.failureReason ?? '').toBe('succeeded');
+      expect(run.output).toContain('https://github.com/acme/orders/pull/7');
+      expect([...seen.tokens]).toEqual(['test-only-pool-repo-token']);
+      expect(seen.commits).toEqual([
+        { branch: `aicos/run-${run.id.slice(0, 8)}`, files: ['notes/hello.txt'] },
+      ]);
+      const ev = await events(alice, h['X-Tenant-Id']!, run.id);
+      const types = ev.map((e) => e.type);
+      expect(types).toContain('WORKSPACE_PREPARED');
+      expect(types).toContain('SANDBOX_EXECUTED');
+      expect(types).toContain('PR_OPENED');
+      const write = ev.find(
+        (e) => e.type === 'TOOL_SUCCEEDED' && e.payload.tool === 'workspace_write',
+      );
+      expect(write?.payload).toMatchObject({ path: 'notes/hello.txt' });
+      const read = ev.find(
+        (e) => e.type === 'TOOL_SUCCEEDED' && e.payload.tool === 'workspace_read',
+      );
+      expect(String(read?.payload.resultPreview)).toContain('hi from the pool');
+      expect(ev.find((e) => e.type === 'PR_OPENED')?.payload).toMatchObject({
+        number: 7,
+        testsPassed: true,
+        workerPool: true,
+      });
+      const pr = await db.su.query(`SELECT number, head_sha FROM pull_requests WHERE run_id = $1`, [
+        run.id,
+      ]);
+      expect(pr.rows).toEqual([{ number: 7, head_sha: 'b'.repeat(40) }]);
+      rmSync(src, { recursive: true, force: true });
+    },
+    200_000,
+  );
+
+  it('revocation: the token is rejected, the private worker stops, and new runs are refused', async () => {
+    const id = ids.processPool!;
+    const revoked = WorkerPool.parse(
+      (await alice.post(`/v1/worker-pools/${id}/revoke`, {}, h).expect(200)).body,
+    );
+    expect(revoked).toMatchObject({ status: 'revoked', online: false });
+    await alice.post(`/v1/worker-pools/${id}/revoke`, {}, h).expect(409);
+    await heartbeat(ids.processToken!).expect(401);
+    // The running private worker sees its token rejected at the next heartbeat and stops.
+    expect(await processWorker!.exited).toBe(0);
+    expect(processWorker!.output()).toMatch(/pool token rejected; stopping/);
+    const taskId = await readyTask('Revoked pool task');
+    const r = await alice
+      .post(`/v1/tasks/${taskId}/runs`, { agentId: ids.poolAgent }, h)
+      .expect(409);
+    expect(r.body.detail).toMatch(/revoked/);
+    // A private worker started with a revoked token refuses to start.
+    const again = startPrivateWorker(ids.processToken!);
+    expect(await again.exited).toBe(1);
+    expect(again.output()).toMatch(/rejected/);
+  }, 60_000);
+
+  it('a private worker refuses database credentials and test-only settings in production', async () => {
+    const pool = await createPool('Config checks');
+    const withDb = startPrivateWorker(pool.token!, {
+      WORKER_DATABASE_URL: 'postgres://aicos_worker:x@127.0.0.1:1/aicos',
+    });
+    expect(await withDb.exited).toBe(1);
+    expect(withDb.output()).toMatch(/WORKER_DATABASE_URL must not be set/);
+    const prod = startPrivateWorker(pool.token!, { NODE_ENV: 'production' });
+    expect(await prod.exited).toBe(1);
+    expect(prod.output()).toMatch(/test-only and refused in production/);
+  }, 60_000);
+});

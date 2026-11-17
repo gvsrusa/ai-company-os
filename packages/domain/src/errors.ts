@@ -16,6 +16,9 @@ export const ERROR_CODES = {
   precondition_required: 428,
   rate_limited: 429,
   internal_error: 500,
+  /** The agent's private worker pool has not been seen recently (RUN-012). Listed before
+   * not_ready so that a generic 503 still maps to not_ready. */
+  pool_offline: 503,
   not_ready: 503,
 } as const;
 

@@ -16,6 +16,11 @@ export interface IdempotencyInput {
   /** Tenant context of the request (null for tenant creation); part of the replay identity. */
   tenantId: string | null;
   body: unknown;
+  /**
+   * What is kept for replays, when the response carries a one-time secret that must not be
+   * stored (e.g. a pool token): a replay then answers with the redacted body.
+   */
+  stored?: (body: Record<string, unknown>) => Record<string, unknown>;
 }
 
 const KEY_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/;
@@ -107,7 +112,7 @@ export async function runIdempotent(
           path: input.path,
           request_hash: hash,
           status_code: res.status,
-          response_body: JSON.stringify(res.body),
+          response_body: JSON.stringify(input.stored ? input.stored(res.body) : res.body),
         })
         .execute();
       return res;

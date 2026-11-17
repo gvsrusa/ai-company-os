@@ -101,7 +101,7 @@ describe('budgets', () => {
     expect(exhaustedBudget({ ...u, costMicros: 499 }, limits, 0)).toBeNull();
     expect(exhaustedBudget({ ...u, costMicros: 500 }, limits, 0)).toMatch(/cost limit of 500/);
   });
-  it('treats a zero cost budget as "free models only"', () => {
+  it('a zero cost budget never stops free models and stops after one paid step', () => {
     const zero = { ...limits, maxCostMicros: 0 };
     const u = { steps: 0, toolCalls: 0, promptTokens: 0, completionTokens: 0, costMicros: 0 };
     expect(exhaustedBudget(u, zero, 0)).toBeNull();

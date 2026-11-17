@@ -36,6 +36,8 @@ import { HealthController } from './health/health.controller.js';
 import { CatalogController } from './catalog/catalog.controller.js';
 import { CatalogService } from './catalog/catalog.service.js';
 import { RuntimeController } from './runtime/runtime.controller.js';
+import { WorkerPoolsController } from './runtime/pools.controller.js';
+import { WorkerPoolsService } from './runtime/pools.service.js';
 import { RuntimeService } from './runtime/runtime.service.js';
 import { EngineeringController, WebhookController } from './engineering/engineering.controller.js';
 import {
@@ -127,6 +129,7 @@ function appModule(deps: AppDeps) {
       ProjectsController,
       CatalogController,
       RuntimeController,
+      WorkerPoolsController,
       EngineeringController,
       WebhookController,
       InvitationsController,
@@ -151,6 +154,7 @@ function appModule(deps: AppDeps) {
         useValue: new RateLimiter(deps.env.TENANT_CREATE_LIMIT_PER_MIN, 60_000),
       },
       CompaniesService,
+      WorkerPoolsService,
       ProjectsService,
       WorkService,
       InsightsService,

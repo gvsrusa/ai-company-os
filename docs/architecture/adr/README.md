@@ -29,6 +29,7 @@
 | [0032](0032-asset-relations-and-automatic-knowledge.md)          | Asset relations in PostgreSQL, ingestion behind a savepoint, rule-based invalidation             | Accepted                                 |
 | [0033](0033-approval-policies-and-gated-actions.md)              | Approval policies and gated high-risk actions; the first gated action is a pull request merge    | Accepted (amends 0027)                   |
 | [0034](0034-model-routing-cost-budgets-and-run-authorization.md) | Model routing, cost budgets, OpenAI-compatible endpoints and run authorization context           | Accepted                                 |
+| [0035](0035-private-outbound-only-worker-pools.md)               | Private outbound-only worker pools: activity split by task queue, pool tokens, re-validation     | Accepted                                 |
 
 ADR-0006…0012 and 0015 (Temporal, adapters, object store, graph, product communication,
 sandboxes, Paperclip spike, capability requests) are recorded in SAD §21 and will be written

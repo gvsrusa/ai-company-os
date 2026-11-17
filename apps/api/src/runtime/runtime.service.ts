@@ -34,6 +34,7 @@ import {
   isLoopbackEndpointUrl,
   DEFAULT_MAX_COST_MICROS,
   DomainError,
+  POOL_OFFLINE_AFTER_SECONDS,
   TERMINAL_TASK_STATES,
   type Role,
   type TaskState,
@@ -121,6 +122,7 @@ const toAgent = (r: Selectable<AgentsTable>): In<typeof Agent> => ({
   allowedTools: r.allowed_tools,
   modelRoute: r.model_routes[0] ?? '',
   modelRoutes: r.model_routes,
+  workerPoolId: r.worker_pool_id,
   status: r.status,
   version: r.version,
   createdAt: iso(r.created_at),
@@ -202,6 +204,7 @@ const toRun = (r: RunRow): In<typeof AgentRun> => ({
     connectionIds: r.authz_ctx.connectionIds ?? [],
     grantIds: r.authz_ctx.grantIds ?? [],
   },
+  workerPoolId: r.worker_pool_id,
   state: r.state,
   outcome: r.outcome,
   effectiveTools: r.effective_tools,
@@ -250,6 +253,20 @@ function assertTenantRef(ref: string | null | undefined, tenantId: string) {
     );
 }
 
+/** The agent's pool must be an active pool of the agent's company (RUN-012). */
+async function assertUsablePool(trx: Trx, companyId: string, poolId: string | null | undefined) {
+  if (!poolId) return;
+  const pool = await trx
+    .selectFrom('worker_pools')
+    .select(['status'])
+    .where('id', '=', poolId)
+    .where('company_id', '=', companyId)
+    .executeTakeFirst();
+  if (!pool) throw new DomainError('not_found', 'The worker pool was not found in this company.');
+  if (pool.status !== 'active')
+    throw new DomainError('conflict', 'The worker pool is revoked and cannot run agents.');
+}
+
 @Injectable()
 export class RuntimeService {
   constructor(
@@ -296,6 +313,7 @@ export class RuntimeService {
   // ------------------------------------------------------------------ agents
   async createAgent(trx: Trx, ctx: Ctx, companyId: string, input: In<typeof AgentCreate>) {
     await this.company(trx, companyId);
+    await assertUsablePool(trx, companyId, input.workerPoolId);
     let row: Selectable<AgentsTable>;
     try {
       row = await trx
@@ -311,6 +329,7 @@ export class RuntimeService {
           instructions_digest: digest(input.instructions),
           allowed_tools: [...new Set(input.allowedTools)],
           model_routes: input.modelRoutes ?? [input.modelRoute ?? ''],
+          worker_pool_id: input.workerPoolId ?? null,
           created_by: ctx.scope.userId,
         })
         .returningAll()
@@ -326,7 +345,12 @@ export class RuntimeService {
       'agent.created',
       'agent',
       row.id,
-      { slug: row.slug, allowedTools: row.allowed_tools, modelRoutes: row.model_routes },
+      {
+        slug: row.slug,
+        allowedTools: row.allowed_tools,
+        modelRoutes: row.model_routes,
+        workerPoolId: row.worker_pool_id,
+      },
       'AgentCreated',
       { agentId: row.id, companyId },
     );
@@ -395,7 +419,9 @@ export class RuntimeService {
         if (!m)
           throw new DomainError('not_found', 'The manager agent was not found in this company.');
       }
+      if (input.workerPoolId) await assertUsablePool(trx, cur.company_id, input.workerPoolId);
       const changes: Partial<{
+        worker_pool_id: string | null;
         name: string;
         role_title: string;
         instructions: string;
@@ -420,6 +446,7 @@ export class RuntimeService {
       if (input.departmentId !== undefined) changes.department_id = input.departmentId;
       if (input.reportsToAgentId !== undefined)
         changes.reports_to_agent_id = input.reportsToAgentId;
+      if (input.workerPoolId !== undefined) changes.worker_pool_id = input.workerPoolId;
       let row: Selectable<AgentsTable> | undefined;
       try {
         row = await trx
@@ -1026,6 +1053,8 @@ export class RuntimeService {
         `Only a ready task can be run (this one is ${task.state}).`,
       );
     await this.assertDependenciesAccepted(trx, taskId, 'running');
+    // A run uses the pool its agent names at queue time; a revoked pool cannot take new runs.
+    await assertUsablePool(trx, task.company_id, agent.worker_pool_id);
     const policy = await this.policyFor(trx, task.company_id);
     const routes = await this.runRoutes(trx, task.company_id, agent.model_routes, policy);
     // Context-dependent tools exist only when the task has the context they act on.
@@ -1067,6 +1096,7 @@ export class RuntimeService {
           model_routes: routes,
           routing: policy.routing,
           authz_ctx: JSON.stringify(authz),
+          worker_pool_id: agent.worker_pool_id,
           initiated_by: ctx.scope.userId,
         })
         .returningAll()
@@ -1092,6 +1122,7 @@ export class RuntimeService {
           modelRoutes: routes,
           routing: policy.routing,
           authz,
+          workerPoolId: agent.worker_pool_id,
         }),
       })
       .execute();
@@ -1121,7 +1152,15 @@ export class RuntimeService {
       'agent_run.queued',
       'agent_run',
       runId,
-      { taskId, agentId, tools, modelRoutes: routes, routing: policy.routing, authz },
+      {
+        taskId,
+        agentId,
+        tools,
+        modelRoutes: routes,
+        routing: policy.routing,
+        authz,
+        workerPoolId: agent.worker_pool_id,
+      },
       'AgentRunQueued',
       { runId, taskId, agentId },
     );
@@ -1130,6 +1169,7 @@ export class RuntimeService {
 
   /** After commit: hand the run to the durable workflow. A dispatch failure is recorded, not hidden. */
   async dispatch(scope: TenantScope, run: In<typeof AgentRun>) {
+    if (run.workerPoolId) await this.assertPoolOnline(scope, run);
     const token = signEnvelope(
       {
         runId: run.id,
@@ -1172,6 +1212,79 @@ export class RuntimeService {
         'The execution service is unavailable. The run was not started and the task is ready again.',
       );
     }
+  }
+
+  /**
+   * Fails fast instead of queueing work no one will pick up (RUN-012): a run for a pool that has
+   * not sent a heartbeat for POOL_OFFLINE_AFTER_SECONDS (or was revoked since) ends
+   * `dispatch_failed` with reason pool_offline before any workflow starts; the task is ready
+   * again.
+   */
+  private async assertPoolOnline(scope: TenantScope, run: In<typeof AgentRun>) {
+    const failed = await withTenantTx(this.db, scope, async (trx) => {
+      const pool = await trx
+        .selectFrom('worker_pools')
+        .select([
+          'name',
+          'status',
+          'last_seen_at',
+          sql<boolean>`coalesce(last_seen_at > now() - make_interval(secs => ${POOL_OFFLINE_AFTER_SECONDS}), false)`.as(
+            'online',
+          ),
+        ])
+        .where('id', '=', run.workerPoolId ?? '')
+        .executeTakeFirst();
+      if (pool?.status === 'active' && pool.online) return null;
+      const reason = `pool_offline: the private worker pool ${pool?.name ?? ''} ${
+        pool?.status === 'revoked'
+          ? 'was revoked'
+          : pool?.last_seen_at
+            ? `was last seen at ${pool.last_seen_at.toISOString()}`
+            : 'has never connected'
+      }; the run was not started.`;
+      const updated = await trx
+        .updateTable('agent_runs')
+        .set({
+          state: 'failed',
+          outcome: 'dispatch_failed',
+          failure_reason: reason,
+          ended_at: new Date(),
+        })
+        .where('id', '=', run.id)
+        .where('state', '=', 'queued')
+        .executeTakeFirst();
+      if (Number(updated.numUpdatedRows) > 0) {
+        await trx
+          .insertInto('run_events')
+          .values({
+            tenant_id: scope.tenantId,
+            company_id: (
+              await trx
+                .selectFrom('agent_runs')
+                .select('company_id')
+                .where('id', '=', run.id)
+                .executeTakeFirstOrThrow()
+            ).company_id,
+            run_id: run.id,
+            seq: 1,
+            type: 'RUN_FAILED',
+            payload: JSON.stringify({ outcome: 'dispatch_failed', reason }),
+          })
+          .execute();
+        await trx
+          .updateTable('tasks')
+          .set({ state: 'ready' })
+          .where('id', '=', run.taskId)
+          .where('state', '=', 'running')
+          .execute();
+      }
+      return reason;
+    });
+    if (failed)
+      throw new DomainError(
+        'pool_offline',
+        `The agent's private worker pool is offline (no heartbeat in the last 2 minutes). Run ${run.id} was not started (dispatch_failed) and the task is ready again.`,
+      );
   }
 
   async getRun(scope: TenantScope, id: string) {

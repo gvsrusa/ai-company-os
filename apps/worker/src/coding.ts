@@ -13,6 +13,7 @@ import {
 import type { WorkEnvelope } from '@aicos/agent-runtime';
 import type { DB, RunEventType } from '@aicos/database';
 import { runInSandbox } from './sandbox.js';
+import { pullRequestText, testLog } from './pool-contract.js';
 import {
   extractTarball,
   listFiles,
@@ -189,7 +190,7 @@ export async function ensureWorkspace(
   for (const w of writes) await writeText(dir, w.path, w.content);
 }
 
-async function recordedWrites(
+export async function recordedWrites(
   trx: Trx,
   env: WorkEnvelope,
 ): Promise<{ path: string; content: string }[]> {
@@ -277,7 +278,7 @@ export async function runTests(trx: Trx, env: WorkEnvelope, companyId: string) {
     argv: ['node', '--test'],
     timeoutMs: 120_000,
   });
-  const log = `$ node --test\n# exit ${r.exitCode}${r.timedOut ? ' (timed out)' : ''} after ${r.durationMs} ms\n\n${r.stdout}\n${r.stderr}`;
+  const log = testLog(r);
   const art = await storeArtifact(
     trx,
     env,
@@ -347,33 +348,33 @@ export async function publishChanges(
 
   const { gh, token } = repoService(target);
   const branch = `aicos/run-${env.runId.slice(0, 8)}`;
+  const text = pullRequestText({
+    runId: env.runId,
+    taskTitle,
+    paths: [...finalContent.keys()],
+    passed: tests.passed,
+    exitCode: tests.exitCode,
+    timedOut: tests.timedOut,
+    logSha256: tests.sha256,
+  });
   const commit = await gh
     .commitToNewBranch(
       target.owner,
       target.name,
       branch,
       baseSha,
-      `${taskTitle.slice(0, 60)}\n\nAI Company OS run ${env.runId}`,
+      text.commitMessage,
       [...finalContent].map(([path, content]) => ({ path, content })),
     )
     .catch(providerFailure);
-  const body = redact(
-    [
-      `Opened by an AI Company OS agent run (${env.runId}). **Unverified until a person reviews it.**`,
-      '',
-      `Task: ${taskTitle}`,
-      `Files changed: ${[...finalContent.keys()].map((p) => `\`${p}\``).join(', ')}`,
-      `Sandbox tests before publishing: ${tests.passed ? 'passed' : `failed (exit ${tests.exitCode}${tests.timedOut ? ', timed out' : ''})`}; log digest \`${tests.sha256}\`.`,
-    ].join('\n'),
-    [token],
-  );
+  const body = redact(text.body, [token]);
   const pr =
     (await gh.findPullRequest(target.owner, target.name, branch).catch(providerFailure)) ??
     (await gh
       .openPullRequest(target.owner, target.name, {
         head: branch,
         base: defaultBranch,
-        title: `[AI] ${taskTitle.slice(0, 200)}${tests.passed ? '' : ' (tests failing)'}`,
+        title: text.title,
         body,
       })
       .catch(providerFailure));

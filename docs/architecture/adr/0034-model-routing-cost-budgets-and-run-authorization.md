@@ -29,7 +29,7 @@ and no silent fallback (NFR-010).
    copied into the run's limits as `maxCostMicros`. Like the token budget it is checked before
    each model step, not during one: when usage has reached the limit, the run ends
    `budget_exhausted` before the next call, so the step that crosses the limit completes and is
-   charged. A zero budget means "free models only" (cost 0 never exhausts it). Runs queued before
+   charged. A zero budget does **not** mean "free models only": free calls never exhaust it, and because the check runs before each step, a run can make at most one paid step (charged in full) before it stops. Runs queued before
    0015 keep their recorded limits unchanged (no cost limit existed): the API reports
    `maxCostMicros: null` and no cost budget applies to them. Their usage gains `costMicros: 0`
    (nothing was metered before 0015).
@@ -138,6 +138,17 @@ and no silent fallback (NFR-010).
   (same as tokens).
 - `observed` ordering is fixed when the run is queued; a route that degrades during a long run
   is handled by fallback, not by re-ranking.
+- Runs that were in flight across the deploy of this change replay with the old workflow code
+  only up to their next activity: they continue from their first route (the route index was not
+  in their history) and leave unused gaps in their event sequence. Drain the task queue (let
+  running runs finish, or cancel them) before deploying workflow changes; the same applies to
+  the activity-queue split of ADR-0035.
+- A priced call rejected because the provider reported no token usage was already billed by the
+  provider, but is recorded with cost 0 (the run fails with `MODEL_FAILED`; nothing can be
+  metered without usage). The provider's own invoice is the record for such calls.
+- Loopback detection (`ALLOW_LOOPBACK_MODEL_ENDPOINTS`) covers http and https to 127.0.0.1,
+  localhost and [::1]; another https host name whose DNS resolves to a loopback or private
+  address is not detected (no resolution-time pinning).
 
 ## Verification
 

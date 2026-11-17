@@ -131,6 +131,14 @@ import {
   ModelEndpointUpdate,
 } from './models.js';
 import {
+  WorkerPool,
+  WorkerPoolCreate,
+  WorkerPoolHeartbeat,
+  WorkerPoolHeartbeatResult,
+  WorkerPoolIssued,
+  WorkerPoolList,
+} from './pools.js';
+import {
   ApplicationCreate,
   ApplicationDetail,
   ApplicationPage,
@@ -216,6 +224,11 @@ export const API_ROUTES = [
   ['get', '/v1/companies/:companyId/model-endpoints'],
   ['get', '/v1/model-endpoints/:endpointId'],
   ['patch', '/v1/model-endpoints/:endpointId'],
+  ['post', '/v1/companies/:companyId/worker-pools'],
+  ['get', '/v1/companies/:companyId/worker-pools'],
+  ['get', '/v1/worker-pools/:poolId'],
+  ['post', '/v1/worker-pools/:poolId/revoke'],
+  ['post', '/v1/worker-pools/heartbeat'],
   ['post', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/tasks/:taskId'],
@@ -598,6 +611,26 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/model-endpoints/{endpointId}': {
         get: tenantGet({ endpointId: Uuid }, ModelEndpoint),
         patch: tenantPatch({ endpointId: Uuid }, ModelEndpointUpdate, ModelEndpoint),
+      },
+      '/v1/companies/{companyId}/worker-pools': {
+        post: tenantCreate({ companyId: Uuid }, WorkerPoolCreate, WorkerPoolIssued),
+        get: tenantGet({ companyId: Uuid }, WorkerPoolList),
+      },
+      '/v1/worker-pools/{poolId}': { get: tenantGet({ poolId: Uuid }, WorkerPool) },
+      '/v1/worker-pools/{poolId}/revoke': {
+        post: tenantPost({ poolId: Uuid }, null, WorkerPool),
+      },
+      '/v1/worker-pools/heartbeat': {
+        post: {
+          // Authenticated only by the pool token (Authorization: Bearer <pool token>).
+          security: [{ bearer: [] }],
+          requestBody: json(WorkerPoolHeartbeat),
+          responses: {
+            '200': { description: 'Recorded', ...json(WorkerPoolHeartbeatResult) },
+            '400': errors['400'],
+            '401': errors['401'],
+          },
+        },
       },
       '/v1/companies/{companyId}/execution-policy': {
         get: tenantGet({ companyId: Uuid }, ExecutionPolicy),

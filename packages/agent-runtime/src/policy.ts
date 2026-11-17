@@ -76,8 +76,9 @@ export function exhaustedBudget(
   if (usage.promptTokens + usage.completionTokens >= limits.maxTotalTokens)
     return `token limit of ${limits.maxTotalTokens} reached`;
   // Like tokens, checked before each step: the step that crosses the limit completes. Free
-  // (local) inference never exhausts it, so a zero budget means "free models only". Runs queued
-  // before cost budgets existed carry no limit.
+  // (local) inference never exhausts it. A zero budget therefore allows at most one paid step:
+  // the check sees cost 0 before the first priced call, which completes and is charged, and the
+  // run stops before the next step. Runs queued before cost budgets existed carry no limit.
   const cost = usage.costMicros;
   if (cost > 0 && cost >= (limits.maxCostMicros ?? Number.POSITIVE_INFINITY))
     return `cost limit of ${limits.maxCostMicros} micro-dollars reached`;

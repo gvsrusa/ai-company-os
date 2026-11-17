@@ -38,9 +38,21 @@ export function isAllowedEndpointUrl(raw: string): boolean {
   return u.protocol === 'http:' && LOOPBACK.includes(u.hostname);
 }
 
-/** True for a plain-http loopback endpoint (gated by ALLOW_LOOPBACK_MODEL_ENDPOINTS). */
+// https to a loopback host (any letter case, optional port) reaches this host just as well.
+const HTTPS_LOOPBACK_RULE = /^https:\/\/(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(\/|$)/i;
+
+/**
+ * True for an endpoint on this host, over http or https (gated by ALLOW_LOOPBACK_MODEL_ENDPOINTS).
+ * Other https hosts that resolve to loopback (DNS) are not detected here; see ADR-0034.
+ */
 export function isLoopbackEndpointUrl(raw: string): boolean {
-  return LOOPBACK_RULE.test(raw);
+  if (LOOPBACK_RULE.test(raw) || HTTPS_LOOPBACK_RULE.test(raw)) return true;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' && LOOPBACK.includes(u.hostname);
+  } catch {
+    return false;
+  }
 }
 
 /**

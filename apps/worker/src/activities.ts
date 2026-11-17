@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { Context } from '@temporalio/activity';
 import { ApplicationFailure } from '@temporalio/common';
 import type { Kysely, Transaction } from 'kysely';
@@ -47,10 +48,25 @@ import {
   codingTarget,
   prepareWorkspace,
   publishChanges,
+  recordedWrites,
+  storeArtifact,
   submitDesignConcept,
   ToolInputError,
   workspaceTool,
+  type CodingTarget,
 } from './coding.js';
+import {
+  firstIssue,
+  PoolModelOutcome,
+  PoolPrepared,
+  PoolPublished,
+  PoolWorkspaceToolResult,
+  testLog,
+  type PoolModelInput,
+  type PoolPrepareInput,
+  type PoolPublishInput,
+  type PoolRepo,
+} from './pool-contract.js';
 import { requestPullRequestMerge } from './approvals.js';
 
 export type Outcome = 'completed_unverified' | 'failed' | 'cancelled' | 'budget_exhausted';
@@ -67,7 +83,29 @@ export interface RunContext {
   /** True when the task changes a repository: the workflow prepares a working copy and publishes a PR. */
   coding: boolean;
   taskTitle: string;
+  /**
+   * Private worker pool of the run (RUN-012): model, workspace and sandbox activities run on this
+   * task queue; database activities stay on the platform worker. Absent for platform runs (and
+   * on runs started before pools existed).
+   */
+  pool?: { taskQueue: string; workspaceTools: string[] } | null;
 }
+
+/** Endpoint coordinates sent to a pool: the credential by reference name only. */
+type PoolEndpoint = PoolModelInput['endpoint'];
+
+interface Decided {
+  companyId: string;
+  next?: PoolStepNext;
+  fail?: ApplicationFailure;
+  stat?: { ok: boolean; costMicros?: number; error?: string };
+}
+
+/** What the workflow does next after a pool model call was recorded. */
+export type PoolStepNext =
+  | { done: StepResult }
+  | { retry: string }
+  | { fallback: { route: string; routeIndex: number; endpoint: PoolEndpoint } };
 
 export interface Deps {
   db: Kysely<DB>;
@@ -133,6 +171,63 @@ export interface StepResult extends ModelResponse {
   routeIndex: number;
   costMicros: number;
 }
+
+const poolFailure = (message: string) =>
+  ApplicationFailure.nonRetryable(message, 'PoolResultInvalid');
+
+/** A run on a private pool may use only that pool while it is active (revocation is immediate). */
+async function poolOf(trx: Transaction<DB>, run: { worker_pool_id: string | null }) {
+  if (!run.worker_pool_id) return null;
+  const pool = await trx
+    .selectFrom('worker_pools')
+    .select(['task_queue', 'status'])
+    .where('id', '=', run.worker_pool_id)
+    .executeTakeFirst();
+  if (!pool || pool.status !== 'active')
+    throw ApplicationFailure.nonRetryable(
+      "the run's private worker pool was revoked",
+      'PoolUnavailable',
+    );
+  return pool;
+}
+
+/** Endpoint row for an `openai-compatible:` route as a pool receives it (no secret values). */
+async function poolEndpoint(
+  trx: Transaction<DB>,
+  companyId: string,
+  route: string,
+): Promise<PoolEndpoint> {
+  const compatible = parseOpenAICompatibleRoute(route);
+  if (!compatible) return null;
+  const e = await trx
+    .selectFrom('model_endpoints')
+    .selectAll()
+    .where('company_id', '=', companyId)
+    .where('alias', '=', compatible.alias)
+    .executeTakeFirst();
+  if (!e)
+    throw ApplicationFailure.nonRetryable(
+      `model route ${route} is unavailable: no model endpoint "${compatible.alias}" is configured for this company`,
+      'ModelRouteUnavailable',
+    );
+  return {
+    alias: e.alias,
+    baseUrl: e.base_url,
+    credentialRef: e.credential_ref,
+    pricing: {
+      promptPer1kMicros: e.price_per_1k_prompt_micros,
+      completionPer1kMicros: e.price_per_1k_completion_micros,
+    },
+  };
+}
+
+const poolRepo = (env: WorkEnvelope, t: CodingTarget): PoolRepo => ({
+  tenantId: env.tenantId,
+  runId: env.runId,
+  owner: t.owner,
+  name: t.name,
+  credentialRef: t.credentialRef,
+});
 
 const routesOf = (run: { model_routes: string[]; model_provider: string; model_id: string }) =>
   run.model_routes.length ? run.model_routes : [`${run.model_provider}:${run.model_id}`];
@@ -246,9 +341,12 @@ export function createActivities(deps: Deps) {
           run.effective_tools.some((t) => WORKSPACE_TOOLS.includes(t)) &&
           task.repository_id !== null;
         if (coding) await codingTarget(trx, task.repository_id, run); // fails the run early if not verified
-        const adapterId = (
-          await adapterFor(trx, deps, env, run.company_id, base.modelRoutes[0] ?? '')
-        ).adapter.id;
+        const pool = await poolOf(trx, run);
+        // On a pool the adapter is the pool's; it is recorded when its first step completes.
+        const adapterId = pool
+          ? 'private-pool'
+          : (await adapterFor(trx, deps, env, run.company_id, base.modelRoutes[0] ?? '')).adapter
+              .id;
         if (run.state === 'queued') {
           await trx
             .updateTable('agent_runs')
@@ -268,6 +366,7 @@ export function createActivities(deps: Deps) {
           routing: run.routing,
           adapterVersion: AGENT_RUNTIME_VERSION,
           tools: run.effective_tools,
+          ...(pool ? { workerPool: pool.task_queue } : {}),
         });
         const criteria = (task.acceptance_criteria ?? [])
           .map((c, i) => `${i + 1}. ${c}`)
@@ -294,6 +393,7 @@ export function createActivities(deps: Deps) {
           nextSeq: 2,
           coding,
           taskTitle: task.title,
+          pool: pool ? { taskQueue: pool.task_queue, workspaceTools: [...WORKSPACE_TOOLS] } : null,
         };
       });
     },
@@ -488,7 +588,12 @@ export function createActivities(deps: Deps) {
       seq: number;
       call: ToolCall;
       effectiveTools: string[];
-    }): Promise<{ content: string; allowed: boolean }> {
+    }): Promise<{
+      content: string;
+      allowed: boolean;
+      /** Pool runs: an allowed workspace tool the workflow runs on the pool's queue. */
+      delegate?: { repo: PoolRepo; name: string; arguments: Record<string, unknown> };
+    }> {
       const env = envelope(input.token, envelopeKey);
       const name = input.call.name.slice(0, 64);
       return withRunTx(db, env, async (trx) => {
@@ -513,7 +618,22 @@ export function createActivities(deps: Deps) {
         try {
           let data: unknown;
           let extra: Record<string, unknown> = {};
-          if (WORKSPACE_TOOLS.includes(name)) {
+          if (WORKSPACE_TOOLS.includes(name) && run.worker_pool_id) {
+            // The working copy lives on the private pool; the result is recorded by poolToolRecord.
+            await poolOf(trx, run);
+            const task = await trx
+              .selectFrom('tasks')
+              .select('repository_id')
+              .where('id', '=', run.task_id)
+              .executeTakeFirstOrThrow();
+            const target = await codingTarget(trx, task.repository_id, run);
+            if (!target) throw new ToolInputError('this task has no repository');
+            return {
+              allowed: true,
+              content: '',
+              delegate: { repo: poolRepo(env, target), name, arguments: input.call.arguments },
+            };
+          } else if (WORKSPACE_TOOLS.includes(name)) {
             const task = await trx
               .selectFrom('tasks')
               .select('repository_id')
@@ -562,6 +682,529 @@ export function createActivities(deps: Deps) {
           });
           return { allowed: true, content: `Tool error: ${message}` };
         }
+      });
+    },
+
+    // ---------------------------------------------------------------- private pools (RUN-012)
+    /**
+     * Pool runs, before a model call on the pool: re-checks the pool, resolves the route the
+     * step uses and its endpoint coordinates (credential by reference only) and records
+     * MODEL_REQUESTED. The call itself runs on the pool's queue (poolModelCall).
+     */
+    async poolStepPlan(input: {
+      token: string;
+      seq: number;
+      attempt: number;
+      routeIndex: number;
+      messages: number;
+    }): Promise<{
+      tenantId: string;
+      runId: string;
+      route: string;
+      routeIndex: number;
+      endpoint: PoolEndpoint;
+    }> {
+      const env = envelope(input.token, envelopeKey);
+      const seqs = modelStepSeqs(input.seq, input.attempt);
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const pool = await poolOf(trx, run);
+        const routes = routesOf(run);
+        const index = routes[input.routeIndex] ? input.routeIndex : 0;
+        const route = routes[index] ?? '';
+        const endpoint = await poolEndpoint(trx, run.company_id, route);
+        await emit(trx, env, run.company_id, seqs.requested, 'MODEL_REQUESTED', {
+          route,
+          workerPool: pool?.task_queue,
+          messages: input.messages,
+        });
+        return { tenantId: env.tenantId, runId: env.runId, route, routeIndex: index, endpoint };
+      });
+    },
+
+    /**
+     * Pool runs, after a model call on the pool: re-validates the returned data (shape, tool
+     * calls, token counts), meters it at the platform's price (the endpoint's for an
+     * `openai-compatible` route; local inference otherwise), records statistics and
+     * MODEL_COMPLETED, or decides a fallback/retry exactly as modelStep does. An invalid result
+     * fails the run with MODEL_FAILED; nothing from it is persisted.
+     */
+    async poolStepRecord(input: {
+      token: string;
+      seq: number;
+      attempt: number;
+      /** 1 = the step's route, 2 = its fallback. */
+      call: 1 | 2;
+      route: string;
+      routeIndex: number;
+      outcome: unknown;
+      usage: RunUsage;
+    }): Promise<PoolStepNext> {
+      const env = envelope(input.token, envelopeKey);
+      const seqs = modelStepSeqs(input.seq, input.attempt);
+      const slot = input.call === 1 ? seqs.first : seqs.second;
+      const parsed = PoolModelOutcome.safeParse(input.outcome);
+      const decided = await withRunTx(db, env, async (trx): Promise<Decided> => {
+        const run = await runRow(trx, env);
+        const routes = routesOf(run);
+        if (routes[input.routeIndex] !== input.route)
+          throw ApplicationFailure.nonRetryable('route is not one of the run', 'RunNotFound');
+        const failed = async (error: string, extra: Record<string, unknown> = {}) => {
+          await emit(trx, env, run.company_id, slot, 'MODEL_FAILED', {
+            route: input.route,
+            error,
+            ...extra,
+          });
+        };
+        if (!parsed.success) {
+          const error = `the private worker returned an invalid model result (${firstIssue(parsed.error)})`;
+          await failed(error);
+          return { companyId: run.company_id, fail: poolFailure(error) };
+        }
+        const out = parsed.data;
+        const endpoint = await poolEndpoint(trx, run.company_id, input.route);
+        const pricing = endpoint?.pricing ?? { promptPer1kMicros: 0, completionPer1kMicros: 0 };
+        if (!out.ok) {
+          if (!out.transient) {
+            await failed(out.error);
+            return {
+              companyId: run.company_id,
+              fail: ApplicationFailure.nonRetryable(out.error, 'PermanentModelError'),
+              stat: { ok: false, error: out.error },
+            };
+          }
+          if (input.call === 2) {
+            await failed(out.error);
+            return {
+              companyId: run.company_id,
+              next: { retry: out.error },
+              stat: { ok: false, error: out.error },
+            };
+          }
+          const policy = await trx
+            .selectFrom('execution_policies')
+            .select('allowed_model_routes')
+            .where('company_id', '=', run.company_id)
+            .executeTakeFirst();
+          const decision = nextFallback(
+            routes,
+            input.routeIndex,
+            policy?.allowed_model_routes ?? DEFAULT_ALLOWED_MODEL_ROUTES,
+          );
+          if (!decision.fallback) {
+            await failed(out.error, { fallback: decision.reason });
+            return {
+              companyId: run.company_id,
+              next: { retry: out.error },
+              stat: { ok: false, error: out.error },
+            };
+          }
+          let target: PoolEndpoint;
+          try {
+            target = await poolEndpoint(trx, run.company_id, decision.route);
+          } catch (e) {
+            const message = (e as Error).message;
+            await failed(out.error, {
+              fallback: `the next route ${decision.route} cannot be used: ${message}`,
+            });
+            return {
+              companyId: run.company_id,
+              fail: e as ApplicationFailure,
+              stat: { ok: false, error: out.error },
+            };
+          }
+          await emit(trx, env, run.company_id, seqs.first, 'MODEL_FALLBACK', {
+            from: input.route,
+            to: decision.route,
+            reason: out.error,
+          });
+          return {
+            companyId: run.company_id,
+            next: {
+              fallback: { route: decision.route, routeIndex: decision.index, endpoint: target },
+            },
+            stat: { ok: false, error: out.error },
+          };
+        }
+        const res = out.response;
+        const priced = pricing.promptPer1kMicros > 0 || pricing.completionPer1kMicros > 0;
+        if (priced && res.usageReported === false) {
+          const error =
+            'model endpoint reported no token usage, so a priced route cannot be metered';
+          await failed(error);
+          return {
+            companyId: run.company_id,
+            fail: ApplicationFailure.nonRetryable(error, 'PermanentModelError'),
+            stat: { ok: false, error },
+          };
+        }
+        const costMicros = callCostMicros(res, pricing);
+        await emit(trx, env, run.company_id, seqs.completed, 'MODEL_COMPLETED', {
+          route: input.route,
+          adapter: out.adapter.id,
+          workerPool: true,
+          promptTokens: res.promptTokens,
+          completionTokens: res.completionTokens,
+          costMicros,
+          ...(res.usageReported === false ? { usageReported: false } : {}),
+          durationMs: res.durationMs,
+          toolCalls: res.toolCalls.map((c) => c.name.slice(0, 64)),
+          contentPreview: preview(res.content),
+        });
+        const usage: RunUsage = {
+          ...input.usage,
+          steps: input.usage.steps + 1,
+          promptTokens: input.usage.promptTokens + res.promptTokens,
+          completionTokens: input.usage.completionTokens + res.completionTokens,
+          costMicros: input.usage.costMicros + costMicros,
+        };
+        await trx
+          .updateTable('agent_runs')
+          .set({ usage: JSON.stringify(usage), adapter_id: out.adapter.id })
+          .where('id', '=', env.runId)
+          .where('state', '=', 'running')
+          .execute();
+        const step: StepResult = {
+          content: res.content,
+          toolCalls: res.toolCalls,
+          promptTokens: res.promptTokens,
+          completionTokens: res.completionTokens,
+          durationMs: res.durationMs,
+          ...(res.usageReported === undefined ? {} : { usageReported: res.usageReported }),
+          routeIndex: input.routeIndex,
+          costMicros,
+        };
+        return { companyId: run.company_id, next: { done: step }, stat: { ok: true, costMicros } };
+      });
+      if (parsed.success && decided.stat)
+        await recordCall(env, decided.companyId, input.route, {
+          latencyMs: parsed.data.latencyMs,
+          costMicros: 0,
+          ...decided.stat,
+        });
+      if (decided.fail) throw decided.fail;
+      if (!decided.next) throw poolFailure('no decision');
+      return decided.next;
+    },
+
+    /** Pool runs: the repository coordinate (no token) and, for a rebuild, the recorded writes. */
+    async poolWorkspacePlan(input: { token: string }): Promise<PoolPrepareInput> {
+      const env = envelope(input.token, envelopeKey);
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        await poolOf(trx, run);
+        const task = await trx
+          .selectFrom('tasks')
+          .select('repository_id')
+          .where('id', '=', run.task_id)
+          .executeTakeFirstOrThrow();
+        const target = await codingTarget(trx, task.repository_id, run);
+        if (!target)
+          throw ApplicationFailure.nonRetryable(
+            'this task has no repository',
+            'RepositoryNotReady',
+          );
+        const prior = await trx
+          .selectFrom('run_events')
+          .select('payload')
+          .where('run_id', '=', env.runId)
+          .where('type', '=', 'WORKSPACE_PREPARED')
+          .executeTakeFirst();
+        return {
+          repo: poolRepo(env, target),
+          baseSha: prior ? (prior.payload as { baseSha: string }).baseSha : null,
+          writes: prior ? await recordedWrites(trx, env) : [],
+        };
+      });
+    },
+
+    /** Pool runs: records WORKSPACE_PREPARED once, from the re-validated pool result. */
+    async poolWorkspacePrepared(input: {
+      token: string;
+      seq: number;
+      result: unknown;
+    }): Promise<{ baseSha: string }> {
+      const env = envelope(input.token, envelopeKey);
+      const r = PoolPrepared.safeParse(input.result);
+      if (!r.success)
+        throw poolFailure(
+          `the private worker returned an invalid workspace result (${firstIssue(r.error)})`,
+        );
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const prior = await trx
+          .selectFrom('run_events')
+          .select('payload')
+          .where('run_id', '=', env.runId)
+          .where('type', '=', 'WORKSPACE_PREPARED')
+          .executeTakeFirst();
+        if (prior) return { baseSha: (prior.payload as { baseSha: string }).baseSha };
+        await emit(trx, env, run.company_id, input.seq, 'WORKSPACE_PREPARED', {
+          ...r.data,
+          workerPool: true,
+        });
+        return { baseSha: r.data.baseSha };
+      });
+    },
+
+    /**
+     * Pool runs: records a workspace tool result from the pool (TOOL_SUCCEEDED/TOOL_FAILED), after
+     * re-validating it. Written content is stored from the model's own call arguments; test logs
+     * are stored as artifacts like on the platform.
+     */
+    async poolToolRecord(input: {
+      token: string;
+      seq: number;
+      name: string;
+      arguments: Record<string, unknown>;
+      result: unknown;
+    }): Promise<{ content: string }> {
+      const env = envelope(input.token, envelopeKey);
+      const name = input.name.slice(0, 64);
+      const parsed = PoolWorkspaceToolResult.safeParse(input.result);
+      const outcome = await withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const invalid = async (why: string) => {
+          const error = `the private worker returned an invalid ${name} result (${why})`;
+          await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_FAILED', { tool: name, error });
+          return { fail: poolFailure(error) };
+        };
+        if (!parsed.success) return invalid(firstIssue(parsed.error));
+        const r = parsed.data;
+        if (r.status === 'lost') return invalid('the working copy was lost');
+        if (r.status === 'error') {
+          await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_FAILED', {
+            tool: name,
+            error: r.message,
+          });
+          return { content: `Tool error: ${r.message}` };
+        }
+        let data: unknown;
+        let extra: Record<string, unknown>;
+        if (name === 'workspace_list' && r.status === 'listed') {
+          data = { files: r.files };
+          extra = { count: r.files.length };
+        } else if (name === 'workspace_read' && r.status === 'read') {
+          if (r.path !== input.arguments.path) return invalid('a different file was read');
+          data = { path: r.path, content: r.content };
+          extra = { path: r.path, bytes: Buffer.byteLength(r.content) };
+        } else if (name === 'workspace_write' && r.status === 'written') {
+          const content = input.arguments.content;
+          const asked = typeof input.arguments.path === 'string' ? input.arguments.path : '';
+          if (typeof content !== 'string' || r.path !== path.posix.normalize(asked))
+            return invalid('a different file was written');
+          const art = await storeArtifact(
+            trx,
+            env,
+            run.company_id,
+            'file_content',
+            'text/plain; charset=utf-8',
+            content,
+          );
+          data = { written: r.path, sha256: art.sha256 };
+          extra = { path: r.path, artifactId: art.id, sha256: art.sha256 };
+        } else if (name === 'run_tests' && r.status === 'tested') {
+          const log = testLog(r.sandbox);
+          const art = await storeArtifact(
+            trx,
+            env,
+            run.company_id,
+            'test_log',
+            'text/plain; charset=utf-8',
+            log,
+          );
+          data = {
+            exitCode: r.sandbox.exitCode,
+            timedOut: r.sandbox.timedOut,
+            outputTail: log.slice(-4000),
+          };
+          extra = { exitCode: r.sandbox.exitCode, artifactId: art.id, workerPool: true };
+        } else {
+          return invalid(`unexpected ${r.status} result for this tool`);
+        }
+        await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_SUCCEEDED', {
+          tool: name,
+          ...extra,
+          resultPreview: preview(JSON.stringify(data)),
+        });
+        return { content: untrusted(name, data) };
+      });
+      if ('fail' in outcome) throw outcome.fail;
+      return outcome;
+    },
+
+    /** Pool runs: what to publish (the recorded files), or the PR already opened, or nothing. */
+    async poolPublishPlan(input: {
+      token: string;
+      taskTitle: string;
+    }): Promise<
+      | { existing: { url: string; number: number } }
+      | { nothing: true }
+      | { publish: PoolPublishInput }
+    > {
+      const env = envelope(input.token, envelopeKey);
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const existing = await trx
+          .selectFrom('pull_requests')
+          .select(['url', 'number'])
+          .where('run_id', '=', env.runId)
+          .executeTakeFirst();
+        if (existing) return { existing };
+        await poolOf(trx, run);
+        const task = await trx
+          .selectFrom('tasks')
+          .select('repository_id')
+          .where('id', '=', run.task_id)
+          .executeTakeFirstOrThrow();
+        const target = await codingTarget(trx, task.repository_id, run);
+        const prepared = await trx
+          .selectFrom('run_events')
+          .select('payload')
+          .where('run_id', '=', env.runId)
+          .where('type', '=', 'WORKSPACE_PREPARED')
+          .executeTakeFirst();
+        if (!target || !prepared) return { nothing: true as const };
+        const writes = await recordedWrites(trx, env);
+        if (writes.length === 0) return { nothing: true as const };
+        const p = prepared.payload as { baseSha: string; defaultBranch: string };
+        return {
+          publish: {
+            repo: poolRepo(env, target),
+            baseSha: p.baseSha,
+            defaultBranch: p.defaultBranch,
+            branch: `aicos/run-${env.runId.slice(0, 8)}`,
+            paths: [...new Set(writes.map((w) => w.path))],
+            taskTitle: input.taskTitle.slice(0, 300),
+          },
+        };
+      });
+    },
+
+    /**
+     * Pool runs: records the pool's publication after re-validating it (the pull request must be
+     * in the run's repository): test log artifact, SANDBOX_EXECUTED, the PR row, evidence, PR_OPENED.
+     */
+    async poolPublishRecord(input: {
+      token: string;
+      seq: number;
+      plan: PoolPublishInput;
+      result: unknown;
+    }): Promise<{ url: string; number: number; testsPassed: boolean | null }> {
+      const env = envelope(input.token, envelopeKey);
+      const r = PoolPublished.safeParse(input.result);
+      if (!r.success || r.data.status !== 'published')
+        throw poolFailure(
+          `the private worker returned an invalid publication result (${r.success ? 'the working copy was lost' : firstIssue(r.error)})`,
+        );
+      const pub = r.data;
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const existing = await trx
+          .selectFrom('pull_requests')
+          .select(['url', 'number'])
+          .where('run_id', '=', env.runId)
+          .executeTakeFirst();
+        if (existing) return { url: existing.url, number: existing.number, testsPassed: null };
+        const task = await trx
+          .selectFrom('tasks')
+          .select('repository_id')
+          .where('id', '=', run.task_id)
+          .executeTakeFirstOrThrow();
+        const target = await codingTarget(trx, task.repository_id, run);
+        if (
+          !target ||
+          !pub.pr.url.endsWith(`/${target.owner}/${target.name}/pull/${pub.pr.number}`)
+        )
+          throw poolFailure(
+            "the private worker reported a pull request outside the run's repository",
+          );
+        const log = testLog(pub.sandbox);
+        const passed = pub.sandbox.exitCode === 0 && !pub.sandbox.timedOut;
+        const art = await storeArtifact(
+          trx,
+          env,
+          run.company_id,
+          'test_log',
+          'text/plain; charset=utf-8',
+          log,
+        );
+        await emit(trx, env, run.company_id, input.seq, 'SANDBOX_EXECUTED', {
+          purpose: 'pre-publish verification',
+          exitCode: pub.sandbox.exitCode,
+          timedOut: pub.sandbox.timedOut,
+          artifactId: art.id,
+          workerPool: true,
+        });
+        const plan = input.plan;
+        const prRow = await trx
+          .insertInto('pull_requests')
+          .values({
+            tenant_id: env.tenantId,
+            company_id: run.company_id,
+            repository_id: target.repositoryId,
+            task_id: run.task_id,
+            run_id: env.runId,
+            number: pub.pr.number,
+            url: pub.pr.url,
+            head_branch: plan.branch,
+            head_sha: pub.commitSha,
+            base_branch: plan.defaultBranch,
+            base_sha: plan.baseSha,
+            state: pub.pr.state,
+            observed_at: new Date(),
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        await trx
+          .insertInto('evidence_records')
+          .values([
+            {
+              tenant_id: env.tenantId,
+              company_id: run.company_id,
+              subject_type: 'pull_request',
+              subject_id: prRow.id,
+              evidence_type: 'pull_request',
+              origin: 'github',
+              artifact_uri: pub.pr.url,
+              summary: JSON.stringify({
+                number: pub.pr.number,
+                headSha: pub.commitSha,
+                baseSha: plan.baseSha,
+                branch: plan.branch,
+                files: plan.paths,
+                workerPool: true,
+              }),
+              verifier_id: run.agent_id,
+            },
+            {
+              tenant_id: env.tenantId,
+              company_id: run.company_id,
+              subject_type: 'pull_request',
+              subject_id: prRow.id,
+              evidence_type: 'provider_test',
+              origin: 'sandbox:node --test (private worker pool)',
+              artifact_uri: `artifact:${art.id}`,
+              content_sha256: art.sha256,
+              summary: JSON.stringify({
+                passed,
+                exitCode: pub.sandbox.exitCode,
+                timedOut: pub.sandbox.timedOut,
+              }),
+              verifier_id: run.agent_id,
+            },
+          ])
+          .execute();
+        await emit(trx, env, run.company_id, input.seq + 1, 'PR_OPENED', {
+          url: pub.pr.url,
+          number: pub.pr.number,
+          headSha: pub.commitSha,
+          branch: plan.branch,
+          testsPassed: passed,
+          workerPool: true,
+          correlationId: randomUUID(),
+        });
+        return { url: pub.pr.url, number: pub.pr.number, testsPassed: passed };
       });
     },
 

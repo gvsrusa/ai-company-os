@@ -1,0 +1,9 @@
+**/node_modules
+**/dist
+**/.next
+**/.turbo
+.git
+.env
+.superpowers
+playwright-report
+test-results

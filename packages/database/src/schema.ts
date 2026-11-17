@@ -262,6 +262,8 @@ export interface AgentsTable {
   allowed_tools: string[];
   /** Ordered, preferred first (RUN-008). */
   model_routes: string[];
+  /** Private worker pool for model, workspace and sandbox activities (RUN-012); null = platform. */
+  worker_pool_id: ColumnType<string | null, string | null | undefined, string | null>;
   status: Generated<'active' | 'paused' | 'retired'>;
   version: ColumnType<number, never, never>;
   created_by: string;
@@ -370,6 +372,8 @@ export interface AgentRunsTable {
   adapter_version: ColumnType<string, string | undefined, string>;
   /** `{}` on runs queued before migration 0015. */
   authz_ctx: ColumnType<Partial<RunAuthzCtx>, string, never>;
+  /** Private worker pool the run was queued for (RUN-012); null = platform worker. */
+  worker_pool_id: ColumnType<string | null, string | null | undefined, never>;
   usage: ColumnType<RunUsage, string | undefined, string>;
   output: string | null;
   failure_reason: string | null;
@@ -456,6 +460,24 @@ export interface ModelEndpointsTable {
   created_by: string;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
+}
+
+/** Private outbound-only worker pool (RUN-012, ADR-0035). The API role never reads the digest. */
+export interface WorkerPoolsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  name: string;
+  /** `pool-<uuid>`: the Temporal task queue the pool's worker polls. */
+  task_queue: string;
+  token_sha256: ColumnType<never, string, never>;
+  status: ColumnType<'active' | 'revoked', never, 'revoked'>;
+  last_seen_at: ColumnType<Date | null, never, never>;
+  last_version: ColumnType<string | null, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  revoked_at: ColumnType<Date | null, never, Date>;
+  revoked_by: ColumnType<string | null, never, string>;
 }
 
 export interface ModelCallStatsTable {
@@ -1002,4 +1024,5 @@ export interface DB {
   approval_decisions: ApprovalDecisionsTable;
   model_endpoints: ModelEndpointsTable;
   model_call_stats: ModelCallStatsTable;
+  worker_pools: WorkerPoolsTable;
 }

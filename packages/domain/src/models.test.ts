@@ -53,4 +53,16 @@ describe('ALLOW_LOOPBACK_MODEL_ENDPOINTS', () => {
     expect(isLoopbackEndpointUrl('http://127.0.0.1:11434/v1')).toBe(true);
     expect(isLoopbackEndpointUrl('https://api.example.com/v1')).toBe(false);
   });
+  it('treats https to a loopback host as loopback too', () => {
+    for (const u of [
+      'https://localhost/v1',
+      'https://localhost:8443/v1',
+      'https://127.0.0.1:11434/v1',
+      'https://[::1]:8080/v1',
+      'https://LOCALHOST/v1',
+    ])
+      expect(isLoopbackEndpointUrl(u), u).toBe(true);
+    for (const u of ['https://localhost.example.com/v1', 'https://127.0.0.1.nip.io/v1'])
+      expect(isLoopbackEndpointUrl(u), u).toBe(false);
+  });
 });

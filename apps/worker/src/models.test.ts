@@ -18,6 +18,10 @@ describe('worker model registry (RUN-007, ADR-0034)', () => {
     expect(() => off('openai-compatible:local:m', ctx('http://127.0.0.1:11434/v1'))).toThrow(
       /loopback model endpoints are disabled/,
     );
+    for (const u of ['https://localhost/v1', 'https://127.0.0.1:8443/v1', 'https://[::1]/v1'])
+      expect(() => off('openai-compatible:local:m', ctx(u)), u).toThrow(
+        /loopback model endpoints are disabled/,
+      );
     expect(off('openai-compatible:local:m', ctx('https://llm.example/v1')).provider).toBe(
       'openai-compatible',
     );
