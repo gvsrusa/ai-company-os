@@ -45,6 +45,13 @@ step 'Dependency audit (fails on high/critical)'
 pnpm audit --audit-level=high
 
 step 'Secret scan (git history)'
-docker run --rm -v "$PWD:/repo:ro" "$GITLEAKS_IMAGE" git /repo --config /repo/.gitleaks.toml --redact --no-banner
+# Scan a packed mirror: Docker Desktop bind mounts can refuse loose git objects, and gitleaks
+# then reports "no leaks" for a partial scan. Any gitleaks error fails the gate.
+GL_TMP=$(mktemp -d)
+git clone -q --no-local --mirror "$PWD" "$GL_TMP/repo.git"
+gl_out=$(docker run --rm -v "$GL_TMP/repo.git:/repo:ro" -v "$PWD/.gitleaks.toml:/cfg.toml:ro" "$GITLEAKS_IMAGE" git /repo --config /cfg.toml --redact --no-banner 2>&1) || { echo "$gl_out"; rm -rf "$GL_TMP"; exit 1; }
+rm -rf "$GL_TMP"
+echo "$gl_out"
+if echo "$gl_out" | grep -q 'ERR'; then echo 'secret scan reported errors (incomplete scan)'; exit 1; fi
 
 printf '\n\033[1;32mverify: all checks passed\033[0m\n'
