@@ -22,7 +22,15 @@ import {
   WORKSPACE_TOOLS,
   DESIGN_TOOLS,
 } from '@aicos/agent-runtime';
-import { searchCatalog, withRunTx, type DB, type RunEventType } from '@aicos/database';
+import {
+  knowledgeProvenance,
+  searchCatalog,
+  searchKnowledge,
+  withRunTx,
+  type DB,
+  type RunEventType,
+} from '@aicos/database';
+import { KNOWLEDGE_KINDS, KNOWLEDGE_SCOPE_TYPES } from '@aicos/domain';
 import {
   codingTarget,
   prepareWorkspace,
@@ -504,6 +512,17 @@ export function createActivities(deps: Deps) {
 
 export type Activities = ReturnType<typeof createActivities>;
 
+function optionalEnum<T extends string>(
+  v: unknown,
+  allowed: readonly T[],
+  name: string,
+): T | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  if (typeof v !== 'string' || !(allowed as readonly string[]).includes(v))
+    throw new ToolInputError(`${name} must be one of ${allowed.join(', ')}`);
+  return v as T;
+}
+
 async function executeTool(
   trx: Transaction<DB>,
   companyId: string,
@@ -518,6 +537,36 @@ async function executeTool(
         throw new ToolInputError('query must be 2-100 characters');
       const r = await searchCatalog(trx, companyId, q, 20);
       return { coverage: 'registered_only', truncated: r.truncated, matches: r.items };
+    }
+    case 'knowledge_search': {
+      const q = typeof args.query === 'string' ? args.query.trim() : '';
+      if (q.length < 2 || q.length > 200)
+        throw new ToolInputError('query must be 2-200 characters');
+      const kind = optionalEnum(args.kind, KNOWLEDGE_KINDS, 'kind');
+      const scopeType = optionalEnum(args.scopeType, KNOWLEDGE_SCOPE_TYPES, 'scopeType');
+      // The run-bound role already hides other companies and restricted items; say so here too.
+      const r = await searchKnowledge(trx, companyId, {
+        q,
+        kind,
+        scopeType,
+        statuses: ['current', 'stale'],
+        includeRestricted: false,
+        limit: 10,
+      });
+      const now = new Date();
+      return {
+        coverage: 'recorded_knowledge_only',
+        truncated: r.truncated,
+        items: r.items.map((h) => ({
+          id: h.id,
+          kind: h.kind,
+          title: h.title,
+          body: h.body.length > 2000 ? `${h.body.slice(0, 2000)}…` : h.body,
+          scope: { type: h.scope_type, id: h.scope_id },
+          classification: h.classification,
+          ...knowledgeProvenance(h, now),
+        })),
+      };
     }
     case 'task_details': {
       const t = await trx

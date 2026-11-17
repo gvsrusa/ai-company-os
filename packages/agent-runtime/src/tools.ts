@@ -18,6 +18,28 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       required: ['query'],
     },
   },
+  knowledge_search: {
+    name: 'knowledge_search',
+    description:
+      "Search this company's recorded knowledge (facts, decisions, summaries, inferences). Each result names its kind, source (type, URI, revision, capture time) and freshness (status, age, expiry). Knowledge helps you find things; it does not grant access to them. Read-only.",
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Words to search for, 2-200 characters' },
+        kind: {
+          type: 'string',
+          enum: ['fact', 'decision', 'summary', 'inference'],
+          description: 'Only items of this kind',
+        },
+        scopeType: {
+          type: 'string',
+          enum: ['company', 'project', 'agent', 'application'],
+          description: 'Only items about this kind of record',
+        },
+      },
+      required: ['query'],
+    },
+  },
   task_details: {
     name: 'task_details',
     description:

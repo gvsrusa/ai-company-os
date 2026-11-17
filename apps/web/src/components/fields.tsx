@@ -81,7 +81,10 @@ export function SelectField({
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
+      {/* Keyed by the default: React resets a form after its action runs, which would put an
+          uncontrolled select back to its first default and silently drop the user's choice. */}
       <select
+        key={defaultValue}
         id={id}
         name={name}
         defaultValue={defaultValue}

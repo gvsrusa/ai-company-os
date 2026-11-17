@@ -10,3 +10,4 @@ export * from './reuse.js';
 export * from './openapi.js';
 export * from './operations.js';
 export * from './work.js';
+export * from './knowledge.js';

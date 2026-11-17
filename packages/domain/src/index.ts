@@ -3,3 +3,4 @@ export * from './roles.js';
 export * from './statuses.js';
 export * from './errors.js';
 export * from './tasks.js';
+export * from './knowledge.js';

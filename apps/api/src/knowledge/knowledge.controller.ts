@@ -1,0 +1,138 @@
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Inject,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import type { Kysely } from 'kysely';
+import {
+  KnowledgeCreate,
+  KnowledgeInvalidate,
+  KnowledgeSearchQuery,
+  KnowledgeUpdate,
+} from '@aicos/contracts';
+import { withTenantTx, type DB as Schema } from '@aicos/database';
+import { DB } from '../tokens.js';
+import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
+import { parse, uuidParam } from '../common/validation.js';
+import { runIdempotent } from '../common/idempotency.js';
+import { etagFor, expectedVersion, send } from '../common/http.js';
+import { RequireAction } from '../tenancy/tenant.guard.js';
+import { KnowledgeService, type Ctx } from './knowledge.service.js';
+
+/** Company knowledge: record, read, search, supersede and invalidate (KNW-001..003, 008, 009). */
+@Controller('v1')
+export class KnowledgeController {
+  constructor(
+    @Inject(DB) private readonly db: Kysely<Schema>,
+    @Inject(KnowledgeService) private readonly knowledge: KnowledgeService,
+  ) {}
+
+  private ctx(req: AppRequest): Ctx {
+    const tenant = requireTenant(req);
+    return {
+      scope: { userId: requireActor(req).userId, tenantId: tenant.tenantId },
+      role: tenant.role,
+      correlationId: req.correlationId,
+    };
+  }
+
+  @Post('companies/:companyId/knowledge')
+  @HttpCode(201)
+  @RequireAction('knowledge.write')
+  async create(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('companyId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const companyId = uuidParam('companyId', id);
+    const ctx = this.ctx(req);
+    const input = parse(KnowledgeCreate, raw);
+    const result = await runIdempotent(
+      this.db,
+      (fn) => withTenantTx(this.db, ctx.scope, fn),
+      {
+        userId: ctx.scope.userId,
+        key: req.header('idempotency-key'),
+        method: 'POST',
+        path: req.path,
+        tenantId: ctx.scope.tenantId,
+        body: input,
+      },
+      async (trx) => ({
+        status: 201,
+        body: await this.knowledge.create(trx, ctx, companyId, input),
+      }),
+    );
+    return send(res, result);
+  }
+
+  @Get('companies/:companyId/knowledge/search')
+  @RequireAction('knowledge.read')
+  search(@Req() req: AppRequest, @Param('companyId') id: string, @Query() raw: unknown) {
+    const ctx = this.ctx(req);
+    return this.knowledge.search(
+      ctx.scope,
+      ctx.role,
+      uuidParam('companyId', id),
+      parse(KnowledgeSearchQuery, raw),
+    );
+  }
+
+  @Get('knowledge/:knowledgeId')
+  @RequireAction('knowledge.read')
+  async get(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('knowledgeId') id: string,
+  ) {
+    const ctx = this.ctx(req);
+    const item = await this.knowledge.get(ctx.scope, ctx.role, uuidParam('knowledgeId', id));
+    res.setHeader('ETag', etagFor(item.version));
+    return item;
+  }
+
+  @Patch('knowledge/:knowledgeId')
+  @RequireAction('knowledge.write')
+  async update(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('knowledgeId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const knowledgeId = uuidParam('knowledgeId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(KnowledgeUpdate, raw);
+    return send(res, {
+      status: 200,
+      body: await this.knowledge.update(this.ctx(req), knowledgeId, expected, input),
+    });
+  }
+
+  @Post('knowledge/:knowledgeId/invalidate')
+  @HttpCode(200)
+  @RequireAction('knowledge.write')
+  async invalidate(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('knowledgeId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const knowledgeId = uuidParam('knowledgeId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(KnowledgeInvalidate, raw);
+    return send(res, {
+      status: 200,
+      body: await this.knowledge.invalidate(this.ctx(req), knowledgeId, expected, input.reason),
+    });
+  }
+}

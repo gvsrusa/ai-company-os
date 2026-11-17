@@ -13,6 +13,10 @@ export const ACTIONS = [
   'objective.write',
   /** Create and edit project requirements and their trace links (WORK-004). */
   'requirement.write',
+  /** Search and read company knowledge (restricted items: owners and admins only, KNW-009). */
+  'knowledge.read',
+  /** Record, edit (supersede) and invalidate company knowledge (KNW-001, KNW-008). */
+  'knowledge.write',
   'catalog.read',
   'catalog.write',
   'agent.manage',
@@ -50,6 +54,8 @@ const MATRIX: Readonly<Record<Role, ReadonlySet<Action>>> = {
     'project.update',
     'objective.write',
     'requirement.write',
+    'knowledge.read',
+    'knowledge.write',
     'catalog.read',
     'catalog.write',
     'task.write',
@@ -63,6 +69,7 @@ const MATRIX: Readonly<Record<Role, ReadonlySet<Action>>> = {
     'tenant.read',
     'company.read',
     'project.read',
+    'knowledge.read',
     'catalog.read',
     'run.read',
     'audit.read',

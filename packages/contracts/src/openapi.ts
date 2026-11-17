@@ -15,6 +15,14 @@ import {
 } from './identity.js';
 import { Tenant, TenantCreate } from './tenants.js';
 import {
+  KnowledgeCreate,
+  KnowledgeInvalidate,
+  KnowledgeItem,
+  KnowledgeSearchQuery,
+  KnowledgeSearchResult,
+  KnowledgeUpdate,
+} from './knowledge.js';
+import {
   AccessGrant,
   AccessGrantDecision,
   AccessGrantList,
@@ -248,6 +256,11 @@ export const API_ROUTES = [
   ['delete', '/v1/requirements/:requirementId/links/:linkId'],
   ['get', '/v1/requirements/:requirementId/trace'],
   ['get', '/v1/tenants/:tenantId/members'],
+  ['post', '/v1/companies/:companyId/knowledge'],
+  ['get', '/v1/companies/:companyId/knowledge/search'],
+  ['get', '/v1/knowledge/:knowledgeId'],
+  ['patch', '/v1/knowledge/:knowledgeId'],
+  ['post', '/v1/knowledge/:knowledgeId/invalidate'],
 ] as const;
 
 const tenantPost = (
@@ -440,6 +453,38 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/requirements/{requirementId}/trace': {
         get: tenantGet({ requirementId: Uuid }, RequirementTrace),
+      },
+      '/v1/companies/{companyId}/knowledge': {
+        post: tenantCreate({ companyId: Uuid }, KnowledgeCreate, KnowledgeItem),
+      },
+      '/v1/companies/{companyId}/knowledge/search': {
+        get: tenantGet({ companyId: Uuid }, KnowledgeSearchResult, KnowledgeSearchQuery),
+      },
+      '/v1/knowledge/{knowledgeId}': {
+        get: op({
+          requestParams: { path: z.object({ knowledgeId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'Knowledge item', headers: etag, ...json(KnowledgeItem) },
+            ...errors,
+          },
+        }),
+        patch: tenantPatch({ knowledgeId: Uuid }, KnowledgeUpdate, KnowledgeItem),
+      },
+      '/v1/knowledge/{knowledgeId}/invalidate': {
+        post: op({
+          requestParams: {
+            path: z.object({ knowledgeId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(KnowledgeInvalidate),
+          responses: {
+            '200': { description: 'Invalidated', headers: etag, ...json(KnowledgeItem) },
+            ...errors,
+            '409': problem('Already invalidated or superseded'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
       },
       '/v1/departments/{departmentId}': {
         patch: tenantPatch({ departmentId: Uuid }, DepartmentUpdate, Department),

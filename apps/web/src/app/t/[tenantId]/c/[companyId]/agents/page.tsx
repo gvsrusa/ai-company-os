@@ -12,6 +12,10 @@ export const dynamic = 'force-dynamic';
 
 const TOOLS = [
   { value: 'catalog_search', label: 'Search the catalog (read-only)' },
+  {
+    value: 'knowledge_search',
+    label: 'Search company knowledge (read-only, never restricted items)',
+  },
   { value: 'task_details', label: 'Read its task (read-only)' },
   { value: 'workspace_list', label: 'List repository files (sandboxed copy)' },
   { value: 'workspace_read', label: 'Read repository files (sandboxed copy)' },

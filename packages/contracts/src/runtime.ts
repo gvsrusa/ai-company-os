@@ -10,6 +10,7 @@ export const ToolName = z.enum([
   'workspace_write',
   'run_tests',
   'submit_design_concept',
+  'knowledge_search',
 ]);
 export const ModelRoute = z
   .string()

@@ -729,6 +729,45 @@ export interface RequirementLinksTable {
   created_at: CreatedAt;
 }
 
+export type KnowledgeScopeType = 'company' | 'project' | 'agent' | 'application';
+export type KnowledgeKind = 'fact' | 'decision' | 'summary' | 'inference';
+export type KnowledgeSourceType =
+  'human' | 'document' | 'repository' | 'api_spec' | 'run_output' | 'task_completion';
+export type KnowledgeStatus = 'current' | 'stale' | 'invalidated' | 'superseded';
+export type KnowledgeAuthorType = 'human' | 'agent' | 'service';
+
+/**
+ * KNW-001..009. One row per version: content is immutable, an edit inserts a new row and marks the
+ * old one superseded. `search` (generated tsvector) is deliberately not modelled; select columns
+ * explicitly.
+ */
+export interface KnowledgeItemsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  scope_type: KnowledgeScopeType;
+  scope_id: string;
+  kind: KnowledgeKind;
+  title: string;
+  body: string;
+  source_type: KnowledgeSourceType;
+  source_uri: string | null;
+  source_revision: string | null;
+  captured_at: ColumnType<Date, Date | undefined, never>;
+  valid_until: ColumnType<Date | null, Date | null | undefined, never>;
+  classification: Generated<Classification>;
+  status: Generated<KnowledgeStatus>;
+  superseded_by: ColumnType<string | null, never, string>;
+  invalidation_reason: ColumnType<string | null, never, string>;
+  invalidated_by: ColumnType<string | null, never, string>;
+  invalidated_at: ColumnType<Date | null, never, Date>;
+  author_type: KnowledgeAuthorType;
+  author_id: string;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
 /** Tables reachable by the runtime role. `users` is intentionally absent (ADR-0020). */
 export interface DB {
   tenants: TenantsTable;
@@ -772,4 +811,5 @@ export interface DB {
   capability_decisions: CapabilityDecisionsTable;
   requirements: RequirementsTable;
   requirement_links: RequirementLinksTable;
+  knowledge_items: KnowledgeItemsTable;
 }

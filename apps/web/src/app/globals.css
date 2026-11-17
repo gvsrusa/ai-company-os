@@ -414,6 +414,79 @@ button[disabled] {
   border-color: var(--alert);
   color: var(--alert);
 }
+/* Knowledge kinds (KNW-008): distinct by fill, border style and weight, not by colour alone. */
+.kind {
+  display: inline-block;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  padding: 0.1rem 0.5rem;
+  border-radius: 4px;
+}
+.kind-fact {
+  background: var(--teal);
+  color: var(--teal-ink);
+  border: 2px solid var(--teal);
+}
+.kind-decision {
+  background: var(--paper);
+  color: var(--ink);
+  border: 2px solid var(--ink);
+}
+.kind-summary {
+  background: var(--fog);
+  color: var(--slate);
+  border: 1px dashed var(--slate);
+}
+.kind-inference {
+  background: var(--alert-wash);
+  color: var(--alert);
+  border: 1px dotted var(--alert);
+  font-style: italic;
+}
+.knowledge-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 1rem;
+}
+.knowledge-item {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  padding: 0.75rem 1rem;
+  background: var(--paper);
+}
+.knowledge-item p {
+  margin: 0.5rem 0;
+  overflow-wrap: anywhere;
+}
+.knowledge-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.knowledge-meta {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  font-size: 0.9rem;
+}
+.knowledge-meta div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.knowledge-meta dt {
+  font-weight: 600;
+  min-width: 6rem;
+}
+.knowledge-meta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 fieldset.checks {
   border: 0;
   padding: 0;

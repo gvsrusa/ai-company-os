@@ -44,6 +44,8 @@ import { InsightsController } from './work/insights.controller.js';
 import { InsightsService } from './work/insights.service.js';
 import { RequirementsService } from './work/requirements.service.js';
 import { MembersController } from './people/members.controller.js';
+import { KnowledgeController } from './knowledge/knowledge.controller.js';
+import { KnowledgeService } from './knowledge/knowledge.service.js';
 import { Client, Connection } from '@temporalio/client';
 
 export interface AppDeps {
@@ -114,6 +116,7 @@ function appModule(deps: AppDeps) {
       WorkController,
       InsightsController,
       MembersController,
+      KnowledgeController,
     ],
     providers: [
       { provide: ENV, useValue: deps.env },
@@ -130,6 +133,7 @@ function appModule(deps: AppDeps) {
       WorkService,
       InsightsService,
       RequirementsService,
+      KnowledgeService,
       CatalogService,
       RuntimeService,
       DesignService,
