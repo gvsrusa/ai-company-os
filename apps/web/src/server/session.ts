@@ -78,13 +78,13 @@ export async function writeSession(jar: CookieJar, s: Session): Promise<void> {
   parts.forEach((p, i) =>
     jar.set(`${sessionCookie()}.${i}`, p, cookieOptions(SESSION_TTL_SECONDS)),
   );
-  for (let i = parts.length; i < MAX_CHUNKS; i++)
-    if (jar.get(`${sessionCookie()}.${i}`)) jar.delete(`${sessionCookie()}.${i}`);
+  // Unconditional: a fresh response jar cannot see the browser's existing chunks, and a stale
+  // trailing chunk would corrupt the next read (code review finding 3).
+  for (let i = parts.length; i < MAX_CHUNKS; i++) jar.delete(`${sessionCookie()}.${i}`);
 }
 
 export function clearSession(jar: CookieJar): void {
-  for (let i = 0; i < MAX_CHUNKS; i++)
-    if (jar.get(`${sessionCookie()}.${i}`)) jar.delete(`${sessionCookie()}.${i}`);
+  for (let i = 0; i < MAX_CHUNKS; i++) jar.delete(`${sessionCookie()}.${i}`);
 }
 
 export interface AuthTransaction {

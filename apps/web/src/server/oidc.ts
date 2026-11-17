@@ -12,8 +12,10 @@ function oidcConfig(): Promise<client.Configuration> {
       env.OIDC_CLIENT_ID,
       env.OIDC_CLIENT_SECRET,
       undefined,
-      // Local Keycloak is plain HTTP; production issuers must be HTTPS.
-      env.OIDC_ISSUER.startsWith('http://') && env.NODE_ENV !== 'production'
+      // Local Keycloak is plain HTTP; real deployments must use HTTPS issuers. Production builds
+      // accept HTTP only with the explicit DEV/TEST-ONLY flag (local acceptance runs).
+      env.OIDC_ISSUER.startsWith('http://') &&
+        (env.NODE_ENV !== 'production' || env.OIDC_ALLOW_INSECURE_ISSUER === 'true')
         ? { execute: [client.allowInsecureRequests] }
         : undefined,
     )
