@@ -79,8 +79,7 @@ export default async function InterfaceRecord({
       </p>
       <h1>{i.name}</h1>
       <p className="record-meta">
-        {protocol.name} interface owned by {i.applicationName}, classified{' '}
-        {label(i.classification)}
+        {protocol.name} interface owned by {i.applicationName}, classified {label(i.classification)}
       </p>
 
       <section className="section" aria-labelledby="versions-h">
