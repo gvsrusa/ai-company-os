@@ -16,12 +16,21 @@ import {
 import { Tenant, TenantCreate } from './tenants.js';
 import {
   KnowledgeCreate,
+  KnowledgeIngestFailureList,
+  KnowledgeIngestFailureQuery,
   KnowledgeInvalidate,
   KnowledgeItem,
   KnowledgeSearchQuery,
   KnowledgeSearchResult,
   KnowledgeUpdate,
 } from './knowledge.js';
+import {
+  AssetGraph,
+  AssetGraphQuery,
+  AssetRelation,
+  AssetRelationCreate,
+  AssetType,
+} from './assets.js';
 import {
   AccessGrant,
   AccessGrantDecision,
@@ -261,6 +270,9 @@ export const API_ROUTES = [
   ['get', '/v1/knowledge/:knowledgeId'],
   ['patch', '/v1/knowledge/:knowledgeId'],
   ['post', '/v1/knowledge/:knowledgeId/invalidate'],
+  ['get', '/v1/companies/:companyId/knowledge/ingest-failures'],
+  ['post', '/v1/companies/:companyId/asset-relations'],
+  ['get', '/v1/assets/:assetType/:assetId/graph'],
 ] as const;
 
 const tenantPost = (
@@ -485,6 +497,19 @@ export function buildOpenApi(): OpenApiDocument {
             '428': problem('If-Match required'),
           },
         }),
+      },
+      '/v1/companies/{companyId}/knowledge/ingest-failures': {
+        get: tenantGet(
+          { companyId: Uuid },
+          KnowledgeIngestFailureList,
+          KnowledgeIngestFailureQuery,
+        ),
+      },
+      '/v1/companies/{companyId}/asset-relations': {
+        post: tenantCreate({ companyId: Uuid }, AssetRelationCreate, AssetRelation),
+      },
+      '/v1/assets/{assetType}/{assetId}/graph': {
+        get: tenantGet({ assetType: AssetType, assetId: Uuid }, AssetGraph, AssetGraphQuery),
       },
       '/v1/departments/{departmentId}': {
         patch: tenantPatch({ departmentId: Uuid }, DepartmentUpdate, Department),

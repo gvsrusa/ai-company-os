@@ -32,6 +32,7 @@ import { recordChange } from '../audit/record.js';
 import { toRepository } from '../catalog/catalog.mappers.js';
 import { DesignService } from '../design/design.service.js';
 import { RuntimeService } from '../runtime/runtime.service.js';
+import { KnowledgeIngestService } from '../knowledge/knowledge-ingest.service.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -108,6 +109,7 @@ export class EngineeringService {
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(DesignService) private readonly design: DesignService,
     @Inject(RuntimeService) private readonly runtime: RuntimeService,
+    @Inject(KnowledgeIngestService) private readonly ingest: KnowledgeIngestService,
   ) {}
 
   private audit(
@@ -380,6 +382,14 @@ export class EngineeringService {
         .where('id', '=', id)
         .returningAll()
         .executeTakeFirstOrThrow();
+      // KNW-010: a merged pull request moves the repository's default branch to its head, so
+      // knowledge read from this repository at another revision may be outdated. (Webhooks only
+      // flag the pull request for refresh; this runs in the refreshing member's context.)
+      if (live.state === 'merged')
+        await this.ingest.markRepositoryStale(trx, ctx, pr.repository_id, live.headSha, {
+          type: 'pull_request',
+          id,
+        });
       if (checks.status === 'success' || checks.status === 'failure') {
         const digest = `sha256:${createHash('sha256').update(JSON.stringify(checks.runs)).digest('hex')}`;
         const already = await trx

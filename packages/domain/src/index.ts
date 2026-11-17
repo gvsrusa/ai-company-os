@@ -4,3 +4,4 @@ export * from './statuses.js';
 export * from './errors.js';
 export * from './tasks.js';
 export * from './knowledge.js';
+export * from './assets.js';

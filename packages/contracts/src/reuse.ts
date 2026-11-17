@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { Timestamp, Uuid, Version } from './common.js';
 import { Environment } from './catalog.js';
+import { AssetPathStep, AssetType } from './assets.js';
 
 const Reason = z.string().trim().min(1).max(2000);
 /** `METHOD /path` as listed in the published contract's operations. */
@@ -122,6 +123,22 @@ export const KnownConsumer = z
     migrationTaskId: Uuid.nullable(),
   })
   .strict();
+/**
+ * A consumer reached through other assets (KNW-007, LIF-011): an application that consumes an
+ * interface of an affected application, or an asset whose data derives from an affected one.
+ */
+export const IndirectConsumer = z
+  .object({
+    assetType: AssetType,
+    assetId: Uuid,
+    name: z.string(),
+    /** consumes/derives_from relations between the changed interface and this asset. */
+    depth: z.number().int().min(1),
+    /** The relations that lead from the changed interface to this asset, in order. */
+    path: z.array(AssetPathStep),
+  })
+  .strict()
+  .meta({ id: 'IndirectConsumer' });
 export const ChangeProposalCreate = z
   .object({
     semanticVersion: z
@@ -148,6 +165,8 @@ export const ChangeProposal = z
     findings: z.array(ContractFinding),
     rulesVersion: z.string(),
     knownConsumers: z.array(KnownConsumer),
+    /** Transitive consumers (up to 4 relations away); no migration tasks are created for them. */
+    indirectConsumers: z.array(IndirectConsumer),
     /** Never "safe": states that only registered consumers are known. */
     coverageNote: z.string(),
     requiredChecks: z.array(z.string()),

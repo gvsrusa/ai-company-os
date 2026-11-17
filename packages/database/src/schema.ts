@@ -577,6 +577,21 @@ export interface ServiceCredentialsTable {
   revoked_at: Date | null;
 }
 
+/** A consumer reached through other assets (KNW-007), with the relations that lead to it. */
+export interface IndirectConsumerRow {
+  assetType: AssetType;
+  assetId: string;
+  name: string;
+  depth: number;
+  path: {
+    fromType: AssetType;
+    fromId: string;
+    relation: AssetRelationType;
+    toType: AssetType;
+    toId: string;
+  }[];
+}
+
 export interface ChangeProposalsTable {
   id: Generated<string>;
   tenant_id: string;
@@ -609,6 +624,7 @@ export interface ChangeProposalsTable {
     never
   >;
   coverage_note: string;
+  indirect_consumers: ColumnType<IndirectConsumerRow[], string | undefined, never>;
   required_checks: ColumnType<string[], string, never>;
   status: Generated<'pending_review' | 'approved' | 'rejected' | 'superseded' | 'published'>;
   proposed_by: string;
@@ -763,9 +779,59 @@ export interface KnowledgeItemsTable {
   invalidated_at: ColumnType<Date | null, never, Date>;
   author_type: KnowledgeAuthorType;
   author_id: string;
+  /** Automatic ingestion (KNW-005): the accepted task or published version the item came from. */
+  origin_task_id: ColumnType<string | null, string | null | undefined, never>;
+  origin_interface_version_id: ColumnType<string | null, string | null | undefined, never>;
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
+}
+
+/** The evidence records an ingested knowledge item summarizes. */
+export interface KnowledgeEvidenceTable {
+  tenant_id: string;
+  company_id: string;
+  knowledge_item_id: string;
+  evidence_id: string;
+  created_at: CreatedAt;
+}
+
+export type KnowledgeIngestSubjectType = 'task' | 'interface_version' | 'pull_request';
+
+/** Automatic ingestion that failed; the triggering operation still succeeded (KNW-005). */
+export interface KnowledgeIngestFailuresTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  subject_type: KnowledgeIngestSubjectType;
+  subject_id: string;
+  error_code: string | null;
+  error: string;
+  actor_id: string;
+  correlation_id: string;
+  at: CreatedAt;
+}
+
+export type AssetType =
+  'product' | 'application' | 'repository' | 'artifact' | 'deployment' | 'interface' | 'data_asset';
+export type AssetRelationType =
+  'contains' | 'built_from' | 'produces' | 'deployed_as' | 'consumes' | 'derives_from';
+
+/** KNW-004: "from <relation> to" edges between catalog assets. Immutable. */
+export interface AssetRelationsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  from_type: AssetType;
+  from_id: string;
+  relation: AssetRelationType;
+  to_type: AssetType;
+  to_id: string;
+  origin: 'catalog' | 'declared';
+  evidence_id: string | null;
+  observed_at: ColumnType<Date, Date | undefined, never>;
+  created_by: string | null;
+  created_at: CreatedAt;
 }
 
 /** Tables reachable by the runtime role. `users` is intentionally absent (ADR-0020). */
@@ -812,4 +878,7 @@ export interface DB {
   requirements: RequirementsTable;
   requirement_links: RequirementLinksTable;
   knowledge_items: KnowledgeItemsTable;
+  knowledge_evidence: KnowledgeEvidenceTable;
+  knowledge_ingest_failures: KnowledgeIngestFailuresTable;
+  asset_relations: AssetRelationsTable;
 }

@@ -15,6 +15,7 @@ import type { Response } from 'express';
 import type { Kysely } from 'kysely';
 import {
   KnowledgeCreate,
+  KnowledgeIngestFailureQuery,
   KnowledgeInvalidate,
   KnowledgeSearchQuery,
   KnowledgeUpdate,
@@ -27,6 +28,7 @@ import { runIdempotent } from '../common/idempotency.js';
 import { etagFor, expectedVersion, send } from '../common/http.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
 import { KnowledgeService, type Ctx } from './knowledge.service.js';
+import { KnowledgeIngestService } from './knowledge-ingest.service.js';
 
 /** Company knowledge: record, read, search, supersede and invalidate (KNW-001..003, 008, 009). */
 @Controller('v1')
@@ -34,6 +36,7 @@ export class KnowledgeController {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(KnowledgeService) private readonly knowledge: KnowledgeService,
+    @Inject(KnowledgeIngestService) private readonly ingest: KnowledgeIngestService,
   ) {}
 
   private ctx(req: AppRequest): Ctx {
@@ -85,6 +88,18 @@ export class KnowledgeController {
       ctx.role,
       uuidParam('companyId', id),
       parse(KnowledgeSearchQuery, raw),
+    );
+  }
+
+  /** Automatic ingestion that failed (KNW-005); the triggering operations still succeeded. */
+  @Get('companies/:companyId/knowledge/ingest-failures')
+  @RequireAction('knowledge.read')
+  failures(@Req() req: AppRequest, @Param('companyId') id: string, @Query() raw: unknown) {
+    const ctx = this.ctx(req);
+    return this.ingest.failures(
+      ctx.scope,
+      uuidParam('companyId', id),
+      parse(KnowledgeIngestFailureQuery, raw).limit,
     );
   }
 

@@ -269,8 +269,11 @@ describe('search, provenance and freshness (KNW-002, KNW-003, KNW-009)', () => {
     });
     // Filters narrow by kind and scope.
     expect((await search('?q=refund&kind=summary')).items.map((i) => i.id)).toEqual([mentioned.id]);
+    // The application also holds the API-spec fact ingested when the seed published Orders 1.0.0.
     const scoped = await search(`?scopeType=application&scopeId=${p.commerceApp}`);
-    expect(scoped.items.map((i) => i.id)).toEqual([ids.fact]);
+    expect(scoped.items.map((i) => i.id)).toContain(ids.fact);
+    expect(scoped.items.every((i) => i.scopeId === p.commerceApp)).toBe(true);
+    expect(scoped.items).toHaveLength(2);
   });
 
   it('flags expired items and reports their age', async () => {

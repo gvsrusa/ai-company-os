@@ -79,6 +79,12 @@ function toItem(r: Row, now: Date): In<typeof KnowledgeItem> {
             at: r.invalidated_at.toISOString(),
           }
         : null,
+    origin: r.origin_task_id
+      ? { type: 'task', id: r.origin_task_id }
+      : r.origin_interface_version_id
+        ? { type: 'interface_version', id: r.origin_interface_version_id }
+        : null,
+    evidenceIds: r.evidence_ids,
     version: r.version,
     createdAt: r.created_at.toISOString(),
     updatedAt: r.updated_at.toISOString(),
@@ -123,11 +129,19 @@ export class KnowledgeService {
     const r = await trx
       .selectFrom('knowledge_items as k')
       .select(KNOWLEDGE_COLUMNS)
+      .select(['k.origin_task_id', 'k.origin_interface_version_id'])
       .select(
         sql<
           string | null
         >`(SELECT p.id FROM knowledge_items p WHERE p.tenant_id = k.tenant_id AND p.superseded_by = k.id)`.as(
           'supersedes',
+        ),
+      )
+      .select(
+        sql<
+          string[]
+        >`ARRAY(SELECT e.evidence_id FROM knowledge_evidence e WHERE e.tenant_id = k.tenant_id AND e.knowledge_item_id = k.id ORDER BY e.created_at, e.evidence_id)`.as(
+          'evidence_ids',
         ),
       )
       .where('k.id', '=', id)
@@ -292,7 +306,22 @@ export class KnowledgeService {
         captured_at: capturedAt,
         valid_until: validUntil,
         classification,
+        // A new version is still about what the old one came from.
+        origin_task_id: cur.origin_task_id,
+        origin_interface_version_id: cur.origin_interface_version_id,
       });
+      if (cur.evidence_ids.length)
+        await trx
+          .insertInto('knowledge_evidence')
+          .values(
+            cur.evidence_ids.map((e) => ({
+              tenant_id: ctx.scope.tenantId,
+              company_id: cur.company_id,
+              knowledge_item_id: next.id,
+              evidence_id: e,
+            })),
+          )
+          .execute();
       const old = await trx
         .updateTable('knowledge_items')
         .set({ status: 'superseded', superseded_by: next.id })

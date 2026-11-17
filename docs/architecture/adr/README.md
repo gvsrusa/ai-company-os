@@ -26,6 +26,7 @@
 | [0029](0029-work-structure-invariants-in-the-database.md)       | Organization and work invariants in the database; migrations relax FORCE RLS only in-transaction | Accepted                                 |
 | [0030](0030-member-directory-and-requirement-traceability.md)   | Member directory through a flag-gated definer; requirement trace derived on read                 | Accepted                                 |
 | [0031](0031-knowledge-store-provenance-and-kinds.md)            | Knowledge store: immutable versions, authority rules as constraints, role-filtered visibility    | Accepted                                 |
+| [0032](0032-asset-relations-and-automatic-knowledge.md)         | Asset relations in PostgreSQL, ingestion behind a savepoint, rule-based invalidation             | Accepted                                 |
 
 ADR-0006…0012 and 0015 (Temporal, adapters, object store, graph, product communication,
 sandboxes, Paperclip spike, capability requests) are recorded in SAD §21 and will be written

@@ -1,0 +1,425 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
+import type { z } from 'zod';
+import type { Logger } from 'pino';
+import type { KnowledgeIngestFailure, KnowledgeIngestFailureList } from '@aicos/contracts';
+import { DomainError } from '@aicos/domain';
+import {
+  withTenantTx,
+  type DB as Schema,
+  type InterfacesTable,
+  type KnowledgeIngestSubjectType,
+  type TasksTable,
+  type TenantScope,
+} from '@aicos/database';
+import { DB, LOGGER } from '../tokens.js';
+import { recordChange } from '../audit/record.js';
+
+type Trx = Transaction<Schema>;
+type In<T extends z.ZodType> = z.infer<T>;
+export interface Ctx {
+  scope: TenantScope;
+  correlationId: string;
+}
+
+/** Operations listed in an API-spec fact; the full contract stays at the source URI. */
+const MAX_LISTED_OPERATIONS = 300;
+/** Evidence listed in a task summary; every record is still linked. */
+const MAX_LISTED_EVIDENCE = 50;
+
+interface Operation {
+  method: string;
+  path: string;
+  operationId: string | null;
+  summary: string | null;
+}
+
+const sqlState = (e: unknown): string | null =>
+  typeof e === 'object' && e !== null && 'code' in e && typeof e.code === 'string'
+    ? e.code.slice(0, 20)
+    : null;
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/**
+ * Automatic knowledge ingestion and invalidation (KNW-005, KNW-010). Ingestion runs inside the
+ * triggering request's transaction, behind a savepoint: if it fails, its writes are rolled back,
+ * the failure is recorded (knowledge_ingest_failures + audit) and the triggering operation
+ * commits as usual.
+ *
+ * Until the service principal exists, ingested items are authored by the person whose action
+ * caused them (the accepter or the publisher); ADR-0032.
+ */
+@Injectable()
+export class KnowledgeIngestService {
+  constructor(
+    @Inject(DB) private readonly db: Kysely<Schema>,
+    @Inject(LOGGER) private readonly log: Logger,
+  ) {}
+
+  /** Runs `fn` behind a savepoint; a failure is recorded, never thrown. Returns success. */
+  private async guarded(
+    trx: Trx,
+    ctx: Ctx,
+    subject: { companyId: string; type: KnowledgeIngestSubjectType; id: string },
+    fn: () => Promise<void>,
+  ): Promise<boolean> {
+    await sql`SAVEPOINT knowledge_ingest`.execute(trx);
+    try {
+      await fn();
+      await sql`RELEASE SAVEPOINT knowledge_ingest`.execute(trx);
+      return true;
+    } catch (e) {
+      await sql`ROLLBACK TO SAVEPOINT knowledge_ingest`.execute(trx);
+      await sql`RELEASE SAVEPOINT knowledge_ingest`.execute(trx);
+      const code = sqlState(e);
+      const message = clip(e instanceof Error ? e.message : String(e), 2000) || 'unknown error';
+      this.log.warn(
+        { subjectType: subject.type, subjectId: subject.id, code, err: message },
+        'knowledge ingestion failed',
+      );
+      const failure = await trx
+        .insertInto('knowledge_ingest_failures')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: subject.companyId,
+          subject_type: subject.type,
+          subject_id: subject.id,
+          error_code: code,
+          error: message,
+          actor_id: ctx.scope.userId,
+          correlation_id: ctx.correlationId,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await recordChange(trx, {
+        tenantId: ctx.scope.tenantId,
+        actorId: ctx.scope.userId,
+        correlationId: ctx.correlationId,
+        action: 'knowledge.ingest_failed',
+        resourceType: 'knowledge_ingest_failure',
+        resourceId: failure.id,
+        metadata: { subjectType: subject.type, subjectId: subject.id, errorCode: code },
+        event: {
+          type: 'KnowledgeIngestFailed',
+          version: 1,
+          payload: {
+            failureId: failure.id,
+            companyId: subject.companyId,
+            subjectType: subject.type,
+            subjectId: subject.id,
+          },
+        },
+      });
+      return false;
+    }
+  }
+
+  private async ingested(
+    trx: Trx,
+    ctx: Ctx,
+    id: string,
+    companyId: string,
+    metadata: Record<string, unknown>,
+  ) {
+    await recordChange(trx, {
+      tenantId: ctx.scope.tenantId,
+      actorId: ctx.scope.userId,
+      correlationId: ctx.correlationId,
+      action: 'knowledge.ingested',
+      resourceType: 'knowledge_item',
+      resourceId: id,
+      metadata: { companyId, ...metadata },
+      event: {
+        type: 'KnowledgeItemCreated',
+        version: 1,
+        payload: { knowledgeItemId: id, companyId, ...metadata },
+      },
+    });
+  }
+
+  private async link(trx: Trx, ctx: Ctx, companyId: string, itemId: string, evidence: string[]) {
+    if (evidence.length === 0) return;
+    await trx
+      .insertInto('knowledge_evidence')
+      .values(
+        evidence.map((e) => ({
+          tenant_id: ctx.scope.tenantId,
+          company_id: companyId,
+          knowledge_item_id: itemId,
+          evidence_id: e,
+        })),
+      )
+      .execute();
+  }
+
+  /**
+   * A task accepted with evidence becomes a summary of what was done and what proves it, scoped
+   * to the task's project. Without evidence nothing is recorded.
+   */
+  async taskAccepted(trx: Trx, ctx: Ctx, task: Selectable<TasksTable>, reason: string) {
+    const evidence = await trx
+      .selectFrom('evidence_records')
+      .select(['id', 'evidence_type', 'origin', 'artifact_uri', 'content_sha256', 'observed_at'])
+      .where('company_id', '=', task.company_id)
+      .where((eb) =>
+        eb.or([
+          eb('subject_id', '=', task.id),
+          eb(
+            'subject_id',
+            'in',
+            eb.selectFrom('agent_runs').select('id').where('task_id', '=', task.id),
+          ),
+          eb(
+            'subject_id',
+            'in',
+            eb.selectFrom('pull_requests').select('id').where('task_id', '=', task.id),
+          ),
+        ]),
+      )
+      .orderBy('observed_at')
+      .orderBy('id')
+      .execute();
+    if (evidence.length === 0) return false;
+    return this.guarded(
+      trx,
+      ctx,
+      { companyId: task.company_id, type: 'task', id: task.id },
+      async () => {
+        const criteria = task.acceptance_criteria;
+        const listed = evidence.slice(0, MAX_LISTED_EVIDENCE);
+        const body = [
+          `Task "${task.title}" was accepted on ${new Date().toISOString()}.`,
+          `Acceptance reason: ${reason}`,
+          ...(task.description ? ['', 'Description:', task.description] : []),
+          ...(criteria.length
+            ? ['', 'Acceptance criteria:', ...criteria.map((c) => `- ${c}`)]
+            : []),
+          '',
+          `Evidence (${evidence.length}):`,
+          ...listed.map(
+            (e) =>
+              `- ${e.evidence_type} from ${e.origin}${e.artifact_uri ? ` (${e.artifact_uri})` : ''}${e.content_sha256 ? ` ${e.content_sha256}` : ''}, observed ${e.observed_at.toISOString()}`,
+          ),
+          ...(evidence.length > listed.length
+            ? [`- …and ${evidence.length - listed.length} more linked evidence records`]
+            : []),
+        ].join('\n');
+        const item = await trx
+          .insertInto('knowledge_items')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: task.company_id,
+            scope_type: 'project',
+            scope_id: task.project_id,
+            kind: 'summary',
+            title: clip(`Task accepted: ${task.title}`, 300),
+            body,
+            source_type: 'task_completion',
+            source_uri: `/v1/tasks/${task.id}`,
+            source_revision: `v${task.version}`,
+            origin_task_id: task.id,
+            author_type: 'human',
+            author_id: ctx.scope.userId,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        await this.link(
+          trx,
+          ctx,
+          task.company_id,
+          item.id,
+          evidence.map((e) => e.id),
+        );
+        await this.ingested(trx, ctx, item.id, task.company_id, {
+          sourceType: 'task_completion',
+          taskId: task.id,
+          evidenceCount: evidence.length,
+        });
+      },
+    );
+  }
+
+  /**
+   * A published interface version becomes an API-spec fact (source revision = contract digest)
+   * that supersedes the facts recorded for earlier versions of the same interface.
+   */
+  async versionPublished(
+    trx: Trx,
+    ctx: Ctx,
+    iface: Selectable<InterfacesTable>,
+    version: {
+      id: string;
+      semantic_version: string;
+      contract_digest: string;
+      environments: string[];
+      required_scopes: string[];
+      published_at: Date;
+    },
+    operations: Operation[],
+    evidenceId: string,
+  ) {
+    return this.guarded(
+      trx,
+      ctx,
+      { companyId: iface.company_id, type: 'interface_version', id: version.id },
+      async () => {
+        const listed = operations.slice(0, MAX_LISTED_OPERATIONS);
+        const sourceUri = `/v1/interface-versions/${version.id}`;
+        const body = [
+          `${iface.name} (${iface.slug}) version ${version.semantic_version} was published on ${version.published_at.toISOString()}.`,
+          `Contract digest: ${version.contract_digest}`,
+          `Environments: ${version.environments.join(', ')}`,
+          `Required scopes: ${version.required_scopes.length ? version.required_scopes.join(', ') : 'none'}`,
+          '',
+          `Operations (${operations.length}):`,
+          ...listed.map(
+            (o) =>
+              `- ${o.method.toUpperCase()} ${o.path}${o.operationId ? ` (${o.operationId})` : ''}${o.summary ? `: ${o.summary}` : ''}`,
+          ),
+          ...(operations.length > listed.length
+            ? [`- …and ${operations.length - listed.length} more; see the contract at ${sourceUri}`]
+            : []),
+        ].join('\n');
+        const item = await trx
+          .insertInto('knowledge_items')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: iface.company_id,
+            scope_type: 'application',
+            scope_id: iface.application_id,
+            kind: 'fact',
+            title: clip(`${iface.name} ${version.semantic_version} contract`, 300),
+            body,
+            source_type: 'api_spec',
+            source_uri: sourceUri,
+            source_revision: version.contract_digest,
+            captured_at: version.published_at,
+            classification: iface.classification,
+            origin_interface_version_id: version.id,
+            author_type: 'human',
+            author_id: ctx.scope.userId,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        await this.link(trx, ctx, iface.company_id, item.id, [evidenceId]);
+        // KNW-010: facts about earlier versions of this interface are superseded by this one.
+        const superseded = await trx
+          .updateTable('knowledge_items')
+          .set({ status: 'superseded', superseded_by: item.id })
+          .where('company_id', '=', iface.company_id)
+          .where('source_type', '=', 'api_spec')
+          .where('status', 'in', ['current', 'stale'])
+          .where('id', '<>', item.id)
+          .where(
+            'origin_interface_version_id',
+            'in',
+            trx.selectFrom('interface_versions').select('id').where('interface_id', '=', iface.id),
+          )
+          .returning('id')
+          .execute();
+        await this.ingested(trx, ctx, item.id, iface.company_id, {
+          sourceType: 'api_spec',
+          interfaceVersionId: version.id,
+          supersedes: superseded.map((s) => s.id),
+        });
+      },
+    );
+  }
+
+  /**
+   * KNW-010: repository-sourced items of this repository whose revision differs from the
+   * observed head become stale (a 7+ character revision that prefixes the head is the same
+   * commit). Runs behind a savepoint like ingestion. Returns the ids marked stale.
+   */
+  async markRepositoryStale(
+    trx: Trx,
+    ctx: Ctx,
+    repositoryId: string,
+    observedHead: string,
+    subject: { type: KnowledgeIngestSubjectType; id: string },
+  ): Promise<string[]> {
+    const repo = await trx
+      .selectFrom('repositories')
+      .select(['id', 'company_id', 'source_uri'])
+      .where('id', '=', repositoryId)
+      .executeTakeFirst();
+    if (!repo) throw new DomainError('not_found', 'The requested resource was not found.');
+    const head = observedHead.toLowerCase();
+    const base = repo.source_uri.toLowerCase().replace(/\/+$/, '');
+    let marked: string[] = [];
+    await this.guarded(trx, ctx, { companyId: repo.company_id, ...subject }, async () => {
+      const rows = await trx
+        .updateTable('knowledge_items')
+        .set({ status: 'stale' })
+        .where('company_id', '=', repo.company_id)
+        .where('source_type', '=', 'repository')
+        .where('status', '=', 'current')
+        .where('source_revision', 'is not', null)
+        .where(
+          sql<boolean>`(lower(source_uri) = ${base} OR left(lower(source_uri), ${base.length + 1}) = ${`${base}/`})`,
+        )
+        .where(
+          sql<boolean>`NOT (lower(source_revision) = ${head} OR (length(source_revision) >= 7 AND left(${head}, length(source_revision)) = lower(source_revision)))`,
+        )
+        .returning('id')
+        .execute();
+      marked = rows.map((r) => r.id);
+      if (marked.length === 0) return;
+      await recordChange(trx, {
+        tenantId: ctx.scope.tenantId,
+        actorId: ctx.scope.userId,
+        correlationId: ctx.correlationId,
+        action: 'knowledge.marked_stale',
+        resourceType: 'repository',
+        resourceId: repo.id,
+        metadata: { observedHead: head, count: marked.length, items: marked.slice(0, 100) },
+        event: {
+          type: 'KnowledgeMarkedStale',
+          version: 1,
+          payload: { repositoryId: repo.id, companyId: repo.company_id, observedHead: head },
+        },
+      });
+    });
+    return marked;
+  }
+
+  async failures(
+    scope: TenantScope,
+    companyId: string,
+    limit: number,
+  ): Promise<In<typeof KnowledgeIngestFailureList>> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      if (
+        !(await trx
+          .selectFrom('companies')
+          .select('id')
+          .where('id', '=', companyId)
+          .executeTakeFirst())
+      )
+        throw new DomainError('not_found', 'The requested resource was not found.');
+      const rows = await trx
+        .selectFrom('knowledge_ingest_failures')
+        .selectAll()
+        .where('company_id', '=', companyId)
+        .orderBy('at', 'desc')
+        .orderBy('id')
+        .limit(limit + 1)
+        .execute();
+      return {
+        truncated: rows.length > limit,
+        items: rows.slice(0, limit).map((r): In<typeof KnowledgeIngestFailure> => ({
+          id: r.id,
+          companyId: r.company_id,
+          subjectType: r.subject_type,
+          subjectId: r.subject_id,
+          errorCode: r.error_code,
+          error: r.error,
+          actorId: r.actor_id,
+          correlationId: r.correlation_id,
+          at: r.at.toISOString(),
+        })),
+      };
+    });
+  }
+}

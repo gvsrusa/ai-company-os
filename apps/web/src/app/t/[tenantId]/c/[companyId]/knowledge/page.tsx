@@ -183,13 +183,18 @@ export default async function Knowledge({
                       {h.provenance.sourceUri && (
                         <>
                           {': '}
-                          <a
-                            href={h.provenance.sourceUri}
-                            rel="noreferrer noopener"
-                            target="_blank"
-                          >
-                            {h.provenance.sourceUri}
-                          </a>
+                          {/^https?:\/\//.test(h.provenance.sourceUri) ? (
+                            <a
+                              href={h.provenance.sourceUri}
+                              rel="noreferrer noopener"
+                              target="_blank"
+                            >
+                              {h.provenance.sourceUri}
+                            </a>
+                          ) : (
+                            // Platform records (an API path such as /v1/interface-versions/…).
+                            <code>{h.provenance.sourceUri}</code>
+                          )}
                         </>
                       )}
                       {h.provenance.sourceRevision && (

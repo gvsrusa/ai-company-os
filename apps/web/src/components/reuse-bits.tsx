@@ -102,6 +102,24 @@ export async function ChangeProposals({
                 ))}
               </ul>
             )}
+            <h4>Indirect consumers</h4>
+            {p.indirectConsumers.length === 0 ? (
+              <p className="empty">None recorded.</p>
+            ) : (
+              <ul>
+                {p.indirectConsumers.map((c) => (
+                  <li key={`${c.assetType}-${c.assetId}`}>
+                    {c.assetType === 'application' ? (
+                      <Link href={`/t/${tenantId}/a/${c.assetId}`}>{c.name}</Link>
+                    ) : (
+                      c.name
+                    )}{' '}
+                    ({label(c.assetType)}, {c.depth} {c.depth === 1 ? 'step' : 'steps'} away, via{' '}
+                    {c.path.map((s) => label(s.relation)).join(' → ')})
+                  </li>
+                ))}
+              </ul>
+            )}
             <p className="hint">{p.coverageNote}</p>
             {manage && p.status === 'pending_review' && (
               <ActionForm

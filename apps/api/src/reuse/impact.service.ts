@@ -17,6 +17,7 @@ import {
 } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
+import { AssetGraphService } from '../knowledge/asset-graph.service.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -38,7 +39,10 @@ export const COVERAGE_NOTE =
  */
 @Injectable()
 export class ImpactService {
-  constructor(@Inject(DB) private readonly db: Kysely<Schema>) {}
+  constructor(
+    @Inject(DB) private readonly db: Kysely<Schema>,
+    @Inject(AssetGraphService) private readonly assets: AssetGraphService,
+  ) {}
 
   private async toProposal(
     trx: Trx,
@@ -61,6 +65,7 @@ export class ImpactService {
       findings: p.findings,
       rulesVersion: p.rules_version,
       knownConsumers: p.known_consumers,
+      indirectConsumers: p.indirect_consumers,
       coverageNote: p.coverage_note,
       requiredChecks: p.required_checks,
       status: p.status,
@@ -162,6 +167,14 @@ export class ImpactService {
           migrationTaskId,
         });
       }
+      // Transitive consumers through consumes + derives_from (KNW-007, LIF-011), listed with the
+      // path that reaches them. The coverage note still applies: only recorded relations count.
+      const indirect = await this.assets.indirectConsumers(
+        trx,
+        iface.company_id,
+        interfaceId,
+        new Set(edges.map((e) => e.consumer_application_id)),
+      );
       const artBytes = Buffer.from(JSON.stringify(input.contract), 'utf8');
       const art = await trx
         .insertInto('artifacts')
@@ -202,6 +215,7 @@ export class ImpactService {
           findings: JSON.stringify(diff.findings),
           rules_version: diff.rulesVersion,
           known_consumers: JSON.stringify(consumers),
+          indirect_consumers: JSON.stringify(indirect),
           coverage_note: COVERAGE_NOTE,
           required_checks: JSON.stringify(requiredChecks),
           proposed_by: ctx.scope.userId,
@@ -219,6 +233,7 @@ export class ImpactService {
           interfaceId,
           compatibility: diff.compatibility,
           knownConsumers: consumers.length,
+          indirectConsumers: indirect.length,
           migrationTasks: consumers.filter((c) => c.migrationTaskId).length,
         },
         event: {

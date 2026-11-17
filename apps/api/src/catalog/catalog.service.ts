@@ -33,6 +33,8 @@ import { recordChange } from '../audit/record.js';
 import { assertActiveMember, cycle } from '../common/members.js';
 import { ImpactService } from '../reuse/impact.service.js';
 import { CapabilityService } from '../reuse/capability.service.js';
+import { AssetGraphService } from '../knowledge/asset-graph.service.js';
+import { KnowledgeIngestService } from '../knowledge/knowledge-ingest.service.js';
 import type { CursorCodec } from '../common/cursor.js';
 import {
   toApplication,
@@ -77,6 +79,8 @@ export class CatalogService {
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(ImpactService) private readonly impact: ImpactService,
     @Inject(CapabilityService) private readonly capability: CapabilityService,
+    @Inject(AssetGraphService) private readonly assets: AssetGraphService,
+    @Inject(KnowledgeIngestService) private readonly ingest: KnowledgeIngestService,
   ) {}
 
   private async company(trx: Trx, companyId: string): Promise<void> {
@@ -353,6 +357,14 @@ export class CatalogService {
       'An application with this slug already exists in the company.',
       'The product, owning project or department was not found in this company.',
     );
+    await this.assets.derive(trx, ctx, {
+      companyId,
+      fromType: 'product',
+      fromId: row.product_id,
+      relation: 'contains',
+      toType: 'application',
+      toId: row.id,
+    });
     await this.audit(
       trx,
       ctx,
@@ -539,6 +551,14 @@ export class CatalogService {
           .executeTakeFirstOrThrow(),
       'This repository is already registered in the tenant.',
     );
+    await this.assets.derive(trx, ctx, {
+      companyId: row.company_id,
+      fromType: 'application',
+      fromId: applicationId,
+      relation: 'contains',
+      toType: 'repository',
+      toId: row.id,
+    });
     await this.audit(
       trx,
       ctx,
@@ -577,6 +597,14 @@ export class CatalogService {
           .executeTakeFirstOrThrow(),
       'An interface with this slug already exists for the application.',
     );
+    await this.assets.derive(trx, ctx, {
+      companyId: row.company_id,
+      fromType: 'application',
+      fromId: applicationId,
+      relation: 'produces',
+      toType: 'interface',
+      toId: row.id,
+    });
     await this.audit(
       trx,
       ctx,
@@ -701,7 +729,7 @@ export class CatalogService {
           .executeTakeFirstOrThrow(),
       `Version ${input.semanticVersion} is already published for this interface.`,
     );
-    await trx
+    const evidence = await trx
       .insertInto('evidence_records')
       .values({
         tenant_id: ctx.scope.tenantId,
@@ -718,9 +746,13 @@ export class CatalogService {
         }),
         verifier_id: ctx.scope.userId,
       })
-      .execute();
+      .returning('id')
+      .executeTakeFirstOrThrow();
     if (proposalId) await this.impact.markPublished(trx, proposalId, interfaceId, row.id);
     await this.capability.invalidateForNewVersion(trx, ctx, interfaceId, row.id);
+    // KNW-005/KNW-010: an API-spec fact that supersedes earlier versions' facts. A failure is
+    // recorded and never fails the publication.
+    await this.ingest.versionPublished(trx, ctx, i, row, check.operations, evidence.id);
     await this.audit(
       trx,
       ctx,
@@ -790,6 +822,14 @@ export class CatalogService {
           .executeTakeFirstOrThrow(),
       'A data asset with this slug already exists for the application.',
     );
+    await this.assets.derive(trx, ctx, {
+      companyId: row.company_id,
+      fromType: 'application',
+      fromId: applicationId,
+      relation: 'produces',
+      toType: 'data_asset',
+      toId: row.id,
+    });
     await this.audit(
       trx,
       ctx,
@@ -818,7 +858,7 @@ export class CatalogService {
     const consumer = await this.app(trx, consumerId);
     const v = await trx
       .selectFrom('interface_versions')
-      .select(['id', 'application_id', 'company_id', 'environments'])
+      .select(['id', 'application_id', 'company_id', 'environments', 'interface_id'])
       .where('id', '=', input.interfaceVersionId)
       .executeTakeFirst();
     if (!v) throw notFound();
@@ -879,6 +919,16 @@ export class CatalogService {
           .executeTakeFirstOrThrow(),
       'This dependency is already recorded.',
     );
+    // Declared consumption of any version is consumption of the interface (KNW-004).
+    await this.assets.derive(trx, ctx, {
+      companyId: consumer.company_id,
+      fromType: 'application',
+      fromId: consumerId,
+      relation: 'consumes',
+      toType: 'interface',
+      toId: v.interface_id,
+      evidenceId: evidence.id,
+    });
     await this.audit(
       trx,
       ctx,

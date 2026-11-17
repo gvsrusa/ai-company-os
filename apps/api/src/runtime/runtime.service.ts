@@ -54,6 +54,7 @@ import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { assertActiveMember, cycle } from '../common/members.js';
+import { KnowledgeIngestService } from '../knowledge/knowledge-ingest.service.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -195,6 +196,7 @@ export class RuntimeService {
     @Inject(TEMPORAL) private readonly temporal: Client,
     @Inject(ENV) private readonly env: Env,
     @Inject(LOGGER) private readonly log: Logger,
+    @Inject(KnowledgeIngestService) private readonly ingest: KnowledgeIngestService,
   ) {}
 
   private async company(trx: Trx, companyId: string) {
@@ -791,6 +793,9 @@ export class RuntimeService {
           correlation_id: ctx.correlationId,
         })
         .execute();
+      // KNW-005: accepted work with evidence becomes a summary. A failure is recorded and never
+      // fails the acceptance.
+      if (to === 'accepted') await this.ingest.taskAccepted(trx, ctx, row, reason);
       // Dependents whose dependencies are now all accepted. Listed, never moved: a person decides.
       const unblockedDependents =
         to === 'accepted'

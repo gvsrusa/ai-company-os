@@ -147,6 +147,13 @@ export const KnowledgeItem = z
     /** The older version this one replaced. */
     supersedes: Uuid.nullable(),
     invalidation: z.object({ reason: z.string(), by: Uuid, at: Timestamp }).strict().nullable(),
+    /** What automatic ingestion recorded this item from (KNW-005); null when a person wrote it. */
+    origin: z
+      .object({ type: z.enum(['task', 'interface_version']), id: Uuid })
+      .strict()
+      .nullable(),
+    /** Evidence records this item summarizes. */
+    evidenceIds: z.array(Uuid),
     updatedAt: Timestamp,
   })
   .strict()
@@ -178,3 +185,27 @@ export const KnowledgeSearchResult = z
   .object({ items: z.array(KnowledgeHit), truncated: z.boolean() })
   .strict()
   .meta({ id: 'KnowledgeSearchResult' });
+
+/** Automatic ingestion that failed; the operation that triggered it still succeeded (KNW-005). */
+export const KnowledgeIngestFailure = z
+  .object({
+    id: Uuid,
+    companyId: Uuid,
+    subjectType: z.enum(['task', 'interface_version', 'pull_request']),
+    subjectId: Uuid,
+    /** PostgreSQL SQLSTATE when the database refused the item. */
+    errorCode: z.string().nullable(),
+    error: z.string(),
+    actorId: Uuid,
+    correlationId: Uuid,
+    at: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'KnowledgeIngestFailure' });
+export const KnowledgeIngestFailureQuery = z
+  .object({ limit: z.coerce.number().int().min(1).max(100).default(50) })
+  .strict();
+export const KnowledgeIngestFailureList = z
+  .object({ items: z.array(KnowledgeIngestFailure), truncated: z.boolean() })
+  .strict()
+  .meta({ id: 'KnowledgeIngestFailureList' });
