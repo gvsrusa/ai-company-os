@@ -57,6 +57,8 @@ const github = {
   prs: new Map<number, { head: string; state: 'open' | 'closed' | 'merged' }>(),
   merges: [] as { number: number; sha: string }[],
   mergeStatus: new Map<number, number>(),
+  /** Milliseconds the merge endpoint waits before answering (to overlap concurrent calls). */
+  mergeDelay: new Map<number, number>(),
 };
 function ghPr(n: number) {
   const pr = github.prs.get(n)!;
@@ -151,6 +153,17 @@ beforeAll(async () => {
             message: 'Head branch was modified. Review and try the merge again.',
           });
         cur.state = 'merged';
+        const delay = github.mergeDelay.get(n) ?? 0;
+        if (delay)
+          return void setTimeout(
+            () =>
+              reply(200, {
+                sha: MERGE_SHA,
+                merged: true,
+                message: 'Pull Request successfully merged',
+              }),
+            delay,
+          );
         return reply(200, {
           sha: MERGE_SHA,
           merged: true,
@@ -245,7 +258,7 @@ beforeAll(async () => {
       [ids.task, ids.priorAgent, `sha256:${'a'.repeat(64)}`, `wf-${randomUUID()}`, ids.alice],
     )
   ).rows[0]!.id;
-  for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) await openPr(n);
+  for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]) await openPr(n);
 }, 180_000);
 
 afterAll(async () => {
@@ -478,6 +491,117 @@ describe('gated pull request merge', () => {
     await alice
       .put(path, { requiredApprovals: 1, approverRole: 'admin', expiresAfterHours: 72 }, ifm(2))
       .expect(200);
+  });
+
+  it('ignores a forged weaker snapshot: decisions and execution re-take the current policy', async () => {
+    const path = `/v1/companies/${p.company}/approval-policies/pull_request.merge`;
+    await alice
+      .put(path, { requiredApprovals: 2, approverRole: 'admin', expiresAfterHours: 24 }, ifm(3))
+      .expect(200);
+    // The database derives the snapshot on insert, whatever the inserting role sends.
+    const r = await ask(alice, 11);
+    expect(r.policy).toEqual({ version: 4, requiredApprovals: 2, approverRole: 'admin' });
+    const forge = async (id: string, status: string) => {
+      await db.su.query(`SET session_replication_role = replica`);
+      await db.su.query(
+        `UPDATE approval_requests SET required_approvals = 1, approver_role = 'member', status = $2, expires_at = created_at + interval '700 hours' WHERE id = $1`,
+        [id, status],
+      );
+      await db.su.query(`SET session_replication_role = DEFAULT`);
+    };
+    await forge(r.id, 'pending');
+    // A member would meet the forged snapshot; the current policy needs an admin.
+    await decide(dave, r.id, 'approve', 403);
+    const one = ApprovalRequest.parse((await decide(carol, r.id, 'approve')).body);
+    expect(one).toMatchObject({
+      status: 'pending',
+      approvals: 1,
+      policy: { version: 4, requiredApprovals: 2, approverRole: 'admin' },
+    });
+    // Re-baselining restarted the expiry from the policy (24 hours), not the forged 700.
+    expect(new Date(one.expiresAt).getTime()).toBeLessThanOrEqual(Date.now() + 24 * 3_600_000);
+    // A forged "approved" with one approval cannot execute either.
+    await forge(r.id, 'approved');
+    const refused = await execute(alice, r.id, 409);
+    expect(refused.body.detail).toMatch(/needs approval again/);
+    expect((await get(r.id)).status).toBe('pending');
+    expect(github.merges.filter((m) => m.number === 11)).toHaveLength(0);
+    await alice
+      .put(path, { requiredApprovals: 1, approverRole: 'admin', expiresAfterHours: 72 }, ifm(4))
+      .expect(200);
+  });
+
+  it('counts only approvers who are still active members with the approver role', async () => {
+    const r = await ask(dave, 12);
+    await decide(carol, r.id, 'approve');
+    await db.su.query(
+      `UPDATE memberships SET role = 'member' WHERE user_id = $1 AND tenant_id = $2`,
+      [ids.carol, p.tenant],
+    );
+    try {
+      const refused = await execute(alice, r.id, 409);
+      expect(refused.body.detail).toMatch(/does not have the approvals/);
+    } finally {
+      await db.su.query(
+        `UPDATE memberships SET role = 'admin' WHERE user_id = $1 AND tenant_id = $2`,
+        [ids.carol, p.tenant],
+      );
+    }
+    expect(github.merges.filter((m) => m.number === 12)).toHaveLength(0);
+    expect(ApprovalRequest.parse((await execute(alice, r.id)).body).status).toBe('executed');
+  });
+
+  it('executes once under concurrent attempts', async () => {
+    const r = await ask(dave, 7);
+    await decide(carol, r.id, 'approve');
+    const v = (await get(r.id)).version;
+    github.mergeDelay.set(7, 500);
+    const [x, y] = await Promise.all([
+      alice.post(`/v1/approval-requests/${r.id}/execute`, {}, ifm(v)),
+      carol.post(`/v1/approval-requests/${r.id}/execute`, {}, ifm(v)),
+    ]);
+    github.mergeDelay.delete(7);
+    const statuses = [x.status, y.status].sort();
+    expect([
+      [200, 200],
+      [200, 409],
+    ]).toContainEqual(statuses);
+    for (const res of [x, y])
+      if (res.status === 409) expect(res.body.detail).toMatch(/in progress/);
+      else expect(res.body.status).toBe('executed');
+    expect(github.merges.filter((m) => m.number === 7)).toHaveLength(1);
+  });
+
+  it('refuses a suspended member (no active membership) with a uniform 404', async () => {
+    const r = await ask(alice, 13);
+    await db.su.query(
+      `UPDATE memberships SET state = 'suspended' WHERE user_id = $1 AND tenant_id = $2`,
+      [ids.dave, p.tenant],
+    );
+    try {
+      await dave.get(`/v1/approval-requests/${r.id}`, h).expect(404);
+      await dave
+        .post(
+          `/v1/approval-requests/${r.id}/decisions`,
+          { decision: 'approve', reason: 'x' },
+          ifm(r.version),
+        )
+        .expect(404);
+      await dave.post(`/v1/approval-requests/${r.id}/execute`, {}, ifm(r.version)).expect(404);
+      await dave.get(`/v1/companies/${p.company}/approval-requests`, h).expect(404);
+      await dave
+        .post(
+          `/v1/companies/${p.company}/approval-requests`,
+          { action: 'pull_request.merge', target: { pullRequestId: prIds[13] }, reason: 'x' },
+          h,
+        )
+        .expect(404);
+    } finally {
+      await db.su.query(
+        `UPDATE memberships SET state = 'active' WHERE user_id = $1 AND tenant_id = $2`,
+        [ids.dave, p.tenant],
+      );
+    }
   });
 
   it('closes on rejection and frees the target for a new request', async () => {
@@ -718,7 +842,7 @@ describe('agent tool request_pull_request_merge (NFR-002)', () => {
         requestedBy: { type: 'agent', id: agentId },
         runId: run.id,
         target: { number: 10, headSha: sha('0'), pullRequestId: prIds[10] },
-        policy: { version: 3, requiredApprovals: 1, approverRole: 'admin' },
+        policy: { version: 5, requiredApprovals: 1, approverRole: 'admin' },
       });
       // The worker never merges.
       expect(github.merges.filter((m) => m.number === 10)).toHaveLength(0);

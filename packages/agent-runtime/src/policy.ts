@@ -28,12 +28,15 @@ export interface ToolRiskInfo {
 export function authorizeToolCall(
   name: string,
   effective: readonly string[],
-  catalog: Readonly<Record<string, ToolRiskInfo>> = {},
+  catalog: Readonly<Record<string, ToolRiskInfo>>,
 ): ToolDecision {
   if (!effective.includes(name))
     return { allowed: false, reason: `tool "${name.slice(0, 64)}" is not granted to this run` };
   const spec = Object.hasOwn(catalog, name) ? catalog[name] : undefined;
-  if (spec?.risk === 'high' && !spec.approvalAction)
+  // Fail closed: a tool without catalog metadata has no known risk class.
+  if (!spec)
+    return { allowed: false, reason: `tool "${name.slice(0, 64)}" is not in the tool catalog` };
+  if (spec.risk === 'high' && !spec.approvalAction)
     return {
       allowed: false,
       reason: `tool "${name.slice(0, 64)}" is high-risk and has no approval path`,

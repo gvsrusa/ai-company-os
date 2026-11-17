@@ -73,6 +73,27 @@ revoked | pending` (policy changed). One open request per action and target (par
 9. **Approval center** (`GET /v1/tenants/:id/approvals`) adds `gated_action` items: open,
    unexpired requests; `canDecide` means "may decide" for pending and "may execute" for approved.
 
+10. **Hardening (review fix round 1, migration 0014).**
+    - The policy snapshot (`policy_version`, `required_approvals`, `approver_role`), `created_at`
+      and `expires_at` of every new request are derived by a `BEFORE INSERT` trigger from the
+      company's current policy, or the in-code default mirrored in SQL (1, admin, 72 h, version
+      0). Values sent by the inserting role (API or run-bound worker) are ignored.
+    - The snapshot may change only to the current policy and back to `pending`; that re-baseline
+      restarts the expiry (`least(now() + policy hours, created_at + 720 h)`). Otherwise the
+      expiry may only move earlier. A CHECK caps `expires_at ≤ created_at + 720 hours`.
+    - Decide and execute re-baseline whenever `(version, required_approvals, approver_role)`
+      differs from the current policy, not only the version.
+    - Execution counts only approvers who are still active members holding the approver role.
+    - The executor looks up the pull request within the request's company.
+    - The request row is locked `FOR UPDATE NOWAIT`: a concurrent decision or execution answers
+      409 "in progress" instead of waiting.
+    - The gateway fails closed: `authorizeToolCall` requires the tool catalog and refuses a tool
+      without catalog metadata.
+    - A lapsed open request no longer blocks a new one: the API closes it (audited) on create, and
+      the worker may set only `status = 'expired'` on open requests of its run's company whose
+      expiry has passed (narrow row policy), also audited. `canonicalJson` drops undefined keys,
+      like jsonb, so a digest survives storage.
+
 ## Alternatives considered
 
 - **Per-action tables** (as ADR-0027 kept for proposals and grants): each new gated action would
@@ -91,6 +112,19 @@ revoked | pending` (policy changed). One open request per action and target (par
   decision, execution, or a new request for the same target. A request the worker cannot see (a
   person's) still blocks a duplicate agent request; the tool says so.
 - `revoked` exists in the lifecycle without a route; a requester-revoke endpoint is a follow-up.
+
+## Known limitations
+
+Parked by the coordinator in review fix round 1 (review minors 5 and 6) and accepted as known,
+together with the limitations the implementation reported:
+
+- Execution holds a pooled connection and the row lock during the provider call (≤ 30 s).
+- `revoked` is reachable in the lifecycle but no route revokes a request.
+- Policies are API-only (no web editor).
+- The worker cannot name a person's open request for the same target (it reports "already
+  open").
+- After a merge the pull request row is only flagged `needs_refresh`; nothing refreshes it
+  automatically.
 
 ## Verification
 

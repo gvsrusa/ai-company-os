@@ -44,5 +44,9 @@ describe('gated actions (NFR-002, ADR-0033)', () => {
     expect(canonicalJson({ b: 1, a: { d: [2, 1], c: null } })).toBe(
       '{"a":{"c":null,"d":[2,1]},"b":1}',
     );
+    // jsonb has no undefined: a key holding undefined is absent, so digests match after storage.
+    const t = { b: 1, a: undefined, c: { d: undefined, e: 'x' } };
+    expect(canonicalJson(t)).toBe('{"b":1,"c":{"e":"x"}}');
+    expect(canonicalJson(t)).toBe(canonicalJson(JSON.parse(JSON.stringify(t))));
   });
 });

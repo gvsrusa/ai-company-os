@@ -12,6 +12,7 @@ import * as m0010 from './0010_traceability.js';
 import * as m0011 from './0011_knowledge.js';
 import * as m0012 from './0012_asset_relations.js';
 import * as m0013 from './0013_approvals.js';
+import * as m0014 from './0014_approval_hardening.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -28,4 +29,5 @@ export const migrations: Record<string, Migration> = {
   '0011_knowledge': m0011,
   '0012_asset_relations': m0012,
   '0013_approvals': m0013,
+  '0014_approval_hardening': m0014,
 };

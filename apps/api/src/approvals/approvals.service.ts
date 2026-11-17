@@ -394,14 +394,25 @@ export class ApprovalsService {
     const digest = digestOf(target);
     const policy = await this.policyFor(trx, companyId, input.action);
     // An open request past its expiry blocks nothing: close it first (this is a write path).
-    await trx
+    const lapsed = await trx
       .updateTable('approval_requests')
       .set({ status: 'expired' })
       .where('action', '=', input.action)
       .where('target_digest', '=', digest)
       .where('status', 'in', [...OPEN])
       .where('expires_at', '<=', new Date())
+      .returning(['id', 'expires_at'])
       .execute();
+    for (const l of lapsed)
+      await this.audit(
+        trx,
+        ctx,
+        'approval_request.expired',
+        'approval_request',
+        l.id,
+        { expiresAt: iso(l.expires_at), closedBy: 'new request for the same target' },
+        'ApprovalExpired',
+      );
     let row: Row;
     try {
       row = await trx
@@ -415,6 +426,7 @@ export class ApprovalsService {
           requested_by_type: 'human',
           requested_by_id: ctx.scope.userId,
           reason: input.reason,
+          // The database re-derives the snapshot and expiry from the current policy (0014).
           policy_version: policy.version,
           required_approvals: policy.requiredApprovals,
           approver_role: policy.approverRole,
@@ -450,9 +462,28 @@ export class ApprovalsService {
       .selectAll()
       .where('id', '=', id)
       .forUpdate()
-      .executeTakeFirst();
+      .noWait()
+      .executeTakeFirst()
+      .catch((e: unknown) => {
+        // Another decision or execution holds the row (e.g. a merge in flight).
+        if ((e as { code?: string }).code === '55P03')
+          throw new DomainError(
+            'conflict',
+            'Another decision or execution of this request is in progress. Try again shortly.',
+          );
+        throw e;
+      });
     if (!r) throw notFound();
     return r;
+  }
+
+  /** Whether the request's snapshot differs from the company's current policy. */
+  private drifted(r: Row, p: PolicyView) {
+    return (
+      r.policy_version !== p.version ||
+      r.required_approvals !== p.requiredApprovals ||
+      r.approver_role !== p.approverRole
+    );
   }
 
   private async expire(trx: Trx, ctx: Ctx, r: Row) {
@@ -495,7 +526,12 @@ export class ApprovalsService {
       'approval_request.policy_changed',
       'approval_request',
       r.id,
-      { from: r.policy_version, to: p.version, previousStatus: r.status },
+      {
+        from: r.policy_version,
+        to: p.version,
+        previousStatus: r.status,
+        expiresAt: iso(row.expires_at),
+      },
       'ApprovalPolicyReapplied',
     );
     return row;
@@ -514,16 +550,32 @@ export class ApprovalsService {
     );
   }
 
-  private async approvals(trx: Trx, r: Row) {
+  /**
+   * Distinct approvers under the request's policy version who are still active members holding
+   * the policy's approver role (a suspended or demoted approver no longer counts).
+   */
+  private async approvers(trx: Trx, r: Row): Promise<string[]> {
+    const roles = (['owner', 'admin', 'member'] as const).filter((x) =>
+      roleMeets(x, r.approver_role),
+    );
     const rows = await trx
-      .selectFrom('approval_decisions')
-      .select('actor_id')
+      .selectFrom('approval_decisions as d')
+      .innerJoin('memberships as m', (j) =>
+        j.onRef('m.tenant_id', '=', 'd.tenant_id').onRef('m.user_id', '=', 'd.actor_id'),
+      )
+      .select('d.actor_id')
       .distinct()
-      .where('request_id', '=', r.id)
-      .where('policy_version', '=', r.policy_version)
-      .where('decision', '=', 'approved')
+      .where('d.request_id', '=', r.id)
+      .where('d.policy_version', '=', r.policy_version)
+      .where('d.decision', '=', 'approved')
+      .where('m.state', '=', 'active')
+      .where('m.role', 'in', roles)
       .execute();
-    return rows.length;
+    return rows.map((x) => x.actor_id);
+  }
+
+  private async approvals(trx: Trx, r: Row) {
+    return (await this.approvers(trx, r)).length;
   }
 
   async decide(
@@ -548,7 +600,7 @@ export class ApprovalsService {
       if (r.expires_at.getTime() <= Date.now())
         return new Committed(undefined, await this.expire(trx, ctx, r));
       const policy = await this.policyFor(trx, r.company_id, r.action);
-      if (policy.version !== r.policy_version) r = await this.rebaseline(trx, ctx, r, policy);
+      if (this.drifted(r, policy)) r = await this.rebaseline(trx, ctx, r, policy);
       const me = ctx.scope.userId;
       if (r.requested_by_type === 'human' && r.requested_by_id === me)
         throw new DomainError('forbidden', 'You raised this request; someone else must decide it.');
@@ -641,7 +693,7 @@ export class ApprovalsService {
       if (r.expires_at.getTime() <= Date.now())
         return new Committed(undefined, await this.expire(trx, ctx, r));
       const policy = await this.policyFor(trx, r.company_id, r.action);
-      if (policy.version !== r.policy_version) {
+      if (this.drifted(r, policy)) {
         await this.rebaseline(trx, ctx, r, policy);
         return new Committed(
           undefined,
@@ -687,13 +739,7 @@ export class ApprovalsService {
         );
         return new Committed(undefined, new DomainError('conflict', outcome.error));
       }
-      const approvers = await trx
-        .selectFrom('approval_decisions')
-        .select('actor_id')
-        .where('request_id', '=', r.id)
-        .where('policy_version', '=', r.policy_version)
-        .where('decision', '=', 'approved')
-        .execute();
+      const approvers = await this.approvers(trx, r);
       const ev = await trx
         .insertInto('evidence_records')
         .values({
@@ -708,7 +754,7 @@ export class ApprovalsService {
           summary: JSON.stringify({
             action: r.action,
             policyVersion: r.policy_version,
-            approvers: approvers.map((a) => a.actor_id),
+            approvers,
             executedBy: me,
             ...outcome.evidence.summary,
           }),

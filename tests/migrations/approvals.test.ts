@@ -125,16 +125,50 @@ describe('approval requests', () => {
         ),
       ),
     ).toBe('23514');
-    // The policy snapshot moves only with a new version, back to pending.
+    // The policy snapshot moves only to the company's current policy, back to pending.
     expect(
       await sqlState(
         db.su.query(`UPDATE approval_requests SET required_approvals = 2 WHERE id = $1`, [id]),
       ),
     ).toBe('23514');
+    expect(
+      await sqlState(
+        db.su.query(
+          `UPDATE approval_requests SET required_approvals = 2, policy_version = 1 WHERE id = $1`,
+          [id],
+        ),
+      ),
+    ).toBe('23514'); // no such policy exists
     await db.su.query(
-      `UPDATE approval_requests SET required_approvals = 2, policy_version = 1 WHERE id = $1`,
+      `INSERT INTO approval_policies (tenant_id, company_id, action, required_approvals, approver_role, expires_after_hours, updated_by)
+       VALUES ($1,$2,'pull_request.merge',2,'admin',24,$3)`,
+      [a.tenantId, a.companyId, a.userId],
+    );
+    await db.su.query(`UPDATE approval_requests SET expires_at = now() WHERE id = $1`, [id]);
+    const rebased = await db.su.query(
+      `UPDATE approval_requests SET required_approvals = 2, policy_version = 1 WHERE id = $1
+       RETURNING expires_at > now() + interval '23 hours' AND expires_at <= now() + interval '24 hours' AS reset`,
       [id],
     );
+    expect(rebased.rows[0].reset).toBe(true); // re-baselining restarts the expiry
+    // The expiry only moves earlier otherwise, and never past created_at + 720 hours.
+    expect(
+      await sqlState(
+        db.su.query(
+          `UPDATE approval_requests SET expires_at = expires_at + interval '1 hour' WHERE id = $1`,
+          [id],
+        ),
+      ),
+    ).toBe('23514');
+    await db.su.query(`SET session_replication_role = replica`);
+    const capped = await sqlState(
+      db.su.query(
+        `UPDATE approval_requests SET expires_at = created_at + interval '721 hours' WHERE id = $1`,
+        [id],
+      ),
+    );
+    await db.su.query(`SET session_replication_role = DEFAULT`);
+    expect(capped).toBe('23514');
     // One open request per action and target; a closed one frees the target.
     expect(await sqlState(request(a, 2))).toBe('23505');
     await db.su.query(`UPDATE approval_requests SET status = 'rejected' WHERE id = $1`, [id]);
@@ -222,9 +256,9 @@ describe('approval requests', () => {
       expect(seen.rows.map((x) => x.id)).toContain(mine);
       expect(seen.rows.every((x) => x.run_id === ids.run)).toBe(true);
       expect(seen.rowCount).toBe(2);
-      expect(await sqlState(c.query(`UPDATE approval_requests SET status = 'approved'`))).toBe(
-        '42501',
-      );
+      // Only lapsed open requests are updatable, and only to expired.
+      expect((await c.query(`UPDATE approval_requests SET status = 'approved'`)).rowCount).toBe(0);
+      expect(await sqlState(c.query(`UPDATE approval_requests SET reason = 'x'`))).toBe('42501');
     });
     await asWorker(ids.run!, a.tenantId, async (c) => {
       expect(await sqlState(insert(c, 11, { status: 'approved' }))).toBe('42501');
@@ -252,6 +286,68 @@ describe('approval requests', () => {
         `SELECT requested_by_type FROM approval_requests`,
       );
       expect(r.rows.every((x) => x.requested_by_type === 'agent')).toBe(true);
+    });
+  });
+
+  it('derives the snapshot and expiry in the database; a forged worker insert gets the policy', async () => {
+    // The company policy (set above): 2 approvals, admin, 24 hours, version 1.
+    await asWorker(ids.run!, a.tenantId, async (c) => {
+      const r = await c.query(
+        `INSERT INTO approval_requests (tenant_id, company_id, action, target, target_digest, requested_by_type, requested_by_id, run_id, reason, policy_version, required_approvals, approver_role, expires_at, created_at)
+         VALUES ($1,$2,'pull_request.merge','{}',$3,'agent',$4,$5,'forged',9,1,'member',now() + interval '1000 days', now() + interval '999 days')
+         RETURNING policy_version, required_approvals, approver_role,
+                   expires_at <= now() + interval '24 hours' AS within_policy, created_at <= now() AS honest_created`,
+        [a.tenantId, a.companyId, digest(20), ids.agent, ids.run],
+      );
+      expect(r.rows[0]).toEqual({
+        policy_version: 1,
+        required_approvals: 2,
+        approver_role: 'admin',
+        within_policy: true,
+        honest_created: true,
+      });
+    });
+    // Without a policy row the in-code default applies (version 0, 1 admin, 72 hours).
+    await asWorker(ids.run!, a.tenantId, async (c) => {
+      const r = await c.query(
+        `INSERT INTO approval_requests (tenant_id, company_id, action, target, target_digest, requested_by_type, requested_by_id, run_id, reason, policy_version, required_approvals, approver_role, expires_at)
+         VALUES ($1,$2,'data.export','{}',$3,'agent',$4,$5,'forged',5,1,'member',now() + interval '1000 days')
+         RETURNING policy_version, required_approvals, approver_role,
+                   expires_at > now() + interval '71 hours' AND expires_at <= now() + interval '72 hours' AS default_expiry`,
+        [a.tenantId, a.companyId, digest(21), ids.agent, ids.run],
+      );
+      expect(r.rows[0]).toEqual({
+        policy_version: 0,
+        required_approvals: 1,
+        approver_role: 'admin',
+        default_expiry: true,
+      });
+    });
+  });
+
+  it('lets the worker close only lapsed open requests of its company', async () => {
+    const lapsed = (await request(a, 30)).rows[0]!.id;
+    const live = (await request(a, 31)).rows[0]!.id;
+    await db.su.query(
+      `UPDATE approval_requests SET expires_at = now() - interval '1 minute' WHERE id = $1`,
+      [lapsed],
+    );
+    await asWorker(ids.run!, a.tenantId, async (c) => {
+      expect(
+        await sqlState(
+          c.query(`UPDATE approval_requests SET status = 'approved' WHERE id = $1`, [lapsed]),
+        ),
+      ).toBe('42501');
+    });
+    await asWorker(ids.run!, a.tenantId, async (c) => {
+      expect(
+        (await c.query(`UPDATE approval_requests SET status = 'expired' WHERE id = $1`, [live]))
+          .rowCount,
+      ).toBe(0);
+      expect(
+        (await c.query(`UPDATE approval_requests SET status = 'expired' WHERE id = $1`, [lapsed]))
+          .rowCount,
+      ).toBe(1);
     });
   });
 });

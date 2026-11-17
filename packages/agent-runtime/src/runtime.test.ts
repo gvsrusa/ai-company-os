@@ -65,9 +65,20 @@ describe('capability policy', () => {
     ]);
   });
   it('denies anything outside the effective set, including invented names', () => {
-    expect(authorizeToolCall('catalog_search', ['catalog_search'])).toEqual({ allowed: true });
-    expect(authorizeToolCall('task_details', ['catalog_search'])).toMatchObject({ allowed: false });
-    expect(authorizeToolCall('shell_exec', ['catalog_search'])).toMatchObject({ allowed: false });
+    expect(authorizeToolCall('catalog_search', ['catalog_search'], TOOL_SPECS)).toEqual({
+      allowed: true,
+    });
+    expect(authorizeToolCall('task_details', ['catalog_search'], TOOL_SPECS)).toMatchObject({
+      allowed: false,
+    });
+    expect(authorizeToolCall('shell_exec', ['catalog_search'], TOOL_SPECS)).toMatchObject({
+      allowed: false,
+    });
+    // Granted but unknown to the catalog: refused (fail closed).
+    expect(authorizeToolCall('shell_exec', ['shell_exec'], TOOL_SPECS)).toMatchObject({
+      allowed: false,
+      reason: expect.stringMatching(/not in the tool catalog/),
+    });
   });
 });
 

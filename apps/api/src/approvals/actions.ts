@@ -122,7 +122,7 @@ const pullRequestMerge: ApprovalActionDef = {
     return `Merge ${t.owner}/${t.repo}#${t.number} at ${t.headSha.slice(0, 12)} into ${t.baseBranch}`;
   },
 
-  async execute({ trx, ctx, github: client }, raw) {
+  async execute({ trx, ctx, companyId, github: client }, raw) {
     const t = PullRequestMergeTarget.parse(raw);
     const row = await trx
       .selectFrom('pull_requests as p')
@@ -139,6 +139,7 @@ const pullRequestMerge: ApprovalActionDef = {
         'c.status as connection_status',
       ])
       .where('p.id', '=', t.pullRequestId)
+      .where('p.company_id', '=', companyId)
       .executeTakeFirst();
     if (
       !row ||
