@@ -96,6 +96,10 @@ afterAll(async () => db?.drop());
 
 describe('trigram similarity', () => {
   it('lives in a schema only app_runtime can use', async () => {
+    const ns = await db.su.query(
+      `SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm'`,
+    );
+    expect(ns.rows).toEqual([{ nspname: 'extensions' }]);
     const r = await db.su.query(
       `SELECT has_schema_privilege('public', 'extensions', 'USAGE') AS pub,
               has_schema_privilege('app_runtime', 'extensions', 'USAGE') AS rt`,
@@ -134,6 +138,12 @@ describe('interface version lifecycle', () => {
       ),
     ).toBe('23514');
     await deprecate(v);
+    // A deprecation is recorded once (0021).
+    expect(
+      await sqlState(
+        db.su.query(`UPDATE interface_versions SET sunset_date = '2031-01-01' WHERE id = $1`, [v]),
+      ),
+    ).toBe('23514');
     const row = await db.su.query(
       `SELECT lifecycle_version FROM interface_versions WHERE id = $1`,
       [v],

@@ -114,6 +114,36 @@ bounded (one provider's open requests; the 300 most recent requests of a company
 `stale_dependency` now uses the version lifecycle: an active, non-candidate edge whose version is
 `retired`, or whose provider application is retired, is reported as `retired_version`.
 
+### 8. Fix round 1 (review)
+
+- **Same environment only.** Consolidation is refused (409) when the two requests need different
+  target environments. Defense in depth: when a delivery is propagated, a follower whose
+  environment is not among the delivered version's environments is not published; it stays where
+  it is with a `delivery_not_applicable` decision naming the primary.
+- **Released followers.** When a primary is cancelled, expired or rejected, each consolidated
+  request still open gets a `consolidation_released` decision and is driven on its own again: it
+  appears in the provider queue, can be scheduled and acted on (the same predicate as the
+  "consolidated into an open primary" refusal). It keeps the shared provider task it already had.
+- **Separation of duties.** `scheduled`, `consolidated`, `consolidation_released` and
+  `delivery_not_applicable` decisions count as provider-side actions: their actors cannot verify
+  the consumer side.
+- **Lifecycle concurrency.** `deprecate` and `retire` lock the version row and update with a
+  `lifecycle_version` predicate; a concurrent change answers 412 (stale version) or 409 (the guard
+  refused the transition), never 500. Migration 0021 makes the guard refuse
+  `deprecated → deprecated` (a deprecation is recorded once). Version-predicate misses in request
+  transitions, scheduling and consolidation answer 412.
+- **Late consumers.** Declaring a dependency on an already deprecated version opens its consumer
+  migration and migration task through the same path as deprecation.
+- **Grant backstop scope.** The database trigger refuses a new or newly approved grant only when
+  the interface has no unretired version in **any** environment; the API refuses per environment.
+  An environment-specific trigger was stricter than the requirement and broke arranged fixtures;
+  the API check is the precise one, the trigger the backstop.
+- **pg_trgm placement check.** `CREATE EXTENSION IF NOT EXISTS … WITH SCHEMA extensions` is a
+  silent no-op when pg_trgm already exists elsewhere. Migration 0021 fails with an explicit
+  message unless the extension's namespace is `extensions` (a migration, not a startup check, so
+  a misplaced installation stops deployment before the API runs).
+- `POST /v1/consumer-migrations/:id/status` returns the updated migration's version as ETag.
+
 ## Alternatives considered
 
 - **tsvector overlap** instead of pg_trgm: works without an extension but misses near-identical

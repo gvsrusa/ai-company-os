@@ -32,6 +32,101 @@ const stale = (v: number) =>
 /** Accepted work is done and cancelled work is withdrawn: neither keeps a task waiting. */
 const NON_BLOCKING: TaskState[] = ['accepted', 'cancelled'];
 export const RETIRE_EXCEPTION_ACTION = 'contract.retire_exception';
+const changed = (u: { numUpdatedRows: bigint }) => {
+  if (Number(u.numUpdatedRows) !== 1)
+    throw new DomainError('precondition_failed', 'The version changed concurrently. Reload.');
+};
+/** The lifecycle guard refuses a transition that a concurrent change made illegal. */
+const lifecycleConflict = (e: unknown): never => {
+  if ((e as { code?: string }).code === '23514')
+    throw new DomainError('conflict', 'The version’s lifecycle changed concurrently. Reload.');
+  throw e;
+};
+
+/**
+ * Opens a consumer migration and a migration task in the consumer's project for each active,
+ * non-candidate edge on a deprecated version (all of them, or only `edgeIds`). Used by
+ * deprecation and when a consumer declares a dependency on an already deprecated version.
+ */
+export async function openMigrations(
+  trx: Trx,
+  scope: TenantScope,
+  versionId: string,
+  edgeIds: string[] | null,
+  reason: string,
+): Promise<number> {
+  const v = await trx
+    .selectFrom('interface_versions as v')
+    .innerJoin('interfaces as i', 'i.id', 'v.interface_id')
+    .leftJoin('interface_versions as r', 'r.id', 'v.replacement_version_id')
+    .select([
+      'v.company_id',
+      'v.semantic_version',
+      'v.sunset_date',
+      'v.lifecycle',
+      'i.name as interface_name',
+      'r.semantic_version as replacement',
+    ])
+    .where('v.id', '=', versionId)
+    .executeTakeFirst();
+  if (!v || v.lifecycle !== 'deprecated') return 0;
+  let q = trx
+    .selectFrom('dependency_edges as e')
+    .innerJoin('applications as a', 'a.id', 'e.consumer_application_id')
+    .select(['e.id', 'e.consumer_application_id', 'e.environment', 'a.name', 'a.owning_project_id'])
+    .where('e.interface_version_id', '=', versionId)
+    .where('e.retired_at', 'is', null)
+    .where('e.provenance', '<>', 'inferred_candidate');
+  if (edgeIds) {
+    if (!edgeIds.length) return 0;
+    q = q.where('e.id', 'in', edgeIds);
+  }
+  const edges = await q.orderBy('a.name').execute();
+  const target = v.replacement
+    ? `${v.interface_name} ${v.replacement}`
+    : `a supported version of ${v.interface_name}`;
+  for (const e of edges) {
+    const t = await trx
+      .insertInto('tasks')
+      .values({
+        tenant_id: scope.tenantId,
+        company_id: v.company_id,
+        project_id: e.owning_project_id,
+        title: `Migrate ${e.name} off ${v.interface_name} ${v.semantic_version}`.slice(0, 300),
+        description:
+          `${v.interface_name} ${v.semantic_version} is deprecated and will be retired after ${v.sunset_date ?? 'its sunset date'}. Move ${e.name} (${e.environment}) to ${target}.\n\nReason: ${reason}`.slice(
+            0,
+            10_000,
+          ),
+        acceptance_criteria: JSON.stringify([
+          `${e.name} no longer calls ${v.interface_name} ${v.semantic_version} in ${e.environment}`,
+          `Consumer contract tests pass against ${target}`,
+        ]),
+        assignee_agent_id: null,
+        source: 'change_proposal',
+        source_ref: `interface_version:${versionId}`,
+        created_by: scope.userId,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    await trx
+      .insertInto('consumer_migrations')
+      .values({
+        tenant_id: scope.tenantId,
+        company_id: v.company_id,
+        interface_version_id: versionId,
+        edge_id: e.id,
+        consumer_application_id: e.consumer_application_id,
+        owning_project_id: e.owning_project_id,
+        migration_task_id: t.id,
+        status_reason: null,
+        exception_approval_id: null,
+        migrated_at: null,
+      })
+      .execute();
+  }
+  return edges.length;
+}
 
 /**
  * Consumers that still depend on a version: unmigrated consumer migrations plus active,
@@ -83,8 +178,8 @@ export const targetDigest = (target: unknown) =>
 export class LifecycleService {
   constructor(@Inject(DB) private readonly db: Kysely<Schema>) {}
 
-  private async version(trx: Trx, id: string) {
-    const v = await trx
+  private async version(trx: Trx, id: string, lock = false) {
+    const q = trx
       .selectFrom('interface_versions as v')
       .innerJoin('interfaces as i', 'i.id', 'v.interface_id')
       .select([
@@ -101,8 +196,9 @@ export class LifecycleService {
         'v.lifecycle_version',
         'i.name as interface_name',
       ])
-      .where('v.id', '=', id)
-      .executeTakeFirst();
+      .where('v.id', '=', id);
+    // Serializes deprecate/retire on one version: the second waits and then sees the new version.
+    const v = await (lock ? q.forUpdate('v') : q).executeTakeFirst();
     if (!v) throw notFound();
     return v;
   }
@@ -197,7 +293,7 @@ export class LifecycleService {
     input: In<typeof InterfaceVersionDeprecate>,
   ) {
     return withTenantTx(this.db, ctx.scope, async (trx) => {
-      const v = await this.version(trx, id);
+      const v = await this.version(trx, id, true);
       if (!isManager(ctx.role))
         throw new DomainError('forbidden', 'Deprecation is decided by an owner or admin.');
       if (v.lifecycle_version !== expected) throw stale(v.lifecycle_version);
@@ -235,65 +331,11 @@ export class LifecycleService {
           replacement_version_id: input.replacementVersionId ?? null,
         })
         .where('id', '=', id)
-        .executeTakeFirstOrThrow();
-      const edges = await trx
-        .selectFrom('dependency_edges as e')
-        .innerJoin('applications as a', 'a.id', 'e.consumer_application_id')
-        .select([
-          'e.id',
-          'e.consumer_application_id',
-          'e.environment',
-          'a.name',
-          'a.owning_project_id',
-        ])
-        .where('e.interface_version_id', '=', id)
-        .where('e.retired_at', 'is', null)
-        .where('e.provenance', '<>', 'inferred_candidate')
-        .orderBy('a.name')
-        .execute();
-      const target = replacement
-        ? `${v.interface_name} ${replacement.semantic_version}`
-        : `a supported version of ${v.interface_name}`;
-      for (const e of edges) {
-        const t = await trx
-          .insertInto('tasks')
-          .values({
-            tenant_id: ctx.scope.tenantId,
-            company_id: v.company_id,
-            project_id: e.owning_project_id,
-            title: `Migrate ${e.name} off ${v.interface_name} ${v.semantic_version}`.slice(0, 300),
-            description:
-              `${v.interface_name} ${v.semantic_version} is deprecated and will be retired after ${input.sunsetDate}. Move ${e.name} (${e.environment}) to ${target}.\n\nReason: ${input.reason}`.slice(
-                0,
-                10_000,
-              ),
-            acceptance_criteria: JSON.stringify([
-              `${e.name} no longer calls ${v.interface_name} ${v.semantic_version} in ${e.environment}`,
-              `Consumer contract tests pass against ${target}`,
-            ]),
-            assignee_agent_id: null,
-            source: 'change_proposal',
-            source_ref: `interface_version:${id}`,
-            created_by: ctx.scope.userId,
-          })
-          .returning('id')
-          .executeTakeFirstOrThrow();
-        await trx
-          .insertInto('consumer_migrations')
-          .values({
-            tenant_id: ctx.scope.tenantId,
-            company_id: v.company_id,
-            interface_version_id: id,
-            edge_id: e.id,
-            consumer_application_id: e.consumer_application_id,
-            owning_project_id: e.owning_project_id,
-            migration_task_id: t.id,
-            status_reason: null,
-            exception_approval_id: null,
-            migrated_at: null,
-          })
-          .execute();
-      }
+        .where('lifecycle_version', '=', expected)
+        .executeTakeFirst()
+        .then(changed)
+        .catch(lifecycleConflict);
+      const migrations = await openMigrations(trx, ctx.scope, id, null, input.reason);
       await this.audit(
         trx,
         ctx,
@@ -303,7 +345,7 @@ export class LifecycleService {
         {
           sunsetDate: input.sunsetDate,
           replacementVersionId: input.replacementVersionId ?? null,
-          migrations: edges.length,
+          migrations,
           reason: input.reason,
         },
         'InterfaceVersionDeprecated',
@@ -362,7 +404,8 @@ export class LifecycleService {
         })
         .where('id', '=', id)
         .where('version', '=', m.version)
-        .executeTakeFirstOrThrow();
+        .executeTakeFirst()
+        .then(changed);
       if (input.status === 'migrated')
         await trx
           .updateTable('dependency_edges')
@@ -386,7 +429,7 @@ export class LifecycleService {
   // ------------------------------------------------------------------ retire (CAP-015)
   async retire(ctx: Ctx, id: string, expected: number, reason: string) {
     return withTenantTx(this.db, ctx.scope, async (trx) => {
-      const v = await this.version(trx, id);
+      const v = await this.version(trx, id, true);
       if (!isManager(ctx.role))
         throw new DomainError('forbidden', 'Retirement is decided by an owner or admin.');
       if (v.lifecycle_version !== expected) throw stale(v.lifecycle_version);
@@ -420,7 +463,10 @@ export class LifecycleService {
         .updateTable('interface_versions')
         .set({ lifecycle: 'retired', retired_at: new Date() })
         .where('id', '=', id)
-        .executeTakeFirstOrThrow();
+        .where('lifecycle_version', '=', expected)
+        .executeTakeFirst()
+        .then(changed)
+        .catch(lifecycleConflict);
       await this.audit(
         trx,
         ctx,
@@ -566,7 +612,8 @@ export class LifecycleService {
         })
         .where('id', '=', proposalId)
         .where('version', '=', p.version)
-        .executeTakeFirstOrThrow();
+        .executeTakeFirst()
+        .then(changed);
       const moved: string[] = [];
       const waiting: string[] = [];
       for (const c of p.known_consumers) {

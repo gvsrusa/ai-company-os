@@ -194,13 +194,22 @@ export class PortfolioController {
   @Post('consumer-migrations/:migrationId/status')
   @HttpCode(200)
   @RequireAction('catalog.write')
-  migrationStatus(@Req() req: AppRequest, @Param('migrationId') id: string, @Body() raw: unknown) {
-    return this.lifecycle.updateMigration(
+  async migrationStatus(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('migrationId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const migrationId = uuidParam('migrationId', id);
+    const v = await this.lifecycle.updateMigration(
       this.ctx(req),
-      uuidParam('migrationId', id),
+      migrationId,
       expectedVersion(req.header('if-match')),
       parse(ConsumerMigrationUpdate, raw),
     );
+    // The ETag is the updated migration's version (If-Match for its next change).
+    const m = v.migrations.find((x) => x.id === migrationId);
+    return m ? this.etag(res, v, m.version) : v;
   }
 
   // ------------------------------------------------------------ LIF-008

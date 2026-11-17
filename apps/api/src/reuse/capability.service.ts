@@ -34,6 +34,10 @@ export interface Ctx {
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 const isManager = (r: Role) => r === 'owner' || r === 'admin';
+const changedConcurrently = () =>
+  new DomainError('precondition_failed', 'The request changed concurrently. Reload and retry.');
+/** A primary in one of these states no longer drives its consolidated requests (ADR-0039). */
+const RELEASING_STATES: CapabilityState[] = ['cancelled', 'expired', 'rejected'];
 
 /** Requests that no longer take provider work or comparisons. */
 export const CLOSED_CAPABILITY_STATES: CapabilityState[] = [
@@ -72,6 +76,8 @@ const STEP_KIND: Partial<Record<CapabilityState, string>> = {
 /** Where the primary moved to and what consolidated requests take with them. */
 interface Follow {
   to: CapabilityState;
+  /** The primary request these steps come from. */
+  primaryId: string;
   reason: string;
   primaryTitle: string;
   providerTaskId?: string | null;
@@ -224,7 +230,10 @@ export class CapabilityService {
       .set({ state: to, ...(extra as object) })
       .where('id', '=', r.id)
       .where('version', '=', r.version)
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst()
+      .then((u) => {
+        if (Number(u.numUpdatedRows) !== 1) throw changedConcurrently();
+      });
     await trx
       .insertInto('capability_decisions')
       .values({
@@ -510,7 +519,7 @@ export class CapabilityService {
         throw new DomainError('forbidden', 'Only the requester can answer a clarification.');
       }
       if (providerSide) await this.assertNotFollowing(trx, r);
-      let follow: Omit<Follow, 'reason' | 'primaryTitle'> | null = null;
+      let follow: Omit<Follow, 'reason' | 'primaryTitle' | 'primaryId'> | null = null;
       const go = (
         to: CapabilityState,
         kind: string,
@@ -605,6 +614,13 @@ export class CapabilityService {
             reason: input.reason,
             primaryTitle: r.title,
           });
+        // A cancelled or rejected primary releases whatever could not follow it.
+        if (
+          input.action === 'cancel' ||
+          input.action === 'reject' ||
+          input.action === 'alternative'
+        )
+          await this.releaseFollowers(trx, ctx, r, input.reason);
       } catch (e) {
         if (e instanceof Error && 'code' in e && (e as { code?: string }).code === '23514')
           throw new DomainError(
@@ -779,6 +795,10 @@ export class CapabilityService {
           'provider_review',
           'provider_rework',
           'published',
+          'scheduled',
+          'consolidated',
+          'consolidation_released',
+          'delivery_not_applicable',
         ])
         .execute();
       if (
@@ -938,17 +958,94 @@ export class CapabilityService {
    * A request consolidated into a primary that is still open is driven by the primary: the
    * provider acts there, once, for every consolidated request.
    */
-  private async assertNotFollowing(trx: Trx, r: Selectable<CapabilityRequestsTable>) {
-    if (!r.consolidated_into_id) return;
+  private async following(
+    trx: Trx,
+    r: Pick<Selectable<CapabilityRequestsTable>, 'consolidated_into_id'>,
+  ) {
+    if (!r.consolidated_into_id) return null;
     const p = await trx
       .selectFrom('capability_requests')
       .select(['id', 'title', 'state'])
       .where('id', '=', r.consolidated_into_id)
       .executeTakeFirst();
-    if (p && p.state !== 'cancelled' && p.state !== 'expired')
+    return p && !RELEASING_STATES.includes(p.state) ? p : null;
+  }
+
+  private async assertNotFollowing(trx: Trx, r: Selectable<CapabilityRequestsTable>) {
+    const p = await this.following(trx, r);
+    if (p)
       throw new DomainError(
         'conflict',
         `This request is consolidated into "${p.title}" (${p.id}); the provider acts on that request.`,
+      );
+  }
+
+  /** Appends a decision that changes no state (from = to). */
+  private async note(
+    trx: Trx,
+    ctx: Ctx,
+    r: Pick<Selectable<CapabilityRequestsTable>, 'id' | 'company_id' | 'state'>,
+    kind: 'consolidation_released' | 'delivery_not_applicable',
+    reason: string,
+    relatedId: string,
+  ) {
+    await trx
+      .insertInto('capability_decisions')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: r.company_id,
+        request_id: r.id,
+        kind,
+        actor_id: ctx.scope.userId,
+        reason: reason.slice(0, 2000),
+        from_state: r.state,
+        to_state: r.state,
+        evidence_id: null,
+        related_request_id: relatedId,
+      })
+      .execute();
+    await recordChange(trx, {
+      tenantId: ctx.scope.tenantId,
+      actorId: ctx.scope.userId,
+      correlationId: ctx.correlationId,
+      action: `capability_request.${kind}`,
+      resourceType: 'capability_request',
+      resourceId: r.id,
+      metadata: { primaryRequestId: relatedId, reason },
+      event: {
+        type: 'CapabilityRequestChanged',
+        version: 1,
+        payload: { requestId: r.id, kind, primaryRequestId: relatedId },
+      },
+    });
+  }
+
+  /**
+   * The primary was cancelled, expired or rejected: every consolidated request still open is
+   * driven on its own again (queue, scheduling, provider actions), with the release on record.
+   */
+  private async releaseFollowers(
+    trx: Trx,
+    ctx: Ctx,
+    primary: Pick<Selectable<CapabilityRequestsTable>, 'id' | 'title'>,
+    reason: string,
+  ) {
+    const now = await this.row(trx, primary.id);
+    if (!now || !RELEASING_STATES.includes(now.state)) return;
+    const children = await trx
+      .selectFrom('capability_requests')
+      .selectAll()
+      .where('consolidated_into_id', '=', primary.id)
+      .where('state', 'not in', CLOSED_CAPABILITY_STATES)
+      .execute();
+    for (const c of children)
+      await this.note(
+        trx,
+        ctx,
+        c,
+        'consolidation_released',
+        `The primary request "${primary.title}" is ${now.state}; this request is handled on its own again. ${reason}`,
+        primary.id,
       );
   }
 
@@ -956,7 +1053,7 @@ export class CapabilityService {
     trx: Trx,
     ctx: Ctx,
     primary: Pick<Selectable<CapabilityRequestsTable>, 'id'>,
-    f: Follow,
+    f: Omit<Follow, 'primaryId'>,
   ) {
     const children = await trx
       .selectFrom('capability_requests')
@@ -964,7 +1061,7 @@ export class CapabilityService {
       .where('consolidated_into_id', '=', primary.id)
       .orderBy('created_at')
       .execute();
-    for (const c of children) await this.follow(trx, ctx, c.id, f);
+    for (const c of children) await this.follow(trx, ctx, c.id, { ...f, primaryId: primary.id });
   }
 
   /**
@@ -1010,6 +1107,23 @@ export class CapabilityService {
       }
       if (next === 'published') {
         if (!f.deliveredVersionId) return;
+        // Defense in depth: a delivery counts only where the version is published.
+        const v = await trx
+          .selectFrom('interface_versions')
+          .select(['environments', 'semantic_version'])
+          .where('id', '=', f.deliveredVersionId)
+          .executeTakeFirst();
+        if (!v || !v.environments.includes(c.target_environment)) {
+          await this.note(
+            trx,
+            ctx,
+            c,
+            'delivery_not_applicable',
+            `The shared delivery (${v?.semantic_version ?? 'unknown version'}) is not published for ${c.target_environment}; this request stays unpublished.`,
+            f.primaryId,
+          );
+          return;
+        }
         extra.delivered_version_id = f.deliveredVersionId;
       }
       await this.move(
@@ -1101,12 +1215,19 @@ export class CapabilityService {
           'conflict',
           `The primary request is ${b.state.replace(/_/g, ' ')}; consolidate into a request the provider is still working on.`,
         );
-      await trx
+      // One delivery serves both only if both need it in the same environment.
+      if (a.target_environment !== b.target_environment)
+        throw new DomainError(
+          'conflict',
+          `This request needs ${a.target_environment} and the primary needs ${b.target_environment}; one delivery cannot serve both.`,
+        );
+      const u = await trx
         .updateTable('capability_requests')
         .set({ consolidated_into_id: b.id })
         .where('id', '=', a.id)
         .where('version', '=', a.version)
-        .executeTakeFirstOrThrow();
+        .executeTakeFirst();
+      if (Number(u.numUpdatedRows) !== 1) throw changedConcurrently();
       for (const [self, other] of [
         [a, b],
         [b, a],
@@ -1141,6 +1262,7 @@ export class CapabilityService {
         },
       });
       await this.follow(trx, ctx, a.id, {
+        primaryId: b.id,
         to: b.state,
         reason: input.reason,
         primaryTitle: b.title,
@@ -1165,7 +1287,7 @@ export class CapabilityService {
           'forbidden',
           'Scheduling is a provider decision made by an owner or admin who did not request it.',
         );
-      if (r.consolidated_into_id)
+      if (await this.following(trx, r))
         throw new DomainError(
           'conflict',
           'This request is consolidated; schedule its primary request instead.',
@@ -1184,7 +1306,10 @@ export class CapabilityService {
         })
         .where('id', '=', id)
         .where('version', '=', r.version)
-        .executeTakeFirstOrThrow();
+        .executeTakeFirst()
+        .then((u) => {
+          if (Number(u.numUpdatedRows) !== 1) throw changedConcurrently();
+        });
       await trx
         .insertInto('capability_decisions')
         .values({
@@ -1248,7 +1373,19 @@ export class CapabilityService {
         .selectFrom('capability_requests')
         .selectAll()
         .where('provider_project_id', '=', projectId)
-        .where('consolidated_into_id', 'is', null)
+        // Primaries, and consolidated requests whose primary was cancelled, expired or rejected.
+        .where((eb) =>
+          eb.or([
+            eb('consolidated_into_id', 'is', null),
+            eb.exists(
+              eb
+                .selectFrom('capability_requests as p')
+                .select('p.id')
+                .whereRef('p.id', '=', 'capability_requests.consolidated_into_id')
+                .where('p.state', 'in', RELEASING_STATES),
+            ),
+          ]),
+        )
         .where('state', 'in', PROVIDER_OPEN_STATES)
         .orderBy(sql`provider_priority ASC NULLS LAST`)
         .orderBy(sql`scheduled_for ASC NULLS LAST`)

@@ -79,9 +79,9 @@ versions, dependencies, repositories' recorded identity are untouched):
   accepted (400 otherwise): published contracts are JSON and no YAML parser is a dependency.
 - Applications change lifecycle with `PATCH /v1/applications/:id {lifecycleState}` (If-Match),
   forward only — planned → development → live → deprecated → retired; retired is terminal — in
-  the API (409) and in a database trigger. Interface versions have no lifecycle of their own yet (CAP-015 adds `active | deprecated |
-retired` with consumer migration); until then a version is retired when its provider
-  application is.
+  the API (409) and in a database trigger. Interface versions have their own lifecycle since ADR-0039
+  (`active | deprecated | retired`); a dependency is stale when its version is retired or its
+  provider application is.
 - One open finding per (kind, subject) (partial unique index). Each finding has a fingerprint of
   what identifies the discrepancy (version + canonical source digest + reason, so reformatting a
   file is not a new discrepancy; reason; reason + version; grant). A run refreshes `last_seen_at` of a finding seen again (no new version), resolves as

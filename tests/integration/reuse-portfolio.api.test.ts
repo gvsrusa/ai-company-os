@@ -449,6 +449,126 @@ describe('provider scheduling and queue (CAP-013)', () => {
   });
 });
 
+describe('consolidation edge cases (review fix round 1)', () => {
+  const ev = async () =>
+    (await db.su.query(`SELECT id FROM evidence_records WHERE subject_id = $1`, [p.ordersV1]))
+      .rows[0].id as string;
+  const consolidate = async (id: string, into: string, who: ApiClient = alice) =>
+    who.post(
+      `/v1/capability-requests/${id}/consolidate`,
+      { intoRequestId: into, reason: 'one piece of work' },
+      ifm((await getCr(id)).version),
+    );
+  const deliver = async (id: string) =>
+    alice
+      .post(
+        `/v1/capability-requests/${id}/delivery`,
+        { interfaceVersionId: p.ordersV1, providerEvidenceIds: [await ev()], reason: 'Published' },
+        ifm((await getCr(id)).version),
+      )
+      .expect(200);
+
+  it('refuses to consolidate requests for different environments; a mismatched follower stays unpublished', async () => {
+    const primary = await request(
+      dave,
+      refundBody({ title: 'Loyalty points', requestedOutcome: 'Show loyalty points per order.' }),
+    );
+    const prod = await request(
+      dave,
+      refundBody({
+        title: 'Loyalty points in production',
+        requestedOutcome: 'Show loyalty points per order in production.',
+        targetEnvironment: 'production',
+      }),
+    );
+    const r = await consolidate(prod.id, primary.id);
+    expect(r.status).toBe(409);
+    expect(r.body.detail).toMatch(/one delivery cannot serve both/);
+    // Defense in depth: a follower whose environment no longer matches is never published.
+    const follower = await request(
+      dave,
+      refundBody({ title: 'Loyalty totals', requestedOutcome: 'Total loyalty points per order.' }),
+    );
+    expect((await consolidate(follower.id, primary.id)).status).toBe(200);
+    await db.su.query(
+      `UPDATE capability_requests SET target_environment = 'production' WHERE id = $1`,
+      [follower.id],
+    );
+    for (const step of ['triage', 'accept', 'start', 'submit_review']) await act(primary.id, step);
+    await deliver(primary.id);
+    expect((await getCr(primary.id)).state).toBe('published');
+    const f = await getCr(follower.id);
+    expect(f.state).toBe('provider_review');
+    expect(f.deliveredVersionId).toBeNull();
+    expect(f.decisions.at(-1)).toMatchObject({
+      kind: 'delivery_not_applicable',
+      relatedRequestId: primary.id,
+    });
+  });
+
+  it('a cancelled primary releases its followers; consolidators and schedulers cannot verify', async () => {
+    const primary = await request(
+      dave,
+      refundBody({ title: 'Tax breakdown', requestedOutcome: 'Return tax lines on each order.' }),
+    );
+    const follower = await request(
+      dave,
+      refundBody({ title: 'Tax lines', requestedOutcome: 'Order tax lines for invoicing.' }),
+    );
+    // carol (admin) requested neither: she consolidates.
+    expect((await consolidate(follower.id, primary.id, carol)).status).toBe(200);
+    const sched = (who: ApiClient, id: string, version: number) =>
+      who.post(
+        `/v1/capability-requests/${id}/schedule`,
+        { providerPriority: 2, reason: 'plan' },
+        ifm(version),
+      );
+    await sched(alice, follower.id, (await getCr(follower.id)).version).expect(409);
+    await act(primary.id, 'cancel', dave);
+    const released = await getCr(follower.id);
+    expect(released.state).toBe('submitted');
+    expect(released.decisions.at(-1)).toMatchObject({
+      kind: 'consolidation_released',
+      relatedRequestId: primary.id,
+    });
+    const q = CapabilityQueue.parse(
+      (await alice.get(`/v1/projects/${p.commerceProject}/capability-queue`, h).expect(200)).body,
+    );
+    expect(q.items.map((i) => i.requestId)).toContain(follower.id);
+    expect(q.items.map((i) => i.requestId)).not.toContain(primary.id);
+    await sched(alice, follower.id, released.version).expect(200);
+    // The provider now acts on it directly, through delivery.
+    for (const step of ['triage', 'accept', 'start', 'submit_review']) await act(follower.id, step);
+    await deliver(follower.id);
+    const verify = async (who: ApiClient) =>
+      who.post(
+        `/v1/capability-requests/${follower.id}/verification`,
+        {
+          result: 'passed',
+          reason: 'consumer tests',
+          evidence: { origin: 'ci:contract-tests', summary: {} },
+        },
+        ifm((await getCr(follower.id)).version),
+      );
+    expect((await verify(carol)).status).toBe(403); // consolidated it
+    expect((await verify(dave)).status).toBe(200);
+  });
+
+  it('a stale version predicate answers 412, never 500', async () => {
+    const r = await request(
+      dave,
+      refundBody({ title: 'Currency rates', requestedOutcome: 'Expose the FX rate used.' }),
+    );
+    await alice
+      .post(
+        `/v1/capability-requests/${r.id}/schedule`,
+        { providerPriority: 3, reason: 'x' },
+        ifm(r.version + 5),
+      )
+      .expect(412);
+  });
+});
+
 describe('reuse candidates and proposals (CAP-014)', () => {
   it('groups three or more similar requests that reach two or more providers', async () => {
     const r7 = await request(
@@ -889,6 +1009,84 @@ describe('multi-stage deprecation (CAP-015)', () => {
         [p.analyticsApp, iface],
       ),
     ).rejects.toThrow(/no unretired version/);
+  });
+});
+
+describe('deprecated versions keep their migration list complete', () => {
+  it('a consumer declared after deprecation gets its migration and task', async () => {
+    const iface = (
+      await ok(
+        alice.post(
+          `/v1/applications/${p.commerceApp}/interfaces`,
+          { slug: 'payouts', name: 'Payouts' },
+          h,
+        ),
+        201,
+      )
+    ).id as string;
+    const v = (
+      await ok(
+        alice.post(
+          `/v1/interfaces/${iface}/versions`,
+          {
+            semanticVersion: '1.0.0',
+            environments: ['staging'],
+            requiredScopes: [],
+            contract: ordersV1(),
+          },
+          h,
+        ),
+        201,
+      )
+    ).id as string;
+    const d = await deprecation(v);
+    const dep = await alice
+      .post(
+        `/v1/interface-versions/${v}/deprecate`,
+        { sunsetDate: sunset, reason: 'moving to orders' },
+        ifm(d.lifecycleVersion),
+      )
+      .expect(200);
+    expect(dep.headers.etag).toBe(`"${d.lifecycleVersion + 1}"`);
+    // Deprecating twice: 409 with the current version, 412 with the old one.
+    await alice
+      .post(
+        `/v1/interface-versions/${v}/deprecate`,
+        { sunsetDate: sunset, reason: 'again' },
+        ifm(d.lifecycleVersion + 1),
+      )
+      .expect(409);
+    await alice
+      .post(
+        `/v1/interface-versions/${v}/deprecate`,
+        { sunsetDate: sunset, reason: 'again' },
+        ifm(d.lifecycleVersion),
+      )
+      .expect(412);
+    await alice
+      .post(
+        `/v1/applications/${p.analyticsApp}/dependencies`,
+        { interfaceVersionId: v, environment: 'staging' },
+        h,
+      )
+      .expect(201);
+    const after = await deprecation(v);
+    expect(after.migrations).toHaveLength(1);
+    expect(after.migrations[0]).toMatchObject({
+      consumerApplicationId: p.analyticsApp,
+      owningProjectId: p.analyticsProject,
+      status: 'pending',
+    });
+    expect(await taskState(after.migrations[0]!.migrationTaskId)).toBe('proposed');
+    const m = after.migrations[0]!;
+    const st = await dave
+      .post(
+        `/v1/consumer-migrations/${m.id}/status`,
+        { status: 'in_progress', reason: 'started' },
+        ifm(m.version),
+      )
+      .expect(200);
+    expect(st.headers.etag).toBe(`"${m.version + 1}"`);
   });
 });
 

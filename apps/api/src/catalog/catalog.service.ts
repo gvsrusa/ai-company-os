@@ -37,6 +37,7 @@ import { recordChange } from '../audit/record.js';
 import { assertActiveMember, cycle } from '../common/members.js';
 import { ImpactService } from '../reuse/impact.service.js';
 import { CapabilityService } from '../reuse/capability.service.js';
+import { openMigrations } from '../reuse/lifecycle.service.js';
 import { AssetGraphService } from '../knowledge/asset-graph.service.js';
 import { KnowledgeIngestService } from '../knowledge/knowledge-ingest.service.js';
 import type { CursorCodec } from '../common/cursor.js';
@@ -1079,6 +1080,15 @@ export class CatalogService {
           .executeTakeFirstOrThrow(),
       'This dependency is already recorded.',
     );
+    // CAP-015: a new consumer of a deprecated version gets its migration right away.
+    if (v.lifecycle === 'deprecated')
+      await openMigrations(
+        trx,
+        ctx.scope,
+        v.id,
+        [edge.id],
+        'The dependency was declared after the version was deprecated.',
+      );
     // Declared consumption of any version is consumption of the interface (KNW-004).
     await this.assets.derive(trx, ctx, {
       companyId: consumer.company_id,
