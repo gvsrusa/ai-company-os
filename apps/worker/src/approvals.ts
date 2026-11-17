@@ -1,9 +1,9 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import type { Transaction } from 'kysely';
 import type { WorkEnvelope } from '@aicos/agent-runtime';
 import type { DB } from '@aicos/database';
 import { canonicalJson, DEFAULT_APPROVAL_POLICY, DEFAULT_POLICY_VERSION } from '@aicos/domain';
-import { ToolInputError } from './coding.js';
+import { correlationOf, ToolInputError } from './coding.js';
 
 type Trx = Transaction<DB>;
 
@@ -16,7 +16,7 @@ type Trx = Transaction<DB>;
 export async function requestPullRequestMerge(
   trx: Trx,
   env: WorkEnvelope,
-  run: { company_id: string; task_id: string; agent_id: string },
+  run: { company_id: string; task_id: string; agent_id: string; correlation_id: string | null },
   args: Record<string, unknown>,
 ): Promise<{ data: unknown; event: Record<string, unknown> }> {
   const number = args.pullRequestNumber;
@@ -86,7 +86,7 @@ export async function requestPullRequestMerge(
 export async function recordApprovalRequest(
   trx: Trx,
   env: WorkEnvelope,
-  run: { company_id: string; agent_id: string },
+  run: { company_id: string; agent_id: string; correlation_id: string | null },
   req: {
     action: string;
     target: Record<string, unknown>;
@@ -136,7 +136,7 @@ export async function recordApprovalRequest(
         action: 'approval_request.expired',
         resource_type: 'approval_request',
         resource_id: l.id,
-        correlation_id: randomUUID(),
+        correlation_id: correlationOf(run),
         event_metadata: JSON.stringify({
           expiresAt: l.expires_at.toISOString(),
           closedBy: 'new request for the same target',
@@ -174,7 +174,7 @@ export async function recordApprovalRequest(
     .returning(['id', 'status', 'expires_at', 'required_approvals'])
     .executeTakeFirst();
   if (!row) throw new ToolInputError(req.duplicate);
-  const correlationId = randomUUID();
+  const correlationId = correlationOf(run);
   await trx
     .insertInto('audit_events')
     .values({

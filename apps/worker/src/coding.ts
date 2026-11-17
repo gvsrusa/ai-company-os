@@ -82,6 +82,14 @@ export async function codingTarget(
   };
 }
 
+/**
+ * The correlation id a run's records carry (NFR-011): the X-Request-Id of the request that queued
+ * the run, so audit and outbox events of the run join the request that started it. Runs queued
+ * before migration 0027 have none; their records get a fresh id, as before.
+ */
+export const correlationOf = (run: { correlation_id: string | null }): string =>
+  run.correlation_id ?? randomUUID();
+
 export function repoService(target: CodingTarget): { gh: RepositoryService; token: string } {
   try {
     const token = resolveTenantSecret(target.credentialRef, target.tenantId);
@@ -303,10 +311,50 @@ export async function runTests(trx: Trx, env: WorkEnvelope, companyId: string) {
  * — as a draft when tests fail — and records the PR, evidence and event. Returns null when the
  * agent changed nothing.
  */
+/**
+ * Provider side of publishing (NFR-003): idempotent per branch, so an activity retried after a
+ * lost acknowledgement (the provider created the branch or the pull request but the answer never
+ * arrived, or the database transaction that records it rolled back) reuses what exists instead of
+ * creating a second pull request. The branch is per run; `commitToNewBranch` reuses an existing
+ * branch's commit, and an existing pull request for the branch is found before one is opened.
+ */
+export async function ensurePullRequest(
+  gh: RepositoryService,
+  owner: string,
+  name: string,
+  input: {
+    branch: string;
+    baseSha: string;
+    base: string;
+    commitMessage: string;
+    changes: { path: string; content: string }[];
+    title: string;
+    body: string;
+  },
+) {
+  const commit = await gh.commitToNewBranch(
+    owner,
+    name,
+    input.branch,
+    input.baseSha,
+    input.commitMessage,
+    input.changes,
+  );
+  const pr =
+    (await gh.findPullRequest(owner, name, input.branch)) ??
+    (await gh.openPullRequest(owner, name, {
+      head: input.branch,
+      base: input.base,
+      title: input.title,
+      body: input.body,
+    }));
+  return { commit, pr };
+}
+
 export async function publishChanges(
   trx: Trx,
   env: WorkEnvelope,
-  run: { company_id: string; task_id: string; agent_id: string },
+  run: { company_id: string; task_id: string; agent_id: string; correlation_id: string | null },
   target: CodingTarget,
   taskTitle: string,
   seq: number,
@@ -357,27 +405,15 @@ export async function publishChanges(
     timedOut: tests.timedOut,
     logSha256: tests.sha256,
   });
-  const commit = await gh
-    .commitToNewBranch(
-      target.owner,
-      target.name,
-      branch,
-      baseSha,
-      text.commitMessage,
-      [...finalContent].map(([path, content]) => ({ path, content })),
-    )
-    .catch(providerFailure);
-  const body = redact(text.body, [token]);
-  const pr =
-    (await gh.findPullRequest(target.owner, target.name, branch).catch(providerFailure)) ??
-    (await gh
-      .openPullRequest(target.owner, target.name, {
-        head: branch,
-        base: defaultBranch,
-        title: text.title,
-        body,
-      })
-      .catch(providerFailure));
+  const { commit, pr } = await ensurePullRequest(gh, target.owner, target.name, {
+    branch,
+    baseSha,
+    base: defaultBranch,
+    commitMessage: text.commitMessage,
+    changes: [...finalContent].map(([path, content]) => ({ path, content })),
+    title: text.title,
+    body: redact(text.body, [token]),
+  }).catch(providerFailure);
   const prRow = await trx
     .insertInto('pull_requests')
     .values({
@@ -441,7 +477,7 @@ export async function publishChanges(
     headSha: commit.sha,
     branch,
     testsPassed: tests.passed,
-    correlationId: randomUUID(),
+    correlationId: correlationOf(run),
   });
   return { url: pr.url, number: pr.number, draft: !tests.passed, testsPassed: tests.passed };
 }

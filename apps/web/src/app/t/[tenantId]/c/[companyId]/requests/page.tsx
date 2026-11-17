@@ -9,6 +9,10 @@ import {
   ReuseProposalList,
 } from '@aicos/contracts';
 import { label as cap, when } from '@/components/chrome';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Capability requests' };
 
 const label = (s: string) => cap(s.replace(/_/g, ' '));
 import { CompanyNav } from '@/components/catalog-bits';

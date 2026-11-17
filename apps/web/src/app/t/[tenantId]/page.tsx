@@ -8,6 +8,10 @@ import { inviteAction } from '@/app/people-actions';
 import { setDesignRolesAction } from '@/app/design-actions';
 import { api } from '@/server/api';
 import { canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Companies' };
 
 const DESIGN_ROLE: Record<string, string> = {
   creative_director: 'Creative director',

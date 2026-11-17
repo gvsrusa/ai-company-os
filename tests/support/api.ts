@@ -1,7 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import type { Server } from 'node:http';
-import { createApp, createLogger, defaultDeps } from '../../apps/api/src/app.js';
+import { createApp, createLogger, defaultDeps, type AppDeps } from '../../apps/api/src/app.js';
 import { loadEnv } from '../../apps/api/src/config/env.js';
 import type { GitHubClientFactory } from '../../apps/api/src/engineering/engineering.service.js';
 import { OIDC } from './env.js';
@@ -36,6 +36,8 @@ export async function tokenFor(user: TestUser): Promise<string> {
 export interface TestApi {
   app: INestApplication;
   server: Server;
+  /** The dependencies the app was built with (database pool, request metrics). */
+  deps: AppDeps;
   as(user: TestUser): Promise<ApiClient>;
   anon: ApiClient;
   close(): Promise<void>;
@@ -102,6 +104,7 @@ export async function startApi(
   return {
     app,
     server,
+    deps,
     anon: client(server),
     as: async (user) => client(server, await tokenFor(user)),
     async close() {

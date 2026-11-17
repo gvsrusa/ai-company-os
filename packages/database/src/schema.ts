@@ -407,6 +407,8 @@ export interface AgentRunsTable {
   output: string | null;
   failure_reason: string | null;
   initiated_by: string;
+  /** X-Request-Id of the request that queued the run (0027); null on earlier runs. */
+  correlation_id: ColumnType<string | null, string | null | undefined, never>;
   cancel_requested_at: Date | null;
   created_at: CreatedAt;
   started_at: Date | null;
@@ -1201,6 +1203,8 @@ export interface ApprovalRequestsTable {
   executed_at: Date | null;
   execution_result: ColumnType<Record<string, unknown> | null, never, string | null>;
   error: string | null;
+  /** The asking request's correlation id; a run's request carries the run's (0027 trigger). */
+  correlation_id: ColumnType<string | null, string | null | undefined, never>;
   version: Generated<number>;
   created_at: CreatedAt;
   updated_at: Generated<Date>;

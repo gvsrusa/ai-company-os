@@ -145,7 +145,7 @@ function asToolError(e: unknown, secrets: (string | null)[]): never {
 export async function runIntegrationTool(
   trx: Trx,
   env: WorkEnvelope,
-  run: { company_id: string; agent_id: string },
+  run: { company_id: string; agent_id: string; correlation_id: string | null },
   tool: IntegrationTool,
   args: Record<string, unknown>,
   loopbackFlag: boolean,

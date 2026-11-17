@@ -6,6 +6,10 @@ import { personLabel } from '@/components/person';
 import { decideApprovalAction, executeApprovalAction } from '@/app/approval-actions';
 import { api } from '@/server/api';
 import { loadPeople, must } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Approval request' };
 
 export const dynamic = 'force-dynamic';
 

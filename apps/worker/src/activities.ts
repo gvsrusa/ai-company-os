@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { Context } from '@temporalio/activity';
 import { ApplicationFailure } from '@temporalio/common';
@@ -50,6 +49,7 @@ import {
 import type { ModelRegistry } from './models.js';
 import {
   codingTarget,
+  correlationOf,
   prepareWorkspace,
   publishChanges,
   recordedWrites,
@@ -1264,7 +1264,7 @@ export function createActivities(deps: Deps) {
           branch: plan.branch,
           testsPassed: passed,
           workerPool: true,
-          correlationId: randomUUID(),
+          correlationId: correlationOf(run),
         });
         return { url: pub.pr.url, number: pub.pr.number, testsPassed: passed };
       });
@@ -1344,11 +1344,11 @@ export function createActivities(deps: Deps) {
               actor_id: run.agent_id,
               reason: `run ${input.outcome.replace('_', ' ')}`,
               run_id: run.id,
-              correlation_id: randomUUID(),
+              correlation_id: correlationOf(run),
             })
             .execute();
         }
-        const correlation = randomUUID();
+        const correlation = correlationOf(run);
         await trx
           .insertInto('audit_events')
           .values({

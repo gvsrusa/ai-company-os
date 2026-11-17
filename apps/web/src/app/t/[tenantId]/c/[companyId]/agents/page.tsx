@@ -7,6 +7,10 @@ import { SLUG_HELP, SLUG_PATTERN } from '@/components/fields';
 import { createAgentAction, createEndpointAction, savePolicyAction } from '@/app/runtime-actions';
 import { api } from '@/server/api';
 import { canManageCompanies, loadTenant, must } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'AI employees' };
 
 export const dynamic = 'force-dynamic';
 

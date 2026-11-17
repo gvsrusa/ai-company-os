@@ -169,6 +169,8 @@ export const ApprovalRequest = z
     requestedBy: z.object({ type: z.enum(['human', 'agent']), id: Uuid }).strict(),
     /** Set when an agent asked; the person who started that run may not decide. */
     runId: Uuid.nullable(),
+    /** The asking request's X-Request-Id; for an agent's request, its run's (NFR-011). */
+    correlationId: Uuid.nullable(),
     reason: z.string(),
     evidenceIds: z.array(Uuid),
     status: ApprovalStatus,

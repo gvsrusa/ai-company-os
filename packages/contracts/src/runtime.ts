@@ -290,6 +290,8 @@ export const AgentRun = z
     output: z.string().nullable(),
     failureReason: z.string().nullable(),
     initiatedBy: Uuid,
+    /** X-Request-Id of the request that queued the run (NFR-011); null on earlier runs. */
+    correlationId: Uuid.nullable(),
     cancelRequestedAt: Timestamp.nullable(),
     createdAt: Timestamp,
     startedAt: Timestamp.nullable(),

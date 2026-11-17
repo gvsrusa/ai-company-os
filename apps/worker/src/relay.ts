@@ -12,7 +12,7 @@ import {
   signEvent,
   subscriptionNetPolicy,
 } from '@aicos/integrations';
-import { withServiceTx, type DB, type TenantScope } from '@aicos/database';
+import { heartbeat, withServiceTx, type DB, type TenantScope } from '@aicos/database';
 
 /**
  * Outbox relay (PRD INT-012, ADR-0036). Runs in the platform worker process as a loop.
@@ -63,6 +63,10 @@ export function createOutboxRelay(opts: RelayOptions) {
   const lease = opts.leaseSeconds ?? 120;
   const backoff = opts.backoffMs ?? ((n: number) => deliveryBackoffMs(n));
   const policy = subscriptionNetPolicy(opts.loopbackTargets);
+  // Last successful pass, for the outbox_relay_last_success metric (NFR-008, ADR-0043).
+  const beat = heartbeat(opts.db, 'outbox_relay', (e) =>
+    opts.log.warn({ err: e }, 'relay heartbeat not recorded'),
+  );
 
   async function post(
     url: string,
@@ -276,6 +280,7 @@ export function createOutboxRelay(opts: RelayOptions) {
         }
       }
     }
+    await beat();
     return pass;
   }
 

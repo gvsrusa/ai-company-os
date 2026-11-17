@@ -26,6 +26,10 @@ import { createRequirementAction, linkObjectiveAction } from '@/app/work-actions
 import { personFields, personLabel, type People } from '@/components/person';
 import { api } from '@/server/api';
 import { canCreateProjects, canSelfReview, loadPeople, loadTenant, must } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Project' };
 
 export const dynamic = 'force-dynamic';
 

@@ -3,6 +3,10 @@ import Link from 'next/link';
 import { label as cap, usd, when } from '@/components/chrome';
 import { api } from '@/server/api';
 import { loadTenant, must } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Operations' };
 
 export const dynamic = 'force-dynamic';
 

@@ -16,6 +16,10 @@ import { AccessGrants } from '@/components/reuse-bits';
 import { Releases } from '@/components/releases';
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Application' };
 
 export const dynamic = 'force-dynamic';
 

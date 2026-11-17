@@ -3,7 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
 import type { Logger } from 'pino';
 import { can } from '@aicos/authz';
-import { withServiceTx, type DB as Schema, type TenantScope } from '@aicos/database';
+import { heartbeat, withServiceTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB, LOGGER } from '../tokens.js';
 import { ReconciliationService } from './reconciliation.service.js';
 
@@ -29,11 +29,18 @@ const LEASE_SECONDS = 600;
  */
 @Injectable()
 export class ReconciliationScheduler {
+  /** Last successful pass, for the reconciliation_scheduler_last_success metric (ADR-0043). */
+  private readonly beat: () => Promise<void>;
+
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(ReconciliationService) private readonly recon: ReconciliationService,
     @Inject(LOGGER) private readonly log: Logger,
-  ) {}
+  ) {
+    this.beat = heartbeat(db, 'reconciliation_scheduler', (e) =>
+      log.warn({ err: e }, 'scheduler heartbeat not recorded'),
+    );
+  }
 
   /** One pass: claim due schedules and run each one. */
   async runOnce(): Promise<SchedulerPass> {
@@ -102,6 +109,7 @@ export class ReconciliationScheduler {
         );
       }
     }
+    await this.beat();
     return pass;
   }
 

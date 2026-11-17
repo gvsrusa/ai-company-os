@@ -6,6 +6,10 @@ import { LiveRefresh } from '@/components/live-refresh';
 import { cancelRunAction } from '@/app/runtime-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Agent run' };
 
 export const dynamic = 'force-dynamic';
 

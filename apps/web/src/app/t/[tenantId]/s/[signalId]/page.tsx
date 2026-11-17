@@ -13,6 +13,10 @@ import {
 } from '@/app/incident-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Signal' };
 
 export const dynamic = 'force-dynamic';
 

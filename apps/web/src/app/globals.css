@@ -115,7 +115,9 @@ a {
 /* Workbench */
 .workbench {
   display: grid;
-  grid-template-columns: minmax(13rem, 17rem) 1fr;
+  /* minmax(0, …): long digests, ids and URLs must not widen the page past the viewport
+     (WCAG 1.4.10 reflow; docs/design/a11y-audit.md R1). */
+  grid-template-columns: minmax(13rem, 17rem) minmax(0, 1fr);
   gap: 0;
   min-height: calc(100vh - 3.25rem);
 }
@@ -162,10 +164,13 @@ a {
   padding: clamp(1rem, 3vw, 2.5rem);
   max-width: 56rem;
   width: 100%;
+  min-width: 0;
+  /* Unbreakable tokens (sha256 digests, revisions, URLs) wrap instead of overflowing. */
+  overflow-wrap: anywhere;
 }
 @media (max-width: 760px) {
   .workbench {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .rail {
     border-right: 0;
@@ -524,7 +529,8 @@ code,
 }
 .kv {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  /* Labels take at most half the width and wrap, so narrow screens never scroll sideways. */
+  grid-template-columns: fit-content(50%) minmax(0, 1fr);
   gap: 0.3rem 1rem;
   margin: 0;
 }

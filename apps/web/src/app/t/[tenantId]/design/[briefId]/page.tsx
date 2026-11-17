@@ -8,6 +8,10 @@ import { createImplReviewAction, decideImplReviewAction } from '@/app/design-act
 import { personLabel } from '@/components/person';
 import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Design brief' };
 
 const pct = (n: number | null) => (n === null ? 'not measured' : `${(n * 100).toFixed(1)}%`);
 const IMPL_STATUS: Record<string, string> = {

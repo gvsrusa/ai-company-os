@@ -1,4 +1,8 @@
 import Link from 'next/link';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Signed out' };
 
 const REASONS: Record<string, string> = {
   expired: 'Your sign-in attempt took too long. Start again.',

@@ -82,7 +82,10 @@ services:
       context: ../..
       dockerfile: infrastructure/compose/private-worker/Dockerfile
     environment:
-      PRIVATE_POOL_TOKEN: ${PRIVATE_POOL_TOKEN:?create a worker pool and export its token}
+      # Not `:?`: compose interpolates every service, profiled or not, so a required variable here
+      # broke every `docker compose` command (infra:up, backup, restore drill). The private worker
+      # refuses to start without a valid aicos_pool_ token (private-env.ts).
+      PRIVATE_POOL_TOKEN: ${PRIVATE_POOL_TOKEN:-}
       AICOS_API_URL: ${AICOS_API_URL:-http://host.docker.internal:4000}
       TEMPORAL_ADDRESS: temporal:7233
       TEMPORAL_NAMESPACE: aicos

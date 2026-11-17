@@ -217,6 +217,7 @@ const toRun = (r: RunRow): In<typeof AgentRun> => ({
   output: r.output,
   failureReason: r.failure_reason,
   initiatedBy: r.initiated_by,
+  correlationId: r.correlation_id,
   cancelRequestedAt: isoOrNull(r.cancel_requested_at),
   createdAt: iso(r.created_at),
   startedAt: isoOrNull(r.started_at),
@@ -1168,6 +1169,7 @@ export class RuntimeService {
           authz_ctx: JSON.stringify(authz),
           worker_pool_id: agent.worker_pool_id,
           initiated_by: ctx.scope.userId,
+          correlation_id: ctx.correlationId,
         })
         .returningAll()
         .executeTakeFirstOrThrow();
@@ -1187,6 +1189,7 @@ export class RuntimeService {
         type: 'RUN_QUEUED',
         payload: JSON.stringify({
           initiatedBy: ctx.scope.userId,
+          correlationId: ctx.correlationId,
           tools,
           limits: run.limits,
           modelRoutes: routes,

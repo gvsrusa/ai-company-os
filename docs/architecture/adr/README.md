@@ -37,6 +37,7 @@
 | [0040](0040-design-systems-roles-and-implementation-review.md)    | Design systems, designer roles, implemented-UI review and deviation tracking                                   | Accepted                                     |
 | [0041](0041-signals-remediation-and-attestations.md)              | Operational signals, remediation change records, service ownership and policy attestations                     | Accepted                                     |
 | [0042](0042-blueprints-tracker-sync-and-neutral-integrations.md)  | Company blueprints, external tracker sync (GitHub Issues) and neutral integration interfaces (INT-008 blocked) | Accepted                                     |
+| [0043](0043-operational-metrics-and-correlation.md)               | Management-port Prometheus metrics, platform loop heartbeats and end-to-end correlation ids                    | Accepted                                     |
 
 ADR-0006…0012 and 0015 (Temporal, adapters, object store, graph, product communication,
 sandboxes, Paperclip spike, capability requests) are recorded in SAD §21 and will be written

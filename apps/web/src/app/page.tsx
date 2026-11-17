@@ -3,6 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { TopBar, label } from '@/components/chrome';
 import { CreateTenantForm } from '@/components/forms';
 import { loadMe } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Organizations' };
 
 export const dynamic = 'force-dynamic';
 

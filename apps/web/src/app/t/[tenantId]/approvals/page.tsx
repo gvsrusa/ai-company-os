@@ -4,6 +4,10 @@ import { ApprovalList } from '@aicos/contracts';
 import { label as cap, when } from '@/components/chrome';
 import { api } from '@/server/api';
 import { must } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Approvals' };
 
 export const dynamic = 'force-dynamic';
 

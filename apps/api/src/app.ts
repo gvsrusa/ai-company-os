@@ -22,6 +22,7 @@ import {
   VERIFIER,
 } from './tokens.js';
 import { correlationMiddleware } from './common/correlation.js';
+import { HttpMetrics, metricsMiddleware } from './health/metrics.js';
 import { ProblemFilter } from './common/problem.filter.js';
 import { CursorCodec } from './common/cursor.js';
 import { RateLimiter } from './common/rate-limiter.js';
@@ -98,6 +99,8 @@ export interface AppDeps {
   temporal: Client;
   /** GitHub adapter factory; defaults to the public API. */
   github?: GitHubClientFactory;
+  /** Request metrics, served on the management port only (NFR-008). */
+  metrics?: HttpMetrics;
 }
 
 export function createLogger(env: Pick<Env, 'LOG_LEVEL'>): Logger {
@@ -133,6 +136,7 @@ export function defaultDeps(env: Env): AppDeps {
       keys: remoteKeys(env.OIDC_JWKS_URL),
     }),
     log,
+    metrics: new HttpMetrics(),
     // Lazy: the API starts and serves non-runtime routes even while Temporal is unavailable.
     temporal: new Client({
       connection: Connection.lazy({
@@ -253,6 +257,7 @@ export async function createApp(deps: AppDeps): Promise<INestApplication> {
     next();
   });
   app.use(correlationMiddleware);
+  if (deps.metrics) app.use(metricsMiddleware(deps.metrics));
   app.use(
     pinoHttp({
       logger: deps.log,

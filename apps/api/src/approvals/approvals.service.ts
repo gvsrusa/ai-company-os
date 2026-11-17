@@ -292,6 +292,7 @@ export class ApprovalsService {
         targetDigest: r.target_digest,
         requestedBy: { type: r.requested_by_type, id: r.requested_by_id },
         runId: r.run_id,
+        correlationId: r.correlation_id,
         reason: r.reason,
         evidenceIds: r.evidence_ids,
         status: r.status,
@@ -445,6 +446,7 @@ export class ApprovalsService {
           target_digest: digest,
           requested_by_type: 'human',
           requested_by_id: ctx.scope.userId,
+          correlation_id: ctx.correlationId,
           reason: input.reason,
           // The database re-derives the snapshot and expiry from the current policy (0014).
           policy_version: policy.version,
@@ -761,7 +763,7 @@ export class ApprovalsService {
           'approval_request.failed',
           'approval_request',
           r.id,
-          { action: r.action, error: outcome.error },
+          { action: r.action, error: outcome.error, originCorrelationId: r.correlation_id },
           'ApprovalExecutionFailed',
         );
         return new Committed(undefined, new DomainError('conflict', outcome.error));
@@ -783,6 +785,9 @@ export class ApprovalsService {
             policyVersion: r.policy_version,
             approvers,
             executedBy: me,
+            // NFR-011: the request that asked (for an agent, its run's) and the one that executed.
+            correlationId: r.correlation_id,
+            executionCorrelationId: ctx.correlationId,
             ...outcome.evidence.summary,
           }),
           verifier_id: me,
@@ -806,7 +811,13 @@ export class ApprovalsService {
         'approval_request.executed',
         'approval_request',
         r.id,
-        { action: r.action, targetDigest: r.target_digest, evidenceId: ev.id, ...outcome.result },
+        {
+          action: r.action,
+          targetDigest: r.target_digest,
+          evidenceId: ev.id,
+          originCorrelationId: r.correlation_id,
+          ...outcome.result,
+        },
         'ApprovalExecuted',
       );
       return new Committed(first(await this.view(trx, ctx, [r])));

@@ -2,6 +2,10 @@ import { ActionForm } from '@/components/action-form';
 import { TopBar } from '@/components/chrome';
 import { joinAction } from '@/app/people-actions';
 import { sessionName } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Join an organization' };
 
 export const dynamic = 'force-dynamic';
 

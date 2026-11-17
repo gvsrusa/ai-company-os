@@ -16,6 +16,10 @@ import {
 } from '@/app/work-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Company' };
 
 type Dept = z.infer<typeof Department>;
 

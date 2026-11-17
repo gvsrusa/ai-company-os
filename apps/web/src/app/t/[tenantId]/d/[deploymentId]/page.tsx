@@ -4,6 +4,10 @@ import { label, when } from '@/components/chrome';
 import { shortDigest } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { must } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Deployment' };
 
 export const dynamic = 'force-dynamic';
 
