@@ -3,6 +3,7 @@ import request from 'supertest';
 import type { Server } from 'node:http';
 import { createApp, createLogger, defaultDeps } from '../../apps/api/src/app.js';
 import { loadEnv } from '../../apps/api/src/config/env.js';
+import type { GitHubClientFactory } from '../../apps/api/src/engineering/engineering.service.js';
 import { OIDC } from './env.js';
 import type { TestDatabase } from './db.js';
 
@@ -67,7 +68,12 @@ export const TEST_ENVELOPE_KEY = 'test-only-envelope-key-0123456789abcdef';
 
 export async function startApi(
   db: TestDatabase,
-  opts: { tenantCreateLimit?: number; taskQueue?: string } = {},
+  opts: {
+    tenantCreateLimit?: number;
+    taskQueue?: string;
+    /** GitHub adapter factory, e.g. the real adapter pointed at a local GitHub stand-in. */
+    github?: GitHubClientFactory;
+  } = {},
 ): Promise<TestApi> {
   const env = loadEnv({
     NODE_ENV: 'test',
@@ -82,7 +88,11 @@ export async function startApi(
     WORKER_ENVELOPE_KEY: TEST_ENVELOPE_KEY,
     TEMPORAL_TASK_QUEUE: opts.taskQueue ?? 'agent-runs-unused-in-test',
   });
-  const deps = { ...defaultDeps(env), log: createLogger(env) };
+  const deps = {
+    ...defaultDeps(env),
+    log: createLogger(env),
+    ...(opts.github ? { github: opts.github } : {}),
+  };
   const app = await createApp(deps);
   await app.init();
   const server = app.getHttpServer() as Server;

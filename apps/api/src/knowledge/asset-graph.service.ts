@@ -243,12 +243,13 @@ export class AssetGraphService {
         trx,
         nodes.map((n) => ({ type: n.node_type, id: n.node_id })),
       );
-      const keys = nodes.map((n) => key(n.node_type, n.node_id));
+      // Row comparisons against the node set, so the (tenant, type, id) indexes are usable.
+      const nodeSet = sql`(SELECT t, i FROM unnest(${sql.val(nodes.map((n) => n.node_type))}::text[], ${sql.val(nodes.map((n) => n.node_id))}::uuid[]) AS n(t, i))`;
       const edges = await trx
         .selectFrom('asset_relations')
         .selectAll()
-        .where(sql<boolean>`from_type || ':' || from_id = ANY (${sql.val(keys)}::text[])`)
-        .where(sql<boolean>`to_type || ':' || to_id = ANY (${sql.val(keys)}::text[])`)
+        .where(sql<boolean>`(from_type, from_id) IN ${nodeSet}`)
+        .where(sql<boolean>`(to_type, to_id) IN ${nodeSet}`)
         .orderBy('observed_at')
         .orderBy('id')
         .execute();

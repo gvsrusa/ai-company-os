@@ -40,6 +40,10 @@ relation, to_type, to_id, origin, evidence_id, observed_at)` in the tenant's RLS
    up to 4 consumes/derives_from relations, each with the relations that lead to it. Direct
    consumers stay in `knownConsumers` (with migration tasks); indirect ones get no tasks. The
    coverage note still applies: only recorded relations are known.
+   - The traversal is a conservative over-approximation: it treats anything an affected
+     application produces as affected and does not check which operations or fields the
+     consumer actually uses. It can list assets the change does not really touch; it does not
+     claim that unlisted assets are safe.
 4. **Ingestion runs in the triggering request, behind a savepoint.**
    - Task accepted with evidence (evidence on the task, its runs or its pull requests) → a
      `summary`, `source_type = task_completion`, scoped to the project, linked to the task
@@ -63,11 +67,17 @@ relation, to_type, to_id, origin, evidence_id, observed_at)` in the tenant's RLS
 6. **Invalidation is rule-based (KNW-010).**
    - A new interface version supersedes the earlier api_spec facts of that interface
      (`superseded_by` → the new fact), in the same savepoint as the new fact.
-   - A pull request refresh that observes a merged PR marks current knowledge sourced from that
-     repository (`source_type = repository`, `source_uri` equal to or under the repository URL)
-     whose `source_revision` differs from the observed head as `stale`. A revision of 7+
-     characters that prefixes the head counts as the same commit. Open PRs do not move the
-     default branch, so they mark nothing.
+   - A pull request refresh that observes a merged PR marks as `stale` the current knowledge
+     sourced from that repository (`source_type = repository`, `source_uri` equal to or under
+     the repository URL) that was **captured before the merge** (`merged_at`, or the refresh
+     time if GitHub gives none) **and** whose `source_revision` is not the default branch head
+     (read from GitHub during the refresh; a revision of 7+ characters that prefixes the head
+     counts as the same commit; an item with no revision is not at the head).
+     - Comparing with the PR head would be wrong after a squash or rebase merge (the default
+       branch is at another commit), and without the time guard re-refreshing an old PR would
+       stale newer knowledge.
+     - If GitHub cannot return the default branch head, the time guard decides alone.
+     - Open PRs do not move the default branch, so they mark nothing.
    - GitHub webhooks run in a flag-gated definer without a member, so they only flag the pull
      request for refresh (`needs_refresh`, existing behaviour); the stale marking happens in the
      refresh, in the refreshing member's context.
@@ -81,5 +91,19 @@ relation, to_type, to_id, origin, evidence_id, observed_at)` in the tenant's RLS
 - A large task write-up can exceed the 50 KB body limit; that is recorded as a failure, not
   truncated, so the summary never misquotes the work. API-spec facts list at most 300 operations
   and point at the full contract.
-- Relations are not retired yet because nothing retires catalog records; when dependency edges
-  gain a retirement path it must remove or mark the implied `consumes` relation.
+- The GitHub adapter is built through an injectable factory (`GITHUB_CLIENT`). Tests point
+  the real adapter at a local HTTP stand-in for the GitHub API, so the refresh path itself is
+  tested.
+
+## Follow-ups
+
+- **Relation retirement.** Nothing retires catalog records today, so nothing retires relations.
+  When dependency edges gain a retirement path (or applications, interfaces, data assets and
+  repositories are retired or deleted), the same transaction must retire the implied relation.
+  - The likely shape is a `retired_at` column with a partial unique index, so history is kept.
+  - A `consumes` relation goes only when no active, non-candidate edge on any version of that
+    interface remains for the consumer.
+  - Graph and impact queries then filter on `retired_at IS NULL`.
+- **Impact precision.** Narrowing indirect consumers to what each consumer really uses
+  (operation-level usage evidence from contract tests or runtime observation) would remove the
+  over-approximation above.

@@ -8,7 +8,16 @@ import { pino, type Logger } from 'pino';
 import { pinoHttp } from 'pino-http';
 import { createDb, type DB as Schema } from '@aicos/database';
 import type { Env } from './config/env.js';
-import { CURSORS, DB, ENV, LOGGER, TEMPORAL, TENANT_CREATE_LIMITER, VERIFIER } from './tokens.js';
+import {
+  CURSORS,
+  DB,
+  ENV,
+  GITHUB_CLIENT,
+  LOGGER,
+  TEMPORAL,
+  TENANT_CREATE_LIMITER,
+  VERIFIER,
+} from './tokens.js';
 import { correlationMiddleware } from './common/correlation.js';
 import { ProblemFilter } from './common/problem.filter.js';
 import { CursorCodec } from './common/cursor.js';
@@ -29,7 +38,11 @@ import { CatalogService } from './catalog/catalog.service.js';
 import { RuntimeController } from './runtime/runtime.controller.js';
 import { RuntimeService } from './runtime/runtime.service.js';
 import { EngineeringController, WebhookController } from './engineering/engineering.controller.js';
-import { EngineeringService } from './engineering/engineering.service.js';
+import {
+  defaultGitHubClient,
+  EngineeringService,
+  type GitHubClientFactory,
+} from './engineering/engineering.service.js';
 import { DesignService } from './design/design.service.js';
 import { InvitationsController } from './people/invitations.controller.js';
 import { ReuseController, ServiceJwksController } from './reuse/reuse.controller.js';
@@ -57,6 +70,8 @@ export interface AppDeps {
   verify: TokenVerifier;
   log: Logger;
   temporal: Client;
+  /** GitHub adapter factory; defaults to the public API. */
+  github?: GitHubClientFactory;
 }
 
 export function createLogger(env: Pick<Env, 'LOG_LEVEL'>): Logger {
@@ -149,6 +164,7 @@ function appModule(deps: AppDeps) {
       CapabilityService,
       OperationsService,
       { provide: TEMPORAL, useValue: deps.temporal },
+      { provide: GITHUB_CLIENT, useValue: deps.github ?? defaultGitHubClient },
       // Order matters: authenticate, then resolve tenant + authorize.
       { provide: APP_GUARD, useClass: AuthGuard },
       { provide: APP_GUARD, useClass: TenantGuard },

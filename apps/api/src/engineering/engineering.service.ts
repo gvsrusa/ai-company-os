@@ -27,7 +27,7 @@ import {
   type PullRequestsTable,
   type TenantScope,
 } from '@aicos/database';
-import { DB } from '../tokens.js';
+import { DB, GITHUB_CLIENT } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
 import { toRepository } from '../catalog/catalog.mappers.js';
 import { DesignService } from '../design/design.service.js';
@@ -77,11 +77,20 @@ const toPr = (p: Selectable<PullRequestsTable>): In<typeof PullRequest> => ({
   needsRefresh: p.needs_refresh,
 });
 
+/** Builds the GitHub adapter for a token; the API injects it so tests can point it elsewhere. */
+export type GitHubClientFactory = (token: string) => GitHubRepositoryService;
+export const defaultGitHubClient: GitHubClientFactory = (token) =>
+  new GitHubRepositoryService(token);
+
 /** Turns a credential problem into a stable, secret-free API error. */
-function github(ref: string, tenantId: string): { gh: GitHubRepositoryService; token: string } {
+function github(
+  ref: string,
+  tenantId: string,
+  client: GitHubClientFactory,
+): { gh: GitHubRepositoryService; token: string } {
   try {
     const token = resolveTenantSecret(ref, tenantId);
-    return { gh: new GitHubRepositoryService(token), token };
+    return { gh: client(token), token };
   } catch (e) {
     if (e instanceof SecretUnavailable)
       throw new DomainError(
@@ -110,6 +119,7 @@ export class EngineeringService {
     @Inject(DesignService) private readonly design: DesignService,
     @Inject(RuntimeService) private readonly runtime: RuntimeService,
     @Inject(KnowledgeIngestService) private readonly ingest: KnowledgeIngestService,
+    @Inject(GITHUB_CLIENT) private readonly githubClient: GitHubClientFactory,
   ) {}
 
   private audit(
@@ -229,7 +239,7 @@ export class EngineeringService {
       last_error: string | null;
     }>;
     try {
-      const { gh, token } = github(c.credential_ref, ctx.scope.tenantId);
+      const { gh, token } = github(c.credential_ref, ctx.scope.tenantId, this.githubClient);
       try {
         const me = await gh.whoAmI();
         update = {
@@ -294,7 +304,7 @@ export class EngineeringService {
         throw new DomainError('conflict', 'Verify the connection before using it.');
       return { repo, conn };
     });
-    const { gh, token } = github(conn.credential_ref, ctx.scope.tenantId);
+    const { gh, token } = github(conn.credential_ref, ctx.scope.tenantId, this.githubClient);
     let info: Awaited<ReturnType<typeof gh.getRepository>> | undefined;
     let status: 'verified' | 'unreachable' = 'verified';
     try {
@@ -361,13 +371,27 @@ export class EngineeringService {
       if (!conn) throw new DomainError('conflict', 'The repository has no active connection.');
       return { pr, repo, conn };
     });
-    const { gh, token } = github(conn.credential_ref, ctx.scope.tenantId);
+    const { gh, token } = github(conn.credential_ref, ctx.scope.tenantId, this.githubClient);
     const live = await gh
       .getPullRequest(repo.owner_name, repo.repo_name, pr.number)
       .catch((e: unknown) => providerError(e, token));
     const checks = await gh
       .getChecks(repo.owner_name, repo.repo_name, live.headSha)
       .catch((e: unknown) => providerError(e, token));
+    // KNW-010: after a merge the default branch head is the revision current knowledge should
+    // cite. A squash or rebase merge leaves it at a commit other than the PR head, so read it.
+    // If GitHub cannot say, the time guard alone decides (nothing captured after the merge).
+    const defaultHead =
+      live.state === 'merged'
+        ? await gh
+            .getRepository(repo.owner_name, repo.repo_name)
+            .then((r) => r.headSha)
+            .catch((e: unknown) => {
+              if (e instanceof ProviderError) return null;
+              throw e;
+            })
+        : null;
+    const observedAt = new Date();
     return withTenantTx(this.db, ctx.scope, async (trx) => {
       const row = await trx
         .updateTable('pull_requests')
@@ -376,20 +400,26 @@ export class EngineeringService {
           head_sha: live.headSha,
           checks_status: checks.status,
           checks: JSON.stringify(checks.runs),
-          observed_at: new Date(),
+          observed_at: observedAt,
           needs_refresh: false,
         })
         .where('id', '=', id)
         .returningAll()
         .executeTakeFirstOrThrow();
-      // KNW-010: a merged pull request moves the repository's default branch to its head, so
-      // knowledge read from this repository at another revision may be outdated. (Webhooks only
-      // flag the pull request for refresh; this runs in the refreshing member's context.)
+      // KNW-010: knowledge read from this repository before the merge, at a revision other than
+      // the default branch head, may be outdated. (Webhooks only flag the pull request for
+      // refresh; this runs in the refreshing member's context.)
       if (live.state === 'merged')
-        await this.ingest.markRepositoryStale(trx, ctx, pr.repository_id, live.headSha, {
-          type: 'pull_request',
-          id,
-        });
+        await this.ingest.markRepositoryStale(
+          trx,
+          ctx,
+          pr.repository_id,
+          {
+            capturedBefore: live.mergedAt ? new Date(live.mergedAt) : observedAt,
+            defaultHead,
+          },
+          { type: 'pull_request', id },
+        );
       if (checks.status === 'success' || checks.status === 'failure') {
         const digest = `sha256:${createHash('sha256').update(JSON.stringify(checks.runs)).digest('hex')}`;
         const already = await trx

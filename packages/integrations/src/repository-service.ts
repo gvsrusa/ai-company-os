@@ -27,6 +27,8 @@ export interface PullRequestInfo {
   headBranch: string;
   headSha: string;
   baseBranch: string;
+  /** When the pull request was merged (ISO 8601); null unless merged. */
+  mergedAt: string | null;
 }
 
 export interface CheckRunInfo {

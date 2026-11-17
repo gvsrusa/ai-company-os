@@ -158,34 +158,48 @@ export class KnowledgeIngestService {
    * to the task's project. Without evidence nothing is recorded.
    */
   async taskAccepted(trx: Trx, ctx: Ctx, task: Selectable<TasksTable>, reason: string) {
-    const evidence = await trx
-      .selectFrom('evidence_records')
-      .select(['id', 'evidence_type', 'origin', 'artifact_uri', 'content_sha256', 'observed_at'])
-      .where('company_id', '=', task.company_id)
-      .where((eb) =>
-        eb.or([
-          eb('subject_id', '=', task.id),
-          eb(
-            'subject_id',
-            'in',
-            eb.selectFrom('agent_runs').select('id').where('task_id', '=', task.id),
-          ),
-          eb(
-            'subject_id',
-            'in',
-            eb.selectFrom('pull_requests').select('id').where('task_id', '=', task.id),
-          ),
-        ]),
-      )
-      .orderBy('observed_at')
-      .orderBy('id')
-      .execute();
-    if (evidence.length === 0) return false;
     return this.guarded(
       trx,
       ctx,
       { companyId: task.company_id, type: 'task', id: task.id },
       async () => {
+        // Evidence about the task itself, its runs and its pull requests (typed subjects).
+        const evidence = await trx
+          .selectFrom('evidence_records')
+          .select([
+            'id',
+            'evidence_type',
+            'origin',
+            'artifact_uri',
+            'content_sha256',
+            'observed_at',
+          ])
+          .where('company_id', '=', task.company_id)
+          .where((eb) =>
+            eb.or([
+              eb.and([eb('subject_type', '=', 'task'), eb('subject_id', '=', task.id)]),
+              eb.and([
+                eb('subject_type', '=', 'run'),
+                eb(
+                  'subject_id',
+                  'in',
+                  eb.selectFrom('agent_runs').select('id').where('task_id', '=', task.id),
+                ),
+              ]),
+              eb.and([
+                eb('subject_type', '=', 'pull_request'),
+                eb(
+                  'subject_id',
+                  'in',
+                  eb.selectFrom('pull_requests').select('id').where('task_id', '=', task.id),
+                ),
+              ]),
+            ]),
+          )
+          .orderBy('observed_at')
+          .orderBy('id')
+          .execute();
+        if (evidence.length === 0) return;
         const criteria = task.acceptance_criteria;
         const listed = evidence.slice(0, MAX_LISTED_EVIDENCE);
         const body = [
@@ -328,15 +342,18 @@ export class KnowledgeIngestService {
   }
 
   /**
-   * KNW-010: repository-sourced items of this repository whose revision differs from the
-   * observed head become stale (a 7+ character revision that prefixes the head is the same
-   * commit). Runs behind a savepoint like ingestion. Returns the ids marked stale.
+   * KNW-010, after a merge: current knowledge read from this repository (`source_uri` equal to
+   * or under the repository URL) before `capturedBefore` (the merge time) becomes stale unless
+   * its revision is the default branch head (a 7+ character revision prefixing the head is the
+   * same commit). The time guard keeps an old PR's refresh from staling newer knowledge; with
+   * no known head (GitHub could not say), the time guard decides alone. Runs behind a savepoint
+   * like ingestion. Returns the ids marked stale.
    */
   async markRepositoryStale(
     trx: Trx,
     ctx: Ctx,
     repositoryId: string,
-    observedHead: string,
+    observed: { capturedBefore: Date; defaultHead: string | null },
     subject: { type: KnowledgeIngestSubjectType; id: string },
   ): Promise<string[]> {
     const repo = await trx
@@ -345,7 +362,7 @@ export class KnowledgeIngestService {
       .where('id', '=', repositoryId)
       .executeTakeFirst();
     if (!repo) throw new DomainError('not_found', 'The requested resource was not found.');
-    const head = observedHead.toLowerCase();
+    const head = observed.defaultHead?.toLowerCase() ?? null;
     const base = repo.source_uri.toLowerCase().replace(/\/+$/, '');
     let marked: string[] = [];
     await this.guarded(trx, ctx, { companyId: repo.company_id, ...subject }, async () => {
@@ -355,17 +372,25 @@ export class KnowledgeIngestService {
         .where('company_id', '=', repo.company_id)
         .where('source_type', '=', 'repository')
         .where('status', '=', 'current')
-        .where('source_revision', 'is not', null)
+        .where('captured_at', '<', observed.capturedBefore)
         .where(
           sql<boolean>`(lower(source_uri) = ${base} OR left(lower(source_uri), ${base.length + 1}) = ${`${base}/`})`,
         )
-        .where(
-          sql<boolean>`NOT (lower(source_revision) = ${head} OR (length(source_revision) >= 7 AND left(${head}, length(source_revision)) = lower(source_revision)))`,
+        .$if(head !== null, (q) =>
+          q.where(
+            sql<boolean>`NOT coalesce(lower(source_revision) = ${head} OR (length(source_revision) >= 7 AND left(${head}, length(source_revision)) = lower(source_revision)), false)`,
+          ),
         )
         .returning('id')
         .execute();
       marked = rows.map((r) => r.id);
       if (marked.length === 0) return;
+      const metadata = {
+        defaultHead: head,
+        capturedBefore: observed.capturedBefore.toISOString(),
+        count: marked.length,
+        items: marked.slice(0, 100),
+      };
       await recordChange(trx, {
         tenantId: ctx.scope.tenantId,
         actorId: ctx.scope.userId,
@@ -373,11 +398,11 @@ export class KnowledgeIngestService {
         action: 'knowledge.marked_stale',
         resourceType: 'repository',
         resourceId: repo.id,
-        metadata: { observedHead: head, count: marked.length, items: marked.slice(0, 100) },
+        metadata,
         event: {
           type: 'KnowledgeMarkedStale',
           version: 1,
-          payload: { repositoryId: repo.id, companyId: repo.company_id, observedHead: head },
+          payload: { repositoryId: repo.id, companyId: repo.company_id, defaultHead: head },
         },
       });
     });

@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { Kysely } from 'kysely';
 import {
   AssetGraph,
   AssetRelation,
@@ -13,9 +15,11 @@ import {
   TaskDetail,
   TaskTransitionResult,
 } from '@aicos/contracts';
-import { withTenantTx, type DB as Schema } from '@aicos/database';
-import { DB } from '../../apps/api/src/tokens.js';
-import { KnowledgeIngestService } from '../../apps/api/src/knowledge/knowledge-ingest.service.js';
+import {
+  GitHubRepositoryService,
+  signGitHubPayload,
+  tenantSecretPrefix,
+} from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -37,6 +41,40 @@ let bp: Portfolio;
 let h: Record<string, string>;
 let bh: Record<string, string>;
 const ids: Record<string, string> = {};
+const webhookSecret = `test-only-webhook-secret-${randomUUID()}`;
+const prHead = 'd'.repeat(40);
+const defaultHead = 'e'.repeat(40);
+
+/**
+ * A local stand-in for the GitHub REST API: the real adapter (GitHubRepositoryService) talks
+ * HTTP to it. PR #7 of acme/orders was squash-merged an hour ago, so the default branch head is
+ * a different commit from the PR head.
+ */
+const github = {
+  server: undefined as Server | undefined,
+  url: '',
+  calls: [] as string[],
+  mergedAt: new Date(Date.now() - 3_600_000).toISOString(),
+};
+const ghRoutes: Record<string, () => unknown> = {
+  'GET /repos/acme/orders/pulls/7': () => ({
+    number: 7,
+    html_url: 'https://github.com/acme/orders/pull/7',
+    state: 'closed',
+    merged_at: github.mergedAt,
+    head: { ref: 'export', sha: prHead },
+    base: { ref: 'main' },
+  }),
+  [`GET /repos/acme/orders/commits/${prHead}/check-runs`]: () => ({ check_runs: [] }),
+  'GET /repos/acme/orders': () => ({
+    id: 42,
+    name: 'orders',
+    owner: { login: 'acme' },
+    default_branch: 'main',
+    private: true,
+  }),
+  'GET /repos/acme/orders/git/ref/heads/main': () => ({ object: { sha: defaultHead } }),
+};
 
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
@@ -105,8 +143,19 @@ const accept = async (t: { id: string; version: number }) =>
   );
 
 beforeAll(async () => {
+  github.server = createServer((req, res) => {
+    const route = `${req.method} ${(req.url ?? '').split('?')[0]}`;
+    github.calls.push(route);
+    const body = ghRoutes[route]?.();
+    res.writeHead(body ? 200 : 404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(body ?? { message: 'Not Found' }));
+  });
+  await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
+  github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  api = await startApi(db);
+  api = await startApi(db, {
+    github: (token) => new GitHubRepositoryService(token, fetch, github.url),
+  });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -200,6 +249,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await api.close();
   await db.drop();
+  await new Promise((r) => github.server?.close(r));
 });
 
 describe('asset relations (KNW-004)', () => {
@@ -554,7 +604,18 @@ describe('automatic ingestion and invalidation (KNW-005, KNW-010)', () => {
     expect(audit.rows[0].n).toBe(1);
   });
 
-  it('marks repository-sourced knowledge stale when a refresh observes another head', async () => {
+  it('a webhook only flags the PR; a merged-PR refresh stales older knowledge, not newer', async () => {
+    delete process.env.SHARED_SECRET_REFS;
+    const ref = (name: string) => `env:${tenantSecretPrefix(p.tenant)}${name}`;
+    process.env[ref('GH_TOKEN').slice(4)] = 'test-only-token';
+    process.env[ref('WEBHOOK').slice(4)] = webhookSecret;
+    const conn = await ok(
+      alice.post(
+        `/v1/companies/${p.company}/connections`,
+        { displayName: 'GitHub', credentialRef: ref('GH_TOKEN'), webhookSecretRef: ref('WEBHOOK') },
+        h,
+      ),
+    );
     const repo = await ok(
       alice.post(
         `/v1/applications/${p.commerceApp}/repositories`,
@@ -562,48 +623,126 @@ describe('automatic ingestion and invalidation (KNW-005, KNW-010)', () => {
         h,
       ),
     );
-    const head = 'c'.repeat(40);
-    const record = async (title: string, sourceUri: string, sourceRevision: string) =>
+    // Arrange: an active connection bound to the repository, and a PR a run opened (superuser).
+    await db.su.query(
+      `UPDATE connections SET status = 'active', account_login = 'acme-bot', last_verified_at = now() WHERE id = $1`,
+      [conn],
+    );
+    await db.su.query(`UPDATE repositories SET connection_id = $2 WHERE id = $1`, [repo, conn]);
+    const task = await ok(
+      alice.post(`/v1/projects/${p.commerceProject}/tasks`, { title: 'Ship export' }, h),
+    );
+    const agent = await db.su.query<{ id: string }>(
+      `INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, model_route, created_by)
+       VALUES ($1,$2,'pr-agent','A','E','x',$3,'ollama:qwen3:4b',$4) RETURNING id`,
+      [p.tenant, p.company, `sha256:${'a'.repeat(64)}`, ids.alice],
+    );
+    const run = await db.su.query<{ id: string }>(
+      `INSERT INTO agent_runs (tenant_id, company_id, project_id, task_id, agent_id, agent_version, instructions_digest, model_provider, model_id, adapter_id, workflow_id, limits, effective_tools, initiated_by, state, outcome, ended_at)
+       SELECT t.tenant_id, t.company_id, t.project_id, t.id, $2, 1, $3, 'ollama', 'qwen3:4b', 'x', $4, '{}', '{}', $5, 'succeeded', 'completed_unverified', now() FROM tasks t WHERE t.id = $1 RETURNING id`,
+      [task, agent.rows[0]!.id, `sha256:${'a'.repeat(64)}`, `wf-${randomUUID()}`, ids.alice],
+    );
+    const pr = (
+      await db.su.query<{ id: string }>(
+        `INSERT INTO pull_requests (tenant_id, company_id, repository_id, task_id, run_id, number, url, head_branch, head_sha, base_branch, base_sha, state, observed_at)
+         VALUES ($1,$2,$3,$4,$5,7,'https://github.com/acme/orders/pull/7','export',$6,'main',$7,'open',now() - interval '3 hours') RETURNING id`,
+        [p.tenant, p.company, repo, task, run.rows[0]!.id, prHead, 'f'.repeat(40)],
+      )
+    ).rows[0]!.id;
+
+    const hoursAgo = (n: number) => new Date(Date.now() - n * 3_600_000).toISOString();
+    const record = (title: string, sourceUri: string, sourceRevision: string | null, at?: string) =>
       ok(
         alice.post(
           `/v1/companies/${p.company}/knowledge`,
-          { kind: 'fact', title, body: title, sourceType: 'repository', sourceUri, sourceRevision },
+          {
+            kind: 'fact',
+            title,
+            body: title,
+            sourceType: 'repository',
+            sourceUri,
+            sourceRevision,
+            ...(at ? { capturedAt: at } : {}),
+          },
           h,
         ),
       );
-    const old = await record(
-      'Old readme',
-      'https://github.com/acme/orders/blob/main/README.md',
-      'a'.repeat(40),
-    );
-    const fresh = await record('Fresh readme', 'https://github.com/acme/orders', 'c'.repeat(7));
-    const otherRepo = await record(
-      'Other repo',
-      'https://github.com/acme/orders-ui',
-      'b'.repeat(40),
-    );
-    const ingest = api.app.get(KnowledgeIngestService);
-    const kdb = api.app.get<Kysely<Schema>>(DB);
-    const marked = await withTenantTx(kdb, { tenantId: p.tenant, userId: ids.alice }, (trx) =>
-      ingest.markRepositoryStale(
-        trx,
-        { scope: { tenantId: p.tenant, userId: ids.alice }, correlationId: randomUUID() },
-        repo,
-        head,
-        { type: 'pull_request', id: randomUUID() },
+    const base = 'https://github.com/acme/orders';
+    const k = {
+      old: await record('Old readme', `${base}/blob/main/README.md`, 'a'.repeat(40), hoursAgo(2)),
+      // Squash merge: the PR head is not on the default branch, so it is outdated too.
+      atPrHead: await record('Branch notes', base, prHead, hoursAgo(2)),
+      unpinned: await record('Unpinned notes', base, null, hoursAgo(2)),
+      atHead: await record('Head notes', base, defaultHead.slice(0, 7), hoursAgo(2)),
+      newer: await record('Newer notes', base, 'a'.repeat(40)),
+      otherRepo: await record(
+        'UI notes',
+        'https://github.com/acme/orders-ui',
+        'b'.repeat(40),
+        hoursAgo(2),
       ),
+    };
+    const statuses = async () =>
+      Object.fromEntries(
+        await Promise.all(
+          Object.entries(k).map(async ([name, id]) => [name, (await item(id)).freshness.status]),
+        ),
+      );
+    const allCurrent = Object.fromEntries(Object.keys(k).map((n) => [n, 'current']));
+
+    // A signed webhook delivery flags the PR for refresh and changes no knowledge.
+    const body = Buffer.from(
+      JSON.stringify({ action: 'closed', number: 7, repository: { full_name: 'acme/orders' } }),
     );
-    expect(marked).toEqual([old]);
-    expect((await item(old)).freshness.status).toBe('stale');
-    expect((await item(fresh)).freshness.status).toBe('current');
-    expect((await item(otherRepo)).freshness.status).toBe('current');
-    // Stale items stay searchable by default (current and stale) and are audited.
-    expect((await search('q=readme')).find((x) => x.id === old)?.freshness.status).toBe('stale');
+    await request(api.server)
+      .post(`/webhooks/github/${conn}`)
+      .set('Content-Type', 'application/json')
+      .set('X-GitHub-Event', 'pull_request')
+      .set('X-GitHub-Delivery', `d-${randomUUID()}`)
+      .set('X-Hub-Signature-256', signGitHubPayload(body, webhookSecret))
+      .send(body.toString('utf8'))
+      .expect(202);
+    expect(
+      (await db.su.query(`SELECT needs_refresh FROM pull_requests WHERE id = $1`, [pr])).rows[0]
+        .needs_refresh,
+    ).toBe(true);
+    expect(await statuses()).toEqual(allCurrent);
+
+    // The refresh reads the merged PR and the default branch head through the real adapter.
+    github.calls.length = 0;
+    const refreshed = (await alice.post(`/v1/pull-requests/${pr}/refresh`, {}, h).expect(200))
+      .body as { state: string; needsRefresh: boolean };
+    expect(refreshed).toMatchObject({ state: 'merged', needsRefresh: false });
+    expect(github.calls).toEqual(
+      expect.arrayContaining([
+        'GET /repos/acme/orders/pulls/7',
+        'GET /repos/acme/orders',
+        'GET /repos/acme/orders/git/ref/heads/main',
+      ]),
+    );
+    expect(await statuses()).toEqual({
+      ...allCurrent,
+      old: 'stale',
+      atPrHead: 'stale',
+      unpinned: 'stale',
+    });
+    // Stale items stay in default search; the marking is audited with the guard it used.
+    expect((await search('q=readme')).find((x) => x.id === k.old)?.freshness.status).toBe('stale');
     const audit = await db.su.query(
       `SELECT event_metadata FROM audit_events WHERE action = 'knowledge.marked_stale' AND resource_id = $1`,
       [repo],
     );
-    expect(audit.rows[0].event_metadata).toMatchObject({ observedHead: head, count: 1 });
+    expect(audit.rows[0].event_metadata).toMatchObject({
+      defaultHead,
+      capturedBefore: github.mergedAt,
+      count: 3,
+    });
+
+    // Refreshing the old PR again later never stales knowledge captured after its merge.
+    const later = await record('Later notes', base, 'a'.repeat(40));
+    await alice.post(`/v1/pull-requests/${pr}/refresh`, {}, h).expect(200);
+    expect((await item(later)).freshness.status).toBe('current');
+    expect((await item(k.newer)).freshness.status).toBe('current');
   });
 });
 

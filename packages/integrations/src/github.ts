@@ -205,6 +205,7 @@ export class GitHubRepositoryService implements RepositoryService {
       headBranch: p.head.ref,
       headSha: p.head.sha,
       baseBranch: p.base.ref,
+      mergedAt: p.merged_at,
     };
   }
 
