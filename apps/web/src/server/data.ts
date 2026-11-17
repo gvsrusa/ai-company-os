@@ -5,7 +5,16 @@ import { api, requireSession, type ApiResult } from './api';
 /** Unwraps a read: 404 (including resources outside the caller's tenants) → Next notFound(). */
 export function must<T>(r: ApiResult<T>): T {
   if (r.ok) return r.data;
-  if (r.status === 404 || r.status === 400) notFound();
+  // A malformed id in the URL (API 400 on a path/tenant parameter) is a missing page too;
+  // any other 400 is a real contract bug and must surface as an error, not as "not found".
+  const badId =
+    r.status === 400 &&
+    r.problem.code === 'validation_failed' &&
+    (r.problem.errors ?? []).every((e) =>
+      /^(tenantId|companyId|projectId|X-Tenant-Id)$/.test(e.path),
+    ) &&
+    (r.problem.errors ?? []).length > 0;
+  if (r.status === 404 || badId) notFound();
   throw new ProblemError(r.problem);
 }
 

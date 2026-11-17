@@ -27,8 +27,11 @@ export interface CookieOptions {
   maxAge: number;
 }
 
-export const SESSION_COOKIE = 'aicos_session';
-export const TX_COOKIE = 'aicos_auth_tx';
+const secureCookies = () => webEnv().APP_BASE_URL.startsWith('https://');
+/** `__Host-` (Secure, Path=/, no Domain) blocks cookie tossing from sibling subdomains. */
+const cookieName = (base: string) => (secureCookies() ? `__Host-${base}` : base);
+export const sessionCookie = () => cookieName('aicos_session');
+export const txCookie = () => cookieName('aicos_auth_tx');
 const MAX_CHUNKS = 6;
 const SESSION_TTL_SECONDS = 10 * 60 * 60; // matches the IdP's SSO max lifespan (10h)
 
@@ -36,7 +39,7 @@ const key = () => sealKey(webEnv().SESSION_SECRET);
 export const cookieOptions = (maxAge: number): CookieOptions => ({
   httpOnly: true,
   sameSite: 'lax',
-  secure: webEnv().APP_BASE_URL.startsWith('https://'),
+  secure: secureCookies(),
   path: '/',
   maxAge,
 });
@@ -44,7 +47,7 @@ export const cookieOptions = (maxAge: number): CookieOptions => ({
 export async function readSession(jar: Pick<CookieJar, 'get'>): Promise<Session | null> {
   let sealed = '';
   for (let i = 0; i < MAX_CHUNKS; i++) {
-    const part = jar.get(`${SESSION_COOKIE}.${i}`)?.value;
+    const part = jar.get(`${sessionCookie()}.${i}`)?.value;
     if (!part) break;
     sealed += part;
   }
@@ -72,14 +75,16 @@ export async function readSession(jar: Pick<CookieJar, 'get'>): Promise<Session 
 export async function writeSession(jar: CookieJar, s: Session): Promise<void> {
   const parts = chunk(await seal({ ...s }, key(), SESSION_TTL_SECONDS));
   if (parts.length > MAX_CHUNKS) throw new Error('session too large');
-  parts.forEach((p, i) => jar.set(`${SESSION_COOKIE}.${i}`, p, cookieOptions(SESSION_TTL_SECONDS)));
+  parts.forEach((p, i) =>
+    jar.set(`${sessionCookie()}.${i}`, p, cookieOptions(SESSION_TTL_SECONDS)),
+  );
   for (let i = parts.length; i < MAX_CHUNKS; i++)
-    if (jar.get(`${SESSION_COOKIE}.${i}`)) jar.delete(`${SESSION_COOKIE}.${i}`);
+    if (jar.get(`${sessionCookie()}.${i}`)) jar.delete(`${sessionCookie()}.${i}`);
 }
 
 export function clearSession(jar: CookieJar): void {
   for (let i = 0; i < MAX_CHUNKS; i++)
-    if (jar.get(`${SESSION_COOKIE}.${i}`)) jar.delete(`${SESSION_COOKIE}.${i}`);
+    if (jar.get(`${sessionCookie()}.${i}`)) jar.delete(`${sessionCookie()}.${i}`);
 }
 
 export interface AuthTransaction {
@@ -90,11 +95,11 @@ export interface AuthTransaction {
 }
 
 export async function writeTx(jar: CookieJar, tx: AuthTransaction): Promise<void> {
-  jar.set(TX_COOKIE, await seal({ ...tx }, key(), 600), cookieOptions(600));
+  jar.set(txCookie(), await seal({ ...tx }, key(), 600), cookieOptions(600));
 }
 
 export async function readTx(jar: Pick<CookieJar, 'get'>): Promise<AuthTransaction | null> {
-  const v = jar.get(TX_COOKIE)?.value;
+  const v = jar.get(txCookie())?.value;
   if (!v) return null;
   const p = await unseal(v, key());
   if (

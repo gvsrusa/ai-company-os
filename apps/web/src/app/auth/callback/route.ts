@@ -1,13 +1,13 @@
 import { cookies } from 'next/headers';
 import { NextResponse, type NextRequest } from 'next/server';
 import { completeLogin } from '@/server/oidc';
-import { readTx, TX_COOKIE, writeSession } from '@/server/session';
+import { readTx, txCookie, writeSession } from '@/server/session';
 import { webEnv } from '@/server/env';
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
   const jar = await cookies();
   const tx = await readTx(jar);
-  jar.delete(TX_COOKIE);
+  jar.delete(txCookie());
   const base = webEnv().APP_BASE_URL;
   if (!tx) return NextResponse.redirect(new URL('/signed-out?reason=expired', base));
   try {

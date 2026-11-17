@@ -56,6 +56,7 @@ export class ProjectsController {
         key: req.header('idempotency-key'),
         method: 'POST',
         path: req.path,
+        tenantId: scope.tenantId,
         body: input,
       },
       async (trx) => ({

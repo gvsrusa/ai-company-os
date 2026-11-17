@@ -17,7 +17,7 @@ import { parse } from '../common/validation.js';
 import { runIdempotent } from '../common/idempotency.js';
 import { send } from '../common/http.js';
 import { recordChange } from '../audit/record.js';
-import { RequireAction } from '../tenancy/tenant.guard.js';
+import { NoTenant, RequireAction } from '../tenancy/tenant.guard.js';
 import type { RateLimiter } from '../common/rate-limiter.js';
 
 @Controller('v1/tenants')
@@ -30,13 +30,13 @@ export class TenantsController {
   /** Self-serve tenant creation; the caller becomes its owner atomically (M1-12). */
   @Post()
   @HttpCode(201)
+  @NoTenant()
   async create(
     @Req() req: AppRequest,
     @Res({ passthrough: true }) res: Response,
     @Body() raw: unknown,
   ) {
     const actor = requireActor(req);
-    this.limiter.consume(actor.userId);
     const input = parse(TenantCreate, raw);
     const result = await runIdempotent(
       this.db,
@@ -46,9 +46,12 @@ export class TenantsController {
         key: req.header('idempotency-key'),
         method: 'POST',
         path: req.path,
+        tenantId: null,
         body: input,
       },
       async (trx) => {
+        // Charged only for real creations, so a replayed retry is never rate limited.
+        this.limiter.consume(actor.userId);
         let id: string;
         try {
           const r = await sql<{

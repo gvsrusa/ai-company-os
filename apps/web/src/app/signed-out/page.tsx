@@ -15,7 +15,8 @@ export default async function SignedOut({
     <main id="main" className="page">
       <h1>{reason ? 'Sign-in did not finish' : 'You are signed out'}</h1>
       <p className="hint">
-        {(reason && REASONS[reason]) ?? 'Your session has ended on this device.'}
+        {(reason && Object.hasOwn(REASONS, reason) ? REASONS[reason] : undefined) ??
+          'Your session has ended on this device.'}
       </p>
       <p>
         <Link href="/auth/login">Sign in</Link>

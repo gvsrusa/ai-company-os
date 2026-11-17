@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { refreshSession } from '@/server/oidc';
-import { clearSession, readSession, writeSession } from '@/server/session';
+import { readSession, writeSession } from '@/server/session';
 
 /**
  * Runs before every page/action: requires a session, refreshes tokens shortly before expiry
@@ -24,11 +24,10 @@ export async function proxy(req: NextRequest): Promise<NextResponse> {
     return NextResponse.next({ request: { headers: requestHeaders } });
   }
   const refreshed = await refreshSession(session);
-  if (!refreshed) {
-    const res = login();
-    clearSession(res.cookies);
-    return res;
-  }
+  // A failed refresh may only mean a parallel request already rotated the token (rotation with
+  // reuse 0). Do not clear cookies here, or a late Set-Cookie could wipe the winner's session;
+  // re-authenticate instead (the IdP's SSO session makes this silent when still valid).
+  if (!refreshed) return login();
   // Make the new cookies visible to this request's rendering and persist them in the browser.
   await writeSession(
     {

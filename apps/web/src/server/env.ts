@@ -9,6 +9,8 @@ const Schema = z.object({
   OIDC_CLIENT_SECRET: z.string().min(16),
   /** Seals session cookies (A256GCM). At least 32 characters of high-entropy secret. */
   SESSION_SECRET: z.string().min(32),
+  /** DEV/TEST-ONLY: permit a plain-HTTP issuer in a production build (local acceptance runs). */
+  OIDC_ALLOW_INSECURE_ISSUER: z.enum(['true', 'false']).default('false'),
 });
 export type WebEnv = z.infer<typeof Schema>;
 

@@ -1269,3 +1269,23 @@ After SAD review, create the new Git repository, add the monorepo skeleton, Comp
 ### 25.4 Document status and non-claims
 
 This SAD makes proposed architecture decisions and describes expected interfaces, schemas and tests. **No repository, running Compose stack, migration, QA evidence, security audit, or integrated beta is claimed to exist as a result of this document.** Any item labeled M1–M6 becomes complete only after implementation and independent verification. Review this document when PRD requirements, security constraints, provider contracts or deployment assumptions materially change.
+
+## 26. Implementation record (added 2026-11-17)
+
+This section records decisions made during Milestone 1 implementation. Sections 1–25 above are
+unchanged; where they conflict with this section, this section reflects the implemented and
+approved design.
+
+| Topic | SAD baseline | Implemented decision | Record |
+|---|---|---|---|
+| Web session | §5.1: PKCE, no long-lived tokens in browser storage | Next.js BFF holds tokens in sealed httpOnly cookies; browser never sees tokens | ADR-0016 (user-approved) |
+| Tenant context on `/v1/companies/:id`, `/v1/projects/:id` | §8.1 routes carry no tenant | Required `X-Tenant-Id` header, verified against active membership before any query | ADR-0017 (user-approved) |
+| Data access | unspecified | Kysely + reviewed SQL migrations, forward-fix only | ADR-0018 (user-approved) |
+| RLS policy predicate | §5.3: `tenant_id = app.tenant_id` | Also requires active membership of `app.user_id` (`auth.is_active_member()`) | ADR-0020 amendment (security review) |
+| Tenant bootstrap | §8.1 POST /v1/tenants | `auth.create_tenant()` SECURITY DEFINER; runtime has no INSERT on tenants/memberships | ADR-0020 |
+| Idempotency storage | §8.3, no table in §7 | `idempotency_keys` per user, same transaction as the effect | ADR-0019 |
+| Readiness | §8.1 `/health/ready` internal | Separate management port (4001), bound to localhost | threat model |
+| Packages | §17 lists ten | Only packages with code exist (domain, contracts, database, authz) | ADR-0021 |
+| Versions | NestJS/Next unspecified | NestJS 12 (ESM), Next.js 16.4.5, TypeScript 6.0, PostgreSQL 17.12, Keycloak 26.8.1 | `package.json`, compose |
+
+Milestone status: see `docs/milestones/M1-report.md`.

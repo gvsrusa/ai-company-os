@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Kysely, Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import { DomainError } from '@aicos/domain';
 import { isUniqueViolation, withUserTx, type DB } from '@aicos/database';
 
@@ -13,6 +13,8 @@ export interface IdempotencyInput {
   key: string | undefined;
   method: string;
   path: string;
+  /** Tenant context of the request (null for tenant creation); part of the replay identity. */
+  tenantId: string | null;
   body: unknown;
 }
 
@@ -60,8 +62,8 @@ async function findPrior(
 
 /**
  * Executes a create at most once per (user, Idempotency-Key) (SAD §8.3, ADR-0019).
- * The stored response is written in the same transaction as the side effect. A concurrent
- * duplicate loses the race on a unique index and is answered from the winner's record.
+ * The stored response is written in the same transaction as the side effect. Duplicates are
+ * serialized by a transaction-scoped advisory lock on (user, key) and answered from the record.
  */
 export async function runIdempotent(
   db: Kysely<DB>,
@@ -80,9 +82,19 @@ export async function runIdempotent(
       },
     );
   }
-  const hash = requestHash(input.method, input.path, input.body);
+  // Paths contain only fixed segments and UUIDs, so lowercasing is a canonical form.
+  const hash = requestHash(
+    input.method,
+    `${input.tenantId ?? '-'}:${input.path.toLowerCase()}`,
+    input.body,
+  );
   try {
     return await tx(async (trx) => {
+      // Serialize requests sharing (user, key): a concurrent duplicate waits here until the first
+      // commits, then replays its stored response instead of failing on a unique constraint.
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`idem:${userId}:${key}`}, 0))`.execute(
+        trx,
+      );
       const prior = await findPrior(trx, userId, key, hash);
       if (prior) return prior;
       const res = await exec(trx);

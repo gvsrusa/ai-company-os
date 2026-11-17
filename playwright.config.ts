@@ -20,13 +20,13 @@ export default defineConfig({
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: [
     {
-      command: 'pnpm --filter @aicos/api dev',
+      command: 'pnpm --filter @aicos/api start',
       url: 'http://127.0.0.1:4000/health/live',
       reuseExistingServer: true,
       timeout: 120_000,
     },
     {
-      command: 'pnpm --filter @aicos/web dev',
+      command: 'pnpm --filter @aicos/web start',
       url: 'http://localhost:3000/signed-out',
       reuseExistingServer: true,
       timeout: 180_000,

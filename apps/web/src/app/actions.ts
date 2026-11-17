@@ -24,6 +24,14 @@ const text = (fd: FormData, k: string) => {
 function fromProblem(p: Problem, values: Record<string, string>): FormState {
   const fieldErrors: Record<string, string> = {};
   for (const e of p.errors ?? []) if (!fieldErrors[e.path]) fieldErrors[e.path] = e.message;
+  if (p.code === 'idempotency_key_reuse') {
+    return {
+      error:
+        'This form was already submitted with different values. Submit again to send it as a new request.',
+      nextKey: randomUUID(),
+      values,
+    };
+  }
   return {
     error: Object.keys(fieldErrors).length ? 'Fix the highlighted fields and try again.' : p.detail,
     fieldErrors,
@@ -41,6 +49,7 @@ export async function createTenantAction(_prev: FormState, fd: FormData): Promis
     canWriteCookies: true,
   });
   if (!r.ok) return fromProblem(r.problem, values);
+  revalidatePath('/');
   redirect(`/t/${r.data.id}`);
 }
 

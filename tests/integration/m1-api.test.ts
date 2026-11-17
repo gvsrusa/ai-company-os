@@ -83,14 +83,7 @@ describe('tenant creation (M1-12)', () => {
     const r = await alice.post('/v1/tenants', { slug: 'idem-three', name: 'Three' }, h).expect(422);
     expect(r.body.code).toBe('idempotency_key_reuse');
   });
-  it('answers concurrent duplicates from one record', async () => {
-    const h = { 'Idempotency-Key': 'tenant-create-race' };
-    const rs = await Promise.all(
-      [1, 2, 3].map(() => alice.post('/v1/tenants', { slug: 'race-tenant', name: 'Race' }, h)),
-    );
-    expect(rs.map((r) => r.status)).toEqual([201, 201, 201]);
-    expect(new Set(rs.map((r) => r.body.id)).size).toBe(1);
-  });
+  // Concurrency of idempotent creates: tests/integration/idempotency-race.test.ts
   it('writes tenant + membership + audit + outbox atomically', async () => {
     const id = await createTenant(alice, 'atomic-tenant');
     const a = await db.su.query(

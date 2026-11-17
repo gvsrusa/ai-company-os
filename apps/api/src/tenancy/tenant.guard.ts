@@ -15,8 +15,11 @@ import { requireActor, type AppRequest } from '../common/request-context.js';
 import { uuidParam } from '../common/validation.js';
 
 const ACTION = 'aicos:action';
+const NO_TENANT = 'aicos:no-tenant';
 /** Declares the action a route performs; the guard resolves tenant + role and enforces it. */
 export const RequireAction = (action: Action) => SetMetadata(ACTION, action);
+/** Explicitly marks a route as not tenant-scoped (identity, tenant creation, health). */
+export const NoTenant = () => SetMetadata(NO_TENANT, true);
 
 /**
  * Resolves tenant context (ADR-0017): `:tenantId` path param, else `X-Tenant-Id` header.
@@ -32,7 +35,14 @@ export class TenantGuard implements CanActivate {
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const action = this.reflector.get<Action | undefined>(ACTION, ctx.getHandler());
-    if (!action) return true;
+    if (!action) {
+      // Default deny: every route must state its tenancy. A forgotten decorator is a bug, not access.
+      if (this.reflector.getAllAndOverride<boolean>(NO_TENANT, [ctx.getHandler(), ctx.getClass()]))
+        return true;
+      throw new Error(
+        `route ${ctx.getClass().name}.${ctx.getHandler().name} declares neither @RequireAction nor @NoTenant`,
+      );
+    }
     const req = ctx.switchToHttp().getRequest<AppRequest>();
     const actor = requireActor(req);
 
