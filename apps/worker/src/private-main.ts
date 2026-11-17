@@ -44,7 +44,10 @@ try {
   process.exit(1);
 }
 
-const connection = await NativeConnection.connect({ address: env.TEMPORAL_ADDRESS });
+const connection = await NativeConnection.connect({
+  address: env.TEMPORAL_ADDRESS,
+  tls: env.TLS,
+});
 const worker = await Worker.create({
   connection,
   namespace: env.TEMPORAL_NAMESPACE,

@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { POOL_TOKEN_PATTERN } from '@aicos/domain';
+import { isLoopbackEndpointUrl, POOL_TOKEN_PATTERN } from '@aicos/domain';
+import { temporalTlsFromEnv, type TemporalTls } from '@aicos/integrations';
 
 /** Reported in every heartbeat (shown to the company as the pool's last version). */
 export const PRIVATE_WORKER_VERSION = 'aicos-private-worker/0.1.0';
@@ -18,16 +19,22 @@ const Schema = z.object({
   ALLOW_LOOPBACK_MODEL_ENDPOINTS: z.enum(['true', 'false']).default('true'),
   /**
    * TEST-ONLY: `scripted:<text>` serves the `test:scripted` route with a fixed answer so the
-   * separate-process integration test is deterministic. Refused when NODE_ENV=production.
+   * separate-process integration test is deterministic. Accepted only when NODE_ENV=test.
    */
   AICOS_PRIVATE_POOL_TEST_MODEL: z
     .string()
     .regex(/^scripted:.{1,500}$/s)
     .optional(),
-  NODE_ENV: z.string().optional(),
+  /** Unset is treated as production (the strict rules apply). */
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('production'),
+  TEMPORAL_TLS: z.enum(['true', 'false']).optional(),
+  TEMPORAL_TLS_CA: z.string().min(1).optional(),
+  TEMPORAL_TLS_CERT: z.string().min(1).optional(),
+  TEMPORAL_TLS_KEY: z.string().min(1).optional(),
+  TEMPORAL_TLS_SERVER_NAME: z.string().min(1).optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
-export type PrivateWorkerEnv = z.infer<typeof Schema>;
+export type PrivateWorkerEnv = z.infer<typeof Schema> & { TLS: TemporalTls | null };
 
 /** Settings a private worker must never hold: it has no database and cannot sign envelopes. */
 const FORBIDDEN = [
@@ -50,13 +57,25 @@ export function loadPrivateWorkerEnv(
     throw new Error(
       `Invalid private worker configuration:\n  ${r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('\n  ')}`,
     );
-  if (r.data.AICOS_PRIVATE_POOL_TEST_MODEL && r.data.NODE_ENV === 'production')
-    throw new Error(
-      'Invalid private worker configuration: AICOS_PRIVATE_POOL_TEST_MODEL is test-only and refused in production',
+  const fail = (m: string) => new Error(`Invalid private worker configuration: ${m}`);
+  const local = r.data.NODE_ENV === 'development' || r.data.NODE_ENV === 'test';
+  if (r.data.AICOS_PRIVATE_POOL_TEST_MODEL && r.data.NODE_ENV !== 'test')
+    throw fail('AICOS_PRIVATE_POOL_TEST_MODEL is test-only and accepted only when NODE_ENV=test');
+  // Plain http only to this host, or in local development and tests.
+  const api = r.data.AICOS_API_URL;
+  if (!api.startsWith('https://') && !local && !isLoopbackEndpointUrl(api))
+    throw fail('AICOS_API_URL must be https (plain http only for a loopback host)');
+  let tls: TemporalTls | null;
+  try {
+    tls = temporalTlsFromEnv(r.data);
+  } catch (e) {
+    throw fail((e as Error).message);
+  }
+  // Outside development and tests, a pool must authenticate to Temporal with its own client
+  // certificate (mTLS) so the Temporal authorizer can confine it to its queue (ADR-0035).
+  if (!local && !tls?.clientCertPair)
+    throw fail(
+      'Temporal mTLS is required: set TEMPORAL_TLS_CERT and TEMPORAL_TLS_KEY (and TEMPORAL_TLS_CA if the server certificate is private)',
     );
-  if (r.data.NODE_ENV === 'production' && !r.data.AICOS_API_URL.startsWith('https://'))
-    throw new Error(
-      'Invalid private worker configuration: AICOS_API_URL must be https in production',
-    );
-  return r.data;
+  return { ...r.data, TLS: tls };
 }

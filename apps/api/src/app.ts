@@ -7,6 +7,7 @@ import type { Kysely } from 'kysely';
 import { pino, type Logger } from 'pino';
 import { pinoHttp } from 'pino-http';
 import { createDb, type DB as Schema } from '@aicos/database';
+import { temporalTlsFromEnv } from '@aicos/integrations';
 import type { Env } from './config/env.js';
 import {
   CURSORS,
@@ -16,6 +17,7 @@ import {
   LOGGER,
   TEMPORAL,
   TENANT_CREATE_LIMITER,
+  POOL_HEARTBEAT_LIMITER,
   VERIFIER,
 } from './tokens.js';
 import { correlationMiddleware } from './common/correlation.js';
@@ -113,7 +115,10 @@ export function defaultDeps(env: Env): AppDeps {
     log,
     // Lazy: the API starts and serves non-runtime routes even while Temporal is unavailable.
     temporal: new Client({
-      connection: Connection.lazy({ address: env.TEMPORAL_ADDRESS }),
+      connection: Connection.lazy({
+        address: env.TEMPORAL_ADDRESS,
+        tls: temporalTlsFromEnv(env),
+      }),
       namespace: env.TEMPORAL_NAMESPACE,
     }),
   };
@@ -152,6 +157,10 @@ function appModule(deps: AppDeps) {
       {
         provide: TENANT_CREATE_LIMITER,
         useValue: new RateLimiter(deps.env.TENANT_CREATE_LIMIT_PER_MIN, 60_000),
+      },
+      {
+        provide: POOL_HEARTBEAT_LIMITER,
+        useValue: new RateLimiter(deps.env.POOL_HEARTBEAT_LIMIT_PER_MIN, 60_000),
       },
       CompaniesService,
       WorkerPoolsService,

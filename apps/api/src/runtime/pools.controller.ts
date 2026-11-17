@@ -3,7 +3,8 @@ import type { Response } from 'express';
 import type { Kysely } from 'kysely';
 import { WorkerPoolCreate, WorkerPoolHeartbeat } from '@aicos/contracts';
 import { withTenantTx, type DB as Schema } from '@aicos/database';
-import { DB } from '../tokens.js';
+import { DB, POOL_HEARTBEAT_LIMITER } from '../tokens.js';
+import type { RateLimiter } from '../common/rate-limiter.js';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
 import { runIdempotent } from '../common/idempotency.js';
@@ -19,6 +20,7 @@ export class WorkerPoolsController {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(WorkerPoolsService) private readonly pools: WorkerPoolsService,
+    @Inject(POOL_HEARTBEAT_LIMITER) private readonly limiter: RateLimiter,
   ) {}
 
   private ctx(req: AppRequest): Ctx {
@@ -89,7 +91,9 @@ export class WorkerPoolsController {
     @Body() raw: unknown,
   ) {
     res.setHeader('Cache-Control', 'no-store');
-    // The token is checked before the body, so an unauthenticated caller learns nothing more.
+    // Unauthenticated endpoint: bounded per client address before any work (429).
+    this.limiter.consume(`pool-heartbeat:${req.ip ?? 'unknown'}`);
+    // The token format is checked before the body is parsed; the digest lookup comes last.
     return this.pools.heartbeat(req.header('authorization'), () => parse(WorkerPoolHeartbeat, raw));
   }
 }

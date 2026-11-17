@@ -2,7 +2,7 @@ import { pino } from 'pino';
 import { describe, expect, it } from 'vitest';
 import { modelRegistry } from './models.js';
 import { createPoolActivities } from './pool.js';
-import { PoolModelOutcome, PoolWorkspaceToolResult } from './pool-contract.js';
+import { PoolModelOutcome, PoolWorkspaceToolResult, publicationProblem } from './pool-contract.js';
 import { loadPrivateWorkerEnv } from './private-env.js';
 import { FixedTestModel, withTestModel } from './test-model.js';
 
@@ -11,33 +11,72 @@ const OTHER = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
 const RUN = '0f8fad5b-d9cb-469f-a165-70867728950e';
 const token = `aicos_pool_${'A'.repeat(43)}`;
 const base = { PRIVATE_POOL_TOKEN: token, AICOS_API_URL: 'http://127.0.0.1:4000' };
+const PEM = (k: string) => `-----BEGIN ${k}-----\nMIIB\n-----END ${k}-----\n`;
+const mtls = {
+  TEMPORAL_TLS_CERT: PEM('CERTIFICATE'),
+  TEMPORAL_TLS_KEY: PEM('PRIVATE KEY'),
+  TEMPORAL_TLS_CA: PEM('CERTIFICATE'),
+};
+const prod = { ...base, AICOS_API_URL: 'https://api.example', NODE_ENV: 'production', ...mtls };
 
 describe('private worker configuration (RUN-012)', () => {
-  it('starts with a pool token and the control plane URL only', () => {
-    const env = loadPrivateWorkerEnv(base);
+  it('starts with a pool token and the control plane URL only (development)', () => {
+    const env = loadPrivateWorkerEnv({ ...base, NODE_ENV: 'development' });
     expect(env).toMatchObject({
       TEMPORAL_ADDRESS: '127.0.0.1:7233',
       ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'true',
+      TLS: null,
     });
-    expect(() => loadPrivateWorkerEnv({ ...base, PRIVATE_POOL_TOKEN: 'x' })).toThrow(/aicos_pool_/);
+    expect(() =>
+      loadPrivateWorkerEnv({ ...base, NODE_ENV: 'test', PRIVATE_POOL_TOKEN: 'x' }),
+    ).toThrow(/aicos_pool_/);
   });
   it('refuses database credentials and the envelope key', () => {
     for (const k of ['WORKER_DATABASE_URL', 'DATABASE_URL', 'WORKER_ENVELOPE_KEY'])
-      expect(() => loadPrivateWorkerEnv({ ...base, [k]: 'x' }), k).toThrow(/must not be set/);
+      expect(() => loadPrivateWorkerEnv({ ...prod, [k]: 'x' }), k).toThrow(/must not be set/);
   });
-  it('refuses the test-only model and plain http in production', () => {
+  it('requires Temporal mTLS outside development and tests (unset NODE_ENV = production)', () => {
+    const noPair: Record<string, string> = { ...prod };
+    delete noPair.TEMPORAL_TLS_CERT;
+    delete noPair.TEMPORAL_TLS_KEY;
+    expect(() => loadPrivateWorkerEnv(noPair)).toThrow(/mTLS is required/);
+    expect(() => loadPrivateWorkerEnv({ ...noPair, TEMPORAL_TLS: 'true' })).toThrow(/mTLS/);
+    const unset = { ...noPair };
+    delete unset.NODE_ENV;
+    expect(() => loadPrivateWorkerEnv(unset)).toThrow(/mTLS is required/);
+    const ok = loadPrivateWorkerEnv(prod);
+    expect(ok.TLS?.clientCertPair).toBeDefined();
+    expect(ok.TLS?.serverRootCACertificate).toBeDefined();
+  });
+  it('allows plain http only to a loopback host or in development/test', () => {
     expect(() =>
+      loadPrivateWorkerEnv({ ...prod, AICOS_API_URL: 'http://api.example:4000' }),
+    ).toThrow(/https/);
+    expect(loadPrivateWorkerEnv({ ...prod, AICOS_API_URL: 'http://127.0.0.1:4000' }).NODE_ENV).toBe(
+      'production',
+    );
+    expect(
+      loadPrivateWorkerEnv({ ...base, AICOS_API_URL: 'http://api.example', NODE_ENV: 'test' })
+        .AICOS_API_URL,
+    ).toBe('http://api.example');
+  });
+  it('accepts the test-only model only when NODE_ENV=test', () => {
+    for (const NODE_ENV of ['production', 'development'])
+      expect(
+        () =>
+          loadPrivateWorkerEnv({
+            ...prod,
+            NODE_ENV,
+            AICOS_PRIVATE_POOL_TEST_MODEL: 'scripted:x',
+          }),
+        NODE_ENV,
+      ).toThrow(/only when NODE_ENV=test/);
+    expect(
       loadPrivateWorkerEnv({
         ...base,
-        AICOS_API_URL: 'https://api.example',
-        NODE_ENV: 'production',
-        AICOS_PRIVATE_POOL_TEST_MODEL: 'scripted:x',
-      }),
-    ).toThrow(/test-only/);
-    expect(() => loadPrivateWorkerEnv({ ...base, NODE_ENV: 'production' })).toThrow(/https/);
-    expect(
-      loadPrivateWorkerEnv({ ...base, AICOS_PRIVATE_POOL_TEST_MODEL: 'scripted:hi' })
-        .AICOS_PRIVATE_POOL_TEST_MODEL,
+        NODE_ENV: 'test',
+        AICOS_PRIVATE_POOL_TEST_MODEL: 'scripted:hi',
+      }).AICOS_PRIVATE_POOL_TEST_MODEL,
     ).toBe('scripted:hi');
   });
   it('the test model serves only test:scripted', async () => {
@@ -124,6 +163,41 @@ describe('pool result re-validation', () => {
       { ok: false, transient: 'yes', error: 'x', latencyMs: 1 },
     ])
       expect(PoolModelOutcome.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+  });
+  it('caps tool-call arguments at 64 KB serialized and 8 levels deep', () => {
+    const outcome = (args: Record<string, unknown>) => ({
+      ok: true,
+      adapter: { id: 'a', provider: 'p', model: 'm' },
+      response: {
+        content: '',
+        toolCalls: [{ id: 'c', name: 'workspace_write', arguments: args }],
+        promptTokens: 1,
+        completionTokens: 1,
+        durationMs: 1,
+      },
+      latencyMs: 1,
+    });
+    const nest = (n: number): Record<string, unknown> => (n === 0 ? {} : { a: nest(n - 1) });
+    expect(PoolModelOutcome.safeParse(outcome({ content: 'x'.repeat(60_000) })).success).toBe(true);
+    expect(PoolModelOutcome.safeParse(outcome({ content: 'x'.repeat(70_000) })).success).toBe(
+      false,
+    );
+    expect(PoolModelOutcome.safeParse(outcome(nest(7))).success).toBe(true);
+    expect(PoolModelOutcome.safeParse(outcome(nest(8))).success).toBe(false);
+    expect(PoolModelOutcome.safeParse(outcome(nest(5000))).success).toBe(false);
+  });
+  it('accepts a publication only for an open PR in the run repository on github.com', () => {
+    const repo = { owner: 'acme', name: 'orders' };
+    const pr = { url: 'https://github.com/acme/orders/pull/7', number: 7, state: 'open' };
+    expect(publicationProblem(pr, repo)).toBeNull();
+    for (const bad of [
+      { ...pr, url: 'https://evil.example/acme/orders/pull/7' },
+      { ...pr, url: 'https://github.com/other/acme/orders/pull/7' },
+      { ...pr, url: 'https://github.com/acme/orders/pull/8' },
+      { ...pr, state: 'closed' },
+      { ...pr, state: 'merged' },
+    ])
+      expect(publicationProblem(bad, repo), JSON.stringify(bad)).not.toBeNull();
   });
   it('rejects workspace results that escape the workspace or exceed limits', () => {
     expect(PoolWorkspaceToolResult.safeParse({ status: 'written', path: 'a/b.txt' }).success).toBe(

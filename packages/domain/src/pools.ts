@@ -12,6 +12,19 @@ export const POOL_TOKEN_PATTERN = /^aicos_pool_[A-Za-z0-9_-]{43}$/;
 export const POOL_TASK_QUEUE_PATTERN =
   /^pool-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/**
+ * Deployment flag WORKER_POOLS_ENABLED (ADR-0035): off in production unless explicitly enabled,
+ * because pool workers share the platform's Temporal service (see ADR-0035 prerequisites).
+ */
+export function workerPoolsEnabled(env: Record<string, string | undefined>): boolean {
+  const v = env.WORKER_POOLS_ENABLED;
+  if (v === 'true') return true;
+  if (v === 'false') return false;
+  if (v !== undefined && v !== '')
+    throw new Error('WORKER_POOLS_ENABLED must be "true" or "false"');
+  return env.NODE_ENV !== 'production';
+}
+
 export function poolOnline(lastSeenAt: Date | null, now: Date): boolean {
   return (
     lastSeenAt !== null && now.getTime() - lastSeenAt.getTime() < POOL_OFFLINE_AFTER_SECONDS * 1000

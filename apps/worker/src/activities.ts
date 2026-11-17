@@ -57,6 +57,7 @@ import {
 } from './coding.js';
 import {
   firstIssue,
+  publicationProblem,
   PoolModelOutcome,
   PoolPrepared,
   PoolPublished,
@@ -113,6 +114,8 @@ export interface Deps {
   /** Resolves a model route recorded on the run (and its company endpoint) to an adapter. */
   modelFor: ModelRegistry;
   log: Logger;
+  /** WORKER_POOLS_ENABLED (ADR-0035); default on (development and tests). */
+  poolsEnabled?: boolean;
 }
 
 const PREVIEW = 500;
@@ -175,15 +178,28 @@ export interface StepResult extends ModelResponse {
 const poolFailure = (message: string) =>
   ApplicationFailure.nonRetryable(message, 'PoolResultInvalid');
 
-/** A run on a private pool may use only that pool while it is active (revocation is immediate). */
-async function poolOf(trx: Transaction<DB>, run: { worker_pool_id: string | null }) {
+/**
+ * A run on a private pool may use only that pool while it is active and of the run's company
+ * (revocation takes effect at the next plan or record step). With WORKER_POOLS_ENABLED=false a
+ * pool run is refused; it never moves to the platform worker instead.
+ */
+async function poolOf(
+  trx: Transaction<DB>,
+  deps: Deps,
+  run: { worker_pool_id: string | null; company_id: string },
+) {
   if (!run.worker_pool_id) return null;
+  if (deps.poolsEnabled === false)
+    throw ApplicationFailure.nonRetryable(
+      'private worker pools are disabled on this deployment (WORKER_POOLS_ENABLED=false)',
+      'PoolUnavailable',
+    );
   const pool = await trx
     .selectFrom('worker_pools')
-    .select(['task_queue', 'status'])
+    .select(['task_queue', 'status', 'company_id'])
     .where('id', '=', run.worker_pool_id)
     .executeTakeFirst();
-  if (!pool || pool.status !== 'active')
+  if (!pool || pool.status !== 'active' || pool.company_id !== run.company_id)
     throw ApplicationFailure.nonRetryable(
       "the run's private worker pool was revoked",
       'PoolUnavailable',
@@ -341,7 +357,7 @@ export function createActivities(deps: Deps) {
           run.effective_tools.some((t) => WORKSPACE_TOOLS.includes(t)) &&
           task.repository_id !== null;
         if (coding) await codingTarget(trx, task.repository_id, run); // fails the run early if not verified
-        const pool = await poolOf(trx, run);
+        const pool = await poolOf(trx, deps, run);
         // On a pool the adapter is the pool's; it is recorded when its first step completes.
         const adapterId = pool
           ? 'private-pool'
@@ -620,7 +636,7 @@ export function createActivities(deps: Deps) {
           let extra: Record<string, unknown> = {};
           if (WORKSPACE_TOOLS.includes(name) && run.worker_pool_id) {
             // The working copy lives on the private pool; the result is recorded by poolToolRecord.
-            await poolOf(trx, run);
+            await poolOf(trx, deps, run);
             const task = await trx
               .selectFrom('tasks')
               .select('repository_id')
@@ -708,7 +724,7 @@ export function createActivities(deps: Deps) {
       const seqs = modelStepSeqs(input.seq, input.attempt);
       return withRunTx(db, env, async (trx) => {
         const run = await runRow(trx, env);
-        const pool = await poolOf(trx, run);
+        const pool = await poolOf(trx, deps, run);
         const routes = routesOf(run);
         const index = routes[input.routeIndex] ? input.routeIndex : 0;
         const route = routes[index] ?? '';
@@ -756,6 +772,13 @@ export function createActivities(deps: Deps) {
             ...extra,
           });
         };
+        // Re-checked at record time too: a result from a pool revoked meanwhile is not persisted.
+        try {
+          await poolOf(trx, deps, run);
+        } catch (e) {
+          await failed((e as Error).message);
+          return { companyId: run.company_id, fail: e as ApplicationFailure };
+        }
         if (!parsed.success) {
           const error = `the private worker returned an invalid model result (${firstIssue(parsed.error)})`;
           await failed(error);
@@ -892,7 +915,7 @@ export function createActivities(deps: Deps) {
       const env = envelope(input.token, envelopeKey);
       return withRunTx(db, env, async (trx) => {
         const run = await runRow(trx, env);
-        await poolOf(trx, run);
+        await poolOf(trx, deps, run);
         const task = await trx
           .selectFrom('tasks')
           .select('repository_id')
@@ -969,6 +992,15 @@ export function createActivities(deps: Deps) {
           await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_FAILED', { tool: name, error });
           return { fail: poolFailure(error) };
         };
+        try {
+          await poolOf(trx, deps, run);
+        } catch (e) {
+          await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_FAILED', {
+            tool: name,
+            error: (e as Error).message,
+          });
+          return { fail: e as ApplicationFailure };
+        }
         if (!parsed.success) return invalid(firstIssue(parsed.error));
         const r = parsed.data;
         if (r.status === 'lost') return invalid('the working copy was lost');
@@ -1051,7 +1083,7 @@ export function createActivities(deps: Deps) {
           .where('run_id', '=', env.runId)
           .executeTakeFirst();
         if (existing) return { existing };
-        await poolOf(trx, run);
+        await poolOf(trx, deps, run);
         const task = await trx
           .selectFrom('tasks')
           .select('repository_id')
@@ -1112,13 +1144,10 @@ export function createActivities(deps: Deps) {
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
         const target = await codingTarget(trx, task.repository_id, run);
-        if (
-          !target ||
-          !pub.pr.url.endsWith(`/${target.owner}/${target.name}/pull/${pub.pr.number}`)
-        )
-          throw poolFailure(
-            "the private worker reported a pull request outside the run's repository",
-          );
+        if (!target) throw poolFailure('the task has no repository');
+        const problem = publicationProblem(pub.pr, target);
+        if (problem)
+          throw poolFailure(`the private worker returned an invalid publication: ${problem}`);
         const log = testLog(pub.sandbox);
         const passed = pub.sandbox.exitCode === 0 && !pub.sandbox.timedOut;
         const art = await storeArtifact(

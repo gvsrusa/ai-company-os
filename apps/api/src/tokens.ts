@@ -4,6 +4,7 @@ export const ENV = Symbol('ENV');
 export const VERIFIER = Symbol('VERIFIER');
 export const LOGGER = Symbol('LOGGER');
 export const TENANT_CREATE_LIMITER = Symbol('TENANT_CREATE_LIMITER');
+export const POOL_HEARTBEAT_LIMITER = Symbol('POOL_HEARTBEAT_LIMITER');
 export const CURSORS = Symbol('CURSORS');
 export const TEMPORAL = Symbol('TEMPORAL');
 /** Builds the GitHub adapter for a resolved token (the provider seam; ADR-0032 fix round 1). */

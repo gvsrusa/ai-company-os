@@ -457,6 +457,47 @@ describe('runs on a private pool', () => {
     expect(ev.some((e) => e.type === 'MODEL_COMPLETED')).toBe(false);
   });
 
+  it('re-checks the pool when recording: a result from a pool revoked meanwhile is not persisted', async () => {
+    const pool = await createPool('Revoked mid-step');
+    await heartbeat(pool.token!).expect(200);
+    const honest = createPoolActivities({
+      tenantId: h['X-Tenant-Id']!,
+      modelFor: modelRegistry(OLLAMA),
+      log: pino({ level: 'silent' }),
+    });
+    await inProcessPool(pool.taskQueue, {
+      ...honest,
+      // The pool is revoked while its (valid) answer is in flight.
+      poolModelCall: async () => {
+        await alice.post(`/v1/worker-pools/${pool.id}/revoke`, {}, h).expect(200);
+        return {
+          ok: true,
+          adapter: { id: 'scripted-test@1', provider: 'test', model: 'scripted' },
+          response: {
+            content: 'should not be stored',
+            toolCalls: [],
+            promptTokens: 1,
+            completionTokens: 1,
+            durationMs: 1,
+          },
+          latencyMs: 1,
+        };
+      },
+    });
+    const agentId = await agent('revoked-mid-agent', ['test:scripted'], pool.id);
+    const taskId = await readyTask('Revoked mid-step task');
+    const started = AgentRun.parse(
+      (await alice.post(`/v1/tasks/${taskId}/runs`, { agentId }, h).expect(202)).body,
+    );
+    const run = await finished(started.id);
+    expect(run.state).toBe('failed');
+    expect(run.failureReason).toMatch(/PoolUnavailable: .*revoked/);
+    expect(run.output).toBeNull();
+    const ev = await events(alice, h['X-Tenant-Id']!, run.id);
+    expect(ev.find((e) => e.type === 'MODEL_FAILED')?.payload.error).toMatch(/revoked/);
+    expect(ev.some((e) => e.type === 'MODEL_COMPLETED')).toBe(false);
+  });
+
   it.skipIf(!dockerUp)(
     'coding run on a pool: workspace tools and publication run on the pool with its own token; a lost working copy is rebuilt',
     async () => {
@@ -640,6 +681,84 @@ describe('runs on a private pool', () => {
     expect(withDb.output()).toMatch(/WORKER_DATABASE_URL must not be set/);
     const prod = startPrivateWorker(pool.token!, { NODE_ENV: 'production' });
     expect(await prod.exited).toBe(1);
-    expect(prod.output()).toMatch(/test-only and refused in production/);
+    expect(prod.output()).toMatch(/test-only and accepted only when NODE_ENV=test/);
   }, 60_000);
+});
+
+describe('WORKER_POOLS_ENABLED=false (the production default until Temporal isolates pools)', () => {
+  let off: TestApi;
+  let offAlice: ApiClient;
+  beforeAll(async () => {
+    off = await startApi(db, {
+      taskQueue,
+      env: { WORKER_POOLS_ENABLED: 'false', POOL_HEARTBEAT_LIMIT_PER_MIN: '2' },
+    });
+    offAlice = await off.as('alice@alpha.test');
+  });
+  afterAll(async () => off?.close());
+
+  it('refuses pool creation, binding an agent to a pool, runs on a pool and heartbeats', async () => {
+    const pool = await createPool('Made while enabled');
+    const created = await offAlice
+      .post(`/v1/companies/${p.company}/worker-pools`, { name: 'x' }, h)
+      .expect(409);
+    expect(created.body.detail).toMatch(/WORKER_POOLS_ENABLED=false/);
+    const bind = await offAlice
+      .post(
+        `/v1/companies/${p.company}/agents`,
+        {
+          slug: 'flag-off-agent',
+          name: 'Flag off',
+          roleTitle: 'Analyst',
+          instructions: 'x',
+          modelRoutes: ['test:scripted'],
+          workerPoolId: pool.id,
+        },
+        h,
+      )
+      .expect(409);
+    expect(bind.body.detail).toMatch(/disabled/);
+    // An agent already bound to a pool is not silently moved to the platform worker.
+    const agentId = await agent('flag-off-bound', ['test:scripted'], pool.id);
+    const taskId = await readyTask('Flag off task');
+    const run = await offAlice.post(`/v1/tasks/${taskId}/runs`, { agentId }, h).expect(409);
+    expect(run.body.detail).toMatch(/disabled/);
+    // Platform agents still run normally with the flag off (no pool involved).
+    await offAlice
+      .post(
+        `/v1/companies/${p.company}/agents`,
+        {
+          slug: 'flag-off-platform',
+          name: 'Platform',
+          roleTitle: 'Analyst',
+          instructions: 'x',
+          modelRoutes: ['test:scripted'],
+        },
+        h,
+      )
+      .expect(201);
+    await off.anon
+      .post('/v1/worker-pools/heartbeat', { version: 'v1' })
+      .set('Authorization', `Bearer ${pool.token!}`)
+      .expect(409);
+  });
+
+  it('rate-limits heartbeats per client address (429)', async () => {
+    // The limit (2/min) was partly used above; the next calls exceed it regardless of the token.
+    const statuses: number[] = [];
+    for (let i = 0; i < 3; i += 1)
+      statuses.push(
+        (
+          await off.anon
+            .post('/v1/worker-pools/heartbeat', { version: 'v1' })
+            .set('Authorization', 'Bearer nope')
+        ).status,
+      );
+    expect(statuses).toContain(429);
+    const last = await off.anon
+      .post('/v1/worker-pools/heartbeat', { version: 'v1' })
+      .set('Authorization', 'Bearer nope');
+    expect(last.status).toBe(429);
+    expect(last.body.code).toBe('rate_limited');
+  });
 });

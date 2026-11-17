@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { NativeConnection, Worker } from '@temporalio/worker';
+import type { TemporalTls } from '@aicos/integrations';
 import { createActivities, type Deps } from './activities.js';
 
 export const workflowsPath = fileURLToPath(
@@ -11,8 +12,13 @@ export async function createWorker(opts: {
   namespace: string;
   taskQueue: string;
   deps: Deps;
+  /** Temporal TLS/mTLS (ADR-0035); null or absent = plain connection. */
+  tls?: TemporalTls | null;
 }): Promise<{ worker: Worker; connection: NativeConnection }> {
-  const connection = await NativeConnection.connect({ address: opts.address });
+  const connection = await NativeConnection.connect({
+    address: opts.address,
+    tls: opts.tls ?? null,
+  });
   const worker = await Worker.create({
     connection,
     namespace: opts.namespace,

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { temporalTlsFromEnv } from '@aicos/integrations';
 
 const url = z.url();
 const EnvSchema = z.object({
@@ -17,6 +18,16 @@ const EnvSchema = z.object({
   TEMPORAL_ADDRESS: z.string().min(1).default('127.0.0.1:7233'),
   TEMPORAL_NAMESPACE: z.string().min(1).default('aicos'),
   TEMPORAL_TASK_QUEUE: z.string().min(1).default('agent-runs'),
+  /** Temporal TLS/mTLS (ADR-0035): PEM text or a file path; see temporalTlsFromEnv. */
+  TEMPORAL_TLS: z.enum(['true', 'false']).optional(),
+  TEMPORAL_TLS_CA: z.string().min(1).optional(),
+  TEMPORAL_TLS_CERT: z.string().min(1).optional(),
+  TEMPORAL_TLS_KEY: z.string().min(1).optional(),
+  TEMPORAL_TLS_SERVER_NAME: z.string().min(1).optional(),
+  /** Private worker pools (ADR-0035). Unset: on outside production, off in production. */
+  WORKER_POOLS_ENABLED: z.enum(['true', 'false']).optional(),
+  /** Pool heartbeats accepted per client IP per minute. */
+  POOL_HEARTBEAT_LIMIT_PER_MIN: z.coerce.number().int().min(1).max(10000).default(120),
   /** Signs work envelopes for the worker (ADR-0023); must match the worker's key. */
   WORKER_ENVELOPE_KEY: z.string().min(32, 'must be at least 32 characters'),
   /** Self-serve tenant creations allowed per user per minute (abuse control). */
@@ -58,6 +69,11 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
       throw new Error(
         'Invalid configuration: DATABASE_URL must use the runtime role, not aicos_owner',
       );
+    }
+    try {
+      temporalTlsFromEnv(r.data);
+    } catch (e) {
+      throw new Error(`Invalid configuration:\n  ${(e as Error).message}`, { cause: e });
     }
     return r.data;
   }

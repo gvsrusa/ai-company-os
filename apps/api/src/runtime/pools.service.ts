@@ -3,9 +3,15 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type { WorkerPool, WorkerPoolCreate, WorkerPoolHeartbeatResult } from '@aicos/contracts';
-import { DomainError, POOL_OFFLINE_AFTER_SECONDS, POOL_TOKEN_PATTERN } from '@aicos/domain';
+import {
+  DomainError,
+  POOL_OFFLINE_AFTER_SECONDS,
+  POOL_TOKEN_PATTERN,
+  workerPoolsEnabled,
+} from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
-import { DB } from '../tokens.js';
+import { DB, ENV } from '../tokens.js';
+import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
 import type { Ctx } from './runtime.service.js';
 
@@ -65,7 +71,26 @@ const toPool = (r: PoolRow): In<typeof WorkerPool> => ({
  */
 @Injectable()
 export class WorkerPoolsService {
-  constructor(@Inject(DB) private readonly db: Kysely<Schema>) {}
+  constructor(
+    @Inject(DB) private readonly db: Kysely<Schema>,
+    @Inject(ENV) private readonly env: Env,
+  ) {}
+
+  /** WORKER_POOLS_ENABLED (ADR-0035): off in production until Temporal isolates pool queues. */
+  enabled(): boolean {
+    return workerPoolsEnabled({
+      NODE_ENV: this.env.NODE_ENV,
+      WORKER_POOLS_ENABLED: this.env.WORKER_POOLS_ENABLED,
+    });
+  }
+
+  assertEnabled(): void {
+    if (!this.enabled())
+      throw new DomainError(
+        'conflict',
+        'Private worker pools are disabled on this deployment (WORKER_POOLS_ENABLED=false): they need Temporal isolation per pool first (ADR-0035).',
+      );
+  }
 
   private select(trx: Trx) {
     return trx
@@ -75,6 +100,7 @@ export class WorkerPoolsService {
   }
 
   async create(trx: Trx, ctx: Ctx, companyId: string, input: In<typeof WorkerPoolCreate>) {
+    this.assertEnabled();
     const company = await trx
       .selectFrom('companies')
       .select('id')
@@ -178,12 +204,14 @@ export class WorkerPoolsService {
   /**
    * Heartbeat of a private worker, authenticated only by its pool token. The token is matched by
    * digest inside a narrow definer function (no tenant context exists yet); an unknown, malformed
-   * or revoked token is a uniform 401.
+   * or revoked token is a uniform 401. Order: feature flag, token format, then the body (the
+   * lookup also records the reported version, so the body is parsed before it), then the lookup.
    */
   async heartbeat(
     authorization: string | undefined,
     body: () => { version: string },
   ): Promise<In<typeof WorkerPoolHeartbeatResult>> {
+    this.assertEnabled();
     const token = /^Bearer (\S+)$/.exec(authorization ?? '')?.[1];
     if (!token || !POOL_TOKEN_PATTERN.test(token)) throw unauthenticated();
     const { version } = body();

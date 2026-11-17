@@ -25,13 +25,32 @@ export const PoolEndpoint = z
   })
   .strict();
 
+/** Tool-call arguments from a pool: at most 64 KB serialized and 8 levels deep. */
+export const MAX_TOOL_ARGUMENT_BYTES = 64 * 1024;
+export const MAX_TOOL_ARGUMENT_DEPTH = 8;
+function depth(v: unknown, limit: number): number {
+  if (v === null || typeof v !== 'object') return 0;
+  if (limit < 0) return Infinity;
+  let d = 0;
+  for (const x of Object.values(v)) d = Math.max(d, depth(x, limit - 1));
+  return d + 1;
+}
+const ToolArguments = z
+  .record(z.string(), z.unknown())
+  .refine((a) => depth(a, MAX_TOOL_ARGUMENT_DEPTH) <= MAX_TOOL_ARGUMENT_DEPTH, {
+    message: `arguments nest deeper than ${MAX_TOOL_ARGUMENT_DEPTH} levels`,
+  })
+  .refine((a) => Buffer.byteLength(JSON.stringify(a)) <= MAX_TOOL_ARGUMENT_BYTES, {
+    message: `arguments exceed ${MAX_TOOL_ARGUMENT_BYTES} bytes`,
+  });
+
 // Output typed as the runtime's own ToolCall/ChatMessage (an absent optional field, never
 // `undefined`, under exactOptionalPropertyTypes; strict objects never produce one).
 export const PoolToolCall = z
   .object({
     id: z.string().min(1).max(200),
     name: z.string().min(1).max(64),
-    arguments: z.record(z.string(), z.unknown()),
+    arguments: ToolArguments,
     invalid: Text(500).optional(),
   })
   .strict() as unknown as z.ZodType<ToolCall>;
@@ -217,6 +236,20 @@ export const PoolPublished = z.discriminatedUnion('status', [
     .strict(),
 ]);
 export type PoolPublished = z.infer<typeof PoolPublished>;
+
+/**
+ * A publication is accepted only for the run's own GitHub repository and an open pull request
+ * (it was just created or found for the run branch). Returns the reason, or null.
+ */
+export function publicationProblem(
+  pr: { url: string; number: number; state: string },
+  repo: { owner: string; name: string },
+): string | null {
+  if (pr.url !== `https://github.com/${repo.owner}/${repo.name}/pull/${pr.number}`)
+    return "the pull request is not in the run's GitHub repository";
+  if (pr.state !== 'open') return `the pull request is ${pr.state}, not open`;
+  return null;
+}
 
 /** The sandbox test log as stored (same format on the platform and on a pool). */
 export function testLog(r: PoolSandboxResult): string {

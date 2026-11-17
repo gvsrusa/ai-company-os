@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { POOL_TASK_QUEUE_PATTERN, POOL_TOKEN_PATTERN, poolOnline } from './pools.js';
+import {
+  POOL_TASK_QUEUE_PATTERN,
+  POOL_TOKEN_PATTERN,
+  poolOnline,
+  workerPoolsEnabled,
+} from './pools.js';
 
 describe('worker pools (RUN-012)', () => {
   it('is online only when seen within the last 120 seconds', () => {
@@ -7,6 +12,14 @@ describe('worker pools (RUN-012)', () => {
     expect(poolOnline(null, now)).toBe(false);
     expect(poolOnline(new Date('2026-11-17T09:58:00.001Z'), now)).toBe(true);
     expect(poolOnline(new Date('2026-11-17T09:58:00Z'), now)).toBe(false);
+  });
+  it('WORKER_POOLS_ENABLED defaults off in production only', () => {
+    expect(workerPoolsEnabled({})).toBe(true);
+    expect(workerPoolsEnabled({ NODE_ENV: 'test' })).toBe(true);
+    expect(workerPoolsEnabled({ NODE_ENV: 'production' })).toBe(false);
+    expect(workerPoolsEnabled({ NODE_ENV: 'production', WORKER_POOLS_ENABLED: 'true' })).toBe(true);
+    expect(workerPoolsEnabled({ WORKER_POOLS_ENABLED: 'false' })).toBe(false);
+    expect(() => workerPoolsEnabled({ WORKER_POOLS_ENABLED: 'yes' })).toThrow();
   });
   it('recognises generated tokens and queues only', () => {
     expect(POOL_TOKEN_PATTERN.test(`aicos_pool_${'A'.repeat(43)}`)).toBe(true);

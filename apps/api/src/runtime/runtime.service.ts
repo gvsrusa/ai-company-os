@@ -35,6 +35,7 @@ import {
   DEFAULT_MAX_COST_MICROS,
   DomainError,
   POOL_OFFLINE_AFTER_SECONDS,
+  workerPoolsEnabled,
   TERMINAL_TASK_STATES,
   type Role,
   type TaskState,
@@ -254,8 +255,20 @@ function assertTenantRef(ref: string | null | undefined, tenantId: string) {
 }
 
 /** The agent's pool must be an active pool of the agent's company (RUN-012). */
-async function assertUsablePool(trx: Trx, companyId: string, poolId: string | null | undefined) {
+async function assertUsablePool(
+  trx: Trx,
+  companyId: string,
+  poolId: string | null | undefined,
+  enabled: boolean,
+) {
   if (!poolId) return;
+  // WORKER_POOLS_ENABLED=false: nothing is bound or routed to a pool, and a run never silently
+  // moves to the platform worker instead (the pool may exist to keep code off the platform).
+  if (!enabled)
+    throw new DomainError(
+      'conflict',
+      'Private worker pools are disabled on this deployment (WORKER_POOLS_ENABLED=false); the agent cannot use its pool.',
+    );
   const pool = await trx
     .selectFrom('worker_pools')
     .select(['status'])
@@ -276,6 +289,13 @@ export class RuntimeService {
     @Inject(LOGGER) private readonly log: Logger,
     @Inject(KnowledgeIngestService) private readonly ingest: KnowledgeIngestService,
   ) {}
+
+  private poolsEnabled(): boolean {
+    return workerPoolsEnabled({
+      NODE_ENV: this.env.NODE_ENV,
+      WORKER_POOLS_ENABLED: this.env.WORKER_POOLS_ENABLED,
+    });
+  }
 
   private async company(trx: Trx, companyId: string) {
     if (
@@ -313,7 +333,7 @@ export class RuntimeService {
   // ------------------------------------------------------------------ agents
   async createAgent(trx: Trx, ctx: Ctx, companyId: string, input: In<typeof AgentCreate>) {
     await this.company(trx, companyId);
-    await assertUsablePool(trx, companyId, input.workerPoolId);
+    await assertUsablePool(trx, companyId, input.workerPoolId, this.poolsEnabled());
     let row: Selectable<AgentsTable>;
     try {
       row = await trx
@@ -419,7 +439,8 @@ export class RuntimeService {
         if (!m)
           throw new DomainError('not_found', 'The manager agent was not found in this company.');
       }
-      if (input.workerPoolId) await assertUsablePool(trx, cur.company_id, input.workerPoolId);
+      if (input.workerPoolId)
+        await assertUsablePool(trx, cur.company_id, input.workerPoolId, this.poolsEnabled());
       const changes: Partial<{
         worker_pool_id: string | null;
         name: string;
@@ -1054,7 +1075,7 @@ export class RuntimeService {
       );
     await this.assertDependenciesAccepted(trx, taskId, 'running');
     // A run uses the pool its agent names at queue time; a revoked pool cannot take new runs.
-    await assertUsablePool(trx, task.company_id, agent.worker_pool_id);
+    await assertUsablePool(trx, task.company_id, agent.worker_pool_id, this.poolsEnabled());
     const policy = await this.policyFor(trx, task.company_id);
     const routes = await this.runRoutes(trx, task.company_id, agent.model_routes, policy);
     // Context-dependent tools exist only when the task has the context they act on.

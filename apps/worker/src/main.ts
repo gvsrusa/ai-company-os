@@ -15,6 +15,7 @@ const { worker, connection } = await createWorker({
   address: env.TEMPORAL_ADDRESS,
   namespace: env.TEMPORAL_NAMESPACE,
   taskQueue: env.TEMPORAL_TASK_QUEUE,
+  tls: env.TEMPORAL_TLS,
   deps: {
     db,
     envelopeKey: env.WORKER_ENVELOPE_KEY,
@@ -22,6 +23,7 @@ const { worker, connection } = await createWorker({
       allowLoopbackEndpoints: env.ALLOW_LOOPBACK_MODEL_ENDPOINTS,
     }),
     log,
+    poolsEnabled: env.WORKER_POOLS_ENABLED,
   },
 });
 

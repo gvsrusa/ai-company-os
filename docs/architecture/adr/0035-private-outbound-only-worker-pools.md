@@ -82,8 +82,27 @@ only outbound, and never be trusted with anything it returns.
     30 s, and stops when the token is rejected. `ALLOW_LOOPBACK_MODEL_ENDPOINTS` defaults to on
     for a private worker (its loopback is the customer's own host). A **test-only** switch
     `AICOS_PRIVATE_POOL_TEST_MODEL=scripted:<text>` serves the `test:scripted` route with a fixed
-    answer for the separate-process integration test; it is refused when `NODE_ENV=production`.
-    Optional compose profile `private-pool` builds and runs it (`infrastructure/compose`).
+    answer for the separate-process integration test; it is accepted only when `NODE_ENV=test`.
+    Plain-http `AICOS_API_URL` is accepted only for a loopback host or in development/test
+    (an unset `NODE_ENV` counts as production). Optional compose profile `private-pool` builds
+    and runs it (`infrastructure/compose`).
+11. **Temporal TLS/mTLS** for every Temporal client (API, platform worker, private worker):
+    `TEMPORAL_TLS_CA`, `TEMPORAL_TLS_CERT`, `TEMPORAL_TLS_KEY` (PEM text or a file path),
+    `TEMPORAL_TLS_SERVER_NAME`, and `TEMPORAL_TLS=true` for TLS with the system trust store,
+    passed as the SDK's native `tls` option (`temporalTlsFromEnv` in `@aicos/integrations`).
+    Outside development and tests the private worker refuses to start without a client
+    certificate pair (mTLS), so each pool presents its own identity to Temporal.
+12. **Feature flag `WORKER_POOLS_ENABLED`** (API and platform worker): default **off when
+    `NODE_ENV=production`**, on in development and tests. When off, creating a pool, binding an
+    agent to a pool, the heartbeat, and starting a run for an agent bound to a pool answer 409
+    with an explanation; the platform worker refuses a pool run (`PoolUnavailable`). A pool run is
+    never moved to the platform worker instead (a pool may exist to keep code off the platform).
+13. **Hardening.** The heartbeat is rate-limited per client address
+    (`POOL_HEARTBEAT_LIMIT_PER_MIN`, default 120, 429 `rate_limited`). Pool tool-call arguments
+    are capped at 64 KB serialized and 8 levels of nesting. A publication is accepted only for an
+    `open` pull request at `https://github.com/<owner>/<repo>/pull/<n>` of the run's repository.
+    `poolStepRecord` and `poolToolRecord` re-check the pool (active, the run's company) before
+    persisting, so a result from a pool revoked mid-step is refused (`PoolUnavailable`).
 
 ## Alternatives considered
 
@@ -105,12 +124,24 @@ only outbound, and never be trusted with anything it returns.
 
 ## Known limitations
 
-- **Temporal is shared.** A pool connects to the platform's Temporal namespace; nothing in this
-  repository stops a process with network access to Temporal from polling another queue.
-  Production deployments must put pools behind Temporal's authorizer (mTLS client certificates
-  mapped to claims that allow only `pool-<id>` queues), or a per-tenant namespace; until then a
-  pool must be treated as trusted with the queues it can reach. The pool token authenticates the
-  heartbeat, not the Temporal connection (ADR-0023's re-evaluation trigger).
+- **Temporal is shared — blast radius: every tenant.** A pool connects to the platform's
+  Temporal namespace, and Temporal itself does not know about pool tokens (they authenticate only
+  the heartbeat). Without a Temporal authorizer, any process that can reach Temporal — including
+  every private worker host — can poll the **platform** queue `agent-runs` and pool queues of
+  other companies: it would read prompts, workflow histories and work-envelope tokens of **all
+  tenants**, and could complete platform activities with forged results. TLS (decision 11) only
+  protects the connection; it does not confine an authenticated client.
+- **Production prerequisites** before `WORKER_POOLS_ENABLED=true` in production:
+  1. a Temporal authorizer/claim mapper that maps each pool's client certificate to a principal
+     allowed to poll and complete tasks **only** on its own `pool-<uuid>` queue (and nothing on
+     `agent-runs` or other namespaces' queues), with the platform worker's identity the only one
+     allowed on `agent-runs`;
+  2. per-pool mTLS client certificates issued and revoked together with the pool (revoking a pool
+     must also revoke its certificate);
+  3. Temporal served only over TLS for all clients.
+     Until all three exist the feature stays **off in production** (decision 12's default).
+- Review finding Minor 7 of the fix-round-1 review was deferred by ruling; its text was not part
+  of the fix request, so it is not restated here.
 - A pool that goes offline mid-step is detected by the activity heartbeat (model calls, 20 s) or
   by the 2-minute schedule-to-start timeout; the run fails rather than moving to the platform.
 - The offline-mid-run path (2-minute timeout) has no automated test (too slow); the
@@ -120,6 +151,12 @@ only outbound, and never be trusted with anything it returns.
 - The compose profile mounts no Docker socket, so `run_tests` and publication (which verify in
   the sandbox) need the private worker to run directly on a host with Docker.
 - No web UI for pools yet; they are managed through the API.
+
+## Release blocker
+
+- **Private worker pools must not be enabled in production** (`WORKER_POOLS_ENABLED` stays
+  `false`, the production default) until the three production prerequisites above are in place.
+  This is a release blocker for RUN-012 in production; the milestone report (Task 16) carries it.
 
 ## Verification (tests that prove it)
 
@@ -135,7 +172,13 @@ only outbound, and never be trusted with anything it returns.
   pool (workspace write/read, lost working copy rebuilt, sandboxed tests, PR via the pool's
   token against a local repository stand-in); revocation (401, the running process stops, new
   runs 409, a restart with the revoked token exits); the private worker refusing database
-  credentials and the test model in production.
+  credentials and the test model in production; a result from a pool revoked mid-step is not
+  persisted; with `WORKER_POOLS_ENABLED=false` pool creation, agent binding, pool runs and
+  heartbeats answer 409 while platform agents still work; heartbeats are rate-limited (429).
+- `packages/integrations/src/temporal-tls.test.ts`: TLS settings (inline PEM, file path, SNI,
+  half pairs and contradictions refused). `apps/worker/src/pool.test.ts`: mTLS required outside
+  development/test, plain http only for loopback or development/test, the test model only with
+  `NODE_ENV=test`, tool-argument size/depth caps, publication host and state.
 - `apps/worker/src/pool.test.ts`: configuration rules, tenant mismatch and malformed input
   refused, lost working copy reported, credentials resolved only from the pool's environment,
   result schemas.
