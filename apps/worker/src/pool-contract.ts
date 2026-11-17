@@ -245,7 +245,9 @@ export function publicationProblem(
   pr: { url: string; number: number; state: string },
   repo: { owner: string; name: string },
 ): string | null {
-  if (pr.url !== `https://github.com/${repo.owner}/${repo.name}/pull/${pr.number}`)
+  // GitHub owner and repository names are case-insensitive.
+  const expected = `https://github.com/${repo.owner}/${repo.name}/pull/${pr.number}`;
+  if (pr.url.toLowerCase() !== expected.toLowerCase())
     return "the pull request is not in the run's GitHub repository";
   if (pr.state !== 'open') return `the pull request is ${pr.state}, not open`;
   return null;

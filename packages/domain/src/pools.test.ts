@@ -13,10 +13,13 @@ describe('worker pools (RUN-012)', () => {
     expect(poolOnline(new Date('2026-11-17T09:58:00.001Z'), now)).toBe(true);
     expect(poolOnline(new Date('2026-11-17T09:58:00Z'), now)).toBe(false);
   });
-  it('WORKER_POOLS_ENABLED defaults off in production only', () => {
-    expect(workerPoolsEnabled({})).toBe(true);
-    expect(workerPoolsEnabled({ NODE_ENV: 'test' })).toBe(true);
+  it('WORKER_POOLS_ENABLED defaults on only for NODE_ENV development or test', () => {
+    expect(workerPoolsEnabled({})).toBe(false);
+    expect(workerPoolsEnabled({ NODE_ENV: '' })).toBe(false);
     expect(workerPoolsEnabled({ NODE_ENV: 'production' })).toBe(false);
+    expect(workerPoolsEnabled({ NODE_ENV: 'staging' })).toBe(false);
+    expect(workerPoolsEnabled({ NODE_ENV: 'development' })).toBe(true);
+    expect(workerPoolsEnabled({ NODE_ENV: 'test' })).toBe(true);
     expect(workerPoolsEnabled({ NODE_ENV: 'production', WORKER_POOLS_ENABLED: 'true' })).toBe(true);
     expect(workerPoolsEnabled({ WORKER_POOLS_ENABLED: 'false' })).toBe(false);
     expect(() => workerPoolsEnabled({ WORKER_POOLS_ENABLED: 'yes' })).toThrow();

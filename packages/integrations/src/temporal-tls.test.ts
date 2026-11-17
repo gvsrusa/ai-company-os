@@ -34,4 +34,15 @@ describe('Temporal TLS configuration (ADR-0035)', () => {
     writeFileSync(path.join(dir, 'x'), 'not pem');
     expect(() => temporalTlsFromEnv({ TEMPORAL_TLS_CA: path.join(dir, 'x') })).toThrow(/PEM/);
   });
+  it('reports an unreadable path by variable name only, never its value', () => {
+    const secretish = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC-not-a-path';
+    let message = '';
+    try {
+      temporalTlsFromEnv({ TEMPORAL_TLS_CERT: secretish, TEMPORAL_TLS_KEY: secretish });
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/TEMPORAL_TLS_CERT could not be read/);
+    expect(message).not.toContain(secretish);
+  });
 });

@@ -702,7 +702,7 @@ describe('WORKER_POOLS_ENABLED=false (the production default until Temporal isol
     const created = await offAlice
       .post(`/v1/companies/${p.company}/worker-pools`, { name: 'x' }, h)
       .expect(409);
-    expect(created.body.detail).toMatch(/WORKER_POOLS_ENABLED=false/);
+    expect(created.body.detail).toMatch(/WORKER_POOLS_ENABLED is not true/);
     const bind = await offAlice
       .post(
         `/v1/companies/${p.company}/agents`,

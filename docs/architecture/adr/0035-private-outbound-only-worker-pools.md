@@ -75,6 +75,11 @@ only outbound, and never be trusted with anything it returns.
    pull request. The platform stores written content (from the model's own call arguments), test
    logs as artifacts, the PR row, evidence and events. A pool that lost its working copy answers
    `lost`; the workflow rebuilds it from the recorded base commit and writes and retries once.
+   **Exception to decision 7:** the `poolPrepareWorkspace` result of that rebuild
+   (`withWorkingCopy` in the workflow) is discarded without validation. This is harmless because
+   nothing from it is persisted (`WORKSPACE_PREPARED` is recorded only for the first preparation,
+   through `poolWorkspacePrepared`, which validates); the retried tool or publication result is
+   validated as usual. The publication record re-checks the pool like the step and tool records.
 10. **Entry point** `apps/worker/src/private-main.ts` registers only pool activities (no
     workflows). It refuses to start with `WORKER_DATABASE_URL`, `DATABASE_URL`,
     `DATABASE_OWNER_URL` or `WORKER_ENVELOPE_KEY` set, verifies `PRIVATE_POOL_TOKEN` with a
@@ -92,13 +97,18 @@ only outbound, and never be trusted with anything it returns.
     passed as the SDK's native `tls` option (`temporalTlsFromEnv` in `@aicos/integrations`).
     Outside development and tests the private worker refuses to start without a client
     certificate pair (mTLS), so each pool presents its own identity to Temporal.
-12. **Feature flag `WORKER_POOLS_ENABLED`** (API and platform worker): default **off when
-    `NODE_ENV=production`**, on in development and tests. When off, creating a pool, binding an
+12. **Feature flag `WORKER_POOLS_ENABLED`** (API and platform worker): unless set explicitly,
+    pools are on **only when the raw `NODE_ENV` is exactly `development` or `test`**; an unset
+    or any other `NODE_ENV` means off. The API decides from the raw environment, not from its
+    schema's `NODE_ENV` default (`development`). When off, creating a pool, binding an
     agent to a pool, the heartbeat, and starting a run for an agent bound to a pool answer 409
     with an explanation; the platform worker refuses a pool run (`PoolUnavailable`). A pool run is
     never moved to the platform worker instead (a pool may exist to keep code off the platform).
-13. **Hardening.** The heartbeat is rate-limited per client address
-    (`POOL_HEARTBEAT_LIMIT_PER_MIN`, default 120, 429 `rate_limited`). Pool tool-call arguments
+13. **Hardening.** The heartbeat is rate-limited per client address and token-digest prefix
+    (`POOL_HEARTBEAT_LIMIT_PER_MIN`, default 120, 429 `rate_limited`), so many pools behind one
+    NAT or load balancer do not share one budget. Behind a proxy the client address is what
+    Express reports (`req.ip`); without a configured `trust proxy` that is the proxy's address,
+    which the digest component keeps per pool. Pool tool-call arguments
     are capped at 64 KB serialized and 8 levels of nesting. A publication is accepted only for an
     `open` pull request at `https://github.com/<owner>/<repo>/pull/<n>` of the run's repository.
     `poolStepRecord` and `poolToolRecord` re-check the pool (active, the run's company) before
@@ -140,8 +150,6 @@ only outbound, and never be trusted with anything it returns.
      must also revoke its certificate);
   3. Temporal served only over TLS for all clients.
      Until all three exist the feature stays **off in production** (decision 12's default).
-- Review finding Minor 7 of the fix-round-1 review was deferred by ruling; its text was not part
-  of the fix request, so it is not restated here.
 - A pool that goes offline mid-step is detected by the activity heartbeat (model calls, 20 s) or
   by the 2-minute schedule-to-start timeout; the run fails rather than moving to the platform.
 - The offline-mid-run path (2-minute timeout) has no automated test (too slow); the

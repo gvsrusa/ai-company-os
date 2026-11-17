@@ -35,7 +35,6 @@ import {
   DEFAULT_MAX_COST_MICROS,
   DomainError,
   POOL_OFFLINE_AFTER_SECONDS,
-  workerPoolsEnabled,
   TERMINAL_TASK_STATES,
   type Role,
   type TaskState,
@@ -262,12 +261,12 @@ async function assertUsablePool(
   enabled: boolean,
 ) {
   if (!poolId) return;
-  // WORKER_POOLS_ENABLED=false: nothing is bound or routed to a pool, and a run never silently
+  // Pools disabled: nothing is bound or routed to a pool, and a run never silently
   // moves to the platform worker instead (the pool may exist to keep code off the platform).
   if (!enabled)
     throw new DomainError(
       'conflict',
-      'Private worker pools are disabled on this deployment (WORKER_POOLS_ENABLED=false); the agent cannot use its pool.',
+      'Private worker pools are disabled on this deployment (WORKER_POOLS_ENABLED is not true); the agent cannot use its pool.',
     );
   const pool = await trx
     .selectFrom('worker_pools')
@@ -291,10 +290,7 @@ export class RuntimeService {
   ) {}
 
   private poolsEnabled(): boolean {
-    return workerPoolsEnabled({
-      NODE_ENV: this.env.NODE_ENV,
-      WORKER_POOLS_ENABLED: this.env.WORKER_POOLS_ENABLED,
-    });
+    return this.env.POOLS_ENABLED;
   }
 
   private async company(trx: Trx, companyId: string) {

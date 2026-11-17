@@ -13,7 +13,15 @@ export interface TemporalTls {
 }
 
 const pem = (name: string, v: string): Uint8Array => {
-  const text = v.includes('-----BEGIN') ? v : readFileSync(v, 'utf8');
+  let text = v;
+  if (!v.includes('-----BEGIN')) {
+    try {
+      text = readFileSync(v, 'utf8');
+    } catch {
+      // Never echo the value: it may be a misplaced key rather than a path.
+      throw new Error(`${name} could not be read (not inline PEM, and not a readable file)`);
+    }
+  }
   if (!text.includes('-----BEGIN')) throw new Error(`${name} is not PEM (inline or a file path)`);
   return Buffer.from(text, 'utf8');
 };

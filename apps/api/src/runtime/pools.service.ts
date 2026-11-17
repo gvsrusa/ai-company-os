@@ -3,12 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type { WorkerPool, WorkerPoolCreate, WorkerPoolHeartbeatResult } from '@aicos/contracts';
-import {
-  DomainError,
-  POOL_OFFLINE_AFTER_SECONDS,
-  POOL_TOKEN_PATTERN,
-  workerPoolsEnabled,
-} from '@aicos/domain';
+import { DomainError, POOL_OFFLINE_AFTER_SECONDS, POOL_TOKEN_PATTERN } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB, ENV } from '../tokens.js';
 import type { Env } from '../config/env.js';
@@ -78,17 +73,14 @@ export class WorkerPoolsService {
 
   /** WORKER_POOLS_ENABLED (ADR-0035): off in production until Temporal isolates pool queues. */
   enabled(): boolean {
-    return workerPoolsEnabled({
-      NODE_ENV: this.env.NODE_ENV,
-      WORKER_POOLS_ENABLED: this.env.WORKER_POOLS_ENABLED,
-    });
+    return this.env.POOLS_ENABLED;
   }
 
   assertEnabled(): void {
     if (!this.enabled())
       throw new DomainError(
         'conflict',
-        'Private worker pools are disabled on this deployment (WORKER_POOLS_ENABLED=false): they need Temporal isolation per pool first (ADR-0035).',
+        'Private worker pools are disabled on this deployment (WORKER_POOLS_ENABLED is not true): they need Temporal isolation per pool first (ADR-0035).',
       );
   }
 

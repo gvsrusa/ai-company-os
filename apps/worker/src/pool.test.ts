@@ -2,6 +2,8 @@ import { pino } from 'pino';
 import { describe, expect, it } from 'vitest';
 import { modelRegistry } from './models.js';
 import { createPoolActivities } from './pool.js';
+import { poolOf, type Deps } from './activities.js';
+import { loadWorkerEnv } from './env.js';
 import { PoolModelOutcome, PoolWorkspaceToolResult, publicationProblem } from './pool-contract.js';
 import { loadPrivateWorkerEnv } from './private-env.js';
 import { FixedTestModel, withTestModel } from './test-model.js';
@@ -190,6 +192,9 @@ describe('pool result re-validation', () => {
     const repo = { owner: 'acme', name: 'orders' };
     const pr = { url: 'https://github.com/acme/orders/pull/7', number: 7, state: 'open' };
     expect(publicationProblem(pr, repo)).toBeNull();
+    expect(
+      publicationProblem({ ...pr, url: 'https://github.com/ACME/Orders/pull/7' }, repo),
+    ).toBeNull();
     for (const bad of [
       { ...pr, url: 'https://evil.example/acme/orders/pull/7' },
       { ...pr, url: 'https://github.com/other/acme/orders/pull/7' },
@@ -213,5 +218,41 @@ describe('pool result re-validation', () => {
       expect(PoolWorkspaceToolResult.safeParse(bad).success, JSON.stringify(bad).slice(0, 80)).toBe(
         false,
       );
+  });
+});
+
+describe('platform-side pool check (WORKER_POOLS_ENABLED)', () => {
+  it('refuses a pool run with PoolUnavailable when pools are disabled, before any query', async () => {
+    const noDb = new Proxy(
+      {},
+      {
+        get: () => {
+          throw new Error('no query expected');
+        },
+      },
+    );
+    await expect(
+      poolOf(noDb as never, { poolsEnabled: false } as Deps, {
+        worker_pool_id: RUN,
+        company_id: TENANT,
+      }),
+    ).rejects.toMatchObject({ type: 'PoolUnavailable', nonRetryable: true });
+    // Platform runs (no pool) are unaffected.
+    expect(
+      await poolOf(noDb as never, { poolsEnabled: false } as Deps, {
+        worker_pool_id: null,
+        company_id: TENANT,
+      }),
+    ).toBeNull();
+  });
+  it('the platform worker enables pools by default only for NODE_ENV development or test', () => {
+    const w = {
+      WORKER_DATABASE_URL: 'postgres://aicos_worker:pw@localhost:5432/aicos',
+      WORKER_ENVELOPE_KEY: 'w'.repeat(32),
+    };
+    expect(loadWorkerEnv(w).WORKER_POOLS_ENABLED).toBe(false);
+    expect(loadWorkerEnv({ ...w, NODE_ENV: 'production' }).WORKER_POOLS_ENABLED).toBe(false);
+    expect(loadWorkerEnv({ ...w, NODE_ENV: 'development' }).WORKER_POOLS_ENABLED).toBe(true);
+    expect(loadWorkerEnv({ ...w, NODE_ENV: 'test' }).WORKER_POOLS_ENABLED).toBe(true);
   });
 });

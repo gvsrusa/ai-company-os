@@ -17,6 +17,20 @@ describe('loadEnv (M1-05)', () => {
     expect(env.MGMT_PORT).toBe(4001);
     expect(env.CORS_ORIGINS).toEqual([]);
   });
+  it('enables worker pools by default only for a raw NODE_ENV of development or test (ADR-0035)', () => {
+    // The schema defaults NODE_ENV to development; that default must not enable pools.
+    expect(loadEnv(valid).NODE_ENV).toBe('development');
+    expect(loadEnv(valid).POOLS_ENABLED).toBe(false);
+    expect(loadEnv({ ...valid, NODE_ENV: 'production' }).POOLS_ENABLED).toBe(false);
+    expect(loadEnv({ ...valid, NODE_ENV: 'development' }).POOLS_ENABLED).toBe(true);
+    expect(loadEnv({ ...valid, NODE_ENV: 'test' }).POOLS_ENABLED).toBe(true);
+    expect(
+      loadEnv({ ...valid, NODE_ENV: 'production', WORKER_POOLS_ENABLED: 'true' }).POOLS_ENABLED,
+    ).toBe(true);
+    expect(
+      loadEnv({ ...valid, NODE_ENV: 'test', WORKER_POOLS_ENABLED: 'false' }).POOLS_ENABLED,
+    ).toBe(false);
+  });
   it('names each missing key', () => {
     expect(() => loadEnv({})).toThrow(/DATABASE_URL[\s\S]*OIDC_ISSUER[\s\S]*CURSOR_HMAC_KEY/);
   });

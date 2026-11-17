@@ -13,7 +13,8 @@ export const POOL_TASK_QUEUE_PATTERN =
   /^pool-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
- * Deployment flag WORKER_POOLS_ENABLED (ADR-0035): off in production unless explicitly enabled,
+ * Deployment flag WORKER_POOLS_ENABLED (ADR-0035): on by default only when NODE_ENV is exactly
+ * `development` or `test` (off when NODE_ENV is unset or anything else) unless explicitly set,
  * because pool workers share the platform's Temporal service (see ADR-0035 prerequisites).
  */
 export function workerPoolsEnabled(env: Record<string, string | undefined>): boolean {
@@ -22,7 +23,8 @@ export function workerPoolsEnabled(env: Record<string, string | undefined>): boo
   if (v === 'false') return false;
   if (v !== undefined && v !== '')
     throw new Error('WORKER_POOLS_ENABLED must be "true" or "false"');
-  return env.NODE_ENV !== 'production';
+  // Default on only where NODE_ENV says development or test; unset counts as production.
+  return env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
 }
 
 export function poolOnline(lastSeenAt: Date | null, now: Date): boolean {

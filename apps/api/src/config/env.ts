@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { temporalTlsFromEnv } from '@aicos/integrations';
+import { workerPoolsEnabled } from '@aicos/domain';
 
 const url = z.url();
 const EnvSchema = z.object({
@@ -56,7 +57,13 @@ const EnvSchema = z.object({
     ),
 });
 
-export type Env = z.infer<typeof EnvSchema>;
+export type Env = z.infer<typeof EnvSchema> & {
+  /**
+   * WORKER_POOLS_ENABLED as decided from the RAW environment (ADR-0035): the schema's NODE_ENV
+   * default ('development') must not turn pools on for a deployment that left NODE_ENV unset.
+   */
+  POOLS_ENABLED: boolean;
+};
 
 /**
  * Validates configuration at startup. Error messages name the offending keys and the
@@ -72,10 +79,10 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     }
     try {
       temporalTlsFromEnv(r.data);
+      return { ...r.data, POOLS_ENABLED: workerPoolsEnabled(source) };
     } catch (e) {
       throw new Error(`Invalid configuration:\n  ${(e as Error).message}`, { cause: e });
     }
-    return r.data;
   }
   const lines = r.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`);
   throw new Error(`Invalid configuration:\n  ${lines.join('\n  ')}`);

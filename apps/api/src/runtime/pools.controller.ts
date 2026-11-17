@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Body, Controller, Get, HttpCode, Inject, Param, Post, Req, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import type { Kysely } from 'kysely';
@@ -91,8 +92,11 @@ export class WorkerPoolsController {
     @Body() raw: unknown,
   ) {
     res.setHeader('Cache-Control', 'no-store');
-    // Unauthenticated endpoint: bounded per client address before any work (429).
-    this.limiter.consume(`pool-heartbeat:${req.ip ?? 'unknown'}`);
+    // Unauthenticated endpoint: bounded before any work (429), per client address AND token
+    // digest prefix, so many pools behind one NAT/load balancer do not share a budget.
+    const auth = req.header('authorization') ?? '';
+    const digest = createHash('sha256').update(auth).digest('hex').slice(0, 16);
+    this.limiter.consume(`pool-heartbeat:${req.ip ?? 'unknown'}:${digest}`);
     // The token format is checked before the body is parsed; the digest lookup comes last.
     return this.pools.heartbeat(req.header('authorization'), () => parse(WorkerPoolHeartbeat, raw));
   }

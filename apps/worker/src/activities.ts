@@ -180,10 +180,10 @@ const poolFailure = (message: string) =>
 
 /**
  * A run on a private pool may use only that pool while it is active and of the run's company
- * (revocation takes effect at the next plan or record step). With WORKER_POOLS_ENABLED=false a
+ * (revocation takes effect at the next plan or record step). With pools disabled a
  * pool run is refused; it never moves to the platform worker instead.
  */
-async function poolOf(
+export async function poolOf(
   trx: Transaction<DB>,
   deps: Deps,
   run: { worker_pool_id: string | null; company_id: string },
@@ -191,7 +191,7 @@ async function poolOf(
   if (!run.worker_pool_id) return null;
   if (deps.poolsEnabled === false)
     throw ApplicationFailure.nonRetryable(
-      'private worker pools are disabled on this deployment (WORKER_POOLS_ENABLED=false)',
+      'private worker pools are disabled on this deployment (WORKER_POOLS_ENABLED is not true)',
       'PoolUnavailable',
     );
   const pool = await trx
@@ -1148,6 +1148,8 @@ export function createActivities(deps: Deps) {
         const problem = publicationProblem(pub.pr, target);
         if (problem)
           throw poolFailure(`the private worker returned an invalid publication: ${problem}`);
+        // Re-checked at record time (as for steps and tools): a revoked pool's publication is refused.
+        await poolOf(trx, deps, run);
         const log = testLog(pub.sandbox);
         const passed = pub.sandbox.exitCode === 0 && !pub.sandbox.timedOut;
         const art = await storeArtifact(
