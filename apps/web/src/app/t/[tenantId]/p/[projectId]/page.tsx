@@ -1,8 +1,11 @@
 import Link from 'next/link';
-import { Company, Project } from '@aicos/contracts';
+import { randomUUID } from 'node:crypto';
+import { Company, Project, TaskPage } from '@aicos/contracts';
 import { VersionStamp, label, when } from '@/components/chrome';
+import { ActionForm } from '@/components/action-form';
+import { createTaskAction } from '@/app/runtime-actions';
 import { api } from '@/server/api';
-import { must } from '@/server/data';
+import { canCreateProjects, loadTenant, must } from '@/server/data';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,11 +15,14 @@ export default async function ProjectRecord({
   params: Promise<{ tenantId: string; projectId: string }>;
 }) {
   const { tenantId, projectId } = await params;
-  const project = must(
-    await api(Project, `/v1/projects/${encodeURIComponent(projectId)}`, { tenantId }),
-  );
+  const t = { tenantId };
+  const [tenant, project, tasks] = await Promise.all([
+    loadTenant(tenantId),
+    api(Project, `/v1/projects/${encodeURIComponent(projectId)}`, t).then(must),
+    api(TaskPage, `/v1/projects/${encodeURIComponent(projectId)}/tasks?limit=100`, t).then(must),
+  ]);
   const company = must(
-    await api(Company, `/v1/companies/${encodeURIComponent(project.companyId)}`, { tenantId }),
+    await api(Company, `/v1/companies/${encodeURIComponent(project.companyId)}`, t),
   );
   return (
     <>
@@ -41,6 +47,64 @@ export default async function ProjectRecord({
           <p className="empty">No description.</p>
         )}
       </section>
+
+      <section className="section" aria-labelledby="tasks-h">
+        <h2 id="tasks-h">Tasks</h2>
+        {tasks.items.length === 0 ? (
+          <p className="empty">No tasks yet.</p>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Task</th>
+                  <th scope="col">State</th>
+                  <th scope="col">Last changed</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tasks.items.map((x) => (
+                  <tr key={x.id}>
+                    <td>
+                      <Link href={`/t/${tenantId}/task/${x.id}`}>{x.title}</Link>
+                    </td>
+                    <td>
+                      <span className={`tag state-${x.state}`}>
+                        {label(x.state.replace('_', ' '))}
+                      </span>
+                    </td>
+                    <td>{when(x.updatedAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {canCreateProjects(tenant.role) && (
+        <section className="section" aria-labelledby="new-task-h">
+          <h2 id="new-task-h">New task</h2>
+          <ActionForm
+            id="task"
+            action={createTaskAction.bind(null, tenantId, projectId)}
+            idempotencyKey={randomUUID()}
+            submit="Create task"
+            pending="Creating…"
+            fields={[
+              { kind: 'text', name: 'title', label: 'Title', required: true, maxLength: 300 },
+              { kind: 'textarea', name: 'description', label: 'Description', maxLength: 10000 },
+              {
+                kind: 'textarea',
+                name: 'acceptanceCriteria',
+                label: 'Acceptance criteria',
+                help: 'One per line. A reviewer checks the result against these before accepting.',
+                maxLength: 10000,
+              },
+            ]}
+          />
+        </section>
+      )}
     </>
   );
 }

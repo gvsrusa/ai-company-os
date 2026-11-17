@@ -10,7 +10,7 @@ export type ApiResult<T> =
   { ok: true; status: number; data: T } | { ok: false; status: number; problem: Problem };
 
 export interface ApiOptions {
-  method?: 'GET' | 'POST' | 'PATCH';
+  method?: 'GET' | 'POST' | 'PATCH' | 'PUT';
   body?: unknown;
   tenantId?: string;
   ifMatch?: number;

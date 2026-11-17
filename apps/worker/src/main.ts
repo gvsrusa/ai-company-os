@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { pino } from 'pino';
 import { createDb } from '@aicos/database';
 import { loadWorkerEnv } from './env.js';
@@ -13,13 +14,27 @@ const { worker, connection } = await createWorker({
   taskQueue: env.TEMPORAL_TASK_QUEUE,
   deps: { db, envelopeKey: env.WORKER_ENVELOPE_KEY, modelFor: modelRegistry(env.OLLAMA_URL), log },
 });
+
+// Liveness for orchestrators and local tooling: 200 only while the worker is polling.
+const health = createServer((req, res) => {
+  const state = worker.getState();
+  const status = req.url === '/health/live' ? (state === 'RUNNING' ? 200 : 503) : 404;
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ status: state === 'RUNNING' ? 'ok' : state.toLowerCase() }));
+}).listen(env.WORKER_HEALTH_PORT, '127.0.0.1');
+
 log.info(
-  { taskQueue: env.TEMPORAL_TASK_QUEUE, namespace: env.TEMPORAL_NAMESPACE },
+  {
+    taskQueue: env.TEMPORAL_TASK_QUEUE,
+    namespace: env.TEMPORAL_NAMESPACE,
+    healthPort: env.WORKER_HEALTH_PORT,
+  },
   'worker started',
 );
 process.on('SIGTERM', () => worker.shutdown());
 process.on('SIGINT', () => worker.shutdown());
 await worker.run();
+health.close();
 await connection.close();
 await db.destroy();
 log.info('worker stopped');

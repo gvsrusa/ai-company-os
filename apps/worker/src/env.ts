@@ -8,6 +8,7 @@ const Schema = z.object({
   TEMPORAL_TASK_QUEUE: z.string().min(1).default('agent-runs'),
   WORKER_ENVELOPE_KEY: z.string().min(32),
   OLLAMA_URL: z.url().default('http://127.0.0.1:11434'),
+  WORKER_HEALTH_PORT: z.coerce.number().int().min(1).max(65535).default(4002),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 export type WorkerEnv = z.infer<typeof Schema>;

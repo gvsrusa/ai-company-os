@@ -14,7 +14,7 @@ export type FieldSpec =
       required?: boolean;
       pattern?: string;
       maxLength?: number;
-      placeholder?: string;
+      defaultValue?: string;
     }
   | {
       kind: 'textarea';
@@ -23,14 +23,24 @@ export type FieldSpec =
       help?: string;
       maxLength?: number;
       code?: boolean;
+      defaultValue?: string;
+    }
+  | {
+      kind: 'number';
+      name: string;
+      label: string;
+      help?: string;
+      min: number;
+      max: number;
+      defaultValue: number;
     }
   | { kind: 'select'; name: string; label: string; options: Option[]; defaultValue?: string }
   | { kind: 'checkboxes'; name: string; label: string; options: Option[]; defaultValues?: string[] }
   | { kind: 'hidden'; name: string; value: string };
 
 /**
- * Generic form for catalog actions: server-validated fields, per-field errors, idempotency key
- * rotation after a rejected submission, and an announced success message.
+ * Generic form for server actions: server-validated fields, per-field errors, idempotency key
+ * rotation after each submission, and an announced success message.
  */
 export function ActionForm({
   id,
@@ -45,7 +55,7 @@ export function ActionForm({
   fields: FieldSpec[];
   submit: string;
   pending: string;
-  idempotencyKey: string;
+  idempotencyKey?: string;
 }) {
   const [state, formAction] = useActionState(action, {} as FormState);
   const v = state.values ?? {};
@@ -55,7 +65,9 @@ export function ActionForm({
       <div role="status" aria-live="polite">
         {state.done ? <p className="notice ok">{state.done}</p> : null}
       </div>
-      <input type="hidden" name="idempotencyKey" value={state.nextKey ?? idempotencyKey} />
+      {idempotencyKey && (
+        <input type="hidden" name="idempotencyKey" value={state.nextKey ?? idempotencyKey} />
+      )}
       {fields.map((f) => {
         const fid = `${id}-${f.name}`;
         const err = f.kind === 'hidden' ? undefined : state.fieldErrors?.[f.name];
@@ -73,7 +85,7 @@ export function ActionForm({
                 required={f.required}
                 pattern={f.pattern}
                 maxLength={f.maxLength}
-                defaultValue={v[f.name]}
+                defaultValue={v[f.name] ?? f.defaultValue}
                 error={err}
               />
             );
@@ -87,9 +99,40 @@ export function ActionForm({
                   help={f.help}
                   maxLength={f.maxLength}
                   multiline
-                  defaultValue={v[f.name]}
+                  defaultValue={v[f.name] ?? f.defaultValue}
                   error={err}
                 />
+              </div>
+            );
+          case 'number':
+            return (
+              <div key={f.name} className="field">
+                <label htmlFor={fid}>{f.label}</label>
+                <input
+                  id={fid}
+                  name={f.name}
+                  type="number"
+                  inputMode="numeric"
+                  min={f.min}
+                  max={f.max}
+                  defaultValue={v[f.name] ?? String(f.defaultValue)}
+                  aria-invalid={err ? true : undefined}
+                  aria-describedby={
+                    [f.help ? `${fid}-help` : '', err ? `${fid}-error` : '']
+                      .filter(Boolean)
+                      .join(' ') || undefined
+                  }
+                />
+                {f.help && (
+                  <span className="help" id={`${fid}-help`}>
+                    {f.help}
+                  </span>
+                )}
+                {err && (
+                  <span className="error" id={`${fid}-error`}>
+                    {err}
+                  </span>
+                )}
               </div>
             );
           case 'select':

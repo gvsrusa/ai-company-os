@@ -1,0 +1,202 @@
+import Link from 'next/link';
+import { AgentRun, RunEventList } from '@aicos/contracts';
+import { label, when } from '@/components/chrome';
+import { ActionForm } from '@/components/action-form';
+import { LiveRefresh } from '@/components/live-refresh';
+import { cancelRunAction } from '@/app/runtime-actions';
+import { api } from '@/server/api';
+import { canCreateProjects, loadTenant, must } from '@/server/data';
+
+export const dynamic = 'force-dynamic';
+
+const EVENT_TEXT: Record<string, string> = {
+  RUN_QUEUED: 'Queued',
+  RUN_STARTED: 'Started',
+  MODEL_REQUESTED: 'Asked the model',
+  MODEL_COMPLETED: 'Model answered',
+  MODEL_FAILED: 'Model call failed',
+  TOOL_REQUESTED: 'Requested a tool',
+  TOOL_ALLOWED: 'Tool allowed by policy',
+  TOOL_REJECTED: 'Tool refused by policy',
+  TOOL_SUCCEEDED: 'Tool finished',
+  TOOL_FAILED: 'Tool failed',
+  BUDGET_EXHAUSTED: 'Stopped: limit reached',
+  RUN_CANCELLED: 'Cancelled',
+  RUN_FAILED: 'Failed',
+  RUN_COMPLETED: 'Finished (awaiting review)',
+};
+
+function detail(type: string, p: Record<string, unknown>): string {
+  const s = (k: string) =>
+    typeof p[k] === 'string' || typeof p[k] === 'number' ? String(p[k]) : '';
+  switch (type) {
+    case 'MODEL_REQUESTED':
+      return `${s('provider')}:${s('model')} via ${s('adapter')}`;
+    case 'MODEL_COMPLETED':
+      return `${s('promptTokens')} prompt + ${s('completionTokens')} completion tokens, ${s('durationMs')} ms${Array.isArray(p.toolCalls) && p.toolCalls.length ? `, wants ${p.toolCalls.join(', ')}` : ''}`;
+    case 'TOOL_REQUESTED':
+      return `${s('tool')} ${s('argumentsPreview')}`;
+    case 'TOOL_REJECTED':
+      return s('reason');
+    case 'TOOL_ALLOWED':
+    case 'TOOL_SUCCEEDED':
+      return s('tool');
+    case 'TOOL_FAILED':
+      return `${s('tool')}: ${s('error')}`;
+    case 'BUDGET_EXHAUSTED':
+    case 'RUN_FAILED':
+    case 'RUN_CANCELLED':
+      return s('reason');
+    default:
+      return '';
+  }
+}
+
+function Budget({ name, used, limit }: { name: string; used: number; limit: number }) {
+  return (
+    <div className="budget">
+      <span>{name}</span>
+      <progress
+        max={limit}
+        value={Math.min(used, limit)}
+        aria-label={`${name}: ${used} of ${limit}`}
+      />
+      <span>
+        {used.toLocaleString('en')} / {limit.toLocaleString('en')}
+      </span>
+    </div>
+  );
+}
+
+export default async function RunInspector({
+  params,
+}: {
+  params: Promise<{ tenantId: string; runId: string }>;
+}) {
+  const { tenantId, runId } = await params;
+  const t = { tenantId };
+  const [tenant, run, ev] = await Promise.all([
+    loadTenant(tenantId),
+    api(AgentRun, `/v1/agent-runs/${encodeURIComponent(runId)}`, t).then(must),
+    api(RunEventList, `/v1/agent-runs/${encodeURIComponent(runId)}/events`, t).then(must),
+  ]);
+  const live = run.state === 'queued' || run.state === 'running';
+  return (
+    <>
+      <LiveRefresh active={live} />
+      <p>
+        <Link href={`/t/${tenantId}/task/${run.taskId}`}>{run.taskTitle}</Link>
+      </p>
+      <h1>
+        Run by {run.agentName}: {label(run.state)}
+      </h1>
+      <p className="record-meta" aria-live="polite">
+        {run.outcome
+          ? `Outcome: ${run.outcome.replace('_', ' ')}. `
+          : live
+            ? 'In progress; this page updates by itself. '
+            : ''}
+        Queued {when(run.createdAt)}
+        {run.endedAt ? `, ended ${when(run.endedAt)}` : ''}.
+      </p>
+
+      <div className="grid-2">
+        <section className="section" aria-labelledby="config-h">
+          <h2 id="config-h">Configuration</h2>
+          <dl className="kv">
+            <dt>Model</dt>
+            <dd>
+              <code>
+                {run.modelProvider}:{run.modelId}
+              </code>
+            </dd>
+            <dt>Adapter</dt>
+            <dd>{run.adapterId === 'pending' ? 'Not started yet' : run.adapterId}</dd>
+            <dt>Tools allowed</dt>
+            <dd>{run.effectiveTools.length ? run.effectiveTools.join(', ') : 'None'}</dd>
+            <dt>Agent version</dt>
+            <dd>
+              {run.agentVersion} (
+              <span className="digest">{run.instructionsDigest.slice(0, 19)}…</span>)
+            </dd>
+            <dt>Cost</dt>
+            <dd>
+              {run.modelProvider === 'ollama' ? 'Local inference, no metered cost' : 'Not metered'}
+            </dd>
+          </dl>
+        </section>
+        <section className="section" aria-labelledby="usage-h">
+          <h2 id="usage-h">Limits</h2>
+          <Budget name="Model steps" used={run.usage.steps} limit={run.limits.maxSteps} />
+          <Budget name="Tool calls" used={run.usage.toolCalls} limit={run.limits.maxToolCalls} />
+          <Budget
+            name="Tokens"
+            used={run.usage.promptTokens + run.usage.completionTokens}
+            limit={run.limits.maxTotalTokens}
+          />
+          <p className="coverage">Time limit: {run.limits.maxDurationSeconds} seconds.</p>
+          {live && canCreateProjects(tenant.role) && !run.cancelRequestedAt && (
+            <ActionForm
+              id="cancel"
+              action={cancelRunAction.bind(null, tenantId, runId)}
+              submit="Cancel run"
+              pending="Cancelling…"
+              fields={[]}
+            />
+          )}
+          {run.cancelRequestedAt && live && (
+            <p className="notice ok">Cancellation requested {when(run.cancelRequestedAt)}.</p>
+          )}
+        </section>
+      </div>
+
+      {(run.output || run.failureReason) && (
+        <section className="section" aria-labelledby="output-h">
+          <h2 id="output-h">{run.output ? 'Agent output (unverified)' : 'Why it stopped'}</h2>
+          {run.output && (
+            <p className="coverage">
+              Written by the agent. It has no authority until a person reviews the task and accepts
+              it.
+            </p>
+          )}
+          <p style={{ whiteSpace: 'pre-wrap' }}>{run.output ?? run.failureReason}</p>
+        </section>
+      )}
+
+      <section className="section" aria-labelledby="events-h">
+        <h2 id="events-h">What happened</h2>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">#</th>
+                <th scope="col">Time (UTC)</th>
+                <th scope="col">Event</th>
+                <th scope="col">Detail</th>
+              </tr>
+            </thead>
+            <tbody>
+              {ev.items.map((e) => (
+                <tr
+                  key={e.seq}
+                  className={
+                    e.type === 'TOOL_REJECTED' ||
+                    e.type.endsWith('FAILED') ||
+                    e.type === 'BUDGET_EXHAUSTED'
+                      ? 'row-alert'
+                      : undefined
+                  }
+                >
+                  <td>{e.seq}</td>
+                  <td>{new Date(e.createdAt).toISOString().slice(11, 19)}</td>
+                  <td>{EVENT_TEXT[e.type] ?? e.type}</td>
+                  <td>{detail(e.type, e.payload)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </>
+  );
+}

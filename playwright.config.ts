@@ -27,8 +27,7 @@ export default defineConfig({
     },
     {
       command: 'pnpm --filter @aicos/worker start',
-      // The worker has no HTTP port; Playwright waits on the API health URL instead.
-      url: 'http://127.0.0.1:4000/health/live',
+      url: 'http://127.0.0.1:4002/health/live',
       reuseExistingServer: true,
       timeout: 120_000,
     },
