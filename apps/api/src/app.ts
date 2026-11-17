@@ -24,6 +24,8 @@ import { CompaniesService } from './companies/companies.service.js';
 import { ProjectsController } from './projects/projects.controller.js';
 import { ProjectsService } from './projects/projects.service.js';
 import { HealthController } from './health/health.controller.js';
+import { CatalogController } from './catalog/catalog.controller.js';
+import { CatalogService } from './catalog/catalog.service.js';
 
 export interface AppDeps {
   env: Env;
@@ -72,6 +74,7 @@ function appModule(deps: AppDeps) {
       TenantsController,
       CompaniesController,
       ProjectsController,
+      CatalogController,
     ],
     providers: [
       { provide: ENV, useValue: deps.env },
@@ -85,6 +88,7 @@ function appModule(deps: AppDeps) {
       },
       CompaniesService,
       ProjectsService,
+      CatalogService,
       // Order matters: authenticate, then resolve tenant + authorize.
       { provide: APP_GUARD, useClass: AuthGuard },
       { provide: APP_GUARD, useClass: TenantGuard },
@@ -117,7 +121,8 @@ export async function createApp(deps: AppDeps): Promise<INestApplication> {
       autoLogging: { ignore: (req) => req.url === '/health/live' },
     }),
   );
-  app.use(express.json({ limit: '64kb', strict: true, type: 'application/json' }));
+  // 1 MB: OpenAPI contract snapshots are published as JSON bodies (M2).
+  app.use(express.json({ limit: '1mb', strict: true, type: 'application/json' }));
   app.enableCors({ origin: deps.env.CORS_ORIGINS.length ? deps.env.CORS_ORIGINS : false });
   app.useGlobalFilters(new ProblemFilter(deps.log));
   return app;

@@ -10,6 +10,7 @@
     "start": "node --env-file-if-exists=../../.env dist/main.js"
   },
   "dependencies": {
+    "@aicos/application-catalog": "workspace:*",
     "@aicos/authz": "workspace:*",
     "@aicos/contracts": "workspace:*",
     "@aicos/database": "workspace:*",

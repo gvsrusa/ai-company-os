@@ -7,6 +7,31 @@ import { Me } from './identity.js';
 import { Tenant, TenantCreate } from './tenants.js';
 import { Company, CompanyCreate, CompanyPage, CompanyUpdate } from './companies.js';
 import { Project, ProjectCreate, ProjectPage } from './projects.js';
+import {
+  ApplicationCreate,
+  ApplicationDetail,
+  ApplicationPage,
+  CatalogSearchResult,
+  DataAsset,
+  DataAssetCreate,
+  Department,
+  DepartmentCreate,
+  DepartmentList,
+  DependencyDeclare,
+  DependencyEdge,
+  Interface,
+  InterfaceCreate,
+  InterfaceDetail,
+  InterfaceVersion,
+  InterfaceVersionDetail,
+  InterfaceVersionPublish,
+  Application,
+  Product,
+  ProductCreate,
+  ProductPage,
+  Repository,
+  RepositoryRegister,
+} from './catalog.js';
 
 const json = <T extends z.ZodType>(schema: T) => ({ content: { 'application/json': { schema } } });
 const problem = (description: string) => ({
@@ -42,7 +67,41 @@ export const API_ROUTES = [
   ['get', '/v1/companies/:companyId/projects'],
   ['get', '/v1/projects/:projectId'],
   ['get', '/health/live'],
+  ['post', '/v1/companies/:companyId/departments'],
+  ['get', '/v1/companies/:companyId/departments'],
+  ['post', '/v1/companies/:companyId/products'],
+  ['get', '/v1/companies/:companyId/products'],
+  ['get', '/v1/products/:productId'],
+  ['post', '/v1/companies/:companyId/applications'],
+  ['get', '/v1/companies/:companyId/applications'],
+  ['get', '/v1/applications/:applicationId'],
+  ['post', '/v1/applications/:applicationId/repositories'],
+  ['post', '/v1/applications/:applicationId/interfaces'],
+  ['post', '/v1/applications/:applicationId/data-assets'],
+  ['post', '/v1/applications/:applicationId/dependencies'],
+  ['get', '/v1/interfaces/:interfaceId'],
+  ['post', '/v1/interfaces/:interfaceId/versions'],
+  ['get', '/v1/interface-versions/:versionId'],
+  ['get', '/v1/companies/:companyId/catalog/search'],
 ] as const;
+
+/** Catalog operations share one shape: X-Tenant-Id, optional idempotency, standard errors. */
+const tenantGet = (path: Record<string, z.ZodType>, schema: z.ZodType, query?: z.ZodObject) =>
+  op({
+    requestParams: { path: z.object(path), header: tenantHeader, ...(query ? { query } : {}) },
+    responses: { '200': { description: 'OK', ...json(schema) }, ...errors },
+  });
+const tenantCreate = (path: Record<string, z.ZodType>, body: z.ZodType, schema: z.ZodType) =>
+  op({
+    requestParams: { path: z.object(path), header: tenantHeader.extend(idempotencyHeader.shape) },
+    requestBody: json(body),
+    responses: {
+      '201': { description: 'Created', ...json(schema) },
+      ...errors,
+      '409': problem('Conflicts with an existing record'),
+      '422': problem('Idempotency key reused with different body'),
+    },
+  });
 
 const op = (o: ZodOpenApiOperationObject) => ({ security: [{ bearer: [] }], ...o });
 
@@ -147,6 +206,48 @@ export function buildOpenApi(): OpenApiDocument {
             ...errors,
           },
         }),
+      },
+      '/v1/companies/{companyId}/departments': {
+        post: tenantCreate({ companyId: Uuid }, DepartmentCreate, Department),
+        get: tenantGet({ companyId: Uuid }, DepartmentList),
+      },
+      '/v1/companies/{companyId}/products': {
+        post: tenantCreate({ companyId: Uuid }, ProductCreate, Product),
+        get: tenantGet({ companyId: Uuid }, ProductPage, ListQuery),
+      },
+      '/v1/products/{productId}': { get: tenantGet({ productId: Uuid }, Product) },
+      '/v1/companies/{companyId}/applications': {
+        post: tenantCreate({ companyId: Uuid }, ApplicationCreate, Application),
+        get: tenantGet({ companyId: Uuid }, ApplicationPage, ListQuery),
+      },
+      '/v1/applications/{applicationId}': {
+        get: tenantGet({ applicationId: Uuid }, ApplicationDetail),
+      },
+      '/v1/applications/{applicationId}/repositories': {
+        post: tenantCreate({ applicationId: Uuid }, RepositoryRegister, Repository),
+      },
+      '/v1/applications/{applicationId}/interfaces': {
+        post: tenantCreate({ applicationId: Uuid }, InterfaceCreate, Interface),
+      },
+      '/v1/applications/{applicationId}/data-assets': {
+        post: tenantCreate({ applicationId: Uuid }, DataAssetCreate, DataAsset),
+      },
+      '/v1/applications/{applicationId}/dependencies': {
+        post: tenantCreate({ applicationId: Uuid }, DependencyDeclare, DependencyEdge),
+      },
+      '/v1/interfaces/{interfaceId}': { get: tenantGet({ interfaceId: Uuid }, InterfaceDetail) },
+      '/v1/interfaces/{interfaceId}/versions': {
+        post: tenantCreate({ interfaceId: Uuid }, InterfaceVersionPublish, InterfaceVersion),
+      },
+      '/v1/interface-versions/{versionId}': {
+        get: tenantGet({ versionId: Uuid }, InterfaceVersionDetail),
+      },
+      '/v1/companies/{companyId}/catalog/search': {
+        get: tenantGet(
+          { companyId: Uuid },
+          CatalogSearchResult,
+          z.object({ q: z.string().min(2).max(100) }),
+        ),
       },
       '/health/live': {
         get: {

@@ -8,6 +8,7 @@ const alias = {
   '@aicos/authz': src('authz'),
   '@aicos/contracts': src('contracts'),
   '@aicos/database': src('database'),
+  '@aicos/application-catalog': src('application-catalog'),
 };
 
 export default defineConfig({

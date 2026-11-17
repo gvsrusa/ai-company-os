@@ -42,7 +42,7 @@ describe('RFC 9457 problem details (SAD §8.3)', () => {
     expect(Problem.parse(r.body).detail).toBe('The request could not be parsed.');
   });
   it('oversized body → 413', async () => {
-    const r = await alice.post('/v1/tenants', { slug: 'big-body', name: 'x'.repeat(70_000) });
+    const r = await alice.post('/v1/tenants', { slug: 'big-body', name: 'x'.repeat(1_100_000) });
     expect(r.status).toBe(413);
     expect(r.body.code).toBe('payload_too_large');
   });

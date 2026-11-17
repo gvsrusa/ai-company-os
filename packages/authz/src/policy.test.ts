@@ -5,8 +5,15 @@ import { ACTIONS, can, type Action } from './policy.js';
 const expected: Record<Role, Action[]> = {
   owner: [...ACTIONS],
   admin: [...ACTIONS],
-  member: ['tenant.read', 'company.read', 'project.read', 'project.create'],
-  auditor: ['tenant.read', 'company.read', 'project.read'],
+  member: [
+    'tenant.read',
+    'company.read',
+    'project.read',
+    'project.create',
+    'catalog.read',
+    'catalog.write',
+  ],
+  auditor: ['tenant.read', 'company.read', 'project.read', 'catalog.read'],
 };
 
 describe('role matrix', () => {

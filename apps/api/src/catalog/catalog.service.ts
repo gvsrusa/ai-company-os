@@ -1,0 +1,867 @@
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable } from '@nestjs/common';
+import { sql, type Kysely, type Transaction } from 'kysely';
+import type { z } from 'zod';
+import type {
+  ApplicationCreate,
+  ApplicationDetail,
+  CatalogHit,
+  CatalogSearchResult,
+  DataAssetCreate,
+  DepartmentCreate,
+  DependencyDeclare,
+  InterfaceCreate,
+  InterfaceDetail,
+  InterfaceVersionDetail,
+  InterfaceVersionPublish,
+  ProductCreate,
+  RepositoryRegister,
+} from '@aicos/contracts';
+import { contractDigest, validateOpenApi } from '@aicos/application-catalog';
+import { DomainError } from '@aicos/domain';
+import {
+  isForeignKeyViolation,
+  isUniqueViolation,
+  withTenantTx,
+  type DB as Schema,
+  type TenantScope,
+} from '@aicos/database';
+import { DB } from '../tokens.js';
+import { recordChange } from '../audit/record.js';
+import type { CursorCodec } from '../common/cursor.js';
+import {
+  toApplication,
+  toDataAsset,
+  toDepartment,
+  toEdge,
+  toInterface,
+  toInterfaceVersion,
+  toProduct,
+  toRepository,
+  type EdgeRow,
+} from './catalog.mappers.js';
+
+type Trx = Transaction<Schema>;
+type In<T extends z.ZodType> = z.infer<T>;
+export interface Ctx {
+  scope: TenantScope;
+  correlationId: string;
+}
+
+const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
+const conflict = (detail: string) => new DomainError('conflict', detail);
+
+/** Maps constraint failures to stable API errors; FK failures mean a referenced id is not visible. */
+async function guarded<T>(
+  fn: () => Promise<T>,
+  onUnique: string,
+  onFk = 'A referenced resource was not found in this company.',
+): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (isUniqueViolation(e)) throw conflict(onUnique);
+    if (isForeignKeyViolation(e)) throw new DomainError('not_found', onFk);
+    throw e;
+  }
+}
+
+@Injectable()
+export class CatalogService {
+  constructor(@Inject(DB) private readonly db: Kysely<Schema>) {}
+
+  private async company(trx: Trx, companyId: string): Promise<void> {
+    if (
+      !(await trx
+        .selectFrom('companies')
+        .select('id')
+        .where('id', '=', companyId)
+        .executeTakeFirst())
+    )
+      throw notFound();
+  }
+
+  private async app(trx: Trx, id: string) {
+    const a = await trx
+      .selectFrom('applications')
+      .selectAll()
+      .where('id', '=', id)
+      .executeTakeFirst();
+    if (!a) throw notFound();
+    return a;
+  }
+
+  private audit(
+    trx: Trx,
+    ctx: Ctx,
+    action: string,
+    type: string,
+    id: string,
+    metadata: Record<string, unknown>,
+    event: string,
+    payload: Record<string, unknown>,
+  ) {
+    return recordChange(trx, {
+      tenantId: ctx.scope.tenantId,
+      actorId: ctx.scope.userId,
+      correlationId: ctx.correlationId,
+      action,
+      resourceType: type,
+      resourceId: id,
+      metadata,
+      event: { type: event, version: 1, payload },
+    });
+  }
+
+  // ------------------------------------------------------------- departments
+  async createDepartment(
+    trx: Trx,
+    ctx: Ctx,
+    companyId: string,
+    input: In<typeof DepartmentCreate>,
+  ) {
+    await this.company(trx, companyId);
+    const row = await guarded(
+      () =>
+        trx
+          .insertInto('departments')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: companyId,
+            slug: input.slug,
+            name: input.name,
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow(),
+      'A department with this slug already exists in the company.',
+    );
+    await this.audit(
+      trx,
+      ctx,
+      'department.created',
+      'department',
+      row.id,
+      { slug: row.slug },
+      'DepartmentCreated',
+      { departmentId: row.id, companyId },
+    );
+    return toDepartment(row);
+  }
+
+  // ponytail: departments are few per company; unpaginated with a hard cap of 500.
+  async listDepartments(scope: TenantScope, companyId: string) {
+    return withTenantTx(this.db, scope, async (trx) => {
+      await this.company(trx, companyId);
+      const rows = await trx
+        .selectFrom('departments')
+        .selectAll()
+        .where('company_id', '=', companyId)
+        .orderBy('name')
+        .limit(500)
+        .execute();
+      return { items: rows.map(toDepartment) };
+    });
+  }
+
+  // ------------------------------------------------------------- products
+  async createProduct(trx: Trx, ctx: Ctx, companyId: string, input: In<typeof ProductCreate>) {
+    await this.company(trx, companyId);
+    const row = await guarded(
+      () =>
+        trx
+          .insertInto('products')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: companyId,
+            slug: input.slug,
+            name: input.name,
+            description: input.description,
+            owner_department_id: input.ownerDepartmentId,
+            lifecycle: input.lifecycle,
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow(),
+      'A product with this slug already exists in the company.',
+      'The owner department was not found in this company.',
+    );
+    await this.audit(
+      trx,
+      ctx,
+      'product.created',
+      'product',
+      row.id,
+      { slug: row.slug, name: row.name },
+      'ProductCreated',
+      { productId: row.id, companyId },
+    );
+    return toProduct(row);
+  }
+
+  async listProducts(
+    scope: TenantScope,
+    companyId: string,
+    cursors: CursorCodec,
+    limit: number,
+    cursor?: string,
+  ) {
+    const listScope = `products:${scope.tenantId}:${companyId}`;
+    const after = cursor ? cursors.decode(listScope, cursor) : undefined;
+    const rows = await withTenantTx(this.db, scope, async (trx) => {
+      await this.company(trx, companyId);
+      let q = trx
+        .selectFrom('products')
+        .selectAll()
+        .select(sql<string>`created_at::text`.as('cursor_ts'))
+        .where('company_id', '=', companyId);
+      if (after)
+        q = q.where(sql<boolean>`(created_at, id) > (${after.ts}::timestamptz, ${after.id}::uuid)`);
+      return q
+        .orderBy('created_at')
+        .orderBy('id')
+        .limit(limit + 1)
+        .execute();
+    });
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return {
+      items: page.map(toProduct),
+      nextCursor:
+        rows.length > limit && last
+          ? cursors.encode(listScope, { ts: last.cursor_ts, id: last.id })
+          : null,
+    };
+  }
+
+  async getProduct(scope: TenantScope, id: string) {
+    const row = await withTenantTx(this.db, scope, (trx) =>
+      trx.selectFrom('products').selectAll().where('id', '=', id).executeTakeFirst(),
+    );
+    if (!row) throw notFound();
+    return toProduct(row);
+  }
+
+  // ------------------------------------------------------------- applications
+  async createApplication(
+    trx: Trx,
+    ctx: Ctx,
+    companyId: string,
+    input: In<typeof ApplicationCreate>,
+  ) {
+    await this.company(trx, companyId);
+    const row = await guarded(
+      () =>
+        trx
+          .insertInto('applications')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: companyId,
+            product_id: input.productId,
+            owning_project_id: input.owningProjectId,
+            owning_department_id: input.owningDepartmentId,
+            slug: input.slug,
+            name: input.name,
+            description: input.description,
+            lifecycle_state: input.lifecycleState,
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow(),
+      'An application with this slug already exists in the company.',
+      'The product, owning project or department was not found in this company.',
+    );
+    await this.audit(
+      trx,
+      ctx,
+      'application.created',
+      'application',
+      row.id,
+      { slug: row.slug, productId: row.product_id, owningProjectId: row.owning_project_id },
+      'ApplicationCreated',
+      { applicationId: row.id, companyId },
+    );
+    return toApplication(row);
+  }
+
+  async listApplications(
+    scope: TenantScope,
+    companyId: string,
+    cursors: CursorCodec,
+    limit: number,
+    cursor?: string,
+  ) {
+    const listScope = `applications:${scope.tenantId}:${companyId}`;
+    const after = cursor ? cursors.decode(listScope, cursor) : undefined;
+    const rows = await withTenantTx(this.db, scope, async (trx) => {
+      await this.company(trx, companyId);
+      let q = trx
+        .selectFrom('applications')
+        .selectAll()
+        .select(sql<string>`created_at::text`.as('cursor_ts'))
+        .where('company_id', '=', companyId);
+      if (after)
+        q = q.where(sql<boolean>`(created_at, id) > (${after.ts}::timestamptz, ${after.id}::uuid)`);
+      return q
+        .orderBy('created_at')
+        .orderBy('id')
+        .limit(limit + 1)
+        .execute();
+    });
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return {
+      items: page.map(toApplication),
+      nextCursor:
+        rows.length > limit && last
+          ? cursors.encode(listScope, { ts: last.cursor_ts, id: last.id })
+          : null,
+    };
+  }
+
+  private edges(trx: Trx) {
+    return trx
+      .selectFrom('dependency_edges as e')
+      .innerJoin('applications as c', 'c.id', 'e.consumer_application_id')
+      .innerJoin('applications as p', 'p.id', 'e.provider_application_id')
+      .innerJoin('interface_versions as v', 'v.id', 'e.interface_version_id')
+      .innerJoin('interfaces as i', 'i.id', 'v.interface_id')
+      .select([
+        'e.id',
+        'e.consumer_application_id',
+        'c.name as consumer_name',
+        'e.provider_application_id',
+        'p.name as provider_name',
+        'i.id as interface_id',
+        'i.name as interface_name',
+        'e.interface_version_id',
+        'v.semantic_version',
+        'e.environment',
+        'e.provenance',
+        'e.verified_at',
+        'e.evidence_id',
+        'e.created_at',
+      ])
+      .where('e.retired_at', 'is', null)
+      .orderBy('e.created_at');
+  }
+
+  async getApplication(scope: TenantScope, id: string): Promise<In<typeof ApplicationDetail>> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      const a = await this.app(trx, id);
+      const [product, project, dept, repos, ifaces, versions, assets, consumes, consumedBy] =
+        await Promise.all([
+          trx
+            .selectFrom('products')
+            .select(['id', 'name'])
+            .where('id', '=', a.product_id)
+            .executeTakeFirstOrThrow(),
+          trx
+            .selectFrom('projects')
+            .select(['id', 'name'])
+            .where('id', '=', a.owning_project_id)
+            .executeTakeFirstOrThrow(),
+          a.owning_department_id
+            ? trx
+                .selectFrom('departments')
+                .select(['id', 'name'])
+                .where('id', '=', a.owning_department_id)
+                .executeTakeFirst()
+            : Promise.resolve(undefined),
+          trx
+            .selectFrom('repositories')
+            .selectAll()
+            .where('application_id', '=', id)
+            .orderBy('created_at')
+            .execute(),
+          trx
+            .selectFrom('interfaces')
+            .selectAll()
+            .where('application_id', '=', id)
+            .orderBy('name')
+            .execute(),
+          trx
+            .selectFrom('interface_versions')
+            .select([
+              'id',
+              'tenant_id',
+              'company_id',
+              'application_id',
+              'interface_id',
+              'semantic_version',
+              'contract_digest',
+              'operations',
+              'environments',
+              'required_scopes',
+              'published_by',
+              'published_at',
+            ])
+            .where('application_id', '=', id)
+            .orderBy('published_at', 'desc')
+            .execute(),
+          trx
+            .selectFrom('data_assets')
+            .selectAll()
+            .where('owning_application_id', '=', id)
+            .orderBy('name')
+            .execute(),
+          this.edges(trx).where('e.consumer_application_id', '=', id).execute(),
+          this.edges(trx).where('e.provider_application_id', '=', id).execute(),
+        ]);
+      return {
+        application: toApplication(a),
+        product,
+        owningProject: project,
+        owningDepartment: dept ?? null,
+        repositories: repos.map(toRepository),
+        interfaces: ifaces.map((i) => ({
+          ...toInterface(i),
+          versions: versions.filter((v) => v.interface_id === i.id).map(toInterfaceVersion),
+        })),
+        dataAssets: assets.map(toDataAsset),
+        consumes: (consumes as EdgeRow[]).map(toEdge),
+        consumedBy: (consumedBy as EdgeRow[]).map(toEdge),
+      };
+    });
+  }
+
+  // ------------------------------------------------------------- repositories
+  async registerRepository(
+    trx: Trx,
+    ctx: Ctx,
+    applicationId: string,
+    input: In<typeof RepositoryRegister>,
+  ) {
+    const a = await this.app(trx, applicationId);
+    const m = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(input.url);
+    if (!m?.[1] || !m[2])
+      throw new DomainError('validation_failed', 'Repository URL is not a GitHub repository URL.');
+    const [owner, repo] = [m[1], m[2]];
+    const row = await guarded(
+      () =>
+        trx
+          .insertInto('repositories')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: a.company_id,
+            application_id: applicationId,
+            provider: 'github',
+            owner_name: owner,
+            repo_name: repo,
+            // Manual registration: nothing has checked GitHub yet, so nothing is claimed (LIF-002).
+            source_system: 'manual',
+            source_uri: `https://github.com/${owner}/${repo}`,
+            created_by: ctx.scope.userId,
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow(),
+      'This repository is already registered in the tenant.',
+    );
+    await this.audit(
+      trx,
+      ctx,
+      'repository.registered',
+      'repository',
+      row.id,
+      { sourceUri: row.source_uri, applicationId },
+      'RepositoryRegistered',
+      { repositoryId: row.id, applicationId },
+    );
+    return toRepository(row);
+  }
+
+  // ------------------------------------------------------------- interfaces
+  async createInterface(
+    trx: Trx,
+    ctx: Ctx,
+    applicationId: string,
+    input: In<typeof InterfaceCreate>,
+  ) {
+    const a = await this.app(trx, applicationId);
+    const row = await guarded(
+      () =>
+        trx
+          .insertInto('interfaces')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: a.company_id,
+            application_id: applicationId,
+            slug: input.slug,
+            name: input.name,
+            description: input.description,
+            classification: input.classification,
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow(),
+      'An interface with this slug already exists for the application.',
+    );
+    await this.audit(
+      trx,
+      ctx,
+      'interface.created',
+      'interface',
+      row.id,
+      { slug: row.slug, applicationId },
+      'InterfaceCreated',
+      { interfaceId: row.id, applicationId },
+    );
+    return toInterface(row);
+  }
+
+  async getInterface(scope: TenantScope, id: string): Promise<In<typeof InterfaceDetail>> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      const i = await trx
+        .selectFrom('interfaces')
+        .selectAll()
+        .where('id', '=', id)
+        .executeTakeFirst();
+      if (!i) throw notFound();
+      const app = await this.app(trx, i.application_id);
+      const versions = await trx
+        .selectFrom('interface_versions')
+        .select([
+          'id',
+          'tenant_id',
+          'company_id',
+          'application_id',
+          'interface_id',
+          'semantic_version',
+          'contract_digest',
+          'operations',
+          'environments',
+          'required_scopes',
+          'published_by',
+          'published_at',
+        ])
+        .where('interface_id', '=', id)
+        .orderBy('published_at', 'desc')
+        .execute();
+      return {
+        ...toInterface(i),
+        applicationName: app.name,
+        versions: versions.map(toInterfaceVersion),
+      };
+    });
+  }
+
+  /** Validates, content-addresses and immutably records a contract version with evidence (LIF-004). */
+  async publishVersion(
+    trx: Trx,
+    ctx: Ctx,
+    interfaceId: string,
+    input: In<typeof InterfaceVersionPublish>,
+  ) {
+    const i = await trx
+      .selectFrom('interfaces')
+      .selectAll()
+      .where('id', '=', interfaceId)
+      .executeTakeFirst();
+    if (!i) throw notFound();
+    const check = await validateOpenApi(input.contract);
+    if (!check.ok) {
+      throw new DomainError(
+        'validation_failed',
+        'The contract is not a valid, self-contained OpenAPI document.',
+        {
+          errors: check.errors.map((message) => ({ path: 'contract', message })),
+        },
+      );
+    }
+    const digest = contractDigest(input.contract);
+    const same = await trx
+      .selectFrom('interface_versions')
+      .select('semantic_version')
+      .where('interface_id', '=', interfaceId)
+      .where('contract_digest', '=', digest)
+      .executeTakeFirst();
+    if (same)
+      throw conflict(
+        `This exact contract is already published as version ${same.semantic_version}.`,
+      );
+    const row = await guarded(
+      () =>
+        trx
+          .insertInto('interface_versions')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: i.company_id,
+            application_id: i.application_id,
+            interface_id: interfaceId,
+            semantic_version: input.semanticVersion,
+            contract_digest: digest,
+            contract: JSON.stringify(input.contract),
+            operations: JSON.stringify(check.operations),
+            environments: input.environments,
+            required_scopes: input.requiredScopes,
+            published_by: ctx.scope.userId,
+          })
+          .returning([
+            'id',
+            'tenant_id',
+            'company_id',
+            'application_id',
+            'interface_id',
+            'semantic_version',
+            'contract_digest',
+            'operations',
+            'environments',
+            'required_scopes',
+            'published_by',
+            'published_at',
+          ])
+          .executeTakeFirstOrThrow(),
+      `Version ${input.semanticVersion} is already published for this interface.`,
+    );
+    await trx
+      .insertInto('evidence_records')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: i.company_id,
+        subject_type: 'interface_version',
+        subject_id: row.id,
+        evidence_type: 'contract_snapshot',
+        origin: 'api:publish',
+        content_sha256: digest,
+        summary: JSON.stringify({
+          openapi: check.openapi,
+          title: check.title,
+          operationCount: check.operations.length,
+        }),
+        verifier_id: ctx.scope.userId,
+      })
+      .execute();
+    await this.audit(
+      trx,
+      ctx,
+      'interface_version.published',
+      'interface_version',
+      row.id,
+      { interfaceId, semanticVersion: row.semantic_version, digest },
+      'InterfaceVersionPublished',
+      {
+        interfaceVersionId: row.id,
+        interfaceId,
+        applicationId: i.application_id,
+        semanticVersion: row.semantic_version,
+        contractDigest: digest,
+      },
+    );
+    return toInterfaceVersion(row);
+  }
+
+  async getVersion(scope: TenantScope, id: string): Promise<In<typeof InterfaceVersionDetail>> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      const v = await trx
+        .selectFrom('interface_versions')
+        .selectAll()
+        .where('id', '=', id)
+        .executeTakeFirst();
+      if (!v) throw notFound();
+      const evidence = await trx
+        .selectFrom('evidence_records')
+        .select('id')
+        .where('subject_type', '=', 'interface_version')
+        .where('subject_id', '=', id)
+        .orderBy('created_at')
+        .execute();
+      return {
+        ...toInterfaceVersion(v),
+        contract: v.contract as Record<string, unknown>,
+        evidenceIds: evidence.map((e) => e.id),
+      };
+    });
+  }
+
+  // ------------------------------------------------------------- data assets
+  async createDataAsset(
+    trx: Trx,
+    ctx: Ctx,
+    applicationId: string,
+    input: In<typeof DataAssetCreate>,
+  ) {
+    const a = await this.app(trx, applicationId);
+    const row = await guarded(
+      () =>
+        trx
+          .insertInto('data_assets')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: a.company_id,
+            owning_application_id: applicationId,
+            slug: input.slug,
+            name: input.name,
+            description: input.description,
+            schema_ref: input.schemaRef,
+            classification: input.classification,
+            supported_access_methods: [...new Set(input.supportedAccessMethods)],
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow(),
+      'A data asset with this slug already exists for the application.',
+    );
+    await this.audit(
+      trx,
+      ctx,
+      'data_asset.created',
+      'data_asset',
+      row.id,
+      { slug: row.slug, applicationId, classification: row.classification },
+      'DataAssetCreated',
+      { dataAssetId: row.id, applicationId },
+    );
+    return toDataAsset(row);
+  }
+
+  // ------------------------------------------------------------- dependencies
+  /**
+   * Records a *declared* consumer→provider edge with a declaration evidence record. Declared
+   * edges count as known consumers for impact analysis; verification (contract/code/runtime)
+   * arrives with M5 and is never inferred here.
+   */
+  async declareDependency(
+    trx: Trx,
+    ctx: Ctx,
+    consumerId: string,
+    input: In<typeof DependencyDeclare>,
+  ) {
+    const consumer = await this.app(trx, consumerId);
+    const v = await trx
+      .selectFrom('interface_versions')
+      .select(['id', 'application_id', 'company_id', 'environments'])
+      .where('id', '=', input.interfaceVersionId)
+      .executeTakeFirst();
+    if (!v) throw notFound();
+    if (v.application_id === consumerId)
+      throw new DomainError(
+        'validation_failed',
+        'An application cannot depend on its own interface.',
+        { errors: [{ path: 'interfaceVersionId', message: 'self-dependency' }] },
+      );
+    if (v.company_id !== consumer.company_id)
+      throw conflict(
+        'Cross-company dependencies need an inter-company authorization model (not available yet).',
+      );
+    if (!v.environments.includes(input.environment)) {
+      throw new DomainError(
+        'validation_failed',
+        `This version is not published for ${input.environment}.`,
+        { errors: [{ path: 'environment', message: `available: ${v.environments.join(', ')}` }] },
+      );
+    }
+    const edgeId = randomUUID();
+    const evidence = await trx
+      .insertInto('evidence_records')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: consumer.company_id,
+        subject_type: 'dependency_edge',
+        subject_id: edgeId,
+        evidence_type: 'declaration',
+        origin: 'api:declare',
+        summary: JSON.stringify({
+          declaredBy: ctx.scope.userId,
+          interfaceVersionId: v.id,
+          environment: input.environment,
+        }),
+        verifier_id: ctx.scope.userId,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const edge = await guarded(
+      () =>
+        trx
+          .insertInto('dependency_edges')
+          .values({
+            id: edgeId,
+            tenant_id: ctx.scope.tenantId,
+            company_id: consumer.company_id,
+            consumer_application_id: consumerId,
+            provider_application_id: v.application_id,
+            interface_version_id: v.id,
+            environment: input.environment,
+            provenance: 'declared',
+            evidence_id: evidence.id,
+            verified_at: null,
+            created_by: ctx.scope.userId,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow(),
+      'This dependency is already recorded.',
+    );
+    await this.audit(
+      trx,
+      ctx,
+      'dependency.declared',
+      'dependency_edge',
+      edge.id,
+      {
+        consumerId,
+        providerId: v.application_id,
+        interfaceVersionId: v.id,
+        environment: input.environment,
+      },
+      'DependencyDeclared',
+      {
+        edgeId: edge.id,
+        consumerApplicationId: consumerId,
+        providerApplicationId: v.application_id,
+        interfaceVersionId: v.id,
+      },
+    );
+    const row = await this.edges(trx).where('e.id', '=', edge.id).executeTakeFirstOrThrow();
+    return toEdge(row as EdgeRow);
+  }
+
+  // ------------------------------------------------------------- search
+  /**
+   * Tenant- and company-scoped discovery over registered applications, interfaces, operations
+   * (path, operationId, summary) and data assets. Never claims global absence (coverage note).
+   */
+  async search(
+    scope: TenantScope,
+    companyId: string,
+    q: string,
+  ): Promise<In<typeof CatalogSearchResult>> {
+    const LIMIT = 50;
+    const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    return withTenantTx(this.db, scope, async (trx) => {
+      await this.company(trx, companyId);
+      const rows = await sql<In<typeof CatalogHit> & { rank: number }>`
+        WITH apps AS (
+          SELECT a.id, a.name, a.slug, a.description, p.id AS project_id, p.name AS project_name
+          FROM applications a JOIN projects p ON p.id = a.owning_project_id
+          WHERE a.company_id = ${companyId}
+        ),
+        latest AS (
+          SELECT DISTINCT ON (v.interface_id) v.* FROM interface_versions v
+          WHERE v.company_id = ${companyId}
+          ORDER BY v.interface_id, v.published_at DESC
+        )
+        SELECT * FROM (
+          SELECT 'application' AS kind, a.id AS "applicationId", a.name AS "applicationName",
+                 a.project_id AS "owningProjectId", a.project_name AS "owningProjectName", a.name AS title,
+                 NULL::uuid AS "interfaceId", NULL::uuid AS "interfaceVersionId", NULL AS "semanticVersion",
+                 NULL AS method, NULL AS path, NULL AS classification, 1 AS rank
+          FROM apps a WHERE a.name ILIKE ${like} OR a.slug ILIKE ${like} OR a.description ILIKE ${like}
+          UNION ALL
+          SELECT 'interface', a.id, a.name, a.project_id, a.project_name, i.name,
+                 i.id, l.id, l.semantic_version, NULL, NULL, i.classification, 2
+          FROM interfaces i JOIN apps a ON a.id = i.application_id LEFT JOIN latest l ON l.interface_id = i.id
+          WHERE i.name ILIKE ${like} OR i.slug ILIKE ${like} OR i.description ILIKE ${like}
+          UNION ALL
+          SELECT 'operation', a.id, a.name, a.project_id, a.project_name,
+                 coalesce(op->>'summary', op->>'operationId', (op->>'method') || ' ' || (op->>'path')),
+                 i.id, l.id, l.semantic_version, op->>'method', op->>'path', i.classification, 3
+          FROM latest l JOIN interfaces i ON i.id = l.interface_id JOIN apps a ON a.id = l.application_id,
+               jsonb_array_elements(l.operations) op
+          WHERE op->>'path' ILIKE ${like} OR op->>'operationId' ILIKE ${like} OR op->>'summary' ILIKE ${like}
+          UNION ALL
+          SELECT 'data_asset', a.id, a.name, a.project_id, a.project_name, d.name,
+                 NULL, NULL, NULL, NULL, NULL, d.classification, 4
+          FROM data_assets d JOIN apps a ON a.id = d.owning_application_id
+          WHERE d.name ILIKE ${like} OR d.slug ILIKE ${like} OR d.description ILIKE ${like}
+        ) hits
+        ORDER BY rank, title
+        LIMIT ${LIMIT + 1}`.execute(trx);
+      const items = rows.rows.slice(0, LIMIT).map(({ rank: _rank, ...hit }) => hit);
+      return { items, truncated: rows.rows.length > LIMIT, coverage: 'registered_only' as const };
+    });
+  }
+}

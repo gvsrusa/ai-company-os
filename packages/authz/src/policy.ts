@@ -7,6 +7,8 @@ export const ACTIONS = [
   'company.update',
   'project.create',
   'project.read',
+  'catalog.read',
+  'catalog.write',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -19,8 +21,15 @@ export type Action = (typeof ACTIONS)[number];
 const MATRIX: Readonly<Record<Role, ReadonlySet<Action>>> = {
   owner: new Set(ACTIONS),
   admin: new Set(ACTIONS),
-  member: new Set<Action>(['tenant.read', 'company.read', 'project.read', 'project.create']),
-  auditor: new Set<Action>(['tenant.read', 'company.read', 'project.read']),
+  member: new Set<Action>([
+    'tenant.read',
+    'company.read',
+    'project.read',
+    'project.create',
+    'catalog.read',
+    'catalog.write',
+  ]),
+  auditor: new Set<Action>(['tenant.read', 'company.read', 'project.read', 'catalog.read']),
 };
 
 export function can(role: Role, action: Action): boolean {
