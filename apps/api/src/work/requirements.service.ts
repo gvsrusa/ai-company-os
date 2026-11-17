@@ -50,7 +50,7 @@ const TEST_EVIDENCE = ['contract_test', 'ci_check', 'consumer_test', 'provider_t
 const SUBJECT_TABLE = {
   task: 'tasks',
   design_brief: 'design_briefs',
-  pull_req: 'pull_requests',
+  pull_request: 'pull_requests',
   evidence: 'evidence_records',
   interface_version: 'interface_versions',
 } as const;
@@ -373,13 +373,13 @@ export class RequirementsService {
         : [];
       const taskIds = tasks.map((t) => t.id);
       const prs =
-        ids('pull_req').length || taskIds.length
+        ids('pull_request').length || taskIds.length
           ? await trx
               .selectFrom('pull_requests')
               .select(['id', 'task_id', 'number', 'url', 'state', 'checks_status'])
               .where((eb) =>
                 eb.or([
-                  ...(ids('pull_req').length ? [eb('id', 'in', ids('pull_req'))] : []),
+                  ...(ids('pull_request').length ? [eb('id', 'in', ids('pull_request'))] : []),
                   ...(taskIds.length ? [eb('task_id', 'in', taskIds)] : []),
                 ]),
               )
@@ -449,7 +449,7 @@ export class RequirementsService {
           status: b.status,
         })),
         pullRequests: prs.map((p) => ({
-          linkId: linkFor('pull_req', p.id),
+          linkId: linkFor('pull_request', p.id),
           id: p.id,
           taskId: p.task_id,
           number: p.number,

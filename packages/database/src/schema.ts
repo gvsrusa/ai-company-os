@@ -699,7 +699,7 @@ export interface CapabilityDecisionsTable {
 
 export type RequirementStatus = 'draft' | 'agreed' | 'superseded';
 export type RequirementSubjectType =
-  'task' | 'design_brief' | 'pull_req' | 'evidence' | 'interface_version';
+  'task' | 'design_brief' | 'pull_request' | 'evidence' | 'interface_version';
 
 /** WORK-004. `seq` and `key` (REQ-n) are assigned by a trigger on insert. */
 export interface RequirementsTable {

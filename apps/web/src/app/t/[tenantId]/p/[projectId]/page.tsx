@@ -183,15 +183,18 @@ export default async function ProjectRecord({
       </section>
 
       <section className="section" aria-labelledby="blockers-h">
-        <h2 id="blockers-h">Blockers</h2>
+        <h2 id="blockers-h">Blocked and waiting work</h2>
         {dash.blockers.length === 0 ? (
-          <p className="empty">Nothing is blocked.</p>
+          <p className="empty">Nothing is blocked or waiting.</p>
         ) : (
           <ul>
             {dash.blockers.map((b) => (
               <li key={b.task.id}>
                 <Link href={`/t/${tenantId}/task/${b.task.id}`}>{b.task.title}</Link> (
-                {b.task.state.replace('_', ' ')})
+                {b.task.state === 'blocked' || b.task.state === 'failed'
+                  ? b.task.state
+                  : `${b.task.state.replace('_', ' ')}, waiting`}
+                )
                 <ul>
                   {b.reasons.map((r, i) => (
                     <li key={i}>

@@ -137,7 +137,7 @@ export const RequirementList = z
 export const RequirementSubjectType = z.enum([
   'task',
   'design_brief',
-  'pull_req',
+  'pull_request',
   'evidence',
   'interface_version',
 ]);
@@ -291,6 +291,7 @@ export const ProjectDashboard = z
     counts: z
       .object({
         tasksByState: z.partialRecord(TaskState, z.number().int().positive()),
+        /** Tasks in state `blocked`. */
         blocked: z.number().int().nonnegative(),
         openCapabilityRequests: z.number().int().nonnegative(),
         pendingReviews: z.number().int().nonnegative(),
@@ -299,6 +300,10 @@ export const ProjectDashboard = z
       .strict(),
     /** Usage of every run of the project, summed from the run records. */
     usage: RunUsage,
+    /**
+     * Open tasks held back, each with its actual state: `blocked` tasks, and tasks in other
+     * states that wait on an open dependency or capability request, or whose run failed.
+     */
     blockers: z.array(z.object({ task: TaskRef, reasons: z.array(BlockerReason).min(1) }).strict()),
     capabilityRequests: z
       .object({ asConsumer: z.array(CapabilitySummary), asProvider: z.array(CapabilitySummary) })

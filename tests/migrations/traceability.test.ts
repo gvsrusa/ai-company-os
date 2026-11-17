@@ -100,6 +100,9 @@ describe('requirements (WORK-004)', () => {
     expect(await sqlState(link(r, 'design_brief', ids.task!))).toBe('23503');
     expect(await sqlState(link(r, 'task', ids.task!))).toBe('23505');
     expect(await sqlState(link(r, 'bogus', ids.task!))).toBe('23514');
+    // The subject type is spelled `pull_request`, like the table and the spec.
+    expect(await sqlState(link(r, 'pull_req', ids.task!))).toBe('23514');
+    expect(await sqlState(link(r, 'pull_request', ids.task!))).toBe('23503');
   });
 
   it('the runtime edits only statement, rationale and status, within its own tenant', async () => {

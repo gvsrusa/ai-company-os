@@ -230,7 +230,8 @@ describe('project dashboard (WORK-001)', () => {
     expect(d.objective).toMatchObject({ id: ids.objective, title: 'Ship refunds' });
     expect(d.counts).toEqual({
       tasksByState: { in_review: 1, proposed: 2, failed: 1, blocked: 1, cancelled: 1 },
-      blocked: 3,
+      // Only Parked is in state `blocked`; API waits and Flaky failed (see the blockers list).
+      blocked: 1,
       openCapabilityRequests: 1,
       pendingReviews: 1,
       runs: 2,
@@ -252,6 +253,12 @@ describe('project dashboard (WORK-001)', () => {
     const d = await dashboard();
     const by = Object.fromEntries(d.blockers.map((x) => [x.task.title, x.reasons]));
     expect(Object.keys(by).sort()).toEqual(['API', 'Flaky', 'Parked']);
+    // Each entry carries the task's real state: API is waiting, not blocked.
+    expect(Object.fromEntries(d.blockers.map((x) => [x.task.title, x.task.state]))).toEqual({
+      API: 'proposed',
+      Flaky: 'failed',
+      Parked: 'blocked',
+    });
     // A cancelled dependency is withdrawn work: Docs is not blocked.
     expect(by.Docs).toBeUndefined();
     expect(by.API).toEqual([
@@ -295,6 +302,7 @@ describe('project dashboard (WORK-001)', () => {
     ]);
     const consumer = await dashboard(p.analyticsProject, carol);
     expect(consumer.capabilityRequests.asConsumer.map((x) => x.id)).toEqual([cr.id]);
+    expect(consumer.counts.blocked).toBe(1);
     expect(consumer.blockers).toEqual([
       {
         task: { id: t.integrate.id, title: 'Integrate refunds', state: 'blocked' },
@@ -322,6 +330,60 @@ describe('project dashboard (WORK-001)', () => {
   });
 });
 
+const html = (title: string) =>
+  `<!doctype html><html lang="en"><head><title>${title}</title></head><body><main><h1>${title}</h1><p>Refund summary.</p></main></body></html>`;
+
+describe('pending design reviews (WORK-001)', () => {
+  it('a brief waits for review only while it has a concept nobody has reviewed', async () => {
+    const brief = (
+      await dave
+        .post(
+          `/v1/projects/${p.commerceProject}/design-briefs`,
+          {
+            title: 'Refund screen',
+            problem: 'Support cannot see refunds.',
+            audience: 'Support staff',
+            journeys: ['Find a refund'],
+            acceptanceCriteria: ['Refund total is visible'],
+          },
+          h,
+        )
+        .expect(201)
+    ).body.id as string;
+    const submit = async (title: string) =>
+      (
+        await dave
+          .post(
+            `/v1/design-briefs/${brief}/concepts`,
+            { title, rationale: 'An option', html: html(title) },
+            h,
+          )
+          .expect(201)
+      ).body.id as string;
+    const pending = async () => {
+      const d = await dashboard();
+      return {
+        briefs: d.pendingReviews.filter((r) => r.kind === 'design_brief').map((r) => r.id),
+        count: d.counts.pendingReviews,
+      };
+    };
+    expect(await pending()).toEqual({ briefs: [], count: 1 });
+    const ledger = await submit('Ledger');
+    expect(await pending()).toEqual({ briefs: [brief], count: 2 });
+    await alice
+      .post(
+        `/v1/design-briefs/${brief}/reviews`,
+        { conceptId: ledger, decision: 'changes_requested', notes: 'Too dense' },
+        ifm(1),
+      )
+      .expect(201);
+    // Every concept has a review: nothing waits.
+    expect(await pending()).toEqual({ briefs: [], count: 1 });
+    await submit('Cards');
+    expect(await pending()).toEqual({ briefs: [brief], count: 2 });
+  });
+});
+
 describe('project timeline (WORK-001)', () => {
   const page = async (q = '') =>
     TimelinePage.parse(
@@ -332,7 +394,17 @@ describe('project timeline (WORK-001)', () => {
     const all = await page('?limit=100');
     expect(all.nextCursor).toBeNull();
     const kinds = new Set(all.items.map((i) => i.kind));
-    expect([...kinds].sort()).toEqual(['capability_decision', 'run_state', 'task_transition']);
+    expect([...kinds].sort()).toEqual([
+      'capability_decision',
+      'design_review',
+      'run_state',
+      'task_transition',
+    ]);
+    expect(all.items.find((i) => i.kind === 'design_review')).toMatchObject({
+      actorType: 'human',
+      actorId: ids.alice,
+      subject: { type: 'design_brief' },
+    });
     for (let i = 1; i < all.items.length; i++)
       expect(all.items[i - 1]!.at >= all.items[i]!.at).toBe(true);
     const cancel = all.items.find(
@@ -453,6 +525,20 @@ describe('requirements and traceability (WORK-004)', () => {
       .post(
         `/v1/requirements/${r1.id}/links`,
         { subjectType: 'interface_version', subjectId: t.schema.id },
+        h,
+      )
+      .expect(404);
+    await dave
+      .post(
+        `/v1/requirements/${r1.id}/links`,
+        { subjectType: 'pull_req', subjectId: t.schema.id },
+        h,
+      )
+      .expect(400);
+    await dave
+      .post(
+        `/v1/requirements/${r1.id}/links`,
+        { subjectType: 'pull_request', subjectId: t.schema.id },
         h,
       )
       .expect(404);

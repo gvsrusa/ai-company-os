@@ -37,7 +37,7 @@ authoritative tables, never from estimates or cached copies.
    - An agreed statement is frozen; it is changed by superseding it.
    - A superseded requirement is closed.
 4. **Trace links are polymorphic and checked by a trigger.** `requirement_links.subject_type`
-   (task, design_brief, pull_req, evidence, interface_version) points at different tables, so a
+   (task, design_brief, pull_request, evidence, interface_version) points at different tables, so a
    foreign key is impossible. A `BEFORE INSERT` trigger requires the subject to exist in the same
    tenant and company. The API checks first and answers 404, so nothing outside the company is
    disclosed.

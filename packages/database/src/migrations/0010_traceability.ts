@@ -72,7 +72,7 @@ CREATE TABLE requirement_links (
   tenant_id uuid NOT NULL,
   company_id uuid NOT NULL,
   requirement_id uuid NOT NULL,
-  subject_type text NOT NULL CHECK (subject_type IN ('task','design_brief','pull_req','evidence','interface_version')),
+  subject_type text NOT NULL CHECK (subject_type IN ('task','design_brief','pull_request','evidence','interface_version')),
   subject_id uuid NOT NULL,
   created_by uuid NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -88,7 +88,7 @@ BEGIN
   ok := CASE NEW.subject_type
     WHEN 'task' THEN EXISTS (SELECT 1 FROM tasks x WHERE x.id = NEW.subject_id AND x.tenant_id = NEW.tenant_id AND x.company_id = NEW.company_id)
     WHEN 'design_brief' THEN EXISTS (SELECT 1 FROM design_briefs x WHERE x.id = NEW.subject_id AND x.tenant_id = NEW.tenant_id AND x.company_id = NEW.company_id)
-    WHEN 'pull_req' THEN EXISTS (SELECT 1 FROM pull_requests x WHERE x.id = NEW.subject_id AND x.tenant_id = NEW.tenant_id AND x.company_id = NEW.company_id)
+    WHEN 'pull_request' THEN EXISTS (SELECT 1 FROM pull_requests x WHERE x.id = NEW.subject_id AND x.tenant_id = NEW.tenant_id AND x.company_id = NEW.company_id)
     WHEN 'evidence' THEN EXISTS (SELECT 1 FROM evidence_records x WHERE x.id = NEW.subject_id AND x.tenant_id = NEW.tenant_id AND x.company_id = NEW.company_id)
     WHEN 'interface_version' THEN EXISTS (SELECT 1 FROM interface_versions x WHERE x.id = NEW.subject_id AND x.tenant_id = NEW.tenant_id AND x.company_id = NEW.company_id)
     ELSE true -- an unknown type is refused by the subject_type CHECK

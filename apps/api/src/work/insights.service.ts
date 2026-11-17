@@ -320,6 +320,16 @@ export class InsightsService {
         .select(['b.id', 'b.title', (eb) => eb.fn.max('c.created_at').as('since')])
         .where('b.project_id', '=', projectId)
         .where('b.status', '=', 'exploring')
+        // Only concepts nobody has reviewed yet are waiting for a decision.
+        .where(({ not, exists, selectFrom }) =>
+          not(
+            exists(
+              selectFrom('design_reviews as dr')
+                .select('dr.id')
+                .whereRef('dr.concept_id', '=', 'c.id'),
+            ),
+          ),
+        )
         .groupBy(['b.id', 'b.title'])
         .execute();
       const pendingReviews = [
@@ -351,7 +361,8 @@ export class InsightsService {
           : null,
         counts: {
           tasksByState: Object.fromEntries(byState.map((c) => [c.state, Number(c.n)])),
-          blocked: blockedTasks.length,
+          // Tasks in state `blocked`. The blockers list also shows open work that waits.
+          blocked: Number(byState.find((c) => c.state === 'blocked')?.n ?? 0),
           openCapabilityRequests: open.length,
           pendingReviews: pendingReviews.length,
           runs: totals.runs,
