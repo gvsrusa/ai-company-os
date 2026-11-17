@@ -43,7 +43,7 @@ async function measure(name: string, fn: (i: number) => Promise<Response>, expec
   );
   times.sort((a, b) => a - b);
   const p = (q: number) =>
-    times[Math.min(times.length - 1, Math.floor(q * times.length))]!.toFixed(1);
+    (times[Math.min(times.length - 1, Math.floor(q * times.length))] ?? NaN).toFixed(1);
   console.log(
     `${name.padEnd(34)} n=${times.length} p50=${p(0.5)}ms p95=${p(0.95)}ms max=${(times.at(-1) ?? NaN).toFixed(1)}ms failures=${failures}`,
   );
