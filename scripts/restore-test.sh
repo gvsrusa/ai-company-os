@@ -21,11 +21,10 @@ $C exec -T postgres pg_restore -U postgres -d "$DST" --exit-on-error < "$DUMP"
 
 fingerprint() {
   psql -d "$1" <<'SQL'
-SELECT 'rows:' || string_agg(t || '=' || n, ',' ORDER BY t) FROM (
-  SELECT 'tenants' t, count(*) n FROM tenants UNION ALL SELECT 'users', count(*) FROM users
-  UNION ALL SELECT 'memberships', count(*) FROM memberships UNION ALL SELECT 'companies', count(*) FROM companies
-  UNION ALL SELECT 'projects', count(*) FROM projects UNION ALL SELECT 'audit_events', count(*) FROM audit_events
-  UNION ALL SELECT 'outbox_events', count(*) FROM outbox_events UNION ALL SELECT 'idempotency_keys', count(*) FROM idempotency_keys) x;
+SELECT 'rows:' || string_agg(t.table_name || '=' ||
+  (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I', t.table_name), false, true, '')))[1]::text,
+  ',' ORDER BY t.table_name)
+FROM information_schema.tables t WHERE t.table_schema = 'public' AND t.table_type = 'BASE TABLE';
 SELECT 'migrations:' || string_agg(name, ',' ORDER BY name) FROM kysely_migration;
 SELECT 'rls:' || string_agg(relname || '=' || relrowsecurity || '/' || relforcerowsecurity, ',' ORDER BY relname)
   FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relname <> 'users' AND relname NOT LIKE 'kysely%';
