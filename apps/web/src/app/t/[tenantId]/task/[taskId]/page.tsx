@@ -13,7 +13,7 @@ import {
 } from '@/app/work-actions';
 import { refreshPullRequestAction } from '@/app/engineering-actions';
 import { api } from '@/server/api';
-import { canCreateProjects, loadMe, loadTenant, must } from '@/server/data';
+import { canCreateProjects, canSelfReview, loadPeople, loadTenant, must } from '@/server/data';
 
 export const dynamic = 'force-dynamic';
 
@@ -64,16 +64,17 @@ export default async function TaskRecord({
 }) {
   const { tenantId, taskId } = await params;
   const t = { tenantId };
-  const [tenant, d, me] = await Promise.all([
+  const [tenant, d, people] = await Promise.all([
     loadTenant(tenantId),
     api(TaskDetail, `/v1/tasks/${encodeURIComponent(taskId)}`, t).then(must),
-    loadMe(),
+    loadPeople(tenantId),
   ]);
   const siblings = must(
     await api(TaskPage, `/v1/projects/${encodeURIComponent(d.task.projectId)}/tasks?limit=100`, t),
   ).items.filter((x) => x.id !== taskId && !d.dependsOn.some((dep) => dep.taskId === x.id));
-  const waitingOn = d.dependsOn.filter((x) => x.state !== 'accepted');
-  const reviewerIsOther = d.task.reviewerUserId !== null && d.task.reviewerUserId !== me.id;
+  // Accepted work is done and cancelled work is withdrawn; anything else still holds this task.
+  const waitingOn = d.dependsOn.filter((x) => x.state !== 'accepted' && x.state !== 'cancelled');
+  const reviewerIsOther = d.task.reviewerUserId !== null && d.task.reviewerUserId !== people.me.id;
   const project = must(
     await api(Project, `/v1/projects/${encodeURIComponent(d.task.projectId)}`, t),
   );
@@ -106,10 +107,10 @@ export default async function TaskRecord({
                 (<span className="digest">{d.task.sourceRef}</span>)
               </>
             ) : null}
-            , created by {personLabel(d.task.createdBy, me)}, reviewer{' '}
+            , created by {personLabel(d.task.createdBy, people)}, reviewer{' '}
             <strong>
               {d.task.reviewerUserId
-                ? personLabel(d.task.reviewerUserId, me)
+                ? personLabel(d.task.reviewerUserId, people)
                 : 'anyone who may review'}
             </strong>
           </p>
@@ -142,7 +143,7 @@ export default async function TaskRecord({
               by{' '}
               {d.outcome.decidedByType === 'agent'
                 ? 'an agent run'
-                : personLabel(d.outcome.decidedBy, me)}{' '}
+                : personLabel(d.outcome.decidedBy, people)}{' '}
               on {when(d.outcome.decidedAt)}: “{d.outcome.reason}”
             </>
           )}
@@ -325,15 +326,17 @@ export default async function TaskRecord({
           <h2 id="reviewer-h">Reviewer</h2>
           <p className="hint">
             When a reviewer is named, only that person can accept the task. Once named, only the
-            reviewer or an owner/admin can hand the review to someone else.
+            reviewer or an owner/admin can hand the review to someone else. Members cannot name
+            themselves.
           </p>
           <ActionForm
             id="reviewer"
             action={setReviewerAction.bind(null, tenantId, taskId, d.task.version)}
             submit="Save reviewer"
             pending="Saving…"
-            fields={personFields('reviewerUserId', 'Reviewer', me, d.task.reviewerUserId, {
+            fields={personFields('reviewerUserId', 'Reviewer', people, d.task.reviewerUserId, {
               noneLabel: 'No named reviewer',
+              excludeSelf: !canSelfReview(tenant.role),
             })}
           />
         </section>

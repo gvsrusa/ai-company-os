@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import { Timestamp, Uuid, Version } from './common.js';
-import { TaskState } from './runtime.js';
+import { RUN_OUTCOMES, RUN_STATES } from '@aicos/domain';
+import { pageOf, Timestamp, Uuid, Version } from './common.js';
+import { RunUsage, TaskState } from './runtime.js';
 
 /** Company objectives (PRD ORG-003): versioned goals that projects serve. */
 export const ObjectiveStatus = z.enum(['proposed', 'active', 'achieved', 'abandoned']);
@@ -78,3 +79,289 @@ export const TaskDependency = z
   .object({ taskId: Uuid, dependsOnTaskId: Uuid, reason: z.string(), createdAt: Timestamp })
   .strict()
   .meta({ id: 'TaskDependency' });
+
+// ------------------------------------------------------------------ requirements (WORK-004)
+/** draft → agreed → superseded; draft → superseded. An agreed statement is frozen. */
+export const RequirementStatus = z.enum(['draft', 'agreed', 'superseded']);
+export const RequirementCreate = z
+  .object({
+    statement: z.string().trim().min(1).max(2000),
+    rationale: z.string().trim().max(5000).default(''),
+  })
+  .strict()
+  .meta({ id: 'RequirementCreate' });
+export const RequirementUpdate = z
+  .object({
+    statement: z.string().trim().min(1).max(2000).optional(),
+    rationale: z.string().trim().max(5000).optional(),
+    status: RequirementStatus.optional(),
+  })
+  .strict()
+  .refine((v) => Object.values(v).some((x) => x !== undefined), {
+    message: 'at least one field is required',
+  })
+  .meta({ id: 'RequirementUpdate' });
+export const Requirement = z
+  .object({
+    id: Uuid,
+    projectId: Uuid,
+    companyId: Uuid,
+    /** REQ-n, unique per project, assigned on create. */
+    key: z.string().regex(/^REQ-[1-9][0-9]*$/),
+    statement: z.string(),
+    rationale: z.string(),
+    status: RequirementStatus,
+    createdBy: Uuid,
+    version: Version,
+    createdAt: Timestamp,
+    updatedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'Requirement' });
+/**
+ * `verified`: at least one linked task is accepted and has recorded evidence (on the task or one
+ * of its runs). Anything less is `unverified`.
+ */
+export const TraceStatus = z.enum(['verified', 'unverified']);
+export const RequirementList = z
+  .object({
+    items: z.array(
+      Requirement.extend({
+        linkCount: z.number().int().nonnegative(),
+        trace: TraceStatus,
+      }).strict(),
+    ),
+  })
+  .strict()
+  .meta({ id: 'RequirementList' });
+export const RequirementSubjectType = z.enum([
+  'task',
+  'design_brief',
+  'pull_req',
+  'evidence',
+  'interface_version',
+]);
+export const RequirementLinkCreate = z
+  .object({ subjectType: RequirementSubjectType, subjectId: Uuid })
+  .strict()
+  .meta({ id: 'RequirementLinkCreate' });
+export const RequirementLink = z
+  .object({
+    id: Uuid,
+    requirementId: Uuid,
+    subjectType: RequirementSubjectType,
+    subjectId: Uuid,
+    createdBy: Uuid,
+    createdAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'RequirementLink' });
+const TraceEvidence = z
+  .object({
+    id: Uuid,
+    subjectType: z.string(),
+    subjectId: Uuid,
+    evidenceType: z.string(),
+    origin: z.string(),
+    observedAt: Timestamp,
+    /** Set when the evidence is linked directly; null when reached through a linked record. */
+    linkId: Uuid.nullable(),
+  })
+  .strict();
+export const RequirementTrace = z
+  .object({
+    requirement: Requirement,
+    status: TraceStatus,
+    tasks: z.array(
+      z
+        .object({
+          linkId: Uuid,
+          id: Uuid,
+          projectId: Uuid,
+          title: z.string(),
+          state: TaskState,
+          evidenceCount: z.number().int().nonnegative(),
+        })
+        .strict(),
+    ),
+    designBriefs: z.array(
+      z.object({ linkId: Uuid, id: Uuid, title: z.string(), status: z.string() }).strict(),
+    ),
+    pullRequests: z.array(
+      z
+        .object({
+          linkId: Uuid.nullable(),
+          id: Uuid,
+          taskId: Uuid,
+          number: z.number().int(),
+          url: z.string(),
+          state: z.string(),
+          checksStatus: z.string(),
+        })
+        .strict(),
+    ),
+    interfaceVersions: z.array(
+      z.object({ linkId: Uuid, id: Uuid, interfaceId: Uuid, semanticVersion: z.string() }).strict(),
+    ),
+    /** Evidence linked directly or recorded on linked tasks, their runs and pull requests. */
+    evidence: z.array(TraceEvidence),
+    /** The test results among `evidence` (contract, CI, consumer and provider tests). */
+    tests: z.array(TraceEvidence),
+  })
+  .strict()
+  .meta({ id: 'RequirementTrace' });
+
+// ------------------------------------------------------------------ dashboard (WORK-001)
+const TaskRef = z.object({ id: Uuid, title: z.string(), state: TaskState }).strict();
+/** Who has to act next: a named person, or the team (project) that owns the work. */
+export const ActionOwner = z
+  .discriminatedUnion('type', [
+    z.object({ type: z.literal('user'), userId: Uuid }).strict(),
+    z.object({ type: z.literal('project'), projectId: Uuid, projectName: z.string() }).strict(),
+  ])
+  .meta({ id: 'ActionOwner' });
+const next = { nextAction: z.string(), owner: ActionOwner };
+export const BlockerReason = z
+  .discriminatedUnion('kind', [
+    z
+      .object({
+        kind: z.literal('dependency'),
+        task: TaskRef.extend({ projectId: Uuid }).strict(),
+        ...next,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal('capability_request'),
+        request: z.object({ id: Uuid, title: z.string(), state: z.string() }).strict(),
+        ...next,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal('failed_run'),
+        run: z
+          .object({
+            id: Uuid,
+            outcome: z.enum(RUN_OUTCOMES).nullable(),
+            failureReason: z.string().nullable(),
+            endedAt: Timestamp.nullable(),
+          })
+          .strict()
+          .nullable(),
+        ...next,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal('manual'),
+        reason: z.string(),
+        since: Timestamp,
+        ...next,
+      })
+      .strict(),
+  ])
+  .meta({ id: 'BlockerReason' });
+const CapabilitySummary = z
+  .object({
+    id: Uuid,
+    title: z.string(),
+    state: z.string(),
+    priority: z.number().int(),
+    /** The other side: the provider project for the consumer, the requester for the provider. */
+    counterpartProjectId: Uuid,
+    counterpartProjectName: z.string(),
+    updatedAt: Timestamp,
+  })
+  .strict();
+export const ProjectDashboard = z
+  .object({
+    project: z
+      .object({ id: Uuid, name: z.string(), slug: z.string(), status: z.string() })
+      .strict(),
+    objective: z
+      .object({
+        id: Uuid,
+        title: z.string(),
+        status: z.string(),
+        targetDate: z.string().nullable(),
+      })
+      .strict()
+      .nullable(),
+    counts: z
+      .object({
+        tasksByState: z.partialRecord(TaskState, z.number().int().positive()),
+        blocked: z.number().int().nonnegative(),
+        openCapabilityRequests: z.number().int().nonnegative(),
+        pendingReviews: z.number().int().nonnegative(),
+        runs: z.number().int().nonnegative(),
+      })
+      .strict(),
+    /** Usage of every run of the project, summed from the run records. */
+    usage: RunUsage,
+    blockers: z.array(z.object({ task: TaskRef, reasons: z.array(BlockerReason).min(1) }).strict()),
+    capabilityRequests: z
+      .object({ asConsumer: z.array(CapabilitySummary), asProvider: z.array(CapabilitySummary) })
+      .strict(),
+    /** The last 20 runs, newest first. */
+    recentRuns: z.array(
+      z
+        .object({
+          id: Uuid,
+          taskId: Uuid,
+          taskTitle: z.string(),
+          agentId: Uuid,
+          agentName: z.string(),
+          state: z.enum(RUN_STATES),
+          outcome: z.enum(RUN_OUTCOMES).nullable(),
+          usage: RunUsage,
+          failureReason: z.string().nullable(),
+          createdAt: Timestamp,
+          endedAt: Timestamp.nullable(),
+        })
+        .strict(),
+    ),
+    pendingReviews: z.array(
+      z
+        .object({
+          kind: z.enum(['task', 'design_brief']),
+          id: Uuid,
+          title: z.string(),
+          /** The named reviewer; null means any member with the review permission. */
+          reviewerUserId: Uuid.nullable(),
+          since: Timestamp,
+        })
+        .strict(),
+    ),
+  })
+  .strict()
+  .meta({ id: 'ProjectDashboard' });
+
+// ------------------------------------------------------------------ timeline (WORK-001)
+export const TimelineKind = z.enum([
+  'task_transition',
+  'run_state',
+  'pull_request_opened',
+  'pull_request_checks',
+  'design_review',
+  'capability_decision',
+]);
+export const TimelineItem = z
+  .object({
+    id: Uuid,
+    at: Timestamp,
+    kind: TimelineKind,
+    actorType: z.enum(['human', 'agent', 'service']),
+    actorId: Uuid,
+    subject: z
+      .object({
+        type: z.enum(['task', 'agent_run', 'pull_request', 'design_brief', 'capability_request']),
+        id: Uuid,
+      })
+      .strict(),
+    summary: z.string(),
+  })
+  .strict()
+  .meta({ id: 'TimelineItem' });
+/** Newest first; `nextCursor` loads older items. */
+export const TimelinePage = pageOf(TimelineItem).meta({ id: 'TimelinePage' });

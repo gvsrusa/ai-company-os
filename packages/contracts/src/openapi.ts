@@ -11,6 +11,7 @@ import {
   InvitationRedeem,
   InvitationRedeemed,
   Me,
+  MemberList,
 } from './identity.js';
 import { Tenant, TenantCreate } from './tenants.js';
 import {
@@ -50,8 +51,17 @@ import {
   ObjectiveDetail,
   ObjectiveList,
   ObjectiveUpdate,
+  ProjectDashboard,
+  Requirement,
+  RequirementCreate,
+  RequirementLink,
+  RequirementLinkCreate,
+  RequirementList,
+  RequirementTrace,
+  RequirementUpdate,
   TaskDependency,
   TaskDependencyCreate,
+  TimelinePage,
 } from './work.js';
 import {
   Connection,
@@ -229,6 +239,15 @@ export const API_ROUTES = [
   ['patch', '/v1/tasks/:taskId'],
   ['post', '/v1/tasks/:taskId/dependencies'],
   ['delete', '/v1/tasks/:taskId/dependencies/:dependsOnTaskId'],
+  ['get', '/v1/projects/:projectId/dashboard'],
+  ['get', '/v1/projects/:projectId/timeline'],
+  ['post', '/v1/projects/:projectId/requirements'],
+  ['get', '/v1/projects/:projectId/requirements'],
+  ['patch', '/v1/requirements/:requirementId'],
+  ['post', '/v1/requirements/:requirementId/links'],
+  ['delete', '/v1/requirements/:requirementId/links/:linkId'],
+  ['get', '/v1/requirements/:requirementId/trace'],
+  ['get', '/v1/tenants/:tenantId/members'],
 ] as const;
 
 const tenantPost = (
@@ -393,6 +412,34 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/objectives/{objectiveId}': {
         get: tenantGet({ objectiveId: Uuid }, ObjectiveDetail),
         patch: tenantPatch({ objectiveId: Uuid }, ObjectiveUpdate, Objective),
+      },
+      '/v1/projects/{projectId}/dashboard': {
+        get: tenantGet({ projectId: Uuid }, ProjectDashboard),
+      },
+      '/v1/projects/{projectId}/timeline': {
+        get: tenantGet({ projectId: Uuid }, TimelinePage, ListQuery),
+      },
+      '/v1/projects/{projectId}/requirements': {
+        post: tenantCreate({ projectId: Uuid }, RequirementCreate, Requirement),
+        get: tenantGet({ projectId: Uuid }, RequirementList),
+      },
+      '/v1/requirements/{requirementId}': {
+        patch: tenantPatch({ requirementId: Uuid }, RequirementUpdate, Requirement),
+      },
+      '/v1/requirements/{requirementId}/links': {
+        post: tenantCreate({ requirementId: Uuid }, RequirementLinkCreate, RequirementLink),
+      },
+      '/v1/requirements/{requirementId}/links/{linkId}': {
+        delete: op({
+          requestParams: {
+            path: z.object({ requirementId: Uuid, linkId: Uuid }),
+            header: tenantHeader,
+          },
+          responses: { '204': { description: 'Removed' }, ...errors },
+        }),
+      },
+      '/v1/requirements/{requirementId}/trace': {
+        get: tenantGet({ requirementId: Uuid }, RequirementTrace),
       },
       '/v1/departments/{departmentId}': {
         patch: tenantPatch({ departmentId: Uuid }, DepartmentUpdate, Department),
@@ -609,6 +656,12 @@ export function buildOpenApi(): OpenApiDocument {
             '401': problem('Invalid signature or unknown connection'),
           },
         },
+      },
+      '/v1/tenants/{tenantId}/members': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }) },
+          responses: { '200': { description: 'Members', ...json(MemberList) }, ...errors },
+        }),
       },
       '/v1/tenants/{tenantId}/invitations': {
         post: op({

@@ -15,7 +15,7 @@ import {
   updateDepartmentAction,
 } from '@/app/work-actions';
 import { api } from '@/server/api';
-import { canCreateProjects, canManageCompanies, loadMe, loadTenant, must } from '@/server/data';
+import { canCreateProjects, canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
 
 type Dept = z.infer<typeof Department>;
 
@@ -28,13 +28,13 @@ export default async function CompanyRecord({
 }) {
   const { tenantId, companyId } = await params;
   const c = encodeURIComponent(companyId);
-  const [tenant, company, projects, departments, objectives, me] = await Promise.all([
+  const [tenant, company, projects, departments, objectives, people] = await Promise.all([
     loadTenant(tenantId),
     api(Company, `/v1/companies/${c}`, { tenantId }).then(must),
     api(ProjectPage, `/v1/companies/${c}/projects?limit=100`, { tenantId }).then(must),
     api(DepartmentList, `/v1/companies/${c}/departments`, { tenantId }).then(must),
     api(ObjectiveList, `/v1/companies/${c}/objectives`, { tenantId }).then(must),
-    loadMe(),
+    loadPeople(tenantId),
   ]);
   const write = canCreateProjects(tenant.role);
   const depts = departments.items;
@@ -51,7 +51,9 @@ export default async function CompanyRecord({
         {level.map((d: Dept) => (
           <li key={d.id}>
             <strong>{d.name}</strong> <span className="slug">{d.slug}</span>
-            {d.managerUserId ? `, managed by ${personLabel(d.managerUserId, me)}` : ', no manager'}
+            {d.managerUserId
+              ? `, managed by ${personLabel(d.managerUserId, people)}`
+              : ', no manager'}
             {write && (
               <details>
                 <summary>Edit {d.name}</summary>
@@ -76,7 +78,7 @@ export default async function CompanyRecord({
                       defaultValue: d.parentDepartmentId ?? '',
                       options: parentOptions(d.id),
                     },
-                    ...personFields('managerUserId', 'Manager', me, d.managerUserId, {
+                    ...personFields('managerUserId', 'Manager', people, d.managerUserId, {
                       noneLabel: 'No manager',
                     }),
                   ]}
@@ -125,7 +127,7 @@ export default async function CompanyRecord({
                       <Link href={`/t/${tenantId}/o/${o.id}`}>{o.title}</Link>
                     </td>
                     <td>{label(o.status)}</td>
-                    <td>{personLabel(o.ownerUserId, me)}</td>
+                    <td>{personLabel(o.ownerUserId, people)}</td>
                     <td>{o.targetDate ?? 'None'}</td>
                   </tr>
                 ))}
@@ -205,7 +207,9 @@ export default async function CompanyRecord({
                   defaultValue: '',
                   options: parentOptions(),
                 },
-                ...personFields('managerUserId', 'Manager', me, null, { noneLabel: 'No manager' }),
+                ...personFields('managerUserId', 'Manager', people, null, {
+                  noneLabel: 'No manager',
+                }),
               ]}
             />
           </details>

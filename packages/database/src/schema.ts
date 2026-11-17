@@ -697,6 +697,38 @@ export interface CapabilityDecisionsTable {
   created_at: CreatedAt;
 }
 
+export type RequirementStatus = 'draft' | 'agreed' | 'superseded';
+export type RequirementSubjectType =
+  'task' | 'design_brief' | 'pull_req' | 'evidence' | 'interface_version';
+
+/** WORK-004. `seq` and `key` (REQ-n) are assigned by a trigger on insert. */
+export interface RequirementsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  seq: ColumnType<number, never, never>;
+  key: ColumnType<string, never, never>;
+  statement: string;
+  rationale: Generated<string>;
+  status: Generated<RequirementStatus>;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface RequirementLinksTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  requirement_id: string;
+  subject_type: RequirementSubjectType;
+  subject_id: string;
+  created_by: string;
+  created_at: CreatedAt;
+}
+
 /** Tables reachable by the runtime role. `users` is intentionally absent (ADR-0020). */
 export interface DB {
   tenants: TenantsTable;
@@ -738,4 +770,6 @@ export interface DB {
   capability_requests: CapabilityRequestsTable;
   capability_request_links: CapabilityRequestLinksTable;
   capability_decisions: CapabilityDecisionsTable;
+  requirements: RequirementsTable;
+  requirement_links: RequirementLinksTable;
 }

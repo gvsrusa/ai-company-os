@@ -11,6 +11,8 @@ export const ACTIONS = [
   'project.update',
   /** Create and edit company objectives (ORG-003). */
   'objective.write',
+  /** Create and edit project requirements and their trace links (WORK-004). */
+  'requirement.write',
   'catalog.read',
   'catalog.write',
   'agent.manage',
@@ -47,6 +49,7 @@ const MATRIX: Readonly<Record<Role, ReadonlySet<Action>>> = {
     'project.create',
     'project.update',
     'objective.write',
+    'requirement.write',
     'catalog.read',
     'catalog.write',
     'task.write',

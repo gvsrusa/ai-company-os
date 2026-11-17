@@ -40,6 +40,10 @@ import { OperationsController } from './operations/operations.controller.js';
 import { OperationsService } from './operations/operations.service.js';
 import { WorkController } from './work/work.controller.js';
 import { WorkService } from './work/work.service.js';
+import { InsightsController } from './work/insights.controller.js';
+import { InsightsService } from './work/insights.service.js';
+import { RequirementsService } from './work/requirements.service.js';
+import { MembersController } from './people/members.controller.js';
 import { Client, Connection } from '@temporalio/client';
 
 export interface AppDeps {
@@ -108,6 +112,8 @@ function appModule(deps: AppDeps) {
       ServiceJwksController,
       OperationsController,
       WorkController,
+      InsightsController,
+      MembersController,
     ],
     providers: [
       { provide: ENV, useValue: deps.env },
@@ -122,6 +128,8 @@ function appModule(deps: AppDeps) {
       CompaniesService,
       ProjectsService,
       WorkService,
+      InsightsService,
+      RequirementsService,
       CatalogService,
       RuntimeService,
       DesignService,

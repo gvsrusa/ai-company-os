@@ -1,5 +1,5 @@
 import { notFound } from 'next/navigation';
-import { Me, Tenant, type Problem } from '@aicos/contracts';
+import { Me, MemberList, Tenant, type Problem } from '@aicos/contracts';
 import { api, requireSession, type ApiResult } from './api';
 
 /** Unwraps a read: 404 (including resources outside the caller's tenants) → Next notFound(). */
@@ -11,7 +11,7 @@ export function must<T>(r: ApiResult<T>): T {
     r.status === 400 &&
     r.problem.code === 'validation_failed' &&
     (r.problem.errors ?? []).every((e) =>
-      /^(tenantId|companyId|projectId|objectiveId|X-Tenant-Id)$/.test(e.path),
+      /^(tenantId|companyId|projectId|objectiveId|requirementId|X-Tenant-Id)$/.test(e.path),
     ) &&
     (r.problem.errors ?? []).length > 0;
   if (r.status === 404 || badId) notFound();
@@ -27,6 +27,18 @@ export class ProblemError extends Error {
 export async function loadMe() {
   return must(await api(Me, '/v1/me'));
 }
+
+/** The caller and the tenant's member directory, for naming people and picking them. */
+export async function loadPeople(tenantId: string) {
+  const [me, members] = await Promise.all([
+    loadMe(),
+    api(MemberList, `/v1/tenants/${encodeURIComponent(tenantId)}/members`).then(must),
+  ]);
+  return { me, members: members.items };
+}
+
+/** Owners and admins may name themselves reviewer; members may not (separation of duties). */
+export const canSelfReview = (role: string) => role === 'owner' || role === 'admin';
 
 export async function loadTenant(tenantId: string) {
   return must(await api(Tenant, `/v1/tenants/${encodeURIComponent(tenantId)}`));

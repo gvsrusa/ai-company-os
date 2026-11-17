@@ -8,6 +8,8 @@ import {
   Department,
   Objective,
   Project,
+  Requirement,
+  RequirementLink,
   Task,
   TaskDependency,
   TaskTransitionResult,
@@ -23,8 +25,8 @@ const values = (fd: FormData) => {
   return v;
 };
 const opt = (s: string) => (s.trim() === '' ? null : s.trim());
-/** A person picker: the typed member id wins over the select (me / current / none). */
-const person = (fd: FormData, name: string) => opt(text(fd, `${name}Other`)) ?? opt(text(fd, name));
+/** A person picker: a member chosen from the tenant directory, or none. */
+const person = (fd: FormData, name: string) => opt(text(fd, name));
 const STALE =
   'This record changed since you opened it. The page shows the current version; review it and try again.';
 
@@ -229,4 +231,84 @@ export async function transitionTaskAction(
         .join(', ')}.`,
     };
   redirect(`/t/${tenantId}/task/${taskId}`);
+}
+
+// ------------------------------------------------------------------ requirements (WORK-004)
+export async function createRequirementAction(
+  tenantId: string,
+  projectId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const r = await api(Requirement, `/v1/projects/${encodeURIComponent(projectId)}/requirements`, {
+    method: 'POST',
+    body: { statement: text(fd, 'statement'), rationale: text(fd, 'rationale') },
+    tenantId,
+    idempotencyKey: text(fd, 'idempotencyKey'),
+    canWriteCookies: true,
+  });
+  if (!r.ok) return fromProblem(r.problem, values(fd));
+  revalidatePath(`/t/${tenantId}/p/${projectId}`);
+  return { nextKey: randomUUID(), done: `Added ${r.data.key}.` };
+}
+
+export async function updateRequirementAction(
+  tenantId: string,
+  requirementId: string,
+  version: number,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const body: Record<string, string> = { rationale: text(fd, 'rationale') };
+  if (fd.has('statement')) body.statement = text(fd, 'statement');
+  if (text(fd, 'status')) body.status = text(fd, 'status');
+  const r = await api(Requirement, `/v1/requirements/${encodeURIComponent(requirementId)}`, {
+    method: 'PATCH',
+    body,
+    tenantId,
+    ifMatch: version,
+    canWriteCookies: true,
+  });
+  revalidatePath(`/t/${tenantId}/r/${requirementId}`);
+  if (!r.ok) return r.status === 412 ? { error: STALE } : fromProblem(r.problem, values(fd));
+  return { done: `Saved ${r.data.key} (version ${r.data.version}).` };
+}
+
+export async function linkRequirementAction(
+  tenantId: string,
+  requirementId: string,
+  subjectType: 'task' | 'design_brief',
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const r = await api(
+    RequirementLink,
+    `/v1/requirements/${encodeURIComponent(requirementId)}/links`,
+    {
+      method: 'POST',
+      body: { subjectType, subjectId: text(fd, 'subjectId') },
+      tenantId,
+      idempotencyKey: text(fd, 'idempotencyKey'),
+      canWriteCookies: true,
+    },
+  );
+  if (!r.ok) return fromProblem(r.problem, values(fd));
+  revalidatePath(`/t/${tenantId}/r/${requirementId}`);
+  return { nextKey: randomUUID(), done: 'Linked.' };
+}
+
+export async function unlinkRequirementAction(
+  tenantId: string,
+  requirementId: string,
+  linkId: string,
+  _p: FormState,
+): Promise<FormState> {
+  const r = await api(
+    z.null(),
+    `/v1/requirements/${encodeURIComponent(requirementId)}/links/${encodeURIComponent(linkId)}`,
+    { method: 'DELETE', tenantId, canWriteCookies: true },
+  );
+  if (!r.ok) return fromProblem(r.problem, {});
+  revalidatePath(`/t/${tenantId}/r/${requirementId}`);
+  return { done: 'Link removed.' };
 }

@@ -24,6 +24,7 @@
 | [0027](0027-operations-read-models.md)                          | Approval center read model, role-restricted audit reads, on-demand reconciliation                | Proposed default (M6)                    |
 | [0028](0028-tenant-namespaced-secret-references.md)             | Tenant-chosen secret references are namespaced per tenant                                        | Accepted                                 |
 | [0029](0029-work-structure-invariants-in-the-database.md)       | Organization and work invariants in the database; migrations relax FORCE RLS only in-transaction | Accepted                                 |
+| [0030](0030-member-directory-and-requirement-traceability.md)   | Member directory through a flag-gated definer; requirement trace derived on read                 | Accepted                                 |
 
 ADR-0006…0012 and 0015 (Temporal, adapters, object store, graph, product communication,
 sandboxes, Paperclip spike, capability requests) are recorded in SAD §21 and will be written

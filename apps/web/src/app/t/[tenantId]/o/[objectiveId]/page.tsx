@@ -5,7 +5,7 @@ import { ActionForm } from '@/components/action-form';
 import { personFields, personLabel } from '@/components/person';
 import { updateObjectiveAction } from '@/app/work-actions';
 import { api } from '@/server/api';
-import { canCreateProjects, loadMe, loadTenant, must } from '@/server/data';
+import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
 
 export const dynamic = 'force-dynamic';
 
@@ -25,10 +25,10 @@ export default async function ObjectiveRecord({
 }) {
   const { tenantId, objectiveId } = await params;
   const t = { tenantId };
-  const [tenant, d, me] = await Promise.all([
+  const [tenant, d, people] = await Promise.all([
     loadTenant(tenantId),
     api(ObjectiveDetail, `/v1/objectives/${encodeURIComponent(objectiveId)}`, t).then(must),
-    loadMe(),
+    loadPeople(tenantId),
   ]);
   const o = d.objective;
   const company = must(await api(Company, `/v1/companies/${encodeURIComponent(o.companyId)}`, t));
@@ -43,7 +43,7 @@ export default async function ObjectiveRecord({
           <h1>{o.title}</h1>
           <p className="record-meta">
             Status <strong>{label(o.status)}</strong>, owner{' '}
-            <strong>{personLabel(o.ownerUserId, me)}</strong>, target date{' '}
+            <strong>{personLabel(o.ownerUserId, people)}</strong>, target date{' '}
             <strong>{o.targetDate ?? 'none'}</strong>, last changed {when(o.updatedAt)}
           </p>
         </div>
@@ -142,7 +142,7 @@ export default async function ObjectiveRecord({
                 maxLength: 10,
                 defaultValue: o.targetDate ?? '',
               },
-              ...personFields('ownerUserId', 'Owner', me, o.ownerUserId),
+              ...personFields('ownerUserId', 'Owner', people, o.ownerUserId),
             ]}
           />
         </section>

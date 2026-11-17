@@ -3,6 +3,7 @@ import {
   Agent,
   Department,
   InvitationCreated,
+  MemberList,
   Objective,
   ObjectiveDetail,
   Project,
@@ -561,6 +562,110 @@ describe('generic task dependencies (ORG-003)', () => {
         .patch(`/v1/tasks/${a.id}`, { title: 'Renamed' }, ifm(done.task.version))
         .expect(409);
     });
+  });
+});
+
+describe('rulings: withdrawn dependencies, reviewer self-assignment, If-Match on tasks', () => {
+  const dep = (from: string, on: string) =>
+    dave
+      .post(`/v1/tasks/${from}/dependencies`, { dependsOnTaskId: on, reason: 'needs it' }, h)
+      .expect(201);
+  const ready = (t: { id: string; version: number }) =>
+    alice.post(`/v1/tasks/${t.id}/transitions`, { to: 'ready', reason: 'go' }, ifm(t.version));
+
+  it('a cancelled dependency no longer blocks its dependent; a failed one still does', async () => {
+    const withdrawn = await task('Withdrawn prerequisite');
+    const failed = await task('Failed prerequisite');
+    const x = await task('Waits on withdrawn work');
+    const y = await task('Waits on failed work');
+    await dep(x.id, withdrawn.id);
+    await dep(y.id, failed.id);
+    await alice
+      .post(
+        `/v1/tasks/${withdrawn.id}/transitions`,
+        { to: 'cancelled', reason: 'no longer needed' },
+        ifm(withdrawn.version),
+      )
+      .expect(200);
+    // Arrange: the prerequisite's run failed (legal path ready → running → failed).
+    for (const s of ['ready', 'running', 'failed'])
+      await db.su.query(`UPDATE tasks SET state = $2 WHERE id = $1`, [failed.id, s]);
+    expect((await ready(x).expect(200)).body.state).toBe('ready');
+    const r = await ready(y).expect(409);
+    expect(r.body.detail).toContain('Failed prerequisite');
+  });
+
+  it('only an owner or admin may name themselves reviewer (separation of duties)', async () => {
+    const self = await dave
+      .post(
+        `/v1/projects/${p.commerceProject}/tasks`,
+        { title: 'Review my own work', reviewerUserId: ids.dave },
+        h,
+      )
+      .expect(403);
+    expect(self.body.detail).toMatch(/reviewer/i);
+    const t = await task('Needs a reviewer');
+    await dave.patch(`/v1/tasks/${t.id}`, { reviewerUserId: ids.dave }, ifm(t.version)).expect(403);
+    const own = Task.parse(
+      (
+        await alice
+          .patch(`/v1/tasks/${t.id}`, { reviewerUserId: ids.alice }, ifm(t.version))
+          .expect(200)
+      ).body,
+    );
+    expect(own.reviewerUserId).toBe(ids.alice);
+    await alice
+      .post(
+        `/v1/projects/${p.commerceProject}/tasks`,
+        { title: 'Owner reviews', reviewerUserId: ids.alice },
+        h,
+      )
+      .expect(201);
+    // Naming someone else stays open to members.
+    const other = await task('Reviewed by the owner');
+    await dave
+      .patch(`/v1/tasks/${other.id}`, { reviewerUserId: ids.alice }, ifm(other.version))
+      .expect(200);
+  });
+
+  it('PATCH /v1/tasks/:id requires a current If-Match (428, 412)', async () => {
+    const t = await task('Versioned edit');
+    await dave.patch(`/v1/tasks/${t.id}`, { title: 'x' }, h).expect(428);
+    await dave.patch(`/v1/tasks/${t.id}`, { title: 'x' }, ifm(t.version + 1)).expect(412);
+    await dave.patch(`/v1/tasks/${t.id}`, { title: 'Edited' }, ifm(t.version)).expect(200);
+    // The version the caller loaded is now stale.
+    await dave.patch(`/v1/tasks/${t.id}`, { title: 'Again' }, ifm(t.version)).expect(412);
+  });
+});
+
+describe('member directory (ORG-001)', () => {
+  it('lists the tenant’s members with display names to any active member', async () => {
+    const tenant = h['X-Tenant-Id']!;
+    for (const who of [alice, carol, dave]) {
+      const list = MemberList.parse(
+        (await who.get(`/v1/tenants/${tenant}/members`).expect(200)).body,
+      );
+      expect(Object.fromEntries(list.items.map((m) => [m.userId, m.role]))).toEqual({
+        [ids.alice]: 'owner',
+        [ids.carol]: 'auditor',
+        [ids.dave]: 'member',
+      });
+      expect(list.items.every((m) => m.state === 'active' && m.displayName.length > 0)).toBe(true);
+    }
+    const mine = (await alice.get('/v1/me').expect(200)).body.displayName;
+    const list = MemberList.parse(
+      (await dave.get(`/v1/tenants/${tenant}/members`).expect(200)).body,
+    );
+    expect(list.items.find((m) => m.userId === ids.alice)?.displayName).toBe(mine);
+  });
+
+  it('another tenant’s directory is not disclosed', async () => {
+    await bob.get(`/v1/tenants/${h['X-Tenant-Id']}/members`).expect(404);
+    await alice.get(`/v1/tenants/${ids.bobTenant}/members`).expect(404);
+    const theirs = MemberList.parse(
+      (await bob.get(`/v1/tenants/${ids.bobTenant}/members`).expect(200)).body,
+    );
+    expect(theirs.items.map((m) => m.userId)).toEqual([ids.bob]);
   });
 });
 

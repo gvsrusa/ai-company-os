@@ -19,6 +19,21 @@ export const Me = z
   .meta({ id: 'Me' });
 export type Me = z.infer<typeof Me>;
 
+/** One membership of the current tenant, with the person's display name (people pickers). */
+export const Member = z
+  .object({
+    userId: Uuid,
+    displayName: z.string(),
+    role: z.enum(ROLES),
+    state: z.enum(MEMBERSHIP_STATES),
+  })
+  .strict()
+  .meta({ id: 'Member' });
+export const MemberList = z
+  .object({ items: z.array(Member) })
+  .strict()
+  .meta({ id: 'MemberList' });
+
 export const InvitationCreate = z
   .object({
     role: z.enum(['admin', 'member', 'auditor']),

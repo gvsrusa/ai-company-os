@@ -63,6 +63,20 @@ export interface Ctx {
 }
 
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
+/** Dependency states that no longer hold a dependent back: done, or withdrawn. */
+export const NON_BLOCKING_STATES: TaskState[] = ['accepted', 'cancelled'];
+
+/**
+ * Separation of duties (WORK-002): a person may not name themselves reviewer of work, since the
+ * reviewer alone accepts it. Owners and admins may, as they hold that authority anyway.
+ */
+function assertNotSelfReviewer(ctx: Ctx, role: Role, reviewer: string | null | undefined) {
+  if (reviewer && reviewer === ctx.scope.userId && role !== 'owner' && role !== 'admin')
+    throw new DomainError(
+      'forbidden',
+      'You cannot name yourself reviewer; ask another member or an owner/admin to review.',
+    );
+}
 const iso = (d: Date) => d.toISOString();
 const isoOrNull = (d: Date | null) => (d ? d.toISOString() : null);
 const digest = (s: string) => `sha256:${createHash('sha256').update(s).digest('hex')}`;
@@ -467,7 +481,13 @@ export class RuntimeService {
   }
 
   // ------------------------------------------------------------------ tasks
-  async createTask(trx: Trx, ctx: Ctx, projectId: string, input: In<typeof TaskCreate>) {
+  async createTask(
+    trx: Trx,
+    ctx: Ctx,
+    role: Role,
+    projectId: string,
+    input: In<typeof TaskCreate>,
+  ) {
     const project = await trx
       .selectFrom('projects')
       .select(['id', 'company_id'])
@@ -490,6 +510,7 @@ export class RuntimeService {
         );
     }
     if (input.reviewerUserId) await assertActiveMember(trx, input.reviewerUserId, 'reviewerUserId');
+    assertNotSelfReviewer(ctx, role, input.reviewerUserId);
     const row = await trx
       .insertInto('tasks')
       .values({
@@ -631,14 +652,17 @@ export class RuntimeService {
     });
   }
 
-  /** First dependency of `taskId` that is not accepted yet, if any. */
+  /**
+   * First dependency of `taskId` that still blocks it, if any. Accepted work is done and cancelled
+   * work is withdrawn, so neither blocks; a failed dependency still does (it may be retried).
+   */
   private openDependency(trx: Trx, taskId: string) {
     return trx
       .selectFrom('task_dependencies as d')
       .innerJoin('tasks as t', 't.id', 'd.depends_on_task_id')
       .select(['t.id', 't.title', 't.state'])
       .where('d.task_id', '=', taskId)
-      .where('t.state', '!=', 'accepted')
+      .where('t.state', 'not in', NON_BLOCKING_STATES)
       .orderBy('d.created_at')
       .executeTakeFirst();
   }
@@ -670,6 +694,8 @@ export class RuntimeService {
         throw new DomainError('conflict', `The task is ${cur.state}; it can no longer be edited.`);
       if (input.reviewerUserId)
         await assertActiveMember(trx, input.reviewerUserId, 'reviewerUserId');
+      if (input.reviewerUserId !== cur.reviewer_user_id)
+        assertNotSelfReviewer(ctx, role, input.reviewerUserId);
       // Once named, a reviewer is replaced only by themselves or an owner/admin; otherwise anyone
       // could swap in themselves and accept (WORK-002 reviewer-only acceptance).
       if (
@@ -781,7 +807,7 @@ export class RuntimeService {
                       .innerJoin('tasks as u', 'u.id', 'd2.depends_on_task_id')
                       .select('u.id')
                       .whereRef('d2.task_id', '=', 'w.id')
-                      .where('u.state', '!=', 'accepted'),
+                      .where('u.state', 'not in', NON_BLOCKING_STATES),
                   ),
                 ),
               )

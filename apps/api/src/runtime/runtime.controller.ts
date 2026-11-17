@@ -182,7 +182,7 @@ export class RuntimeController {
     return send(
       res,
       await this.create(req, raw, TaskCreate, 201, (trx, ctx, input) =>
-        this.runtime.createTask(trx, ctx, projectId, input),
+        this.runtime.createTask(trx, ctx, requireTenant(req).role, projectId, input),
       ),
     );
   }
