@@ -13,7 +13,14 @@ import {
   type BlueprintVersion,
   type BlueprintVersionSummary,
 } from '@aicos/contracts';
-import { BLUEPRINT_LIMITS, DomainError } from '@aicos/domain';
+import {
+  approvalPolicyWeakenings,
+  BLUEPRINT_LIMITS,
+  DEFAULT_APPROVAL_POLICY,
+  DEFAULT_GATED_ENVIRONMENTS,
+  DomainError,
+  executionPolicyWeakenings,
+} from '@aicos/domain';
 import {
   isUniqueViolation,
   withTenantTx,
@@ -23,6 +30,8 @@ import {
   type TenantScope,
 } from '@aicos/database';
 import { DB } from '../tokens.js';
+import { DEFAULT_POLICY } from '../runtime/runtime.service.js';
+import { actionDef } from '../approvals/actions.js';
 import { recordChange } from '../audit/record.js';
 import type { ActorCtx } from '../common/actor-tx.js';
 
@@ -454,6 +463,7 @@ export class BlueprintsService {
     companyId: string,
     versionId: string,
     dryRun: boolean,
+    allowWeakerPolicies = false,
   ): Promise<In<typeof BlueprintPlan>> {
     await this.company(trx, companyId);
     const v = await trx
@@ -496,6 +506,33 @@ export class BlueprintsService {
       const hit = await existing(table, key);
       if (hit) {
         ids.set(key, hit.id);
+        // A retired agent or archived project is not built on: naming it beats reviving it.
+        const closed =
+          table === 'agents'
+            ? (
+                await trx
+                  .selectFrom('agents')
+                  .select('status')
+                  .where('id', '=', hit.id)
+                  .executeTakeFirstOrThrow()
+              ).status === 'retired' && 'retired'
+            : table === 'projects'
+              ? (
+                  await trx
+                    .selectFrom('projects')
+                    .select('status')
+                    .where('id', '=', hit.id)
+                    .executeTakeFirstOrThrow()
+                ).status === 'archived' && 'archived'
+              : false;
+        if (closed)
+          return items.push({
+            kind,
+            key,
+            action: 'conflict',
+            id: hit.id,
+            detail: `The ${kind} "${slug}" created from this blueprint is ${closed}; it is not reused.`,
+          });
         return items.push({ kind, key, action: 'present', id: hit.id, detail: null });
       }
       const taken = await bySlug(table, slug);
@@ -522,6 +559,19 @@ export class BlueprintsService {
           .where('company_id', '=', companyId)
           .executeTakeFirst()
       : undefined;
+    // Weaker than what the company enforces now (its defaults) is never applied silently.
+    const weakened = new Map<string, string[]>();
+    const weakerPlan = (key: string, weaker: string[]): Pick<Item, 'action' | 'detail'> => {
+      if (!weaker.length) return { action: 'create', detail: null };
+      weakened.set(key, weaker);
+      const detail = `weakens default: ${weaker.join('; ')}`;
+      return allowWeakerPolicies
+        ? { action: 'create', detail: `${detail} (allowed by allowWeakerPolicies)` }
+        : {
+            action: 'weakens',
+            detail: `${detail}. Not applied; set allowWeakerPolicies to apply it.`,
+          };
+    };
     if (content.executionPolicy) {
       const want = content.executionPolicy;
       const same =
@@ -549,9 +599,15 @@ export class BlueprintsService {
       items.push({
         kind: 'execution_policy',
         key: 'execution_policy',
-        action: !ep ? 'create' : same ? 'present' : 'kept',
         id: null,
-        detail: ep && !same ? 'The company has its own execution policy; it is kept.' : null,
+        ...(!ep
+          ? weakerPlan('execution_policy', executionPolicyWeakenings(DEFAULT_POLICY, want))
+          : same
+            ? { action: 'present' as const, detail: null }
+            : {
+                action: 'kept' as const,
+                detail: 'The company has its own execution policy; it is kept.',
+              }),
       });
     }
     for (const p of content.approvalPolicies) {
@@ -567,12 +623,31 @@ export class BlueprintsService {
         cur.approver_role === p.approverRole &&
         cur.expires_after_hours === p.expiresAfterHours &&
         canonicalJson(cur.gated_environments) === canonicalJson(p.gatedEnvironments);
+      const key = `approval_policy:${p.action}`;
+      const def = actionDef(p.action)?.defaultPolicy ?? DEFAULT_APPROVAL_POLICY;
       items.push({
         kind: 'approval_policy',
-        key: `approval_policy:${p.action}`,
-        action: !cur ? 'create' : same ? 'present' : 'kept',
+        key,
         id: null,
-        detail: cur && !same ? 'The company has its own policy for this action; it is kept.' : null,
+        ...(!cur
+          ? weakerPlan(
+              key,
+              approvalPolicyWeakenings(
+                {
+                  ...def,
+                  gatedEnvironments:
+                    p.action === 'deployment.promote' ? DEFAULT_GATED_ENVIRONMENTS : null,
+                },
+                p.action === 'deployment.promote' ? p : { ...p, gatedEnvironments: null },
+                DEFAULT_GATED_ENVIRONMENTS,
+              ),
+            )
+          : same
+            ? { action: 'present' as const, detail: null }
+            : {
+                action: 'kept' as const,
+                detail: 'The company has its own policy for this action; it is kept.',
+              }),
       });
     }
     for (const p of content.projects) {
@@ -610,6 +685,7 @@ export class BlueprintsService {
       created: tally('create'),
       present: tally('present'),
       kept: tally('kept'),
+      weakens: weakened.size,
       conflicts: tally('conflict'),
       applicationId,
     });
@@ -721,6 +797,15 @@ export class BlueprintsService {
         { ...p, version: 1 },
         'ExecutionPolicyUpdated',
       );
+      const w = weakened.get('execution_policy');
+      if (w)
+        await audit(
+          'blueprint.policy_weakened',
+          'company',
+          companyId,
+          { policy: 'execution_policy', weakens: w },
+          'BlueprintPolicyWeakened',
+        );
     }
     for (const p of content.approvalPolicies) {
       if (!create(`approval_policy:${p.action}`)) continue;
@@ -745,6 +830,15 @@ export class BlueprintsService {
         { ...p, from: 0, to: 1 },
         'ApprovalPolicyUpdated',
       );
+      const w = weakened.get(`approval_policy:${p.action}`);
+      if (w)
+        await audit(
+          'blueprint.policy_weakened',
+          'company',
+          companyId,
+          { policy: `approval_policy:${p.action}`, weakens: w },
+          'BlueprintPolicyWeakened',
+        );
     }
     for (const p of content.projects) {
       if (create(p.key)) {

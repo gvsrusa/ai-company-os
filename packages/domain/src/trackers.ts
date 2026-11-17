@@ -156,6 +156,9 @@ export function decideSync(task: TrackedTask, issue: TrackedIssue, marks: SyncMa
     Date.parse(issue.updatedAt) > Date.parse(marks.externalUpdatedAt);
   if (!localChanged && !externalChanged) return { kind: 'in_sync' };
   if (localChanged && externalChanged) {
+    // Both moved, but to the same mapped content (e.g. the same edit on both sides, or a change
+    // in what is not mapped): nothing to reconcile.
+    if (projectToTask(task, issue).kind === 'in_sync') return { kind: 'in_sync' };
     if (marks.policy === 'manual') return { kind: 'conflict', reason: 'both_changed' };
     if (marks.policy === 'platform_wins')
       return { kind: 'push', issue: projectToIssue(task, issue) };

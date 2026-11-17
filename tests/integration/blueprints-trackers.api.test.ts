@@ -69,11 +69,13 @@ const gh = {
   clock: 0,
   fail: 0,
   writes: 0,
+  /** Answer with an issue URL on another host (a GitHub Enterprise-style answer). */
+  foreignUrl: false,
 };
 const tick = () => new Date(Date.UTC(2026, 10, 17, 0, 0, ++gh.clock)).toISOString();
 const raw = (i: FakeIssue) => ({
   ...i,
-  html_url: `https://github.com/acme/orders/issues/${i.number}`,
+  html_url: `${gh.foreignUrl ? 'https://ghe.example' : 'https://github.com'}/acme/orders/issues/${i.number}`,
   labels: i.labels.map((name) => ({ name })),
 });
 /** An edit made on GitHub by someone else. */
@@ -299,7 +301,8 @@ describe('blueprints (ORG-006)', () => {
         `/v1/companies/${p.company}/execution-policy`,
         {
           allowedTools: ['catalog_search', 'task_details'],
-          allowedModelRoutes: ['ollama:qwen3:4b', 'ollama:qwen3:8b'],
+          // Stricter than the defaults (fewer tokens, shorter runs): applied as is.
+          allowedModelRoutes: ['ollama:qwen3:4b'],
           maxSteps: 8,
           maxToolCalls: 10,
           maxTotalTokens: 50000,
@@ -410,6 +413,7 @@ describe('blueprints (ORG-006)', () => {
     );
     expect(plan).toMatchObject({
       dryRun: true,
+      weakens: 0,
       created: 10,
       present: 0,
       kept: 0,
@@ -550,6 +554,99 @@ describe('blueprints (ORG-006)', () => {
       [t],
     );
     expect(pol.rows).toEqual([{ required_approvals: 1, approver_role: 'owner' }]);
+  });
+
+  it('never silently weakens the defaults: weaker policies wait for allowWeakerPolicies', async () => {
+    const src = await company('bp-weak-src');
+    await alice
+      .put(
+        `/v1/companies/${src}/approval-policies/pull_request.merge`,
+        { requiredApprovals: 1, approverRole: 'member', expiresAfterHours: 72 },
+        { ...h, 'If-Match': '"0"' },
+      )
+      .expect(200);
+    await alice
+      .put(
+        `/v1/companies/${src}/execution-policy`,
+        {
+          allowedTools: ['catalog_search', 'task_details', 'knowledge_search'],
+          allowedModelRoutes: ['ollama:qwen3:4b'],
+          maxSteps: 8,
+          maxToolCalls: 10,
+          maxTotalTokens: 60000,
+          maxDurationSeconds: 600,
+        },
+        { ...h, 'If-Match': '"0"' },
+      )
+      .expect(200);
+    const b = (
+      await alice.post(`/v1/companies/${src}/blueprints`, { name: 'Loose' }, h).expect(201)
+    ).body.id;
+    const v = BlueprintVersionSummary.parse(
+      (await alice.post(`/v1/companies/${src}/blueprints/${b}/versions`, {}, h).expect(201)).body,
+    ).id;
+    const t = await company('bp-weak-dst');
+    const plan = BlueprintPlan.parse((await apply(t, v).expect(200)).body);
+    expect(plan).toMatchObject({ created: 0, weakens: 2 });
+    expect(plan.items.find((i) => i.kind === 'approval_policy')).toMatchObject({
+      action: 'weakens',
+      detail: expect.stringContaining('weakens default: approverRole admin → member'),
+    });
+    expect(plan.items.find((i) => i.kind === 'execution_policy')).toMatchObject({
+      action: 'weakens',
+      detail: expect.stringContaining('allowedTools adds knowledge_search'),
+    });
+    expect(await count('approval_policies', t)).toBe(0);
+    expect(await count('execution_policies', t)).toBe(0);
+    expect(
+      (await alice.get(`/v1/companies/${t}/execution-policy`, h).expect(200)).body.isDefault,
+    ).toBe(true);
+
+    const allowed = BlueprintPlan.parse(
+      (
+        await alice
+          .post(
+            `/v1/companies/${t}/apply-blueprint`,
+            { versionId: v, allowWeakerPolicies: true },
+            h,
+          )
+          .expect(201)
+      ).body,
+    );
+    expect(allowed).toMatchObject({ created: 2, weakens: 2 });
+    const pol = await db.su.query(
+      `SELECT approver_role FROM approval_policies WHERE company_id = $1`,
+      [t],
+    );
+    expect(pol.rows).toEqual([{ approver_role: 'member' }]);
+    const audit = await db.su.query(
+      `SELECT event_metadata FROM audit_events WHERE action = 'blueprint.policy_weakened' AND resource_id = $1 ORDER BY created_at`,
+      [t],
+    );
+    expect(audit.rows.map((r) => r.event_metadata.policy).sort()).toEqual([
+      'approval_policy:pull_request.merge',
+      'execution_policy',
+    ]);
+    expect(audit.rows[0].event_metadata.weakens.length).toBeGreaterThan(0);
+  });
+
+  it('does not build on an archived project or a retired agent it created: conflict', async () => {
+    const t = await company('bp-archived');
+    await apply(t, ids.version!).expect(201);
+    await db.su.query(
+      `UPDATE projects SET status = 'archived' WHERE company_id = $1 AND slug = 'commerce'`,
+      [t],
+    );
+    await db.su.query(
+      `UPDATE agents SET status = 'retired' WHERE company_id = $1 AND slug = 'lead'`,
+      [t],
+    );
+    const r = await apply(t, ids.version!).expect(409);
+    expect(r.body.errors.map((e: { path: string }) => e.path).sort()).toEqual([
+      'agent:lead',
+      'project:commerce',
+    ]);
+    expect(r.body.errors[0].message).toMatch(/retired|archived/);
   });
 
   it('members cannot apply; another tenant can neither read nor apply (404)', async () => {
@@ -800,6 +897,38 @@ describe('tracker sync (WORK-003, INT-006)', () => {
     const t2 = await newTask('Duplicate');
     await link(t2.id, { repositoryId: ids.repo, createIssue: false, issueNumber: 42 }, 409);
     await link(t2.id, { repositoryId: ids.repo, createIssue: false, issueNumber: 9999 }, 409);
+  });
+
+  it('the same edit on both sides is in sync, not a conflict', async () => {
+    const t = await newTask('Same both sides');
+    const l = TrackerLink.parse(await link(t.id, { repositoryId: ids.repo, createIssue: true }));
+    await dave.patch(`/v1/tasks/${t.id}`, { title: 'Agreed title' }, ifm(t.version)).expect(200);
+    touch(l.issueNumber, { title: 'Agreed title' });
+    const r = await sync(l.id);
+    expect([r.outcome, r.conflict]).toEqual(['in_sync', null]);
+  });
+
+  it('an issue opened but not linked is audited and closed as not planned', async () => {
+    const t = await newTask('Enterprise URL');
+    const before = gh.next;
+    gh.foreignUrl = true;
+    try {
+      const r = await dave
+        .post(`/v1/tasks/${t.id}/tracker-link`, { repositoryId: ids.repo, createIssue: true }, h)
+        .expect(409);
+      expect(r.body.detail).toContain('github.com');
+    } finally {
+      gh.foreignUrl = false;
+    }
+    expect(gh.issues.get(before)).toMatchObject({ state: 'closed', state_reason: 'not_planned' });
+    const a = await db.su.query(
+      `SELECT event_metadata FROM audit_events WHERE action = 'tracker_link.orphaned_issue' AND resource_id = $1`,
+      [t.id],
+    );
+    expect(a.rows.map((x) => x.event_metadata)).toEqual([
+      expect.objectContaining({ issueNumber: before, closed: true, reason: 'conflict' }),
+    ]);
+    await dave.get(`/v1/tasks/${t.id}/tracker-link`, h).expect(404);
   });
 
   it('records GitHub failures on the link; never silent success', async () => {

@@ -29,3 +29,30 @@ describe('request DTOs are strict (never trust body for authority)', () => {
     expect(CompanyUpdate.safeParse({ status: 'deleted' }).success).toBe(false);
   });
 });
+
+describe('BlueprintContent (ORG-006)', () => {
+  it('accepts only built-in tools in the execution policy', async () => {
+    const { BlueprintContent } = await import('./blueprints.js');
+    const policy = {
+      allowedTools: ['catalog_search'],
+      allowedModelRoutes: ['ollama:qwen3:4b'],
+      maxSteps: 8,
+      maxToolCalls: 10,
+      maxTotalTokens: 60000,
+      maxDurationSeconds: 600,
+    };
+    const content = (p: unknown) => ({
+      format: 1,
+      departments: [],
+      agents: [],
+      executionPolicy: p,
+      approvalPolicies: [],
+      projects: [],
+    });
+    expect(BlueprintContent.safeParse(content(policy)).success).toBe(true);
+    for (const tool of ['http:crm', 'mcp:crm:lookup'])
+      expect(BlueprintContent.safeParse(content({ ...policy, allowedTools: [tool] })).success).toBe(
+        false,
+      );
+  });
+});

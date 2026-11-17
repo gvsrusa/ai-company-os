@@ -57,6 +57,8 @@ type ConflictRow = Selectable<TrackerConflictsTable>;
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 const stale = () =>
   new DomainError('precondition_failed', 'If-Match does not match the current version.');
+/** Mirrors tracker_links.issue_url's CHECK, so a mismatch is a clear 409 rather than a 500. */
+const GITHUB_ISSUE_URL = /^https:\/\/github\.com\/\S+$/;
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 const raced = () =>
   new DomainError(
@@ -273,6 +275,11 @@ export class TrackersService {
     await this.repository(trx, input.repositoryId, task.company_id);
     const { issue, taskVersion } = prepared;
     const created = taskVersion !== null;
+    if (!GITHUB_ISSUE_URL.test(issue.url) || issue.url.length > 500)
+      throw new DomainError(
+        'conflict',
+        'The tracker answered with an issue URL outside https://github.com; only github.com repositories can be linked.',
+      );
     let link: LinkRow;
     try {
       link = await trx
@@ -318,6 +325,58 @@ export class TrackersService {
       'TrackerLinkCreated',
     );
     return toLink(link, null);
+  }
+
+  /**
+   * The issue opened for a link that was then not stored (e.g. a concurrent link of the task):
+   * recorded in the audit trail and closed as not planned, best effort. Never hides the error.
+   */
+  async orphanedIssue(
+    ctx: ActorCtx,
+    taskId: string,
+    input: In<typeof TrackerLinkCreate>,
+    issue: TrackerItem,
+    error: unknown,
+  ): Promise<void> {
+    let closed = false;
+    try {
+      const r = await actorTx(this.db, ctx, async (trx) => {
+        const task = await trx
+          .selectFrom('tasks')
+          .select('company_id')
+          .where('id', '=', taskId)
+          .executeTakeFirstOrThrow();
+        return this.repository(trx, input.repositoryId, task.company_id);
+      });
+      const { tracker } = this.tracker(r.credentialRef, ctx.scope.tenantId);
+      await tracker.updateItem(r.where, issue.number, {
+        title: issue.title,
+        body: issue.body,
+        state: 'closed',
+        stateReason: 'not_planned',
+        labels: issue.labels,
+      });
+      closed = true;
+    } catch {
+      /* best effort: the audit event below still names the issue */
+    }
+    await actorTx(this.db, ctx, (trx) =>
+      this.audit(
+        trx,
+        ctx,
+        'tracker_link.orphaned_issue',
+        'task',
+        taskId,
+        {
+          repositoryId: input.repositoryId,
+          issueNumber: issue.number,
+          issueUrl: issue.url,
+          closed,
+          reason: error instanceof DomainError ? error.code : 'internal_error',
+        },
+        'TrackerIssueOrphaned',
+      ),
+    ).catch(() => undefined);
   }
 
   async linkForTask(scope: TenantScope, taskId: string) {
@@ -438,18 +497,28 @@ export class TrackersService {
   /** Marks the link synced at the given baseline. */
   private async marked(
     trx: Trx,
-    linkId: string,
+    read: Pick<LinkRow, 'id' | 'version' | 'conflict_policy'>,
     status: TrackerSyncStatus,
     localVersion: number,
     externalUpdatedAt: string,
     trackerText = false,
   ) {
+    // The link may have moved while the tracker was called: an `issues` webhook flagged it (keep
+    // the flag: the issue may have changed after it was read) or someone changed the policy the
+    // decision was made under (refuse: sync again).
     const cur = await trx
       .selectFrom('tracker_links')
-      .select('tracker_text_at')
-      .where('id', '=', linkId)
+      .select(['tracker_text_at', 'version', 'needs_sync', 'conflict_policy'])
+      .where('id', '=', read.id)
+      .forUpdate()
       .executeTakeFirstOrThrow();
-    return trx
+    const moved = cur.version !== read.version;
+    if (moved && cur.conflict_policy !== read.conflict_policy)
+      throw new DomainError(
+        'conflict',
+        'The link changed during the sync (conflict policy). Nothing was recorded; sync again.',
+      );
+    const row = await trx
       .updateTable('tracker_links')
       .set({
         last_synced_at: new Date(),
@@ -457,12 +526,15 @@ export class TrackersService {
         last_sync_error: null,
         local_version_synced: localVersion,
         external_updated_at: new Date(externalUpdatedAt),
-        needs_sync: false,
+        needs_sync: moved ? cur.needs_sync : false,
         ...(trackerText && !cur.tracker_text_at ? { tracker_text_at: new Date() } : {}),
       })
-      .where('id', '=', linkId)
+      .where('id', '=', read.id)
+      .where('version', '=', cur.version)
       .returningAll()
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    if (!row) throw new DomainError('conflict', 'The link changed during the sync. Sync again.');
+    return row;
   }
 
   /** Writes the tracker's side into the task, if the task has not moved since it was read. */
@@ -647,7 +719,7 @@ export class TrackersService {
       }
       return actorTx(this.db, ctx, async (trx) => {
         // The version pushed is the baseline: a task edit made meanwhile is pushed next time.
-        const row = await this.marked(trx, linkId, 'pushed', p.task.version, updated.updatedAt);
+        const row = await this.marked(trx, p.link, 'pushed', p.task.version, updated.updatedAt);
         await this.audit(
           trx,
           ctx,
@@ -690,7 +762,7 @@ export class TrackersService {
       }
       if (decision.kind === 'in_sync') {
         // The version read is the baseline: a task edit made meanwhile is pushed next time.
-        const row = await this.marked(trx, linkId, 'in_sync', p.task.version, issue.updatedAt);
+        const row = await this.marked(trx, p.link, 'in_sync', p.task.version, issue.updatedAt);
         await this.audit(
           trx,
           ctx,
@@ -710,7 +782,7 @@ export class TrackersService {
       }
       const { task, changed } = await this.pull(trx, ctx, p, decision.task);
       const text = changed.includes('title') || changed.includes('description');
-      const row = await this.marked(trx, linkId, 'pulled', task.version, issue.updatedAt, text);
+      const row = await this.marked(trx, p.link, 'pulled', task.version, issue.updatedAt, text);
       await this.audit(
         trx,
         ctx,
@@ -806,7 +878,7 @@ export class TrackersService {
       }
       await this.marked(
         trx,
-        p.link.id,
+        p.link,
         side === 'platform' ? 'pushed' : 'pulled',
         version,
         issue.updatedAt,

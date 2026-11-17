@@ -43,6 +43,15 @@ are requested, but no such system or credential is available to build and verify
    (tasks with `source='blueprint'`, `source_ref=<version id>`), each audited, and a
    `blueprint_applications` row records the counts. Re-applying creates nothing. 201 when
    something was created, 200 otherwise; `Idempotency-Key` is honoured.
+   3a. **Never silently weaker** (review fix): a policy item for a company still on the defaults is
+   compared with the effective (default) policy. Fewer approvals, a lower approver role, a longer
+   expiry or fewer gated environments (approval), or more tools/model routes or a higher limit
+   (execution) plan the item as `weakens` with the weakenings named ("weakens default:
+   approverRole admin → member") and it is not applied unless the request sets
+   `allowWeakerPolicies: true`; then it is applied and a `blueprint.policy_weakened` audit event
+   records each weakening. Equal or stricter policies are applied as `create`. An object created
+   from the blueprint that is now archived (project) or retired (agent) is a conflict, not reused.
+   Execution-policy tools in content are built-in only.
 4. **Sharing:** blueprints are readable by the whole tenant (`GET /v1/blueprints`) and applicable
    to any of its companies; RLS makes another tenant's blueprint a 404. Creating, capturing and
    applying need `blueprint.manage` (owners and admins).
@@ -84,6 +93,17 @@ are requested, but no such system or credential is available to build and verify
     links of that repository/issue — only for a delivery already recorded for that connection.
     Nothing is synced from the definer; `POST /v1/tracker-links/:id/sync` syncs in the member's
     context (`task.write`).
+    11a. Both sides changed to the same mapped content (title, body, consistent state) is in sync,
+    not a conflict. Marking a link synced checks the link's version: a webhook flag set meanwhile is
+    kept; a conflict-policy change meanwhile refuses the sync (409).
+    11b. **Inherent push race (accepted):** GitHub has no conditional write for issues, so an edit made
+    on GitHub between our read and our PATCH is overwritten by a push. The window is the duration
+    of one sync; the overwritten edit stays in GitHub's issue history, and its webhook flags the
+    link again, so the next sync compares against the pushed state. Detecting it would need an
+    ETag/If-Match on issue writes, which the API does not offer.
+    11c. A link whose issue was opened but whose row was not stored (e.g. a concurrent link of the
+    task, or an issue URL outside github.com, answered 409) is recorded as
+    `tracker_link.orphaned_issue` with the issue number and closed as not planned (best effort).
 12. **Failures** (unreachable, 5xx, 404, refused) are recorded on the link
     (`last_sync_status='failed'`, redacted error) and audited; transient ones answer 503 after
     recording. Reads and writes to GitHub run outside database transactions; what they change is

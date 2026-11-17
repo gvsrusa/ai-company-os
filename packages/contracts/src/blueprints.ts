@@ -80,7 +80,11 @@ export const BlueprintContent = z
     departments: z.array(BlueprintDepartment).max(BLUEPRINT_LIMITS.departments),
     agents: z.array(BlueprintAgent).max(BLUEPRINT_LIMITS.agents),
     /** Null when the source company used the default policy. Integration tools are left out. */
-    executionPolicy: ExecutionPolicyUpdate.nullable(),
+    executionPolicy: ExecutionPolicyUpdate.extend({
+      allowedTools: z.array(BuiltinToolName).max(30),
+    })
+      .strict()
+      .nullable(),
     approvalPolicies: z.array(BlueprintApprovalPolicy).max(APPROVAL_ACTIONS.length),
     projects: z.array(BlueprintProject).max(BLUEPRINT_LIMITS.projects),
   })
@@ -149,6 +153,11 @@ export const BlueprintApply = z
     versionId: Uuid,
     /** Returns the exact plan and writes nothing. */
     dryRun: z.boolean().default(false),
+    /**
+     * Apply blueprint policies weaker than the company's effective (default) policy. Without it
+     * such policies are planned as `weakens` and not applied; with it each weakening is audited.
+     */
+    allowWeakerPolicies: z.boolean().default(false),
   })
   .strict()
   .meta({ id: 'BlueprintApply' });
@@ -173,6 +182,8 @@ export const BlueprintPlan = z
     created: z.number().int(),
     present: z.number().int(),
     kept: z.number().int(),
+    /** Weaker policies left out (or, with allowWeakerPolicies, applied as `create`). */
+    weakens: z.number().int(),
     conflicts: z.number().int(),
     /** The recorded application (null for a dry run). */
     applicationId: Uuid.nullable(),

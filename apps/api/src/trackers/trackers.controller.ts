@@ -63,15 +63,23 @@ export class TrackersController {
     const prior = await priorIdempotent(this.db, idem);
     if (prior) return send(res, prior);
     const prepared = await this.trackers.prepareLink(ctx, taskId, input);
-    const r = await runIdempotent(
-      this.db,
-      (f) => withTenantTx(this.db, ctx.scope, f),
-      idem,
-      async (trx) => ({
-        status: 201,
-        body: await this.trackers.createLink(trx, ctx, taskId, input, prepared),
-      }),
-    );
+    let r;
+    try {
+      r = await runIdempotent(
+        this.db,
+        (f) => withTenantTx(this.db, ctx.scope, f),
+        idem,
+        async (trx) => ({
+          status: 201,
+          body: await this.trackers.createLink(trx, ctx, taskId, input, prepared),
+        }),
+      );
+    } catch (e) {
+      // The issue was opened but no link was stored: record it and close it (best effort).
+      if (prepared.taskVersion !== null)
+        await this.trackers.orphanedIssue(ctx, taskId, input, prepared.issue, e);
+      throw e;
+    }
     return send(res, r);
   }
 

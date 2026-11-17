@@ -147,16 +147,30 @@ describe('sync decisions', () => {
   });
 
   it('a first sync (no marks) counts both sides as changed', () => {
-    expect(
-      decideSync(task(), issue(), marks({ localVersionSynced: null, externalUpdatedAt: null })),
-    ).toEqual({
+    const first = marks({ localVersionSynced: null, externalUpdatedAt: null });
+    expect(decideSync(task(), issue({ title: 'Other' }), first)).toEqual({
       kind: 'conflict',
       reason: 'both_changed',
     });
+    // Already equal: nothing to reconcile.
+    expect(decideSync(task(), issue(), first)).toEqual({ kind: 'in_sync' });
   });
 
   it('cuts an issue body to the task description limit', () => {
     const d = decideSync(task(), issue({ body: 'x'.repeat(20_000), updatedAt: later }), marks());
     expect(d.kind === 'pull' && d.task.description?.length).toBe(10_000);
+  });
+});
+
+describe('both sides changed to the same content', () => {
+  it('is in sync under every policy', () => {
+    for (const policy of ['manual', 'platform_wins', 'tracker_wins'] as const)
+      expect(
+        decideSync(
+          task({ version: 5, title: 'Same edit' }),
+          issue({ title: 'Same edit', labels: ['other'], updatedAt: later }),
+          marks({ policy }),
+        ),
+      ).toEqual({ kind: 'in_sync' });
   });
 });

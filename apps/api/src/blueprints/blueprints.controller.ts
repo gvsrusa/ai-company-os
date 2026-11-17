@@ -134,6 +134,7 @@ export class BlueprintsController {
           companyId,
           input.versionId,
           input.dryRun,
+          input.allowWeakerPolicies,
         );
         return { status: !input.dryRun && plan.created > 0 ? 201 : 200, body: plan };
       }),
