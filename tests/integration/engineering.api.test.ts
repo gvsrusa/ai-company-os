@@ -433,5 +433,12 @@ describe('M4 routes are tenant-isolated', () => {
         expect({ path, status: r.status }).toEqual({ path, status: 404 });
       }
     }
+    // Refreshing writes the pull request, evidence and stale knowledge: auditors are refused.
+    const before = await db.su.query(`SELECT * FROM pull_requests WHERE id = $1`, [anyPr]);
+    const dave = await api.as('dave@alpha.test');
+    const r = await dave.post(`/v1/pull-requests/${anyPr}/refresh`, {}, h).expect(403);
+    expect(r.body.code).toBe('forbidden');
+    const after = await db.su.query(`SELECT * FROM pull_requests WHERE id = $1`, [anyPr]);
+    expect(after.rows).toEqual(before.rows);
   });
 });

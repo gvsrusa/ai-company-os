@@ -109,9 +109,10 @@ export class EngineeringController {
     );
   }
 
+  /** Writes the pull request, evidence records and stale knowledge marks: a write action. */
   @Post('pull-requests/:pullRequestId/refresh')
   @HttpCode(200)
-  @RequireAction('run.read')
+  @RequireAction('task.write')
   refreshPullRequest(@Req() req: AppRequest, @Param('pullRequestId') id: string) {
     return this.eng.refreshPullRequest(this.ctx(req), uuidParam('pullRequestId', id));
   }
