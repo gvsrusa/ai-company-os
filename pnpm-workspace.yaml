@@ -5,3 +5,7 @@ allowBuilds:
   '@swc/core': true
   esbuild: true
   protobufjs: true
+
+overrides:
+  # GHSA-g3hv-75wg-m249 (ReDoS, dev-only via ESLint); fixed only in the 11.x line.
+  minimatch@<11.0.1: 11.0.4

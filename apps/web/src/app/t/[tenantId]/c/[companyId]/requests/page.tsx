@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
 import { ApplicationPage, CapabilityRequestList, Company, ProjectPage } from '@aicos/contracts';
 import { label as cap, when } from '@/components/chrome';
@@ -75,6 +76,7 @@ export default async function Requests({
           <ActionForm
             id="cr"
             action={createCapabilityAction.bind(null, tenantId, companyId)}
+            idempotencyKey={randomUUID()}
             submit="Send request"
             pending="Sending…"
             fields={[

@@ -48,7 +48,13 @@ export async function createCapabilityAction(
   const r = await api(
     CapabilityRequest,
     `/v1/companies/${encodeURIComponent(companyId)}/capability-requests`,
-    { method: 'POST', body, tenantId, canWriteCookies: true },
+    {
+      method: 'POST',
+      body,
+      tenantId,
+      idempotencyKey: text(fd, 'idempotencyKey'),
+      canWriteCookies: true,
+    },
   );
   if (!r.ok) return fromProblem(r.problem, values(fd));
   redirect(`/t/${tenantId}/cr/${r.data.id}`);
@@ -171,6 +177,7 @@ export async function proposeChangeAction(
       method: 'POST',
       body: { semanticVersion: text(fd, 'semanticVersion').trim(), contract },
       tenantId,
+      idempotencyKey: text(fd, 'idempotencyKey'),
       canWriteCookies: true,
     },
   );
@@ -222,6 +229,7 @@ export async function requestGrantAction(
     method: 'POST',
     body,
     tenantId,
+    idempotencyKey: text(fd, 'idempotencyKey'),
     canWriteCookies: true,
   });
   if (!r.ok) return fromProblem(r.problem, values(fd));

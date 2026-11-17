@@ -2,7 +2,16 @@ import { mkdtemp, symlink, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { listFiles, readText, safePath, WorkspacePathError, writeText } from './workspace.js';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import {
+  extractTarball,
+  listFiles,
+  readText,
+  safePath,
+  WorkspacePathError,
+  writeText,
+} from './workspace.js';
 import { dockerArgs } from './sandbox.js';
 
 describe('workspace path safety', () => {
@@ -58,5 +67,26 @@ describe('sandbox flags', () => {
     expect(args).toContain('--read-only');
     expect(args.filter((a) => a === '-v')).toHaveLength(1);
     expect(args.join(' ')).not.toMatch(/docker\.sock|--privileged/);
+  });
+});
+
+describe('repository archive extraction', () => {
+  const pack = async (withLink: boolean) => {
+    const src = await mkdtemp(path.join(tmpdir(), 'tarsrc-'));
+    await mkdir(path.join(src, 'repo-abc'));
+    await writeFile(path.join(src, 'repo-abc', 'index.js'), 'export {};');
+    if (withLink) await symlink('/etc', path.join(src, 'repo-abc', 'escape'));
+    const out = path.join(src, 'a.tgz');
+    execFileSync('tar', ['-czf', out, '-C', src, 'repo-abc']);
+    return new Uint8Array(readFileSync(out));
+  };
+  it('extracts a plain archive, stripping the top-level directory', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'ws-'));
+    await extractTarball(dir, await pack(false));
+    expect(await listFiles(dir)).toEqual(['index.js']);
+  });
+  it('refuses archives with link members before writing anything', async () => {
+    const dir = path.join(await mkdtemp(path.join(tmpdir(), 'ws-')), 'w');
+    await expect(extractTarball(dir, await pack(true))).rejects.toBeInstanceOf(WorkspacePathError);
   });
 });

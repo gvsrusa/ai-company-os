@@ -15,7 +15,11 @@ import {
 } from '@aicos/contracts';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
-import { etagFor, expectedVersion } from '../common/http.js';
+import { etagFor, expectedVersion, send } from '../common/http.js';
+import { runIdempotent } from '../common/idempotency.js';
+import type { Kysely, Transaction } from 'kysely';
+import { withTenantTx, type DB as Schema } from '@aicos/database';
+import { DB } from '../tokens.js';
 import { Public } from '../identity/auth.guard.js';
 import { NoTenant, RequireAction } from '../tenancy/tenant.guard.js';
 import { GrantsService } from './grants.service.js';
@@ -26,6 +30,7 @@ import { CapabilityService } from './capability.service.js';
 @Controller('v1')
 export class ReuseController {
   constructor(
+    @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(GrantsService) private readonly grants: GrantsService,
     @Inject(ImpactService) private readonly impact: ImpactService,
     @Inject(CapabilityService) private readonly cap: CapabilityService,
@@ -39,6 +44,30 @@ export class ReuseController {
       role: t.role,
     };
   }
+  /** Create routes honour Idempotency-Key: the record and the effect commit in one transaction. */
+  private async idempotent(
+    req: AppRequest,
+    res: Response,
+    body: unknown,
+    exec: (trx: Transaction<Schema>) => Promise<Record<string, unknown>>,
+  ) {
+    const scope = this.ctx(req).scope;
+    const r = await runIdempotent(
+      this.db,
+      (fn) => withTenantTx(this.db, scope, fn),
+      {
+        userId: scope.userId,
+        key: req.header('idempotency-key'),
+        method: 'POST',
+        path: req.path,
+        tenantId: scope.tenantId,
+        body,
+      },
+      async (trx) => ({ status: 201, body: await exec(trx) }),
+    );
+    return send(res, r);
+  }
+
   private tag<T extends { version: number }>(res: Response, body: T): T {
     res.setHeader('ETag', etagFor(body.version));
     res.setHeader('Cache-Control', 'no-store');
@@ -54,7 +83,10 @@ export class ReuseController {
     @Res({ passthrough: true }) res: Response,
     @Body() raw: unknown,
   ) {
-    return this.tag(res, await this.grants.request(this.ctx(req), parse(AccessGrantRequest, raw)));
+    const input = parse(AccessGrantRequest, raw);
+    return this.idempotent(req, res, input, (trx) =>
+      this.grants.request(this.ctx(req), input, trx),
+    );
   }
 
   @Get('applications/:applicationId/access-grants')
@@ -153,13 +185,10 @@ export class ReuseController {
     @Param('interfaceId') id: string,
     @Body() raw: unknown,
   ) {
-    return this.tag(
-      res,
-      await this.impact.propose(
-        this.ctx(req),
-        uuidParam('interfaceId', id),
-        parse(ChangeProposalCreate, raw),
-      ),
+    const interfaceId = uuidParam('interfaceId', id);
+    const input = parse(ChangeProposalCreate, raw);
+    return this.idempotent(req, res, input, (trx) =>
+      this.impact.propose(this.ctx(req), interfaceId, input, trx),
     );
   }
 
@@ -209,13 +238,10 @@ export class ReuseController {
     @Param('companyId') id: string,
     @Body() raw: unknown,
   ) {
-    return this.tag(
-      res,
-      await this.cap.create(
-        this.ctx(req),
-        uuidParam('companyId', id),
-        parse(CapabilityRequestCreate, raw),
-      ),
+    const companyId = uuidParam('companyId', id);
+    const input = parse(CapabilityRequestCreate, raw);
+    return this.idempotent(req, res, input, (trx) =>
+      this.cap.create(this.ctx(req), companyId, input, trx),
     );
   }
 

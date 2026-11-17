@@ -177,8 +177,13 @@ export class CapabilityService {
   }
 
   // -------------------------------------------------------------------- create (CAP-001..003, 005)
-  async create(ctx: Ctx, companyId: string, input: In<typeof CapabilityRequestCreate>) {
-    return withTenantTx(this.db, ctx.scope, async (trx) => {
+  async create(
+    ctx: Ctx,
+    companyId: string,
+    input: In<typeof CapabilityRequestCreate>,
+    outer?: Trx,
+  ) {
+    const run = async (trx: Trx) => {
       const [consumer, provider, project] = await Promise.all([
         trx
           .selectFrom('applications')
@@ -334,7 +339,8 @@ export class CapabilityService {
         },
       });
       return this.load(trx, r.id);
-    });
+    };
+    return outer ? run(outer) : withTenantTx(this.db, ctx.scope, run);
   }
 
   async get(scope: TenantScope, id: string) {

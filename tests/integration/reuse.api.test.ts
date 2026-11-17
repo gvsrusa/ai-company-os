@@ -217,6 +217,47 @@ describe('change impact and release gate (LIF-006, NFR-012)', () => {
   });
 });
 
+describe('retries of create requests are safe (Idempotency-Key)', () => {
+  it('replays the same capability request instead of creating a duplicate; a changed body is refused', async () => {
+    const key = `cap-${Date.now()}`;
+    const body = {
+      requesterProjectId: p.analyticsProject,
+      consumerApplicationId: p.analyticsApp,
+      providerApplicationId: p.commerceApp,
+      title: 'Idempotent request',
+      requestedOutcome: 'x',
+      acceptanceCriteria: ['y'],
+      gapEvidence: 'z',
+      targetEnvironment: 'staging',
+      dataClassification: 'internal',
+    };
+    const first = await dave
+      .post(`/v1/companies/${p.company}/capability-requests`, body, {
+        ...h,
+        'Idempotency-Key': key,
+      })
+      .expect(201);
+    const again = await dave
+      .post(`/v1/companies/${p.company}/capability-requests`, body, {
+        ...h,
+        'Idempotency-Key': key,
+      })
+      .expect(201);
+    expect(again.body.id).toBe(first.body.id);
+    const n = await db.su.query(
+      `SELECT count(*)::int AS n FROM capability_requests WHERE title = 'Idempotent request'`,
+    );
+    expect(n.rows[0].n).toBe(1);
+    await dave
+      .post(
+        `/v1/companies/${p.company}/capability-requests`,
+        { ...body, title: 'Changed' },
+        { ...h, 'Idempotency-Key': key },
+      )
+      .expect(422);
+  });
+});
+
 describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
   let grant: ReturnType<typeof AccessGrant.parse>;
   let cred: ReturnType<typeof ServiceCredentialIssued.parse>;

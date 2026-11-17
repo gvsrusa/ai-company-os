@@ -6,7 +6,7 @@ import {
   type KeyObject,
 } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { sql, type Kysely, type Selectable } from 'kysely';
+import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import { exportJWK, SignJWT, type JWK } from 'jose';
 import type { z } from 'zod';
 import type { AccessGrant, AccessGrantDecision, AccessGrantRequest } from '@aicos/contracts';
@@ -23,6 +23,7 @@ import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
 
 type In<T extends z.ZodType> = z.infer<T>;
+type Trx = Transaction<Schema>;
 export interface Ctx {
   scope: TenantScope;
   correlationId: string;
@@ -107,8 +108,8 @@ export class GrantsService {
     });
   }
 
-  async request(ctx: Ctx, input: In<typeof AccessGrantRequest>) {
-    return withTenantTx(this.db, ctx.scope, async (trx) => {
+  async request(ctx: Ctx, input: In<typeof AccessGrantRequest>, outer?: Trx) {
+    const run = async (trx: Trx) => {
       const iface = await trx
         .selectFrom('interfaces')
         .select(['id', 'application_id', 'company_id'])
@@ -172,7 +173,8 @@ export class GrantsService {
         environment: g.environment,
       });
       return toGrant(g);
-    });
+    };
+    return outer ? run(outer) : withTenantTx(this.db, ctx.scope, run);
   }
 
   async decide(ctx: Ctx, id: string, expected: number, input: In<typeof AccessGrantDecision>) {

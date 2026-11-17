@@ -573,7 +573,7 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
       },
-      '/v1/access-grants': { post: tenantPost({}, AccessGrantRequest, AccessGrant, '201') },
+      '/v1/access-grants': { post: tenantCreate({}, AccessGrantRequest, AccessGrant) },
       '/v1/applications/{applicationId}/access-grants': {
         get: tenantGet({ applicationId: Uuid }, AccessGrantList),
       },
@@ -608,7 +608,7 @@ export function buildOpenApi(): OpenApiDocument {
         },
       },
       '/v1/interfaces/{interfaceId}/change-proposals': {
-        post: tenantPost({ interfaceId: Uuid }, ChangeProposalCreate, ChangeProposal, '201'),
+        post: tenantCreate({ interfaceId: Uuid }, ChangeProposalCreate, ChangeProposal),
         get: tenantGet({ interfaceId: Uuid }, ChangeProposalList),
       },
       '/v1/change-proposals/{proposalId}': { get: tenantGet({ proposalId: Uuid }, ChangeProposal) },
@@ -616,7 +616,7 @@ export function buildOpenApi(): OpenApiDocument {
         post: tenantPost({ proposalId: Uuid }, ChangeProposalDecision, ChangeProposal),
       },
       '/v1/companies/{companyId}/capability-requests': {
-        post: tenantPost({ companyId: Uuid }, CapabilityRequestCreate, CapabilityRequest, '201'),
+        post: tenantCreate({ companyId: Uuid }, CapabilityRequestCreate, CapabilityRequest),
         get: tenantGet({ companyId: Uuid }, CapabilityRequestList),
       },
       '/v1/capability-requests/{requestId}': {

@@ -41,7 +41,38 @@ async function assertNoSymlink(root: string, abs: string) {
   }
 }
 
+/** Runs tar with the archive on stdin; resolves with stdout. */
+function tar(args: string[], input: Uint8Array): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const t = spawn('tar', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    t.stdout.on('data', (d: Buffer) => (out += d.toString()));
+    t.stderr.on('data', (d: Buffer) => (err += d.toString()));
+    t.on('error', reject);
+    t.on('close', (code) =>
+      code === 0 ? resolve(out) : reject(new Error(`tar failed: ${err.slice(0, 200)}`)),
+    );
+    t.stdin.end(Buffer.from(input));
+  });
+}
+
+/**
+ * Link members are refused before anything is written: a symlink followed by a member that
+ * writes through it could escape the workspace during extraction. Workspace tools never follow
+ * links, so repositories that need them cannot be worked on in the sandbox.
+ */
+export async function assertNoLinks(tarball: Uint8Array): Promise<void> {
+  const listing = await tar(['-tvzf', '-'], tarball);
+  const link = listing.split('\n').find((l) => l.startsWith('l') || l.startsWith('h'));
+  if (link)
+    throw new WorkspacePathError(
+      'the repository archive contains symbolic or hard links, which the sandbox does not support',
+    );
+}
+
 export async function extractTarball(dir: string, tarball: Uint8Array): Promise<void> {
+  await assertNoLinks(tarball);
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir, { recursive: true, mode: 0o755 });
   await new Promise<void>((resolve, reject) => {

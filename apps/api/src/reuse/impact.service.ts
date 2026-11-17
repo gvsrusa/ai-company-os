@@ -73,7 +73,12 @@ export class ImpactService {
     };
   }
 
-  async propose(ctx: Ctx, interfaceId: string, input: In<typeof ChangeProposalCreate>) {
+  async propose(
+    ctx: Ctx,
+    interfaceId: string,
+    input: In<typeof ChangeProposalCreate>,
+    outer?: Trx,
+  ) {
     const check = await validateOpenApi(input.contract);
     if (!check.ok)
       throw new DomainError(
@@ -81,7 +86,7 @@ export class ImpactService {
         'The candidate is not a valid, self-contained OpenAPI document.',
         { errors: check.errors.map((message) => ({ path: 'contract', message })) },
       );
-    return withTenantTx(this.db, ctx.scope, async (trx) => {
+    const run = async (trx: Trx) => {
       const iface = await trx
         .selectFrom('interfaces')
         .selectAll()
@@ -218,7 +223,8 @@ export class ImpactService {
         },
       });
       return this.toProposal(trx, p);
-    });
+    };
+    return outer ? run(outer) : withTenantTx(this.db, ctx.scope, run);
   }
 
   async decide(ctx: Ctx, id: string, expected: number, input: In<typeof ChangeProposalDecision>) {
