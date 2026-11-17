@@ -10,3 +10,6 @@ playwright-report/
 .env.local
 backups/
 .DS_Store
+apps/web/AGENTS.md
+playwright/.cache/
+next-env.d.ts

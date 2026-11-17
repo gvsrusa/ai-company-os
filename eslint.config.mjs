@@ -2,6 +2,8 @@
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 import globals from 'globals';
+import reactHooks from 'eslint-plugin-react-hooks';
+import nextPlugin from '@next/eslint-plugin-next';
 
 /** SAD §17.1 dependency rules, enforced at lint time (ADR-021). */
 const boundary = (patterns) => ({
@@ -64,6 +66,16 @@ export default tseslint.config(
       { group: '@nestjs/*', message: 'database is web-framework-free.' },
       { group: 'next*', message: 'database is web-framework-free.' },
     ]),
+  },
+  {
+    files: ['apps/web/**/*.{ts,tsx}'],
+    plugins: { 'react-hooks': reactHooks, '@next/next': nextPlugin },
+    languageOptions: { globals: { ...globals.browser } },
+    rules: {
+      ...reactHooks.configs.recommended.rules,
+      ...nextPlugin.configs.recommended.rules,
+      ...nextPlugin.configs['core-web-vitals'].rules,
+    },
   },
   {
     files: ['apps/web/**'],
