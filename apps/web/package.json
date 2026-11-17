@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "sh -c \"set -a; [ -f ../../.env ] && . ../../.env; set +a; exec next dev --port 3000\"",
-    "build": "next build",
+    "build": "sh -c \"set -a; [ -f ../../.env ] && . ../../.env; set +a; exec next build\"",
     "start": "sh -c \"set -a; [ -f ../../.env ] && . ../../.env; set +a; exec next start --port 3000\"",
     "typecheck": "tsc --noEmit"
   },

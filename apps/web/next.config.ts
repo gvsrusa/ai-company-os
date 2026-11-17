@@ -3,6 +3,12 @@ import type { NextConfig } from 'next';
 const isDev = process.env.NODE_ENV !== 'production';
 // Sign-out posts to /auth/logout, which redirects to the IdP's end-session endpoint;
 // form-action applies across redirects, so the IdP origin must be allowed.
+// NOTE: headers() is evaluated at BUILD time; OIDC_ISSUER must be set when running `next build`
+// (the build script loads the same .env as dev/start). Fail the build rather than ship a CSP
+// that silently breaks sign-out.
+if (process.env.NODE_ENV === 'production' && !process.env.OIDC_ISSUER) {
+  throw new Error('OIDC_ISSUER must be set at build time (CSP form-action).');
+}
 const idpOrigin = process.env.OIDC_ISSUER ? new URL(process.env.OIDC_ISSUER).origin : '';
 
 // ponytail: static CSP with 'unsafe-inline' for Next's bootstrap scripts; move to per-request
