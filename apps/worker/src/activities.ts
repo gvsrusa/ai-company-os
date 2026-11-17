@@ -14,6 +14,7 @@ import {
   systemPrompt,
   taskMessage,
   TOOL_SPECS,
+  toolError,
   untrusted,
   verifyEnvelope,
   EnvelopeRejected,
@@ -727,7 +728,7 @@ export function createActivities(deps: Deps) {
             tool: name,
             error: message,
           });
-          return { allowed: true, content: `Tool error: ${message}` };
+          return { allowed: true, content: toolError(message) };
         }
       });
     },
@@ -1040,7 +1041,7 @@ export function createActivities(deps: Deps) {
             tool: name,
             error: r.message,
           });
-          return { content: `Tool error: ${r.message}` };
+          return { content: toolError(r.message) };
         }
         let data: unknown;
         let extra: Record<string, unknown>;

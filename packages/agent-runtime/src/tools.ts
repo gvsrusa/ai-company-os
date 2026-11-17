@@ -185,6 +185,15 @@ export function untrusted(toolName: string, data: unknown): string {
 }
 
 /**
+ * A failed tool call as the model sees it. Error text often carries external data (an MCP
+ * server's error message, an HTTP response, a private pool's report), so it is always wrapped as
+ * untrusted data, never given as plain text.
+ */
+export function toolError(message: string): string {
+  return untrusted('tool_error', { message });
+}
+
+/**
  * The task as the model's first user message. When the task's title or description came from an
  * external tracker issue (WORK-003), that text is untrusted: it is given as data, never as
  * instructions; the acceptance criteria stay the platform's own.

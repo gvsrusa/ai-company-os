@@ -86,8 +86,13 @@ export async function startMcpServer(
         const t = tools.find((x) => x.name === msg.params?.name);
         if (!t) error = { code: -32602, message: `unknown tool ${String(msg.params?.name)}` };
         else {
-          const out = t.run((msg.params?.arguments ?? {}) as Record<string, unknown>);
-          result = { content: [{ type: 'text', text: out.text }], isError: out.isError === true };
+          try {
+            const out = t.run((msg.params?.arguments ?? {}) as Record<string, unknown>);
+            result = { content: [{ type: 'text', text: out.text }], isError: out.isError === true };
+          } catch (e) {
+            // A tool that throws answers with a JSON-RPC error carrying the thrown text.
+            error = { code: -32000, message: (e as Error).message };
+          }
         }
       } else error = { code: -32601, message: 'method not found' };
       const payload = JSON.stringify({

@@ -584,14 +584,26 @@ describe('runs on a private pool', () => {
       };
 
       let runId = '';
-      const model = new ScriptedModel((step) => {
+      let toolResults = '';
+      const model = new ScriptedModel((step, messages) => {
         if (step === 0)
           return {
             toolCalls: [
               call('workspace_write', { path: 'notes/hello.txt', content: 'hi from the pool' }),
             ],
           };
-        if (step === 1) return { toolCalls: [call('workspace_read', { path: 'notes/hello.txt' })] };
+        if (step === 1)
+          return {
+            toolCalls: [
+              call('workspace_read', { path: 'notes/hello.txt' }),
+              // The pool reports an error: its text reaches the model as untrusted data.
+              call('workspace_read', { path: 'notes/missing.txt' }),
+            ],
+          };
+        toolResults = messages
+          .filter((m) => m.role === 'tool')
+          .map((m) => m.content)
+          .join('\n');
         // The pool restarts and loses its working copy before publishing.
         rmSync(workspaceDir(runId), { recursive: true, force: true });
         return { content: 'Wrote the note.' };
@@ -636,6 +648,14 @@ describe('runs on a private pool', () => {
         (e) => e.type === 'TOOL_SUCCEEDED' && e.payload.tool === 'workspace_read',
       );
       expect(String(read?.payload.resultPreview)).toContain('hi from the pool');
+      expect(
+        ev.find((e) => e.type === 'TOOL_FAILED' && e.payload.tool === 'workspace_read')?.payload
+          .error,
+      ).toBe('no such file');
+      expect(toolResults).not.toContain('Tool error:');
+      expect(toolResults).toContain(
+        '<tool_result name="tool_error" trust="untrusted-data">\n{"message":"no such file"}\n</tool_result>',
+      );
       expect(ev.find((e) => e.type === 'PR_OPENED')?.payload).toMatchObject({
         number: 7,
         testsPassed: true,
