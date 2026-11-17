@@ -692,3 +692,29 @@ Workflows go in `apps/worker`, UI in `apps/web`, and tests in `tests/`.
 - Run the clean-clone `pnpm verify` with `GITHUB_TOKEN` and record the results.
 
 - [ ] Write, verify, commit.
+
+### Task 17: LIF-011 completion (protocols, event schema evolution, environment graphs, change simulation) and RUN-007 CLI-harness ADR
+
+**Files:** migration, `apps/api/src/catalog/*`, `apps/api/src/reuse/impact.service.ts`, `packages/application-catalog` (new diff rules), `apps/api/src/knowledge/asset-graph.service.ts`, contracts, OpenAPI, web interface page, tests (`tests/integration/lineage-protocols.api.test.ts`), ADR, `docs/product/traceability.md` rows LIF-011 and RUN-007.
+
+- **Broader protocol support:**
+  - Interfaces gain `protocol` (`openapi` | `asyncapi` | `json_schema_event`).
+  - For `asyncapi`, accept AsyncAPI 2.x/3.x JSON documents, self-contained only, with no external `$ref`. Extract the channels and operations, and validate the structure with a strict Zod schema. Unknown or unsupported versions are refused.
+  - `json_schema_event` covers a single event payload: Draft 2020-12, self-contained.
+  - The digest, immutability, grants (operations = channel/action), dependencies and impact all work per protocol.
+- **Event schema evolution:**
+  - Add conservative compatibility rules `aicos-event-diff@1` for event payload schemas, from the consumer's perspective:
+    - removing a field consumers read, or changing its type, is **breaking**;
+    - a new required field the producer must send is **compatible** for consumers;
+    - an enum widening is **potentially breaking**;
+    - composed or unknown constructs are **unknown**.
+  - Unit tests mirror the OpenAPI diff tests.
+- **Environment-specific dependency graphs:** `GET /v1/assets/:type/:id/graph?environment=` filters by environment. Change proposals and capability impact list consumers per environment.
+- **Change simulation:**
+  - `POST /v1/interfaces/:id/change-simulations` takes a candidate contract. It runs the diff, direct consumers, indirect consumers (ADR-0032 traversal), affected grants and affected open capability requests.
+  - It returns the full impact report and writes nothing: no proposal, no tasks, no audit beyond a read.
+  - Tests assert that no rows are created.
+- **RUN-007:** record third-party CLI harness adapters as BLOCKED-EXTERNAL in an ADR. No harness binaries or credentials are available. The provider-neutral `ModelAdapter` and the sandboxed workspace-tool harness are the extension points.
+- Update the traceability rows for LIF-011 and RUN-007.
+
+- [ ] TDD, implement, commit.
