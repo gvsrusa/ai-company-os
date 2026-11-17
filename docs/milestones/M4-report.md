@@ -58,4 +58,4 @@ The tests ran in the clean-clone `pnpm verify`. Results are in `M6-report.md`; t
   - Fix: account owner action.
 - **Docker is not a hostile-code boundary.** A VM boundary is needed before running untrusted third-party code (ADR-011 caveat in SAD).
 - **The demo uses a personal access token** shared by the operator (`SHARED_SECRET_REFS`). Multi-tenant installs must provision per-tenant tokens under `env:T_<tenant>_…` (ADR-0028), or use a GitHub App. A GitHub App is not implemented.
-- **Tarball extraction:** a symlink-then-write attack through extraction is mitigated by tar's default behaviour. This is not separately tested (threat model, "Open" note).
+- **Repositories that contain symbolic or hard links cannot be worked on.** The sandbox refuses such archives before extracting them (`workspace.test.ts`), which closes the symlink-then-write path.

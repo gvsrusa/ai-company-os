@@ -37,6 +37,6 @@
 
 ## Known limits
 
-- **No idempotency keys on the M5 POST routes.** A retried request can create a duplicate proposal or request. Each duplicate is visible and audited (ADR-0026).
+- **Credential issuance is not idempotency-keyed.** Storing a replayable response would mean storing the one-time secret. A retry issues a second credential, which is visible and can be revoked. The other create routes honour `Idempotency-Key` (added after the M6 review, tested in `reuse.api.test.ts`).
 - **No project-level membership model.** "Consumer side" is defined as the requester or anyone who did not act for the provider.
 - **The diff rules are structural.** Semantic changes, such as different meaning for the same field, are not detected. The UI never presents "compatible" as "safe".

@@ -45,7 +45,7 @@
 ## Consequences
 
 - The dev environment needs `SERVICE_TOKEN_SIGNING_KEY` (PKCS#8 P-256 PEM). Without it, token issuance returns `not_ready`, and the other reuse features keep working.
-- The M5 POST routes are not idempotency-keyed. Retries can duplicate proposals or requests. Every duplicate is visible and has its own audit trail.
+- The create routes (access requests, change proposals, capability requests) honour `Idempotency-Key`. Credential issuance deliberately does not, because a replay would have to store the one-time secret.
 
 ## Verification
 

@@ -71,14 +71,14 @@ Run from a fresh `git clone` with `docker compose down -v`, so Postgres, Keycloa
 | Step                                                                          | Result                                                                                                                                                        |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Format, lint, package boundaries, typecheck, builds                           | pass                                                                                                                                                          |
-| Unit                                                                          | 347 passed                                                                                                                                                    |
-| DB-backed: migrations, security, integration, contracts                       | 226 passed, 3 skipped. The skips are the "service unreachable" variants, which run only when Ollama or GitHub is absent; the real-service suites ran instead. |
-| Browser and axe (production builds, real worker, real models, real GitHub PR) | 7 passed, 3.5 min                                                                                                                                             |
+| Unit                                                                          | 349 passed                                                                                                                                                    |
+| DB-backed: migrations, security, integration, contracts                       | 227 passed, 3 skipped. The skips are the "service unreachable" variants, which run only when Ollama or GitHub is absent; the real-service suites ran instead. |
+| Browser and axe (production builds, real worker, real models, real GitHub PR) | 7 passed, 2.1 min                                                                                                                                             |
 | Persistence across restart; database failure drill; backup/restore drill      | pass                                                                                                                                                          |
-| Dependency audit (gate: high/critical)                                        | pass. 1 moderate: `minimatch` via ESLint, dev only.                                                                                                           |
-| Secret scan                                                                   | All 25 commits scanned, no leaks. See the note below.                                                                                                         |
+| Dependency audit (gate: high/critical)                                        | pass. No known vulnerabilities (`minimatch` pinned to 11.0.4 under ESLint for GHSA-g3hv-75wg-m249).                                                           |
+| Secret scan                                                                   | 27 commits, no leaks, no scan errors                                                                                                                          |
 
-**Gate defect found during this run:** gitleaks scanned only part of the history and still printed "no leaks found". Docker Desktop's bind mount refused some loose git objects. The gate now scans a packed `--mirror` clone and fails on any gitleaks error. The standalone gate run scanned all 25 commits with no errors.
+**Secret scan:** 27 commits scanned with no errors and no leaks. An earlier run exposed a gate defect. Gitleaks scanned only part of the history, because Docker Desktop's bind mount refused some loose git objects, and it still printed "no leaks found". The gate now scans a packed `--mirror` clone and fails on any gitleaks error.
 
 ## Blockers and open items
 
