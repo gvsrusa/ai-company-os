@@ -28,3 +28,14 @@ Security-definer code must be reviewed like auth code.
 ## Re-evaluation trigger
 
 Introduction of service principals (M3).
+
+## Amendment 2026-11-17 (independent security review)
+
+- Runtime RLS policies now require `auth.is_active_member()` in addition to the tenant id, so a
+  mis-set `app.tenant_id` alone exposes nothing (review finding M1).
+- Tenants and memberships are created only through `auth.create_tenant(slug, name)`, which
+  inserts the tenant and the caller's active owner membership; `app_runtime` has no INSERT on
+  either table. The owner role gets narrow bootstrap INSERT policies only.
+- Default privileges for `aicos_owner` revoke EXECUTE on new functions from PUBLIC (finding M2).
+- Audit inserts must name the verified caller as `actor_id` (finding L2).
+- `search_path` is `pg_catalog, pg_temp` on every SECURITY DEFINER function.

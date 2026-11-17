@@ -1,0 +1,9 @@
+# Secret scanning (M1-18). Default rules plus a narrow allowlist for values that are
+# deliberately public DEV-ONLY/TEST-ONLY local-stack credentials (never valid elsewhere).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Local development and test credentials, labelled dev-only/test-only"
+regexes = ['''dev-only-[A-Za-z0-9!-]+''', '''test-only-[A-Za-z0-9-]+''']
+paths = ['''pnpm-lock\.yaml''', '''docs/design/m1-screens/.*\.png''']
