@@ -1,7 +1,7 @@
 # AI Company OS — Software Architecture Document
 
 **SAD version:** 0.2 (cross-team capability evolution architecture)  
-**Source PRD:** [AI Company OS PRD v0.3](https://chatgpt.com/library?file_id=libfile_c71c86dd1bd08191a0e889f90ace52fd&account_id=personal)  
+**Source PRD:** [AI Company OS PRD v0.3](../product/PRD.md)  
 **Date:** 15 November 2026  
 **Status:** Proposed; no component described here is claimed to have been implemented or verified.  
 **Primary audience:** Founder, product, design, platform engineering, security, QA, and future maintainers.
