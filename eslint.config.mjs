@@ -35,6 +35,11 @@ export default tseslint.config(
     },
   },
   {
+    // Tests assert on rows they just created; a failed assertion is the desired outcome.
+    files: ['tests/**', '**/*.test.ts', '**/*.spec.ts'],
+    rules: { '@typescript-eslint/no-non-null-assertion': 'off' },
+  },
+  {
     files: ['packages/domain/src/**'],
     rules: boundary([
       { group: '@aicos/*', message: 'domain must not depend on other packages (SAD §17.1).' },

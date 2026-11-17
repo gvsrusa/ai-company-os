@@ -16,7 +16,7 @@ export default async function setup(): Promise<() => Promise<void>> {
     for (const { datname } of stale.rows)
       await c.query(`DROP DATABASE IF EXISTS ${datname} WITH (FORCE)`);
   } catch (err) {
-    throw new Error(`PostgreSQL unavailable. Run \`pnpm infra:up\` first. (${String(err)})`);
+    throw new Error('PostgreSQL unavailable. Run `pnpm infra:up` first.', { cause: err });
   } finally {
     await c.end().catch(() => undefined);
   }
