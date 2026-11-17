@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { temporalTlsFromEnv } from '@aicos/integrations';
-import { workerPoolsEnabled } from '@aicos/domain';
+import { allowLoopbackIntegrationTargets, workerPoolsEnabled } from '@aicos/domain';
 
 const url = z.url();
 const EnvSchema = z.object({
@@ -52,6 +52,12 @@ const EnvSchema = z.object({
    * outside production, refused in production.
    */
   ALLOW_LOOPBACK_MODEL_ENDPOINTS: z.enum(['true', 'false']).optional(),
+  /**
+   * Whether integrations (connections an owner marked allowPrivateNetwork, event subscription
+   * targets) may reach loopback/private addresses (ADR-0036). Unset: on only when the raw
+   * NODE_ENV is development or test.
+   */
+  ALLOW_LOOPBACK_INTEGRATION_TARGETS: z.enum(['true', 'false']).optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   /** Origins allowed to call the API from a browser. Empty = none (BFF calls server-to-server). */
   CORS_ORIGINS: z
@@ -71,6 +77,8 @@ export type Env = z.infer<typeof EnvSchema> & {
    * default ('development') must not turn pools on for a deployment that left NODE_ENV unset.
    */
   POOLS_ENABLED: boolean;
+  /** ALLOW_LOOPBACK_INTEGRATION_TARGETS decided from the raw environment (ADR-0036). */
+  LOOPBACK_INTEGRATIONS: boolean;
 };
 
 /**
@@ -87,7 +95,11 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     }
     try {
       temporalTlsFromEnv(r.data);
-      return { ...r.data, POOLS_ENABLED: workerPoolsEnabled(source) };
+      return {
+        ...r.data,
+        POOLS_ENABLED: workerPoolsEnabled(source),
+        LOOPBACK_INTEGRATIONS: allowLoopbackIntegrationTargets(source),
+      };
     } catch (e) {
       throw new Error(`Invalid configuration:\n  ${(e as Error).message}`, { cause: e });
     }

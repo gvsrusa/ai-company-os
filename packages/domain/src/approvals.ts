@@ -5,7 +5,12 @@
  * execute are listed here so the worker, the API and the tool catalog agree on them; the API
  * holds the executor for each.
  */
-export const APPROVAL_ACTIONS = ['pull_request.merge'] as const;
+export const APPROVAL_ACTIONS = [
+  'pull_request.merge',
+  'http.write',
+  'mcp.call',
+  'data.export',
+] as const;
 export type ApprovalActionName = (typeof APPROVAL_ACTIONS)[number];
 export const isApprovalAction = (v: unknown): v is ApprovalActionName =>
   typeof v === 'string' && (APPROVAL_ACTIONS as readonly string[]).includes(v);

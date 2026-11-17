@@ -793,10 +793,18 @@ describe('heartbeat rate limits', () => {
   });
 
   it('200 requests with a different well-formed fake token each are cut off per address (429)', async () => {
-    const codes: number[] = [];
-    for (let i = 0; i < 200; i += 1) codes.push((await beat(limited, fake())).status);
-    expect(codes.slice(0, 100).every((c) => c === 401)).toBe(true);
-    expect(codes.slice(-40).every((c) => c === 429)).toBe(true);
-    expect(codes.filter((c) => c === 429).length).toBeGreaterThanOrEqual(200 - 150 + 4);
+    // A fresh API instance: its limiter buckets start empty, whatever earlier tests sent.
+    const fresh = await startApi(db, {
+      taskQueue,
+      env: { POOL_HEARTBEAT_IP_LIMIT_PER_MIN: '150', POOL_HEARTBEAT_LIMIT_PER_MIN: '3' },
+    });
+    try {
+      const codes: number[] = [];
+      for (let i = 0; i < 200; i += 1) codes.push((await beat(fresh, fake())).status);
+      expect(codes.slice(0, 150).every((c) => c === 401)).toBe(true);
+      expect(codes.slice(150).every((c) => c === 429)).toBe(true);
+    } finally {
+      await fresh.close();
+    }
   }, 60_000);
 });

@@ -62,13 +62,20 @@ export async function startTestWorker(
   db: TestDatabase,
   taskQueue: string,
   modelFor: ModelRegistry,
+  opts: { loopbackIntegrations?: boolean } = {},
 ): Promise<TestWorker> {
   const wdb = createDb(pgUrl('aicos_worker', db.name), { max: 4 });
   const { worker, connection } = await createWorker({
     address: process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
     namespace: 'aicos',
     taskQueue,
-    deps: { db: wdb, envelopeKey: TEST_ENVELOPE_KEY, modelFor, log: pino({ level: 'silent' }) },
+    deps: {
+      db: wdb,
+      envelopeKey: TEST_ENVELOPE_KEY,
+      modelFor,
+      log: pino({ level: 'silent' }),
+      loopbackIntegrations: opts.loopbackIntegrations ?? true,
+    },
   });
   const running = worker.run();
   return {

@@ -94,6 +94,14 @@ import {
   Connection,
   ConnectionCreate,
   ConnectionList,
+  ConnectionQuery,
+  ConnectionQueryResult,
+  ConnectionToolPolicy,
+  DataExportRequest,
+  EventDeliveryList,
+  EventSubscription,
+  EventSubscriptionCreate,
+  EventSubscriptionList,
   DesignBrief,
   DesignBriefCreate,
   DesignBriefDetail,
@@ -240,6 +248,14 @@ export const API_ROUTES = [
   ['post', '/v1/companies/:companyId/connections'],
   ['get', '/v1/companies/:companyId/connections'],
   ['post', '/v1/connections/:connectionId/verify'],
+  ['post', '/v1/connections/:connectionId/revoke'],
+  ['put', '/v1/connections/:connectionId/tool-policy'],
+  ['post', '/v1/connections/:connectionId/query'],
+  ['post', '/v1/connections/:connectionId/exports'],
+  ['post', '/v1/companies/:companyId/event-subscriptions'],
+  ['get', '/v1/companies/:companyId/event-subscriptions'],
+  ['post', '/v1/event-subscriptions/:subscriptionId/revoke'],
+  ['get', '/v1/event-subscriptions/:subscriptionId/deliveries'],
   ['post', '/v1/repositories/:repositoryId/verify'],
   ['post', '/v1/pull-requests/:pullRequestId/refresh'],
   ['get', '/v1/tasks/:taskId/evidence'],
@@ -360,6 +376,27 @@ const tenantPatch = (path: Record<string, z.ZodType>, body: z.ZodType, schema: z
       '200': { description: 'Updated', headers: etag, ...json(schema) },
       ...errors,
       '409': problem('Conflict (cycle, terminal state or illegal transition)'),
+      '412': problem('Stale version'),
+      '428': problem('If-Match required'),
+    },
+  });
+
+/** A versioned state change with no body fields beyond the optional body: If-Match required. */
+const tenantIfMatch = (
+  path: Record<string, z.ZodType>,
+  body: z.ZodType | null,
+  schema: z.ZodType,
+) =>
+  op({
+    requestParams: {
+      path: z.object(path),
+      header: tenantHeader.extend({ 'if-match': z.string() }),
+    },
+    ...(body ? { requestBody: json(body) } : {}),
+    responses: {
+      '200': { description: 'Updated', headers: etag, ...json(schema) },
+      ...errors,
+      '409': problem('Conflict (terminal state or wrong kind)'),
       '412': problem('Stale version'),
       '428': problem('If-Match required'),
     },
@@ -723,6 +760,28 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/connections/{connectionId}/verify': {
         post: tenantPost({ connectionId: Uuid }, null, Connection),
+      },
+      '/v1/connections/{connectionId}/revoke': {
+        post: tenantIfMatch({ connectionId: Uuid }, null, Connection),
+      },
+      '/v1/connections/{connectionId}/tool-policy': {
+        put: tenantIfMatch({ connectionId: Uuid }, ConnectionToolPolicy, Connection),
+      },
+      '/v1/connections/{connectionId}/query': {
+        post: tenantPost({ connectionId: Uuid }, ConnectionQuery, ConnectionQueryResult),
+      },
+      '/v1/connections/{connectionId}/exports': {
+        post: tenantCreate({ connectionId: Uuid }, DataExportRequest, ApprovalRequest),
+      },
+      '/v1/companies/{companyId}/event-subscriptions': {
+        post: tenantCreate({ companyId: Uuid }, EventSubscriptionCreate, EventSubscription),
+        get: tenantGet({ companyId: Uuid }, EventSubscriptionList),
+      },
+      '/v1/event-subscriptions/{subscriptionId}/revoke': {
+        post: tenantIfMatch({ subscriptionId: Uuid }, null, EventSubscription),
+      },
+      '/v1/event-subscriptions/{subscriptionId}/deliveries': {
+        get: tenantGet({ subscriptionId: Uuid }, EventDeliveryList),
       },
       '/v1/repositories/{repositoryId}/verify': {
         post: tenantPost({ repositoryId: Uuid }, RepositoryVerify, Repository),

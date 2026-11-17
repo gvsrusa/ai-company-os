@@ -42,9 +42,11 @@ export class EngineeringController {
   ) {}
 
   private ctx(req: AppRequest): Ctx {
+    const tenant = requireTenant(req);
     return {
-      scope: { userId: requireActor(req).userId, tenantId: requireTenant(req).tenantId },
+      scope: { userId: requireActor(req).userId, tenantId: tenant.tenantId },
       correlationId: req.correlationId,
+      role: tenant.role,
     };
   }
 
@@ -124,10 +126,20 @@ export class EngineeringController {
   @Get('artifacts/:artifactId')
   @RequireAction('project.read')
   async artifact(@Req() req: AppRequest, @Res() res: Response, @Param('artifactId') id: string) {
-    const a = await this.eng.artifact(this.ctx(req).scope, uuidParam('artifactId', id));
+    const ctx = this.ctx(req);
+    const a = await this.eng.artifact(ctx.scope, uuidParam('artifactId', id));
+    // Approved data exports hold external data: owners and admins only (same 404 otherwise).
+    const exportFile = a.kind === 'data_export';
+    if (exportFile && ctx.role !== 'owner' && ctx.role !== 'admin')
+      throw new DomainError('not_found', 'The requested resource was not found.');
     res.status(200).set({
-      'Content-Type': a.content_type === 'image/png' ? 'image/png' : 'text/plain; charset=utf-8',
-      'Content-Disposition': 'inline',
+      'Content-Type':
+        a.content_type === 'image/png'
+          ? 'image/png'
+          : exportFile
+            ? 'text/csv; charset=utf-8'
+            : 'text/plain; charset=utf-8',
+      'Content-Disposition': exportFile ? `attachment; filename="export-${id}.csv"` : 'inline',
       'Content-Security-Policy': "default-src 'none'; sandbox",
       'Cache-Control': 'private, max-age=31536000, immutable',
       ETag: `"${a.sha256}"`,

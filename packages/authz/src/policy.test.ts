@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { ROLES, type Role } from '@aicos/domain';
-import { ACTIONS, can, type Action } from './policy.js';
+import { isRole, ROLES, type PrincipalRole, type Role } from '@aicos/domain';
+import { ACTIONS, can, SERVICE_ACTIONS, type Action } from './policy.js';
 
-const expected: Record<Role, Action[]> = {
-  owner: [...ACTIONS],
-  admin: [...ACTIONS],
+const people = ACTIONS.filter((a) => !(SERVICE_ACTIONS as readonly string[]).includes(a));
+const expected: Record<PrincipalRole, Action[]> = {
+  owner: people,
+  admin: people,
   member: [
     'tenant.read',
     'company.read',
@@ -37,10 +38,11 @@ const expected: Record<Role, Action[]> = {
     'audit.read',
     'approval.read',
   ],
+  service: ['events.relay', 'integration.reconcile', 'knowledge.ingest'],
 };
 
 describe('role matrix', () => {
-  for (const role of ROLES) {
+  for (const role of [...ROLES, 'service' as const]) {
     for (const action of ACTIONS) {
       const allowed = expected[role].includes(action);
       it(`${role} ${allowed ? 'may' : 'may not'} ${action}`, () => {
@@ -48,6 +50,12 @@ describe('role matrix', () => {
       });
     }
   }
+  it('no person role holds a service-only action, and service holds nothing else', () => {
+    for (const role of ROLES) for (const a of SERVICE_ACTIONS) expect(can(role, a)).toBe(false);
+    expect(ACTIONS.filter((a) => can('service', a))).toEqual([...SERVICE_ACTIONS]);
+    // The tenant guard admits people's roles only: a service membership never reaches a route.
+    expect(isRole('service')).toBe(false);
+  });
   it('denies unknown roles at runtime', () => {
     expect(can('ceo' as Role, 'company.read')).toBe(false);
   });

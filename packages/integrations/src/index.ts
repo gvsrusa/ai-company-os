@@ -3,3 +3,8 @@ export * from './repository-service.js';
 export * from './github.js';
 export * from './webhooks.js';
 export * from './temporal-tls.js';
+export * from './net.js';
+export * from './http.js';
+export * from './mcp.js';
+export * from './events.js';
+export * from './postgres-readonly.js';

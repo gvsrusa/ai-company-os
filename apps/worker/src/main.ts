@@ -4,6 +4,7 @@ import { createDb } from '@aicos/database';
 import { loadWorkerEnv } from './env.js';
 import { modelRegistry } from './models.js';
 import { createWorker } from './worker.js';
+import { createOutboxRelay } from './relay.js';
 
 const env = loadWorkerEnv();
 const log = pino({ level: env.LOG_LEVEL });
@@ -24,8 +25,26 @@ const { worker, connection } = await createWorker({
     }),
     log,
     poolsEnabled: env.WORKER_POOLS_ENABLED,
+    loopbackIntegrations: env.ALLOW_LOOPBACK_INTEGRATION_TARGETS,
   },
 });
+
+// Outbox relay (ADR-0036): only when this worker is given an app_runtime connection for it.
+const relayDb = env.RELAY_DATABASE_URL
+  ? createDb(env.RELAY_DATABASE_URL, {
+      max: 4,
+      onIdleError: (e) => log.warn({ err: e }, 'relay database connection dropped while idle'),
+    })
+  : null;
+const relay = relayDb
+  ? createOutboxRelay({
+      db: relayDb,
+      log,
+      loopbackTargets: env.ALLOW_LOOPBACK_INTEGRATION_TARGETS,
+      intervalMs: env.RELAY_INTERVAL_MS,
+    }).start()
+  : null;
+if (!relay) log.info('outbox relay disabled (RELAY_DATABASE_URL is not set)');
 
 // Liveness for orchestrators and local tooling: 200 only while the worker is polling.
 const health = createServer((req, res) => {
@@ -46,6 +65,8 @@ log.info(
 process.on('SIGTERM', () => worker.shutdown());
 process.on('SIGINT', () => worker.shutdown());
 await worker.run();
+await relay?.stop();
+await relayDb?.destroy();
 health.close();
 await connection.close();
 await db.destroy();

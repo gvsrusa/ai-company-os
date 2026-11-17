@@ -4,6 +4,8 @@ import type { DB } from '@aicos/database';
 export interface ChangeRecord {
   tenantId: string;
   actorId: string;
+  /** `service` for the tenant's service principal (withServiceTx); default `human`. */
+  actorType?: 'human' | 'service';
   correlationId: string;
   action: string;
   resourceType: string;
@@ -22,7 +24,7 @@ export async function recordChange(trx: Transaction<DB>, c: ChangeRecord): Promi
     .insertInto('audit_events')
     .values({
       tenant_id: c.tenantId,
-      actor_type: 'human',
+      actor_type: c.actorType ?? 'human',
       actor_id: c.actorId,
       action: c.action,
       resource_type: c.resourceType,

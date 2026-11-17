@@ -1,4 +1,4 @@
-import type { Role } from '@aicos/domain';
+import type { PrincipalRole } from '@aicos/domain';
 
 export const ACTIONS = [
   'tenant.read',
@@ -42,19 +42,37 @@ export const ACTIONS = [
    * (minimum approver role) and separation of duties are enforced on the record itself.
    */
   'approval.decide',
+  /** Run a company's read-only database connector query (INT-007). */
+  'integration.query',
+  // ---- background actions of the per-tenant service principal only (ADR-0036)
+  /** Deliver outbox events to event subscriptions (INT-012). */
+  'events.relay',
+  /** Reconcile integration state without a person (INT-011, Task 9). */
+  'integration.reconcile',
+  /** Ingest knowledge automatically (KNW, Task 9). */
+  'knowledge.ingest',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
+
+/** Actions only the service principal performs; no person's role includes them. */
+export const SERVICE_ACTIONS = [
+  'events.relay',
+  'integration.reconcile',
+  'knowledge.ingest',
+] as const;
+const PEOPLE_ACTIONS = ACTIONS.filter((a) => !(SERVICE_ACTIONS as readonly string[]).includes(a));
 
 /**
  * Role matrix. Deny by default: anything not listed is refused.
  * owner/admin: everything, including agent identities and the execution policy.
  * member: read, register catalog entries, plan objectives/projects, create/review tasks, start runs.
  * auditor: read-only.
+ * service: the per-tenant service principal (ADR-0036), only SERVICE_ACTIONS.
  * Job titles grant nothing (SAD §5.2); only the verified tenant membership role is evaluated.
  */
-const MATRIX: Readonly<Record<Role, ReadonlySet<Action>>> = {
-  owner: new Set(ACTIONS),
-  admin: new Set(ACTIONS),
+const MATRIX: Readonly<Record<PrincipalRole, ReadonlySet<Action>>> = {
+  owner: new Set(PEOPLE_ACTIONS),
+  admin: new Set(PEOPLE_ACTIONS),
   member: new Set<Action>([
     'tenant.read',
     'company.read',
@@ -87,8 +105,10 @@ const MATRIX: Readonly<Record<Role, ReadonlySet<Action>>> = {
     'audit.read',
     'approval.read',
   ]),
+  /** The service principal: background work only, nothing a person does. */
+  service: new Set<Action>(SERVICE_ACTIONS),
 };
 
-export function can(role: Role, action: Action): boolean {
+export function can(role: PrincipalRole, action: Action): boolean {
   return MATRIX[role]?.has(action) ?? false;
 }

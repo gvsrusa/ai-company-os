@@ -2,13 +2,7 @@ import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
-import type {
-  Connection,
-  ConnectionCreate,
-  EvidenceItem,
-  PullRequest,
-  TaskEvidence,
-} from '@aicos/contracts';
+import type { ConnectionCreate, EvidenceItem, PullRequest, TaskEvidence } from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
 import {
   GitHubRepositoryService,
@@ -21,13 +15,15 @@ import {
   verifyGitHubSignature,
 } from '@aicos/integrations';
 import {
+  isUniqueViolation,
   withTenantTx,
-  type ConnectionsTable,
   type DB as Schema,
   type PullRequestsTable,
   type TenantScope,
 } from '@aicos/database';
-import { DB, GITHUB_CLIENT } from '../tokens.js';
+import { DB, ENV, GITHUB_CLIENT } from '../tokens.js';
+import type { Env } from '../config/env.js';
+import { toConnection, verifyIntegration, type VerifyUpdate } from '../integrations/connectors.js';
 import { recordChange } from '../audit/record.js';
 import { toRepository } from '../catalog/catalog.mappers.js';
 import { DesignService } from '../design/design.service.js';
@@ -39,25 +35,11 @@ type In<T extends z.ZodType> = z.infer<T>;
 export interface Ctx {
   scope: TenantScope;
   correlationId: string;
+  /** The caller's tenant role, where a rule depends on it (owner-only settings). */
+  role?: string;
 }
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 const iso = (d: Date) => d.toISOString();
-
-const toConnection = (c: Selectable<ConnectionsTable>): In<typeof Connection> => ({
-  id: c.id,
-  companyId: c.company_id,
-  provider: c.provider,
-  displayName: c.display_name,
-  credentialRef: c.credential_ref,
-  webhookSecretRef: c.webhook_secret_ref,
-  status: c.status,
-  accountLogin: c.account_login,
-  capabilities: c.capabilities,
-  lastVerifiedAt: c.last_verified_at ? iso(c.last_verified_at) : null,
-  lastError: c.last_error,
-  version: c.version,
-  createdAt: iso(c.created_at),
-});
 
 const toPr = (p: Selectable<PullRequestsTable>): In<typeof PullRequest> => ({
   id: p.id,
@@ -120,6 +102,7 @@ export class EngineeringService {
     @Inject(RuntimeService) private readonly runtime: RuntimeService,
     @Inject(KnowledgeIngestService) private readonly ingest: KnowledgeIngestService,
     @Inject(GITHUB_CLIENT) private readonly githubClient: GitHubClientFactory,
+    @Inject(ENV) private readonly env: Env,
   ) {}
 
   private audit(
@@ -177,26 +160,67 @@ export class EngineeringService {
           })),
         },
       );
-    const c = await trx
-      .insertInto('connections')
-      .values({
-        tenant_id: ctx.scope.tenantId,
-        company_id: companyId,
-        provider: 'github',
-        display_name: input.displayName,
-        credential_ref: input.credentialRef,
-        webhook_secret_ref: input.webhookSecretRef,
-        created_by: ctx.scope.userId,
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
+    if (input.allowPrivateNetwork) {
+      // Reaching the platform's own network is an owner decision, and a deployment decision.
+      if (ctx.role !== 'owner')
+        throw new DomainError(
+          'forbidden',
+          'Only an owner can allow a connection to reach private networks.',
+        );
+      if (!this.env.LOOPBACK_INTEGRATIONS)
+        throw new DomainError(
+          'conflict',
+          'Private and loopback integration targets are disabled on this deployment (ALLOW_LOOPBACK_INTEGRATION_TARGETS).',
+        );
+    }
+    const target =
+      input.provider === 'http'
+        ? String(input.config.baseUrl)
+        : input.provider === 'mcp'
+          ? String(input.config.endpointUrl)
+          : null;
+    if (target && !target.startsWith('https://') && !input.allowPrivateNetwork)
+      throw new DomainError('validation_failed', 'Use https, or allow a private network target.', {
+        errors: [{ path: 'config', message: 'must be https unless allowPrivateNetwork is set' }],
+      });
+    let c;
+    try {
+      c = await trx
+        .insertInto('connections')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: companyId,
+          provider: input.provider,
+          display_name: input.displayName,
+          alias: input.alias ?? null,
+          credential_ref: input.credentialRef ?? null,
+          webhook_secret_ref: input.webhookSecretRef,
+          config: JSON.stringify(input.config),
+          allow_private_network: input.allowPrivateNetwork,
+          created_by: ctx.scope.userId,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    } catch (e) {
+      if (isUniqueViolation(e))
+        throw new DomainError(
+          'conflict',
+          `This company already has a connection named ${input.alias}.`,
+        );
+      throw e;
+    }
     await this.audit(
       trx,
       ctx,
       'connection.created',
       'connection',
       c.id,
-      { provider: 'github', credentialRef: c.credential_ref },
+      {
+        provider: c.provider,
+        alias: c.alias,
+        credentialRef: c.credential_ref,
+        allowPrivateNetwork: c.allow_private_network,
+      },
       'ConnectionCreated',
     );
     return toConnection(c);
@@ -231,6 +255,13 @@ export class EngineeringService {
       trx.selectFrom('connections').selectAll().where('id', '=', id).executeTakeFirst(),
     );
     if (!c) throw notFound();
+    if (c.status === 'revoked') throw new DomainError('conflict', 'This connection is revoked.');
+    if (c.provider !== 'github') {
+      const result = await verifyIntegration(c, ctx.scope.tenantId, this.env.LOOPBACK_INTEGRATIONS);
+      return this.recordVerification(ctx, id, result);
+    }
+    if (!c.credential_ref) throw new DomainError('conflict', 'The connection has no credential.');
+    const credentialRef = c.credential_ref;
     let update: Partial<{
       status: 'active' | 'failed';
       account_login: string | null;
@@ -239,7 +270,7 @@ export class EngineeringService {
       last_error: string | null;
     }>;
     try {
-      const { gh, token } = github(c.credential_ref, ctx.scope.tenantId, this.githubClient);
+      const { gh, token } = github(credentialRef, ctx.scope.tenantId, this.githubClient);
       try {
         const me = await gh.whoAmI();
         update = {
@@ -265,13 +296,19 @@ export class EngineeringService {
         update = { status: 'failed', last_error: e.detail.slice(0, 500) };
       else throw e;
     }
+    return this.recordVerification(ctx, id, update);
+  }
+
+  private recordVerification(ctx: Ctx, id: string, update: VerifyUpdate) {
     return withTenantTx(this.db, ctx.scope, async (trx) => {
       const row = await trx
         .updateTable('connections')
         .set(update)
         .where('id', '=', id)
+        .where('status', '<>', 'revoked')
         .returningAll()
-        .executeTakeFirstOrThrow();
+        .executeTakeFirst();
+      if (!row) throw new DomainError('conflict', 'This connection was revoked meanwhile.');
       await this.audit(
         trx,
         ctx,
@@ -288,7 +325,7 @@ export class EngineeringService {
   // ------------------------------------------------------------------ repositories (LIF-002)
   /** Reconciles a registered repository with GitHub: verified, unreachable — never assumed. */
   async verifyRepository(ctx: Ctx, repositoryId: string, connectionId: string) {
-    const { repo, conn } = await withTenantTx(this.db, ctx.scope, async (trx) => {
+    const { repo, credentialRef } = await withTenantTx(this.db, ctx.scope, async (trx) => {
       const repo = await trx
         .selectFrom('repositories')
         .selectAll()
@@ -302,9 +339,11 @@ export class EngineeringService {
       if (!repo || !conn || conn.company_id !== repo.company_id) throw notFound();
       if (conn.status !== 'active')
         throw new DomainError('conflict', 'Verify the connection before using it.');
-      return { repo, conn };
+      if (conn.provider !== 'github' || !conn.credential_ref)
+        throw new DomainError('conflict', 'Repositories are verified through a GitHub connection.');
+      return { repo, conn, credentialRef: conn.credential_ref };
     });
-    const { gh, token } = github(conn.credential_ref, ctx.scope.tenantId, this.githubClient);
+    const { gh, token } = github(credentialRef, ctx.scope.tenantId, this.githubClient);
     let info: Awaited<ReturnType<typeof gh.getRepository>> | undefined;
     let status: 'verified' | 'unreachable' = 'verified';
     try {
@@ -349,7 +388,7 @@ export class EngineeringService {
   // ------------------------------------------------------------------ pull requests (INT-002)
   /** Re-reads authoritative PR and check state from GitHub (SAD §12.2 step 5). */
   async refreshPullRequest(ctx: Ctx, id: string) {
-    const { pr, repo, conn } = await withTenantTx(this.db, ctx.scope, async (trx) => {
+    const { pr, repo, credentialRef } = await withTenantTx(this.db, ctx.scope, async (trx) => {
       const pr = await trx
         .selectFrom('pull_requests')
         .selectAll()
@@ -368,10 +407,11 @@ export class EngineeringService {
             .where('id', '=', repo.connection_id)
             .executeTakeFirst()
         : undefined;
-      if (!conn) throw new DomainError('conflict', 'The repository has no active connection.');
-      return { pr, repo, conn };
+      if (!conn?.credential_ref || conn.provider !== 'github')
+        throw new DomainError('conflict', 'The repository has no active connection.');
+      return { pr, repo, credentialRef: conn.credential_ref };
     });
-    const { gh, token } = github(conn.credential_ref, ctx.scope.tenantId, this.githubClient);
+    const { gh, token } = github(credentialRef, ctx.scope.tenantId, this.githubClient);
     const live = await gh
       .getPullRequest(repo.owner_name, repo.repo_name, pr.number)
       .catch((e: unknown) => providerError(e, token));

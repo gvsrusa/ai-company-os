@@ -1,9 +1,10 @@
 import type { ColumnType, Generated } from 'kysely';
 import type {
   CompanyStatus,
+  ConnectionProvider,
   MembershipState,
+  PrincipalRole,
   ProjectStatus,
-  Role,
   RunOutcome,
   RunState,
   TaskState,
@@ -22,7 +23,7 @@ export interface TenantsTable {
 export interface MembershipsTable {
   tenant_id: string;
   user_id: string;
-  role: Role;
+  role: PrincipalRole;
   state: Generated<MembershipState>;
   joined_at: CreatedAt;
 }
@@ -75,6 +76,11 @@ export interface OutboxEventsTable {
   payload: Json;
   created_at: CreatedAt;
   published_at: Date | null;
+  /** Derived from the aggregate by a trigger (0017); null for tenant-level events. */
+  company_id: ColumnType<string | null, never, never>;
+  next_attempt_at: ColumnType<Date, never, Date>;
+  claim_token: ColumnType<string | null, never, string | null>;
+  claimed_until: ColumnType<Date | null, never, Date | null>;
 }
 
 export interface IdempotencyKeysTable {
@@ -432,10 +438,18 @@ export interface ConnectionsTable {
   id: Generated<string>;
   tenant_id: string;
   company_id: string;
-  provider: 'github';
+  provider: ConnectionProvider;
   display_name: string;
-  credential_ref: string;
+  credential_ref: string | null;
   webhook_secret_ref: string | null;
+  alias: string | null;
+  config: ColumnType<Record<string, unknown>, string | undefined, never>;
+  allow_private_network: ColumnType<boolean, boolean | undefined, never>;
+  /** MCP tools discovered on verify: [{ name, description, inputSchema }]. */
+  discovered_tools: ColumnType<DiscoveredTool[], string | undefined, string>;
+  read_only_tools: ColumnType<string[], string[] | undefined, string[]>;
+  revoked_at: Date | null;
+  revoked_by: string | null;
   status: Generated<'pending' | 'active' | 'failed' | 'revoked'>;
   account_login: string | null;
   capabilities: ColumnType<string[], string[] | undefined, string[]>;
@@ -445,6 +459,44 @@ export interface ConnectionsTable {
   created_by: string;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
+}
+
+export interface DiscoveredTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface EventSubscriptionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  name: string;
+  event_types: string[];
+  target_url: string;
+  secret_ref: string;
+  status: Generated<'active' | 'revoked'>;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+  revoked_at: Date | null;
+  revoked_by: string | null;
+}
+
+export interface EventDeliveriesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  subscription_id: string;
+  event_id: string;
+  event_type: string;
+  attempt: number;
+  outcome: 'delivered' | 'failed' | 'dead_lettered';
+  response_status: number | null;
+  error: string | null;
+  duration_ms: number;
+  attempted_at: ColumnType<Date, Date | undefined, never>;
 }
 
 export interface ModelEndpointsTable {
@@ -498,8 +550,12 @@ export interface ArtifactsTable {
   id: Generated<string>;
   tenant_id: string;
   company_id: string;
-  kind: 'screenshot' | 'test_log' | 'diff' | 'file_content' | 'prototype';
-  content_type: 'image/png' | 'text/plain; charset=utf-8' | 'text/html; charset=utf-8';
+  kind: 'screenshot' | 'test_log' | 'diff' | 'file_content' | 'prototype' | 'data_export';
+  content_type:
+    | 'image/png'
+    | 'text/plain; charset=utf-8'
+    | 'text/html; charset=utf-8'
+    | 'text/csv; charset=utf-8';
   sha256: string;
   size_bytes: number;
   bytes: Buffer;
@@ -1025,4 +1081,6 @@ export interface DB {
   model_endpoints: ModelEndpointsTable;
   model_call_stats: ModelCallStatsTable;
   worker_pools: WorkerPoolsTable;
+  event_subscriptions: EventSubscriptionsTable;
+  event_deliveries: EventDeliveriesTable;
 }

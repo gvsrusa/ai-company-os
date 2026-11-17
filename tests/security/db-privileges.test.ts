@@ -81,9 +81,20 @@ describe('least privilege for app_runtime (SEC-002, SAD §7 follow-up 4)', () =>
     const r = await db.su.query(`SELECT has_schema_privilege('public', 'public', 'CREATE') AS c`);
     expect(r.rows[0].c).toBe(false);
   });
-  it('cannot read outbox events (write-only for the runtime)', async () => {
+  it('a person cannot read or advance outbox events; only the service principal relays (ADR-0036)', async () => {
+    await db.su.query(
+      `INSERT INTO outbox_events (tenant_id, event_type, aggregate_type, aggregate_id, aggregate_version, payload) VALUES ($1,'X','tenant',$1,1,'{}')`,
+      [a.tenantId],
+    );
     await asRuntime(db.runtimeUrl, { userId: a.userId, tenantId: a.tenantId }, async (c) => {
-      expect(await code(c.query(`SELECT * FROM outbox_events`))).toBe('42501');
+      expect((await c.query(`SELECT * FROM outbox_events`)).rows).toEqual([]);
+      expect((await c.query(`UPDATE outbox_events SET published_at = now()`)).rowCount).toBe(0);
+    });
+    await asRuntime(db.runtimeUrl, { userId: a.userId, tenantId: a.tenantId }, async (c) => {
+      expect(await code(c.query(`UPDATE outbox_events SET payload = '{}'`))).toBe('42501');
+    });
+    await asRuntime(db.runtimeUrl, { userId: a.userId, tenantId: a.tenantId }, async (c) => {
+      expect(await code(c.query(`DELETE FROM outbox_events`))).toBe('42501');
     });
   });
   it('cannot read the global users table directly', async () => {

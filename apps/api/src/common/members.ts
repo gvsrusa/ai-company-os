@@ -16,6 +16,8 @@ export async function assertActiveMember(
     .selectFrom('memberships')
     .select('state')
     .where('user_id', '=', userId)
+    // The service principal is not a person: it is never a manager, owner or reviewer.
+    .where('role', '<>', 'service')
     .executeTakeFirst();
   if (m?.state !== 'active')
     throw new DomainError('validation_failed', `${path} must be an active member of this tenant.`, {

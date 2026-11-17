@@ -274,17 +274,17 @@ describe('approval policies (ORG-005)', () => {
     const list = ApprovalPolicyList.parse(
       (await carol.get(`/v1/companies/${p.company}/approval-policies`, h).expect(200)).body,
     );
-    expect(list.items).toEqual([
-      {
-        action: 'pull_request.merge',
+    expect(list.items).toEqual(
+      ['pull_request.merge', 'http.write', 'mcp.call', 'data.export'].map((action) => ({
+        action,
         requiredApprovals: 1,
         approverRole: 'admin',
         expiresAfterHours: 72,
         version: 0,
         isDefault: true,
         updatedAt: null,
-      },
-    ]);
+      })),
+    );
     const rows = await db.su.query(`SELECT 1 FROM approval_policies`);
     expect(rows.rowCount).toBe(0);
     const path = `/v1/companies/${p.company}/approval-policies/pull_request.merge`;
@@ -293,7 +293,7 @@ describe('approval policies (ORG-005)', () => {
     await alice.put(path, body, h).expect(428);
     await alice.put(path, body, ifm(1)).expect(412);
     await alice
-      .put(`/v1/companies/${p.company}/approval-policies/data.export`, body, ifm(0))
+      .put(`/v1/companies/${p.company}/approval-policies/deploy.promote`, body, ifm(0))
       .expect(400);
     await alice.put(path, { ...body, requiredApprovals: 4 }, ifm(0)).expect(400);
     await alice.put(path, { ...body, extra: true }, ifm(0)).expect(400);

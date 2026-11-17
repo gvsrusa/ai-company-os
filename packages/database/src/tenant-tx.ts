@@ -75,3 +75,27 @@ export async function withRunTx<T>(
     return fn(trx);
   });
 }
+
+/**
+ * Transaction acting as the tenant's service principal (ADR-0036): background work with no
+ * person behind it (event relay, reconciliation, automatic ingestion). The principal is created
+ * on first use by a narrow definer function; it has no login and is audited as `service`.
+ * Callers must check the action against the authz matrix (`can('service', …)`) first.
+ */
+export async function withServiceTx<T>(
+  db: Kysely<DB>,
+  tenantId: string,
+  fn: (trx: Transaction<DB>, scope: TenantScope) => Promise<T>,
+): Promise<T> {
+  assertUuid('tenantId', tenantId);
+  return db.transaction().execute(async (trx) => {
+    const r = await sql<{
+      id: string;
+    }>`SELECT auth.service_principal(${tenantId}::uuid) AS id`.execute(trx);
+    const userId = r.rows[0]?.id;
+    if (!userId) throw new Error('service principal unavailable');
+    await sql`SELECT set_config('app.user_id', ${userId}, true),
+                     set_config('app.tenant_id', ${tenantId}, true)`.execute(trx);
+    return fn(trx, { userId, tenantId });
+  });
+}

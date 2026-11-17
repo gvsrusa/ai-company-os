@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { allowLoopbackModelEndpoints, workerPoolsEnabled } from '@aicos/domain';
+import {
+  allowLoopbackIntegrationTargets,
+  allowLoopbackModelEndpoints,
+  workerPoolsEnabled,
+} from '@aicos/domain';
 import { temporalTlsFromEnv, type TemporalTls } from '@aicos/integrations';
 
 const Schema = z.object({
@@ -9,6 +13,12 @@ const Schema = z.object({
   TEMPORAL_NAMESPACE: z.string().min(1).default('aicos'),
   TEMPORAL_TASK_QUEUE: z.string().min(1).default('agent-runs'),
   WORKER_ENVELOPE_KEY: z.string().min(32),
+  /**
+   * app_runtime connection for the outbox relay (ADR-0036). The relay acts only as each tenant's
+   * service principal under RLS. Unset: this worker does not relay events.
+   */
+  RELAY_DATABASE_URL: z.url().optional(),
+  RELAY_INTERVAL_MS: z.coerce.number().int().min(100).max(60000).default(2000),
   OLLAMA_URL: z.url().default('http://127.0.0.1:11434'),
   WORKER_HEALTH_PORT: z.coerce.number().int().min(1).max(65535).default(4002),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
@@ -18,6 +28,8 @@ export type WorkerEnv = z.infer<typeof Schema> & {
   ALLOW_LOOPBACK_MODEL_ENDPOINTS: boolean;
   /** WORKER_POOLS_ENABLED; default off in production (ADR-0035). */
   WORKER_POOLS_ENABLED: boolean;
+  /** ALLOW_LOOPBACK_INTEGRATION_TARGETS; default on only in development/test (ADR-0036). */
+  ALLOW_LOOPBACK_INTEGRATION_TARGETS: boolean;
   /** TEMPORAL_TLS* (ADR-0035); null = plain connection. */
   TEMPORAL_TLS: TemporalTls | null;
 };
@@ -36,9 +48,19 @@ export function loadWorkerEnv(source: Record<string, string | undefined> = proce
       'Invalid worker configuration: WORKER_DATABASE_URL must use the aicos_worker role',
     );
   }
+  if (
+    r.data.RELAY_DATABASE_URL &&
+    (r.data.RELAY_DATABASE_URL.includes('aicos_owner') ||
+      r.data.RELAY_DATABASE_URL.includes('aicos_worker'))
+  ) {
+    throw new Error(
+      'Invalid worker configuration: RELAY_DATABASE_URL must use the app_runtime role',
+    );
+  }
   try {
     return {
       ...r.data,
+      ALLOW_LOOPBACK_INTEGRATION_TARGETS: allowLoopbackIntegrationTargets(source),
       ALLOW_LOOPBACK_MODEL_ENDPOINTS: allowLoopbackModelEndpoints(source),
       WORKER_POOLS_ENABLED: workerPoolsEnabled(source),
       TEMPORAL_TLS: temporalTlsFromEnv(source),

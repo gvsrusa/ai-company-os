@@ -351,6 +351,9 @@ importers:
       '@aicos/agent-runtime':
         specifier: workspace:*
         version: link:../../packages/agent-runtime
+      '@aicos/authz':
+        specifier: workspace:*
+        version: link:../../packages/authz
       '@aicos/database':
         specifier: workspace:*
         version: link:../../packages/database
@@ -429,7 +432,18 @@ importers:
 
   packages/domain: {}
 
-  packages/integrations: {}
+  packages/integrations:
+    dependencies:
+      '@aicos/domain':
+        specifier: workspace:*
+        version: link:../domain
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
 
 packages:
 

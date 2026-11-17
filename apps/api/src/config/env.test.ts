@@ -31,6 +31,15 @@ describe('loadEnv (M1-05)', () => {
       loadEnv({ ...valid, NODE_ENV: 'test', WORKER_POOLS_ENABLED: 'false' }).POOLS_ENABLED,
     ).toBe(false);
   });
+  it('allows loopback integration targets by default only in development or test (ADR-0036)', () => {
+    expect(loadEnv(valid).LOOPBACK_INTEGRATIONS).toBe(false);
+    expect(loadEnv({ ...valid, NODE_ENV: 'test' }).LOOPBACK_INTEGRATIONS).toBe(true);
+    expect(loadEnv({ ...valid, NODE_ENV: 'production' }).LOOPBACK_INTEGRATIONS).toBe(false);
+    expect(
+      loadEnv({ ...valid, NODE_ENV: 'test', ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'false' })
+        .LOOPBACK_INTEGRATIONS,
+    ).toBe(false);
+  });
   it('names each missing key', () => {
     expect(() => loadEnv({})).toThrow(/DATABASE_URL[\s\S]*OIDC_ISSUER[\s\S]*CURSOR_HMAC_KEY/);
   });

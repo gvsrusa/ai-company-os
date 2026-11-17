@@ -10,6 +10,7 @@ import {
 } from '@aicos/domain';
 import type { DB as Schema, TenantScope } from '@aicos/database';
 import { parse } from '../common/validation.js';
+import { dataExport, httpWrite, mcpCall } from '../integrations/actions.js';
 import { github, type GitHubClientFactory } from '../engineering/engineering.service.js';
 
 type Trx = Transaction<Schema>;
@@ -35,6 +36,8 @@ export interface ExecutionDeps {
   ctx: ActionCtx;
   companyId: string;
   github: GitHubClientFactory;
+  /** ALLOW_LOOPBACK_INTEGRATION_TARGETS (ADR-0036). */
+  loopbackIntegrations: boolean;
 }
 
 /**
@@ -228,6 +231,9 @@ const pullRequestMerge: ApprovalActionDef = {
 /** The registry of gated actions the platform can execute (ADR-0033). */
 export const APPROVAL_REGISTRY: Readonly<Record<ApprovalActionName, ApprovalActionDef>> = {
   'pull_request.merge': pullRequestMerge,
+  'http.write': httpWrite,
+  'mcp.call': mcpCall,
+  'data.export': dataExport,
 };
 
 export function actionDef(action: string): ApprovalActionDef | undefined {

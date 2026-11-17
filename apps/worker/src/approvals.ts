@@ -57,19 +57,66 @@ export async function requestPullRequestMerge(
     headSha: pr.head_sha,
     baseBranch: pr.base_branch,
   };
-  const digest = `sha256:${createHash('sha256').update(canonicalJson(target)).digest('hex')}`;
+  const row = await recordApprovalRequest(trx, env, run, {
+    action: 'pull_request.merge',
+    target,
+    reason,
+    extra: { pullRequestId: pr.id },
+    duplicate: `an approval request to merge pull request #${number} at ${pr.head_sha.slice(0, 12)} is already open`,
+  });
+  return {
+    data: {
+      status: 'approval pending',
+      approvalRequestId: row.id,
+      pullRequest: { number: pr.number, headSha: pr.head_sha },
+      requiredApprovals: row.required_approvals,
+      expiresAt: row.expires_at.toISOString(),
+      note: 'Nothing was merged. People decide and execute the merge; continue with your task.',
+    },
+    event: { approvalRequestId: row.id, targetDigest: row.digest },
+  };
+}
+
+/**
+ * Records a pending approval request for a gated action of this run (its agent, its company),
+ * closing a lapsed open request for the same target first. Admitted by the run-bound row policy;
+ * the database derives the policy snapshot and expiry (0014). Audited as the agent, with an
+ * outbox event. Throws ToolInputError when a request for the exact target is already open.
+ */
+export async function recordApprovalRequest(
+  trx: Trx,
+  env: WorkEnvelope,
+  run: { company_id: string; agent_id: string },
+  req: {
+    action: string;
+    target: Record<string, unknown>;
+    reason: string;
+    extra?: Record<string, unknown>;
+    duplicate: string;
+  },
+): Promise<{
+  id: string;
+  status: string;
+  expires_at: Date;
+  required_approvals: number;
+  digest: string;
+}> {
+  const json = canonicalJson(req.target);
+  if (Buffer.byteLength(json) > 4096)
+    throw new ToolInputError('the request is too large to be approved (over 4096 bytes)');
+  const digest = `sha256:${createHash('sha256').update(json).digest('hex')}`;
   const policy = await trx
     .selectFrom('approval_policies')
     .select(['version', 'required_approvals', 'approver_role', 'expires_after_hours'])
     .where('company_id', '=', run.company_id)
-    .where('action', '=', 'pull_request.merge')
+    .where('action', '=', req.action)
     .executeTakeFirst();
   // A lapsed open request for the same target blocks nothing: close it (narrow worker policy:
   // status → expired, only for open requests of this company past their expiry), audited.
   const lapsed = await trx
     .selectFrom('approval_requests')
     .select(['id', 'expires_at'])
-    .where('action', '=', 'pull_request.merge')
+    .where('action', '=', req.action)
     .where('target_digest', '=', digest)
     .where('status', 'in', ['pending', 'approved'])
     .where('expires_at', '<=', new Date())
@@ -101,23 +148,22 @@ export async function requestPullRequestMerge(
   // The database derives the snapshot and expiry from the current policy (0014); these values
   // only describe it to the model.
   const hours = policy?.expires_after_hours ?? DEFAULT_APPROVAL_POLICY.expiresAfterHours;
-  const expiresAt = new Date(Date.now() + hours * 3_600_000);
   const row = await trx
     .insertInto('approval_requests')
     .values({
       tenant_id: env.tenantId,
       company_id: run.company_id,
-      action: 'pull_request.merge',
-      target: JSON.stringify(target),
+      action: req.action,
+      target: json,
       target_digest: digest,
       requested_by_type: 'agent',
       requested_by_id: run.agent_id,
       run_id: env.runId,
-      reason,
+      reason: req.reason,
       policy_version: policy?.version ?? DEFAULT_POLICY_VERSION,
       required_approvals: policy?.required_approvals ?? DEFAULT_APPROVAL_POLICY.requiredApprovals,
       approver_role: policy?.approver_role ?? DEFAULT_APPROVAL_POLICY.approverRole,
-      expires_at: expiresAt,
+      expires_at: new Date(Date.now() + hours * 3_600_000),
     })
     .onConflict((oc) =>
       oc
@@ -127,10 +173,7 @@ export async function requestPullRequestMerge(
     )
     .returning(['id', 'status', 'expires_at', 'required_approvals'])
     .executeTakeFirst();
-  if (!row)
-    throw new ToolInputError(
-      `an approval request to merge pull request #${number} at ${pr.head_sha.slice(0, 12)} is already open`,
-    );
+  if (!row) throw new ToolInputError(req.duplicate);
   const correlationId = randomUUID();
   await trx
     .insertInto('audit_events')
@@ -143,10 +186,10 @@ export async function requestPullRequestMerge(
       resource_id: row.id,
       correlation_id: correlationId,
       event_metadata: JSON.stringify({
-        action: 'pull_request.merge',
+        action: req.action,
         targetDigest: digest,
         runId: env.runId,
-        pullRequestId: pr.id,
+        ...req.extra,
       }),
     })
     .execute();
@@ -160,22 +203,12 @@ export async function requestPullRequestMerge(
       aggregate_version: 1,
       payload: JSON.stringify({
         id: row.id,
-        action: 'pull_request.merge',
+        action: req.action,
         targetDigest: digest,
         runId: env.runId,
         correlationId,
       }),
     })
     .execute();
-  return {
-    data: {
-      status: 'approval pending',
-      approvalRequestId: row.id,
-      pullRequest: { number: pr.number, headSha: pr.head_sha },
-      requiredApprovals: row.required_approvals,
-      expiresAt: row.expires_at.toISOString(),
-      note: 'Nothing was merged. People decide and execute the merge; continue with your task.',
-    },
-    event: { approvalRequestId: row.id, targetDigest: digest },
-  };
+  return { ...row, digest };
 }

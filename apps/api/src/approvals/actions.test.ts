@@ -28,7 +28,8 @@ describe('gated actions (NFR-002, ADR-0033)', () => {
         approverRole: 'admin',
         expiresAfterHours: 72,
       });
-    expect(actionDef('data.export')).toBeUndefined();
+    expect(typeof actionDef('data.export')?.execute).toBe('function');
+    expect(actionDef('deploy.promote')).toBeUndefined();
     expect(actionDef('constructor')).toBeUndefined();
     expect(actionDef('__proto__')).toBeUndefined();
   });

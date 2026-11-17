@@ -26,7 +26,8 @@ import {
   type DB as Schema,
   type TenantScope,
 } from '@aicos/database';
-import { DB, GITHUB_CLIENT } from '../tokens.js';
+import { DB, ENV, GITHUB_CLIENT } from '../tokens.js';
+import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
 import type { GitHubClientFactory } from '../engineering/engineering.service.js';
 import { actionDef, type ApprovalActionDef } from './actions.js';
@@ -85,6 +86,7 @@ export class ApprovalsService {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(GITHUB_CLIENT) private readonly githubClient: GitHubClientFactory,
+    @Inject(ENV) private readonly env: Env,
   ) {}
 
   private audit(
@@ -718,7 +720,13 @@ export class ApprovalsService {
           : !def
             ? { kind: 'failed' as const, error: `No executor is registered for ${r.action}.` }
             : await def.execute(
-                { trx, ctx, companyId: r.company_id, github: this.githubClient },
+                {
+                  trx,
+                  ctx,
+                  companyId: r.company_id,
+                  github: this.githubClient,
+                  loopbackIntegrations: this.env.LOOPBACK_INTEGRATIONS,
+                },
                 r.target,
               );
       const at = new Date();

@@ -34,6 +34,7 @@ import {
   isLoopbackEndpointUrl,
   DEFAULT_MAX_COST_MICROS,
   DomainError,
+  parseIntegrationToolId,
   POOL_OFFLINE_AFTER_SECONDS,
   TERMINAL_TASK_STATES,
   type Role,
@@ -326,10 +327,47 @@ export class RuntimeService {
     });
   }
 
+  // ------------------------------------------------------------------ integration tools (ADR-0036)
+  /**
+   * Integration tools the company can grant right now: `http:<alias>` of each active REST
+   * connection and `mcp:<alias>:<tool>` of each tool an active MCP connection reported on verify.
+   */
+  private async integrationTools(trx: Trx, companyId: string): Promise<string[]> {
+    const rows = await trx
+      .selectFrom('connections')
+      .select(['provider', 'alias', 'discovered_tools'])
+      .where('company_id', '=', companyId)
+      .where('status', '=', 'active')
+      .where('provider', 'in', ['http', 'mcp'])
+      .execute();
+    return rows.flatMap((c) =>
+      c.provider === 'http'
+        ? [`http:${c.alias}`]
+        : c.discovered_tools.map((t) => `mcp:${c.alias}:${t.name}`),
+    );
+  }
+
+  /** Integration tool ids in a grant must name an active connection's tool (discovered on verify). */
+  private async assertIntegrationTools(trx: Trx, companyId: string, tools: readonly string[]) {
+    const wanted = tools.filter((t) => parseIntegrationToolId(t));
+    if (!wanted.length) return;
+    const available = new Set(await this.integrationTools(trx, companyId));
+    const missing = wanted.filter((t) => !available.has(t));
+    if (missing.length)
+      throw new DomainError(
+        'validation_failed',
+        'Integration tools must name an active connection of this company (MCP tools: discovered on verify).',
+        {
+          errors: missing.map((t) => ({ path: 'allowedTools', message: `${t} is not available` })),
+        },
+      );
+  }
+
   // ------------------------------------------------------------------ agents
   async createAgent(trx: Trx, ctx: Ctx, companyId: string, input: In<typeof AgentCreate>) {
     await this.company(trx, companyId);
     await assertUsablePool(trx, companyId, input.workerPoolId, this.poolsEnabled());
+    await this.assertIntegrationTools(trx, companyId, input.allowedTools);
     let row: Selectable<AgentsTable>;
     try {
       row = await trx
@@ -455,8 +493,10 @@ export class RuntimeService {
         changes.instructions = input.instructions;
         changes.instructions_digest = digest(input.instructions);
       }
-      if (input.allowedTools !== undefined)
+      if (input.allowedTools !== undefined) {
+        await this.assertIntegrationTools(trx, cur.company_id, input.allowedTools);
         changes.allowed_tools = [...new Set(input.allowedTools)];
+      }
       if (input.modelRoutes !== undefined) changes.model_routes = input.modelRoutes;
       else if (input.modelRoute !== undefined) changes.model_routes = [input.modelRoute];
       if (input.status !== undefined) changes.status = input.status;
@@ -541,6 +581,7 @@ export class RuntimeService {
   ) {
     return withTenantTx(this.db, ctx.scope, async (trx) => {
       await this.company(trx, companyId);
+      await this.assertIntegrationTools(trx, companyId, input.allowedTools);
       const current = await this.policyFor(trx, companyId);
       if (current.version !== expected)
         throw new DomainError(
@@ -1075,11 +1116,15 @@ export class RuntimeService {
     const policy = await this.policyFor(trx, task.company_id);
     const routes = await this.runRoutes(trx, task.company_id, agent.model_routes, policy);
     // Context-dependent tools exist only when the task has the context they act on.
-    const available = IMPLEMENTED_TOOLS.filter(
-      (t) =>
-        (task.repository_id || (!WORKSPACE_TOOLS.includes(t) && !PULL_REQUEST_TOOLS.includes(t))) &&
-        (task.design_brief_id || !DESIGN_TOOLS.includes(t)),
-    );
+    const available = [
+      ...IMPLEMENTED_TOOLS.filter(
+        (t) =>
+          (task.repository_id ||
+            (!WORKSPACE_TOOLS.includes(t) && !PULL_REQUEST_TOOLS.includes(t))) &&
+          (task.design_brief_id || !DESIGN_TOOLS.includes(t)),
+      ),
+      ...(await this.integrationTools(trx, task.company_id)),
+    ];
     const tools = effectiveTools(agent.allowed_tools, policy.allowedTools, available);
     const runId = randomUUID();
     const authz = await this.authzFor(trx, task, policy.version, tools);

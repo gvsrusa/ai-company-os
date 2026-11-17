@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  parseIntegrationToolId,
   DEFAULT_MAX_COST_MICROS,
   ROUTING_MODES,
   RUN_OUTCOMES,
@@ -9,7 +10,7 @@ import {
 } from '@aicos/domain';
 import { DisplayName, pageOf, Slug, Timestamp, Uuid, Version } from './common.js';
 
-export const ToolName = z.enum([
+export const BuiltinToolName = z.enum([
   'catalog_search',
   'task_details',
   'workspace_list',
@@ -20,6 +21,14 @@ export const ToolName = z.enum([
   'knowledge_search',
   'request_pull_request_merge',
 ]);
+/** An integration tool: `http:<alias>` or `mcp:<alias>:<tool>` (ADR-0036). */
+export const IntegrationToolId = z
+  .string()
+  .max(100)
+  .refine((v) => parseIntegrationToolId(v) !== null, {
+    message: 'must be a built-in tool, http:<alias> or mcp:<alias>:<tool>',
+  });
+export const ToolName = z.union([BuiltinToolName, IntegrationToolId]);
 export const ModelRoute = z
   .string()
   .regex(
@@ -43,7 +52,7 @@ export const AgentCreate = z
     name: DisplayName,
     roleTitle: DisplayName,
     instructions: z.string().trim().min(1).max(20000),
-    allowedTools: z.array(ToolName).max(10).default([]),
+    allowedTools: z.array(ToolName).max(30).default([]),
     /** Single preferred route (kept for compatibility); same as `modelRoutes: [route]`. */
     modelRoute: ModelRoute.optional(),
     /** Ordered routes, preferred first; later ones are fallbacks (RUN-008). */
@@ -64,7 +73,7 @@ export const AgentUpdate = z
     name: DisplayName.optional(),
     roleTitle: DisplayName.optional(),
     instructions: z.string().trim().min(1).max(20000).optional(),
-    allowedTools: z.array(ToolName).max(10).optional(),
+    allowedTools: z.array(ToolName).max(30).optional(),
     modelRoute: ModelRoute.optional(),
     modelRoutes: ModelRoutes.optional(),
     /** `retired` is terminal. */
@@ -113,7 +122,7 @@ export const AgentList = z
 
 export const ExecutionPolicyUpdate = z
   .object({
-    allowedTools: z.array(ToolName).max(10),
+    allowedTools: z.array(ToolName).max(30),
     allowedModelRoutes: z.array(ModelRoute).min(1).max(10),
     maxSteps: z.number().int().min(1).max(50),
     maxToolCalls: z.number().int().min(0).max(100),

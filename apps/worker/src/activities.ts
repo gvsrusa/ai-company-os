@@ -42,6 +42,9 @@ import {
   DEFAULT_ALLOWED_MODEL_ROUTES,
   KNOWLEDGE_KINDS,
   KNOWLEDGE_SCOPE_TYPES,
+  parseIntegrationToolId,
+  toolIdFromModelName,
+  toolModelName,
 } from '@aicos/domain';
 import type { ModelRegistry } from './models.js';
 import {
@@ -69,6 +72,7 @@ import {
   type PoolRepo,
 } from './pool-contract.js';
 import { requestPullRequestMerge } from './approvals.js';
+import { integrationCatalog, runIntegrationTool } from './integration-tools.js';
 
 export type Outcome = 'completed_unverified' | 'failed' | 'cancelled' | 'budget_exhausted';
 
@@ -116,6 +120,8 @@ export interface Deps {
   log: Logger;
   /** WORKER_POOLS_ENABLED (ADR-0035); default on (development and tests). */
   poolsEnabled?: boolean;
+  /** ALLOW_LOOPBACK_INTEGRATION_TARGETS (ADR-0036); default off. */
+  loopbackIntegrations?: boolean;
 }
 
 const PREVIEW = 500;
@@ -384,21 +390,23 @@ export function createActivities(deps: Deps) {
           tools: run.effective_tools,
           ...(pool ? { workerPool: pool.task_queue } : {}),
         });
+        const integ = await integrationCatalog(trx, run.company_id, run.effective_tools);
         const criteria = (task.acceptance_criteria ?? [])
           .map((c, i) => `${i + 1}. ${c}`)
           .join('\n');
         return {
           ...base,
           terminal: false,
-          tools: run.effective_tools.flatMap((t) =>
-            TOOL_SPECS[t] ? [modelTool(TOOL_SPECS[t])] : [],
-          ),
+          tools: run.effective_tools.flatMap((t) => {
+            const spec = TOOL_SPECS[t] ?? integ.get(t)?.spec;
+            return spec ? [modelTool(spec)] : [];
+          }),
           messages: [
             {
               role: 'system',
               content: systemPrompt(
                 { name: agent.name, roleTitle: agent.role_title, instructions: agent.instructions },
-                run.effective_tools,
+                run.effective_tools.map(toolModelName),
               ),
             },
             {
@@ -611,9 +619,15 @@ export function createActivities(deps: Deps) {
       delegate?: { repo: PoolRepo; name: string; arguments: Record<string, unknown> };
     }> {
       const env = envelope(input.token, envelopeKey);
-      const name = input.call.name.slice(0, 64);
       return withRunTx(db, env, async (trx) => {
         const run = await runRow(trx, env);
+        // Integration tools reach the model as model-safe names; map back against the grants.
+        const name = toolIdFromModelName(input.call.name.slice(0, 64), run.effective_tools);
+        const integ = parseIntegrationToolId(name)
+          ? await integrationCatalog(trx, run.company_id, [name])
+          : null;
+        const integTool = integ?.get(name);
+        const catalog = integTool ? { ...TOOL_SPECS, [name]: integTool.spec } : TOOL_SPECS;
         await emit(trx, env, run.company_id, input.seq, 'TOOL_REQUESTED', {
           tool: name,
           argumentsPreview: preview(JSON.stringify(input.call.arguments)),
@@ -622,7 +636,7 @@ export function createActivities(deps: Deps) {
         // arguments the provider garbled is refused visibly; it never runs on substitutes.
         const decision = input.call.invalid
           ? { allowed: false as const, reason: input.call.invalid }
-          : authorizeToolCall(name, run.effective_tools, TOOL_SPECS);
+          : authorizeToolCall(name, run.effective_tools, catalog);
         if (!decision.allowed) {
           await emit(trx, env, run.company_id, input.seq + 1, 'TOOL_REJECTED', {
             tool: name,
@@ -672,6 +686,16 @@ export function createActivities(deps: Deps) {
               env,
               run,
               input.call.arguments,
+            ));
+          } else if (integTool) {
+            // GET / read-only MCP: performed here, result untrusted. Anything else: approval only.
+            ({ data, event: extra } = await runIntegrationTool(
+              trx,
+              env,
+              run,
+              integTool,
+              input.call.arguments,
+              deps.loopbackIntegrations ?? false,
             ));
           } else if (DESIGN_TOOLS.includes(name)) {
             ({ data, event: extra } = await submitDesignConcept(
