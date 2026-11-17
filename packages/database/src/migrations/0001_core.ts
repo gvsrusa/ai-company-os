@@ -141,10 +141,15 @@ CREATE TRIGGER audit_events_no_truncate BEFORE TRUNCATE ON audit_events
   FOR EACH STATEMENT EXECUTE FUNCTION audit_append_only();
 
 -- Least privilege for the API runtime role.
+-- Fail closed for objects created later, too (do not rely on PostgreSQL 15+ defaults).
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES FOR ROLE aicos_owner REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES FOR ROLE aicos_owner REVOKE ALL ON TABLES FROM PUBLIC;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC, app_runtime;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO app_runtime;
-GRANT SELECT, INSERT ON tenants, memberships TO app_runtime;
+-- tenants/memberships are created only through auth.create_tenant (ADR-0020).
+GRANT SELECT ON tenants, memberships TO app_runtime;
 GRANT SELECT, INSERT, UPDATE (name, status) ON companies TO app_runtime;
 GRANT SELECT, INSERT, UPDATE (name, description, status) ON projects TO app_runtime;
 GRANT INSERT ON audit_events, outbox_events TO app_runtime;

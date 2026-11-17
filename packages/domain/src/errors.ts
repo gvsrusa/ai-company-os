@@ -11,6 +11,7 @@ export const ERROR_CODES = {
   not_found: 404,
   conflict: 409,
   precondition_failed: 412,
+  payload_too_large: 413,
   idempotency_key_reuse: 422,
   precondition_required: 428,
   rate_limited: 429,

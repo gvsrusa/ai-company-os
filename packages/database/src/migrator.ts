@@ -6,7 +6,13 @@ import { migrations } from './migrations/index.js';
 function ownerDb(connectionString: string): Kysely<unknown> {
   return new Kysely<unknown>({
     dialect: new PostgresDialect({
-      pool: new pg.Pool({ connectionString, max: 1, application_name: 'aicos-migrate' }),
+      pool: new pg.Pool({
+        connectionString,
+        max: 1,
+        application_name: 'aicos-migrate',
+        // Under FORCE RLS a data migration would silently touch 0 rows; make it fail loudly instead.
+        options: '-c row_security=off',
+      }),
     }),
   });
 }

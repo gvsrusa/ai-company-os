@@ -1,0 +1,99 @@
+import type { INestApplication } from '@nestjs/common';
+import request from 'supertest';
+import type { Server } from 'node:http';
+import { createApp, createLogger, defaultDeps } from '../../apps/api/src/app.js';
+import { loadEnv } from '../../apps/api/src/config/env.js';
+import { OIDC } from './env.js';
+import type { TestDatabase } from './db.js';
+
+export type TestUser =
+  'alice@alpha.test' | 'bob@beta.test' | 'carol@alpha.test' | 'dave@alpha.test';
+
+const tokenCache = new Map<TestUser, { token: string; exp: number }>();
+
+/** Real access token from the local Keycloak test client (direct grant, TEST-ONLY client). */
+export async function tokenFor(user: TestUser): Promise<string> {
+  const cached = tokenCache.get(user);
+  if (cached && cached.exp > Date.now() + 30_000) return cached.token;
+  const res = await fetch(OIDC.tokenUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'password',
+      client_id: OIDC.testClientId,
+      username: user,
+      password: OIDC.password,
+      scope: 'openid',
+    }),
+  });
+  if (!res.ok) throw new Error(`token request for ${user} failed: ${res.status}`);
+  const json = (await res.json()) as { access_token: string; expires_in: number };
+  tokenCache.set(user, { token: json.access_token, exp: Date.now() + json.expires_in * 1000 });
+  return json.access_token;
+}
+
+export interface TestApi {
+  app: INestApplication;
+  server: Server;
+  as(user: TestUser): Promise<ApiClient>;
+  anon: ApiClient;
+  close(): Promise<void>;
+}
+
+export interface ApiClient {
+  get(path: string, headers?: Record<string, string>): request.Test;
+  post(path: string, body?: unknown, headers?: Record<string, string>): request.Test;
+  patch(path: string, body?: unknown, headers?: Record<string, string>): request.Test;
+}
+
+function client(server: Server, token?: string): ApiClient {
+  const auth = (r: request.Test, headers: Record<string, string> = {}) => {
+    if (token) r.set('Authorization', `Bearer ${token}`);
+    for (const [k, v] of Object.entries(headers)) r.set(k, v);
+    return r;
+  };
+  return {
+    get: (p, h) => auth(request(server).get(p), h),
+    post: (p, b, h) => auth(request(server).post(p), h).send(b as object),
+    patch: (p, b, h) => auth(request(server).patch(p), h).send(b as object),
+  };
+}
+
+export async function startApi(
+  db: TestDatabase,
+  opts: { tenantCreateLimit?: number } = {},
+): Promise<TestApi> {
+  const env = loadEnv({
+    NODE_ENV: 'test',
+    DATABASE_URL: db.runtimeUrl,
+    DATABASE_POOL_MAX: '4',
+    OIDC_ISSUER: OIDC.issuer,
+    OIDC_AUDIENCE: OIDC.audience,
+    OIDC_JWKS_URL: OIDC.jwksUrl,
+    CURSOR_HMAC_KEY: 'test-only-cursor-key-0123456789abcdef',
+    LOG_LEVEL: 'silent',
+    TENANT_CREATE_LIMIT_PER_MIN: String(opts.tenantCreateLimit ?? 100),
+  });
+  const deps = { ...defaultDeps(env), log: createLogger(env) };
+  const app = await createApp(deps);
+  await app.init();
+  const server = app.getHttpServer() as Server;
+  return {
+    app,
+    server,
+    anon: client(server),
+    as: async (user) => client(server, await tokenFor(user)),
+    async close() {
+      await app.close();
+      await deps.db.destroy();
+    },
+  };
+}
+
+/** Creates a tenant through the API as `user` and returns its id. */
+export async function createTenant(api: ApiClient, slug: string): Promise<string> {
+  const r = await api.post('/v1/tenants', { slug, name: `Tenant ${slug}` });
+  if (r.status !== 201)
+    throw new Error(`tenant create failed ${r.status} ${JSON.stringify(r.body)}`);
+  return r.body.id as string;
+}

@@ -1,0 +1,45 @@
+import { describe, expect, it } from 'vitest';
+import { loadEnv } from './env.js';
+
+const valid = {
+  DATABASE_URL: 'postgres://app_runtime:pw@localhost:5432/aicos',
+  OIDC_ISSUER: 'http://localhost:8080/realms/aicos',
+  OIDC_AUDIENCE: 'aicos-api',
+  OIDC_JWKS_URL: 'http://localhost:8080/realms/aicos/protocol/openid-connect/certs',
+  CURSOR_HMAC_KEY: 'k'.repeat(32),
+};
+
+describe('loadEnv (M1-05)', () => {
+  it('accepts a complete configuration and applies defaults', () => {
+    const env = loadEnv(valid);
+    expect(env.API_PORT).toBe(4000);
+    expect(env.MGMT_PORT).toBe(4001);
+    expect(env.CORS_ORIGINS).toEqual([]);
+  });
+  it('names each missing key', () => {
+    expect(() => loadEnv({})).toThrow(/DATABASE_URL[\s\S]*OIDC_ISSUER[\s\S]*CURSOR_HMAC_KEY/);
+  });
+  it('rejects a short cursor key without echoing its value', () => {
+    let message = '';
+    try {
+      loadEnv({ ...valid, CURSOR_HMAC_KEY: 'super-secret-short' });
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toContain('CURSOR_HMAC_KEY');
+    expect(message).not.toContain('super-secret-short');
+  });
+  it('rejects malformed URLs and ports', () => {
+    expect(() => loadEnv({ ...valid, OIDC_ISSUER: 'not a url' })).toThrow(/OIDC_ISSUER/);
+    expect(() => loadEnv({ ...valid, API_PORT: '70000' })).toThrow(/API_PORT/);
+  });
+  it('refuses the migration role as the production runtime connection', () => {
+    expect(() =>
+      loadEnv({
+        ...valid,
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgres://aicos_owner:x@db/aicos',
+      }),
+    ).toThrow(/runtime role/);
+  });
+});

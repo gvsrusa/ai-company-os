@@ -1,0 +1,124 @@
+import 'reflect-metadata';
+import { Module, type INestApplication } from '@nestjs/common';
+import { APP_GUARD, NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import type { Kysely } from 'kysely';
+import { pino, type Logger } from 'pino';
+import { pinoHttp } from 'pino-http';
+import { createDb, type DB as Schema } from '@aicos/database';
+import type { Env } from './config/env.js';
+import { CURSORS, DB, ENV, LOGGER, TENANT_CREATE_LIMITER, VERIFIER } from './tokens.js';
+import { correlationMiddleware } from './common/correlation.js';
+import { ProblemFilter } from './common/problem.filter.js';
+import { CursorCodec } from './common/cursor.js';
+import { RateLimiter } from './common/rate-limiter.js';
+import type { AppRequest } from './common/request-context.js';
+import { AuthGuard } from './identity/auth.guard.js';
+import { createVerifier, remoteKeys, type TokenVerifier } from './identity/jwt-verifier.js';
+import { MeController } from './identity/me.controller.js';
+import { TenantGuard } from './tenancy/tenant.guard.js';
+import { TenantsController } from './tenants/tenants.controller.js';
+import { CompaniesController } from './companies/companies.controller.js';
+import { CompaniesService } from './companies/companies.service.js';
+import { ProjectsController } from './projects/projects.controller.js';
+import { ProjectsService } from './projects/projects.service.js';
+import { HealthController } from './health/health.controller.js';
+
+export interface AppDeps {
+  env: Env;
+  db: Kysely<Schema>;
+  verify: TokenVerifier;
+  log: Logger;
+}
+
+export function createLogger(env: Pick<Env, 'LOG_LEVEL'>): Logger {
+  return pino({
+    level: env.LOG_LEVEL,
+    // Never log credentials, session material or tokens (SAD §15.3).
+    redact: {
+      paths: [
+        'req.headers.authorization',
+        'req.headers.cookie',
+        'res.headers["set-cookie"]',
+        '*.password',
+        '*.token',
+        '*.access_token',
+        '*.refresh_token',
+      ],
+      censor: '[REDACTED]',
+    },
+  });
+}
+
+export function defaultDeps(env: Env): AppDeps {
+  return {
+    env,
+    db: createDb(env.DATABASE_URL, { max: env.DATABASE_POOL_MAX }),
+    verify: createVerifier({
+      issuer: env.OIDC_ISSUER,
+      audience: env.OIDC_AUDIENCE,
+      keys: remoteKeys(env.OIDC_JWKS_URL),
+    }),
+    log: createLogger(env),
+  };
+}
+
+function appModule(deps: AppDeps) {
+  @Module({
+    controllers: [
+      HealthController,
+      MeController,
+      TenantsController,
+      CompaniesController,
+      ProjectsController,
+    ],
+    providers: [
+      { provide: ENV, useValue: deps.env },
+      { provide: DB, useValue: deps.db },
+      { provide: VERIFIER, useValue: deps.verify },
+      { provide: LOGGER, useValue: deps.log },
+      { provide: CURSORS, useValue: new CursorCodec(deps.env.CURSOR_HMAC_KEY) },
+      {
+        provide: TENANT_CREATE_LIMITER,
+        useValue: new RateLimiter(deps.env.TENANT_CREATE_LIMIT_PER_MIN, 60_000),
+      },
+      CompaniesService,
+      ProjectsService,
+      // Order matters: authenticate, then resolve tenant + authorize.
+      { provide: APP_GUARD, useClass: AuthGuard },
+      { provide: APP_GUARD, useClass: TenantGuard },
+    ],
+  })
+  class AppModule {}
+  return AppModule;
+}
+
+export async function createApp(deps: AppDeps): Promise<INestApplication> {
+  const app = await NestFactory.create<NestExpressApplication>(appModule(deps), {
+    bodyParser: false,
+    logger: false,
+  });
+  app.disable('x-powered-by');
+  app.set('trust proxy', false);
+  app.set('query parser', 'simple');
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+  app.use(correlationMiddleware);
+  app.use(
+    pinoHttp({
+      logger: deps.log,
+      genReqId: (req) => (req as unknown as AppRequest).correlationId,
+      customProps: (req) => ({ correlationId: (req as unknown as AppRequest).correlationId }),
+      autoLogging: { ignore: (req) => req.url === '/health/live' },
+    }),
+  );
+  app.use(express.json({ limit: '64kb', strict: true, type: 'application/json' }));
+  app.enableCors({ origin: deps.env.CORS_ORIGINS.length ? deps.env.CORS_ORIGINS : false });
+  app.useGlobalFilters(new ProblemFilter(deps.log));
+  return app;
+}

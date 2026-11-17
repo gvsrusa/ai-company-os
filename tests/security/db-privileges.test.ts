@@ -39,28 +39,52 @@ describe('least privilege for app_runtime (SEC-002, SAD §7 follow-up 4)', () =>
     );
     expect(r.rows[0].n).toBe(0);
   });
-  it('has FORCE RLS on every tenant-owned table', async () => {
-    const r = await db.su.query(
-      `SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = ANY($1) ORDER BY relname`,
-      [
-        [
-          'tenants',
-          'memberships',
-          'companies',
-          'projects',
-          'audit_events',
-          'outbox_events',
-          'idempotency_keys',
-        ],
-      ],
+  it('has ENABLE+FORCE RLS and a non-PUBLIC policy on every table scoped by tenant_id or user_id', async () => {
+    // Discovered, not hardcoded: a new scoped table without RLS fails this test.
+    const scoped = await db.su.query<{ table_name: string }>(
+      `SELECT DISTINCT c.table_name FROM information_schema.columns c
+       JOIN information_schema.tables t USING (table_schema, table_name)
+       WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'
+         AND c.column_name IN ('tenant_id', 'user_id') AND c.table_name <> 'users'`,
     );
-    expect(r.rows).toHaveLength(7);
-    for (const row of r.rows)
-      expect([row.relname, row.relrowsecurity, row.relforcerowsecurity]).toEqual([
-        row.relname,
-        true,
-        true,
-      ]);
+    expect(scoped.rows.length).toBeGreaterThanOrEqual(6);
+    for (const { table_name } of scoped.rows) {
+      const r = await db.su.query(
+        `SELECT c.relrowsecurity AS rls, c.relforcerowsecurity AS force,
+                (SELECT count(*)::int FROM pg_policies p WHERE p.tablename = c.relname) AS policies,
+                (SELECT count(*)::int FROM pg_policies p WHERE p.tablename = c.relname AND 'public' = ANY(p.roles)) AS public_policies
+         FROM pg_class c WHERE c.relname = $1 AND c.relnamespace = 'public'::regnamespace`,
+        [table_name],
+      );
+      expect({ table_name, ...r.rows[0] }).toEqual({
+        table_name,
+        rls: true,
+        force: true,
+        policies: r.rows[0].policies,
+        public_policies: 0,
+      });
+      expect(r.rows[0].policies, table_name).toBeGreaterThan(0);
+    }
+  });
+  it('PUBLIC cannot execute any auth/public function and default privileges stay closed', async () => {
+    const r = await db.su.query(
+      `SELECT n.nspname, p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname IN ('auth', 'public') AND has_function_privilege('public', p.oid, 'EXECUTE')`,
+    );
+    expect(r.rows).toEqual([]);
+    const d = await db.su.query(
+      `SELECT count(*)::int AS n FROM pg_default_acl d JOIN pg_roles r ON r.oid = d.defaclrole WHERE r.rolname = 'aicos_owner'`,
+    );
+    expect(d.rows[0].n).toBeGreaterThan(0);
+  });
+  it('PUBLIC has no CREATE on schema public', async () => {
+    const r = await db.su.query(`SELECT has_schema_privilege('public', 'public', 'CREATE') AS c`);
+    expect(r.rows[0].c).toBe(false);
+  });
+  it('cannot read outbox events (write-only for the runtime)', async () => {
+    await asRuntime(db.runtimeUrl, { userId: a.userId, tenantId: a.tenantId }, async (c) => {
+      expect(await code(c.query(`SELECT * FROM outbox_events`))).toBe('42501');
+    });
   });
   it('cannot read the global users table directly', async () => {
     await asRuntime(db.runtimeUrl, { userId: a.userId, tenantId: a.tenantId }, async (c) => {
