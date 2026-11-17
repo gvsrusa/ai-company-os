@@ -1,0 +1,21 @@
+{
+  "name": "ai-company-os",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.16.1",
+  "engines": { "node": ">=24.0.0 <25" },
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev --parallel",
+    "lint": "eslint . --max-warnings=0",
+    "format:check": "prettier --check .",
+    "typecheck": "turbo run typecheck",
+    "test:unit": "vitest run --project unit",
+    "test:db": "vitest run --project db",
+    "test:e2e": "playwright test",
+    "db:migrate": "tsx packages/database/bin/migrate.ts",
+    "infra:up": "docker compose -f infrastructure/compose/dev.yml up -d --wait",
+    "infra:down": "docker compose -f infrastructure/compose/dev.yml down",
+    "verify": "bash scripts/verify.sh"
+  }
+}

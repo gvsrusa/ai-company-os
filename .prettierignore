@@ -1,0 +1,7 @@
+pnpm-lock.yaml
+docs/product/PRD.md
+docs/architecture/SAD.md
+docs/superpowers/
+infrastructure/compose/keycloak/*.json
+.next/
+dist/
