@@ -187,6 +187,7 @@ import {
   BuildList,
   BuildSyncResult,
   Deployment,
+  DeploymentAbandon,
   DeploymentCreate,
   DeploymentList,
   DeploymentQuery,
@@ -368,6 +369,7 @@ export const API_ROUTES = [
   ['post', '/v1/deployments/:deploymentId/promote'],
   ['post', '/v1/deployments/:deploymentId/report'],
   ['post', '/v1/deployments/:deploymentId/refresh'],
+  ['post', '/v1/deployments/:deploymentId/abandon'],
   ['get', '/v1/deployments/:deploymentId/trace'],
 ] as const;
 
@@ -1191,6 +1193,9 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/deployments/{deploymentId}/report': {
         post: tenantIfMatch({ deploymentId: Uuid }, DeploymentReport, Deployment),
+      },
+      '/v1/deployments/{deploymentId}/abandon': {
+        post: tenantIfMatch({ deploymentId: Uuid }, DeploymentAbandon, Deployment),
       },
       '/v1/deployments/{deploymentId}/refresh': {
         post: tenantPost({ deploymentId: Uuid }, null, Deployment),

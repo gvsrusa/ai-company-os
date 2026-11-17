@@ -272,11 +272,23 @@ describe('deployments', () => {
         db.su.query(`UPDATE deployments SET approval_request_id = NULL WHERE id = $1`, [d]),
       ),
     ).toBe('23514');
+    await status(d, 'in_progress');
+    await status(d, 'failed');
   });
 
-  it('are rolled back only by a succeeded rollback of another revision', async () => {
+  it('roll back only the live deployment, to a revision deployed there before', async () => {
     const b2 = await addBuild(sha('6'));
     const a2 = await addArtifact(b2, dg('6'));
+    const b3 = await addBuild(sha('8'));
+    const a3 = await addArtifact(b3, dg('8'));
+    const live = async (rev: string, bId: string, aId: string, digest: string, back?: string) => {
+      const id = await addDeployment('staging', rev, bId, aId, digest, back ?? null);
+      await promote(id);
+      await status(id, 'in_progress');
+      await status(id, 'succeeded');
+      return id;
+    };
+    const earlier = await live(sha('1'), build, artifact, dg('a'));
     const first = await addDeployment('staging', sha('6'), b2, a2, dg('6'));
     // Not yet succeeded: nothing to roll back.
     expect(
@@ -286,17 +298,92 @@ describe('deployments', () => {
     await status(first, 'in_progress');
     await status(first, 'succeeded');
     expect(await sqlState(status(first, 'rolled_back'))).toBe('23514');
+    // Same revision, another environment, a deployment that is no longer live, or a revision
+    // never deployed there: all refused.
     expect(await sqlState(addDeployment('staging', sha('6'), b2, a2, dg('6'), first))).toBe(
       '23514',
     );
     expect(
       await sqlState(addDeployment('production', sha('1'), build, artifact, dg('a'), first)),
     ).toBe('23514');
+    expect(await sqlState(addDeployment('staging', sha('6'), b2, a2, dg('6'), earlier))).toBe(
+      '23514',
+    );
+    expect(await sqlState(addDeployment('staging', sha('8'), b3, a3, dg('8'), first))).toBe(
+      '23514',
+    );
     const back = await addDeployment('staging', sha('1'), build, artifact, dg('a'), first);
     await promote(back);
     await status(back, 'in_progress');
     await status(back, 'succeeded');
     expect(await sqlState(status(first, 'rolled_back'))).toBeUndefined();
+  });
+
+  it('take a GitHub outcome only from GitHub, and fail an approved one only when abandoned', async () => {
+    const d = await addDeployment('development', sha('1'), build, artifact, dg('a'));
+    await db.su.query(
+      `UPDATE deployments SET status = 'approved', promoted_by = $2, provider = 'github', started_at = now() WHERE id = $1`,
+      [d, a.userId],
+    );
+    expect(await sqlState(status(d, 'failed'))).toBe('23514');
+    await db.su.query(`SELECT set_config('app.deployment_outcome', 'abandon', false)`);
+    try {
+      expect(await sqlState(status(d, 'failed'))).toBeUndefined();
+    } finally {
+      await db.su.query(`SELECT set_config('app.deployment_outcome', '', false)`);
+    }
+    const g = await addDeployment('development', sha('1'), build, artifact, dg('a'));
+    await db.su.query(
+      `UPDATE deployments SET status = 'approved', promoted_by = $2, provider = 'github', started_at = now() WHERE id = $1`,
+      [g, a.userId],
+    );
+    await db.su.query(
+      `UPDATE deployments SET status = 'in_progress', external_id = '7' WHERE id = $1`,
+      [g],
+    );
+    // A person's report is not GitHub's answer.
+    expect(await sqlState(status(g, 'succeeded'))).toBe('23514');
+    expect(await sqlState(status(g, 'failed'))).toBe('23514');
+    await db.su.query(`SELECT set_config('app.deployment_outcome', 'github', false)`);
+    try {
+      expect(await sqlState(status(g, 'succeeded'))).toBeUndefined();
+    } finally {
+      await db.su.query(`SELECT set_config('app.deployment_outcome', '', false)`);
+    }
+  });
+
+  it('refuses production success reported by the person who asked for it', async () => {
+    const d = await addDeployment('production', sha('1'), build, artifact, dg('a'));
+    const req = (
+      await db.su.query<{ id: string }>(
+        `INSERT INTO approval_requests (tenant_id, company_id, action, target, target_digest, requested_by_type, requested_by_id, reason, policy_version, required_approvals, approver_role, expires_at, status)
+         VALUES ($1,$2,'deployment.promote',$3,$4,'human',$5,'ship',0,1,'admin',now() + interval '1 hour','approved') RETURNING id`,
+        [
+          a.tenantId,
+          a.companyId,
+          JSON.stringify({
+            deploymentId: d,
+            applicationId: app,
+            environment: 'production',
+            revision: sha('1'),
+            artifactDigest: dg('a'),
+          }),
+          `sha256:${'7'.repeat(64)}`,
+          a.userId,
+        ],
+      )
+    ).rows[0]!.id;
+    await promote(d, req);
+    await status(d, 'in_progress');
+    const asA = (sqlText: string, params: unknown[]) =>
+      asRuntime(db.runtimeUrl, { userId: a.userId, tenantId: a.tenantId }, (c) =>
+        sqlState(c.query(sqlText, params)),
+      );
+    expect(
+      await asA(`UPDATE deployments SET status = 'succeeded', finished_at = now() WHERE id = $1`, [
+        d,
+      ]),
+    ).toBe('23514');
   });
 
   it('are isolated by tenant and updatable only in their promotion columns', async () => {
@@ -356,6 +443,11 @@ describe('gated environments and asset relations', () => {
     expect(await sqlState(put('deployment.promote', ['staging']))).toBe('23514');
     expect(await sqlState(put('deployment.promote', ['production', 'qa']))).toBe('23514');
     expect(await sqlState(put('deployment.promote', ['staging', 'production']))).toBeUndefined();
+    // The database refuses an unapproved promotion to a gated environment too.
+    const d = await addDeployment('staging', sha('1'), build, artifact, dg('a'));
+    expect(await sqlState(promote(d))).toBe('23514');
+    await put('deployment.promote', ['production']);
+    expect(await sqlState(promote(d))).toBeUndefined();
   });
 
   it('relate built artifacts to their application, repository and deployment', async () => {

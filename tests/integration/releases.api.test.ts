@@ -57,6 +57,8 @@ const github = {
   runs: new Map<string, unknown[]>(),
   runsStatus: 0,
   deployStatus: 0,
+  /** Create the deployment but answer 503, as if the response were lost. */
+  loseResponse: false,
   deployments: [] as { id: number; body: Record<string, unknown> }[],
   statuses: new Map<number, Record<string, unknown>[]>(),
 };
@@ -204,6 +206,7 @@ beforeAll(async () => {
         const body = JSON.parse(raw) as Record<string, unknown>;
         const id = 1000 + github.deployments.length;
         github.deployments.push({ id, body });
+        if (github.loseResponse) return reply(503, { message: 'Service Unavailable' });
         return reply(201, {
           id,
           sha: body.ref,
@@ -211,6 +214,25 @@ beforeAll(async () => {
           url: `https://api.github.com/repos/acme/orders/deployments/${id}`,
           created_at: new Date().toISOString(),
         });
+      }
+      if (req.method === 'GET' && path === `${base}/deployments`) {
+        const q = new URLSearchParams(query);
+        return reply(
+          200,
+          github.deployments
+            .filter(
+              (d) => d.body.ref === q.get('sha') && d.body.environment === q.get('environment'),
+            )
+            .map((d) => ({
+              id: d.id,
+              sha: d.body.ref,
+              environment: d.body.environment,
+              url: `https://api.github.com/repos/acme/orders/deployments/${d.id}`,
+              created_at: new Date().toISOString(),
+              payload: d.body.payload,
+            }))
+            .reverse(),
+        );
       }
       const st = /^\/repos\/acme\/orders\/deployments\/(\d+)\/statuses$/.exec(path);
       if (st) {
@@ -657,12 +679,103 @@ describe('production promotion (OPS-003)', () => {
     await promote(d.id, dave, 503);
     expect((await getDeployment(d.id)).status).toBe('requested');
     github.deployStatus = 409;
-    const r = await promote(d.id, dave, 200);
+    const r = await promote(d.id, dave, 409);
     github.deployStatus = 0;
-    const failed = Deployment.parse(r.body);
+    expect(r.body.detail).toMatch(/GitHub refused the deployment/);
+    const failed = await getDeployment(d.id);
     expect(failed).toMatchObject({ status: 'failed', provider: 'github', externalId: null });
     expect(failed.statusDetail).toMatch(/GitHub refused the deployment/);
     expect(failed.statusDetail).not.toContain('test-only-token');
+  });
+
+  it('reuses the GitHub deployment an earlier attempt created when retried', async () => {
+    const d = await requestDeployment('development', MERGE, dg('b'));
+    const before = github.deployments.length;
+    github.loseResponse = true;
+    await promote(d.id, dave, 503);
+    github.loseResponse = false;
+    expect((await getDeployment(d.id)).status).toBe('requested');
+    expect(github.deployments).toHaveLength(before + 1);
+    const lost = github.deployments.at(-1)!;
+    const retried = Deployment.parse((await promote(d.id, dave)).body);
+    expect(retried).toMatchObject({ status: 'in_progress', externalId: String(lost.id) });
+    expect(retried.statusDetail).toMatch(/found \(created by an earlier attempt\)/);
+    expect(github.deployments).toHaveLength(before + 1);
+    ids.devStuck = d.id;
+  });
+
+  it('takes a GitHub deployment outcome only from GitHub, never from a report', async () => {
+    for (const as of [dave, alice]) {
+      const cur = await getDeployment(ids.devStuck!);
+      const r = await as
+        .post(`/v1/deployments/${ids.devStuck}/report`, { outcome: 'succeeded' }, ifm(cur.version))
+        .expect(409);
+      expect(r.body.detail).toMatch(/read from GitHub/);
+    }
+    const cur = await getDeployment(ids.devStuck!);
+    expect(cur.status).toBe('in_progress');
+    expect(github.statuses.has(Number(cur.externalId))).toBe(false);
+  });
+
+  it('frees a stuck environment only when an owner or admin abandons the promotion', async () => {
+    const next = await requestDeployment('development', MERGE, dg('a'));
+    const blocked = await promote(next.id, dave, 409);
+    expect(blocked.body.detail).toMatch(/is in progress/);
+    const cur = await getDeployment(ids.devStuck!);
+    await dave
+      .post(
+        `/v1/deployments/${ids.devStuck}/abandon`,
+        { reason: 'pipeline lost' },
+        ifm(cur.version),
+      )
+      .expect(403);
+    await carol.post(`/v1/deployments/${ids.devStuck}/abandon`, {}, ifm(cur.version)).expect(400);
+    const statusesBefore = [...github.statuses.values()].flat().length;
+    const abandoned = Deployment.parse(
+      (
+        await carol
+          .post(
+            `/v1/deployments/${ids.devStuck}/abandon`,
+            { reason: 'pipeline lost the job' },
+            ifm(cur.version),
+          )
+          .expect(200)
+      ).body,
+    );
+    expect(abandoned).toMatchObject({
+      status: 'failed',
+      statusDetail: 'Abandoned: pipeline lost the job',
+    });
+    expect([...github.statuses.values()].flat()).toHaveLength(statusesBefore);
+    const audit = await db.su.query(
+      `SELECT event_metadata->>'reason' AS reason FROM audit_events WHERE resource_id = $1 AND action = 'deployment.abandoned'`,
+      [ids.devStuck],
+    );
+    expect(audit.rows).toEqual([{ reason: 'pipeline lost the job' }]);
+    await carol
+      .post(`/v1/deployments/${ids.devStuck}/abandon`, { reason: 'again' }, ifm(abandoned.version))
+      .expect(409);
+    // The environment is free again.
+    expect(Deployment.parse((await promote(next.id, dave)).body).status).toBe('in_progress');
+  });
+
+  it('records production success on a platform-only deployment only from an owner or admin who did not ask', async () => {
+    await recordBuild(ids.localRepo!, LOCAL, [{ name: 'orders-prod', digest: dg('e') }]);
+    const d = await requestDeployment('production', LOCAL, dg('e'));
+    const req = await askApproval(d.id, carol);
+    await approve(req.id, alice);
+    const promoted = Deployment.parse((await promote(d.id, carol)).body);
+    expect(promoted).toMatchObject({ status: 'in_progress', provider: 'none' });
+    const tryReport = (as: ApiClient, status: number) =>
+      getDeployment(d.id).then((cur) =>
+        as
+          .post(`/v1/deployments/${d.id}/report`, { outcome: 'succeeded' }, ifm(cur.version))
+          .expect(status),
+      );
+    await tryReport(dave, 403); // a member
+    await tryReport(carol, 403); // the requester, although an admin
+    const live = Deployment.parse((await tryReport(alice, 200)).body);
+    expect(live.status).toBe('succeeded');
   });
 });
 
@@ -672,6 +785,13 @@ describe('non-production promotion and rollback', () => {
     await recordBuild(ids.localRepo!, LOCAL_2, [{ name: 'orders', digest: dg('d') }]);
     const first = await requestDeployment('staging', LOCAL, dg('c'));
     expect(first.requiresApproval).toBe(false);
+    // An approval nobody needs is refused rather than left open.
+    const ungated = await dave.post(
+      `/v1/companies/${p.company}/approval-requests`,
+      { action: 'deployment.promote', target: { deploymentId: first.id }, reason: 'x' },
+      h,
+    );
+    expect(ungated.status).toBe(409);
     const promoted = Deployment.parse((await promote(first.id, dave)).body);
     expect(promoted).toMatchObject({
       status: 'in_progress',
@@ -703,6 +823,34 @@ describe('non-production promotion and rollback', () => {
         h,
       )
       .expect(409);
+    // Only the live deployment can be rolled back, to a revision deployed there before.
+    const notLive = await alice
+      .post(
+        `/v1/applications/${p.commerceApp}/deployments`,
+        {
+          environment: 'staging',
+          revision: LOCAL_2,
+          artifactDigest: dg('d'),
+          rollsBackDeploymentId: ids.stagingFirst,
+        },
+        h,
+      )
+      .expect(409);
+    expect(notLive.body.detail).toMatch(/Only the deployment live in staging/);
+    await recordBuild(ids.localRepo!, sha('5'), [{ name: 'orders', digest: dg('5') }]);
+    const never = await alice
+      .post(
+        `/v1/applications/${p.commerceApp}/deployments`,
+        {
+          environment: 'staging',
+          revision: sha('5'),
+          artifactDigest: dg('5'),
+          rollsBackDeploymentId: ids.stagingSecond,
+        },
+        h,
+      )
+      .expect(409);
+    expect(never.body.detail).toMatch(/never was/);
     const back = await requestDeployment('staging', LOCAL, dg('c'), {
       rollsBackDeploymentId: ids.stagingSecond,
     });
@@ -777,7 +925,10 @@ describe('trace from a deployed revision (LIF-009)', () => {
       checksStatus: 'success',
       task: { id: ids.task, title: 'Ship order export' },
     });
-    expect(pr.task.tests.map((e) => [e.evidenceType, e.subjectId])).toEqual([['ci_check', ids.pr]]);
+    // The checks ran on the PR head, not on the deployed merge commit: labelled, not dropped.
+    expect(
+      pr.task.tests.map((e) => [e.evidenceType, e.subjectId, e.revision, e.revisionMatch]),
+    ).toEqual([['ci_check', ids.pr, HEAD, 'different_revision']]);
     expect(pr.task.design).toMatchObject({
       status: 'known',
       value: {
@@ -896,5 +1047,75 @@ describe('tenant isolation and roles', () => {
       [auditorless.id],
     );
     expect(audit.rows).toEqual([{ action: 'deployment.requested', actor_type: 'human' }]);
+  });
+
+  it('refuses every write to an auditor', async () => {
+    const daveId = (await dave.get('/v1/me').expect(200)).body.id as string;
+    const d = await requestDeployment('development', LOCAL_2, dg('d'));
+    await db.su.query(
+      `UPDATE memberships SET role = 'auditor' WHERE user_id = $1 AND tenant_id = $2`,
+      [daveId, p.tenant],
+    );
+    try {
+      const v = { ...h, 'If-Match': `"${d.version}"` };
+      const writes: [string, () => Promise<{ status: number }>][] = [
+        [
+          'record build',
+          () =>
+            dave.post(
+              `/v1/applications/${p.commerceApp}/builds`,
+              {
+                repositoryId: ids.repo,
+                revision: MERGE,
+                status: 'failed',
+                startedAt: '2026-11-17T10:00:00Z',
+                finishedAt: '2026-11-17T10:01:00Z',
+              },
+              h,
+            ),
+        ],
+        ['sync', () => dave.post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h)],
+        [
+          'request deployment',
+          () =>
+            dave.post(
+              `/v1/applications/${p.commerceApp}/deployments`,
+              { environment: 'staging', revision: MERGE, artifactDigest: dg('a') },
+              h,
+            ),
+        ],
+        [
+          'patch',
+          () =>
+            dave.patch(`/v1/deployments/${d.id}`, { revision: LOCAL, artifactDigest: dg('c') }, v),
+        ],
+        ['promote', () => dave.post(`/v1/deployments/${d.id}/promote`, {}, v)],
+        ['report', () => dave.post(`/v1/deployments/${d.id}/report`, { outcome: 'failed' }, v)],
+        ['abandon', () => dave.post(`/v1/deployments/${d.id}/abandon`, { reason: 'x' }, v)],
+        ['refresh', () => dave.post(`/v1/deployments/${d.id}/refresh`, {}, h)],
+        [
+          'approval',
+          () =>
+            dave.post(
+              `/v1/companies/${p.company}/approval-requests`,
+              {
+                action: 'deployment.promote',
+                target: { deploymentId: ids.prodStale },
+                reason: 'x',
+              },
+              h,
+            ),
+        ],
+      ];
+      for (const [name, call] of writes) expect((await call()).status, name).toBe(403);
+      // Reads stay open to auditors.
+      await dave.get(`/v1/deployments/${d.id}/trace`, h).expect(200);
+    } finally {
+      await db.su.query(
+        `UPDATE memberships SET role = 'member' WHERE user_id = $1 AND tenant_id = $2`,
+        [daveId, p.tenant],
+      );
+    }
+    expect((await getDeployment(d.id)).version).toBe(d.version);
   });
 });

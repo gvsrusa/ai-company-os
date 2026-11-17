@@ -185,6 +185,11 @@ export const DeploymentReport = z
   })
   .strict()
   .meta({ id: 'DeploymentReport' });
+/** Ends a stuck promotion locally (no provider status is written). Owners and admins. */
+export const DeploymentAbandon = z
+  .object({ reason: Detail })
+  .strict()
+  .meta({ id: 'DeploymentAbandon' });
 export const DeploymentQuery = z
   .object({
     environment: Environment.optional(),
@@ -249,6 +254,10 @@ const TraceEvidence = z
     artifactUri: z.string().nullable(),
     contentSha256: z.string().nullable(),
     observedAt: Timestamp,
+    /** The commit the evidence describes, where it names one (e.g. a check run's head). */
+    revision: z.string().nullable(),
+    /** Whether that commit is the deployed revision; evidence is never filtered out. */
+    revisionMatch: z.enum(['deployed_revision', 'different_revision', 'unknown']),
   })
   .strict();
 

@@ -461,6 +461,56 @@ export class GitHubRepositoryService implements RepositoryService {
     }
   }
 
+  /**
+   * Deployments of exactly `sha` to `environment` (`GET /repos/{o}/{r}/deployments`), newest
+   * first, with their payloads, so a retried promotion can find the deployment an earlier
+   * attempt created (for example when its response was lost) instead of creating another.
+   */
+  async findDeployments(
+    owner: string,
+    name: string,
+    sha: string,
+    environment: string,
+  ): Promise<(ProviderDeployment & { payload: Record<string, unknown> })[]> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    check('sha', sha, SHA);
+    check('environment', environment, NAME);
+    const list = await this.call<
+      {
+        id: number;
+        sha: string;
+        environment: string;
+        url?: string;
+        created_at: string;
+        payload?: unknown;
+      }[]
+    >(
+      'GET',
+      `/repos/${enc(owner)}/${enc(name)}/deployments?sha=${sha}&environment=${enc(environment)}&per_page=30`,
+    );
+    const payloadOf = (p: unknown): Record<string, unknown> => {
+      if (typeof p === 'string')
+        try {
+          const j: unknown = JSON.parse(p);
+          return j && typeof j === 'object' ? (j as Record<string, unknown>) : {};
+        } catch {
+          return {};
+        }
+      return p && typeof p === 'object' ? (p as Record<string, unknown>) : {};
+    };
+    return list
+      .filter((d) => d.sha === sha && d.environment === environment)
+      .map((d) => ({
+        id: String(d.id),
+        sha: d.sha,
+        environment: d.environment,
+        url: d.url ?? '',
+        createdAt: d.created_at,
+        payload: payloadOf(d.payload),
+      }));
+  }
+
   /** Adds a status to a deployment (`POST /repos/{o}/{r}/deployments/{id}/statuses`). */
   async createDeploymentStatus(
     owner: string,

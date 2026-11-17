@@ -16,6 +16,7 @@ import type {
 import {
   DomainError,
   githubDeploymentState,
+  roleMeets,
   TERMINAL_BUILD_STATUSES,
   workflowRunStatus,
   type BuildStatus,
@@ -38,6 +39,7 @@ import {
   gatedEnvironments,
   lockDeployment,
   promoteDeployment,
+  setOutcomeSource,
   toDeployment,
   type DeploymentRow,
   type ReleaseCtx,
@@ -484,6 +486,34 @@ export class ReleasesService {
           'conflict',
           'A rollback names a succeeded deployment of this application in the same environment, at another revision.',
         );
+      const later = await trx
+        .selectFrom('deployments')
+        .select('id')
+        .where('application_id', '=', app.id)
+        .where('environment', '=', input.environment)
+        .where('status', '=', 'succeeded')
+        .where('id', '!=', prior.id)
+        .where('finished_at', '>', prior.finished_at)
+        .executeTakeFirst();
+      if (later)
+        throw new DomainError(
+          'conflict',
+          `Only the deployment live in ${input.environment} can be rolled back (${later.id} succeeded later).`,
+        );
+      const before = await trx
+        .selectFrom('deployments')
+        .select('id')
+        .where('application_id', '=', app.id)
+        .where('environment', '=', input.environment)
+        .where('revision', '=', input.revision)
+        .where('status', 'in', ['succeeded', 'rolled_back'])
+        .where('finished_at', '<=', prior.finished_at)
+        .executeTakeFirst();
+      if (!before)
+        throw new DomainError(
+          'conflict',
+          `A rollback returns to a revision deployed successfully in ${input.environment} before; ${input.revision.slice(0, 12)} never was.`,
+        );
     }
     const a = await this.resolveArtifact(trx, app.id, input.revision, input.artifactDigest);
     const row = await trx
@@ -656,7 +686,7 @@ export class ReleasesService {
       await this.approvals.execute(ctx, gate.id, gate.version);
       return this.getDeployment(ctx.scope, id);
     }
-    return withTenantTx(this.db, ctx.scope, async (trx) => {
+    const out = await withTenantTx(this.db, ctx.scope, async (trx) => {
       const d = await lockDeployment(trx, id);
       if (!d) throw notFound();
       if (d.version !== expected) throw stale();
@@ -666,8 +696,67 @@ export class ReleasesService {
           'conflict',
           `Promotion to ${d.environment} needs an approved deployment.promote request.`,
         );
-      const out = await promoteDeployment(trx, ctx, this.githubClient, d, null);
-      return toDeployment(out.deployment, await gatedEnvironments(trx, d.company_id));
+      return promoteDeployment(trx, ctx, this.githubClient, d, null);
+    });
+    // A provider refusal is committed (the deployment is failed) and answered 409, as on the
+    // approval path.
+    if (out.kind === 'failed') throw new DomainError('conflict', out.error);
+    return this.getDeployment(ctx.scope, id);
+  }
+
+  /**
+   * Ends a stuck promotion (approved or in progress) as failed, locally: no provider status is
+   * written. Owners and admins only; the reason is recorded and audited. Frees the environment
+   * for the next promotion.
+   */
+  async abandon(
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    reason: string,
+  ): Promise<In<typeof Deployment>> {
+    if (!roleMeets(ctx.role, 'admin'))
+      throw new DomainError('forbidden', 'Only an owner or admin can abandon a deployment.');
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const d = await lockDeployment(trx, id);
+      if (!d) throw notFound();
+      if (d.version !== expected) throw stale();
+      if (d.status !== 'in_progress' && d.status !== 'approved')
+        throw new DomainError(
+          'conflict',
+          `This deployment is ${d.status}; only an approved or in-progress deployment can be abandoned.`,
+        );
+      await setOutcomeSource(trx, 'abandon');
+      const row = await trx
+        .updateTable('deployments')
+        .set({
+          status: 'failed',
+          finished_at: new Date(),
+          status_detail: `Abandoned: ${reason}`.slice(0, 2000),
+        })
+        .where('id', '=', id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await setOutcomeSource(trx, '');
+      await this.audit(
+        trx,
+        ctx,
+        'deployment.abandoned',
+        'deployment',
+        id,
+        {
+          applicationId: d.application_id,
+          environment: d.environment,
+          revision: d.revision,
+          provider: d.provider,
+          externalId: d.external_id,
+          previousStatus: d.status,
+          reason,
+        },
+        'DeploymentAbandoned',
+        row.version,
+      );
+      return toDeployment(row, await gatedEnvironments(trx, row.company_id));
     });
   }
 
@@ -685,10 +774,16 @@ export class ReleasesService {
       const repo = await trx
         .selectFrom('repositories as r')
         .leftJoin('connections as c', 'c.id', 'r.connection_id')
-        .select(['r.owner_name', 'r.repo_name', 'c.credential_ref', 'c.status'])
+        .select([
+          'r.owner_name',
+          'r.repo_name',
+          'c.credential_ref',
+          'c.status',
+          'c.provider as connection_provider',
+        ])
         .where('r.id', '=', d.repository_id)
         .executeTakeFirstOrThrow();
-      if (!repo.credential_ref || repo.status !== 'active')
+      if (!repo.credential_ref || repo.status !== 'active' || repo.connection_provider !== 'github')
         throw new DomainError('conflict', 'The repository has no active GitHub connection.');
       return { d, repo, credentialRef: repo.credential_ref };
     });
@@ -729,6 +824,7 @@ export class ReleasesService {
           .executeTakeFirstOrThrow();
         return toDeployment(row, gated);
       }
+      await setOutcomeSource(trx, 'github');
       const row = await this.finish(trx, ctx, cur, outcome, {
         detail,
         environmentUrl: latest.environmentUrl,
@@ -740,11 +836,12 @@ export class ReleasesService {
   }
 
   /**
-   * Records the outcome the deploying pipeline reports. For a GitHub deployment the status is
-   * posted to GitHub first; if GitHub refuses, nothing is recorded (409/503).
+   * Records the outcome the deploying pipeline reports, for deployments recorded in the platform
+   * only (`provider: none`). A GitHub deployment's outcome comes from GitHub (`refresh`), never
+   * from a report. Production success needs an owner or admin who did not ask for the promotion.
    */
   async report(
-    ctx: ReleaseCtx,
+    ctx: Ctx,
     id: string,
     expected: number,
     input: In<typeof DeploymentReport>,
@@ -753,41 +850,34 @@ export class ReleasesService {
       const d = await lockDeployment(trx, id);
       if (!d) throw notFound();
       if (d.version !== expected) throw stale();
+      if (d.provider === 'github')
+        throw new DomainError(
+          'conflict',
+          'This deployment is recorded on GitHub; its outcome is read from GitHub (refresh), not reported.',
+        );
       if (d.status !== 'in_progress')
         throw new DomainError(
           'conflict',
           `This deployment is ${d.status}; only an in-progress deployment has an outcome to report.`,
         );
-      if (d.provider === 'github' && d.external_id) {
-        const repo = await trx
-          .selectFrom('repositories as r')
-          .leftJoin('connections as c', 'c.id', 'r.connection_id')
-          .select(['r.owner_name', 'r.repo_name', 'c.credential_ref', 'c.status'])
-          .where('r.id', '=', d.repository_id)
-          .executeTakeFirstOrThrow();
-        if (!repo.credential_ref || repo.status !== 'active')
-          throw new DomainError('conflict', 'The repository has no active GitHub connection.');
-        const { gh, token } = github(repo.credential_ref, ctx.scope.tenantId, this.githubClient);
-        try {
-          await gh.createDeploymentStatus(repo.owner_name, repo.repo_name, d.external_id, {
-            state: input.outcome === 'succeeded' ? 'success' : 'failure',
-            ...(input.detail ? { description: input.detail } : {}),
-            ...(input.environmentUrl ? { environmentUrl: input.environmentUrl } : {}),
-            ...(input.logUrl ? { logUrl: input.logUrl } : {}),
-          });
-        } catch (e) {
-          if (e instanceof ProviderError && e.transient)
-            throw new DomainError(
-              'not_ready',
-              'GitHub is unavailable right now. Try again shortly.',
-            );
-          if (e instanceof ProviderError)
-            throw new DomainError(
-              'conflict',
-              redact(`GitHub refused the deployment status: ${e.message}`, [token]).slice(0, 500),
-            );
-          throw e;
-        }
+      if (d.environment === 'production' && input.outcome === 'succeeded') {
+        if (!roleMeets(ctx.role, 'admin'))
+          throw new DomainError(
+            'forbidden',
+            'Only an owner or admin can report a production deployment succeeded.',
+          );
+        const req = d.approval_request_id
+          ? await trx
+              .selectFrom('approval_requests')
+              .select(['requested_by_type', 'requested_by_id'])
+              .where('id', '=', d.approval_request_id)
+              .executeTakeFirst()
+          : undefined;
+        if (req?.requested_by_type === 'human' && req.requested_by_id === ctx.scope.userId)
+          throw new DomainError(
+            'forbidden',
+            'You asked for this promotion; someone else must report it succeeded.',
+          );
       }
       const row = await this.finish(trx, ctx, d, input.outcome, {
         detail: input.detail ?? null,
@@ -1038,6 +1128,10 @@ export class ReleasesService {
       .where('subject_id', 'in', subjects)
       .orderBy('observed_at')
       .execute();
+    const named = (summary: unknown) => {
+      const h = (summary as { headSha?: unknown } | null)?.headSha;
+      return typeof h === 'string' && /^[0-9a-f]{40}$/.test(h) ? h : null;
+    };
     const view = ev.map((e) => ({
       id: e.id,
       subjectType: e.subject_type,
@@ -1047,6 +1141,12 @@ export class ReleasesService {
       artifactUri: e.artifact_uri,
       contentSha256: e.content_sha256,
       observedAt: e.observed_at.toISOString(),
+      revision: named(e.summary),
+      revisionMatch: !named(e.summary)
+        ? ('unknown' as const)
+        : named(e.summary) === revision
+          ? ('deployed_revision' as const)
+          : ('different_revision' as const),
     }));
     const design = !task.design_brief_id
       ? { status: 'unknown' as const, reason: 'The task names no design brief.' }

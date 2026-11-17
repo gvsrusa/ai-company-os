@@ -15,6 +15,7 @@ import type { Response } from 'express';
 import type { Kysely } from 'kysely';
 import {
   BuildCreate,
+  DeploymentAbandon,
   DeploymentCreate,
   DeploymentQuery,
   DeploymentReport,
@@ -192,7 +193,33 @@ export class ReleasesController {
     const deploymentId = uuidParam('deploymentId', id);
     const expected = expectedVersion(req.header('if-match'));
     const input = parse(DeploymentReport, raw);
-    const d = await this.releases.report(ctxOf(req), deploymentId, expected, input);
+    const d = await this.releases.report(
+      { ...ctxOf(req), role: requireTenant(req).role },
+      deploymentId,
+      expected,
+      input,
+    );
+    return send(res, { status: 200, body: d });
+  }
+
+  @Post('deployments/:deploymentId/abandon')
+  @HttpCode(200)
+  @RequireAction('approval.decide')
+  async abandon(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('deploymentId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const deploymentId = uuidParam('deploymentId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(DeploymentAbandon, raw);
+    const d = await this.releases.abandon(
+      { ...ctxOf(req), role: requireTenant(req).role },
+      deploymentId,
+      expected,
+      input.reason,
+    );
     return send(res, { status: 200, body: d });
   }
 

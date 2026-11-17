@@ -1,4 +1,4 @@
-import type { Selectable, Transaction } from 'kysely';
+import { sql, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type { Deployment } from '@aicos/contracts';
 import { DEFAULT_GATED_ENVIRONMENTS, DomainError, type DeploymentEnvironment } from '@aicos/domain';
@@ -61,6 +61,18 @@ export function toDeployment(d: DeploymentRow, gated: readonly string[]): In<typ
     createdAt: d.created_at.toISOString(),
     updatedAt: d.updated_at.toISOString(),
   };
+}
+
+/**
+ * Names where a deployment outcome comes from, for the database guard (transaction-local):
+ * `github` (read from GitHub), `refused` (GitHub refused at promotion), `abandon` (a person
+ * ended a stuck promotion). A GitHub deployment's outcome is refused from any other path.
+ */
+export async function setOutcomeSource(
+  trx: Trx,
+  source: '' | 'github' | 'refused' | 'abandon',
+): Promise<void> {
+  await sql`SELECT set_config('app.deployment_outcome', ${source}, true)`.execute(trx);
 }
 
 /** Locks a deployment for one state change; a concurrent change answers 409, not a wait. */
@@ -188,20 +200,27 @@ export async function promoteDeployment(
     outcome = { kind: 'in_progress', deployment: row };
   } else {
     try {
-      const created = await gh.gh.createDeployment(repo.owner_name, repo.repo_name, {
-        sha: d.revision,
-        environment: d.environment,
-        description: `AI Company OS deployment ${d.id.slice(0, 8)} of ${d.artifact_digest.slice(0, 19)}`,
-        payload: { aicosDeploymentId: d.id, artifactDigest: d.artifact_digest },
-        productionEnvironment: d.environment === 'production',
-      });
+      // Idempotent on retry: an earlier attempt whose response was lost may already have created
+      // the GitHub deployment for this record (matched by its payload); reuse it.
+      const existing = (
+        await gh.gh.findDeployments(repo.owner_name, repo.repo_name, d.revision, d.environment)
+      ).find((x) => x.payload.aicosDeploymentId === d.id);
+      const created =
+        existing ??
+        (await gh.gh.createDeployment(repo.owner_name, repo.repo_name, {
+          sha: d.revision,
+          environment: d.environment,
+          description: `AI Company OS deployment ${d.id.slice(0, 8)} of ${d.artifact_digest.slice(0, 19)}`,
+          payload: { aicosDeploymentId: d.id, artifactDigest: d.artifact_digest },
+          productionEnvironment: d.environment === 'production',
+        }));
       const row = await trx
         .updateTable('deployments')
         .set({
           status: 'in_progress',
           external_id: created.id,
           external_url: /^https?:\/\//.test(created.url) ? created.url.slice(0, 500) : null,
-          status_detail: `GitHub deployment ${created.id} created for ${created.sha.slice(0, 12)}; awaiting a status from the deploying pipeline.`,
+          status_detail: `GitHub deployment ${created.id} ${existing ? 'found (created by an earlier attempt)' : 'created'} for ${created.sha.slice(0, 12)}; awaiting a status from the deploying pipeline.`,
         })
         .where('id', '=', d.id)
         .returningAll()
@@ -220,12 +239,14 @@ export async function promoteDeployment(
         .set({ status: 'in_progress' })
         .where('id', '=', d.id)
         .execute();
+      await setOutcomeSource(trx, 'refused');
       const row = await trx
         .updateTable('deployments')
         .set({ status: 'failed', finished_at: new Date(), status_detail: error })
         .where('id', '=', d.id)
         .returningAll()
         .executeTakeFirstOrThrow();
+      await setOutcomeSource(trx, '');
       outcome = { kind: 'failed', deployment: row, error };
     }
   }

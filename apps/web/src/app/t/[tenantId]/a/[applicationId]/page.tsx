@@ -210,6 +210,7 @@ export default async function ApplicationRecord({
         companyId={a.companyId}
         write={write}
         promote={write}
+        manage={canManageCompanies(tenant.role)}
       />
 
       <section className="section" aria-labelledby="data-h">

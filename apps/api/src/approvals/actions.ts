@@ -17,7 +17,7 @@ import type { DB as Schema, TenantScope } from '@aicos/database';
 import { parse } from '../common/validation.js';
 import { dataExport, httpWrite, mcpCall } from '../integrations/actions.js';
 import { github, type GitHubClientFactory } from '../engineering/engineering.service.js';
-import { lockDeployment, promoteDeployment } from '../releases/promotion.js';
+import { gatedEnvironments, lockDeployment, promoteDeployment } from '../releases/promotion.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -265,6 +265,12 @@ const deploymentPromote: ApprovalActionDef = {
       throw new DomainError(
         'conflict',
         `Only a requested deployment can be promoted (this one is ${d.status}).`,
+      );
+    // An approval nobody needs would only linger open: refuse it for ungated environments.
+    if (!(await gatedEnvironments(trx, companyId)).includes(d.environment))
+      throw new DomainError(
+        'conflict',
+        `Promotion to ${d.environment} needs no approval under this company's policy; promote it directly.`,
       );
     const target: PromoteTarget = {
       deploymentId: d.id,

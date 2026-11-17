@@ -219,18 +219,37 @@ CREATE FUNCTION deployment_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   pair text;
   v_target jsonb;
+  v_prior deployments%ROWTYPE;
+  v_source text := coalesce(current_setting('app.deployment_outcome', true), '');
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF NEW.status <> 'requested' THEN
       RAISE EXCEPTION 'a deployment starts requested' USING ERRCODE = 'check_violation';
     END IF;
     PERFORM deployment_artifact_check(NEW);
-    IF NEW.rolls_back_deployment_id IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM deployments p WHERE p.id = NEW.rolls_back_deployment_id AND p.tenant_id = NEW.tenant_id
-           AND p.status = 'succeeded' AND p.application_id = NEW.application_id
-           AND p.environment = NEW.environment AND p.revision <> NEW.revision) THEN
-      RAISE EXCEPTION 'a rollback names a succeeded deployment of another revision in the same environment'
-        USING ERRCODE = 'check_violation';
+    IF NEW.rolls_back_deployment_id IS NOT NULL THEN
+      SELECT * INTO v_prior FROM deployments p
+       WHERE p.id = NEW.rolls_back_deployment_id AND p.tenant_id = NEW.tenant_id;
+      IF NOT FOUND OR v_prior.status <> 'succeeded' OR v_prior.application_id <> NEW.application_id
+         OR v_prior.environment <> NEW.environment OR v_prior.revision = NEW.revision THEN
+        RAISE EXCEPTION 'a rollback names a succeeded deployment of another revision in the same environment'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      -- Only what is live now can be rolled back: the latest succeeded deployment there.
+      IF EXISTS (SELECT 1 FROM deployments l WHERE l.tenant_id = NEW.tenant_id
+                   AND l.application_id = NEW.application_id AND l.environment = NEW.environment
+                   AND l.status = 'succeeded' AND l.id <> v_prior.id AND l.finished_at > v_prior.finished_at) THEN
+        RAISE EXCEPTION 'a rollback names the deployment that is live in that environment'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      -- ... back to a revision that was deployed there successfully before it.
+      IF NOT EXISTS (SELECT 1 FROM deployments e WHERE e.tenant_id = NEW.tenant_id
+                       AND e.application_id = NEW.application_id AND e.environment = NEW.environment
+                       AND e.revision = NEW.revision AND e.status IN ('succeeded','rolled_back')
+                       AND e.finished_at <= v_prior.finished_at) THEN
+        RAISE EXCEPTION 'a rollback returns to a revision deployed successfully there before'
+          USING ERRCODE = 'check_violation';
+      END IF;
     END IF;
     RETURN NEW;
   END IF;
@@ -260,8 +279,37 @@ BEGIN
   IF NEW.status <> OLD.status THEN
     pair := OLD.status || '>' || NEW.status;
     IF pair NOT IN ('requested>approved','approved>in_progress','in_progress>succeeded',
-                    'in_progress>failed','succeeded>rolled_back') THEN
+                    'in_progress>failed','approved>failed','succeeded>rolled_back') THEN
       RAISE EXCEPTION 'illegal deployment transition %', pair USING ERRCODE = 'check_violation';
+    END IF;
+    -- approved is transient: it fails only when a person abandons a stuck promotion.
+    IF pair = 'approved>failed' AND v_source <> 'abandon' THEN
+      RAISE EXCEPTION 'an approved deployment fails only when abandoned' USING ERRCODE = 'check_violation';
+    END IF;
+    -- A GitHub deployment's outcome is GitHub's: success only as read from GitHub; failure as
+    -- read from GitHub, as a provider refusal at promotion, or when abandoned.
+    IF OLD.provider = 'github' AND pair = 'in_progress>succeeded' AND v_source <> 'github' THEN
+      RAISE EXCEPTION 'a GitHub deployment succeeds only as GitHub reports it' USING ERRCODE = 'check_violation';
+    END IF;
+    IF OLD.provider = 'github' AND pair = 'in_progress>failed' AND v_source NOT IN ('github','refused','abandon') THEN
+      RAISE EXCEPTION 'a GitHub deployment fails only as GitHub reports it, or when abandoned' USING ERRCODE = 'check_violation';
+    END IF;
+    -- Separation of duties: whoever asked for a production promotion does not declare it live.
+    IF pair = 'in_progress>succeeded' AND OLD.provider = 'none' AND NEW.environment = 'production'
+       AND EXISTS (SELECT 1 FROM approval_requests r WHERE r.id = OLD.approval_request_id
+                     AND r.tenant_id = OLD.tenant_id AND r.requested_by_type = 'human'
+                     AND r.requested_by_id = auth.current_user_id()) THEN
+      RAISE EXCEPTION 'the person who asked for this promotion cannot report it succeeded'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- Environments the company's policy gates need the approval (production always does).
+    IF pair = 'requested>approved' AND NEW.approval_request_id IS NULL
+       AND NEW.environment = ANY (coalesce(
+         (SELECT p.gated_environments FROM approval_policies p WHERE p.tenant_id = NEW.tenant_id
+             AND p.company_id = NEW.company_id AND p.action = 'deployment.promote'),
+         ARRAY['production']::text[])) THEN
+      RAISE EXCEPTION 'promotion to % needs an approved deployment.promote request', NEW.environment
+        USING ERRCODE = 'check_violation';
     END IF;
     IF pair = 'requested>approved' AND NEW.approval_request_id IS NOT NULL THEN
       SELECT r.target INTO v_target FROM approval_requests r

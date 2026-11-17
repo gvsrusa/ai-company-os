@@ -26,12 +26,7 @@ export async function promoteDeploymentAction(
   });
   revalidatePath(`/t/${tenantId}/a/${applicationId}`);
   if (!r.ok) return fromProblem(r.problem, {});
-  return {
-    done:
-      r.data.status === 'failed'
-        ? `The provider refused: ${r.data.statusDetail ?? 'no detail'}`
-        : `Promoted. The deployment is ${r.data.status.replace('_', ' ')}.`,
-  };
+  return { done: `Promoted. The deployment is ${r.data.status.replace('_', ' ')}.` };
 }
 
 /** Asks for a gated promotion to be approved; the request binds revision and artifact digest. */
@@ -81,4 +76,26 @@ export async function reportDeploymentAction(
   revalidatePath(`/t/${tenantId}/a/${applicationId}`);
   if (!r.ok) return fromProblem(r.problem, { outcome: text(fd, 'outcome'), detail });
   return { done: `Recorded: ${r.data.status}.` };
+}
+
+/** Ends a stuck promotion as failed, locally (owners and admins); the reason is audited. */
+export async function abandonDeploymentAction(
+  tenantId: string,
+  applicationId: string,
+  deploymentId: string,
+  version: number,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const reason = text(fd, 'reason').trim();
+  const r = await api(Deployment, `/v1/deployments/${encodeURIComponent(deploymentId)}/abandon`, {
+    method: 'POST',
+    body: { reason },
+    tenantId,
+    ifMatch: version,
+    canWriteCookies: true,
+  });
+  revalidatePath(`/t/${tenantId}/a/${applicationId}`);
+  if (!r.ok) return fromProblem(r.problem, { reason });
+  return { done: 'Abandoned. The environment is free for the next promotion.' };
 }

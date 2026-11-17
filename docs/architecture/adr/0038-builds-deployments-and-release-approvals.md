@@ -132,6 +132,36 @@ evidence; and the task's design brief (with its record version) and approved con
 is `{status: known, value}` or `{status: unknown, reason}`: whether a revision contains a pull
 request through later commits is not computed, so an unknown link means "not established".
 
+### 8. Fix round 1 (review)
+
+- **Outcomes cannot be forged.** `report` is accepted only for `provider: none` deployments; a
+  GitHub deployment's outcome comes only from GitHub (`refresh`). The database enforces it: the
+  guard reads a transaction-local `app.deployment_outcome` set by the code path —
+  `github` (refresh), `refused` (provider refusal at promotion) or `abandon` — and refuses a
+  GitHub deployment's `succeeded` from anything but `github`, and its `failed` from anything but
+  those three. For a platform-only production deployment, reporting `succeeded` needs an owner
+  or admin (API) who is not the human who asked for the approval (API and trigger).
+- **Abandon.** `POST /v1/deployments/:id/abandon {reason}` (owners and admins, If-Match) moves an
+  `approved` or `in_progress` deployment to `failed` locally, writes no provider status, records
+  `Abandoned: <reason>` and audits it; `approved → failed` is allowed only with the `abandon`
+  source. This frees the one-in-flight slot of the application and environment.
+- **Idempotent promotion.** Before creating a GitHub Deployment the executor lists GitHub
+  deployments of that revision and environment and reuses one whose payload names this
+  deployment (an earlier attempt whose response was lost).
+- **Policy-gated environments in the database too.** The guard refuses `requested → approved`
+  without an approval for any environment the company's `deployment.promote` policy gates
+  (production when there is no policy), not only in the API.
+- **Refusal answers are consistent.** A permanent provider refusal ends the deployment `failed`
+  (committed) and answers **409** on both the direct and the approval path.
+- **Rollback** may name only the deployment live in that environment (the latest succeeded one)
+  and must return to a revision that succeeded there before it (API and trigger).
+- **Approvals only where needed.** A `deployment.promote` request for an environment the policy
+  does not gate is refused (409) instead of being left open.
+- **Trace evidence is labelled, not filtered:** each item carries the commit it describes (where
+  it names one, e.g. a check run's head) and `revisionMatch` = `deployed_revision`,
+  `different_revision` or `unknown`.
+- `refresh` requires the repository's connection to be an active GitHub connection.
+
 ## Alternatives considered
 
 - **Deployments as approval requests only** (no table): no record of what is running, no rollback

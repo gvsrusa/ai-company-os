@@ -5,6 +5,7 @@ import { label, when } from '@/components/chrome';
 import { shortDigest } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import {
+  abandonDeploymentAction,
   promoteDeploymentAction,
   reportDeploymentAction,
   requestPromotionAction,
@@ -29,12 +30,15 @@ export async function Releases({
   companyId,
   write,
   promote,
+  manage,
 }: {
   tenantId: string;
   applicationId: string;
   companyId: string;
   write: boolean;
   promote: boolean;
+  /** Owners and admins: abandon a stuck promotion. */
+  manage: boolean;
 }) {
   const [builds, deployments] = await Promise.all([
     api(BuildList, `/v1/applications/${encodeURIComponent(applicationId)}/builds`, {
@@ -141,7 +145,10 @@ export async function Releases({
                         pending="Checking approval…"
                       />
                     )}
-                    {d.status === 'in_progress' && write && (
+                    {d.status === 'in_progress' && d.provider === 'github' && (
+                      <p className="hint">The outcome is read from GitHub.</p>
+                    )}
+                    {d.status === 'in_progress' && d.provider === 'none' && write && (
                       <ActionForm
                         id={`report-${d.id}`}
                         action={reportDeploymentAction.bind(
@@ -171,6 +178,30 @@ export async function Releases({
                         ]}
                         submit="Report outcome"
                         pending="Recording…"
+                      />
+                    )}
+                    {(d.status === 'in_progress' || d.status === 'approved') && manage && (
+                      <ActionForm
+                        id={`abandon-${d.id}`}
+                        action={abandonDeploymentAction.bind(
+                          null,
+                          tenantId,
+                          applicationId,
+                          d.id,
+                          d.version,
+                        )}
+                        fields={[
+                          {
+                            kind: 'text',
+                            name: 'reason',
+                            label: 'Why abandon it',
+                            help: 'Ends it as failed here; nothing is sent to the provider.',
+                            required: true,
+                            maxLength: 1000,
+                          },
+                        ]}
+                        submit="Abandon"
+                        pending="Abandoning…"
                       />
                     )}
                   </td>
