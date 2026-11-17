@@ -181,3 +181,26 @@ describe('untrusted documents never throw (fix round 1)', () => {
     }
   });
 });
+
+describe('list limits (fix round 2)', () => {
+  it('refuses enum and required lists longer than 5,000 values for every protocol', async () => {
+    const big = [...Array(20_000).keys()];
+    const r = await validateContract('json_schema_event', {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      title: 'e.x',
+      properties: { a: { enum: big } },
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.errors[0]).toMatch(/#\/properties\/a\/enum: lists more than 5000 values/);
+    const o = await validateContract('openapi', {
+      openapi: '3.1.0',
+      info: { title: 't', version: '1' },
+      paths: {},
+      components: { schemas: { X: { type: 'object', required: big.map(String) } } },
+    });
+    expect(o.ok).toBe(false);
+    const a = asyncApi3();
+    (a.components.schemas.Order as Record<string, unknown>).enum = big;
+    expect((await validateContract('asyncapi', a)).ok).toBe(false);
+  });
+});

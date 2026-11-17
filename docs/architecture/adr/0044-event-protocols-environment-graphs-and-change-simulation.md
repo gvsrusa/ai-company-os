@@ -110,6 +110,16 @@ Conservative rules from the consumer's perspective (`packages/application-catalo
   not a change; changing an unnamed message reads as removed + added (conservative).
 - Proposals and simulations validate the candidate before their transaction opens.
 
+- Pair memoisation keeps outcomes, not just "seen": equality results are stored (a pair still
+  being decided is assumed equal for cycles; `true` results that relied on such an assumption are
+  committed only when the outermost pair holds, `false` is always kept). A structural comparison
+  revisited at another location adds a `same-change-as` finding with the first location's worst
+  severity, so every location (and every granted operation) that reaches a change is reported.
+- `enum` and `required` lists hold at most 5,000 values (validation error otherwise); lists and
+  property maps are compared through Sets in linear time and cost one step per 50 values. A diff
+  returns at most 1,000 findings (most severe first, then `findings-truncated`); the verdict is
+  computed from all of them.
+
 ### 5. Environment-specific dependency graphs
 
 - `GET /v1/assets/:type/:id/graph?environment=development|staging|production`. In an environment

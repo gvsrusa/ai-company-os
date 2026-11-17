@@ -270,3 +270,50 @@ describe('hostile and edge-case OpenAPI schemas (fix round 1)', () => {
     expect(proto.findings.map((f) => f.rule)).toEqual(['response-property-removed']);
   });
 });
+
+describe('memoised OpenAPI comparisons keep their verdict (fix round 2)', () => {
+  const doc = (t: string) => ({
+    openapi: '3.1.0',
+    info: { title: 't', version: '1' },
+    paths: {
+      '/x': {
+        get: {
+          responses: {
+            '200': {
+              description: 'ok',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      a: { oneOf: [{ $ref: '#/components/schemas/X' }] },
+                      b: { oneOf: [{ $ref: '#/components/schemas/X' }] },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    components: { schemas: { X: { type: t } } },
+  });
+  it('a changed shared target is reported at the second location too', () => {
+    const r = diffContracts(doc('string'), doc('integer'));
+    expect(r.findings.map((f) => [f.rule, f.location])).toEqual([
+      ['complex-schema-changed', 'GET /x 200.a'],
+      ['complex-schema-changed', 'GET /x 200.b'],
+    ]);
+  });
+  it('a changed object-valued additionalProperties is unknown', () => {
+    const d = (t: string) => {
+      const x = doc('string') as unknown as {
+        components: { schemas: Record<string, unknown> };
+      };
+      x.components.schemas.X = { type: 'object', additionalProperties: { type: t } };
+      return x;
+    };
+    expect(diffContracts(d('string'), d('integer')).compatibility).toBe('unknown');
+  });
+});

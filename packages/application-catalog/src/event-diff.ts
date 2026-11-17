@@ -1,5 +1,13 @@
 import { diffContracts, type Compatibility, type DiffResult, type Finding } from './diff.js';
-import { Analysis, depthExceeded, MAX_SCHEMA_DEPTH, sameResolved } from './analysis.js';
+import {
+  Analysis,
+  capFindings,
+  depthExceeded,
+  MAX_SCHEMA_DEPTH,
+  sameChangeAs,
+  sameResolved,
+  valuesNotIn,
+} from './analysis.js';
 import { isObj, own, resolveLocal, type Obj } from './json-pointer.js';
 import { eventOperations, type EventOperation, type InterfaceProtocol } from './protocols.js';
 
@@ -101,7 +109,7 @@ function enter(
   b: unknown,
   loc: string,
   depth: number,
-): { base: unknown; cand: unknown } | null {
+): { base: unknown; cand: unknown; key: string } | null {
   if (!c.an.step()) return null;
   if (depth > MAX_SCHEMA_DEPTH) {
     c.out.push(depthExceeded(loc));
@@ -109,8 +117,15 @@ function enter(
   }
   const base = resolveLocal(c.docs[0], a);
   const cand = resolveLocal(c.docs[1], b);
-  if (!c.an.firstVisit(mode, base, cand)) return null;
-  return { base, cand };
+  const v = c.an.visit(mode, base, cand);
+  if (v.state === 'pending') return null; // a cycle: this pair is being compared above
+  if (v.state === 'done') {
+    // Already compared at another location: its outcome applies here too.
+    const f = sameChangeAs(v, loc);
+    if (f) c.out.push(f);
+    return null;
+  }
+  return { base, cand, key: v.key };
 }
 
 /** A payload the provider SENDS: consumers read it. */
@@ -118,7 +133,11 @@ function compareRead(c: Ctx, a: unknown, b: unknown, loc: string, depth = 0): vo
   if (a === undefined) return;
   const e = enter(c, 'read', a, b, loc, depth);
   if (!e) return;
-  const { base, cand } = e;
+  const start = c.out.length;
+  readBody(c, e.base, e.cand, loc, depth);
+  c.an.done(e.key, c.out.slice(start), loc);
+}
+function readBody(c: Ctx, base: unknown, cand: unknown, loc: string, depth: number): void {
   if (base === undefined) return;
   if (cand === undefined) {
     c.out.push({
@@ -157,7 +176,8 @@ function compareRead(c: Ctx, a: unknown, b: unknown, loc: string, depth = 0): vo
         'The allowed values are no longer restricted; consumers may receive values they do not handle.',
     });
   else if (ba && ca) {
-    const added = ca.filter((v) => !ba.some((x) => same(x, v)));
+    c.an.collection(ba.length + ca.length);
+    const added = valuesNotIn(ba, ca);
     if (added.length)
       c.out.push({
         severity: 'potentially_breaking',
@@ -168,8 +188,10 @@ function compareRead(c: Ctx, a: unknown, b: unknown, loc: string, depth = 0): vo
   }
   const bp = props(base);
   const cp = props(cand);
-  const breq = req(base);
-  const creq = req(cand);
+  c.an.collection(Object.keys(bp).length + Object.keys(cp).length);
+  const breq = new Set(req(base));
+  const creq = new Set(req(cand));
+  c.an.collection(breq.size + creq.size);
   for (const name of Object.keys(bp)) {
     if (!Object.hasOwn(cp, name)) {
       c.out.push({
@@ -180,7 +202,7 @@ function compareRead(c: Ctx, a: unknown, b: unknown, loc: string, depth = 0): vo
       });
       continue;
     }
-    if (breq.includes(name) && !creq.includes(name))
+    if (breq.has(name) && !creq.has(name))
       c.out.push({
         severity: 'breaking',
         rule: 'event-field-optional',
@@ -191,7 +213,7 @@ function compareRead(c: Ctx, a: unknown, b: unknown, loc: string, depth = 0): vo
   }
   // A required name without a property schema is still a guarantee consumers may rely on.
   for (const r of breq)
-    if (typeof r === 'string' && !Object.hasOwn(bp, r) && !creq.includes(r))
+    if (typeof r === 'string' && !Object.hasOwn(bp, r) && !creq.has(r))
       c.out.push({
         severity: 'breaking',
         rule: 'event-field-optional',
@@ -202,9 +224,9 @@ function compareRead(c: Ctx, a: unknown, b: unknown, loc: string, depth = 0): vo
     if (!Object.hasOwn(bp, name))
       c.out.push({
         severity: 'info',
-        rule: creq.includes(name) ? 'event-required-field-added' : 'event-field-added',
+        rule: creq.has(name) ? 'event-required-field-added' : 'event-field-added',
         location: `${loc}.${name}`,
-        message: creq.includes(name)
+        message: creq.has(name)
           ? `New required field "${name}": the producer must send it; consumers may ignore it.`
           : `New optional field "${name}".`,
       });
@@ -219,7 +241,11 @@ function compareWrite(c: Ctx, a: unknown, b: unknown, loc: string, depth = 0): v
   if (b === undefined) return;
   const e = enter(c, 'write', a, b, loc, depth);
   if (!e) return;
-  const { base, cand } = e;
+  const start = c.out.length;
+  writeBody(c, e.base, e.cand, loc, depth);
+  c.an.done(e.key, c.out.slice(start), loc);
+}
+function writeBody(c: Ctx, base: unknown, cand: unknown, loc: string, depth: number): void {
   if (cand === undefined) return;
   if (base === undefined) {
     if (isObj(cand) && req(cand).length)
@@ -244,7 +270,8 @@ function compareWrite(c: Ctx, a: unknown, b: unknown, loc: string, depth = 0): v
   const ba = allowed(base);
   const ca = allowed(cand);
   if (ca) {
-    const removed = ba ? ba.filter((v) => !ca.some((x) => same(x, v))) : null;
+    c.an.collection(ca.length + (ba?.length ?? 0));
+    const removed = ba ? valuesNotIn(ca, ba) : null;
     if (removed === null || removed.length)
       c.out.push({
         severity: 'breaking',
@@ -255,9 +282,11 @@ function compareWrite(c: Ctx, a: unknown, b: unknown, loc: string, depth = 0): v
           : 'The accepted values are now restricted.',
       });
   }
-  const breq = req(base);
-  for (const r of req(cand))
-    if (!breq.includes(r))
+  const breq = new Set(req(base));
+  const creqList = req(cand);
+  c.an.collection(breq.size + creqList.length);
+  for (const r of creqList)
+    if (!breq.has(r))
       c.out.push({
         severity: 'breaking',
         rule: 'event-field-required',
@@ -266,6 +295,7 @@ function compareWrite(c: Ctx, a: unknown, b: unknown, loc: string, depth = 0): v
       });
   const bp = props(base);
   const cp = props(cand);
+  c.an.collection(Object.keys(bp).length + Object.keys(cp).length);
   for (const name of Object.keys(cp))
     if (Object.hasOwn(bp, name)) compareWrite(c, bp[name], cp[name], `${loc}.${name}`, depth + 1);
   const ci = own(cand, 'items');
@@ -369,7 +399,11 @@ export function diffAsyncApi(baseline: unknown, candidate: unknown): DiffResult 
     eventOperations(baseline),
     eventOperations(candidate),
   );
-  return { compatibility: verdict(findings), findings, rulesVersion: EVENT_DIFF_RULES_VERSION };
+  return {
+    compatibility: verdict(findings),
+    findings: capFindings(findings),
+    rulesVersion: EVENT_DIFF_RULES_VERSION,
+  };
 }
 
 /** The single operation of a JSON Schema event contract: `EVENT <title>` carrying the schema. */
@@ -389,7 +423,11 @@ function eventOf(doc: Obj): EventOperation {
 export function diffEventSchemas(baseline: unknown, candidate: unknown): DiffResult {
   if (!isObj(baseline) || !isObj(candidate)) return notAnalysable(EVENT_DIFF_RULES_VERSION);
   const findings = diffOperations([baseline, candidate], [eventOf(baseline)], [eventOf(candidate)]);
-  return { compatibility: verdict(findings), findings, rulesVersion: EVENT_DIFF_RULES_VERSION };
+  return {
+    compatibility: verdict(findings),
+    findings: capFindings(findings),
+    rulesVersion: EVENT_DIFF_RULES_VERSION,
+  };
 }
 
 /** The diff rules of a protocol: `aicos-openapi-diff@1` or `aicos-event-diff@1`. */

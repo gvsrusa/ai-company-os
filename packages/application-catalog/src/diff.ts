@@ -1,4 +1,12 @@
-import { Analysis, depthExceeded, MAX_SCHEMA_DEPTH, sameResolved } from './analysis.js';
+import {
+  Analysis,
+  capFindings,
+  depthExceeded,
+  MAX_SCHEMA_DEPTH,
+  sameChangeAs,
+  sameResolved,
+  valuesNotIn,
+} from './analysis.js';
 import { isObj, own, resolveLocal, type Obj } from './json-pointer.js';
 
 /**
@@ -72,7 +80,7 @@ function enter(
   loc: string,
   out: Finding[],
   depth: number,
-): { base: unknown; cand: unknown } | null {
+): { base: unknown; cand: unknown; key: string } | null {
   if (!c.an.step()) return null;
   if (depth > MAX_SCHEMA_DEPTH) {
     out.push(depthExceeded(loc));
@@ -80,8 +88,15 @@ function enter(
   }
   const base = resolve(docs[0], a);
   const cand = resolve(docs[1], b);
-  if (!c.an.firstVisit(mode, base, cand)) return null;
-  return { base, cand };
+  const v = c.an.visit(mode, base, cand);
+  if (v.state === 'pending') return null; // a cycle: this pair is being compared above
+  if (v.state === 'done') {
+    // Already compared at another location: its outcome applies here too.
+    const f = sameChangeAs(v, loc);
+    if (f) out.push(f);
+    return null;
+  }
+  return { base, cand, key: v.key };
 }
 const propsOf = (s: Obj): Obj => {
   const p = own(s, 'properties');
@@ -112,7 +127,19 @@ function compareResponseSchema(
   if (a === undefined) return;
   const e = enter(c, 'response', doc, a, b, loc, out, depth);
   if (!e) return;
-  const { base, cand } = e;
+  const start = out.length;
+  responseBody(c, doc, e.base, e.cand, loc, out, depth);
+  c.an.done(e.key, out.slice(start), loc);
+}
+function responseBody(
+  c: Ctx,
+  doc: [Obj, Obj],
+  base: unknown,
+  cand: unknown,
+  loc: string,
+  out: Finding[],
+  depth: number,
+): void {
   if (!isObj(base)) return;
   if (!isObj(cand)) {
     out.push({
@@ -147,7 +174,8 @@ function compareResponseSchema(
   const be = enumOf(base);
   const ce = enumOf(cand);
   if (be && ce) {
-    const added = ce.filter((v) => !be.some((x) => JSON.stringify(x) === JSON.stringify(v)));
+    c.an.collection(be.length + ce.length);
+    const added = valuesNotIn(be, ce);
     if (added.length)
       out.push({
         severity: 'potentially_breaking',
@@ -158,6 +186,7 @@ function compareResponseSchema(
   }
   const bp = propsOf(base);
   const cp = propsOf(cand);
+  c.an.collection(Object.keys(bp).length + Object.keys(cp).length);
   for (const name of Object.keys(bp)) {
     if (!Object.hasOwn(cp, name)) {
       out.push({
@@ -170,9 +199,11 @@ function compareResponseSchema(
     }
     compareResponseSchema(c, doc, bp[name], cp[name], `${loc}.${name}`, out, depth + 1);
   }
-  const creq = requiredOf(cand);
-  for (const r of new Set(requiredOf(base))) {
-    if (typeof r !== 'string' || creq.includes(r)) continue;
+  const creq = new Set(requiredOf(cand));
+  const breq = new Set(requiredOf(base));
+  c.an.collection(breq.size + creq.size);
+  for (const r of breq) {
+    if (typeof r !== 'string' || creq.has(r)) continue;
     // Removed properties are reported above; a required name without a schema is a guarantee too.
     if (Object.hasOwn(cp, r) || !Object.hasOwn(bp, r))
       out.push({
@@ -207,7 +238,19 @@ function compareRequestSchema(
   if (b === undefined) return;
   const e = enter(c, 'request', doc, a, b, loc, out, depth);
   if (!e) return;
-  const { base, cand } = e;
+  const start = out.length;
+  requestBody(c, doc, e.base, e.cand, loc, out, depth);
+  c.an.done(e.key, out.slice(start), loc);
+}
+function requestBody(
+  c: Ctx,
+  doc: [Obj, Obj],
+  base: unknown,
+  cand: unknown,
+  loc: string,
+  out: Finding[],
+  depth: number,
+): void {
   if (!isObj(cand)) return;
   if (!isObj(base)) {
     if (requiredOf(cand).length)
@@ -243,7 +286,8 @@ function compareRequestSchema(
   const be = enumOf(base);
   const ce = enumOf(cand);
   if (be && ce) {
-    const removed = be.filter((v) => !ce.some((x) => JSON.stringify(x) === JSON.stringify(v)));
+    c.an.collection(be.length + ce.length);
+    const removed = valuesNotIn(ce, be);
     if (removed.length)
       out.push({
         severity: 'breaking',
@@ -253,7 +297,9 @@ function compareRequestSchema(
       });
   }
   const breq = new Set(requiredOf(base));
-  for (const r of requiredOf(cand)) {
+  const creqList = requiredOf(cand);
+  c.an.collection(breq.size + creqList.length);
+  for (const r of creqList) {
     if (!breq.has(r))
       out.push({
         severity: 'breaking',
@@ -264,6 +310,7 @@ function compareRequestSchema(
   }
   const bp = propsOf(base);
   const cp = propsOf(cand);
+  c.an.collection(Object.keys(bp).length + Object.keys(cp).length);
   for (const name of Object.keys(cp))
     if (Object.hasOwn(bp, name))
       compareRequestSchema(c, doc, bp[name], cp[name], `${loc}.${name}`, out, depth + 1);
@@ -410,5 +457,5 @@ export function diffContracts(baseline: unknown, candidate: unknown): DiffResult
       : has('potentially_breaking')
         ? 'potentially_breaking'
         : 'compatible';
-  return { compatibility, findings, rulesVersion: DIFF_RULES_VERSION };
+  return { compatibility, findings: capFindings(findings), rulesVersion: DIFF_RULES_VERSION };
 }

@@ -86,6 +86,8 @@ function requiredChecks(diff: DiffResult): string[] {
 
 @Injectable()
 export class ImpactService {
+  /** Candidate documents that passed `precheck` (identity; garbage-collected with the request). */
+  private readonly prechecked = new WeakSet<object>();
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(AssetGraphService) private readonly assets: AssetGraphService,
@@ -147,6 +149,7 @@ export class ImpactService {
         `The candidate is not a valid, self-contained ${PROTOCOL_LABEL[row.protocol]}.`,
         { errors: check.errors.map((message) => ({ path: 'contract', message })) },
       );
+    this.prechecked.add(contract as object);
   }
 
   /**
@@ -154,6 +157,9 @@ export class ImpactService {
    * by proposals (which then record it) and simulations (which only return it). Reads only.
    */
   private async analyse(trx: Trx, interfaceId: string, contract: unknown) {
+    // Diffing an unvalidated (unbounded) document is never allowed, whoever the caller is.
+    if (typeof contract !== 'object' || contract === null || !this.prechecked.has(contract))
+      throw new Error('ImpactService: the candidate contract was not prechecked');
     const iface = await trx
       .selectFrom('interfaces')
       .selectAll()

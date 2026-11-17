@@ -378,3 +378,87 @@ describe('hostile and edge-case schemas (fix round 1)', () => {
     expect(diffAsyncApi(doc([0, 1]), doc([1, 0])).compatibility).toBe('compatible');
   });
 });
+
+describe('memoised comparisons keep their verdict (fix round 2)', () => {
+  const D = 'https://json-schema.org/draft/2020-12/schema';
+  const ev = (extra: Record<string, unknown>) => ({
+    $schema: D,
+    title: 'e.x',
+    type: 'object',
+    ...extra,
+  });
+
+  it('a changed object-valued additionalProperties is never compatible', () => {
+    const flat = diffEventSchemas(
+      ev({ additionalProperties: { type: 'string' } }),
+      ev({ additionalProperties: { type: 'integer' } }),
+    );
+    expect(flat.compatibility).toBe('unknown');
+    const viaRef = (t: string) =>
+      ev({ additionalProperties: { $ref: '#/$defs/X' }, $defs: { X: { type: t } } });
+    expect(diffEventSchemas(viaRef('string'), viaRef('integer')).compatibility).toBe('unknown');
+    const nested = (props: Record<string, unknown>) =>
+      ev({
+        properties: {
+          m: { type: 'object', additionalProperties: { type: 'object', properties: props } },
+        },
+      });
+    expect(diffEventSchemas(nested({ q: { type: 'string' } }), nested({})).compatibility).toBe(
+      'unknown',
+    );
+    expect(diffEventSchemas(viaRef('string'), viaRef('string')).compatibility).toBe('compatible');
+  });
+
+  it('a cycle that changes deep inside a composed schema is not proven equal', () => {
+    const doc = (t: string) =>
+      ev({
+        properties: { n: { $ref: '#/$defs/N' } },
+        $defs: {
+          N: {
+            anyOf: [
+              { type: 'null' },
+              { type: 'object', properties: { next: { $ref: '#/$defs/N' }, v: { type: t } } },
+            ],
+          },
+        },
+      });
+    expect(diffEventSchemas(doc('string'), doc('string')).compatibility).toBe('compatible');
+    expect(diffEventSchemas(doc('string'), doc('integer')).compatibility).toBe('unknown');
+  });
+
+  it('a shared changed schema is reported at every location that reaches it', () => {
+    const doc = (t: string) =>
+      ev({
+        properties: { a: { $ref: '#/$defs/X' }, b: { $ref: '#/$defs/X' } },
+        $defs: { X: { type: 'object', properties: { v: { type: t } } } },
+      });
+    const r = diffEventSchemas(doc('string'), doc('integer'));
+    expect(r.findings.map((f) => [f.rule, f.location])).toEqual([
+      ['event-field-type-changed', 'EVENT e.x payload.a.v'],
+      ['same-change-as', 'EVENT e.x payload.b'],
+    ]);
+    expect(r.findings[1]!.severity).toBe('breaking');
+  });
+
+  it('20,000-value enums and required lists diff in linear time', () => {
+    const e1 = [...Array(20_000).keys()];
+    const e2 = e1.map((x) => x + 20_000);
+    const t = Date.now();
+    const r = diffEventSchemas(
+      ev({ properties: { a: { enum: e1 } }, required: e1.map((i) => `r${i}`) }),
+      ev({ properties: { a: { enum: e2 } }, required: e1.map((i) => `s${i}`) }),
+    );
+    expect(Date.now() - t).toBeLessThan(1000);
+    expect(r.compatibility).toBe('breaking');
+    expect(r.findings.length).toBe(1000);
+    expect(r.findings.at(-1)).toMatchObject({ rule: 'findings-truncated' });
+  });
+
+  it('composed schemas nested past the analysis depth report it', () => {
+    let s: Record<string, unknown> = { type: 'string' };
+    for (let i = 0; i < 20; i++) s = { oneOf: [s] };
+    const r = diffEventSchemas(ev(s), ev(structuredClone(s)));
+    expect(r.compatibility).toBe('unknown');
+    expect(r.findings.map((f) => f.rule)).toContain('analysis-depth-exceeded');
+  });
+});

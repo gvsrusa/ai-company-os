@@ -5,6 +5,37 @@ export const isObj = (v: unknown): v is Obj =>
 /** An own property only: `toString`, `constructor` and `__proto__` are ordinary names here. */
 export const own = (o: Obj, k: string): unknown => (Object.hasOwn(o, k) ? o[k] : undefined);
 
+/** Most values an `enum` or `required` list may hold; larger lists are refused at validation. */
+export const MAX_SCHEMA_LIST = 5000;
+/** Paths of `enum`/`required` lists longer than the limit (iterative walk). */
+export function oversizedLists(doc: unknown, limit = MAX_SCHEMA_LIST): string[] {
+  const out: string[] = [];
+  const stack: [unknown, string][] = [[doc, '#']];
+  for (let top = stack.pop(); top; top = stack.pop()) {
+    const [node, path] = top;
+    if (typeof node !== 'object' || node === null) continue;
+    if (Array.isArray(node)) node.forEach((v, i) => stack.push([v, `${path}/${i}`]));
+    else
+      for (const [k, v] of Object.entries(node)) {
+        if ((k === 'enum' || k === 'required') && Array.isArray(v) && v.length > limit)
+          out.push(`${path}/${k}`);
+        stack.push([v, `${path}/${k}`]);
+      }
+  }
+  return out;
+}
+const listErrors = (paths: string[]) =>
+  paths
+    .slice(0, 10)
+    .map(
+      (p) => `${p}: lists more than ${MAX_SCHEMA_LIST} values (the limit for enum and required)`,
+    );
+/** Shared pre-walk checks for every protocol: bounded nesting, then bounded lists. */
+export function sizeErrors(doc: unknown): string[] {
+  if (exceedsNesting(doc)) return [`contract is nested deeper than ${MAX_NESTING} levels`];
+  return listErrors(oversizedLists(doc));
+}
+
 /** Deepest nesting of objects/arrays a contract may have; checked before any recursive walk. */
 export const MAX_NESTING = 64;
 /** Iterative depth check, so a hostile document cannot overflow the stack while being measured. */

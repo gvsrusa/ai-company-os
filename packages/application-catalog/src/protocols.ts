@@ -1,12 +1,11 @@
 import { z } from 'zod';
 import {
   danglingRefs,
-  exceedsNesting,
   externalRefs,
   isObj,
-  MAX_NESTING,
   own,
   resolveLocal,
+  sizeErrors,
   type Obj,
 } from './json-pointer.js';
 import { contractDigest } from './digest.js';
@@ -511,8 +510,8 @@ export async function validateContract(
       : r;
   }
   if (!isObj(doc)) return { ok: false, errors: ['contract must be a JSON object'] };
-  if (exceedsNesting(doc))
-    return { ok: false, errors: [`contract is nested deeper than ${MAX_NESTING} levels`] };
+  const size = sizeErrors(doc);
+  if (size.length) return { ok: false, errors: size };
   try {
     const ext = externalRefs(doc);
     if (ext.length)
