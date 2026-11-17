@@ -36,10 +36,16 @@ describe('model endpoint base URL (RUN-007)', () => {
 });
 
 describe('ALLOW_LOOPBACK_MODEL_ENDPOINTS', () => {
-  it('defaults to on outside production and off in production; explicit values win', () => {
-    expect(allowLoopbackModelEndpoints({})).toBe(true);
+  it('defaults on only for NODE_ENV development or test (unset is production); explicit values win', () => {
+    expect(allowLoopbackModelEndpoints({})).toBe(false);
+    expect(allowLoopbackModelEndpoints({ NODE_ENV: '' })).toBe(false);
+    expect(allowLoopbackModelEndpoints({ NODE_ENV: 'staging' })).toBe(false);
     expect(allowLoopbackModelEndpoints({ NODE_ENV: 'test' })).toBe(true);
+    expect(allowLoopbackModelEndpoints({ NODE_ENV: 'development' })).toBe(true);
     expect(allowLoopbackModelEndpoints({ NODE_ENV: 'production' })).toBe(false);
+    expect(
+      allowLoopbackModelEndpoints({ NODE_ENV: 'test', ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'false' }),
+    ).toBe(false);
     expect(
       allowLoopbackModelEndpoints({
         NODE_ENV: 'production',

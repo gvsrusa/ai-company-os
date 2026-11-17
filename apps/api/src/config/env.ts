@@ -3,6 +3,7 @@ import { temporalTlsFromEnv } from '@aicos/integrations';
 import {
   allowLocalGitRepositories,
   allowLoopbackIntegrationTargets,
+  allowLoopbackModelEndpoints,
   workerPoolsEnabled,
 } from '@aicos/domain';
 
@@ -57,8 +58,8 @@ const EnvSchema = z.object({
     .default('env:SERVICE_TOKEN_SIGNING_KEY'),
   SERVICE_TOKEN_ISSUER: z.string().min(1).default('aicos'),
   /**
-   * Whether tenants may register plain-http loopback model endpoints (ADR-0034). Unset: allowed
-   * outside production, refused in production.
+   * Whether tenants may register loopback model endpoints (ADR-0034). Unset: on only when the
+   * raw NODE_ENV is development or test (see LOOPBACK_MODELS), off otherwise, including unset.
    */
   ALLOW_LOOPBACK_MODEL_ENDPOINTS: z.enum(['true', 'false']).optional(),
   /**
@@ -106,6 +107,8 @@ export type Env = z.infer<typeof EnvSchema> & {
   LOOPBACK_INTEGRATIONS: boolean;
   /** ALLOW_LOCAL_GIT_REPOSITORIES decided from the raw environment (ADR-0037). */
   LOCAL_GIT_ALLOWED: boolean;
+  /** ALLOW_LOOPBACK_MODEL_ENDPOINTS decided from the raw environment (ADR-0034). */
+  LOOPBACK_MODELS: boolean;
 };
 
 /**
@@ -127,6 +130,7 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
         POOLS_ENABLED: workerPoolsEnabled(source),
         LOOPBACK_INTEGRATIONS: allowLoopbackIntegrationTargets(source),
         LOCAL_GIT_ALLOWED: allowLocalGitRepositories(source),
+        LOOPBACK_MODELS: allowLoopbackModelEndpoints(source),
       };
     } catch (e) {
       throw new Error(`Invalid configuration:\n  ${(e as Error).message}`, { cause: e });

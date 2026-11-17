@@ -59,7 +59,7 @@ and no silent fallback (NFR-010).
      `usageReported: false`. The inspector says "local inference is free" only when every route
      of the run is local Ollama.
    - **Loopback endpoints are a deployment decision.** `ALLOW_LOOPBACK_MODEL_ENDPOINTS`
-     (`true`/`false`; unset = allowed outside production, refused when `NODE_ENV=production`) is
+     (`true`/`false`; unset = allowed only when the raw `NODE_ENV` is exactly `development` or `test`, refused otherwise, including when `NODE_ENV` is unset (final-review fix: the API decides from the raw environment, not the schema default)) is
      enforced by the API on create and update (400) and by the worker's registry
      (`ModelRouteUnavailable`), since such an endpoint reaches services on the host itself. The
      operator's own `OLLAMA_URL` is configuration, not a tenant endpoint, and is not gated.

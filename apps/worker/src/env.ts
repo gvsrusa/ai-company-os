@@ -24,9 +24,9 @@ const Schema = z.object({
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 export type WorkerEnv = z.infer<typeof Schema> & {
-  /** ALLOW_LOOPBACK_MODEL_ENDPOINTS; default on outside production (ADR-0034). */
+  /** ALLOW_LOOPBACK_MODEL_ENDPOINTS; default on only in development/test, unset = production (ADR-0034). */
   ALLOW_LOOPBACK_MODEL_ENDPOINTS: boolean;
-  /** WORKER_POOLS_ENABLED; default off in production (ADR-0035). */
+  /** WORKER_POOLS_ENABLED; default on only in development/test, unset = production (ADR-0035). */
   WORKER_POOLS_ENABLED: boolean;
   /** ALLOW_LOOPBACK_INTEGRATION_TARGETS; default on only in development/test (ADR-0036). */
   ALLOW_LOOPBACK_INTEGRATION_TARGETS: boolean;

@@ -57,7 +57,8 @@ export function isLoopbackEndpointUrl(raw: string): boolean {
 
 /**
  * Deployment flag ALLOW_LOOPBACK_MODEL_ENDPOINTS: loopback endpoints reach services on the API or
- * worker host itself, so they are off in production unless explicitly enabled.
+ * worker host itself, so they default on only when the RAW NODE_ENV is exactly `development` or
+ * `test`; unset NODE_ENV counts as production. An explicit "true"/"false" always wins.
  */
 export function allowLoopbackModelEndpoints(env: Record<string, string | undefined>): boolean {
   const v = env.ALLOW_LOOPBACK_MODEL_ENDPOINTS;
@@ -65,5 +66,5 @@ export function allowLoopbackModelEndpoints(env: Record<string, string | undefin
   if (v === 'false') return false;
   if (v !== undefined && v !== '')
     throw new Error('ALLOW_LOOPBACK_MODEL_ENDPOINTS must be "true" or "false"');
-  return env.NODE_ENV !== 'production';
+  return env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
 }

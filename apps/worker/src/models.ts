@@ -31,7 +31,7 @@ export type ModelRegistry = (route: string, ctx: RouteContext) => ModelAdapter;
  * configured per company. Any other provider fails explicitly instead of silently falling back
  * (SAD §10.4); proprietary non-OpenAI-compatible APIs have no adapter (ADR-0034).
  * Loopback endpoints are refused unless ALLOW_LOOPBACK_MODEL_ENDPOINTS allows them (default: on
- * outside production, off in production).
+ * only when NODE_ENV is exactly development or test; unset counts as production).
  */
 export function modelRegistry(
   ollamaUrl: string,

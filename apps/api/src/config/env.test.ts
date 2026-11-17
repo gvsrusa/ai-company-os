@@ -34,10 +34,45 @@ describe('loadEnv (M1-05)', () => {
   it('allows loopback integration targets by default only in development or test (ADR-0036)', () => {
     expect(loadEnv(valid).LOOPBACK_INTEGRATIONS).toBe(false);
     expect(loadEnv({ ...valid, NODE_ENV: 'test' }).LOOPBACK_INTEGRATIONS).toBe(true);
+    expect(loadEnv({ ...valid, NODE_ENV: 'development' }).LOOPBACK_INTEGRATIONS).toBe(true);
+    expect(
+      loadEnv({ ...valid, NODE_ENV: 'production', ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'true' })
+        .LOOPBACK_INTEGRATIONS,
+    ).toBe(true);
     expect(loadEnv({ ...valid, NODE_ENV: 'production' }).LOOPBACK_INTEGRATIONS).toBe(false);
     expect(
       loadEnv({ ...valid, NODE_ENV: 'test', ALLOW_LOOPBACK_INTEGRATION_TARGETS: 'false' })
         .LOOPBACK_INTEGRATIONS,
+    ).toBe(false);
+  });
+  it('allows loopback model endpoints by default only for a raw NODE_ENV of development or test (ADR-0034)', () => {
+    // NODE_ENV unset: the schema default (development) must not enable loopback endpoints.
+    expect(loadEnv(valid).LOOPBACK_MODELS).toBe(false);
+    expect(loadEnv({ ...valid, NODE_ENV: 'production' }).LOOPBACK_MODELS).toBe(false);
+    expect(loadEnv({ ...valid, NODE_ENV: 'development' }).LOOPBACK_MODELS).toBe(true);
+    expect(loadEnv({ ...valid, NODE_ENV: 'test' }).LOOPBACK_MODELS).toBe(true);
+    expect(
+      loadEnv({ ...valid, NODE_ENV: 'production', ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'true' })
+        .LOOPBACK_MODELS,
+    ).toBe(true);
+    expect(
+      loadEnv({ ...valid, NODE_ENV: 'test', ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'false' })
+        .LOOPBACK_MODELS,
+    ).toBe(false);
+    expect(() => loadEnv({ ...valid, ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'yes' })).toThrow();
+  });
+  it('allows local git repositories by default only for a raw NODE_ENV of development or test (ADR-0037)', () => {
+    expect(loadEnv(valid).LOCAL_GIT_ALLOWED).toBe(false);
+    expect(loadEnv({ ...valid, NODE_ENV: 'production' }).LOCAL_GIT_ALLOWED).toBe(false);
+    expect(loadEnv({ ...valid, NODE_ENV: 'development' }).LOCAL_GIT_ALLOWED).toBe(true);
+    expect(loadEnv({ ...valid, NODE_ENV: 'test' }).LOCAL_GIT_ALLOWED).toBe(true);
+    expect(
+      loadEnv({ ...valid, NODE_ENV: 'production', ALLOW_LOCAL_GIT_REPOSITORIES: 'true' })
+        .LOCAL_GIT_ALLOWED,
+    ).toBe(true);
+    expect(
+      loadEnv({ ...valid, NODE_ENV: 'test', ALLOW_LOCAL_GIT_REPOSITORIES: 'false' })
+        .LOCAL_GIT_ALLOWED,
     ).toBe(false);
   });
   it('names each missing key', () => {

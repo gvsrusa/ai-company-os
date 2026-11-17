@@ -29,7 +29,6 @@ import type {
 } from '@aicos/contracts';
 import {
   canTransition,
-  allowLoopbackModelEndpoints,
   DEFAULT_ALLOWED_MODEL_ROUTES,
   isLoopbackEndpointUrl,
   DEFAULT_MAX_COST_MICROS,
@@ -1435,13 +1434,9 @@ export class RuntimeService {
   // ------------------------------------------------------------------ model endpoints (RUN-007)
   /** ALLOW_LOOPBACK_MODEL_ENDPOINTS (ADR-0034): off in production unless enabled. */
   private assertEndpointUrl(baseUrl: string) {
-    if (
-      isLoopbackEndpointUrl(baseUrl) &&
-      !allowLoopbackModelEndpoints({
-        NODE_ENV: this.env.NODE_ENV,
-        ALLOW_LOOPBACK_MODEL_ENDPOINTS: this.env.ALLOW_LOOPBACK_MODEL_ENDPOINTS,
-      })
-    )
+    // Decided from the RAW environment at startup: the schema's NODE_ENV default must not
+    // enable loopback endpoints on a deployment that left NODE_ENV unset.
+    if (isLoopbackEndpointUrl(baseUrl) && !this.env.LOOPBACK_MODELS)
       throw endpointRejected('Loopback model endpoints are disabled on this deployment.');
   }
 
