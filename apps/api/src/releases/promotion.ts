@@ -202,9 +202,24 @@ export async function promoteDeployment(
     try {
       // Idempotent on retry: an earlier attempt whose response was lost may already have created
       // the GitHub deployment for this record (matched by its payload); reuse it.
-      const existing = (
-        await gh.gh.findDeployments(repo.owner_name, repo.repo_name, d.revision, d.environment)
-      ).find((x) => x.payload.aicosDeploymentId === d.id);
+      let found;
+      try {
+        found = await gh.gh.findDeployments(
+          repo.owner_name,
+          repo.repo_name,
+          d.revision,
+          d.environment,
+        );
+      } catch (e) {
+        // Without the lookup a retry could create a second GitHub deployment, and a failed
+        // lookup says nothing about the deployment itself: leave it requested and retry later.
+        if (!(e instanceof ProviderError)) throw e;
+        throw new DomainError(
+          'not_ready',
+          'GitHub could not list existing deployments right now. Try again shortly.',
+        );
+      }
+      const existing = found.find((x) => x.payload.aicosDeploymentId === d.id);
       const created =
         existing ??
         (await gh.gh.createDeployment(repo.owner_name, repo.repo_name, {

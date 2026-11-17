@@ -141,13 +141,18 @@ request through later commits is not computed, so an unknown link means "not est
   GitHub deployment's `succeeded` from anything but `github`, and its `failed` from anything but
   those three. For a platform-only production deployment, reporting `succeeded` needs an owner
   or admin (API) who is not the human who asked for the approval (API and trigger).
+  `app.deployment_outcome` is a code-path trust signal under the same boundary as ADR-0036's
+  service principal: any holder of an `app_runtime` connection could set it, so it guards against
+  API logic errors (a code path writing an outcome it does not own), not against compromised code.
 - **Abandon.** `POST /v1/deployments/:id/abandon {reason}` (owners and admins, If-Match) moves an
   `approved` or `in_progress` deployment to `failed` locally, writes no provider status, records
   `Abandoned: <reason>` and audits it; `approved → failed` is allowed only with the `abandon`
   source. This frees the one-in-flight slot of the application and environment.
 - **Idempotent promotion.** Before creating a GitHub Deployment the executor lists GitHub
   deployments of that revision and environment and reuses one whose payload names this
-  deployment (an earlier attempt whose response was lost).
+  deployment (an earlier attempt whose response was lost). A failed lookup (any provider error) is
+  treated as transient (503, the deployment stays `requested`): it says nothing about the
+  deployment, and creating one without it could duplicate an earlier attempt's (Task 11).
 - **Policy-gated environments in the database too.** The guard refuses `requested → approved`
   without an approval for any environment the company's `deployment.promote` policy gates
   (production when there is no policy), not only in the API.

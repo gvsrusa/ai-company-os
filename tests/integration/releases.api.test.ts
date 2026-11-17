@@ -57,6 +57,8 @@ const github = {
   runs: new Map<string, unknown[]>(),
   runsStatus: 0,
   deployStatus: 0,
+  /** Answer the deployments lookup (GET) with this status instead. */
+  listStatus: 0,
   /** Create the deployment but answer 503, as if the response were lost. */
   loseResponse: false,
   deployments: [] as { id: number; body: Record<string, unknown> }[],
@@ -216,6 +218,7 @@ beforeAll(async () => {
         });
       }
       if (req.method === 'GET' && path === `${base}/deployments`) {
+        if (github.listStatus) return reply(github.listStatus, { message: 'lookup refused' });
         const q = new URLSearchParams(query);
         return reply(
           200,
@@ -686,6 +689,29 @@ describe('production promotion (OPS-003)', () => {
     expect(failed).toMatchObject({ status: 'failed', provider: 'github', externalId: null });
     expect(failed.statusDetail).toMatch(/GitHub refused the deployment/);
     expect(failed.statusDetail).not.toContain('test-only-token');
+  });
+
+  it('treats a failed lookup of existing deployments as transient, never as a failure', async () => {
+    const d = await requestDeployment('development', MERGE, dg('b'));
+    const before = github.deployments.length;
+    for (const status of [422, 404, 500]) {
+      github.listStatus = status;
+      const r = await promote(d.id, dave, 503);
+      expect(r.body.detail).toMatch(/could not list existing deployments/);
+    }
+    github.listStatus = 0;
+    const cur = await getDeployment(d.id);
+    expect(cur).toMatchObject({ status: 'requested', externalId: null });
+    expect(github.deployments).toHaveLength(before);
+    // Once the lookup works, the same deployment proceeds.
+    expect(Deployment.parse((await promote(d.id, dave)).body).status).toBe('in_progress');
+    await carol
+      .post(
+        `/v1/deployments/${d.id}/abandon`,
+        { reason: 'test cleanup' },
+        ifm((await getDeployment(d.id)).version),
+      )
+      .expect(200);
   });
 
   it('reuses the GitHub deployment an earlier attempt created when retried', async () => {

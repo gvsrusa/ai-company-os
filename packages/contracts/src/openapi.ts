@@ -37,9 +37,22 @@ import {
   AccessGrantList,
   AccessGrantRequest,
   CapabilityAction,
+  CapabilityConsolidate,
+  CapabilityQueue,
   CapabilityRequest,
   CapabilityRequestCreate,
   CapabilityRequestList,
+  CapabilitySchedule,
+  ConsumerMigrationUpdate,
+  InterfaceVersionDeprecate,
+  InterfaceVersionRetire,
+  MigrationPlan,
+  MigrationPlanApprove,
+  ReuseCandidateList,
+  ReuseProposal,
+  ReuseProposalCreate,
+  ReuseProposalList,
+  VersionDeprecation,
   ChangeProposal,
   ChangeProposalCreate,
   ChangeProposalDecision,
@@ -313,6 +326,18 @@ export const API_ROUTES = [
   ['post', '/v1/capability-requests/:requestId/delivery'],
   ['post', '/v1/capability-requests/:requestId/verification'],
   ['post', '/v1/capability-requests/:requestId/escalation'],
+  ['post', '/v1/capability-requests/:requestId/consolidate'],
+  ['post', '/v1/capability-requests/:requestId/schedule'],
+  ['get', '/v1/projects/:projectId/capability-queue'],
+  ['get', '/v1/companies/:companyId/reuse-candidates'],
+  ['post', '/v1/companies/:companyId/reuse-proposals'],
+  ['get', '/v1/companies/:companyId/reuse-proposals'],
+  ['get', '/v1/interface-versions/:versionId/migrations'],
+  ['post', '/v1/interface-versions/:versionId/deprecate'],
+  ['post', '/v1/interface-versions/:versionId/retire'],
+  ['post', '/v1/consumer-migrations/:migrationId/status'],
+  ['get', '/v1/change-proposals/:proposalId/migration-plan'],
+  ['post', '/v1/change-proposals/:proposalId/approve-plan'],
   ['get', '/.well-known/aicos-service-jwks.json'],
   ['get', '/v1/tenants/:tenantId/approvals'],
   ['get', '/v1/tenants/:tenantId/audit-events'],
@@ -1004,6 +1029,40 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/capability-requests/{requestId}/escalation': {
         post: tenantPost({ requestId: Uuid }, Escalation, CapabilityRequest),
+      },
+      '/v1/capability-requests/{requestId}/consolidate': {
+        post: tenantIfMatch({ requestId: Uuid }, CapabilityConsolidate, CapabilityRequest),
+      },
+      '/v1/capability-requests/{requestId}/schedule': {
+        post: tenantIfMatch({ requestId: Uuid }, CapabilitySchedule, CapabilityRequest),
+      },
+      '/v1/projects/{projectId}/capability-queue': {
+        get: tenantGet({ projectId: Uuid }, CapabilityQueue),
+      },
+      '/v1/companies/{companyId}/reuse-candidates': {
+        get: tenantGet({ companyId: Uuid }, ReuseCandidateList),
+      },
+      '/v1/companies/{companyId}/reuse-proposals': {
+        post: tenantCreate({ companyId: Uuid }, ReuseProposalCreate, ReuseProposal),
+        get: tenantGet({ companyId: Uuid }, ReuseProposalList),
+      },
+      '/v1/interface-versions/{versionId}/migrations': {
+        get: tenantGet({ versionId: Uuid }, VersionDeprecation),
+      },
+      '/v1/interface-versions/{versionId}/deprecate': {
+        post: tenantIfMatch({ versionId: Uuid }, InterfaceVersionDeprecate, VersionDeprecation),
+      },
+      '/v1/interface-versions/{versionId}/retire': {
+        post: tenantIfMatch({ versionId: Uuid }, InterfaceVersionRetire, VersionDeprecation),
+      },
+      '/v1/consumer-migrations/{migrationId}/status': {
+        post: tenantIfMatch({ migrationId: Uuid }, ConsumerMigrationUpdate, VersionDeprecation),
+      },
+      '/v1/change-proposals/{proposalId}/migration-plan': {
+        get: tenantGet({ proposalId: Uuid }, MigrationPlan),
+      },
+      '/v1/change-proposals/{proposalId}/approve-plan': {
+        post: tenantIfMatch({ proposalId: Uuid }, MigrationPlanApprove, MigrationPlan),
       },
       '/.well-known/aicos-service-jwks.json': {
         get: {

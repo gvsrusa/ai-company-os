@@ -1,6 +1,6 @@
 # ADR-0026: Cross-team reuse — access grants, service tokens, change gate, capability requests
 
-- **Status:** Proposed default (M5)
+- **Status:** Proposed default (M5); extended by ADR-0039 (portfolio: CAP-012..015, LIF-008)
 - **Date:** 2026-11-17
 - **Requirements:** LIF-006, LIF-007, INT-009, INT-010, CAP-001..011, NFR-012, SEC-010, SEC-011
 

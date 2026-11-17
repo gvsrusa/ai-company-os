@@ -53,6 +53,9 @@ import { ReuseController, ServiceJwksController } from './reuse/reuse.controller
 import { GrantsService } from './reuse/grants.service.js';
 import { ImpactService } from './reuse/impact.service.js';
 import { CapabilityService } from './reuse/capability.service.js';
+import { LifecycleService } from './reuse/lifecycle.service.js';
+import { PortfolioService } from './reuse/portfolio.service.js';
+import { PortfolioController } from './reuse/portfolio.controller.js';
 import { OperationsController } from './operations/operations.controller.js';
 import { OperationsService } from './operations/operations.service.js';
 import { ReconciliationService } from './operations/reconciliation.service.js';
@@ -154,6 +157,7 @@ function appModule(deps: AppDeps) {
       AssetsController,
       ApprovalsController,
       ReleasesController,
+      PortfolioController,
       IntegrationsController,
     ],
     providers: [
@@ -189,6 +193,8 @@ function appModule(deps: AppDeps) {
       GrantsService,
       ImpactService,
       CapabilityService,
+      LifecycleService,
+      PortfolioService,
       OperationsService,
       ReconciliationService,
       ReconciliationScheduler,

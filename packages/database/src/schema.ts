@@ -208,7 +208,16 @@ export interface InterfaceVersionsTable {
   required_scopes: ColumnType<string[], string[] | undefined, never>;
   published_by: Ro<string>;
   published_at: CreatedAt;
+  /** Lifecycle (CAP-015): active → deprecated → retired, forward only; contract columns never change. */
+  lifecycle: ColumnType<VersionLifecycle, never, VersionLifecycle>;
+  deprecated_at: ColumnType<Date | null, never, Date>;
+  /** `date`; select as text. */
+  sunset_date: ColumnType<string | null, never, string>;
+  replacement_version_id: ColumnType<string | null, never, string | null>;
+  retired_at: ColumnType<Date | null, never, Date>;
+  lifecycle_version: ColumnType<number, never, never>;
 }
+export type VersionLifecycle = 'active' | 'deprecated' | 'retired';
 
 export interface DataAssetsTable {
   id: Generated<string>;
@@ -775,6 +784,10 @@ export interface ChangeProposalsTable {
   decided_at: Date | null;
   decision_reason: string | null;
   published_version_id: string | null;
+  /** Migration plan approval (LIF-008): someone other than the proposer. */
+  plan_approved_by: ColumnType<string | null, never, string>;
+  plan_approved_at: ColumnType<Date | null, never, Date>;
+  plan_approval_reason: ColumnType<string | null, never, string>;
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
@@ -829,6 +842,12 @@ export interface CapabilityRequestsTable {
   alternative_version_id: string | null;
   escalated_at: Date | null;
   requested_by: string;
+  /** Provider-side scheduling (CAP-013). `scheduled_for` is a `date`; select as text. */
+  provider_priority: ColumnType<number | null, never, number | null>;
+  scheduled_for: ColumnType<string | null, never, string | null>;
+  capacity_note: ColumnType<string | null, never, string | null>;
+  /** Provider-side consolidation (CAP-012): shares the primary's provider task and delivery. */
+  consolidated_into_id: ColumnType<string | null, never, string>;
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
@@ -853,6 +872,53 @@ export interface CapabilityDecisionsTable {
   from_state: string;
   to_state: string;
   evidence_id: string | null;
+  provider_priority: ColumnType<number | null, number | null | undefined, never>;
+  /** `date`; select as text. */
+  scheduled_for: ColumnType<string | null, string | null | undefined, never>;
+  capacity_note: ColumnType<string | null, string | null | undefined, never>;
+  related_request_id: ColumnType<string | null, string | null | undefined, never>;
+  created_at: CreatedAt;
+}
+
+export type ConsumerMigrationStatus = 'pending' | 'in_progress' | 'migrated' | 'exception';
+export interface ConsumerMigrationsTable {
+  id: Generated<string>;
+  tenant_id: Ro<string>;
+  company_id: Ro<string>;
+  interface_version_id: Ro<string>;
+  edge_id: Ro<string>;
+  consumer_application_id: Ro<string>;
+  owning_project_id: Ro<string>;
+  migration_task_id: Ro<string>;
+  status: Generated<ConsumerMigrationStatus>;
+  status_reason: string | null;
+  exception_approval_id: string | null;
+  migrated_at: Date | null;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface ReuseProposalsTable {
+  id: Generated<string>;
+  tenant_id: Ro<string>;
+  company_id: Ro<string>;
+  rationale: Ro<string>;
+  proposed_owner_project_id: Ro<string>;
+  status: Generated<'proposed' | 'accepted'>;
+  approval_request_id: string | null;
+  proposed_by: Ro<string>;
+  accepted_at: Date | null;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface ReuseProposalRequestsTable {
+  tenant_id: Ro<string>;
+  company_id: Ro<string>;
+  proposal_id: Ro<string>;
+  request_id: Ro<string>;
   created_at: CreatedAt;
 }
 
@@ -1076,6 +1142,9 @@ export interface DB {
   capability_requests: CapabilityRequestsTable;
   capability_request_links: CapabilityRequestLinksTable;
   capability_decisions: CapabilityDecisionsTable;
+  consumer_migrations: ConsumerMigrationsTable;
+  reuse_proposals: ReuseProposalsTable;
+  reuse_proposal_requests: ReuseProposalRequestsTable;
   requirements: RequirementsTable;
   requirement_links: RequirementLinksTable;
   knowledge_items: KnowledgeItemsTable;

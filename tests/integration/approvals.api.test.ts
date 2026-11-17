@@ -275,19 +275,25 @@ describe('approval policies (ORG-005)', () => {
       (await carol.get(`/v1/companies/${p.company}/approval-policies`, h).expect(200)).body,
     );
     expect(list.items).toEqual(
-      ['pull_request.merge', 'http.write', 'mcp.call', 'data.export', 'deployment.promote'].map(
-        (action) => ({
-          action,
-          requiredApprovals: 1,
-          approverRole: 'admin',
-          expiresAfterHours: 72,
-          version: 0,
-          isDefault: true,
-          updatedAt: null,
-          // Only production promotion is gated by default (ADR-0038).
-          ...(action === 'deployment.promote' ? { gatedEnvironments: ['production'] } : {}),
-        }),
-      ),
+      [
+        'pull_request.merge',
+        'http.write',
+        'mcp.call',
+        'data.export',
+        'deployment.promote',
+        'architecture.reuse',
+        'contract.retire_exception',
+      ].map((action) => ({
+        action,
+        requiredApprovals: 1,
+        approverRole: 'admin',
+        expiresAfterHours: 72,
+        version: 0,
+        isDefault: true,
+        updatedAt: null,
+        // Only production promotion is gated by default (ADR-0038).
+        ...(action === 'deployment.promote' ? { gatedEnvironments: ['production'] } : {}),
+      })),
     );
     const rows = await db.su.query(`SELECT 1 FROM approval_policies`);
     expect(rows.rowCount).toBe(0);

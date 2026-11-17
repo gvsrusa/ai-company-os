@@ -20,7 +20,10 @@ without being able to do it (NFR-002). Later tasks add more gated actions (`data
    (strict Zod, `@aicos/contracts`), a resolver to the exact canonical target, the conservative
    default policy, a title, and the executor. Adding an action is one domain name, one registry
    entry and its executor. _Amended by ADR-0038:_ `deployment.promote` is registered,
-   and its policy may list `gatedEnvironments` (production always included).
+   and its policy may list `gatedEnvironments` (production always included). _Amended by
+   ADR-0039:_ `architecture.reuse` (only a reuse proposal's proposer raises it, so the proposer
+   never approves it) and `contract.retire_exception` (target binds the version and the sorted
+   unmigrated consumer ids) are registered.
 2. **Policies per company and action** (`approval_policies`): `required_approvals` 1–3,
    `approver_role` (minimum of owner ≥ admin ≥ member; auditors never approve),
    `expires_after_hours` 1–720, `version`. Reads return the default when no row exists (1 admin,

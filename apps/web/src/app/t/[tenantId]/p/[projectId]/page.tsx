@@ -15,6 +15,7 @@ import {
 import type { z } from 'zod';
 import { VersionStamp, label, when } from '@/components/chrome';
 import { ActionForm } from '@/components/action-form';
+import { CapabilityQueueSection } from '@/components/portfolio-bits';
 import { createTaskAction } from '@/app/runtime-actions';
 import { createBriefAction } from '@/app/engineering-actions';
 import { createRequirementAction, linkObjectiveAction } from '@/app/work-actions';
@@ -181,6 +182,8 @@ export default async function ProjectRecord({
           </dd>
         </dl>
       </section>
+
+      <CapabilityQueueSection tenantId={tenantId} projectId={projectId} />
 
       <section className="section" aria-labelledby="blockers-h">
         <h2 id="blockers-h">Blocked and waiting work</h2>

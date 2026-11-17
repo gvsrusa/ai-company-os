@@ -276,9 +276,28 @@ export const CapabilityDecisionItem = z
     fromState: z.string(),
     toState: z.string(),
     evidenceId: Uuid.nullable(),
+    /** `scheduled` decisions: the provider's priority, date and capacity note at that time. */
+    providerPriority: z.number().int().nullable(),
+    scheduledFor: z.string().nullable(),
+    capacityNote: z.string().nullable(),
+    /** `consolidated` decisions: the other request. */
+    relatedRequestId: Uuid.nullable(),
     createdAt: Timestamp,
   })
   .strict();
+/** An open request to the same provider with a similar title and outcome (CAP-012). */
+export const PossibleDuplicate = z
+  .object({
+    id: Uuid,
+    title: z.string(),
+    state: CapabilityState,
+    requesterProjectId: Uuid,
+    consumerApplicationId: Uuid,
+    /** pg_trgm similarity of title + outcome, 0..1 (≥ 0.45 is listed). */
+    similarity: z.number().min(0).max(1),
+  })
+  .strict()
+  .meta({ id: 'PossibleDuplicate' });
 export const CapabilityRequest = z
   .object({
     id: Uuid,
@@ -301,6 +320,16 @@ export const CapabilityRequest = z
     escalatedAt: Timestamp.nullable(),
     requestedBy: Uuid,
     blockedTasks: z.array(z.object({ id: Uuid, title: z.string(), state: z.string() }).strict()),
+    /** Provider-side scheduling (CAP-013). */
+    providerPriority: z.number().int().min(1).max(4).nullable(),
+    scheduledFor: z.string().nullable(),
+    capacityNote: z.string().nullable(),
+    /** The primary request whose provider task and delivery this request shares (CAP-012). */
+    consolidatedIntoId: Uuid.nullable(),
+    /** Requests consolidated into this one. */
+    consolidatedRequestIds: z.array(Uuid),
+    /** Similar open requests to the same provider (on create and on read). */
+    possibleDuplicates: z.array(PossibleDuplicate).optional(),
     decisions: z.array(CapabilityDecisionItem),
     version: Version,
     createdAt: Timestamp,
@@ -311,3 +340,193 @@ export const CapabilityRequestList = z
   .object({ items: z.array(CapabilityRequest) })
   .strict()
   .meta({ id: 'CapabilityRequestList' });
+
+// ------------------------------------------------------------------ portfolio (CAP-012..015, LIF-008)
+const IsoDate = z.iso.date().meta({ example: '2027-03-31' });
+
+export const CapabilityConsolidate = z
+  .object({ intoRequestId: Uuid, reason: Reason })
+  .strict()
+  .meta({ id: 'CapabilityConsolidate' });
+export const CapabilitySchedule = z
+  .object({
+    providerPriority: z.number().int().min(1).max(4),
+    scheduledFor: IsoDate.nullable().default(null),
+    capacityNote: z.string().trim().min(1).max(2000).nullable().default(null),
+    reason: Reason,
+  })
+  .strict()
+  .meta({ id: 'CapabilitySchedule' });
+export const CapabilityQueueItem = z
+  .object({
+    requestId: Uuid,
+    title: z.string(),
+    state: CapabilityState,
+    requesterPriority: z.number().int(),
+    providerPriority: z.number().int().nullable(),
+    scheduledFor: z.string().nullable(),
+    capacityNote: z.string().nullable(),
+    createdAt: Timestamp,
+    ageDays: z.number().int().nonnegative(),
+    /** Distinct consuming applications waiting on this work (the request and those consolidated into it). */
+    consumingApplications: z.number().int().nonnegative(),
+    consumerApplicationIds: z.array(Uuid),
+    consolidatedRequestIds: z.array(Uuid),
+    blockedTasks: z.number().int().nonnegative(),
+  })
+  .strict()
+  .meta({ id: 'CapabilityQueueItem' });
+export const CapabilityQueue = z
+  .object({ projectId: Uuid, items: z.array(CapabilityQueueItem) })
+  .strict()
+  .meta({ id: 'CapabilityQueue' });
+
+export const ReuseCandidateRequest = z
+  .object({
+    id: Uuid,
+    title: z.string(),
+    requestedOutcome: z.string(),
+    state: CapabilityState,
+    providerApplicationId: Uuid,
+    consumerApplicationId: Uuid,
+  })
+  .strict();
+export const ReuseCandidateGroup = z
+  .object({
+    requests: z.array(ReuseCandidateRequest),
+    providerApplicationIds: z.array(Uuid),
+    consumerApplicationIds: z.array(Uuid),
+    /** Lowest pairwise outcome similarity that joined this group. */
+    minSimilarity: z.number(),
+  })
+  .strict()
+  .meta({ id: 'ReuseCandidateGroup' });
+export const ReuseCandidateList = z
+  .object({ threshold: z.number(), groups: z.array(ReuseCandidateGroup) })
+  .strict()
+  .meta({ id: 'ReuseCandidateList' });
+export const ReuseProposalCreate = z
+  .object({
+    requestIds: z
+      .array(Uuid)
+      .min(2)
+      .max(50)
+      .refine((v) => new Set(v).size === v.length, 'must not repeat a request'),
+    rationale: z.string().trim().min(1).max(5000),
+    proposedOwnerProjectId: Uuid,
+  })
+  .strict()
+  .meta({ id: 'ReuseProposalCreate' });
+export const ReuseProposal = z
+  .object({
+    id: Uuid,
+    companyId: Uuid,
+    requestIds: z.array(Uuid),
+    rationale: z.string(),
+    proposedOwnerProjectId: Uuid,
+    status: z.enum(['proposed', 'accepted']),
+    approvalRequestId: Uuid.nullable(),
+    approvalStatus: z.string().nullable(),
+    proposedBy: Uuid,
+    acceptedAt: Timestamp.nullable(),
+    version: Version,
+    createdAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'ReuseProposal' });
+export const ReuseProposalList = z
+  .object({ items: z.array(ReuseProposal) })
+  .strict()
+  .meta({ id: 'ReuseProposalList' });
+
+export const InterfaceVersionDeprecate = z
+  .object({
+    sunsetDate: IsoDate,
+    replacementVersionId: Uuid.optional(),
+    reason: Reason,
+  })
+  .strict()
+  .meta({ id: 'InterfaceVersionDeprecate' });
+export const InterfaceVersionRetire = z
+  .object({ reason: Reason })
+  .strict()
+  .meta({ id: 'InterfaceVersionRetire' });
+export const ConsumerMigrationStatus = z.enum(['pending', 'in_progress', 'migrated', 'exception']);
+export const ConsumerMigration = z
+  .object({
+    id: Uuid,
+    interfaceVersionId: Uuid,
+    edgeId: Uuid,
+    consumerApplicationId: Uuid,
+    consumerName: z.string(),
+    owningProjectId: Uuid,
+    environment: Environment,
+    migrationTaskId: Uuid,
+    migrationTaskState: z.string(),
+    status: ConsumerMigrationStatus,
+    statusReason: z.string().nullable(),
+    exceptionApprovalId: Uuid.nullable(),
+    migratedAt: Timestamp.nullable(),
+    version: Version,
+  })
+  .strict()
+  .meta({ id: 'ConsumerMigration' });
+export const ConsumerMigrationUpdate = z
+  .object({ status: z.enum(['in_progress', 'migrated']), reason: Reason })
+  .strict()
+  .meta({ id: 'ConsumerMigrationUpdate' });
+export const VersionDeprecation = z
+  .object({
+    interfaceVersionId: Uuid,
+    interfaceId: Uuid,
+    semanticVersion: z.string(),
+    lifecycle: z.enum(['active', 'deprecated', 'retired']),
+    deprecatedAt: Timestamp.nullable(),
+    sunsetDate: z.string().nullable(),
+    replacementVersionId: Uuid.nullable(),
+    retiredAt: Timestamp.nullable(),
+    lifecycleVersion: Version,
+    migrations: z.array(ConsumerMigration),
+    /** Consumers that still depend on this version (not migrated); retirement needs none, or an exception. */
+    unmigratedConsumerApplicationIds: z.array(Uuid),
+  })
+  .strict()
+  .meta({ id: 'VersionDeprecation' });
+
+export const MigrationPlanItem = z
+  .object({
+    consumerApplicationId: Uuid,
+    consumerName: z.string(),
+    owningProjectId: Uuid,
+    owningProjectName: z.string(),
+    environment: z.string(),
+    repositories: z.array(
+      z.object({ id: Uuid, sourceUri: z.string(), defaultBranch: z.string().nullable() }).strict(),
+    ),
+    migrationTask: z.object({ id: Uuid, title: z.string(), state: z.string() }).strict().nullable(),
+    requiredContractTests: z.array(z.string()),
+    /** From the migration task: pending, in_progress, migrated, cancelled; not_required without one. */
+    status: z.enum(['pending', 'in_progress', 'migrated', 'cancelled', 'not_required']),
+    /** Unaccepted dependencies that keep the migration task from becoming ready. */
+    waitingOn: z.array(z.object({ id: Uuid, title: z.string(), state: z.string() }).strict()),
+  })
+  .strict()
+  .meta({ id: 'MigrationPlanItem' });
+export const MigrationPlan = z
+  .object({
+    proposalId: Uuid,
+    proposalStatus: z.string(),
+    proposedBy: Uuid,
+    approvedBy: Uuid.nullable(),
+    approvedAt: Timestamp.nullable(),
+    approvalReason: z.string().nullable(),
+    items: z.array(MigrationPlanItem),
+    /** Change proposal version (If-Match for approve-plan). */
+    version: Version,
+  })
+  .strict()
+  .meta({ id: 'MigrationPlan' });
+export const MigrationPlanApprove = z
+  .object({ reason: Reason })
+  .strict()
+  .meta({ id: 'MigrationPlanApprove' });

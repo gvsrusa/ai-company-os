@@ -56,6 +56,35 @@ export const DeploymentPromoteTarget = z
   .strict()
   .meta({ id: 'DeploymentPromoteTarget' });
 
+/** What a proposer asks for: approval of their reuse proposal (CAP-014). */
+export const ArchitectureReuseRequest = z
+  .object({ reuseProposalId: Uuid })
+  .strict()
+  .meta({ id: 'ArchitectureReuseRequest' });
+/** The exact, stored target of `architecture.reuse`: what was proposed, bound by digest. */
+export const ArchitectureReuseTarget = z
+  .object({
+    reuseProposalId: Uuid,
+    proposedOwnerProjectId: Uuid,
+    requestIds: z.array(Uuid).min(2),
+    rationaleSha256: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+  })
+  .strict()
+  .meta({ id: 'ArchitectureReuseTarget' });
+/** What a person asks for: retiring a deprecated version before every consumer migrated (CAP-015). */
+export const RetireExceptionRequest = z
+  .object({ interfaceVersionId: Uuid })
+  .strict()
+  .meta({ id: 'RetireExceptionRequest' });
+/** The exact target of `contract.retire_exception`: the version and the consumers left behind. */
+export const RetireExceptionTarget = z
+  .object({
+    interfaceVersionId: Uuid,
+    unmigratedConsumerApplicationIds: z.array(Uuid).min(1),
+  })
+  .strict()
+  .meta({ id: 'RetireExceptionTarget' });
+
 // ------------------------------------------------------------------ policies (ORG-005)
 export const ApprovalPolicy = z
   .object({

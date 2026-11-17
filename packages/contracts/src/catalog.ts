@@ -221,6 +221,15 @@ export const InterfaceVersion = z
     requiredScopes: z.array(z.string()),
     publishedBy: Uuid,
     publishedAt: Timestamp,
+    /** CAP-015: active → deprecated → retired. Retired versions take no new consumers or grants. */
+    lifecycle: z.enum(['active', 'deprecated', 'retired']),
+    deprecatedAt: Timestamp.nullable(),
+    /** Calendar date (YYYY-MM-DD) after which the version is due to be retired. */
+    sunsetDate: z.string().nullable(),
+    replacementVersionId: Uuid.nullable(),
+    retiredAt: Timestamp.nullable(),
+    /** If-Match value for deprecate/retire. */
+    lifecycleVersion: Version,
   })
   .strict()
   .meta({ id: 'InterfaceVersion' });

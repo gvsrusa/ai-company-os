@@ -494,6 +494,12 @@ export class CatalogService {
               'required_scopes',
               'published_by',
               'published_at',
+              'lifecycle',
+              'deprecated_at',
+              'sunset_date',
+              'replacement_version_id',
+              'retired_at',
+              'lifecycle_version',
             ])
             .where('application_id', '=', id)
             .orderBy('published_at', 'desc')
@@ -781,6 +787,12 @@ export class CatalogService {
           'required_scopes',
           'published_by',
           'published_at',
+          'lifecycle',
+          'deprecated_at',
+          'sunset_date',
+          'replacement_version_id',
+          'retired_at',
+          'lifecycle_version',
         ])
         .where('interface_id', '=', id)
         .orderBy('published_at', 'desc')
@@ -864,6 +876,12 @@ export class CatalogService {
             'required_scopes',
             'published_by',
             'published_at',
+            'lifecycle',
+            'deprecated_at',
+            'sunset_date',
+            'replacement_version_id',
+            'retired_at',
+            'lifecycle_version',
           ])
           .executeTakeFirstOrThrow(),
       `Version ${input.semanticVersion} is already published for this interface.`,
@@ -997,10 +1015,13 @@ export class CatalogService {
     const consumer = await this.app(trx, consumerId);
     const v = await trx
       .selectFrom('interface_versions')
-      .select(['id', 'application_id', 'company_id', 'environments', 'interface_id'])
+      .select(['id', 'application_id', 'company_id', 'environments', 'interface_id', 'lifecycle'])
       .where('id', '=', input.interfaceVersionId)
       .executeTakeFirst();
     if (!v) throw notFound();
+    // CAP-015: a retired version takes no new consumers (also refused by the database).
+    if (v.lifecycle === 'retired')
+      throw conflict('This interface version is retired; depend on a supported version instead.');
     if (v.application_id === consumerId)
       throw new DomainError(
         'validation_failed',

@@ -105,6 +105,12 @@ export const toInterfaceVersion = (
   requiredScopes: r.required_scopes,
   publishedBy: r.published_by,
   publishedAt: iso(r.published_at),
+  lifecycle: r.lifecycle,
+  deprecatedAt: r.deprecated_at ? iso(r.deprecated_at) : null,
+  sunsetDate: r.sunset_date,
+  replacementVersionId: r.replacement_version_id,
+  retiredAt: r.retired_at ? iso(r.retired_at) : null,
+  lifecycleVersion: r.lifecycle_version,
 });
 
 export const toDataAsset = (r: Selectable<DataAssetsTable>): z.infer<typeof DataAsset> => ({

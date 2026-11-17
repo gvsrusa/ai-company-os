@@ -6,6 +6,7 @@ import { shortDigest } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import { declareConsumerAction, publishVersionAction } from '@/app/catalog-actions';
 import { ChangeProposals } from '@/components/reuse-bits';
+import { VersionLifecycle } from '@/components/portfolio-bits';
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
 
@@ -68,6 +69,7 @@ export default async function InterfaceRecord({
                   <th scope="col">Environments</th>
                   <th scope="col">Required scopes</th>
                   <th scope="col">Published</th>
+                  <th scope="col">Lifecycle</th>
                 </tr>
               </thead>
               <tbody>
@@ -80,6 +82,10 @@ export default async function InterfaceRecord({
                     <td>{v.environments.map(label).join(', ')}</td>
                     <td>{v.requiredScopes.length ? v.requiredScopes.join(', ') : 'None'}</td>
                     <td>{when(v.publishedAt)}</td>
+                    <td>
+                      {label(v.lifecycle)}
+                      {v.sunsetDate && v.lifecycle === 'deprecated' && `, sunset ${v.sunsetDate}`}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -205,6 +211,16 @@ export default async function InterfaceRecord({
             </section>
           )}
         </div>
+      )}
+      {i.versions.length > 0 && (
+        <VersionLifecycle
+          tenantId={tenantId}
+          companyId={owner.application.companyId}
+          interfaceId={interfaceId}
+          versions={i.versions}
+          write={write}
+          manage={canManageCompanies(tenant.role)}
+        />
       )}
       <ChangeProposals
         tenantId={tenantId}

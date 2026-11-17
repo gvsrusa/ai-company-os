@@ -1,11 +1,15 @@
 import { Inject, Injectable } from '@nestjs/common';
-import type { Kysely, Selectable, Transaction } from 'kysely';
+import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type {
   CapabilityAction,
+  CapabilityConsolidate,
+  CapabilityQueue,
   CapabilityRequest,
   CapabilityRequestCreate,
+  CapabilitySchedule,
   ConsumerVerification,
+  PossibleDuplicate,
   ProviderDelivery,
 } from '@aicos/contracts';
 import { DomainError, type Role } from '@aicos/domain';
@@ -31,6 +35,52 @@ const notFound = () => new DomainError('not_found', 'The requested resource was 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 const isManager = (r: Role) => r === 'owner' || r === 'admin';
 
+/** Requests that no longer take provider work or comparisons. */
+export const CLOSED_CAPABILITY_STATES: CapabilityState[] = [
+  'rejected',
+  'cancelled',
+  'expired',
+  'verified_closed',
+];
+/** States in which the provider still owes a decision or delivery (the provider queue). */
+const PROVIDER_OPEN_STATES: CapabilityState[] = [
+  'submitted',
+  'triage',
+  'needs_clarification',
+  'accepted',
+  'provider_in_progress',
+  'provider_review',
+];
+/** pg_trgm similarity (title + outcome) at or above which an open request is a possible duplicate. */
+export const DUPLICATE_SIMILARITY = 0.45;
+/** The provider path a consolidated request follows behind its primary. */
+const FORWARD: CapabilityState[] = [
+  'submitted',
+  'triage',
+  'accepted',
+  'provider_in_progress',
+  'provider_review',
+  'published',
+];
+const STEP_KIND: Partial<Record<CapabilityState, string>> = {
+  triage: 'triage',
+  accepted: 'accepted',
+  provider_in_progress: 'provider_started',
+  provider_review: 'provider_review',
+  published: 'published',
+};
+/** Where the primary moved to and what consolidated requests take with them. */
+interface Follow {
+  to: CapabilityState;
+  reason: string;
+  primaryTitle: string;
+  providerTaskId?: string | null;
+  deliveredVersionId?: string;
+  evidenceId?: string | null;
+  rejectKind?: 'rejected' | 'alternative_proposed';
+  alternativeVersionId?: string;
+}
+
 /**
  * Consumer-driven, provider-owned capability enhancement (PRD §10B, SAD §13.2A, ADR-015).
  * Team B states the outcome; Team A (the provider application's owning project) decides and
@@ -41,12 +91,59 @@ const isManager = (r: Role) => r === 'owner' || r === 'admin';
 export class CapabilityService {
   constructor(@Inject(DB) private readonly db: Kysely<Schema>) {}
 
-  private async load(trx: Trx, id: string): Promise<In<typeof CapabilityRequest>> {
-    const r = await trx
-      .selectFrom('capability_requests')
-      .selectAll()
-      .where('id', '=', id)
-      .executeTakeFirst();
+  /** The request row (`date` columns arrive as ISO strings, see createDb). */
+  private row(trx: Trx, id: string, lock = false) {
+    const q = trx.selectFrom('capability_requests').selectAll().where('id', '=', id);
+    return (lock ? q.forUpdate() : q).executeTakeFirst();
+  }
+
+  /**
+   * Open requests to the same provider application whose title + outcome are similar (CAP-012).
+   * Trigram similarity (pg_trgm) of the concatenated text; a hint for the provider, never a merge.
+   */
+  private async duplicates(
+    trx: Trx,
+    r: Pick<
+      Selectable<CapabilityRequestsTable>,
+      'id' | 'provider_application_id' | 'title' | 'requested_outcome'
+    >,
+  ): Promise<In<typeof PossibleDuplicate>[]> {
+    const text = `${r.title} ${r.requested_outcome}`;
+    const sim = sql<number>`extensions.similarity(c.title || ' ' || c.requested_outcome, ${text})`;
+    const rows = await trx
+      .selectFrom('capability_requests as c')
+      .select([
+        'c.id',
+        'c.title',
+        'c.state',
+        'c.requester_project_id',
+        'c.consumer_application_id',
+        sim.as('similarity'),
+      ])
+      .where('c.provider_application_id', '=', r.provider_application_id)
+      .where('c.id', '<>', r.id)
+      .where('c.state', 'not in', CLOSED_CAPABILITY_STATES)
+      .where(sim, '>=', DUPLICATE_SIMILARITY)
+      .orderBy('similarity', 'desc')
+      .orderBy('c.created_at')
+      .limit(10)
+      .execute();
+    return rows.map((d) => ({
+      id: d.id,
+      title: d.title,
+      state: d.state,
+      requesterProjectId: d.requester_project_id,
+      consumerApplicationId: d.consumer_application_id,
+      similarity: Math.round(Number(d.similarity) * 1000) / 1000,
+    }));
+  }
+
+  private async load(
+    trx: Trx,
+    id: string,
+    withDuplicates = false,
+  ): Promise<In<typeof CapabilityRequest>> {
+    const r = await this.row(trx, id);
     if (!r) throw notFound();
     const blocked = await trx
       .selectFrom('capability_request_links as l')
@@ -58,6 +155,12 @@ export class CapabilityService {
       .selectFrom('capability_decisions')
       .selectAll()
       .where('request_id', '=', id)
+      .orderBy('created_at')
+      .execute();
+    const consolidated = await trx
+      .selectFrom('capability_requests')
+      .select('id')
+      .where('consolidated_into_id', '=', id)
       .orderBy('created_at')
       .execute();
     return {
@@ -81,6 +184,12 @@ export class CapabilityService {
       escalatedAt: iso(r.escalated_at),
       requestedBy: r.requested_by,
       blockedTasks: blocked.map((b) => ({ id: b.id, title: b.title, state: b.state })),
+      providerPriority: r.provider_priority,
+      scheduledFor: r.scheduled_for,
+      capacityNote: r.capacity_note,
+      consolidatedIntoId: r.consolidated_into_id,
+      consolidatedRequestIds: consolidated.map((c) => c.id),
+      ...(withDuplicates ? { possibleDuplicates: await this.duplicates(trx, r) } : {}),
       decisions: decisions.map((d) => ({
         id: d.id,
         kind: d.kind,
@@ -89,6 +198,10 @@ export class CapabilityService {
         fromState: d.from_state,
         toState: d.to_state,
         evidenceId: d.evidence_id,
+        providerPriority: d.provider_priority,
+        scheduledFor: d.scheduled_for,
+        capacityNote: d.capacity_note,
+        relatedRequestId: d.related_request_id,
         createdAt: d.created_at.toISOString(),
       })),
       version: r.version,
@@ -338,13 +451,13 @@ export class CapabilityService {
           payload: { requestId: r.id, providerProjectId: provider.owning_project_id },
         },
       });
-      return this.load(trx, r.id);
+      return this.load(trx, r.id, true);
     };
     return outer ? run(outer) : withTenantTx(this.db, ctx.scope, run);
   }
 
   async get(scope: TenantScope, id: string) {
-    return withTenantTx(this.db, scope, (trx) => this.load(trx, id));
+    return withTenantTx(this.db, scope, (trx) => this.load(trx, id, true));
   }
 
   async list(scope: TenantScope, companyId: string) {
@@ -396,6 +509,8 @@ export class CapabilityService {
       } else if (input.action === 'clarified' && r.requested_by !== ctx.scope.userId) {
         throw new DomainError('forbidden', 'Only the requester can answer a clarification.');
       }
+      if (providerSide) await this.assertNotFollowing(trx, r);
+      let follow: Omit<Follow, 'reason' | 'primaryTitle'> | null = null;
       const go = (
         to: CapabilityState,
         kind: string,
@@ -405,6 +520,7 @@ export class CapabilityService {
         switch (input.action) {
           case 'triage':
             await go('triage', 'triage');
+            follow = { to: 'triage' };
             break;
           case 'clarify':
             await go('needs_clarification', 'needs_clarification');
@@ -415,6 +531,7 @@ export class CapabilityService {
           case 'reject':
             // A rejection never unblocks the consumer or creates a fake alternative (CAP-004).
             await go('rejected', 'rejected');
+            follow = { to: 'rejected', rejectKind: 'rejected' };
             break;
           case 'alternative': {
             if (!input.alternativeVersionId)
@@ -434,6 +551,11 @@ export class CapabilityService {
               );
             // The consumer decides whether the alternative is enough; the request is rejected-as-redirected.
             await go('rejected', 'alternative_proposed', { alternative_version_id: v.id });
+            follow = {
+              to: 'rejected',
+              rejectKind: 'alternative_proposed',
+              alternativeVersionId: v.id,
+            };
             break;
           }
           case 'accept': {
@@ -453,33 +575,22 @@ export class CapabilityService {
               })
               .returning('id')
               .executeTakeFirstOrThrow();
-            for (const l of await trx
-              .selectFrom('capability_request_links')
-              .select('blocked_task_id')
-              .where('request_id', '=', r.id)
-              .execute()) {
-              await trx
-                .insertInto('task_dependencies')
-                .values({
-                  tenant_id: ctx.scope.tenantId,
-                  company_id: r.company_id,
-                  task_id: l.blocked_task_id,
-                  depends_on_task_id: t.id,
-                  reason: `capability request "${r.title}"`,
-                })
-                .execute();
-            }
+            await this.linkBlocked(trx, ctx, r, t.id);
             await go('accepted', 'accepted', { provider_task_id: t.id });
+            follow = { to: 'accepted', providerTaskId: t.id };
             break;
           }
           case 'start':
             await go('provider_in_progress', 'provider_started');
+            follow = { to: 'provider_in_progress' };
             break;
           case 'submit_review':
             await go('provider_review', 'provider_review');
+            follow = { to: 'provider_review' };
             break;
           case 'rework':
             await go('provider_in_progress', 'provider_rework');
+            follow = { to: 'provider_in_progress' };
             break;
           case 'cancel':
             if (r.requested_by !== ctx.scope.userId && !isManager(ctx.role))
@@ -487,6 +598,13 @@ export class CapabilityService {
             await go('cancelled', 'cancelled');
             break;
         }
+        // Requests consolidated into this one move with it (one provider task, one delivery).
+        if (follow)
+          await this.propagate(trx, ctx, r, {
+            ...follow,
+            reason: input.reason,
+            primaryTitle: r.title,
+          });
       } catch (e) {
         if (e instanceof Error && 'code' in e && (e as { code?: string }).code === '23514')
           throw new DomainError(
@@ -523,6 +641,7 @@ export class CapabilityService {
           'forbidden',
           'Provider delivery is recorded by the provider team’s owner or admin, not the requester.',
         );
+      await this.assertNotFollowing(trx, r);
       if (r.state !== 'provider_review')
         throw new DomainError(
           'conflict',
@@ -611,21 +730,14 @@ export class CapabilityService {
             'provider delivery verified and published',
           );
       }
-      for (const l of await trx
-        .selectFrom('capability_request_links')
-        .select('blocked_task_id')
-        .where('request_id', '=', r.id)
-        .execute()) {
-        await this.setTask(
-          trx,
-          ctx,
-          l.blocked_task_id,
-          r.company_id,
-          'blocked',
-          'ready',
-          `provider published ${r.title}; integrate and verify`,
-        );
-      }
+      await this.releaseBlocked(trx, ctx, r, `provider published ${r.title}; integrate and verify`);
+      await this.propagate(trx, ctx, r, {
+        to: 'published',
+        reason: input.reason,
+        primaryTitle: r.title,
+        deliveredVersionId: v.id,
+        evidenceId: ev[0]?.id ?? null,
+      });
       return this.load(trx, id);
     });
   }
@@ -778,6 +890,419 @@ export class CapabilityService {
         event: { type: 'CapabilityEscalated', version: 1, payload: { requestId: id } },
       });
       return this.load(trx, id);
+    });
+  }
+
+  // -------------------------------------------------------------------- consolidation (CAP-012)
+  /** The consumer's blocked tasks wait for the provider task (CAP-005). */
+  private async linkBlocked(
+    trx: Trx,
+    ctx: Ctx,
+    r: Pick<Selectable<CapabilityRequestsTable>, 'id' | 'company_id' | 'title'>,
+    providerTaskId: string,
+  ) {
+    for (const l of await trx
+      .selectFrom('capability_request_links')
+      .select('blocked_task_id')
+      .where('request_id', '=', r.id)
+      .execute())
+      await trx
+        .insertInto('task_dependencies')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: r.company_id,
+          task_id: l.blocked_task_id,
+          depends_on_task_id: providerTaskId,
+          reason: `capability request "${r.title}"`,
+        })
+        .onConflict((oc) => oc.doNothing())
+        .execute();
+  }
+
+  /** Releases this request's own blocked tasks after a published delivery. */
+  private async releaseBlocked(
+    trx: Trx,
+    ctx: Ctx,
+    r: Pick<Selectable<CapabilityRequestsTable>, 'id' | 'company_id'>,
+    reason: string,
+  ) {
+    for (const l of await trx
+      .selectFrom('capability_request_links')
+      .select('blocked_task_id')
+      .where('request_id', '=', r.id)
+      .execute())
+      await this.setTask(trx, ctx, l.blocked_task_id, r.company_id, 'blocked', 'ready', reason);
+  }
+
+  /**
+   * A request consolidated into a primary that is still open is driven by the primary: the
+   * provider acts there, once, for every consolidated request.
+   */
+  private async assertNotFollowing(trx: Trx, r: Selectable<CapabilityRequestsTable>) {
+    if (!r.consolidated_into_id) return;
+    const p = await trx
+      .selectFrom('capability_requests')
+      .select(['id', 'title', 'state'])
+      .where('id', '=', r.consolidated_into_id)
+      .executeTakeFirst();
+    if (p && p.state !== 'cancelled' && p.state !== 'expired')
+      throw new DomainError(
+        'conflict',
+        `This request is consolidated into "${p.title}" (${p.id}); the provider acts on that request.`,
+      );
+  }
+
+  private async propagate(
+    trx: Trx,
+    ctx: Ctx,
+    primary: Pick<Selectable<CapabilityRequestsTable>, 'id'>,
+    f: Follow,
+  ) {
+    const children = await trx
+      .selectFrom('capability_requests')
+      .select('id')
+      .where('consolidated_into_id', '=', primary.id)
+      .orderBy('created_at')
+      .execute();
+    for (const c of children) await this.follow(trx, ctx, c.id, f);
+  }
+
+  /**
+   * Walks a consolidated request along the provider path to where its primary is, one legal
+   * transition at a time, each recorded on the request itself. It keeps its own blocked tasks,
+   * consumer verification and grants; it only shares the provider task and the delivery.
+   */
+  private async follow(trx: Trx, ctx: Ctx, childId: string, f: Follow) {
+    const reason = `${f.reason} (via consolidated request "${f.primaryTitle}")`.slice(0, 2000);
+    const rank = (s: CapabilityState) => (s === 'needs_clarification' ? 0.5 : FORWARD.indexOf(s));
+    for (let step = 0; step < FORWARD.length + 2; step++) {
+      const c = await this.row(trx, childId);
+      if (!c || CLOSED_CAPABILITY_STATES.includes(c.state) || c.state === f.to) return;
+      let next: CapabilityState;
+      let kind: string;
+      const extra: Partial<Selectable<CapabilityRequestsTable>> = {};
+      if (f.to === 'rejected') {
+        if (c.state === 'triage') {
+          next = 'rejected';
+          kind = f.rejectKind ?? 'rejected';
+          if (f.alternativeVersionId) extra.alternative_version_id = f.alternativeVersionId;
+        } else if (c.state === 'submitted' || c.state === 'needs_clarification') {
+          next = 'triage';
+          kind = 'triage';
+        } else return; // past triage: a rejection no longer applies to it
+      } else if (f.to === 'provider_in_progress' && c.state === 'provider_review') {
+        next = 'provider_in_progress';
+        kind = 'provider_rework';
+      } else {
+        const at = rank(c.state);
+        const to = rank(f.to);
+        if (at < 0 || to < 0 || at >= to) return;
+        const step = c.state === 'needs_clarification' ? 'triage' : FORWARD[at + 1];
+        const stepKind = step && STEP_KIND[step];
+        if (!step || !stepKind) return;
+        next = step;
+        kind = stepKind;
+      }
+      if (next === 'accepted') {
+        if (!f.providerTaskId) return;
+        extra.provider_task_id = f.providerTaskId;
+        await this.linkBlocked(trx, ctx, c, f.providerTaskId);
+      }
+      if (next === 'published') {
+        if (!f.deliveredVersionId) return;
+        extra.delivered_version_id = f.deliveredVersionId;
+      }
+      await this.move(
+        trx,
+        ctx,
+        c,
+        next,
+        kind,
+        reason,
+        extra,
+        next === 'published' ? (f.evidenceId ?? null) : null,
+      );
+      if (next === 'published')
+        await this.releaseBlocked(
+          trx,
+          ctx,
+          c,
+          `provider published ${c.title}; integrate and verify`,
+        );
+    }
+  }
+
+  /**
+   * Provider-side consolidation of a duplicate into a primary request (CAP-012): an owner/admin
+   * who requested neither. The duplicate then shares the primary's provider task and delivery;
+   * each request keeps its own blocked tasks, consumer verification and grants.
+   */
+  async consolidate(
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    input: In<typeof CapabilityConsolidate>,
+  ) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      // Lock both rows in id order (no deadlock between opposite consolidations).
+      const locked = new Map<string, Selectable<CapabilityRequestsTable>>();
+      for (const x of [id, input.intoRequestId].sort()) {
+        const row = await this.row(trx, x, true);
+        if (row) locked.set(x, row);
+      }
+      const a = locked.get(id);
+      const b = locked.get(input.intoRequestId);
+      if (!a || !b || a.company_id !== b.company_id) throw notFound();
+      if (a.version !== expected)
+        throw new DomainError('precondition_failed', 'The request changed since you loaded it.', {
+          etag: `"${a.version}"`,
+        });
+      if (!isManager(ctx.role))
+        throw new DomainError(
+          'forbidden',
+          'Consolidation is a provider decision made by an owner or admin.',
+        );
+      if (a.requested_by === ctx.scope.userId || b.requested_by === ctx.scope.userId)
+        throw new DomainError(
+          'forbidden',
+          'A requester of either request cannot consolidate them (CAP-010).',
+        );
+      if (a.id === b.id)
+        throw new DomainError('conflict', 'A request cannot be consolidated into itself.');
+      if (a.provider_application_id !== b.provider_application_id)
+        throw new DomainError(
+          'conflict',
+          'Only requests to the same provider application can be consolidated.',
+        );
+      if (a.consolidated_into_id)
+        throw new DomainError('conflict', 'This request is already consolidated.');
+      if (b.consolidated_into_id)
+        throw new DomainError(
+          'conflict',
+          'That request is itself consolidated; consolidate into its primary instead.',
+        );
+      const own = await trx
+        .selectFrom('capability_requests')
+        .select('id')
+        .where('consolidated_into_id', '=', a.id)
+        .executeTakeFirst();
+      if (own)
+        throw new DomainError(
+          'conflict',
+          'Other requests are consolidated into this one; it stays their primary.',
+        );
+      if (!['submitted', 'triage', 'needs_clarification'].includes(a.state))
+        throw new DomainError(
+          'conflict',
+          `Only a request the provider has not accepted yet can be consolidated (this one is ${a.state.replace(/_/g, ' ')}).`,
+        );
+      if (!PROVIDER_OPEN_STATES.includes(b.state))
+        throw new DomainError(
+          'conflict',
+          `The primary request is ${b.state.replace(/_/g, ' ')}; consolidate into a request the provider is still working on.`,
+        );
+      await trx
+        .updateTable('capability_requests')
+        .set({ consolidated_into_id: b.id })
+        .where('id', '=', a.id)
+        .where('version', '=', a.version)
+        .executeTakeFirstOrThrow();
+      for (const [self, other] of [
+        [a, b],
+        [b, a],
+      ] as const)
+        await trx
+          .insertInto('capability_decisions')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: self.company_id,
+            request_id: self.id,
+            kind: 'consolidated',
+            actor_id: ctx.scope.userId,
+            reason: input.reason,
+            from_state: self.state,
+            to_state: self.state,
+            evidence_id: null,
+            related_request_id: other.id,
+          })
+          .execute();
+      await recordChange(trx, {
+        tenantId: ctx.scope.tenantId,
+        actorId: ctx.scope.userId,
+        correlationId: ctx.correlationId,
+        action: 'capability_request.consolidated',
+        resourceType: 'capability_request',
+        resourceId: a.id,
+        metadata: { intoRequestId: b.id, reason: input.reason },
+        event: {
+          type: 'CapabilityConsolidated',
+          version: 1,
+          payload: { requestId: a.id, intoRequestId: b.id },
+        },
+      });
+      await this.follow(trx, ctx, a.id, {
+        to: b.state,
+        reason: input.reason,
+        primaryTitle: b.title,
+        providerTaskId: b.provider_task_id,
+      });
+      return this.load(trx, a.id, true);
+    });
+  }
+
+  // -------------------------------------------------------------------- scheduling (CAP-013)
+  /** Provider-side priority, date and capacity note; each change is an appended decision. */
+  async schedule(ctx: Ctx, id: string, expected: number, input: In<typeof CapabilitySchedule>) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const r = await this.row(trx, id);
+      if (!r) throw notFound();
+      if (r.version !== expected)
+        throw new DomainError('precondition_failed', 'The request changed since you loaded it.', {
+          etag: `"${r.version}"`,
+        });
+      if (!isManager(ctx.role) || r.requested_by === ctx.scope.userId)
+        throw new DomainError(
+          'forbidden',
+          'Scheduling is a provider decision made by an owner or admin who did not request it.',
+        );
+      if (r.consolidated_into_id)
+        throw new DomainError(
+          'conflict',
+          'This request is consolidated; schedule its primary request instead.',
+        );
+      if (!PROVIDER_OPEN_STATES.includes(r.state))
+        throw new DomainError(
+          'conflict',
+          `Only open provider work can be scheduled (this request is ${r.state.replace(/_/g, ' ')}).`,
+        );
+      await trx
+        .updateTable('capability_requests')
+        .set({
+          provider_priority: input.providerPriority,
+          scheduled_for: input.scheduledFor,
+          capacity_note: input.capacityNote,
+        })
+        .where('id', '=', id)
+        .where('version', '=', r.version)
+        .executeTakeFirstOrThrow();
+      await trx
+        .insertInto('capability_decisions')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: r.company_id,
+          request_id: id,
+          kind: 'scheduled',
+          actor_id: ctx.scope.userId,
+          reason: input.reason,
+          from_state: r.state,
+          to_state: r.state,
+          evidence_id: null,
+          provider_priority: input.providerPriority,
+          scheduled_for: input.scheduledFor,
+          capacity_note: input.capacityNote,
+        })
+        .execute();
+      await recordChange(trx, {
+        tenantId: ctx.scope.tenantId,
+        actorId: ctx.scope.userId,
+        correlationId: ctx.correlationId,
+        action: 'capability_request.scheduled',
+        resourceType: 'capability_request',
+        resourceId: id,
+        metadata: {
+          providerPriority: input.providerPriority,
+          scheduledFor: input.scheduledFor,
+          capacityNote: input.capacityNote,
+          reason: input.reason,
+        },
+        event: {
+          type: 'CapabilityScheduled',
+          version: 1,
+          payload: {
+            requestId: id,
+            providerPriority: input.providerPriority,
+            scheduledFor: input.scheduledFor,
+          },
+        },
+      });
+      return this.load(trx, id, true);
+    });
+  }
+
+  /**
+   * The provider project's queue (CAP-013): open primary requests ordered by provider priority,
+   * then scheduled date, then age; impact is the number of distinct consuming applications
+   * waiting on the work (consolidated requests included).
+   */
+  async queue(scope: TenantScope, projectId: string): Promise<In<typeof CapabilityQueue>> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      if (
+        !(await trx
+          .selectFrom('projects')
+          .select('id')
+          .where('id', '=', projectId)
+          .executeTakeFirst())
+      )
+        throw notFound();
+      const rows = await trx
+        .selectFrom('capability_requests')
+        .selectAll()
+        .where('provider_project_id', '=', projectId)
+        .where('consolidated_into_id', 'is', null)
+        .where('state', 'in', PROVIDER_OPEN_STATES)
+        .orderBy(sql`provider_priority ASC NULLS LAST`)
+        .orderBy(sql`scheduled_for ASC NULLS LAST`)
+        .orderBy('created_at')
+        .orderBy('id')
+        .limit(200)
+        .execute();
+      const ids = rows.map((r) => r.id);
+      const children = ids.length
+        ? await trx
+            .selectFrom('capability_requests')
+            .select(['id', 'consolidated_into_id', 'consumer_application_id'])
+            .where('consolidated_into_id', 'in', ids)
+            .orderBy('created_at')
+            .execute()
+        : [];
+      const all = [...ids, ...children.map((c) => c.id)];
+      const blocked = all.length
+        ? await trx
+            .selectFrom('capability_request_links')
+            .select(['request_id', (eb) => eb.fn.countAll<string>().as('n')])
+            .where('request_id', 'in', all)
+            .groupBy('request_id')
+            .execute()
+        : [];
+      const blockedBy = new Map(blocked.map((b) => [b.request_id, Number(b.n)]));
+      const now = Date.now();
+      return {
+        projectId,
+        items: rows.map((r) => {
+          const kids = children.filter((c) => c.consolidated_into_id === r.id);
+          const consumers = [
+            ...new Set([r.consumer_application_id, ...kids.map((k) => k.consumer_application_id)]),
+          ];
+          return {
+            requestId: r.id,
+            title: r.title,
+            state: r.state,
+            requesterPriority: r.priority,
+            providerPriority: r.provider_priority,
+            scheduledFor: r.scheduled_for,
+            capacityNote: r.capacity_note,
+            createdAt: r.created_at.toISOString(),
+            ageDays: Math.max(0, Math.floor((now - r.created_at.getTime()) / 86_400_000)),
+            consumingApplications: consumers.length,
+            consumerApplicationIds: consumers,
+            consolidatedRequestIds: kids.map((k) => k.id),
+            blockedTasks: [r.id, ...kids.map((k) => k.id)].reduce(
+              (n, x) => n + (blockedBy.get(x) ?? 0),
+              0,
+            ),
+          };
+        }),
+      };
     });
   }
 

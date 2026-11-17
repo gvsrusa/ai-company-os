@@ -129,9 +129,19 @@ export class GrantsService {
       // Only operations that exist in a published version for this environment can be granted.
       const versions = await trx
         .selectFrom('interface_versions')
-        .select(['operations', 'environments'])
+        .select(['operations', 'environments', 'lifecycle'])
         .where('interface_id', '=', iface.id)
-        .execute();
+        .execute()
+        // CAP-015: retired versions grant nothing new (also refused by the database).
+        .then((all) => {
+          const forEnv = all.filter((v) => v.environments.includes(input.environment));
+          if (forEnv.length && forEnv.every((v) => v.lifecycle === 'retired'))
+            throw new DomainError(
+              'conflict',
+              `Every version of this interface for ${input.environment} is retired; access cannot be granted.`,
+            );
+          return all.filter((v) => v.lifecycle !== 'retired');
+        });
       const available = new Set(
         versions
           .filter((v) => v.environments.includes(input.environment))
@@ -193,6 +203,20 @@ export class GrantsService {
         throw new DomainError('conflict', `The grant is already ${g.status}.`);
       if (g.requested_by === ctx.scope.userId)
         throw new DomainError('forbidden', 'The person who requested access cannot approve it.');
+      if (input.decision === 'approved') {
+        const live = await trx
+          .selectFrom('interface_versions')
+          .select('id')
+          .where('interface_id', '=', g.interface_id)
+          .where('lifecycle', '<>', 'retired')
+          .where(sql<boolean>`${g.environment} = ANY (environments)`)
+          .executeTakeFirst();
+        if (!live)
+          throw new DomainError(
+            'conflict',
+            `Every version of this interface for ${g.environment} is retired; access cannot be granted.`,
+          );
+      }
       const row = await trx
         .updateTable('access_grants')
         .set({

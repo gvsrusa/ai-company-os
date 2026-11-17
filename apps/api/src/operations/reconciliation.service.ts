@@ -535,6 +535,7 @@ export class ReconciliationService {
           'e.interface_version_id',
           'e.environment',
           'v.semantic_version',
+          'v.lifecycle as version_lifecycle',
           'pa.lifecycle_state',
           sql<Date>`coalesce(e.verified_at, e.created_at)`.as('last_observed'),
         ])
@@ -543,6 +544,8 @@ export class ReconciliationService {
         .where('e.provenance', '<>', 'inferred_candidate')
         .where((eb) =>
           eb.or([
+            // CAP-015: the version itself is retired, or its whole provider application is.
+            eb('v.lifecycle', '=', 'retired'),
             eb('pa.lifecycle_state', '=', 'retired'),
             eb(
               sql`coalesce(e.verified_at, e.created_at)`,
@@ -554,7 +557,10 @@ export class ReconciliationService {
         .execute();
       const depDetections = new Map<string, Detection>();
       for (const e of edges) {
-        const reason = e.lifecycle_state === 'retired' ? 'retired_version' : 'not_observed_90_days';
+        const reason =
+          e.version_lifecycle === 'retired' || e.lifecycle_state === 'retired'
+            ? 'retired_version'
+            : 'not_observed_90_days';
         depDetections.set(e.id, {
           subjectId: e.id,
           fingerprint: fingerprint({ reason, v: e.interface_version_id }),
@@ -566,6 +572,7 @@ export class ReconciliationService {
             semanticVersion: e.semantic_version,
             environment: e.environment,
             providerLifecycle: e.lifecycle_state,
+            versionLifecycle: e.version_lifecycle,
             lastObservedAt: iso(new Date(e.last_observed)),
           },
         });

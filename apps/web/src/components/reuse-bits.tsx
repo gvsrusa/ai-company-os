@@ -121,6 +121,9 @@ export async function ChangeProposals({
               </ul>
             )}
             <p className="hint">{p.coverageNote}</p>
+            <p>
+              <Link href={`/t/${tenantId}/cp/${p.id}`}>Migration plan</Link>
+            </p>
             {manage && p.status === 'pending_review' && (
               <ActionForm
                 id={`decide-${p.id}`}

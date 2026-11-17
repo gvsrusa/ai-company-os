@@ -29,7 +29,7 @@ import { ReconciliationScheduler } from '../../apps/api/src/operations/reconcili
  * - the contract in source is compared with the latest published version; a change is an
  *   `api_spec_drift` finding and the interface's API-spec knowledge becomes stale; catalog data
  *   is never rewritten;
- * - dependencies on a retired application's versions are `stale_dependency`, approved grants
+ * - dependencies on retired versions (or a retired application's) are `stale_dependency`, approved grants
  *   without a recorded version are `consumer_missing_version`;
  * - people resolve findings (If-Match, terminal); a resolved discrepancy is not raised again;
  * - every new route is tenant-isolated (404) and role-checked (403).

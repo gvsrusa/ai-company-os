@@ -14,7 +14,8 @@ import {
   type ApprovalPolicyRule,
 } from '@aicos/domain';
 import type { DB as Schema, TenantScope } from '@aicos/database';
-import { parse } from '../common/validation.js';
+import { parseTarget } from './targets.js';
+import { architectureReuse, contractRetireException } from '../reuse/portfolio-actions.js';
 import { dataExport, httpWrite, mcpCall } from '../integrations/actions.js';
 import { github, type GitHubClientFactory } from '../engineering/engineering.service.js';
 import { gatedEnvironments, lockDeployment, promoteDeployment } from '../releases/promotion.js';
@@ -63,22 +64,6 @@ export interface ApprovalActionDef {
    * version and digest. It must re-read the live target and refuse if it changed.
    */
   execute(deps: ExecutionDeps, target: unknown): Promise<ExecutionOutcome>;
-}
-
-/** Validates an action's target, reporting errors under `target.`. */
-function parseTarget<T extends z.ZodType>(schema: T, raw: unknown): z.infer<T> {
-  try {
-    return parse(schema, raw);
-  } catch (e) {
-    if (e instanceof DomainError && Array.isArray(e.extra.errors))
-      throw new DomainError('validation_failed', e.detail, {
-        errors: (e.extra.errors as { path: string; message: string }[]).map((x) => ({
-          path: x.path === '(body)' ? 'target' : `target.${x.path}`,
-          message: x.message,
-        })),
-      });
-    throw e;
-  }
 }
 
 // ------------------------------------------------------------------ pull_request.merge
@@ -338,6 +323,8 @@ export const APPROVAL_REGISTRY: Readonly<Record<ApprovalActionName, ApprovalActi
   'mcp.call': mcpCall,
   'data.export': dataExport,
   'deployment.promote': deploymentPromote,
+  'architecture.reuse': architectureReuse,
+  'contract.retire_exception': contractRetireException,
 };
 
 export function actionDef(action: string): ApprovalActionDef | undefined {

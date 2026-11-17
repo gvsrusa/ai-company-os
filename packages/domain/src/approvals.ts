@@ -11,6 +11,8 @@ export const APPROVAL_ACTIONS = [
   'mcp.call',
   'data.export',
   'deployment.promote',
+  'architecture.reuse',
+  'contract.retire_exception',
 ] as const;
 export type ApprovalActionName = (typeof APPROVAL_ACTIONS)[number];
 export const isApprovalAction = (v: unknown): v is ApprovalActionName =>

@@ -10,6 +10,7 @@ import {
   escalateCapabilityAction,
   verifyCapabilityAction,
 } from '@/app/reuse-actions';
+import { consolidateCapabilityAction, scheduleCapabilityAction } from '@/app/portfolio-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
 
@@ -77,6 +78,19 @@ export default async function CapabilityRequestPage({
   const manage = canManageCompanies(tenant.role);
   const steps = STEPS[r.state] ?? [];
   const open = r.state !== 'verified_closed' && r.state !== 'cancelled';
+  const providerOpen = [
+    'submitted',
+    'triage',
+    'needs_clarification',
+    'accepted',
+    'provider_in_progress',
+    'provider_review',
+  ].includes(r.state);
+  const consolidatable =
+    !r.consolidatedIntoId &&
+    r.consolidatedRequestIds.length === 0 &&
+    ['submitted', 'triage', 'needs_clarification'].includes(r.state);
+  const duplicates = r.possibleDuplicates ?? [];
   return (
     <>
       <p>
@@ -107,6 +121,35 @@ export default async function CapabilityRequestPage({
         </dd>
         <dt>Needed in</dt>
         <dd>{label(r.targetEnvironment)}</dd>
+        <dt>Provider schedule</dt>
+        <dd>
+          {r.providerPriority === null
+            ? 'Not scheduled by the provider'
+            : `Priority ${r.providerPriority}${r.scheduledFor ? `, planned for ${r.scheduledFor}` : ''}`}
+          {r.capacityNote && <span className="hint"> — {r.capacityNote}</span>}
+        </dd>
+        {r.consolidatedIntoId && (
+          <>
+            <dt>Consolidated into</dt>
+            <dd>
+              <Link href={`/t/${tenantId}/cr/${r.consolidatedIntoId}`}>Primary request</Link>{' '}
+              (shared provider task and delivery; this request keeps its own verification)
+            </dd>
+          </>
+        )}
+        {r.consolidatedRequestIds.length > 0 && (
+          <>
+            <dt>Also serves</dt>
+            <dd>
+              {r.consolidatedRequestIds.map((c, n) => (
+                <span key={c}>
+                  {n > 0 && ', '}
+                  <Link href={`/t/${tenantId}/cr/${c}`}>request {n + 1}</Link>
+                </span>
+              ))}
+            </dd>
+          </>
+        )}
         <dt>Data</dt>
         <dd>{label(r.dataClassification)}</dd>
         {r.providerTaskId && (
@@ -143,6 +186,86 @@ export default async function CapabilityRequestPage({
           </ul>
         )}
       </section>
+      <section className="section" aria-labelledby="dup-h">
+        <h2 id="dup-h">Possible duplicates</h2>
+        <p className="hint">
+          Open requests to the same application with a similar title and outcome (text similarity of
+          0.45 or more). A hint for the owning team, never merged automatically.
+        </p>
+        {duplicates.length === 0 ? (
+          <p className="empty">None found.</p>
+        ) : (
+          <ul>
+            {duplicates.map((d) => (
+              <li key={d.id}>
+                <Link href={`/t/${tenantId}/cr/${d.id}`}>{d.title}</Link> — {label(d.state)},
+                similarity {d.similarity.toFixed(2)}
+              </li>
+            ))}
+          </ul>
+        )}
+        {manage && consolidatable && duplicates.length > 0 && (
+          <ActionForm
+            id="consolidate"
+            action={consolidateCapabilityAction.bind(null, tenantId, r.id, r.version)}
+            submit="Consolidate"
+            pending="Consolidating…"
+            fields={[
+              {
+                kind: 'select',
+                name: 'intoRequestId',
+                label: 'Serve this request through',
+                options: duplicates.map((d) => ({ value: d.id, label: d.title })),
+              },
+              { kind: 'textarea', name: 'reason', label: 'Reason', maxLength: 2000 },
+            ]}
+          />
+        )}
+      </section>
+      {manage && providerOpen && !r.consolidatedIntoId && (
+        <section className="section" aria-labelledby="sched-h">
+          <h2 id="sched-h">Schedule (provider)</h2>
+          <p className="hint">
+            The owning team’s priority, planned date and capacity. Each change is kept in the
+            history.
+          </p>
+          <ActionForm
+            id="schedule"
+            action={scheduleCapabilityAction.bind(null, tenantId, r.id, r.version)}
+            submit="Record schedule"
+            pending="Recording…"
+            fields={[
+              {
+                kind: 'select',
+                name: 'providerPriority',
+                label: 'Provider priority',
+                defaultValue: String(r.providerPriority ?? 3),
+                options: [1, 2, 3, 4].map((n) => ({
+                  value: String(n),
+                  label: n === 1 ? '1 (highest)' : n === 4 ? '4 (lowest)' : String(n),
+                })),
+              },
+              {
+                kind: 'text',
+                name: 'scheduledFor',
+                label: 'Planned for',
+                help: 'Optional date, YYYY-MM-DD.',
+                pattern: '\\d{4}-\\d{2}-\\d{2}',
+                maxLength: 10,
+                defaultValue: r.scheduledFor ?? '',
+              },
+              {
+                kind: 'textarea',
+                name: 'capacityNote',
+                label: 'Capacity note',
+                maxLength: 2000,
+                defaultValue: r.capacityNote ?? '',
+              },
+              { kind: 'textarea', name: 'reason', label: 'Reason', maxLength: 2000 },
+            ]}
+          />
+        </section>
+      )}
       {write && steps.length > 0 && (
         <section className="section" aria-labelledby="step-h">
           <h2 id="step-h">Next step</h2>
@@ -267,6 +390,14 @@ export default async function CapabilityRequestPage({
           {r.decisions.map((d) => (
             <li key={d.id}>
               <strong>{label(d.kind)}</strong> {when(d.createdAt)}: {d.reason}
+              {d.kind === 'scheduled' &&
+                ` (priority ${d.providerPriority}${d.scheduledFor ? `, for ${d.scheduledFor}` : ''})`}
+              {d.relatedRequestId && (
+                <>
+                  {' '}
+                  (<Link href={`/t/${tenantId}/cr/${d.relatedRequestId}`}>related request</Link>)
+                </>
+              )}
             </li>
           ))}
         </ol>

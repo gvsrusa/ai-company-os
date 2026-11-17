@@ -1,0 +1,621 @@
+import { createHash } from 'node:crypto';
+import { Inject, Injectable } from '@nestjs/common';
+import type { Kysely, Transaction } from 'kysely';
+import type { z } from 'zod';
+import type {
+  ConsumerMigrationUpdate,
+  InterfaceVersionDeprecate,
+  MigrationPlan,
+  MigrationPlanApprove,
+  RetireExceptionTarget,
+  VersionDeprecation,
+} from '@aicos/contracts';
+import { canonicalJson, DomainError, type Role, type TaskState } from '@aicos/domain';
+import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
+import { DB } from '../tokens.js';
+import { recordChange } from '../audit/record.js';
+
+type Trx = Transaction<Schema>;
+type In<T extends z.ZodType> = z.infer<T>;
+export interface Ctx {
+  scope: TenantScope;
+  correlationId: string;
+  role: Role;
+}
+const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
+const iso = (d: Date | null) => (d ? d.toISOString() : null);
+const isManager = (r: Role) => r === 'owner' || r === 'admin';
+const stale = (v: number) =>
+  new DomainError('precondition_failed', 'The record changed since you loaded it.', {
+    etag: `"${v}"`,
+  });
+/** Accepted work is done and cancelled work is withdrawn: neither keeps a task waiting. */
+const NON_BLOCKING: TaskState[] = ['accepted', 'cancelled'];
+export const RETIRE_EXCEPTION_ACTION = 'contract.retire_exception';
+
+/**
+ * Consumers that still depend on a version: unmigrated consumer migrations plus active,
+ * non-candidate edges on it. Sorted, distinct application ids.
+ */
+export async function unmigratedConsumers(trx: Trx, versionId: string): Promise<string[]> {
+  const [migrations, edges] = await Promise.all([
+    trx
+      .selectFrom('consumer_migrations')
+      .select('consumer_application_id')
+      .where('interface_version_id', '=', versionId)
+      .where('status', '<>', 'migrated')
+      .execute(),
+    trx
+      .selectFrom('dependency_edges')
+      .select('consumer_application_id')
+      .where('interface_version_id', '=', versionId)
+      .where('retired_at', 'is', null)
+      .where('provenance', '<>', 'inferred_candidate')
+      .execute(),
+  ]);
+  return [...new Set([...migrations, ...edges].map((r) => r.consumer_application_id))].sort();
+}
+
+/** The exact `contract.retire_exception` target for a version's current state (ADR-0039). */
+export async function retireExceptionTarget(
+  trx: Trx,
+  versionId: string,
+): Promise<In<typeof RetireExceptionTarget>> {
+  return {
+    interfaceVersionId: versionId,
+    unmigratedConsumerApplicationIds: await unmigratedConsumers(trx, versionId),
+  };
+}
+
+/** Same digest the approvals registry binds (sha256 of canonical JSON). */
+export const targetDigest = (target: unknown) =>
+  `sha256:${createHash('sha256').update(canonicalJson(target)).digest('hex')}`;
+
+/**
+ * Multi-stage deprecation of interface versions (CAP-015) and migration plans for breaking
+ * changes (LIF-008). Deprecation creates one consumer migration (and a migration task in the
+ * consumer's project) per active consumer edge; retirement is refused while any consumer is not
+ * migrated, unless an executed `contract.retire_exception` approval names exactly the version and
+ * the consumers left behind. Retired versions take no new consumers or grants (also enforced in
+ * the database).
+ */
+@Injectable()
+export class LifecycleService {
+  constructor(@Inject(DB) private readonly db: Kysely<Schema>) {}
+
+  private async version(trx: Trx, id: string) {
+    const v = await trx
+      .selectFrom('interface_versions as v')
+      .innerJoin('interfaces as i', 'i.id', 'v.interface_id')
+      .select([
+        'v.id',
+        'v.company_id',
+        'v.application_id',
+        'v.interface_id',
+        'v.semantic_version',
+        'v.lifecycle',
+        'v.deprecated_at',
+        'v.sunset_date',
+        'v.replacement_version_id',
+        'v.retired_at',
+        'v.lifecycle_version',
+        'i.name as interface_name',
+      ])
+      .where('v.id', '=', id)
+      .executeTakeFirst();
+    if (!v) throw notFound();
+    return v;
+  }
+
+  private async view(trx: Trx, id: string): Promise<In<typeof VersionDeprecation>> {
+    const v = await this.version(trx, id);
+    const rows = await trx
+      .selectFrom('consumer_migrations as m')
+      .innerJoin('applications as a', 'a.id', 'm.consumer_application_id')
+      .innerJoin('tasks as t', 't.id', 'm.migration_task_id')
+      .innerJoin('dependency_edges as e', 'e.id', 'm.edge_id')
+      .select([
+        'm.id',
+        'm.edge_id',
+        'm.consumer_application_id',
+        'a.name',
+        'm.owning_project_id',
+        'e.environment',
+        'm.migration_task_id',
+        't.state as task_state',
+        'm.status',
+        'm.status_reason',
+        'm.exception_approval_id',
+        'm.migrated_at',
+        'm.version',
+      ])
+      .where('m.interface_version_id', '=', id)
+      .orderBy('a.name')
+      .orderBy('e.environment')
+      .execute();
+    return {
+      interfaceVersionId: v.id,
+      interfaceId: v.interface_id,
+      semanticVersion: v.semantic_version,
+      lifecycle: v.lifecycle,
+      deprecatedAt: iso(v.deprecated_at),
+      sunsetDate: v.sunset_date,
+      replacementVersionId: v.replacement_version_id,
+      retiredAt: iso(v.retired_at),
+      lifecycleVersion: v.lifecycle_version,
+      migrations: rows.map((m) => ({
+        id: m.id,
+        interfaceVersionId: v.id,
+        edgeId: m.edge_id,
+        consumerApplicationId: m.consumer_application_id,
+        consumerName: m.name,
+        owningProjectId: m.owning_project_id,
+        environment: m.environment,
+        migrationTaskId: m.migration_task_id,
+        migrationTaskState: m.task_state,
+        status: m.status,
+        statusReason: m.status_reason,
+        exceptionApprovalId: m.exception_approval_id,
+        migratedAt: iso(m.migrated_at),
+        version: m.version,
+      })),
+      unmigratedConsumerApplicationIds:
+        v.lifecycle === 'retired' ? [] : await unmigratedConsumers(trx, id),
+    };
+  }
+
+  private audit(
+    trx: Trx,
+    ctx: Pick<Ctx, 'scope' | 'correlationId'>,
+    action: string,
+    type: string,
+    id: string,
+    metadata: Record<string, unknown>,
+    event: string,
+  ) {
+    return recordChange(trx, {
+      tenantId: ctx.scope.tenantId,
+      actorId: ctx.scope.userId,
+      correlationId: ctx.correlationId,
+      action,
+      resourceType: type,
+      resourceId: id,
+      metadata,
+      event: { type: event, version: 1, payload: { id, ...metadata } },
+    });
+  }
+
+  async get(scope: TenantScope, id: string) {
+    return withTenantTx(this.db, scope, (trx) => this.view(trx, id));
+  }
+
+  // ------------------------------------------------------------------ deprecate (CAP-015)
+  async deprecate(
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    input: In<typeof InterfaceVersionDeprecate>,
+  ) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const v = await this.version(trx, id);
+      if (!isManager(ctx.role))
+        throw new DomainError('forbidden', 'Deprecation is decided by an owner or admin.');
+      if (v.lifecycle_version !== expected) throw stale(v.lifecycle_version);
+      if (v.lifecycle !== 'active')
+        throw new DomainError('conflict', `This version is already ${v.lifecycle}.`);
+      if (input.sunsetDate <= new Date().toISOString().slice(0, 10))
+        throw new DomainError('validation_failed', 'The sunset date must be in the future.', {
+          errors: [{ path: 'sunsetDate', message: 'must be after today' }],
+        });
+      let replacement: { semantic_version: string } | undefined;
+      if (input.replacementVersionId) {
+        replacement = await trx
+          .selectFrom('interface_versions')
+          .select(['semantic_version'])
+          .where('id', '=', input.replacementVersionId)
+          .where('interface_id', '=', v.interface_id)
+          .where('lifecycle', '=', 'active')
+          .where('id', '<>', id)
+          .executeTakeFirst();
+        if (!replacement)
+          throw new DomainError(
+            'validation_failed',
+            'The replacement must be another active version of the same interface.',
+            {
+              errors: [{ path: 'replacementVersionId', message: 'not an active sibling version' }],
+            },
+          );
+      }
+      await trx
+        .updateTable('interface_versions')
+        .set({
+          lifecycle: 'deprecated',
+          deprecated_at: new Date(),
+          sunset_date: input.sunsetDate,
+          replacement_version_id: input.replacementVersionId ?? null,
+        })
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow();
+      const edges = await trx
+        .selectFrom('dependency_edges as e')
+        .innerJoin('applications as a', 'a.id', 'e.consumer_application_id')
+        .select([
+          'e.id',
+          'e.consumer_application_id',
+          'e.environment',
+          'a.name',
+          'a.owning_project_id',
+        ])
+        .where('e.interface_version_id', '=', id)
+        .where('e.retired_at', 'is', null)
+        .where('e.provenance', '<>', 'inferred_candidate')
+        .orderBy('a.name')
+        .execute();
+      const target = replacement
+        ? `${v.interface_name} ${replacement.semantic_version}`
+        : `a supported version of ${v.interface_name}`;
+      for (const e of edges) {
+        const t = await trx
+          .insertInto('tasks')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: v.company_id,
+            project_id: e.owning_project_id,
+            title: `Migrate ${e.name} off ${v.interface_name} ${v.semantic_version}`.slice(0, 300),
+            description:
+              `${v.interface_name} ${v.semantic_version} is deprecated and will be retired after ${input.sunsetDate}. Move ${e.name} (${e.environment}) to ${target}.\n\nReason: ${input.reason}`.slice(
+                0,
+                10_000,
+              ),
+            acceptance_criteria: JSON.stringify([
+              `${e.name} no longer calls ${v.interface_name} ${v.semantic_version} in ${e.environment}`,
+              `Consumer contract tests pass against ${target}`,
+            ]),
+            assignee_agent_id: null,
+            source: 'change_proposal',
+            source_ref: `interface_version:${id}`,
+            created_by: ctx.scope.userId,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        await trx
+          .insertInto('consumer_migrations')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: v.company_id,
+            interface_version_id: id,
+            edge_id: e.id,
+            consumer_application_id: e.consumer_application_id,
+            owning_project_id: e.owning_project_id,
+            migration_task_id: t.id,
+            status_reason: null,
+            exception_approval_id: null,
+            migrated_at: null,
+          })
+          .execute();
+      }
+      await this.audit(
+        trx,
+        ctx,
+        'interface_version.deprecated',
+        'interface_version',
+        id,
+        {
+          sunsetDate: input.sunsetDate,
+          replacementVersionId: input.replacementVersionId ?? null,
+          migrations: edges.length,
+          reason: input.reason,
+        },
+        'InterfaceVersionDeprecated',
+      );
+      return this.view(trx, id);
+    });
+  }
+
+  // ------------------------------------------------------------------ consumer migration progress
+  /**
+   * A consumer team reports progress. `migrated` needs the migration task accepted (reviewed
+   * work, WORK-002) and retires the consumer's edge on the deprecated version.
+   */
+  async updateMigration(
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    input: In<typeof ConsumerMigrationUpdate>,
+  ) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const m = await trx
+        .selectFrom('consumer_migrations as m')
+        .innerJoin('tasks as t', 't.id', 'm.migration_task_id')
+        .innerJoin('interface_versions as v', 'v.id', 'm.interface_version_id')
+        .select([
+          'm.id',
+          'm.status',
+          'm.version',
+          'm.edge_id',
+          'm.interface_version_id',
+          't.state as task_state',
+          't.title as task_title',
+          'v.lifecycle',
+        ])
+        .where('m.id', '=', id)
+        .executeTakeFirst();
+      if (!m) throw notFound();
+      if (m.version !== expected) throw stale(m.version);
+      if (m.lifecycle === 'retired')
+        throw new DomainError('conflict', 'The version is retired; its migrations are closed.');
+      if (m.status === 'migrated' || m.status === 'exception')
+        throw new DomainError('conflict', `This migration is already ${m.status}.`);
+      if (input.status === 'in_progress' && m.status !== 'pending')
+        throw new DomainError('conflict', 'This migration is already in progress.');
+      if (input.status === 'migrated' && m.task_state !== 'accepted')
+        throw new DomainError(
+          'conflict',
+          `The migration task "${m.task_title}" must be accepted first (it is ${m.task_state.replace(/_/g, ' ')}).`,
+        );
+      await trx
+        .updateTable('consumer_migrations')
+        .set({
+          status: input.status,
+          status_reason: input.reason,
+          ...(input.status === 'migrated' ? { migrated_at: new Date() } : {}),
+        })
+        .where('id', '=', id)
+        .where('version', '=', m.version)
+        .executeTakeFirstOrThrow();
+      if (input.status === 'migrated')
+        await trx
+          .updateTable('dependency_edges')
+          .set({ retired_at: new Date() })
+          .where('id', '=', m.edge_id)
+          .where('retired_at', 'is', null)
+          .execute();
+      await this.audit(
+        trx,
+        ctx,
+        `consumer_migration.${input.status}`,
+        'consumer_migration',
+        id,
+        { interfaceVersionId: m.interface_version_id, reason: input.reason },
+        'ConsumerMigrationChanged',
+      );
+      return this.view(trx, m.interface_version_id);
+    });
+  }
+
+  // ------------------------------------------------------------------ retire (CAP-015)
+  async retire(ctx: Ctx, id: string, expected: number, reason: string) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const v = await this.version(trx, id);
+      if (!isManager(ctx.role))
+        throw new DomainError('forbidden', 'Retirement is decided by an owner or admin.');
+      if (v.lifecycle_version !== expected) throw stale(v.lifecycle_version);
+      if (v.lifecycle !== 'deprecated')
+        throw new DomainError(
+          'conflict',
+          v.lifecycle === 'retired'
+            ? 'This version is already retired.'
+            : 'Deprecate the version (with a sunset date and consumer migrations) before retiring it.',
+        );
+      const target = await retireExceptionTarget(trx, id);
+      let exceptionId: string | null = null;
+      if (target.unmigratedConsumerApplicationIds.length) {
+        const ok = await trx
+          .selectFrom('approval_requests')
+          .select('id')
+          .where('company_id', '=', v.company_id)
+          .where('action', '=', RETIRE_EXCEPTION_ACTION)
+          .where('status', '=', 'executed')
+          .where('target_digest', '=', targetDigest(target))
+          .orderBy('executed_at', 'desc')
+          .executeTakeFirst();
+        if (!ok)
+          throw new DomainError(
+            'conflict',
+            `${target.unmigratedConsumerApplicationIds.length} consumer(s) have not migrated off ${v.semantic_version}. Retire after they migrate, or with an executed contract.retire_exception approval for exactly these consumers.`,
+          );
+        exceptionId = ok.id;
+      }
+      await trx
+        .updateTable('interface_versions')
+        .set({ lifecycle: 'retired', retired_at: new Date() })
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow();
+      await this.audit(
+        trx,
+        ctx,
+        'interface_version.retired',
+        'interface_version',
+        id,
+        {
+          reason,
+          exceptionApprovalId: exceptionId,
+          unmigratedConsumerApplicationIds: target.unmigratedConsumerApplicationIds,
+        },
+        'InterfaceVersionRetired',
+      );
+      return this.view(trx, id);
+    });
+  }
+
+  // ------------------------------------------------------------------ migration plans (LIF-008)
+  private async plan(trx: Trx, proposalId: string): Promise<In<typeof MigrationPlan>> {
+    const p = await trx
+      .selectFrom('change_proposals')
+      .selectAll()
+      .where('id', '=', proposalId)
+      .executeTakeFirst();
+    if (!p) throw notFound();
+    const consumers = p.known_consumers;
+    const appIds = [...new Set(consumers.map((c) => c.consumerApplicationId))];
+    const projectIds = [...new Set(consumers.map((c) => c.owningProjectId))];
+    const taskIds = consumers.flatMap((c) => (c.migrationTaskId ? [c.migrationTaskId] : []));
+    const [repos, projects, tasks, waits] = await Promise.all([
+      appIds.length
+        ? trx
+            .selectFrom('repositories')
+            .select(['id', 'application_id', 'source_uri', 'default_branch'])
+            .where('application_id', 'in', appIds)
+            .orderBy('source_uri')
+            .execute()
+        : [],
+      projectIds.length
+        ? trx.selectFrom('projects').select(['id', 'name']).where('id', 'in', projectIds).execute()
+        : [],
+      taskIds.length
+        ? trx
+            .selectFrom('tasks')
+            .select(['id', 'title', 'state'])
+            .where('id', 'in', taskIds)
+            .execute()
+        : [],
+      taskIds.length
+        ? trx
+            .selectFrom('task_dependencies as d')
+            .innerJoin('tasks as o', 'o.id', 'd.depends_on_task_id')
+            .select(['d.task_id', 'o.id', 'o.title', 'o.state'])
+            .where('d.task_id', 'in', taskIds)
+            .where('o.state', 'not in', NON_BLOCKING)
+            .execute()
+        : [],
+    ]);
+    const statusOf = (state: string | undefined) =>
+      state === undefined
+        ? ('not_required' as const)
+        : state === 'accepted'
+          ? ('migrated' as const)
+          : state === 'cancelled'
+            ? ('cancelled' as const)
+            : state === 'running' || state === 'in_review'
+              ? ('in_progress' as const)
+              : ('pending' as const);
+    return {
+      proposalId: p.id,
+      proposalStatus: p.status,
+      proposedBy: p.proposed_by,
+      approvedBy: p.plan_approved_by,
+      approvedAt: iso(p.plan_approved_at),
+      approvalReason: p.plan_approval_reason,
+      version: p.version,
+      items: consumers.map((c) => {
+        const t = c.migrationTaskId ? tasks.find((x) => x.id === c.migrationTaskId) : undefined;
+        return {
+          consumerApplicationId: c.consumerApplicationId,
+          consumerName: c.consumerName,
+          owningProjectId: c.owningProjectId,
+          owningProjectName: projects.find((x) => x.id === c.owningProjectId)?.name ?? '',
+          environment: c.environment,
+          repositories: repos
+            .filter((r) => r.application_id === c.consumerApplicationId)
+            .map((r) => ({ id: r.id, sourceUri: r.source_uri, defaultBranch: r.default_branch })),
+          migrationTask: t ? { id: t.id, title: t.title, state: t.state } : null,
+          requiredContractTests: t
+            ? [
+                `${c.consumerName} consumer contract tests pass against ${p.candidate_semantic_version} (${p.candidate_digest.slice(0, 19)})`,
+              ]
+            : [],
+          status: statusOf(t?.state),
+          waitingOn: waits
+            .filter((w) => w.task_id === t?.id)
+            .map((w) => ({ id: w.id, title: w.title, state: w.state })),
+        };
+      }),
+    };
+  }
+
+  async migrationPlan(scope: TenantScope, proposalId: string) {
+    return withTenantTx(this.db, scope, (trx) => this.plan(trx, proposalId));
+  }
+
+  /**
+   * Approves the migration plan (LIF-008): someone other than the proposer. Migration tasks move
+   * from proposed to ready only when nothing else they depend on is unaccepted (ORG-003).
+   */
+  async approvePlan(
+    ctx: Ctx,
+    proposalId: string,
+    expected: number,
+    input: In<typeof MigrationPlanApprove>,
+  ) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const p = await trx
+        .selectFrom('change_proposals')
+        .selectAll()
+        .where('id', '=', proposalId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!p) throw notFound();
+      if (p.version !== expected) throw stale(p.version);
+      if (p.proposed_by === ctx.scope.userId)
+        throw new DomainError(
+          'forbidden',
+          'The person who proposed the change cannot approve its migration plan.',
+        );
+      if (!isManager(ctx.role))
+        throw new DomainError('forbidden', 'A migration plan is approved by an owner or admin.');
+      if (p.plan_approved_by)
+        throw new DomainError('conflict', 'The migration plan is already approved.');
+      if (p.status === 'rejected' || p.status === 'superseded')
+        throw new DomainError('conflict', `The change proposal is ${p.status}.`);
+      await trx
+        .updateTable('change_proposals')
+        .set({
+          plan_approved_by: ctx.scope.userId,
+          plan_approved_at: new Date(),
+          plan_approval_reason: input.reason,
+        })
+        .where('id', '=', proposalId)
+        .where('version', '=', p.version)
+        .executeTakeFirstOrThrow();
+      const moved: string[] = [];
+      const waiting: string[] = [];
+      for (const c of p.known_consumers) {
+        if (!c.migrationTaskId) continue;
+        const open = await trx
+          .selectFrom('task_dependencies as d')
+          .innerJoin('tasks as o', 'o.id', 'd.depends_on_task_id')
+          .select('o.id')
+          .where('d.task_id', '=', c.migrationTaskId)
+          .where('o.state', 'not in', NON_BLOCKING)
+          .executeTakeFirst();
+        if (open) {
+          waiting.push(c.migrationTaskId);
+          continue;
+        }
+        const r = await trx
+          .updateTable('tasks')
+          .set({ state: 'ready' })
+          .where('id', '=', c.migrationTaskId)
+          .where('state', '=', 'proposed')
+          .executeTakeFirst();
+        if (Number(r.numUpdatedRows) === 0) continue;
+        await trx
+          .insertInto('task_transitions')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: p.company_id,
+            task_id: c.migrationTaskId,
+            from_state: 'proposed',
+            to_state: 'ready',
+            actor_type: 'human',
+            actor_id: ctx.scope.userId,
+            reason: `migration plan approved: ${input.reason}`.slice(0, 2000),
+            run_id: null,
+            correlation_id: ctx.correlationId,
+          })
+          .execute();
+        moved.push(c.migrationTaskId);
+      }
+      await this.audit(
+        trx,
+        ctx,
+        'change_proposal.plan_approved',
+        'change_proposal',
+        proposalId,
+        { reason: input.reason, readyTasks: moved, waitingTasks: waiting },
+        'MigrationPlanApproved',
+      );
+      return this.plan(trx, proposalId);
+    });
+  }
+}

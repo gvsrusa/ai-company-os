@@ -17,8 +17,9 @@ import { ReconciliationScheduler } from '../../apps/api/src/operations/reconcili
  * 6 repositories; 8 consumer dependencies. Introduced:
  * - 5 contract files changed in source after publication            → api_spec_drift
  * - 3 versions retired (their provider applications) with consumers → stale_dependency
+ * - 1 version itself retired (CAP-015 lifecycle) with a consumer      → stale_dependency
  * - 2 repositories aged: last observed 30 days ago and no longer readable → stale_repository
- * Everything else (15 interfaces, one of them only reformatted in source, 5 live dependencies,
+ * Everything else (15 interfaces, one of them only reformatted in source, 4 live dependencies,
  * 4 healthy repositories) must stay clean.
  */
 const N = 20;
@@ -191,6 +192,17 @@ describe('NFR-014: drift detection precision and recall', () => {
         .expect(200);
       expected.add(`stale_dependency:${edges[17 + k]}`);
     }
+    // 1 version retired on its own (deprecated, then retired) while its application stays live.
+    // Arranged directly: the API would require the consumer to migrate or an exception first.
+    await db.su.query(
+      `UPDATE interface_versions SET lifecycle = 'deprecated', deprecated_at = now(), sunset_date = '2030-01-01' WHERE id = $1`,
+      [version[5]],
+    );
+    await db.su.query(
+      `UPDATE interface_versions SET lifecycle = 'retired', retired_at = now() WHERE id = $1`,
+      [version[5]],
+    );
+    expected.add(`stale_dependency:${edges[5]}`);
     // Negative control: a formatting-only edit (reindented, keys reordered) is the same contract.
     const reformatted = JSON.parse(spec(10)) as Record<string, unknown>;
     const reordered = Object.fromEntries(Object.entries(reformatted).reverse());
