@@ -50,6 +50,8 @@ let h: Record<string, string>;
 let bh: Record<string, string>;
 let model: ScriptedModel;
 let refusing: Server;
+let provider: Server;
+const garbledCalls: number[] = [];
 let closedPort: number;
 const ids: Record<string, string> = {};
 const taskQueue = `test-routing-${randomUUID()}`;
@@ -61,6 +63,10 @@ const ROUTES = {
   refuse: 'openai-compatible:refuse:m',
   local: 'openai-compatible:local:qwen3:4b',
   scripted: 'test:scripted',
+  garbled: 'openai-compatible:garbled:m',
+  noUsagePriced: 'openai-compatible:nousage-priced:m',
+  noUsageFree: 'openai-compatible:nousage-free:m',
+  missing: 'openai-compatible:missing:m',
 };
 
 async function readyTask(title: string, repositoryId: string | null = null): Promise<string> {
@@ -185,12 +191,47 @@ beforeAll(async () => {
   }).listen(0, '127.0.0.1');
   await new Promise((r) => refusing.once('listening', r));
   const refusePort = (refusing.address() as AddressInfo).port;
+  // A local OpenAI-compatible server whose answers show provider defects the adapter must
+  // surface: garbled tool-call arguments, and responses without token usage.
+  provider = createServer((req, res) => {
+    const json = (body: unknown) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    const usage = { prompt_tokens: 10, completion_tokens: 2 };
+    if (req.url?.startsWith('/garbled/')) {
+      garbledCalls.push(Date.now());
+      return json(
+        garbledCalls.length === 1
+          ? {
+              choices: [
+                {
+                  message: {
+                    content: '',
+                    tool_calls: [
+                      { id: 'g1', function: { name: 'task_details', arguments: '{oops' } },
+                    ],
+                  },
+                },
+              ],
+              usage,
+            }
+          : { choices: [{ message: { content: 'Done after the refusal.' } }], usage },
+      );
+    }
+    return json({ choices: [{ message: { content: 'No usage reported.' } }] });
+  }).listen(0, '127.0.0.1');
+  await new Promise((r) => provider.once('listening', r));
+  const providerPort = (provider.address() as AddressInfo).port;
 
   for (const [alias, baseUrl, prompt, completion] of [
     ['priced', 'http://127.0.0.1:9/v1', 1000, 5000],
     ['down', `http://127.0.0.1:${closedPort}/v1`, 0, 0],
     ['refuse', `http://127.0.0.1:${refusePort}/v1`, 0, 0],
     ['local', `${OLLAMA}/v1`, 0, 0],
+    ['garbled', `http://127.0.0.1:${providerPort}/garbled/v1`, 0, 0],
+    ['nousage-priced', `http://127.0.0.1:${providerPort}/nousage/v1`, 1000, 1000],
+    ['nousage-free', `http://127.0.0.1:${providerPort}/nousage/v1`, 0, 0],
   ] as const)
     ids[alias] = ModelEndpoint.parse(
       (
@@ -204,7 +245,17 @@ beforeAll(async () => {
     ).id;
   await putPolicy({
     allowedTools: ['task_details'],
-    allowedModelRoutes: [ROUTES.priced, ROUTES.down, ROUTES.refuse, ROUTES.local, ROUTES.scripted],
+    allowedModelRoutes: [
+      ROUTES.priced,
+      ROUTES.down,
+      ROUTES.refuse,
+      ROUTES.local,
+      ROUTES.scripted,
+      ROUTES.garbled,
+      ROUTES.noUsagePriced,
+      ROUTES.noUsageFree,
+      ROUTES.missing,
+    ],
     maxSteps: 10,
     maxToolCalls: 10,
     maxTotalTokens: 100_000,
@@ -216,6 +267,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await worker?.stop();
   refusing?.close();
+  provider?.close();
   await api?.close();
   await db?.drop();
 });
@@ -225,7 +277,15 @@ describe('model endpoints (RUN-007)', () => {
     const list = ModelEndpointList.parse(
       (await alice.get(`/v1/companies/${p.company}/model-endpoints`, h).expect(200)).body,
     );
-    expect(list.items.map((e) => e.alias)).toEqual(['down', 'local', 'priced', 'refuse']);
+    expect(list.items.map((e) => e.alias)).toEqual([
+      'down',
+      'garbled',
+      'local',
+      'nousage-free',
+      'nousage-priced',
+      'priced',
+      'refuse',
+    ]);
     const got = await alice.get(`/v1/model-endpoints/${ids.priced}`, h).expect(200);
     expect(got.headers.etag).toBe('"1"');
     expect(ModelEndpoint.parse(got.body)).toMatchObject({
@@ -451,6 +511,85 @@ describe('routing and fallback (RUN-008, NFR-010)', () => {
   });
 });
 
+describe('provider defects are visible, never papered over (review fix round 1)', () => {
+  it('refuses a tool call with garbled arguments (TOOL_REJECTED) and lets the run continue', async () => {
+    const r = await run(await agent('garbled', [ROUTES.garbled]));
+    const done = await finished(r.id);
+    expect(done.outcome).toBe('completed_unverified');
+    const ev = await events(alice, h['X-Tenant-Id']!, r.id);
+    expect(ev.find((e) => e.type === 'TOOL_REJECTED')?.payload).toMatchObject({
+      tool: 'task_details',
+      reason: 'the tool-call arguments are not valid JSON',
+    });
+    expect(ev.some((e) => e.type === 'TOOL_SUCCEEDED')).toBe(false);
+  });
+
+  it('fails a priced route that reports no usage instead of charging nothing', async () => {
+    const r = await run(await agent('unmetered', [ROUTES.noUsagePriced, ROUTES.scripted]));
+    const done = await finished(r.id);
+    expect(done.outcome).toBe('failed');
+    expect(done.failureReason).toMatch(/no token usage/);
+    const ev = await events(alice, h['X-Tenant-Id']!, r.id);
+    expect(ev.find((e) => e.type === 'MODEL_FAILED')?.payload).toMatchObject({
+      route: ROUTES.noUsagePriced,
+      error: expect.stringMatching(/no token usage/),
+    });
+    expect(ev.some((e) => e.type === 'MODEL_FALLBACK')).toBe(false);
+  });
+
+  it('records that a free route reported no usage', async () => {
+    const r = await run(await agent('free-unreported', [ROUTES.noUsageFree]));
+    const done = await finished(r.id);
+    expect(done.outcome).toBe('completed_unverified');
+    expect(done.usage.costMicros).toBe(0);
+    const ev = await events(alice, h['X-Tenant-Id']!, r.id);
+    expect(ev.find((e) => e.type === 'MODEL_COMPLETED')?.payload).toMatchObject({
+      usageReported: false,
+      costMicros: 0,
+    });
+  });
+
+  it('records why a fallback target cannot be used before failing', async () => {
+    model = new ScriptedModel(() => ({ content: 'should not be reached' }));
+    const r = await run(await agent('no-target', [ROUTES.down, ROUTES.missing]));
+    const done = await finished(r.id);
+    expect(done.outcome).toBe('failed');
+    expect(model.calls).toBe(0);
+    const ev = await events(alice, h['X-Tenant-Id']!, r.id);
+    expect(ev.some((e) => e.type === 'MODEL_FALLBACK')).toBe(false);
+    expect(ev.find((e) => e.type === 'MODEL_FAILED')?.payload).toMatchObject({
+      route: ROUTES.down,
+      fallback: expect.stringMatching(/next route openai-compatible:missing:m cannot be used/),
+    });
+  });
+
+  it('refuses loopback endpoints when ALLOW_LOOPBACK_MODEL_ENDPOINTS is false', async () => {
+    const strict = await startApi(db, { env: { ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'false' } });
+    try {
+      const client = await strict.as('alice@alpha.test');
+      const base = { pricePer1kPromptMicros: 0, pricePer1kCompletionMicros: 0 };
+      const r = await client
+        .post(
+          `/v1/companies/${p.company}/model-endpoints`,
+          { alias: 'loop', baseUrl: 'http://127.0.0.1:11434/v1', ...base },
+          h,
+        )
+        .expect(400);
+      expect(r.body.code).toBe('validation_failed');
+      expect(r.body.detail).toMatch(/Loopback model endpoints are disabled/);
+      await client
+        .patch(
+          `/v1/model-endpoints/${ids.priced}`,
+          { baseUrl: 'http://localhost:8000/v1' },
+          { ...h, 'If-Match': '"3"' },
+        )
+        .expect(400);
+    } finally {
+      await strict.close();
+    }
+  });
+});
+
 describe('authorization context (RUN-010, RUN-011)', () => {
   it('records only the repository connection and project-owned grants, plus versions', async () => {
     const t = h['X-Tenant-Id']!;
@@ -498,6 +637,7 @@ describe('authorization context (RUN-010, RUN-011)', () => {
     const r = await run(await agent('scoped', [ROUTES.scripted]), repo);
     expect(r.authzCtx).toEqual({
       policyVersion: policy.version,
+      tools: ['task_details'],
       connectionIds: [conn],
       grantIds: [mine],
     });

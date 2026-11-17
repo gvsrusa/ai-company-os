@@ -86,8 +86,9 @@ ALTER TABLE agent_runs
   ADD COLUMN routing text NOT NULL DEFAULT 'ordered' CHECK (routing IN ('ordered','observed')),
   ADD COLUMN adapter_version text NOT NULL DEFAULT 'pending' CHECK (length(adapter_version) <= 100),
   ADD COLUMN authz_ctx jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(authz_ctx) = 'object');
+-- Historic runs keep their recorded limits unchanged (no cost limit existed; the API reports
+-- null). Their usage gains costMicros 0: no metered cost was ever incurred before 0015.
 UPDATE agent_runs SET model_routes = ARRAY[model_provider || ':' || model_id],
-  limits = limits || '{"maxCostMicros": 1000000}'::jsonb,
   usage = usage || '{"costMicros": 0}'::jsonb;
 ALTER TABLE agent_runs ALTER COLUMN usage SET DEFAULT '{"steps":0,"toolCalls":0,"promptTokens":0,"completionTokens":0,"costMicros":0}'::jsonb;
 GRANT UPDATE (adapter_version) ON agent_runs TO aicos_worker;

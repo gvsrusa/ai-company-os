@@ -1,9 +1,13 @@
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import {
   AGENT_RUNTIME_VERSION,
   callCostMicros,
+  MODEL_STEP_ATTEMPTS,
   ModelError,
+  modelStepSeqs,
   nextFallback,
   OllamaAdapter,
   OpenAICompatibleAdapter,
@@ -206,5 +210,119 @@ describe('OpenAI-compatible adapter (RUN-007)', () => {
     expect(e).toBeInstanceOf(ModelError);
     expect(e).toMatchObject({ transient: true });
     await at(401).catch((x: Error) => expect(x.message).not.toContain('sk-secret'));
+  });
+});
+
+describe('OpenAI-compatible adapter hardening (review fix round 1)', () => {
+  const free = { promptPer1kMicros: 0, completionPer1kMicros: 0 };
+  const reply = (message: unknown, usage?: unknown) => async () =>
+    Response.json({ choices: [{ message }], ...(usage ? { usage } : {}) });
+
+  it('never follows a redirect to another host (SSRF), and does not treat it as an outage', async () => {
+    let otherHostHit = false;
+    const other = createServer((_q, r) => {
+      otherHostHit = true;
+      r.end('{}');
+    }).listen(0, '127.0.0.1');
+    await new Promise((r) => other.once('listening', r));
+    const target = `http://localhost:${(other.address() as AddressInfo).port}/v1/chat/completions`;
+    const redirecting = createServer((_q, r) => {
+      r.writeHead(307, { location: target });
+      r.end();
+    }).listen(0, '127.0.0.1');
+    await new Promise((r) => redirecting.once('listening', r));
+    try {
+      const a = new OpenAICompatibleAdapter(
+        'm',
+        `http://127.0.0.1:${(redirecting.address() as AddressInfo).port}/v1`,
+        free,
+        'sk-secret',
+      );
+      const e = await a.chat({ messages: [], tools: [], timeoutMs: 2000 }).catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(ModelError);
+      expect(e).toMatchObject({ transient: false, message: expect.stringMatching(/redirect/) });
+      expect(otherHostHit).toBe(false);
+    } finally {
+      redirecting.close();
+      other.close();
+    }
+  });
+
+  it('flags malformed tool-call arguments instead of inventing them', async () => {
+    const a = new OpenAICompatibleAdapter(
+      'm',
+      'https://x/v1',
+      free,
+      undefined,
+      reply(
+        {
+          content: '',
+          tool_calls: [
+            { id: 'a', function: { name: 'task_details', arguments: '{not json' } },
+            { id: 'b', function: { name: 'task_details', arguments: '[1,2]' } },
+            { id: 'c', function: { name: 'task_details', arguments: '{"x":1}' } },
+          ],
+        },
+        { prompt_tokens: 1, completion_tokens: 1 },
+      ),
+    );
+    const r = await a.chat({ messages: [], tools: [], timeoutMs: 1000 });
+    expect(r.toolCalls).toEqual([
+      {
+        id: 'a',
+        name: 'task_details',
+        arguments: {},
+        invalid: 'the tool-call arguments are not valid JSON',
+      },
+      {
+        id: 'b',
+        name: 'task_details',
+        arguments: {},
+        invalid: 'the tool-call arguments are not a JSON object',
+      },
+      { id: 'c', name: 'task_details', arguments: { x: 1 } },
+    ]);
+  });
+
+  it('refuses a priced response without usage; a free one records that usage was unreported', async () => {
+    const priced = new OpenAICompatibleAdapter(
+      'm',
+      'https://x/v1',
+      { promptPer1kMicros: 5, completionPer1kMicros: 0 },
+      undefined,
+      reply({ content: 'hi' }),
+    );
+    await expect(priced.chat({ messages: [], tools: [], timeoutMs: 1000 })).rejects.toMatchObject({
+      transient: false,
+      message: expect.stringMatching(/no token usage/),
+    });
+    const freeRoute = new OpenAICompatibleAdapter(
+      'm',
+      'https://x/v1',
+      free,
+      undefined,
+      reply({ content: 'hi' }),
+    );
+    expect(await freeRoute.chat({ messages: [], tools: [], timeoutMs: 1000 })).toMatchObject({
+      promptTokens: 0,
+      completionTokens: 0,
+      usageReported: false,
+    });
+  });
+});
+
+describe('model step sequence numbers (NFR-010)', () => {
+  it('gives every retry attempt its own fallback/failure slots, all before completion', () => {
+    const used = new Set<number>();
+    for (let attempt = 1; attempt <= MODEL_STEP_ATTEMPTS; attempt++) {
+      const s = modelStepSeqs(100, attempt);
+      for (const n of [s.first, s.second]) {
+        expect(used.has(n)).toBe(false);
+        used.add(n);
+        expect(n).toBeGreaterThan(s.requested);
+        expect(n).toBeLessThan(s.completed);
+      }
+    }
+    expect(modelStepSeqs(100, 1).completed).toBe(modelStepSeqs(100, 3).completed);
   });
 });

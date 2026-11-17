@@ -9,6 +9,11 @@ export interface ToolCall {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
+  /**
+   * Set when the provider returned arguments that are not a JSON object. The gateway refuses
+   * such a call with this reason (TOOL_REJECTED); it never runs with substituted arguments.
+   */
+  invalid?: string;
 }
 
 export type ChatMessage =
@@ -31,6 +36,8 @@ export interface ModelResponse {
   promptTokens: number;
   completionTokens: number;
   durationMs: number;
+  /** False when the provider reported no token usage (allowed only on a free route). */
+  usageReported?: boolean;
 }
 
 /** Integer micro-dollars per 1000 tokens (RUN-003, OPS-002). */

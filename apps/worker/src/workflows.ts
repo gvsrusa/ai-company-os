@@ -7,6 +7,8 @@ import {
 } from '@temporalio/workflow';
 import {
   exhaustedBudget,
+  MODEL_STEP_ATTEMPTS,
+  MODEL_STEP_SEQS,
   toolCallBudgetExhausted,
   type RunUsage,
 } from '@aicos/agent-runtime/policy';
@@ -47,7 +49,8 @@ const model = proxyActivities<Activities>({
   retry: {
     initialInterval: '2 seconds',
     backoffCoefficient: 2,
-    maximumAttempts: 3,
+    // Each attempt has its own event slots (modelStepSeqs); keep these two in step.
+    maximumAttempts: MODEL_STEP_ATTEMPTS,
     nonRetryableErrorTypes: [
       'PermanentModelError',
       'EnvelopeRejected',
@@ -121,7 +124,7 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       // Reserve sequence numbers before awaiting, so an interruption (cancel, failure) can never
       // reuse a number already written by the in-flight activity.
       const modelSeq = seq;
-      seq += 3;
+      seq += MODEL_STEP_SEQS;
       const res = await model.modelStep({
         token,
         seq: modelSeq,

@@ -62,7 +62,10 @@ export interface RunUsage {
   costMicros: number;
 }
 
-/** Returns the exhausted budget, or null. Checked before every model step and tool call (RUN-003). */
+/**
+ * Returns the exhausted budget, or null (RUN-003). The workflow checks it before each model step
+ * (never during one); tool calls are bounded separately by toolCallBudgetExhausted.
+ */
 export function exhaustedBudget(
   usage: RunUsage,
   limits: RunLimits,
@@ -86,4 +89,26 @@ export function toolCallBudgetExhausted(usage: RunUsage, limits: RunLimits): str
   return usage.toolCalls >= limits.maxToolCalls
     ? `tool-call limit of ${limits.maxToolCalls} reached`
     : null;
+}
+
+/**
+ * Model step sequence numbers (NFR-010): every attempt of the step activity (Temporal retries it
+ * up to MODEL_STEP_ATTEMPTS times) gets its own two slots for a fallback/failure record, so an
+ * event written by one attempt can never swallow a different event of a later attempt (run events
+ * are idempotent per sequence number). The workflow reserves MODEL_STEP_SEQS per step.
+ */
+export const MODEL_STEP_ATTEMPTS = 3;
+export const MODEL_STEP_SEQS = 2 + 2 * MODEL_STEP_ATTEMPTS;
+
+export function modelStepSeqs(
+  seq: number,
+  attempt: number,
+): { requested: number; first: number; second: number; completed: number } {
+  const k = Math.min(Math.max(attempt, 1), MODEL_STEP_ATTEMPTS) - 1;
+  return {
+    requested: seq,
+    first: seq + 1 + 2 * k,
+    second: seq + 2 + 2 * k,
+    completed: seq + MODEL_STEP_SEQS - 1,
+  };
 }

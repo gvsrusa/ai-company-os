@@ -37,7 +37,7 @@ function detail(type: string, p: Record<string, unknown>): string {
     case 'MODEL_REQUESTED':
       return `${s('route') || `${s('provider')}:${s('model')}`} via ${s('adapter')}`;
     case 'MODEL_COMPLETED':
-      return `${s('route') ? `${s('route')}: ` : ''}${s('promptTokens')} prompt + ${s('completionTokens')} completion tokens${typeof p.costMicros === 'number' ? ` (${usd(p.costMicros)})` : ''}, ${s('durationMs')} ms${Array.isArray(p.toolCalls) && p.toolCalls.length ? `, wants ${p.toolCalls.join(', ')}` : ''}`;
+      return `${p.usageReported === false ? '(provider reported no token usage) ' : ''}${s('route') ? `${s('route')}: ` : ''}${s('promptTokens')} prompt + ${s('completionTokens')} completion tokens${typeof p.costMicros === 'number' ? ` (${usd(p.costMicros)})` : ''}, ${s('durationMs')} ms${Array.isArray(p.toolCalls) && p.toolCalls.length ? `, wants ${p.toolCalls.join(', ')}` : ''}`;
     case 'MODEL_FALLBACK':
       return `${s('from')} was unavailable (${s('reason')}); used ${s('to')}`;
     case 'MODEL_FAILED':
@@ -134,15 +134,35 @@ export default async function RunInspector({
                 ? 'Not started yet'
                 : `${run.adapterId}, ${run.adapterVersion}`}
             </dd>
-            <dt>May use</dt>
+            <dt>Authorization context</dt>
             <dd>
-              {run.authzCtx.connectionIds.length} connection
-              {run.authzCtx.connectionIds.length === 1 ? '' : 's'}, {run.authzCtx.grantIds.length}{' '}
-              access grant{run.authzCtx.grantIds.length === 1 ? '' : 's'}, execution policy version{' '}
-              {run.authzCtx.policyVersion}
+              <p className="coverage" style={{ margin: 0 }}>
+                Fixed when the run was queued
+                {run.authzCtx.policyVersion === null
+                  ? ' (not recorded: the run predates it)'
+                  : `, execution policy version ${run.authzCtx.policyVersion}`}
+                .
+              </p>
+              Connections:{' '}
+              {run.authzCtx.connectionIds.length
+                ? run.authzCtx.connectionIds.map((id) => (
+                    <code key={id} className="digest">
+                      {id}{' '}
+                    </code>
+                  ))
+                : 'none'}
+              <br />
+              Access grants:{' '}
+              {run.authzCtx.grantIds.length
+                ? run.authzCtx.grantIds.map((id) => (
+                    <code key={id} className="digest">
+                      {id}{' '}
+                    </code>
+                  ))
+                : 'none'}
             </dd>
             <dt>Tools allowed</dt>
-            <dd>{run.effectiveTools.length ? run.effectiveTools.join(', ') : 'None'}</dd>
+            <dd>{run.authzCtx.tools.length ? run.authzCtx.tools.join(', ') : 'None'}</dd>
             <dt>Agent version</dt>
             <dd>
               {run.agentVersion} (
@@ -152,7 +172,9 @@ export default async function RunInspector({
             <dd>
               {usd(run.usage.costMicros)} for{' '}
               {(run.usage.promptTokens + run.usage.completionTokens).toLocaleString('en')} tokens
-              {run.usage.costMicros === 0 ? ' (local inference is free)' : ''}
+              {run.usage.costMicros === 0 && run.modelRoutes.every((r) => r.startsWith('ollama:'))
+                ? ' (local inference is free)'
+                : ''}
             </dd>
           </dl>
         </section>

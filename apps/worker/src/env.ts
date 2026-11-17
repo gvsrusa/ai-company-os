@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { allowLoopbackModelEndpoints } from '@aicos/domain';
 
 const Schema = z.object({
   /** aicos_worker role: may only act on the run in a verified envelope (ADR-0023). */
@@ -11,7 +12,10 @@ const Schema = z.object({
   WORKER_HEALTH_PORT: z.coerce.number().int().min(1).max(65535).default(4002),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
-export type WorkerEnv = z.infer<typeof Schema>;
+export type WorkerEnv = z.infer<typeof Schema> & {
+  /** ALLOW_LOOPBACK_MODEL_ENDPOINTS; default on outside production (ADR-0034). */
+  ALLOW_LOOPBACK_MODEL_ENDPOINTS: boolean;
+};
 
 export function loadWorkerEnv(source: Record<string, string | undefined> = process.env): WorkerEnv {
   const r = Schema.safeParse(source);
@@ -27,5 +31,11 @@ export function loadWorkerEnv(source: Record<string, string | undefined> = proce
       'Invalid worker configuration: WORKER_DATABASE_URL must use the aicos_worker role',
     );
   }
-  return r.data;
+  let allowLoopback: boolean;
+  try {
+    allowLoopback = allowLoopbackModelEndpoints(source);
+  } catch (e) {
+    throw new Error(`Invalid worker configuration:\n  ${(e as Error).message}`, { cause: e });
+  }
+  return { ...r.data, ALLOW_LOOPBACK_MODEL_ENDPOINTS: allowLoopback };
 }

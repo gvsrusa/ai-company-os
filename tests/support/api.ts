@@ -73,6 +73,8 @@ export async function startApi(
     taskQueue?: string;
     /** GitHub adapter factory, e.g. the real adapter pointed at a local GitHub stand-in. */
     github?: GitHubClientFactory;
+    /** Extra configuration, e.g. deployment flags under test. */
+    env?: Record<string, string>;
   } = {},
 ): Promise<TestApi> {
   const env = loadEnv({
@@ -87,6 +89,7 @@ export async function startApi(
     TENANT_CREATE_LIMIT_PER_MIN: String(opts.tenantCreateLimit ?? 100),
     WORKER_ENVELOPE_KEY: TEST_ENVELOPE_KEY,
     TEMPORAL_TASK_QUEUE: opts.taskQueue ?? 'agent-runs-unused-in-test',
+    ...opts.env,
   });
   const deps = {
     ...defaultDeps(env),

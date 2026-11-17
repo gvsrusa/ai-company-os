@@ -27,6 +27,11 @@ const EnvSchema = z.object({
     .regex(/^env:[A-Z0-9_]+$/)
     .default('env:SERVICE_TOKEN_SIGNING_KEY'),
   SERVICE_TOKEN_ISSUER: z.string().min(1).default('aicos'),
+  /**
+   * Whether tenants may register plain-http loopback model endpoints (ADR-0034). Unset: allowed
+   * outside production, refused in production.
+   */
+  ALLOW_LOOPBACK_MODEL_ENDPOINTS: z.enum(['true', 'false']).optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   /** Origins allowed to call the API from a browser. Empty = none (BFF calls server-to-server). */
   CORS_ORIGINS: z

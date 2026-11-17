@@ -6,6 +6,7 @@ import {
   type ModelAdapter,
   type ModelPricing,
 } from '@aicos/agent-runtime';
+import { allowLoopbackModelEndpoints, isLoopbackEndpointUrl } from '@aicos/domain';
 import { resolveTenantSecret } from '@aicos/integrations';
 
 /** A company's OpenAI-compatible endpoint, as the run-bound worker reads it (RUN-007). */
@@ -29,14 +30,24 @@ export type ModelRegistry = (route: string, ctx: RouteContext) => ModelAdapter;
  * Model routes this worker can serve: local Ollama (native API) and OpenAI-compatible endpoints
  * configured per company. Any other provider fails explicitly instead of silently falling back
  * (SAD §10.4); proprietary non-OpenAI-compatible APIs have no adapter (ADR-0034).
+ * Loopback endpoints are refused unless ALLOW_LOOPBACK_MODEL_ENDPOINTS allows them (default: on
+ * outside production, off in production).
  */
-export function modelRegistry(ollamaUrl: string): ModelRegistry {
+export function modelRegistry(
+  ollamaUrl: string,
+  opts: { allowLoopbackEndpoints: boolean } = {
+    allowLoopbackEndpoints: allowLoopbackModelEndpoints(process.env),
+  },
+): ModelRegistry {
   const cache = new Map<string, ModelAdapter>();
   return (route, ctx) => {
     const compatible = parseOpenAICompatibleRoute(route);
     if (compatible) {
       if (!ctx.endpoint || ctx.endpoint.alias !== compatible.alias)
         throw new Error(`no model endpoint "${compatible.alias}" is configured for this company`);
+      // ALLOW_LOOPBACK_MODEL_ENDPOINTS (ADR-0034): a tenant endpoint must not reach this host.
+      if (!opts.allowLoopbackEndpoints && isLoopbackEndpointUrl(ctx.endpoint.baseUrl))
+        throw new Error('loopback model endpoints are disabled on this deployment');
       // Resolved per use, never cached: the key belongs to the tenant (ADR-0028).
       const key = ctx.endpoint.credentialRef
         ? resolveTenantSecret(ctx.endpoint.credentialRef, ctx.tenantId)

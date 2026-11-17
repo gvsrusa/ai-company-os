@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { isAllowedEndpointUrl } from './models.js';
+import {
+  allowLoopbackModelEndpoints,
+  isAllowedEndpointUrl,
+  isLoopbackEndpointUrl,
+} from './models.js';
 
 describe('model endpoint base URL (RUN-007)', () => {
   it('accepts https anywhere and plain http on loopback only', () => {
@@ -22,7 +26,31 @@ describe('model endpoint base URL (RUN-007)', () => {
       'https://example.com/v1?key=x',
       'https://example.com/v1#x',
       'not a url',
+      // Text the URL parser would normalize but the database CHECK refuses: 400, never 500.
+      'http://LOCALHOST:8000/v1',
+      'HTTPS://example.com/v1',
+      'https://example.com/v 1',
     ])
       expect(isAllowedEndpointUrl(u), u).toBe(false);
+  });
+});
+
+describe('ALLOW_LOOPBACK_MODEL_ENDPOINTS', () => {
+  it('defaults to on outside production and off in production; explicit values win', () => {
+    expect(allowLoopbackModelEndpoints({})).toBe(true);
+    expect(allowLoopbackModelEndpoints({ NODE_ENV: 'test' })).toBe(true);
+    expect(allowLoopbackModelEndpoints({ NODE_ENV: 'production' })).toBe(false);
+    expect(
+      allowLoopbackModelEndpoints({
+        NODE_ENV: 'production',
+        ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'true',
+      }),
+    ).toBe(true);
+    expect(allowLoopbackModelEndpoints({ ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'false' })).toBe(false);
+    expect(() => allowLoopbackModelEndpoints({ ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'yes' })).toThrow();
+  });
+  it('recognises loopback endpoints', () => {
+    expect(isLoopbackEndpointUrl('http://127.0.0.1:11434/v1')).toBe(true);
+    expect(isLoopbackEndpointUrl('https://api.example.com/v1')).toBe(false);
   });
 });

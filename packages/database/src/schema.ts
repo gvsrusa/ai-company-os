@@ -338,7 +338,10 @@ export interface RunUsage {
 
 /** What a run may use, fixed when it is queued (RUN-010). */
 export interface RunAuthzCtx {
+  /** Execution policy version (0 = defaults). */
   policyVersion: number;
+  /** Effective tools: agent grants ∩ policy ∩ implemented and available for the task. */
+  tools: string[];
   connectionIds: string[];
   grantIds: string[];
 }
@@ -365,7 +368,8 @@ export interface AgentRunsTable {
   routing: 'ordered' | 'observed';
   /** @aicos/agent-runtime package version that served the run (RUN-011). */
   adapter_version: ColumnType<string, string | undefined, string>;
-  authz_ctx: ColumnType<RunAuthzCtx, string, never>;
+  /** `{}` on runs queued before migration 0015. */
+  authz_ctx: ColumnType<Partial<RunAuthzCtx>, string, never>;
   usage: ColumnType<RunUsage, string | undefined, string>;
   output: string | null;
   failure_reason: string | null;

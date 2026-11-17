@@ -232,7 +232,10 @@ export const RunLimits = z
 /** What the run may use, fixed when it was queued (RUN-010). */
 export const RunAuthzCtx = z
   .object({
-    policyVersion: z.number().int(),
+    /** Execution policy version (0 = defaults); null for runs queued before 0015. */
+    policyVersion: z.number().int().nullable(),
+    /** Effective tools the run may call. */
+    tools: z.array(z.string()),
     connectionIds: z.array(Uuid),
     grantIds: z.array(Uuid),
   })

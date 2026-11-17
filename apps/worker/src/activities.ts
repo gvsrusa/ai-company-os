@@ -8,6 +8,7 @@ import {
   authorizeToolCall,
   callCostMicros,
   ModelError,
+  modelStepSeqs,
   nextFallback,
   parseOpenAICompatibleRoute,
   systemPrompt,
@@ -145,6 +146,7 @@ async function adapterFor(
   trx: Transaction<DB>,
   deps: Deps,
   env: WorkEnvelope,
+  companyId: string,
   route: string,
 ): Promise<{ adapter: ModelAdapter; pricing: ModelAdapter['pricing'] }> {
   try {
@@ -153,6 +155,7 @@ async function adapterFor(
       ? await trx
           .selectFrom('model_endpoints')
           .selectAll()
+          .where('company_id', '=', companyId)
           .where('alias', '=', compatible.alias)
           .executeTakeFirst()
       : undefined;
@@ -243,7 +246,9 @@ export function createActivities(deps: Deps) {
           run.effective_tools.some((t) => WORKSPACE_TOOLS.includes(t)) &&
           task.repository_id !== null;
         if (coding) await codingTarget(trx, task.repository_id, run); // fails the run early if not verified
-        const adapterId = (await adapterFor(trx, deps, env, base.modelRoutes[0] ?? '')).adapter.id;
+        const adapterId = (
+          await adapterFor(trx, deps, env, run.company_id, base.modelRoutes[0] ?? '')
+        ).adapter.id;
         if (run.state === 'queued') {
           await trx
             .updateTable('agent_runs')
@@ -297,8 +302,10 @@ export function createActivities(deps: Deps) {
      * One model step, recorded as MODEL_REQUESTED/COMPLETED with token usage and cost (RUN-005,
      * OPS-002). If the route is unavailable (connection error, timeout, HTTP 5xx or 429), the step
      * falls back once to the next route of the run, only if the company policy allows it, and
-     * says so with MODEL_FALLBACK (RUN-008, NFR-010). Refusals (4xx) never fall back.
-     * Sequence numbers: seq REQUESTED, seq+1 FALLBACK or FAILED, seq+2 COMPLETED.
+     * says so with MODEL_FALLBACK (RUN-008, NFR-010). Refusals (4xx), redirects and malformed
+     * responses never fall back. Every failure is recorded as MODEL_FAILED before the step fails.
+     * Sequence numbers come from modelStepSeqs: each retry attempt has its own slots, so no
+     * attempt's record is swallowed by an earlier one.
      */
     async modelStep(input: {
       token: string;
@@ -309,12 +316,14 @@ export function createActivities(deps: Deps) {
       usage: RunUsage;
     }): Promise<StepResult> {
       const env = envelope(input.token, envelopeKey);
+      const activity = Context.current();
+      const seqs = modelStepSeqs(input.seq, activity.info.attempt);
       const first = await withRunTx(db, env, async (trx) => {
         const run = await runRow(trx, env);
         const routes = routesOf(run);
         const route = routes[input.routeIndex] ?? routes[0] ?? '';
-        const { adapter, pricing } = await adapterFor(trx, deps, env, route);
-        await emit(trx, env, run.company_id, input.seq, 'MODEL_REQUESTED', {
+        const { adapter, pricing } = await adapterFor(trx, deps, env, run.company_id, route);
+        await emit(trx, env, run.company_id, seqs.requested, 'MODEL_REQUESTED', {
           route,
           provider: adapter.provider,
           model: adapter.model,
@@ -324,7 +333,12 @@ export function createActivities(deps: Deps) {
         return { companyId: run.company_id, routes, route, adapter, pricing };
       });
       const { companyId, routes } = first;
-      const activity = Context.current();
+      const failed = (seq: number, payload: Record<string, unknown>) =>
+        withRunTx(db, env, (trx) => emit(trx, env, companyId, seq, 'MODEL_FAILED', payload));
+      const reasonOf = (e: unknown) =>
+        e instanceof ModelError || e instanceof ApplicationFailure
+          ? e.message
+          : 'model call failed';
 
       const attempt = async (a: {
         route: string;
@@ -342,6 +356,12 @@ export function createActivities(deps: Deps) {
             timeoutMs: 150_000,
             signal: activity.cancellationSignal,
           });
+          const priced = a.pricing.promptPer1kMicros > 0 || a.pricing.completionPer1kMicros > 0;
+          if (priced && res.usageReported === false)
+            throw new ModelError(
+              'model endpoint reported no token usage, so a priced route cannot be metered',
+              false,
+            );
           const costMicros = callCostMicros(res, a.pricing);
           await recordCall(env, companyId, a.route, {
             ok: true,
@@ -355,7 +375,7 @@ export function createActivities(deps: Deps) {
               ok: false,
               latencyMs: Date.now() - started,
               costMicros: 0,
-              error: e instanceof ModelError ? e.message : 'model call failed',
+              error: reasonOf(e),
             });
           throw e;
         } finally {
@@ -375,7 +395,10 @@ export function createActivities(deps: Deps) {
         out = await attempt(first);
       } catch (e) {
         if (activity.cancellationSignal.aborted) throw e;
-        if (!(e instanceof ModelError) || !e.transient) throw permanent(e);
+        if (!(e instanceof ModelError) || !e.transient) {
+          await failed(seqs.first, { route: first.route, error: reasonOf(e) });
+          throw permanent(e);
+        }
         // The provider is unavailable: at most one fallback per step, within the policy.
         const next = await withRunTx(db, env, async (trx) => {
           const policy = await trx
@@ -389,37 +412,52 @@ export function createActivities(deps: Deps) {
             policy?.allowed_model_routes ?? DEFAULT_ALLOWED_MODEL_ROUTES,
           );
           if (!decision.fallback) {
-            await emit(trx, env, companyId, input.seq + 1, 'MODEL_FAILED', {
+            await emit(trx, env, companyId, seqs.first, 'MODEL_FAILED', {
               route: first.route,
               error: e.message,
               fallback: decision.reason,
             });
-            return null;
+            return { retry: true as const };
           }
-          const target = await adapterFor(trx, deps, env, decision.route);
-          await emit(trx, env, companyId, input.seq + 1, 'MODEL_FALLBACK', {
+          let target;
+          try {
+            target = await adapterFor(trx, deps, env, companyId, decision.route);
+          } catch (unresolvable) {
+            const failure = unresolvable as ApplicationFailure;
+            await emit(trx, env, companyId, seqs.first, 'MODEL_FAILED', {
+              route: first.route,
+              error: e.message,
+              fallback: `the next route ${decision.route} cannot be used: ${failure.message}`,
+            });
+            return { failure };
+          }
+          await emit(trx, env, companyId, seqs.first, 'MODEL_FALLBACK', {
             from: first.route,
             to: decision.route,
             reason: e.message,
           });
-          return { ...decision, ...target };
+          return { next: { ...decision, ...target } };
         });
-        if (!next) throw e; // transient: Temporal retries the step from its route
+        if ('retry' in next) throw e; // transient: Temporal retries the step from its route
+        if ('failure' in next) throw next.failure;
         try {
-          out = await attempt(next);
+          out = await attempt(next.next);
         } catch (e2) {
+          if (!activity.cancellationSignal.aborted)
+            await failed(seqs.second, { route: next.next.route, error: reasonOf(e2) });
           throw permanent(e2);
         }
-        index = next.index;
-        served = next.route;
+        index = next.next.index;
+        served = next.next.route;
       }
       const { res, costMicros } = out;
       await withRunTx(db, env, async (trx) => {
-        await emit(trx, env, companyId, input.seq + 2, 'MODEL_COMPLETED', {
+        await emit(trx, env, companyId, seqs.completed, 'MODEL_COMPLETED', {
           route: served,
           promptTokens: res.promptTokens,
           completionTokens: res.completionTokens,
           costMicros,
+          ...(res.usageReported === false ? { usageReported: false } : {}),
           durationMs: res.durationMs,
           toolCalls: res.toolCalls.map((c) => c.name.slice(0, 64)),
           contentPreview: preview(res.content),
@@ -429,7 +467,7 @@ export function createActivities(deps: Deps) {
           steps: input.usage.steps + 1,
           promptTokens: input.usage.promptTokens + res.promptTokens,
           completionTokens: input.usage.completionTokens + res.completionTokens,
-          costMicros: (input.usage.costMicros ?? 0) + costMicros,
+          costMicros: input.usage.costMicros + costMicros,
         };
         await trx
           .updateTable('agent_runs')
@@ -459,8 +497,11 @@ export function createActivities(deps: Deps) {
           tool: name,
           argumentsPreview: preview(JSON.stringify(input.call.arguments)),
         });
-        // Re-check against the run's stored grants, not the workflow's copy.
-        const decision = authorizeToolCall(name, run.effective_tools, TOOL_SPECS);
+        // Re-check against the run's stored grants, not the workflow's copy. A call whose
+        // arguments the provider garbled is refused visibly; it never runs on substitutes.
+        const decision = input.call.invalid
+          ? { allowed: false as const, reason: input.call.invalid }
+          : authorizeToolCall(name, run.effective_tools, TOOL_SPECS);
         if (!decision.allowed) {
           await emit(trx, env, run.company_id, input.seq + 1, 'TOOL_REJECTED', {
             tool: name,

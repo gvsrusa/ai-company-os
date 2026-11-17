@@ -15,7 +15,14 @@ const { worker, connection } = await createWorker({
   address: env.TEMPORAL_ADDRESS,
   namespace: env.TEMPORAL_NAMESPACE,
   taskQueue: env.TEMPORAL_TASK_QUEUE,
-  deps: { db, envelopeKey: env.WORKER_ENVELOPE_KEY, modelFor: modelRegistry(env.OLLAMA_URL), log },
+  deps: {
+    db,
+    envelopeKey: env.WORKER_ENVELOPE_KEY,
+    modelFor: modelRegistry(env.OLLAMA_URL, {
+      allowLoopbackEndpoints: env.ALLOW_LOOPBACK_MODEL_ENDPOINTS,
+    }),
+    log,
+  },
 });
 
 // Liveness for orchestrators and local tooling: 200 only while the worker is polling.

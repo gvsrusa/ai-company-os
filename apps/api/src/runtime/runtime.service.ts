@@ -29,7 +29,9 @@ import type {
 } from '@aicos/contracts';
 import {
   canTransition,
+  allowLoopbackModelEndpoints,
   DEFAULT_ALLOWED_MODEL_ROUTES,
+  isLoopbackEndpointUrl,
   DEFAULT_MAX_COST_MICROS,
   DomainError,
   TERMINAL_TASK_STATES,
@@ -194,7 +196,9 @@ const toRun = (r: RunRow): In<typeof AgentRun> => ({
   modelRoutes: r.model_routes,
   routing: r.routing,
   authzCtx: {
-    policyVersion: r.authz_ctx.policyVersion ?? 0,
+    policyVersion: r.authz_ctx.policyVersion ?? null,
+    // Runs queued before 0015 recorded no context: their tool grant is the run's own record.
+    tools: r.authz_ctx.tools ?? r.effective_tools,
     connectionIds: r.authz_ctx.connectionIds ?? [],
     grantIds: r.authz_ctx.grantIds ?? [],
   },
@@ -226,6 +230,11 @@ const toEndpoint = (r: Selectable<ModelEndpointsTable>): In<typeof ModelEndpoint
   createdAt: iso(r.created_at),
   updatedAt: iso(r.updated_at),
 });
+
+const endpointRejected = (message: string) =>
+  new DomainError('validation_failed', message, {
+    errors: [{ path: 'baseUrl', message }],
+  });
 
 /** Secret references are chosen by the tenant: only its own namespace or operator-shared refs. */
 function assertTenantRef(ref: string | null | undefined, tenantId: string) {
@@ -962,6 +971,7 @@ export class RuntimeService {
     trx: Trx,
     task: { project_id: string; repository_id: string | null },
     policyVersion: number,
+    tools: string[],
   ): Promise<RunAuthzCtx> {
     const connections = task.repository_id
       ? await trx
@@ -983,6 +993,7 @@ export class RuntimeService {
       .execute();
     return {
       policyVersion,
+      tools,
       connectionIds: connections.map((c) => c.id),
       grantIds: grants.map((g) => g.id),
     };
@@ -1025,7 +1036,7 @@ export class RuntimeService {
     );
     const tools = effectiveTools(agent.allowed_tools, policy.allowedTools, available);
     const runId = randomUUID();
-    const authz = await this.authzFor(trx, task, policy.version);
+    const authz = await this.authzFor(trx, task, policy.version, tools);
     const [provider, ...rest] = (routes[0] ?? '').split(':');
     let run: Selectable<AgentRunsTable>;
     try {
@@ -1236,6 +1247,18 @@ export class RuntimeService {
     return this.getRun(ctx.scope, id);
   }
   // ------------------------------------------------------------------ model endpoints (RUN-007)
+  /** ALLOW_LOOPBACK_MODEL_ENDPOINTS (ADR-0034): off in production unless enabled. */
+  private assertEndpointUrl(baseUrl: string) {
+    if (
+      isLoopbackEndpointUrl(baseUrl) &&
+      !allowLoopbackModelEndpoints({
+        NODE_ENV: this.env.NODE_ENV,
+        ALLOW_LOOPBACK_MODEL_ENDPOINTS: this.env.ALLOW_LOOPBACK_MODEL_ENDPOINTS,
+      })
+    )
+      throw endpointRejected('Loopback model endpoints are disabled on this deployment.');
+  }
+
   async createEndpoint(
     trx: Trx,
     ctx: Ctx,
@@ -1244,6 +1267,7 @@ export class RuntimeService {
   ) {
     await this.company(trx, companyId);
     assertTenantRef(input.credentialRef, ctx.scope.tenantId);
+    this.assertEndpointUrl(input.baseUrl);
     let row: Selectable<ModelEndpointsTable>;
     try {
       row = await trx
@@ -1266,6 +1290,8 @@ export class RuntimeService {
           'conflict',
           'A model endpoint with this alias already exists in the company.',
         );
+      // Defense in depth: the database CHECK disagrees with the input rule (never a 500).
+      if (isCheckViolation(e)) throw endpointRejected('The base URL is not allowed.');
       throw e;
     }
     const out = toEndpoint(row);
@@ -1320,6 +1346,7 @@ export class RuntimeService {
       if (!cur) throw notFound();
       if (cur.version !== expected) throw stale('model endpoint', cur.version);
       assertTenantRef(input.credentialRef, ctx.scope.tenantId);
+      if (input.baseUrl !== undefined) this.assertEndpointUrl(input.baseUrl);
       const changes: Partial<{
         base_url: string;
         credential_ref: string | null;
@@ -1332,13 +1359,19 @@ export class RuntimeService {
         changes.price_per_1k_prompt_micros = input.pricePer1kPromptMicros;
       if (input.pricePer1kCompletionMicros !== undefined)
         changes.price_per_1k_completion_micros = input.pricePer1kCompletionMicros;
-      const row = await trx
-        .updateTable('model_endpoints')
-        .set(changes)
-        .where('id', '=', id)
-        .where('version', '=', expected)
-        .returningAll()
-        .executeTakeFirst();
+      let row: Selectable<ModelEndpointsTable> | undefined;
+      try {
+        row = await trx
+          .updateTable('model_endpoints')
+          .set(changes)
+          .where('id', '=', id)
+          .where('version', '=', expected)
+          .returningAll()
+          .executeTakeFirst();
+      } catch (e) {
+        if (isCheckViolation(e)) throw endpointRejected('The base URL is not allowed.');
+        throw e;
+      }
       if (!row) throw stale('model endpoint');
       await this.audit(
         trx,
