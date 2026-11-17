@@ -80,11 +80,17 @@ Refusals name the address class, never the resolved address.
   `:` by `__` (OpenAI-compatible function names); the worker maps them back against the run's
   grants only.
 - `http:<alias>`: method, path, query, body. The path may contain only RFC 3986 path
-  characters (no `\`, whitespace or control characters, which WHATWG URL parsing rewrites or
-  strips), no encoded dots, slashes, backslashes, control characters or `%`, and no dot
-  segments; it is matched against the allowed globs, the URL is built, and the path the parser
-  produced must equal the checked path and match again (fix round 1: `x\..\admin` and `.\t.`
-  bypasses). The same check applies to agent calls and to `http.write` requests by people. **GET is `read`** and runs in the worker.
+  characters **except `;`**. That rules out `\`, whitespace and control characters, which WHATWG
+  URL parsing rewrites or strips. It also rules out `;`, because Servlet containers (Tomcat, Jetty,
+  Spring) strip `;params` from a segment, so `..;` would act as `..`.
+  `%` is accepted only as a well-formed `%XX` escape (no `%u`, no truncated escapes). These
+  escapes are refused: encoded `.` `/` `\` `;` (`%2e %2f %5c %3b`), `%25`, control characters
+  (`%00`–`%1f`, `%7f`) and every byte ≥ 0x80 (overlong UTF-8 such as `%c0%ae`, encoded fullwidth
+  dots). Dot segments are refused.
+  The path is matched against the allowed globs, then the URL is built. The path the parser
+  produced must equal the checked path and match the globs again (fix rounds 1–2: `x\..\admin`,
+  `.\t.` and `..;` bypasses). Refused paths are echoed in errors with control characters
+  replaced, at most 200 characters. The same check applies to agent calls and to `http.write` requests by people. **GET is `read`** and runs in the worker.
   Any other method is `high`: the worker records an approval request **`http.write`** whose
   target is the exact request (method, path, query, body, resolved URL); the API executor
   performs exactly that request after approval and records the response status and digest as
@@ -105,7 +111,8 @@ Refusals name the address class, never the resolved address.
   running size total and sends NULL instead of any row past the bound, so an oversized result is
   refused without being held by the API. Result columns must have distinct names. A conservative
   allow-list (first keyword SELECT/WITH, no semicolons) is a usability guard; **the read-only
-  transaction is the real protection**. Verify refuses superuser and BYPASSRLS roles and roles
+  transaction is the real protection**. Verify refuses superuser and BYPASSRLS roles, members of
+  `pg_read_server_files`, `pg_write_server_files` and `pg_execute_server_program`, and roles
   with INSERT/UPDATE/DELETE/TRUNCATE on any table or view, or CREATE on a schema or the database
   (sequence USAGE is tolerated; `nextval` fails in the READ ONLY transaction). TLS is required
   and verified (`sslmode=require` is treated as verify-full); `sslmode=disable` is accepted only
@@ -185,6 +192,11 @@ per-source secret, signature verification on the raw body, and a unique (source,
   leaves before an approver of the policy's role (default admin) approves the exact query digest.
   A direct query (`integration.query`) returns data immediately, so it is owner/admin only.
   Export files are served to owners and admins only.
+- **Database connector limits.** Verification is a one-time check at verify time: grants made
+  later are not seen, so the READ ONLY transaction is the real guard. The write check uses
+  `has_table_privilege`, which misses column-level INSERT/UPDATE grants. A query that calls
+  `dblink` (or any extension opening its own session) runs that session outside the READ ONLY
+  transaction. Use a dedicated role with SELECT only and without such extensions.
 - **Relay required in production.** The worker refuses to start without `RELAY_DATABASE_URL`
   when `NODE_ENV` is production or unset. Elsewhere it logs a warning.
 - Approved `http.write` / `mcp.call` / `data.export` executions run inside the approval's locked

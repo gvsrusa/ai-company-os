@@ -60,6 +60,20 @@ describe('allowed path globs', () => {
     ['/v1/orders/a b', false],
     ['/v1/orders/%252e', false],
     ['/v1/orders/%01', false],
+    // Servlet path parameters: `..;` is resolved as `..` by Tomcat, Jetty and Spring.
+    ['/v1/items/..;/..;/admin', false],
+    ['/v1/orders/..;', false],
+    ['/v1/orders/.;', false],
+    ['/v1/items/x/..%3b/', false],
+    ['/v1/items/x/..%3B/', false],
+    ['/v1/items/a;x=1', false],
+    // Escapes: only %XX, and no bytes >= 0x80 (overlong UTF-8, fullwidth dots).
+    ['/v1/orders/%u002e', false],
+    ['/v1/orders/%2', false],
+    ['/v1/orders/%zz', false],
+    ['/v1/items/%c0%ae%c0%ae/admin', false],
+    ['/v1/items/%ef%bc%8e%ef%bc%8e', false],
+    ['/v1/orders/%41', true],
   ])('%s → %s', (p, ok) => expect(pathAllowed(p, globs)).toBe(ok));
 });
 

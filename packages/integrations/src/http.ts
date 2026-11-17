@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { pathAllowed } from '@aicos/domain';
+import { pathAllowed, pathForMessage } from '@aicos/domain';
 import { guardedRequest, OutboundError, type NetPolicy } from './net.js';
 
 /**
@@ -30,7 +30,7 @@ export function scopedUrl(config: HttpConnectionConfig, call: ScopedCall): strin
   if (!(HTTP_METHODS as readonly string[]).includes(call.method))
     throw new ScopeRefused(`method ${String(call.method).slice(0, 10)} is not supported`);
   if (!pathAllowed(call.path, config.allowedPaths))
-    throw new ScopeRefused(`path ${call.path.slice(0, 200)} is not allowed on this connection`);
+    throw new ScopeRefused(`path ${pathForMessage(call.path)} is not allowed on this connection`);
   const base = new URL(config.baseUrl);
   const prefix = base.pathname.replace(/\/+$/, '');
   const u = new URL(base.origin);

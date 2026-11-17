@@ -146,8 +146,9 @@ export async function runReadOnlyQuery(opts: {
 }
 
 /**
- * Connects and reports who the connector authenticates as. Refuses a superuser or BYPASSRLS role
- * and a role that can write: INSERT/UPDATE/DELETE/TRUNCATE on any table or view, CREATE on any
+ * Connects and reports who the connector authenticates as. Refuses a superuser or BYPASSRLS role,
+ * a member of pg_read_server_files / pg_write_server_files / pg_execute_server_program, and a role
+ * that can write: INSERT/UPDATE/DELETE/TRUNCATE on any table or view, CREATE on any
  * schema or on the database. (Sequence USAGE is not counted: nextval is refused by the READ ONLY
  * transaction.)
  */
@@ -165,6 +166,7 @@ export async function verifyPostgres(opts: {
       tables: number;
       schemas: number;
       db: boolean;
+      files: string[];
     }>(`SELECT current_user AS u, current_database() AS d, r.rolsuper AS su, r.rolbypassrls AS bypass,
         (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE c.relkind IN ('r','p','v','m','f')
@@ -174,13 +176,19 @@ export async function verifyPostgres(opts: {
         (SELECT count(*) FROM pg_namespace n
           WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_'
             AND has_schema_privilege(n.oid, 'CREATE'))::int AS schemas,
-        has_database_privilege(current_database(), 'CREATE') AS db
+        has_database_privilege(current_database(), 'CREATE') AS db,
+        ARRAY(SELECT g FROM unnest(ARRAY['pg_read_server_files','pg_write_server_files','pg_execute_server_program']) g
+               WHERE pg_has_role(current_user, g, 'MEMBER')) AS files
        FROM pg_roles r WHERE r.rolname = current_user`);
     const row = r.rows[0];
     if (!row) throw new QueryRefused('the database did not report the connector role');
     if (row.su || row.bypass)
       throw new QueryRefused(
         `role ${row.u} is a ${row.su ? 'superuser' : 'BYPASSRLS role'}; use a read-only role`,
+      );
+    if (row.files.length)
+      throw new QueryRefused(
+        `role ${row.u} is a member of ${row.files.join(', ')} (server file or program access); use a read-only role`,
       );
     const writes = [
       row.tables ? `write access to ${row.tables} table(s)` : null,

@@ -69,19 +69,32 @@ export function toolIdFromModelName(name: string, granted: readonly string[]): s
  * Allowed-path globs of a scoped REST connection: absolute paths where `*` matches one path
  * segment and a trailing `**` matches the rest (zero or more segments). No query strings.
  */
-export const PATH_GLOB = /^\/[A-Za-z0-9._~!$&'()+,;=:@%/*-]{0,199}$/;
+export const PATH_GLOB = /^\/[A-Za-z0-9._~!$&'()+,=:@%/*-]{0,199}$/;
 
 /**
- * Characters a request path may contain: the RFC 3986 path characters only. Excludes `\`
+ * Characters a request path may contain: RFC 3986 path characters except `;`. Excludes `\`
  * (WHATWG URL parsing treats it as `/`), whitespace and control characters (stripped by URL
- * parsing), so the checked path is the path the URL parser produces.
+ * parsing), so the checked path is the path the URL parser produces; and `;`, because Servlet
+ * containers (Tomcat, Jetty, Spring) strip `;params` from segments, turning `..;` into `..`.
  */
-const PATH_CHARS = /^\/[A-Za-z0-9._~!$&'()+,;=:@%/-]*$/;
-/** Percent-encodings of separators, dots, backslash, control characters and percent itself. */
-const ENCODED_UNSAFE = /%(2e|2f|5c|25|[01][0-9a-f]|7f)/i;
+const PATH_CHARS = /^\/[A-Za-z0-9._~!$&'()+,=:@%/-]*$/;
+/** `%` only as a well-formed `%XX` escape (no `%u`, no truncated escapes). */
+const BAD_ESCAPE = /%(?![0-9A-Fa-f]{2})/;
+/**
+ * Percent-encodings that are refused: separators and dots (`%2e %2f %5c %3b`), percent itself,
+ * control characters, and every byte ≥ 0x80 (overlong UTF-8 such as `%c0%ae`, fullwidth dots
+ * such as `%ef%bc%8e`).
+ */
+const ENCODED_UNSAFE = /%(2e|2f|5c|3b|25|[01][0-9a-f]|7f|[89a-f][0-9a-f])/i;
 
 export function pathAllowed(path: string, globs: readonly string[]): boolean {
-  if (path.length > 500 || !PATH_CHARS.test(path) || ENCODED_UNSAFE.test(path)) return false;
+  if (
+    path.length > 500 ||
+    !PATH_CHARS.test(path) ||
+    BAD_ESCAPE.test(path) ||
+    ENCODED_UNSAFE.test(path)
+  )
+    return false;
   const segs = path.split('/').slice(1);
   // Dot segments would let a request escape its allowed prefix after normalization.
   if (segs.some((s) => s === '.' || s === '..' || /%2e/i.test(s) || /%2f/i.test(s))) return false;
@@ -102,6 +115,11 @@ export function pathAllowed(path: string, globs: readonly string[]): boolean {
  * keyword is SELECT or WITH, no semicolons. This is a usability guard; the READ ONLY
  * transaction and a read-only database role are the real protection.
  */
+/** A refused path as it may be echoed in errors: control characters replaced, at most 200 chars. */
+export const pathForMessage = (path: string): string =>
+  // eslint-disable-next-line no-control-regex
+  path.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').slice(0, 200);
+
 export function readOnlyStatementProblem(sql: string): string | null {
   const s = sql.trim();
   if (s.length === 0) return 'the query is empty';

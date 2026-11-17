@@ -207,6 +207,12 @@ describe('scoped REST', () => {
       '/v1/orders/a b',
       '/v1/orders/%00',
       '/v1/orders/%252e%252e',
+      '/v1/items/..;/..;/admin',
+      '/v1/orders/..;',
+      '/v1/orders/.;',
+      '/v1/items/x/..%3b/',
+      '/v1/items/%c0%ae%c0%ae/admin',
+      '/v1/orders/%u002e',
     ]) {
       expect(() => scopedUrl(config(), { method: 'GET', path }), path).toThrow(ScopeRefused);
       await expect(
@@ -336,6 +342,23 @@ describe('CSV', () => {
         ],
       ),
     ).toBe('a,b\r\n"x,y",\'=1+1\r\n,"{""k"":1}"\r\n');
+  });
+});
+
+describe('refused-path messages', () => {
+  it('strip control characters and stay short', () => {
+    const config = { baseUrl: 'https://api.example.test', allowedPaths: ['/a/*'] };
+    const e = (() => {
+      try {
+        scopedUrl(config, { method: 'GET', path: `/b/\u0007\u001b[2J${'x'.repeat(400)}` });
+      } catch (x) {
+        return x as Error;
+      }
+      return null;
+    })();
+    expect(e).toBeInstanceOf(ScopeRefused);
+    expect([...(e?.message ?? '')].some((ch) => ch.charCodeAt(0) < 0x20)).toBe(false);
+    expect(e?.message.length).toBeLessThan(260);
   });
 });
 

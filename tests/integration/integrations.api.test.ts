@@ -95,6 +95,7 @@ const body = (req: IncomingMessage) =>
 /** Throwaway database with a read-only role for the Postgres connector. */
 const ro = {
   writer: `aicos_rw_${randomBytes(4).toString('hex')}`,
+  files: `aicos_rf_${randomBytes(4).toString('hex')}`,
   db: `aicos_ro_${randomBytes(4).toString('hex')}`,
   role: `aicos_ro_${randomBytes(4).toString('hex')}`,
   password: randomBytes(12).toString('hex'),
@@ -200,6 +201,9 @@ beforeAll(async () => {
   await su.query(`CREATE DATABASE ${ro.db}`);
   await su.query(`CREATE ROLE ${ro.role} LOGIN PASSWORD '${ro.password}'`);
   await su.query(`CREATE ROLE ${ro.writer} LOGIN PASSWORD '${ro.password}'`);
+  await su.query(
+    `CREATE ROLE ${ro.files} LOGIN PASSWORD '${ro.password}' IN ROLE pg_read_server_files`,
+  );
   await su.end();
   const rdb = new pg.Client({ connectionString: pgUrl('postgres', ro.db) });
   await rdb.connect();
@@ -215,6 +219,7 @@ beforeAll(async () => {
   await rdb.query(`GRANT CONNECT ON DATABASE ${ro.db} TO ${ro.writer}`);
   await rdb.query(`GRANT USAGE ON SCHEMA public TO ${ro.writer}`);
   await rdb.query(`GRANT SELECT, INSERT ON items TO ${ro.writer}`);
+  await rdb.query(`GRANT CONNECT ON DATABASE ${ro.db} TO ${ro.files}`);
   await rdb.query(`CREATE SEQUENCE ticket_seq`);
   await rdb.query(`GRANT USAGE ON SEQUENCE ticket_seq TO ${ro.role}`);
   await rdb.end();
@@ -233,6 +238,7 @@ afterAll(async () => {
   await su.query(`DROP DATABASE IF EXISTS ${ro.db} WITH (FORCE)`);
   await su.query(`DROP ROLE IF EXISTS ${ro.role}`);
   await su.query(`DROP ROLE IF EXISTS ${ro.writer}`);
+  await su.query(`DROP ROLE IF EXISTS ${ro.files}`);
   await su.end();
   for (const v of envVars) Reflect.deleteProperty(process.env, v);
 });
@@ -552,7 +558,7 @@ describe('MCP tool gateway and scoped REST tool (INT-005)', () => {
       expect(failed.map((e) => [e.payload.tool, e.payload.error])).toEqual([
         ['http:orders', 'path /admin is not allowed on this connection'],
         ['http:orders', 'path /v1/orders/x\\..\\..\\admin is not allowed on this connection'],
-        ['http:orders', 'path /v1/orders/.\t./admin is not allowed on this connection'],
+        ['http:orders', 'path /v1/orders/.?./admin is not allowed on this connection'],
       ]);
       const pending = ev.filter((e) => e.type === 'TOOL_SUCCEEDED' && e.payload.approvalRequestId);
       expect(pending.map((e) => e.payload.tool)).toEqual(['mcp:docs:create_ticket', 'http:orders']);
@@ -725,6 +731,24 @@ describe('read-only database connector and approved export (INT-007)', () => {
     const v2 = await verify(w.id);
     expect(v2.status).toBe('failed');
     expect(v2.lastError).toMatch(/can write \(write access to 1 table\(s\)\)/);
+    const f = Connection.parse(
+      (
+        await create(alice, {
+          provider: 'postgres',
+          alias: 'as-file-reader',
+          displayName: 'File reader',
+          credentialRef: secret(
+            p.tenant,
+            'FILES_URL',
+            `postgres://${ro.files}:${ro.password}@${host}/${ro.db}?sslmode=disable`,
+          ),
+          allowPrivateNetwork: true,
+        }).expect(201)
+      ).body,
+    );
+    const v3 = await verify(f.id);
+    expect(v3.status).toBe('failed');
+    expect(v3.lastError).toMatch(/member of pg_read_server_files/);
   });
 
   it('stops queries after 5 seconds', { timeout: 20_000 }, async () => {
