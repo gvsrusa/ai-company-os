@@ -21,7 +21,13 @@ import type {
   TaskTransition,
 } from '@aicos/contracts';
 import { canTransition, DomainError, type TaskState } from '@aicos/domain';
-import { effectiveTools, IMPLEMENTED_TOOLS, signEnvelope } from '@aicos/agent-runtime';
+import {
+  DESIGN_TOOLS,
+  effectiveTools,
+  IMPLEMENTED_TOOLS,
+  signEnvelope,
+  WORKSPACE_TOOLS,
+} from '@aicos/agent-runtime';
 import {
   isForeignKeyViolation,
   isUniqueViolation,
@@ -83,6 +89,8 @@ const toTask = (r: Selectable<TasksTable>): In<typeof Task> => ({
   acceptanceCriteria: r.acceptance_criteria,
   state: r.state,
   assigneeAgentId: r.assignee_agent_id,
+  repositoryId: r.repository_id,
+  designBriefId: r.design_brief_id,
   version: r.version,
   createdAt: iso(r.created_at),
   updatedAt: iso(r.updated_at),
@@ -325,10 +333,20 @@ export class RuntimeService {
         description: input.description,
         acceptance_criteria: JSON.stringify(input.acceptanceCriteria),
         assignee_agent_id: null,
+        repository_id: input.repositoryId,
+        design_brief_id: input.designBriefId,
         created_by: ctx.scope.userId,
       })
       .returningAll()
-      .executeTakeFirstOrThrow();
+      .executeTakeFirstOrThrow()
+      .catch((e: unknown) => {
+        if (isForeignKeyViolation(e))
+          throw new DomainError(
+            'not_found',
+            'The repository or design brief was not found in this company.',
+          );
+        throw e;
+      });
     await this.audit(
       trx,
       ctx,
@@ -512,7 +530,13 @@ export class RuntimeService {
         `Model route ${agent.model_route} is not allowed by the company execution policy.`,
       );
     }
-    const tools = effectiveTools(agent.allowed_tools, policy.allowedTools, IMPLEMENTED_TOOLS);
+    // Context-dependent tools exist only when the task has the context they act on.
+    const available = IMPLEMENTED_TOOLS.filter(
+      (t) =>
+        (task.repository_id || !WORKSPACE_TOOLS.includes(t)) &&
+        (task.design_brief_id || !DESIGN_TOOLS.includes(t)),
+    );
+    const tools = effectiveTools(agent.allowed_tools, policy.allowedTools, available);
     const runId = randomUUID();
     const [provider, ...rest] = agent.model_route.split(':');
     let run: Selectable<AgentRunsTable>;

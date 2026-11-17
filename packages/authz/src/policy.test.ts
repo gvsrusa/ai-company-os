@@ -16,6 +16,8 @@ const expected: Record<Role, Action[]> = {
     'task.review',
     'run.start',
     'run.read',
+    'design.write',
+    'design.review',
   ],
   auditor: ['tenant.read', 'company.read', 'project.read', 'catalog.read', 'run.read'],
 };

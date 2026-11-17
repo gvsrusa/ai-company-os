@@ -2,7 +2,15 @@ import { z } from 'zod';
 import { RUN_OUTCOMES, RUN_STATES, TASK_STATES } from '@aicos/domain';
 import { DisplayName, pageOf, Slug, Timestamp, Uuid, Version } from './common.js';
 
-export const ToolName = z.enum(['catalog_search', 'task_details']);
+export const ToolName = z.enum([
+  'catalog_search',
+  'task_details',
+  'workspace_list',
+  'workspace_read',
+  'workspace_write',
+  'run_tests',
+  'submit_design_concept',
+]);
 export const ModelRoute = z
   .string()
   .regex(
@@ -69,6 +77,10 @@ export const TaskCreate = z
     title: z.string().trim().min(1).max(300),
     description: z.string().trim().max(10000).default(''),
     acceptanceCriteria: z.array(z.string().trim().min(1).max(500)).max(20).default([]),
+    /** Repository the task changes (enables workspace tools for coding runs). */
+    repositoryId: Uuid.nullable().default(null),
+    /** Design brief the task explores or implements (DES-008 link). */
+    designBriefId: Uuid.nullable().default(null),
   })
   .strict()
   .meta({ id: 'TaskCreate' });
@@ -82,6 +94,8 @@ export const Task = z
     acceptanceCriteria: z.array(z.string()),
     state: TaskState,
     assigneeAgentId: Uuid.nullable(),
+    repositoryId: Uuid.nullable(),
+    designBriefId: Uuid.nullable(),
     version: Version,
     createdAt: Timestamp,
     updatedAt: Timestamp,

@@ -28,6 +28,9 @@ import { CatalogController } from './catalog/catalog.controller.js';
 import { CatalogService } from './catalog/catalog.service.js';
 import { RuntimeController } from './runtime/runtime.controller.js';
 import { RuntimeService } from './runtime/runtime.service.js';
+import { EngineeringController, WebhookController } from './engineering/engineering.controller.js';
+import { EngineeringService } from './engineering/engineering.service.js';
+import { DesignService } from './design/design.service.js';
 import { Client, Connection } from '@temporalio/client';
 
 export interface AppDeps {
@@ -85,6 +88,8 @@ function appModule(deps: AppDeps) {
       ProjectsController,
       CatalogController,
       RuntimeController,
+      EngineeringController,
+      WebhookController,
     ],
     providers: [
       { provide: ENV, useValue: deps.env },
@@ -100,6 +105,8 @@ function appModule(deps: AppDeps) {
       ProjectsService,
       CatalogService,
       RuntimeService,
+      DesignService,
+      EngineeringService,
       { provide: TEMPORAL, useValue: deps.temporal },
       // Order matters: authenticate, then resolve tenant + authorize.
       { provide: APP_GUARD, useClass: AuthGuard },
@@ -134,6 +141,8 @@ export async function createApp(deps: AppDeps): Promise<INestApplication> {
     }),
   );
   // 1 MB: OpenAPI contract snapshots are published as JSON bodies (M2).
+  // Webhooks need the exact raw bytes for HMAC verification; parse them before the JSON parser.
+  app.use('/webhooks/github', express.raw({ type: 'application/json', limit: '1mb' }));
   app.use(express.json({ limit: '1mb', strict: true, type: 'application/json' }));
   app.enableCors({ origin: deps.env.CORS_ORIGINS.length ? deps.env.CORS_ORIGINS : false });
   app.useGlobalFilters(new ProblemFilter(deps.log));

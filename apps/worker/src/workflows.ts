@@ -14,13 +14,31 @@ import type { Activities, Outcome } from './activities.js';
 import type { ChatMessage } from '@aicos/agent-runtime';
 
 // Deterministic workflow code only (SAD §10.1): every side effect lives in an activity.
+const NON_RETRYABLE = [
+  'EnvelopeRejected',
+  'RunNotFound',
+  'ModelRouteUnavailable',
+  'RepositoryNotReady',
+  'SecretUnavailable',
+  'ProviderError',
+];
 const store = proxyActivities<Activities>({
-  startToCloseTimeout: '30 seconds',
+  // Tool calls include sandboxed test runs (up to 120 s).
+  startToCloseTimeout: '3 minutes',
   retry: {
     initialInterval: '1 second',
     backoffCoefficient: 2,
     maximumAttempts: 6,
-    nonRetryableErrorTypes: ['EnvelopeRejected', 'RunNotFound', 'ModelRouteUnavailable'],
+    nonRetryableErrorTypes: NON_RETRYABLE,
+  },
+});
+const code = proxyActivities<Activities>({
+  startToCloseTimeout: '6 minutes',
+  retry: {
+    initialInterval: '5 seconds',
+    backoffCoefficient: 2,
+    maximumAttempts: 4,
+    nonRetryableErrorTypes: NON_RETRYABLE,
   },
 });
 const model = proxyActivities<Activities>({
@@ -76,6 +94,11 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
     );
 
   try {
+    if (ctx.coding) {
+      const prepSeq = seq;
+      seq += 1;
+      await code.prepareWorkspace({ token, seq: prepSeq });
+    }
     for (;;) {
       const exhausted = exhaustedBudget(usage, ctx.limits, Date.now() - startedAt);
       if (exhausted) {
@@ -100,9 +123,20 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       messages.push({ role: 'assistant', content: res.content, toolCalls: res.toolCalls });
 
       if (res.toolCalls.length === 0) {
-        await finish('completed_unverified', {
-          output: res.content || '(the agent returned no text)',
-        });
+        let output = res.content || '(the agent returned no text)';
+        if (ctx.coding) {
+          const publishSeq = seq;
+          seq += 2;
+          const pr = await code.publishChanges({
+            token,
+            seq: publishSeq,
+            taskTitle: ctx.taskTitle,
+          });
+          output += pr
+            ? `\n\nPull request: ${pr.url} (sandbox tests ${pr.testsPassed === null ? 'previously recorded' : pr.testsPassed ? 'passed' : 'FAILED'}).`
+            : '\n\nNo files were changed, so no pull request was opened.';
+        }
+        await finish('completed_unverified', { output });
         return 'completed_unverified';
       }
       for (const call of res.toolCalls) {

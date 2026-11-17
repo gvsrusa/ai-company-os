@@ -145,6 +145,7 @@ export interface RepositoriesTable {
   source_uri: string;
   verification_status: Generated<'unverified' | 'verified' | 'stale' | 'unreachable'>;
   observed_at: Date | null;
+  connection_id: ColumnType<string | null, string | null | undefined, string | null>;
   created_by: string;
   created_at: CreatedAt;
 }
@@ -268,6 +269,8 @@ export interface TasksTable {
   acceptance_criteria: ColumnType<string[], string, string>;
   state: Generated<TaskState>;
   assignee_agent_id: string | null;
+  repository_id: ColumnType<string | null, string | null | undefined, string | null>;
+  design_brief_id: ColumnType<string | null, string | null | undefined, string | null>;
   version: ColumnType<number, never, never>;
   created_by: string;
   created_at: CreatedAt;
@@ -357,8 +360,146 @@ export const RUN_EVENT_TYPES = [
   'RUN_CANCELLED',
   'RUN_FAILED',
   'RUN_COMPLETED',
+  'WORKSPACE_PREPARED',
+  'SANDBOX_EXECUTED',
+  'ARTIFACT_RECORDED',
+  'PR_OPENED',
 ] as const;
 export type RunEventType = (typeof RUN_EVENT_TYPES)[number];
+
+export interface ConnectionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  provider: 'github';
+  display_name: string;
+  credential_ref: string;
+  webhook_secret_ref: string | null;
+  status: Generated<'pending' | 'active' | 'failed' | 'revoked'>;
+  account_login: string | null;
+  capabilities: ColumnType<string[], string[] | undefined, string[]>;
+  last_verified_at: Date | null;
+  last_error: string | null;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface ArtifactsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  kind: 'screenshot' | 'test_log' | 'diff' | 'file_content' | 'prototype';
+  content_type: 'image/png' | 'text/plain; charset=utf-8' | 'text/html; charset=utf-8';
+  sha256: string;
+  size_bytes: number;
+  bytes: Buffer;
+  run_id: string | null;
+  created_at: CreatedAt;
+}
+
+export interface DesignBriefsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  title: string;
+  problem: string;
+  audience: string;
+  journeys: ColumnType<string[], string, string>;
+  acceptance_criteria: ColumnType<string[], string, string>;
+  status: Generated<'exploring' | 'approved'>;
+  approved_concept_id: string | null;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface DesignConceptsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  brief_id: string;
+  title: string;
+  rationale: string;
+  prototype_artifact_id: string;
+  author_type: 'human' | 'agent';
+  author_id: string;
+  run_id: string | null;
+  render_status: Generated<'pending' | 'rendered' | 'failed'>;
+  created_at: CreatedAt;
+}
+
+export interface DesignRendersTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  concept_id: string;
+  viewport: 'desktop' | 'narrow';
+  width: number;
+  height: number;
+  screenshot_artifact_id: string;
+  a11y_critical: number;
+  a11y_serious: number;
+  a11y_violations: ColumnType<
+    { id: string; impact: string | null; help: string; nodes: number }[],
+    string,
+    never
+  >;
+  renderer: string;
+  created_at: CreatedAt;
+}
+
+export interface DesignReviewsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  brief_id: string;
+  concept_id: string;
+  reviewer_id: string;
+  decision: 'approved' | 'changes_requested';
+  notes: string;
+  created_at: CreatedAt;
+}
+
+export interface PullRequestsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  repository_id: string;
+  task_id: string;
+  run_id: string;
+  number: number;
+  url: string;
+  head_branch: string;
+  head_sha: string;
+  base_branch: string;
+  base_sha: string;
+  state: 'open' | 'closed' | 'merged';
+  checks_status: Generated<'unknown' | 'pending' | 'success' | 'failure' | 'neutral'>;
+  checks: ColumnType<
+    { name: string; status: string; conclusion: string | null; url: string | null }[],
+    string | undefined,
+    string
+  >;
+  observed_at: Date;
+  needs_refresh: Generated<boolean>;
+  created_at: CreatedAt;
+}
+
+export interface WebhookDeliveriesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  connection_id: string;
+  delivery_id: string;
+  event: string;
+  payload_sha256: string;
+  summary: ColumnType<Record<string, unknown>, string, never>;
+  received_at: CreatedAt;
+}
 
 /** Tables reachable by the runtime role. `users` is intentionally absent (ADR-0020). */
 export interface DB {
@@ -384,4 +525,12 @@ export interface DB {
   task_transitions: TaskTransitionsTable;
   agent_runs: AgentRunsTable;
   run_events: RunEventsTable;
+  connections: ConnectionsTable;
+  artifacts: ArtifactsTable;
+  design_briefs: DesignBriefsTable;
+  design_concepts: DesignConceptsTable;
+  design_renders: DesignRendersTable;
+  design_reviews: DesignReviewsTable;
+  pull_requests: PullRequestsTable;
+  webhook_deliveries: WebhookDeliveriesTable;
 }

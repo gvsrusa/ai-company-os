@@ -19,8 +19,18 @@ import {
   type ToolCall,
   type ToolSpec,
   type WorkEnvelope,
+  WORKSPACE_TOOLS,
+  DESIGN_TOOLS,
 } from '@aicos/agent-runtime';
 import { searchCatalog, withRunTx, type DB, type RunEventType } from '@aicos/database';
+import {
+  codingTarget,
+  prepareWorkspace,
+  publishChanges,
+  submitDesignConcept,
+  ToolInputError,
+  workspaceTool,
+} from './coding.js';
 
 export type Outcome = 'completed_unverified' | 'failed' | 'cancelled' | 'budget_exhausted';
 
@@ -32,6 +42,9 @@ export interface RunContext {
   messages: ChatMessage[];
   modelRoute: string;
   nextSeq: number;
+  /** True when the task changes a repository: the workflow prepares a working copy and publishes a PR. */
+  coding: boolean;
+  taskTitle: string;
 }
 
 export interface Deps {
@@ -108,7 +121,15 @@ export function createActivities(deps: Deps) {
           modelRoute: `${run.model_provider}:${run.model_id}`,
         };
         if (run.state !== 'queued' && run.state !== 'running')
-          return { ...base, terminal: true, tools: [], messages: [], nextSeq: 0 };
+          return {
+            ...base,
+            terminal: true,
+            tools: [],
+            messages: [],
+            nextSeq: 0,
+            coding: false,
+            taskTitle: '',
+          };
         const agent = await trx
           .selectFrom('agents')
           .selectAll()
@@ -119,6 +140,10 @@ export function createActivities(deps: Deps) {
           .selectAll()
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
+        const coding =
+          run.effective_tools.some((t) => WORKSPACE_TOOLS.includes(t)) &&
+          task.repository_id !== null;
+        if (coding) await codingTarget(trx, task.repository_id); // fails the run early if not verified
         let adapterId: string;
         try {
           adapterId = deps.modelFor(base.modelRoute).id;
@@ -161,6 +186,8 @@ export function createActivities(deps: Deps) {
             },
           ],
           nextSeq: 2,
+          coding,
+          taskTitle: task.title,
         };
       });
     },
@@ -259,19 +286,42 @@ export function createActivities(deps: Deps) {
         }
         await emit(trx, env, run.company_id, input.seq + 1, 'TOOL_ALLOWED', { tool: name });
         try {
-          const data = await executeTool(
-            trx,
-            run.company_id,
-            run.task_id,
-            name,
-            input.call.arguments,
-          );
+          let data: unknown;
+          let extra: Record<string, unknown> = {};
+          if (WORKSPACE_TOOLS.includes(name)) {
+            const task = await trx
+              .selectFrom('tasks')
+              .select('repository_id')
+              .where('id', '=', run.task_id)
+              .executeTakeFirstOrThrow();
+            const target = await codingTarget(trx, task.repository_id);
+            if (!target) throw new ToolInputError('this task has no repository');
+            ({ data, event: extra } = await workspaceTool(
+              trx,
+              env,
+              run.company_id,
+              target,
+              name,
+              input.call.arguments,
+            ));
+          } else if (DESIGN_TOOLS.includes(name)) {
+            ({ data, event: extra } = await submitDesignConcept(
+              trx,
+              env,
+              run,
+              input.call.arguments,
+            ));
+          } else {
+            data = await executeTool(trx, run.company_id, run.task_id, name, input.call.arguments);
+          }
           await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_SUCCEEDED', {
             tool: name,
+            ...extra,
             resultPreview: preview(JSON.stringify(data)),
           });
           return { allowed: true, content: untrusted(name, data) };
         } catch (e) {
+          if (e instanceof ApplicationFailure) throw e;
           const message = e instanceof ToolInputError ? e.message : 'tool failed';
           await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_FAILED', {
             tool: name,
@@ -397,12 +447,62 @@ export function createActivities(deps: Deps) {
       });
       deps.log.info({ runId: env.runId, outcome: input.outcome }, 'run finished');
     },
+
+    /** Coding runs: downloads the repository at its default-branch head into the run workspace. */
+    async prepareWorkspace(input: { token: string; seq: number }): Promise<{ baseSha: string }> {
+      const env = envelope(input.token, envelopeKey);
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const task = await trx
+          .selectFrom('tasks')
+          .select('repository_id')
+          .where('id', '=', run.task_id)
+          .executeTakeFirstOrThrow();
+        const target = await codingTarget(trx, task.repository_id);
+        if (!target)
+          throw ApplicationFailure.nonRetryable(
+            'this task has no repository',
+            'RepositoryNotReady',
+          );
+        const r = await prepareWorkspace(trx, env, target, input.seq, (seq, type, payload) =>
+          emit(trx, env, run.company_id, seq, type, payload),
+        );
+        return { baseSha: r.baseSha };
+      });
+    },
+
+    /** Coding runs: verifies in the sandbox, commits on a run branch and opens the pull request. */
+    async publishChanges(input: {
+      token: string;
+      seq: number;
+      taskTitle: string;
+    }): Promise<{ url: string; number: number; testsPassed: boolean | null } | null> {
+      const env = envelope(input.token, envelopeKey);
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const task = await trx
+          .selectFrom('tasks')
+          .select('repository_id')
+          .where('id', '=', run.task_id)
+          .executeTakeFirstOrThrow();
+        const target = await codingTarget(trx, task.repository_id);
+        if (!target) return null;
+        const r = await publishChanges(
+          trx,
+          env,
+          run,
+          target,
+          input.taskTitle,
+          input.seq,
+          (seq, type, payload) => emit(trx, env, run.company_id, seq, type, payload),
+        );
+        return r ? { url: r.url, number: r.number, testsPassed: r.testsPassed } : null;
+      });
+    },
   };
 }
 
 export type Activities = ReturnType<typeof createActivities>;
-
-class ToolInputError extends Error {}
 
 async function executeTool(
   trx: Transaction<DB>,

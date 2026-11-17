@@ -13,6 +13,7 @@
     "@aicos/agent-runtime": "workspace:*",
     "@aicos/database": "workspace:*",
     "@aicos/domain": "workspace:*",
+    "@aicos/integrations": "workspace:*",
     "@temporalio/activity": "1.25.0",
     "@temporalio/common": "1.25.0",
     "@temporalio/worker": "1.25.0",

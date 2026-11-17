@@ -15,6 +15,9 @@ export const ACTIONS = [
   'task.review',
   'run.start',
   'run.read',
+  'integration.manage',
+  'design.write',
+  'design.review',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -39,6 +42,8 @@ const MATRIX: Readonly<Record<Role, ReadonlySet<Action>>> = {
     'task.review',
     'run.start',
     'run.read',
+    'design.write',
+    'design.review',
   ]),
   auditor: new Set<Action>([
     'tenant.read',

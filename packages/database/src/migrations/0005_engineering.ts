@@ -298,6 +298,8 @@ END $$;
 -- transaction-local, set on entry and cleared on exit), not to ordinary owner connections.
 CREATE POLICY connections_webhook ON connections FOR SELECT TO aicos_owner USING (current_setting('app.definer', true) = 'webhook');
 CREATE POLICY webhook_deliveries_definer ON webhook_deliveries FOR INSERT TO aicos_owner WITH CHECK (current_setting('app.definer', true) = 'webhook');
+-- ON CONFLICT DO NOTHING must read existing rows to detect the duplicate.
+CREATE POLICY webhook_deliveries_definer_read ON webhook_deliveries FOR SELECT TO aicos_owner USING (current_setting('app.definer', true) = 'webhook');
 CREATE POLICY repositories_definer ON repositories FOR SELECT TO aicos_owner USING (current_setting('app.definer', true) = 'webhook');
 CREATE POLICY pull_requests_definer ON pull_requests FOR ALL TO aicos_owner USING (current_setting('app.definer', true) = 'webhook') WITH CHECK (current_setting('app.definer', true) = 'webhook');
 REVOKE ALL ON FUNCTION auth.webhook_target(uuid), auth.record_webhook(uuid, text, text, text, jsonb, text, integer) FROM PUBLIC;
