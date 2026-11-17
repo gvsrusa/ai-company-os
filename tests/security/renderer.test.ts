@@ -70,4 +70,31 @@ describe('design prototype renderer', () => {
     );
     expect(r).toHaveLength(2);
   }, 60_000);
+
+  it('injects design tokens as CSS custom properties visible to the page (DES-005)', async () => {
+    const page = `<!doctype html><html lang="en"><head><title>t</title><style>main{background:var(--color-brand);padding:var(--space-md)}</style></head><body style="margin:0"><main><h1 style="color:#fff">Tokens</h1></main></body></html>`;
+    const r = await renderPrototype(page, {
+      tokens: [
+        { name: '--color-brand', value: '#0b5f5a' },
+        { name: '--space-md', value: '16px' },
+        { name: '--font-body', value: '"Inter", sans-serif' },
+      ],
+    });
+    expect(r[0]!.cssVars).toEqual({
+      '--color-brand': '#0b5f5a',
+      '--space-md': '16px',
+      '--font-body': '"Inter", sans-serif',
+    });
+  });
+
+  it.each([
+    ['a value that ends the declaration', { name: '--x', value: 'red;}body{display:none' }],
+    ['a value that opens a url', { name: '--x', value: 'url(https://evil.test/a)' }],
+    ['a name with a colon', { name: '--x:y', value: '#fff' }],
+    ['a name without dashes', { name: 'color', value: '#fff' }],
+  ])('refuses unsafe tokens outright: %s', async (_w, t) => {
+    await expect(renderPrototype(accessible, { tokens: [t] })).rejects.toThrow(
+      /unsafe design token/,
+    );
+  });
 });

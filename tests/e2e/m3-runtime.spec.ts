@@ -60,7 +60,7 @@ test('M3: an AI employee runs a bounded task with a real model; a person accepts
   const form = page.getByRole('region', { name: 'New AI employee' });
   await form.getByLabel('Name', { exact: true }).fill('Rae');
   await form.getByLabel('URL name').fill('rae');
-  await form.getByLabel('Role').fill('Analyst');
+  await form.getByLabel('Role', { exact: true }).fill('Analyst');
   await form
     .getByLabel('Instructions')
     .fill('Answer in one short sentence. Do not use tools unless needed.');

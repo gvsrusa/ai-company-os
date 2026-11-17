@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MEMBERSHIP_STATES, ROLES } from '@aicos/domain';
 import { Slug, Uuid } from './common.js';
+import { DesignRole } from './design-system.js';
 
 export const MembershipSummary = z
   .object({
@@ -26,6 +27,8 @@ export const Member = z
     displayName: z.string(),
     role: z.enum(ROLES),
     state: z.enum(MEMBERSHIP_STATES),
+    /** Design roles held in this tenant (DES-002). */
+    designRoles: z.array(DesignRole),
   })
   .strict()
   .meta({ id: 'Member' });

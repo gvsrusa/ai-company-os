@@ -468,6 +468,16 @@ export async function submitDesignConcept(
     .where('id', '=', run.task_id)
     .executeTakeFirstOrThrow();
   if (!task.design_brief_id) throw new ToolInputError('this task has no design brief');
+  // DES-002: only design agents submit concepts (the database enforces the same rule).
+  const agent = await trx
+    .selectFrom('agents')
+    .select('design_role')
+    .where('id', '=', run.agent_id)
+    .executeTakeFirst();
+  if (!agent || agent.design_role === 'none')
+    throw new ToolInputError(
+      'this AI employee holds no design role (product designer or creative director), so it cannot submit design concepts',
+    );
   const art = await storeArtifact(
     trx,
     env,

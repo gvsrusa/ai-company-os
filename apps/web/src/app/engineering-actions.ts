@@ -107,6 +107,8 @@ export async function createBriefAction(
     audience: text(fd, 'audience'),
     journeys: lines(text(fd, 'journeys')),
     acceptanceCriteria: lines(text(fd, 'acceptanceCriteria')),
+    // Entered as a percentage of pixels; the API takes a share (0..1).
+    deviationThreshold: Number.parseFloat(text(fd, 'deviationPercent') || '15') / 100,
   };
   const r = await api(DesignBrief, `/v1/projects/${encodeURIComponent(projectId)}/design-briefs`, {
     method: 'POST',

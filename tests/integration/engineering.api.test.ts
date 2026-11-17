@@ -35,6 +35,16 @@ beforeAll(async () => {
     `INSERT INTO memberships (tenant_id, user_id, role) SELECT $1, id, 'member' FROM users WHERE display_name = 'Carol Alpha'`,
     [tenant],
   );
+  // DES-002: alice designs; carol designs and approves as creative director.
+  for (const [name, roles] of [
+    ['Alice Alpha', ['product_designer']],
+    ['Carol Alpha', ['creative_director', 'product_designer']],
+  ] as const) {
+    const id = (
+      await db.su.query<{ id: string }>(`SELECT id FROM users WHERE display_name = $1`, [name])
+    ).rows[0]!.id;
+    await alice.put(`/v1/tenants/${tenant}/members/${id}/design-roles`, { roles }).expect(200);
+  }
 }, 120_000);
 afterAll(async () => {
   await closeRenderer();

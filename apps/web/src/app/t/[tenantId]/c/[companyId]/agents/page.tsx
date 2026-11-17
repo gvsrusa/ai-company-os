@@ -74,6 +74,7 @@ export default async function Agents({
                 <tr>
                   <th scope="col">Name</th>
                   <th scope="col">Role</th>
+                  <th scope="col">Design role</th>
                   <th scope="col">Granted tools</th>
                   <th scope="col">Model</th>
                   <th scope="col">Status</th>
@@ -84,6 +85,9 @@ export default async function Agents({
                   <tr key={a.id}>
                     <td>{a.name}</td>
                     <td>{a.roleTitle}</td>
+                    <td>
+                      {a.designRole === 'none' ? 'None' : label(a.designRole.replace('_', ' '))}
+                    </td>
                     <td>
                       {a.allowedTools.length
                         ? a.allowedTools.map((x) => toolLabel.get(x) ?? x).join('; ')
@@ -355,6 +359,23 @@ export default async function Agents({
                 help: 'For people reading the org chart. It grants no permissions.',
                 required: true,
                 maxLength: 200,
+              },
+              {
+                kind: 'select',
+                name: 'designRole',
+                label: 'Design role',
+                defaultValue: 'none',
+                options: [
+                  { value: 'none', label: 'None' },
+                  {
+                    value: 'product_designer',
+                    label: 'Product designer: may submit design concepts',
+                  },
+                  {
+                    value: 'creative_director',
+                    label: 'Creative director: may submit design concepts',
+                  },
+                ],
               },
               {
                 kind: 'textarea',

@@ -31,7 +31,7 @@ import { toConnection, verifyIntegration, type VerifyUpdate } from '../integrati
 import { recordChange } from '../audit/record.js';
 import { actorTx, type ActorCtx } from '../common/actor-tx.js';
 import { toRepository } from '../catalog/catalog.mappers.js';
-import { DesignService } from '../design/design.service.js';
+import { DesignService, toBrief } from '../design/design.service.js';
 import { RuntimeService } from '../runtime/runtime.service.js';
 import { KnowledgeIngestService } from '../knowledge/knowledge-ingest.service.js';
 
@@ -694,21 +694,7 @@ export class EngineeringService {
       return {
         task: t,
         repository: repo ? toRepository(repo) : null,
-        designBrief: brief
-          ? {
-              id: brief.id,
-              projectId: brief.project_id,
-              title: brief.title,
-              problem: brief.problem,
-              audience: brief.audience,
-              journeys: brief.journeys,
-              acceptanceCriteria: brief.acceptance_criteria,
-              status: brief.status,
-              approvedConceptId: brief.approved_concept_id,
-              version: brief.version,
-              createdAt: iso(brief.created_at),
-            }
-          : null,
+        designBrief: brief ? toBrief(brief) : null,
         approvedConcept: concepts.find((c) => c.id === brief?.approved_concept_id) ?? null,
         runs: detail.runs,
         pullRequests: prs.map(toPr),

@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { chromium, type Browser } from 'playwright-core';
+import { SAFE_CSS_NAME, SAFE_CSS_VALUE } from '@aicos/contracts';
 
 /**
  * Renders a design concept prototype in headless Chromium at the review viewports (DES-003) and
@@ -10,6 +11,11 @@ import { chromium, type Browser } from 'playwright-core';
  * script and every network fetch (`default-src 'none'`, inline styles and data: images only),
  * the browser context is offline, and every request is aborted. axe is evaluated through the
  * DevTools protocol, which CSP does not govern, so the prototype's own scripts never run.
+ *
+ * Design system tokens (DES-005) are applied as CSS custom properties on the root element through
+ * the CSSOM (`style.setProperty`), never as stylesheet text, after each name and value has
+ * passed the strict token grammar; a value therefore cannot leave its declaration. The computed
+ * value of every property is read back and the render fails if any was rejected.
  */
 export const VIEWPORTS = [
   { viewport: 'desktop' as const, width: 1440, height: 900 },
@@ -31,6 +37,17 @@ export interface RenderResult {
   violations: { id: string; impact: string | null; help: string; nodes: number }[];
   critical: number;
   serious: number;
+  /** Computed value of each injected design token on the root element. */
+  cssVars: Record<string, string>;
+}
+
+export interface CssToken {
+  name: string;
+  value: string;
+}
+
+export interface RenderOptions {
+  tokens?: CssToken[];
 }
 
 let browser: Promise<Browser> | undefined;
@@ -40,6 +57,12 @@ let queue: Promise<unknown> = Promise.resolve();
 export const RENDERER_ID = `chromium-headless@playwright-core-1.64.1+axe-core-${(JSON.parse(readFileSync(createRequire(import.meta.url).resolve('axe-core/package.json'), 'utf8')) as { version: string }).version}`;
 
 const ORIGIN = 'https://prototype.invalid/';
+const APPLY_TOKENS = `(list) => {
+  const root = document.documentElement;
+  for (const t of list) root.style.setProperty(t.name, t.value);
+  const cs = getComputedStyle(root);
+  return Object.fromEntries(list.map((t) => [t.name, cs.getPropertyValue(t.name).trim()]));
+}`;
 const EVAL_TIMEOUT_MS = 15_000;
 
 /** page.evaluate has no timeout of its own; a prototype that busy-loops must not stall the queue. */
@@ -56,7 +79,7 @@ function bounded<T>(p: Promise<T>): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
-async function renderOnce(html: string): Promise<RenderResult[]> {
+async function renderOnce(html: string, tokens: CssToken[]): Promise<RenderResult[]> {
   browser ??= chromium.launch({ headless: true, args: ['--disable-gpu', '--no-first-run'] });
   const b = await browser;
   const results: RenderResult[] = [];
@@ -83,6 +106,18 @@ async function renderOnce(html: string): Promise<RenderResult[]> {
       const page = await context.newPage();
       page.setDefaultTimeout(EVAL_TIMEOUT_MS);
       await page.goto(ORIGIN, { waitUntil: 'load' });
+      let cssVars: Record<string, string> = {};
+      if (tokens.length) {
+        // The token list is grammar-checked JSON; it is embedded as a literal argument.
+        cssVars = (await bounded(
+          page.evaluate(`(${APPLY_TOKENS})(${JSON.stringify(tokens)})`),
+        )) as Record<string, string>;
+        const missing = tokens.filter((t) => !cssVars[t.name]);
+        if (missing.length)
+          throw new Error(
+            `design tokens were not applied: ${missing.map((t) => t.name).join(', ')}`,
+          );
+      }
       const fullHeight = (await bounded(
         page.evaluate('document.documentElement.scrollHeight'),
       )) as number;
@@ -109,6 +144,7 @@ async function renderOnce(html: string): Promise<RenderResult[]> {
         violations,
         critical: violations.filter((v) => v.impact === 'critical').length,
         serious: violations.filter((v) => v.impact === 'serious').length,
+        cssVars,
       });
     } finally {
       await context.close();
@@ -117,8 +153,13 @@ async function renderOnce(html: string): Promise<RenderResult[]> {
   return results;
 }
 
-export function renderPrototype(html: string): Promise<RenderResult[]> {
-  const job = queue.then(() => renderOnce(html));
+export function renderPrototype(html: string, opts: RenderOptions = {}): Promise<RenderResult[]> {
+  const tokens = opts.tokens ?? [];
+  // Defence in depth: callers pass grammar-checked tokens; refuse anything else outright.
+  for (const t of tokens)
+    if (!SAFE_CSS_NAME.test(t.name) || !SAFE_CSS_VALUE.test(t.value))
+      return Promise.reject(new Error(`unsafe design token ${JSON.stringify(t.name)}`));
+  const job = queue.then(() => renderOnce(html, tokens));
   queue = job.catch(() => undefined);
   return job;
 }

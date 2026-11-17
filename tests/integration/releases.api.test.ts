@@ -278,6 +278,10 @@ beforeAll(async () => {
     await who.post('/v1/invitations/redeem', { code: inv.code }).expect(200);
   }
   ids.alice = (await alice.get('/v1/me').expect(200)).body.id;
+  // DES-002: alice designs; carol (admin) approves.
+  await alice
+    .put(`/v1/tenants/${tenant}/members/${ids.alice}/design-roles`, { roles: ['product_designer'] })
+    .expect(200);
   p = await seedPortfolio(alice, tenant);
   h = { 'X-Tenant-Id': tenant };
   const bobTenant = await createTenant(bob, 'releases-other');

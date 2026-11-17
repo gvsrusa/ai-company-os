@@ -29,6 +29,8 @@ export const ACTIONS = [
   'design.write',
   'design.review',
   'member.invite',
+  /** Assign or remove people's design roles (DES-002). Owners and admins only. */
+  'member.roles',
   /** Provider/approver side of reuse: grants, change approvals, credentials, capability delivery. */
   'reuse.decide',
   /** Read the tenant audit trail (owners, admins, auditors). */

@@ -29,6 +29,7 @@ export async function createAgentAction(
     roleTitle: text(fd, 'roleTitle'),
     instructions: text(fd, 'instructions'),
     allowedTools: strings(fd, 'allowedTools'),
+    designRole: text(fd, 'designRole') || 'none',
     // Preferred first; fallbacks follow in the order given (RUN-008).
     modelRoutes: [
       text(fd, 'modelRoute'),

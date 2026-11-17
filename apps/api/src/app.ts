@@ -48,6 +48,9 @@ import {
   type GitHubClientFactory,
 } from './engineering/engineering.service.js';
 import { DesignService } from './design/design.service.js';
+import { DesignController } from './design/design.controller.js';
+import { DesignSystemService } from './design/design-system.service.js';
+import { ImplReviewService } from './design/impl-review.service.js';
 import { InvitationsController } from './people/invitations.controller.js';
 import { ReuseController, ServiceJwksController } from './reuse/reuse.controller.js';
 import { GrantsService } from './reuse/grants.service.js';
@@ -145,6 +148,7 @@ function appModule(deps: AppDeps) {
       RuntimeController,
       WorkerPoolsController,
       EngineeringController,
+      DesignController,
       WebhookController,
       InvitationsController,
       ReuseController,
@@ -189,6 +193,8 @@ function appModule(deps: AppDeps) {
       CatalogService,
       RuntimeService,
       DesignService,
+      DesignSystemService,
+      ImplReviewService,
       EngineeringService,
       GrantsService,
       ImpactService,

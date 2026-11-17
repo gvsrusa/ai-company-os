@@ -9,6 +9,7 @@ import {
   TASK_STATES,
 } from '@aicos/domain';
 import { DisplayName, pageOf, Slug, Timestamp, Uuid, Version } from './common.js';
+import { AgentDesignRole } from './design-system.js';
 
 export const BuiltinToolName = z.enum([
   'catalog_search',
@@ -59,6 +60,8 @@ export const AgentCreate = z
     modelRoutes: ModelRoutes.optional(),
     /** Private worker pool of the company that serves this agent's model and workspace work. */
     workerPoolId: Uuid.nullable().default(null),
+    /** Design role (DES-002): designers may submit concepts. */
+    designRole: AgentDesignRole.default('none'),
   })
   .strict()
   .refine((v) => (v.modelRoute === undefined) !== (v.modelRoutes === undefined), {
@@ -82,6 +85,7 @@ export const AgentUpdate = z
     reportsToAgentId: Uuid.nullable().optional(),
     /** null moves the agent back to the platform worker. */
     workerPoolId: Uuid.nullable().optional(),
+    designRole: AgentDesignRole.optional(),
   })
   .strict()
   .refine((v) => Object.values(v).some((x) => x !== undefined), {
@@ -109,6 +113,7 @@ export const Agent = z
     modelRoutes: z.array(z.string()),
     /** Private worker pool (RUN-012); null = the platform worker. */
     workerPoolId: Uuid.nullable(),
+    designRole: AgentDesignRole,
     status: AgentStatus,
     version: Version,
     createdAt: Timestamp,

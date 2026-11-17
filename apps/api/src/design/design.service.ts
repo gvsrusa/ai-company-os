@@ -22,6 +22,9 @@ import {
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
 import { renderPrototype, RENDERER_ID } from './renderer.js';
+import { cssTokens } from './tokens.js';
+import { assertDesignApprover, assertDesignAuthor } from './roles.js';
+import { loadImplReviews } from './impl-review.service.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -33,7 +36,7 @@ const notFound = () => new DomainError('not_found', 'The requested resource was 
 const sha = (b: Uint8Array) => `sha256:${createHash('sha256').update(b).digest('hex')}`;
 const iso = (d: Date) => d.toISOString();
 
-const toBrief = (b: Selectable<DesignBriefsTable>): In<typeof DesignBrief> => ({
+export const toBrief = (b: Selectable<DesignBriefsTable>): In<typeof DesignBrief> => ({
   id: b.id,
   projectId: b.project_id,
   title: b.title,
@@ -43,6 +46,9 @@ const toBrief = (b: Selectable<DesignBriefsTable>): In<typeof DesignBrief> => ({
   acceptanceCriteria: b.acceptance_criteria,
   status: b.status,
   approvedConceptId: b.approved_concept_id,
+  designSystemVersionId: b.design_system_version_id,
+  deviationThreshold: b.deviation_threshold,
+  createdBy: b.created_by,
   version: b.version,
   createdAt: iso(b.created_at),
 });
@@ -72,6 +78,7 @@ export const toConcept = (
       a11ySerious: r.a11y_serious,
       a11yViolations: r.a11y_violations,
       renderer: r.renderer,
+      designSystemVersionId: r.design_system_version_id,
       createdAt: iso(r.created_at),
     })),
   createdAt: iso(c.created_at),
@@ -110,6 +117,12 @@ export class DesignService {
       .where('id', '=', projectId)
       .executeTakeFirst();
     if (!project) throw notFound();
+    // The brief records the project's adopted design system version (DES-005).
+    const adopted = await trx
+      .selectFrom('project_design_systems')
+      .select('design_system_version_id')
+      .where('project_id', '=', projectId)
+      .executeTakeFirst();
     const b = await trx
       .insertInto('design_briefs')
       .values({
@@ -122,6 +135,8 @@ export class DesignService {
         journeys: JSON.stringify(input.journeys),
         acceptance_criteria: JSON.stringify(input.acceptanceCriteria),
         approved_concept_id: null,
+        design_system_version_id: adopted?.design_system_version_id ?? null,
+        deviation_threshold: input.deviationThreshold,
         created_by: ctx.scope.userId,
       })
       .returningAll()
@@ -132,7 +147,12 @@ export class DesignService {
       'design_brief.created',
       'design_brief',
       b.id,
-      { projectId, title: b.title },
+      {
+        projectId,
+        title: b.title,
+        designSystemVersionId: b.design_system_version_id,
+        deviationThreshold: b.deviation_threshold,
+      },
       'DesignBriefCreated',
     );
     return toBrief(b);
@@ -205,6 +225,24 @@ export class DesignService {
           notes: r.notes,
           createdAt: iso(r.created_at),
         })),
+        implReviews: await loadImplReviews(trx, id),
+        pullRequests: (
+          await trx
+            .selectFrom('pull_requests as p')
+            .innerJoin('tasks as t', 't.id', 'p.task_id')
+            .select(['p.id', 'p.number', 'p.url', 'p.state', 't.id as task_id', 't.title'])
+            .where('t.design_brief_id', '=', id)
+            .orderBy('p.created_at', 'desc')
+            .limit(100)
+            .execute()
+        ).map((p) => ({
+          id: p.id,
+          number: p.number,
+          url: p.url,
+          state: p.state,
+          taskId: p.task_id,
+          taskTitle: p.title,
+        })),
       };
     });
   }
@@ -220,6 +258,7 @@ export class DesignService {
       if (!b) throw notFound();
       if (b.status === 'approved')
         throw new DomainError('conflict', 'This brief already has an approved design.');
+      await assertDesignAuthor(trx, ctx.scope.userId);
       const bytes = Buffer.from(input.html, 'utf8');
       const art = await trx
         .insertInto('artifacts')
@@ -270,7 +309,17 @@ export class DesignService {
       const c = await trx
         .selectFrom('design_concepts as c')
         .innerJoin('artifacts as a', 'a.id', 'c.prototype_artifact_id')
-        .select(['c.id', 'c.company_id', 'c.render_status', 'c.brief_id', 'a.bytes'])
+        .innerJoin('design_briefs as b', 'b.id', 'c.brief_id')
+        .leftJoin('design_system_versions as v', 'v.id', 'b.design_system_version_id')
+        .select([
+          'c.id',
+          'c.company_id',
+          'c.render_status',
+          'c.brief_id',
+          'a.bytes',
+          'b.design_system_version_id',
+          'v.tokens',
+        ])
         .where('c.id', '=', conceptId)
         .executeTakeFirst();
       if (!c) throw notFound();
@@ -279,7 +328,9 @@ export class DesignService {
     if (concept.render_status !== 'pending') return this.conceptDetail(ctx.scope, conceptId);
     let results;
     try {
-      results = await renderPrototype(concept.bytes.toString('utf8'));
+      results = await renderPrototype(concept.bytes.toString('utf8'), {
+        tokens: concept.tokens ? cssTokens(concept.tokens) : [],
+      });
     } catch {
       await withTenantTx(this.db, ctx.scope, (trx) =>
         trx
@@ -325,6 +376,7 @@ export class DesignService {
             a11y_serious: r.serious,
             a11y_violations: JSON.stringify(r.violations),
             renderer: RENDERER_ID,
+            design_system_version_id: concept.design_system_version_id,
           })
           .execute();
       }
@@ -369,7 +421,8 @@ export class DesignService {
   /**
    * Records a human review. Approval requires (DES-007) at least two rendered concepts for the
    * brief, (DES-004) no critical or serious accessibility findings on the approved concept at any
-   * viewport, and separation of duties: nobody approves a concept they authored.
+   * viewport, and separation of duties: nobody approves a concept they authored or a brief they
+   * wrote. (DES-002) The approver is an owner, an admin or a creative director.
    */
   async review(
     ctx: Ctx,
@@ -416,6 +469,12 @@ export class DesignService {
             'forbidden',
             'You cannot approve a concept you authored. Ask another reviewer.',
           );
+        if (b.created_by === ctx.scope.userId)
+          throw new DomainError(
+            'forbidden',
+            'You cannot approve a design for a brief you wrote. Ask another reviewer.',
+          );
+        await assertDesignApprover(trx, ctx.scope.userId, 'Approving a design');
       }
       const r = await trx
         .insertInto('design_reviews')

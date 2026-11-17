@@ -614,6 +614,53 @@ tr.row-alert td {
   }
 }
 
+/* Design systems and implementation reviews (DES-005/006) */
+pre.code {
+  overflow-x: auto;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #f6f8fa;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.swatch {
+  display: inline-block;
+  width: 1rem;
+  height: 1rem;
+  margin-right: 0.4rem;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  vertical-align: middle;
+}
+.compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  align-items: start;
+}
+.compare figure {
+  margin: 0;
+}
+.compare img {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  max-height: 24rem;
+  object-fit: cover;
+  object-position: top;
+}
+.compare figcaption {
+  color: var(--slate);
+  font-size: 0.85rem;
+  margin-top: 0.3rem;
+}
+@media (max-width: 760px) {
+  .compare {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* M6 */
 .sr-only {
   position: absolute;

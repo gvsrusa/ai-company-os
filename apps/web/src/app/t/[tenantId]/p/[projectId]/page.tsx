@@ -5,8 +5,11 @@ import {
   ApplicationPage,
   Company,
   DesignBriefList,
+  DesignSystemDetail,
+  DesignSystemList,
   ObjectiveList,
   Project,
+  ProjectDesignSystem,
   ProjectDashboard,
   RequirementList,
   TaskPage,
@@ -18,6 +21,7 @@ import { ActionForm } from '@/components/action-form';
 import { CapabilityQueueSection } from '@/components/portfolio-bits';
 import { createTaskAction } from '@/app/runtime-actions';
 import { createBriefAction } from '@/app/engineering-actions';
+import { adoptDesignSystemAction } from '@/app/design-actions';
 import { createRequirementAction, linkObjectiveAction } from '@/app/work-actions';
 import { personFields, personLabel, type People } from '@/components/person';
 import { api } from '@/server/api';
@@ -74,7 +78,7 @@ export default async function ProjectRecord({
     ).then(must),
     loadPeople(tenantId),
   ]);
-  const [company, apps, objectives] = await Promise.all([
+  const [company, apps, objectives, adoption, systems] = await Promise.all([
     api(Company, `/v1/companies/${encodeURIComponent(project.companyId)}`, t).then(must),
     api(
       ApplicationPage,
@@ -84,7 +88,22 @@ export default async function ProjectRecord({
     api(ObjectiveList, `/v1/companies/${encodeURIComponent(project.companyId)}/objectives`, t).then(
       must,
     ),
+    api(ProjectDesignSystem, `/v1/projects/${p}/design-system`, t).then(must),
+    api(
+      DesignSystemList,
+      `/v1/companies/${encodeURIComponent(project.companyId)}/design-systems`,
+      t,
+    ).then(must),
   ]);
+  const systemVersions = (
+    await Promise.all(
+      systems.items.map((ds) =>
+        api(DesignSystemDetail, `/v1/design-systems/${ds.id}`, t).then(must),
+      ),
+    )
+  ).flatMap((d) =>
+    d.versions.map((v) => ({ value: v.id, label: `${d.designSystem.name} ${v.version}` })),
+  );
   const objective = objectives.items.find((o) => o.id === project.objectiveId);
   // Repositories of the applications this project owns: the ones its tasks may change.
   const owned = apps.items.filter((a) => a.owningProjectId === projectId);
@@ -427,6 +446,48 @@ export default async function ProjectRecord({
         )}
       </section>
 
+      <section className="section" aria-labelledby="ds-h">
+        <h2 id="ds-h">Design system</h2>
+        {adoption.configured ? (
+          <p>
+            Uses{' '}
+            <Link href={`/t/${tenantId}/ds/${adoption.designSystemId}`}>
+              {adoption.designSystemName} {adoption.semver}
+            </Link>
+            {adoption.adoptedAt && `, adopted ${when(adoption.adoptedAt)}`}. New design briefs
+            render their concepts and implementation reviews with its tokens.
+          </p>
+        ) : (
+          <p className="empty">No design system adopted. Concepts render without shared tokens.</p>
+        )}
+        {write &&
+          (systemVersions.length === 0 ? (
+            <p className="hint">
+              Publish a design system on the company&apos;s{' '}
+              <Link href={`/t/${tenantId}/c/${company.id}/design-systems`}>Design systems</Link>{' '}
+              page to adopt it here.
+            </p>
+          ) : (
+            <ActionForm
+              id="adopt"
+              action={adoptDesignSystemAction.bind(null, tenantId, projectId, adoption.version)}
+              submit={adoption.configured ? 'Change version' : 'Adopt'}
+              pending="Saving…"
+              fields={[
+                {
+                  kind: 'select',
+                  name: 'designSystemVersionId',
+                  label: 'Design system version',
+                  options: systemVersions,
+                  ...(adoption.designSystemVersionId
+                    ? { defaultValue: adoption.designSystemVersionId }
+                    : {}),
+                },
+              ]}
+            />
+          ))}
+      </section>
+
       <section className="section" aria-labelledby="briefs-h">
         <h2 id="briefs-h">Design briefs</h2>
         {briefs.items.length === 0 ? (
@@ -480,6 +541,15 @@ export default async function ProjectRecord({
                     label: 'Design acceptance criteria',
                     help: 'One per line.',
                     maxLength: 5000,
+                  },
+                  {
+                    kind: 'number',
+                    name: 'deviationPercent',
+                    label: 'Re-review threshold (% of pixels)',
+                    help: 'An implementation that differs from the approved design by more than this needs a design re-review.',
+                    min: 0,
+                    max: 100,
+                    defaultValue: 15,
                   },
                 ]}
               />

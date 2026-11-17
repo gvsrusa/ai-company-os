@@ -34,6 +34,7 @@
 | [0037](0037-scheduled-reconciliation-and-drift-findings.md)       | Scheduled reconciliation as the service principal, drift findings, local git adapter                  | Accepted (amends 0027)                       |
 | [0038](0038-builds-deployments-and-release-approvals.md)          | Builds, artifacts, deployments; production promotion gated by approval; deployed-revision trace       | Accepted (amends 0032, 0033)                 |
 | [0039](0039-capability-portfolio.md)                              | Capability portfolio: duplicates, consolidation, scheduling, reuse proposals, deprecation, migrations | Accepted (amends 0026, 0033, 0037)           |
+| [0040](0040-design-systems-roles-and-implementation-review.md)    | Design systems, designer roles, implemented-UI review and deviation tracking                          | Accepted                                     |
 
 ADR-0006…0012 and 0015 (Temporal, adapters, object store, graph, product communication,
 sandboxes, Paperclip spike, capability requests) are recorded in SAD §21 and will be written

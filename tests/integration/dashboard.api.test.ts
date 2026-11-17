@@ -94,6 +94,10 @@ beforeAll(async () => {
   h = { 'X-Tenant-Id': tenant };
   ids.alice = await me(alice);
   ids.dave = await me(dave);
+  // DES-002: dave submits design concepts.
+  await alice
+    .put(`/v1/tenants/${tenant}/members/${ids.dave}/design-roles`, { roles: ['product_designer'] })
+    .expect(200);
   await alice
     .put(
       `/v1/companies/${p.company}/execution-policy`,

@@ -282,6 +282,8 @@ export interface AgentsTable {
   model_routes: string[];
   /** Private worker pool for model, workspace and sandbox activities (RUN-012); null = platform. */
   worker_pool_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /** Design role (DES-002). */
+  design_role: Generated<'creative_director' | 'product_designer' | 'none'>;
   status: Generated<'active' | 'paused' | 'retired'>;
   version: ColumnType<number, never, never>;
   created_by: string;
@@ -587,6 +589,10 @@ export interface DesignBriefsTable {
   acceptance_criteria: ColumnType<string[], string, string>;
   status: Generated<'exploring' | 'approved'>;
   approved_concept_id: string | null;
+  /** Adopted design system version of the project at creation (DES-005). */
+  design_system_version_id: ColumnType<string | null, string | null | undefined, never>;
+  /** Implementation deviation above which a design re-review is needed (DES-006). */
+  deviation_threshold: ColumnType<number, number | undefined, never>;
   version: ColumnType<number, never, never>;
   created_by: string;
   created_at: CreatedAt;
@@ -625,6 +631,104 @@ export interface DesignRendersTable {
     never
   >;
   renderer: string;
+  design_system_version_id: ColumnType<string | null, string | null | undefined, never>;
+  created_at: CreatedAt;
+}
+
+export type DesignRole = 'creative_director' | 'product_designer';
+
+export interface MemberRolesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  user_id: string;
+  role: DesignRole;
+  assigned_by: string;
+  created_at: CreatedAt;
+}
+
+export interface DesignSystemsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  name: string;
+  created_by: string;
+  created_at: CreatedAt;
+}
+
+export interface DesignSystemVersionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  design_system_id: string;
+  semver: string;
+  tokens: ColumnType<Record<string, unknown>, string, never>;
+  components: ColumnType<{ name: string; html: string; css: string }[], string, never>;
+  digest: string;
+  published_by: string;
+  created_at: CreatedAt;
+}
+
+export interface ProjectDesignSystemsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  design_system_version_id: string;
+  adopted_by: string;
+  adopted_at: ColumnType<Date, Date | undefined, Date>;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export type DesignImplReviewStatus =
+  'passed' | 're_review_required' | 'deviation_approved' | 'deviation_rejected' | 'render_failed';
+
+export interface DesignImplReviewsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  brief_id: string;
+  concept_id: string;
+  pull_request_id: string;
+  html_artifact_id: string;
+  design_system_version_id: string | null;
+  status: DesignImplReviewStatus;
+  deviation_score: number | null;
+  threshold: number;
+  new_blocking_a11y: number | null;
+  failure_reason: string | null;
+  renderer: string;
+  requested_by: string;
+  decided_by: ColumnType<string | null, null | undefined, string>;
+  decision_notes: ColumnType<string | null, null | undefined, string>;
+  decided_at: ColumnType<Date | null, null | undefined, Date>;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface DesignImplRendersTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  review_id: string;
+  viewport: 'desktop' | 'narrow';
+  width: number;
+  height: number;
+  screenshot_artifact_id: string;
+  concept_screenshot_artifact_id: string;
+  deviation: number;
+  differing_pixels: number;
+  total_pixels: number;
+  a11y_critical: number;
+  a11y_serious: number;
+  a11y_violations: ColumnType<
+    { id: string; impact: string | null; help: string; nodes: number }[],
+    string,
+    never
+  >;
+  new_blocking: ColumnType<string[], string, never>;
   created_at: CreatedAt;
 }
 
@@ -1132,6 +1236,12 @@ export interface DB {
   design_concepts: DesignConceptsTable;
   design_renders: DesignRendersTable;
   design_reviews: DesignReviewsTable;
+  member_roles: MemberRolesTable;
+  design_systems: DesignSystemsTable;
+  design_system_versions: DesignSystemVersionsTable;
+  project_design_systems: ProjectDesignSystemsTable;
+  design_impl_reviews: DesignImplReviewsTable;
+  design_impl_renders: DesignImplRendersTable;
   pull_requests: PullRequestsTable;
   webhook_deliveries: WebhookDeliveriesTable;
   invitations: InvitationsTable;

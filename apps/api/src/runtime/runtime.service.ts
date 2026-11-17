@@ -69,6 +69,7 @@ import { recordChange } from '../audit/record.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { assertActiveMember, cycle } from '../common/members.js';
 import { KnowledgeIngestService } from '../knowledge/knowledge-ingest.service.js';
+import { assertDesignAcceptance } from '../design/impl-review.service.js';
 import { tenantMayUse, tenantSecretPrefix } from '@aicos/integrations';
 
 type Trx = Transaction<Schema>;
@@ -124,6 +125,7 @@ const toAgent = (r: Selectable<AgentsTable>): In<typeof Agent> => ({
   modelRoute: r.model_routes[0] ?? '',
   modelRoutes: r.model_routes,
   workerPoolId: r.worker_pool_id,
+  designRole: r.design_role,
   status: r.status,
   version: r.version,
   createdAt: iso(r.created_at),
@@ -384,6 +386,7 @@ export class RuntimeService {
           allowed_tools: [...new Set(input.allowedTools)],
           model_routes: input.modelRoutes ?? [input.modelRoute ?? ''],
           worker_pool_id: input.workerPoolId ?? null,
+          design_role: input.designRole,
           created_by: ctx.scope.userId,
         })
         .returningAll()
@@ -404,6 +407,7 @@ export class RuntimeService {
         allowedTools: row.allowed_tools,
         modelRoutes: row.model_routes,
         workerPoolId: row.worker_pool_id,
+        designRole: row.design_role,
       },
       'AgentCreated',
       { agentId: row.id, companyId },
@@ -486,6 +490,7 @@ export class RuntimeService {
         status: 'active' | 'paused' | 'retired';
         department_id: string | null;
         reports_to_agent_id: string | null;
+        design_role: 'creative_director' | 'product_designer' | 'none';
       }> = {};
       if (input.name !== undefined) changes.name = input.name;
       if (input.roleTitle !== undefined) changes.role_title = input.roleTitle;
@@ -504,6 +509,7 @@ export class RuntimeService {
       if (input.reportsToAgentId !== undefined)
         changes.reports_to_agent_id = input.reportsToAgentId;
       if (input.workerPoolId !== undefined) changes.worker_pool_id = input.workerPoolId;
+      if (input.designRole !== undefined) changes.design_role = input.designRole;
       let row: Selectable<AgentsTable> | undefined;
       try {
         row = await trx
@@ -922,6 +928,8 @@ export class RuntimeService {
           'forbidden',
           'Only the assigned reviewer can accept this task (WORK-002).',
         );
+      // DES-004/006: an implementation that deviates from the approved design waits for re-review.
+      if (to === 'accepted') await assertDesignAcceptance(trx, id);
       const row = await trx
         .updateTable('tasks')
         .set({ state: to })

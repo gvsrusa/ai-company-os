@@ -11,9 +11,24 @@ import {
   InvitationRedeem,
   InvitationRedeemed,
   Me,
+  Member,
   MemberList,
 } from './identity.js';
 import { Tenant, TenantCreate } from './tenants.js';
+import {
+  DesignImplReview,
+  DesignImplReviewCreate,
+  DesignImplReviewDecision,
+  DesignSystem,
+  DesignSystemCreate,
+  DesignSystemDetail,
+  DesignSystemList,
+  DesignSystemVersion,
+  DesignSystemVersionCreate,
+  MemberDesignRolesUpdate,
+  ProjectDesignSystem,
+  ProjectDesignSystemUpdate,
+} from './design-system.js';
 import {
   KnowledgeCreate,
   KnowledgeIngestFailureList,
@@ -302,6 +317,16 @@ export const API_ROUTES = [
   ['post', '/v1/design-briefs/:briefId/concepts'],
   ['post', '/v1/design-concepts/:conceptId/render'],
   ['post', '/v1/design-briefs/:briefId/reviews'],
+  ['post', '/v1/companies/:companyId/design-systems'],
+  ['get', '/v1/companies/:companyId/design-systems'],
+  ['get', '/v1/design-systems/:designSystemId'],
+  ['post', '/v1/design-systems/:designSystemId/versions'],
+  ['get', '/v1/projects/:projectId/design-system'],
+  ['put', '/v1/projects/:projectId/design-system'],
+  ['post', '/v1/design-briefs/:briefId/impl-reviews'],
+  ['get', '/v1/design-impl-reviews/:reviewId'],
+  ['post', '/v1/design-impl-reviews/:reviewId/decision'],
+  ['put', '/v1/tenants/:tenantId/members/:userId/design-roles'],
   ['post', '/webhooks/github/:connectionId'],
   ['post', '/v1/tenants/:tenantId/invitations'],
   ['get', '/v1/tenants/:tenantId/invitations'],
@@ -905,6 +930,55 @@ export function buildOpenApi(): OpenApiDocument {
             '409': problem('Approval rules not met (DES-004/007)'),
             '412': problem('Stale version'),
             '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/design-systems': {
+        post: tenantCreate({ companyId: Uuid }, DesignSystemCreate, DesignSystem),
+        get: tenantGet({ companyId: Uuid }, DesignSystemList),
+      },
+      '/v1/design-systems/{designSystemId}': {
+        get: tenantGet({ designSystemId: Uuid }, DesignSystemDetail),
+      },
+      '/v1/design-systems/{designSystemId}/versions': {
+        post: tenantCreate(
+          { designSystemId: Uuid },
+          DesignSystemVersionCreate,
+          DesignSystemVersion,
+        ),
+      },
+      '/v1/projects/{projectId}/design-system': {
+        get: tenantGet({ projectId: Uuid }, ProjectDesignSystem),
+        put: op({
+          requestParams: {
+            path: z.object({ projectId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(ProjectDesignSystemUpdate),
+          responses: {
+            '200': { description: 'Adopted version', headers: etag, ...json(ProjectDesignSystem) },
+            ...errors,
+            '412': problem('Stale version ("0" while no design system is adopted)'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/design-briefs/{briefId}/impl-reviews': {
+        post: tenantCreate({ briefId: Uuid }, DesignImplReviewCreate, DesignImplReview),
+      },
+      '/v1/design-impl-reviews/{reviewId}': {
+        get: tenantGet({ reviewId: Uuid }, DesignImplReview),
+      },
+      '/v1/design-impl-reviews/{reviewId}/decision': {
+        post: tenantIfMatch({ reviewId: Uuid }, DesignImplReviewDecision, DesignImplReview),
+      },
+      '/v1/tenants/{tenantId}/members/{userId}/design-roles': {
+        put: op({
+          requestParams: { path: z.object({ tenantId: Uuid, userId: Uuid }) },
+          requestBody: json(MemberDesignRolesUpdate),
+          responses: {
+            '200': { description: 'The member with their design roles', ...json(Member) },
+            ...errors,
           },
         }),
       },

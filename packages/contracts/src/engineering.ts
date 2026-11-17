@@ -11,6 +11,7 @@ import {
 import { DisplayName, Timestamp, Uuid, Version } from './common.js';
 import { Repository } from './catalog.js';
 import { AgentRun, Task } from './runtime.js';
+import { DesignImplReview } from './design-system.js';
 
 /** `env:NAME` secret reference; the value never enters the database or API responses (SEC-003). */
 export const SecretRef = z
@@ -315,6 +316,8 @@ export const DesignBriefCreate = z
     audience: z.string().trim().min(1).max(2000),
     journeys: z.array(z.string().trim().min(1).max(500)).min(1).max(20),
     acceptanceCriteria: z.array(z.string().trim().min(1).max(500)).min(1).max(20),
+    /** Share of differing pixels above which an implementation needs design re-review (DES-006). */
+    deviationThreshold: z.number().min(0).max(1).default(0.15),
   })
   .strict()
   .meta({ id: 'DesignBriefCreate' });
@@ -329,6 +332,10 @@ export const DesignBrief = z
     acceptanceCriteria: z.array(z.string()),
     status: z.enum(['exploring', 'approved']),
     approvedConceptId: Uuid.nullable(),
+    /** The project's adopted design system version when the brief was created (DES-005). */
+    designSystemVersionId: Uuid.nullable(),
+    deviationThreshold: z.number(),
+    createdBy: Uuid,
     version: Version,
     createdAt: Timestamp,
   })
@@ -365,6 +372,8 @@ export const DesignRender = z
     a11ySerious: z.number().int(),
     a11yViolations: z.array(A11yViolation),
     renderer: z.string(),
+    /** Design system version whose tokens were injected, if any (DES-005). */
+    designSystemVersionId: Uuid.nullable(),
     createdAt: Timestamp,
   })
   .strict()
@@ -405,7 +414,25 @@ export const DesignReview = z
   .strict()
   .meta({ id: 'DesignReview' });
 export const DesignBriefDetail = z
-  .object({ brief: DesignBrief, concepts: z.array(DesignConcept), reviews: z.array(DesignReview) })
+  .object({
+    brief: DesignBrief,
+    concepts: z.array(DesignConcept),
+    reviews: z.array(DesignReview),
+    implReviews: z.array(DesignImplReview),
+    /** Pull requests of tasks that implement this brief (DES-008), for implementation review. */
+    pullRequests: z.array(
+      z
+        .object({
+          id: Uuid,
+          number: z.number().int(),
+          url: z.string(),
+          state: z.string(),
+          taskId: Uuid,
+          taskTitle: z.string(),
+        })
+        .strict(),
+    ),
+  })
   .strict()
   .meta({ id: 'DesignBriefDetail' });
 

@@ -5,8 +5,14 @@ import { label, when } from '@/components/chrome';
 import { CreateCompanyForm } from '@/components/forms';
 import { ActionForm } from '@/components/action-form';
 import { inviteAction } from '@/app/people-actions';
+import { setDesignRolesAction } from '@/app/design-actions';
 import { api } from '@/server/api';
-import { canManageCompanies, loadTenant, must } from '@/server/data';
+import { canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
+
+const DESIGN_ROLE: Record<string, string> = {
+  creative_director: 'Creative director',
+  product_designer: 'Product designer',
+};
 
 export const dynamic = 'force-dynamic';
 
@@ -21,9 +27,10 @@ export default async function TenantPage({
   const { cursor } = await searchParams;
   const q = new URLSearchParams({ limit: '25' });
   if (cursor) q.set('cursor', cursor);
-  const [tenant, page] = await Promise.all([
+  const [tenant, page, people] = await Promise.all([
     loadTenant(tenantId),
     api(CompanyPage, `/v1/tenants/${encodeURIComponent(tenantId)}/companies?${q}`).then(must),
+    loadPeople(tenantId),
   ]);
   const manage = canManageCompanies(tenant.role);
   return (
@@ -84,6 +91,65 @@ export default async function TenantPage({
           <CreateCompanyForm tenantId={tenantId} idempotencyKey={randomUUID()} />
         </section>
       ) : null}
+      <section className="section" aria-labelledby="roles-h">
+        <h2 id="roles-h">Design roles</h2>
+        <p className="hint">
+          Product designers and creative directors submit design concepts; creative directors (and
+          owners and admins) approve designs and decide design re-reviews. Nobody approves their own
+          work.
+        </p>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Person</th>
+                <th scope="col">Organization role</th>
+                <th scope="col">Design roles</th>
+              </tr>
+            </thead>
+            <tbody>
+              {people.members.map((m) => (
+                <tr key={m.userId}>
+                  <td>{m.displayName}</td>
+                  <td>{label(m.role)}</td>
+                  <td>
+                    {m.designRoles.length
+                      ? m.designRoles.map((r) => DESIGN_ROLE[r]).join(', ')
+                      : 'None'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {manage && (
+          <ActionForm
+            id="design-roles"
+            action={setDesignRolesAction.bind(null, tenantId)}
+            submit="Save design roles"
+            pending="Saving…"
+            fields={[
+              {
+                kind: 'select',
+                name: 'userId',
+                label: 'Person',
+                options: people.members
+                  .filter((m) => m.state === 'active')
+                  .map((m) => ({ value: m.userId, label: m.displayName })),
+              },
+              {
+                kind: 'checkboxes',
+                name: 'roles',
+                label: 'Design roles (the selection replaces their current roles)',
+                options: [
+                  { value: 'product_designer', label: 'Product designer' },
+                  { value: 'creative_director', label: 'Creative director' },
+                ],
+              },
+            ]}
+          />
+        )}
+      </section>
       {manage && (
         <section className="section" aria-labelledby="invite-h">
           <h2 id="invite-h">Invite a person</h2>

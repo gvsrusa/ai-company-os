@@ -5,7 +5,7 @@ import AxeBuilder from '@axe-core/playwright';
  * M4 browser journey (exit gate: "reviewed design implemented in real code with reproducible PR
  * evidence"): GitHub connection and verified repository; two design concepts rendered with
  * accessibility checks; self-approval refused; a second person, invited through the product,
- * approves; an AI employee with a real local model works a coding task linked to the approved
+ * holding the creative director role approves; an AI employee with a real local model works a coding task linked to the approved
  * design in the sandbox; the task's evidence shows the run and any pull request it opened.
  * Needs GITHUB_TOKEN (in the API/worker environment), AICOS_DEMO_REPO, Docker and Ollama.
  */
@@ -69,6 +69,19 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   const inviteText = await invite.getByRole('status').innerText();
   const link = /http:\/\/localhost:3000\/join\?code=[A-Za-z0-9_%-]+/.exec(inviteText)?.[0];
   expect(link, 'invitation link shown once').toBeTruthy();
+
+  // DES-002: Alice designs (product designer); Carol will approve as creative director.
+  const setRoles = async (who: string, role: 'Product designer' | 'Creative director') => {
+    await page.goto(tenantUrl);
+    const roles = page.getByRole('region', { name: 'Design roles' });
+    await roles.getByLabel('Person').selectOption({ label: who });
+    await roles.getByLabel(role).check();
+    await roles.getByRole('button', { name: 'Save design roles' }).click();
+    await expect(roles.getByRole('status')).toContainText(
+      `${who} now holds: ${role.toLowerCase()}`,
+    );
+  };
+  await setRoles('Alice Alpha', 'Product designer');
 
   await page.getByLabel('Company name').fill('Acme');
   await page.getByLabel('URL name', { exact: true }).fill('acme');
@@ -159,6 +172,7 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   await carol.goto(link!);
   await carol.getByRole('button', { name: 'Join organization' }).click();
   await expect(carol).toHaveURL(tenantUrl);
+  await setRoles('Carol Alpha', 'Creative director');
   await carol.goto(briefUrl);
   const crev = carol.getByRole('region', { name: 'Review' });
   await crev.getByLabel('Concept').selectOption({ label: 'Workbench' });
