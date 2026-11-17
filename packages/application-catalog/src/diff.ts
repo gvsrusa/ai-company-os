@@ -1,3 +1,6 @@
+import { Analysis, depthExceeded, MAX_SCHEMA_DEPTH, sameResolved } from './analysis.js';
+import { isObj, own, resolveLocal, type Obj } from './json-pointer.js';
+
 /**
  * Conservative structural compatibility check between two OpenAPI 3.x contracts (LIF-006,
  * SAD §13.3). It flags changes that are known to break existing consumers, and reports
@@ -20,23 +23,11 @@ export interface DiffResult {
 }
 
 export const DIFF_RULES_VERSION = 'aicos-openapi-diff@1';
+type Ctx = { an: Analysis };
 const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'];
-type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** Resolves local `#/components/...` references; external refs are rejected at publish time. */
-function resolve(doc: Obj, node: unknown, seen = new Set<string>()): unknown {
-  if (!isObj(node) || typeof node.$ref !== 'string') return node;
-  const ref = node.$ref;
-  if (!ref.startsWith('#/') || seen.has(ref)) return undefined;
-  seen.add(ref);
-  let cur: unknown = doc;
-  for (const part of ref.slice(2).split('/')) {
-    if (!isObj(cur)) return undefined;
-    cur = cur[part.replace(/~1/g, '/').replace(/~0/g, '~')];
-  }
-  return resolve(doc, cur, seen);
-}
+/** Local references only; external refs are rejected at publish time. */
+const resolve = (doc: Obj, node: unknown): unknown => resolveLocal(doc, node);
 
 function operations(doc: Obj): Map<string, Obj> {
   const out = new Map<string, Obj>();
@@ -51,7 +42,7 @@ function operations(doc: Obj): Map<string, Obj> {
 }
 
 function typeOf(schema: Obj): string | undefined {
-  const t = schema.type;
+  const t = own(schema, 'type');
   return typeof t === 'string' ? t : Array.isArray(t) ? [...t].sort().join('|') : undefined;
 }
 
@@ -65,11 +56,52 @@ const COMPLEX = [
   'patternProperties',
 ];
 
+/** Composed constructs that differ (references expanded on both sides) are `unknown`. */
+function complexChanged(c: Ctx, docs: [Obj, Obj], base: Obj, cand: Obj): boolean | null {
+  if (!COMPLEX.some((k) => Object.hasOwn(base, k) || Object.hasOwn(cand, k))) return null;
+  return !sameResolved(docs, base, cand, c.an);
+}
+
+/** Resolves both sides and decides whether to compare them (budget, depth, already compared). */
+function enter(
+  c: Ctx,
+  mode: string,
+  docs: [Obj, Obj],
+  a: unknown,
+  b: unknown,
+  loc: string,
+  out: Finding[],
+  depth: number,
+): { base: unknown; cand: unknown } | null {
+  if (!c.an.step()) return null;
+  if (depth > MAX_SCHEMA_DEPTH) {
+    out.push(depthExceeded(loc));
+    return null;
+  }
+  const base = resolve(docs[0], a);
+  const cand = resolve(docs[1], b);
+  if (!c.an.firstVisit(mode, base, cand)) return null;
+  return { base, cand };
+}
+const propsOf = (s: Obj): Obj => {
+  const p = own(s, 'properties');
+  return isObj(p) ? p : {};
+};
+const requiredOf = (s: Obj): unknown[] => {
+  const r = own(s, 'required');
+  return Array.isArray(r) ? r : [];
+};
+const enumOf = (s: Obj): unknown[] | undefined => {
+  const e = own(s, 'enum');
+  return Array.isArray(e) ? e : undefined;
+};
+
 /**
  * Compares a schema the provider SENDS (response). Consumers break when fields they read
  * disappear or change type, or when enums gain values they may not handle.
  */
 function compareResponseSchema(
+  c: Ctx,
   doc: [Obj, Obj],
   a: unknown,
   b: unknown,
@@ -77,9 +109,11 @@ function compareResponseSchema(
   out: Finding[],
   depth = 0,
 ): void {
-  const base = resolve(doc[0], a);
-  const cand = resolve(doc[1], b);
-  if (!isObj(base) || depth > 12) return;
+  if (a === undefined) return;
+  const e = enter(c, 'response', doc, a, b, loc, out, depth);
+  if (!e) return;
+  const { base, cand } = e;
+  if (!isObj(base)) return;
   if (!isObj(cand)) {
     out.push({
       severity: 'breaking',
@@ -89,8 +123,9 @@ function compareResponseSchema(
     });
     return;
   }
-  if (COMPLEX.some((k) => k in base || k in cand)) {
-    if (JSON.stringify(base) !== JSON.stringify(cand))
+  const complex = complexChanged(c, doc, base, cand);
+  if (complex !== null) {
+    if (complex)
       out.push({
         severity: 'unknown',
         rule: 'complex-schema-changed',
@@ -109,10 +144,10 @@ function compareResponseSchema(
       location: loc,
       message: `Type changed from ${tb} to ${tc}.`,
     });
-  if (Array.isArray(base.enum) && Array.isArray(cand.enum)) {
-    const added = cand.enum.filter(
-      (v) => !(base.enum as unknown[]).some((x) => JSON.stringify(x) === JSON.stringify(v)),
-    );
+  const be = enumOf(base);
+  const ce = enumOf(cand);
+  if (be && ce) {
+    const added = ce.filter((v) => !be.some((x) => JSON.stringify(x) === JSON.stringify(v)));
     if (added.length)
       out.push({
         severity: 'potentially_breaking',
@@ -121,10 +156,10 @@ function compareResponseSchema(
         message: `New enum values ${JSON.stringify(added)} may not be handled by consumers.`,
       });
   }
-  const bp = isObj(base.properties) ? base.properties : {};
-  const cp = isObj(cand.properties) ? cand.properties : {};
-  for (const [name, ps] of Object.entries(bp)) {
-    if (!(name in cp)) {
+  const bp = propsOf(base);
+  const cp = propsOf(cand);
+  for (const name of Object.keys(bp)) {
+    if (!Object.hasOwn(cp, name)) {
       out.push({
         severity: 'breaking',
         rule: 'response-property-removed',
@@ -133,25 +168,35 @@ function compareResponseSchema(
       });
       continue;
     }
-    compareResponseSchema(doc, ps, cp[name], `${loc}.${name}`, out, depth + 1);
+    compareResponseSchema(c, doc, bp[name], cp[name], `${loc}.${name}`, out, depth + 1);
   }
-  const breq = new Set(Array.isArray(base.required) ? base.required : []);
-  for (const r of breq) {
-    if (!(Array.isArray(cand.required) ? cand.required : []).includes(r) && r in cp) {
+  const creq = requiredOf(cand);
+  for (const r of new Set(requiredOf(base))) {
+    if (typeof r !== 'string' || creq.includes(r)) continue;
+    // Removed properties are reported above; a required name without a schema is a guarantee too.
+    if (Object.hasOwn(cp, r) || !Object.hasOwn(bp, r))
       out.push({
         severity: 'breaking',
         rule: 'response-property-optional',
-        location: `${loc}.${String(r)}`,
-        message: `Response property "${String(r)}" is no longer guaranteed to be present.`,
+        location: `${loc}.${r}`,
+        message: `Response property "${r}" is no longer guaranteed to be present.`,
       });
-    }
   }
-  if (tb === 'array' && isObj(base.items))
-    compareResponseSchema(doc, base.items, cand.items, `${loc}[]`, out, depth + 1);
+  if (tb === 'array' && isObj(own(base, 'items')))
+    compareResponseSchema(
+      c,
+      doc,
+      own(base, 'items'),
+      own(cand, 'items'),
+      `${loc}[]`,
+      out,
+      depth + 1,
+    );
 }
 
 /** Compares a schema the provider RECEIVES (request). Consumers break when new things become required or types narrow. */
 function compareRequestSchema(
+  c: Ctx,
   doc: [Obj, Obj],
   a: unknown,
   b: unknown,
@@ -159,11 +204,13 @@ function compareRequestSchema(
   out: Finding[],
   depth = 0,
 ): void {
-  const base = resolve(doc[0], a);
-  const cand = resolve(doc[1], b);
-  if (!isObj(cand) || depth > 12) return;
+  if (b === undefined) return;
+  const e = enter(c, 'request', doc, a, b, loc, out, depth);
+  if (!e) return;
+  const { base, cand } = e;
+  if (!isObj(cand)) return;
   if (!isObj(base)) {
-    if (Array.isArray(cand.required) && cand.required.length)
+    if (requiredOf(cand).length)
       out.push({
         severity: 'breaking',
         rule: 'request-body-required-added',
@@ -172,8 +219,9 @@ function compareRequestSchema(
       });
     return;
   }
-  if (COMPLEX.some((k) => k in base || k in cand)) {
-    if (JSON.stringify(base) !== JSON.stringify(cand))
+  const complex = complexChanged(c, doc, base, cand);
+  if (complex !== null) {
+    if (complex)
       out.push({
         severity: 'unknown',
         rule: 'complex-schema-changed',
@@ -192,10 +240,10 @@ function compareRequestSchema(
       location: loc,
       message: `Type changed from ${tb} to ${tc}.`,
     });
-  if (Array.isArray(base.enum) && Array.isArray(cand.enum)) {
-    const removed = base.enum.filter(
-      (v) => !(cand.enum as unknown[]).some((x) => JSON.stringify(x) === JSON.stringify(v)),
-    );
+  const be = enumOf(base);
+  const ce = enumOf(cand);
+  if (be && ce) {
+    const removed = be.filter((v) => !ce.some((x) => JSON.stringify(x) === JSON.stringify(v)));
     if (removed.length)
       out.push({
         severity: 'breaking',
@@ -204,8 +252,8 @@ function compareRequestSchema(
         message: `Accepted values ${JSON.stringify(removed)} were removed.`,
       });
   }
-  const breq = new Set(Array.isArray(base.required) ? base.required : []);
-  for (const r of Array.isArray(cand.required) ? cand.required : []) {
+  const breq = new Set(requiredOf(base));
+  for (const r of requiredOf(cand)) {
     if (!breq.has(r))
       out.push({
         severity: 'breaking',
@@ -214,10 +262,11 @@ function compareRequestSchema(
         message: `Request property "${String(r)}" is now required.`,
       });
   }
-  const bp = isObj(base.properties) ? base.properties : {};
-  const cp = isObj(cand.properties) ? cand.properties : {};
-  for (const [name, ps] of Object.entries(cp))
-    if (name in bp) compareRequestSchema(doc, bp[name], ps, `${loc}.${name}`, out, depth + 1);
+  const bp = propsOf(base);
+  const cp = propsOf(cand);
+  for (const name of Object.keys(cp))
+    if (Object.hasOwn(bp, name))
+      compareRequestSchema(c, doc, bp[name], cp[name], `${loc}.${name}`, out, depth + 1);
 }
 
 function params(doc: Obj, op: Obj): Map<string, Obj> {
@@ -236,8 +285,8 @@ function params(doc: Obj, op: Obj): Map<string, Obj> {
 const jsonSchemaOf = (doc: Obj, holder: unknown): unknown => {
   const h = resolve(doc, holder);
   if (!isObj(h) || !isObj(h.content)) return undefined;
-  const media = h.content['application/json'] ?? Object.values(h.content)[0];
-  return isObj(media) ? media.schema : undefined;
+  const media = own(h.content, 'application/json') ?? Object.values(h.content)[0];
+  return isObj(media) ? own(media, 'schema') : undefined;
 };
 
 export function diffContracts(baseline: unknown, candidate: unknown): DiffResult {
@@ -257,6 +306,7 @@ export function diffContracts(baseline: unknown, candidate: unknown): DiffResult
     };
   }
   const docs: [Obj, Obj] = [baseline, candidate];
+  const c: Ctx = { an: new Analysis() };
   const bo = operations(baseline);
   const co = operations(candidate);
   for (const [key, bop] of bo) {
@@ -270,6 +320,8 @@ export function diffContracts(baseline: unknown, candidate: unknown): DiffResult
       });
       continue;
     }
+    // Findings are located per operation, so shared schemas are compared for each one.
+    c.an.scope();
     // Parameters
     const bpar = params(baseline, bop);
     const cpar = params(candidate, cop);
@@ -289,7 +341,15 @@ export function diffContracts(baseline: unknown, candidate: unknown): DiffResult
           location: `${key} ${k}`,
           message: `Parameter ${k} became required.`,
         });
-      if (bp) compareRequestSchema(docs, bp.schema, cp.schema, `${key} ${k}`, findings);
+      if (bp)
+        compareRequestSchema(
+          c,
+          docs,
+          own(bp, 'schema'),
+          own(cp, 'schema'),
+          `${key} ${k}`,
+          findings,
+        );
     }
     for (const k of bpar.keys())
       if (!cpar.has(k) && k.startsWith('path:'))
@@ -301,6 +361,7 @@ export function diffContracts(baseline: unknown, candidate: unknown): DiffResult
         });
     // Request body
     compareRequestSchema(
+      c,
       docs,
       jsonSchemaOf(baseline, bop.requestBody),
       jsonSchemaOf(candidate, cop.requestBody),
@@ -311,7 +372,7 @@ export function diffContracts(baseline: unknown, candidate: unknown): DiffResult
     const br = isObj(bop.responses) ? bop.responses : {};
     const cr = isObj(cop.responses) ? cop.responses : {};
     for (const [status, bres] of Object.entries(br)) {
-      if (!(status in cr)) {
+      if (!Object.hasOwn(cr, status)) {
         if (/^2/.test(status))
           findings.push({
             severity: 'breaking',
@@ -322,6 +383,7 @@ export function diffContracts(baseline: unknown, candidate: unknown): DiffResult
         continue;
       }
       compareResponseSchema(
+        c,
         docs,
         jsonSchemaOf(baseline, bres),
         jsonSchemaOf(candidate, cr[status]),
@@ -338,6 +400,7 @@ export function diffContracts(baseline: unknown, candidate: unknown): DiffResult
         location: key,
         message: `Operation ${key} was added.`,
       });
+  c.an.limits(findings);
 
   const has = (s: Finding['severity']) => findings.some((f) => f.severity === s);
   const compatibility: Compatibility = has('breaking')

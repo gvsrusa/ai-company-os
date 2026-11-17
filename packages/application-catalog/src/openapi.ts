@@ -1,4 +1,5 @@
 import { validate } from '@readme/openapi-parser';
+import { exceedsNesting, externalRefs, MAX_NESTING } from './json-pointer.js';
 
 export interface ContractOperation {
   method: string;
@@ -14,18 +15,6 @@ export type ContractCheck =
 const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'] as const;
 const MAX_OPERATIONS = 2000;
 
-/** Collects every non-local `$ref`. Snapshots must be self-contained (no network/file fetches). */
-function externalRefs(node: unknown, path = '#', out: string[] = []): string[] {
-  if (Array.isArray(node)) node.forEach((v, i) => externalRefs(v, `${path}/${i}`, out));
-  else if (node && typeof node === 'object') {
-    for (const [k, v] of Object.entries(node)) {
-      if (k === '$ref' && typeof v === 'string' && !v.startsWith('#')) out.push(`${path}: ${v}`);
-      else externalRefs(v, `${path}/${k}`, out);
-    }
-  }
-  return out;
-}
-
 /**
  * Validates an OpenAPI 3.0/3.1 document as a publishable contract (LIF-004). External `$ref`s are
  * rejected outright: resolving them would fetch attacker-chosen URLs (SSRF) and make the
@@ -38,17 +27,27 @@ export async function validateOpenApi(doc: unknown): Promise<ContractCheck> {
   if (typeof d.openapi !== 'string' || !/^3\.(0|1)\.\d+$/.test(d.openapi)) {
     return { ok: false, errors: ['only OpenAPI 3.0.x and 3.1.x documents are supported'] };
   }
+  if (exceedsNesting(doc))
+    return { ok: false, errors: [`contract is nested deeper than ${MAX_NESTING} levels`] };
   const ext = externalRefs(doc);
   if (ext.length)
     return { ok: false, errors: ext.slice(0, 10).map((r) => `external $ref not allowed (${r})`) };
 
-  const result = await validate(
-    structuredClone(doc) as never,
-    {
-      resolve: { external: false },
-      validate: { errors: { colorize: false } },
-    } as never,
-  );
+  let result: { valid: boolean; errors?: { message: string }[] };
+  try {
+    result = await validate(
+      structuredClone(doc) as never,
+      {
+        resolve: { external: false },
+        validate: { errors: { colorize: false } },
+      } as never,
+    );
+  } catch (e) {
+    // Untrusted input must never surface as a server error (stack exhaustion, malformed URIs).
+    if (e instanceof RangeError || e instanceof URIError)
+      return { ok: false, errors: [`contract could not be analysed: ${e.message.slice(0, 200)}`] };
+    throw e;
+  }
   if (!result.valid) {
     const errors = (result.errors ?? []).map((e: { message: string }) => e.message).slice(0, 20);
     return { ok: false, errors: errors.length ? errors : ['invalid OpenAPI document'] };

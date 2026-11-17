@@ -95,6 +95,21 @@ Conservative rules from the consumer's perspective (`packages/application-catalo
   (ADR-0026) and change proposals use the interface's protocol: breaking and unknown event changes
   need an approved proposal exactly as API changes do.
 
+### 4a. Bounded analysis of untrusted contracts (both diff rule sets)
+
+- Contracts are nested at most 64 levels (checked iteratively before any recursive walk); deeper
+  documents, and malformed `$ref` encodings, are validation errors, never server errors.
+- A diff compares each (baseline node, candidate node) pair once per operation (self-referencing
+  `$ref`s cannot expand exponentially) and spends at most 10,000 comparisons; beyond that it adds an
+  `unknown` finding `analysis-budget-exceeded`. Schemas nested past 32 levels add
+  `analysis-depth-exceeded` (`unknown`). Neither is ever reported as compatible.
+- Composed constructs are compared with references expanded on both sides, so a changed `$ref`
+  target is a change. Property names are own properties only (`toString`, `__proto__` are names).
+- A required name without a property schema that stops being required is breaking for readers.
+- Unnamed inline messages are keyed by a digest of their content, never by position: reordering is
+  not a change; changing an unnamed message reads as removed + added (conservative).
+- Proposals and simulations validate the candidate before their transaction opens.
+
 ### 5. Environment-specific dependency graphs
 
 - `GET /v1/assets/:type/:id/graph?environment=development|staging|production`. In an environment

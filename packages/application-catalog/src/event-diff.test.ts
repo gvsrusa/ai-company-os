@@ -281,3 +281,100 @@ describe('event schema diff aicos-event-diff@1 (LIF-011)', () => {
     expect(diffForProtocol('openapi', {}, {}).rulesVersion).toBe('aicos-openapi-diff@1');
   });
 });
+
+describe('hostile and edge-case schemas (fix round 1)', () => {
+  const D = 'https://json-schema.org/draft/2020-12/schema';
+  const ev = (extra: Record<string, unknown>) => ({
+    $schema: D,
+    title: 'e.x',
+    type: 'object',
+    ...extra,
+  });
+
+  it('self-referencing schemas are compared once per pair, not expanded exponentially', () => {
+    const props: Record<string, unknown> = {};
+    for (let i = 0; i < 30; i++) props[`p${i}`] = { $ref: '#' };
+    const base = ev({ properties: props });
+    const cand = ev({ properties: { ...props, p29: { type: 'string' } } });
+    const t = Date.now();
+    const r = diffEventSchemas(base, cand);
+    expect(Date.now() - t).toBeLessThan(1000);
+    expect(r.compatibility).toBe('breaking');
+    expect(r.findings[0]).toMatchObject({ location: 'EVENT e.x payload.p29' });
+    expect(diffEventSchemas(base, structuredClone(base)).compatibility).toBe('compatible');
+  });
+
+  it('a work budget turns an oversized comparison into unknown', () => {
+    const props: Record<string, unknown> = {};
+    for (let i = 0; i < 6000; i++)
+      props[`p${i}`] = { type: 'object', properties: { x: { type: 'string' } } };
+    const r = diffEventSchemas(
+      ev({ properties: props }),
+      ev({ properties: structuredClone(props) }),
+    );
+    expect(r.compatibility).toBe('unknown');
+    expect(r.findings.map((f) => f.rule)).toEqual(['analysis-budget-exceeded']);
+  });
+
+  it('a composed schema whose $ref target changed is unknown, not compatible', () => {
+    const doc = (t: string) =>
+      ev({
+        properties: { a: { oneOf: [{ $ref: '#/$defs/A' }] } },
+        $defs: { A: { type: 'object', properties: { x: { type: t } } } },
+      });
+    expect(diffEventSchemas(doc('string'), doc('integer')).compatibility).toBe('unknown');
+    expect(diffEventSchemas(doc('string'), doc('string')).compatibility).toBe('compatible');
+  });
+
+  it('schemas nested past the analysis depth are unknown, never compatible', () => {
+    let b: Record<string, unknown> = { type: 'string' };
+    let c: Record<string, unknown> = { type: 'string' };
+    for (let i = 0; i < 40; i++) {
+      b = { type: 'object', properties: { n: b } };
+      c = { type: 'object', properties: { n: c } };
+    }
+    const r = diffEventSchemas(ev(b), ev(c));
+    expect(r.compatibility).toBe('unknown');
+    expect(r.findings.map((f) => f.rule)).toEqual(['analysis-depth-exceeded']);
+  });
+
+  it('prototype names are ordinary field names', () => {
+    for (const name of ['toString', 'constructor', '__proto__']) {
+      const base = JSON.parse(
+        JSON.stringify(ev({ properties: { a: { type: 'string' } } })).replace(
+          '"properties":{',
+          `"properties":{"${name}":{"type":"string"},`,
+        ),
+      );
+      const r = diffEventSchemas(base, ev({ properties: { a: { type: 'string' } } }));
+      expect(r.findings.map((f) => [f.rule, f.location])).toEqual([
+        ['event-field-removed', `EVENT e.x payload.${name}`],
+      ]);
+      // A field named like a prototype member is new, not "already there".
+      const added = diffEventSchemas(ev({ properties: { a: { type: 'string' } } }), base);
+      expect(added.findings.map((f) => f.rule)).toEqual(['event-field-added']);
+    }
+  });
+
+  it('dropping a required name that has no property schema is breaking for readers', () => {
+    const r = diffEventSchemas(ev({ required: ['x'] }), ev({}));
+    expect(r.findings.map((f) => [f.rule, f.location])).toEqual([
+      ['event-field-optional', 'EVENT e.x payload.x'],
+    ]);
+  });
+
+  it('unnamed inline messages are keyed by content, not position', () => {
+    const doc = (order: number[]) => {
+      const d = asyncApi2() as unknown as {
+        channels: Record<string, { publish?: { message: { oneOf: unknown[] } } }>;
+      };
+      const msgs = [
+        { payload: { type: 'object', properties: { a: { type: 'string' } } } },
+        { payload: { type: 'object', properties: { b: { type: 'string' } } } },
+      ];
+      d.channels['payments.requested']!.publish!.message = { oneOf: order.map((i) => msgs[i]) };
+      return d;
+    };
+    expect(diffAsyncApi(doc([0, 1]), doc([1, 0])).compatibility).toBe('compatible');
+  });
+});

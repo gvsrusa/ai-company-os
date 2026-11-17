@@ -1,5 +1,15 @@
 import { z } from 'zod';
-import { danglingRefs, externalRefs, isObj, resolveLocal, type Obj } from './json-pointer.js';
+import {
+  danglingRefs,
+  exceedsNesting,
+  externalRefs,
+  isObj,
+  MAX_NESTING,
+  own,
+  resolveLocal,
+  type Obj,
+} from './json-pointer.js';
+import { contractDigest } from './digest.js';
 import { validateOpenApi, type ContractOperation } from './openapi.js';
 
 /**
@@ -299,12 +309,19 @@ export interface EventOperation {
 }
 
 const refName = (ref: string) => ref.slice(ref.lastIndexOf('/') + 1);
-const messageName = (m: unknown, ref: string | null, index: number) => {
+/**
+ * A message's stable name: `name`, `messageId`, the reference it came from, or — for an unnamed
+ * inline message — a digest of its content. Position is never used, so reordering `oneOf` is not
+ * a change; an unnamed message whose content changes reads as removed + added (conservative).
+ */
+const messageName = (m: unknown, ref: string | null) => {
   if (isObj(m)) {
-    if (typeof m.name === 'string' && m.name) return m.name;
-    if (typeof m.messageId === 'string' && m.messageId) return m.messageId;
+    const name = own(m, 'name');
+    const id = own(m, 'messageId');
+    if (typeof name === 'string' && name) return name;
+    if (typeof id === 'string' && id) return id;
   }
-  return ref ? refName(ref) : `message${index}`;
+  return ref ? refName(ref) : `unnamed-${contractDigest(m ?? null).slice(7, 19)}`;
 };
 const payloadOf = (doc: Obj, m: unknown): unknown => {
   const msg = resolveLocal(doc, m);
@@ -365,8 +382,8 @@ export function eventOperations(doc: unknown): EventOperation[] {
           name,
           str(op.operationId),
           str(op.summary),
-          list.map((m, i) => ({
-            name: messageName(resolveLocal(doc, m.node), m.ref, i),
+          list.map((m) => ({
+            name: messageName(resolveLocal(doc, m.node), m.ref),
             payload: payloadOf(doc, m.node),
           })),
         );
@@ -391,8 +408,8 @@ export function eventOperations(doc: unknown): EventOperation[] {
         address ?? refName(channelRef),
         id,
         str(op.summary) ?? str(op.title),
-        refs.map((ref, i) => ({
-          name: messageName(resolveLocal(doc, { $ref: ref }), ref, i),
+        refs.map((ref) => ({
+          name: messageName(resolveLocal(doc, { $ref: ref }), ref),
           payload: payloadOf(doc, { $ref: ref }),
         })),
       );
@@ -494,19 +511,31 @@ export async function validateContract(
       : r;
   }
   if (!isObj(doc)) return { ok: false, errors: ['contract must be a JSON object'] };
-  const ext = externalRefs(doc);
-  if (ext.length)
-    return { ok: false, errors: ext.slice(0, 10).map((r) => `external $ref not allowed (${r})`) };
-  const dangling = danglingRefs(doc);
-  if (dangling.length)
-    return {
-      ok: false,
-      errors: dangling.slice(0, 10).map((r) => `$ref does not resolve in the document (${r})`),
-    };
-  const r = protocol === 'asyncapi' ? validateAsyncApi(doc) : validateEventSchema(doc);
-  if (r.ok && r.operations.length > MAX_OPERATIONS)
-    return { ok: false, errors: [`too many operations (max ${MAX_OPERATIONS})`] };
-  return r;
+  if (exceedsNesting(doc))
+    return { ok: false, errors: [`contract is nested deeper than ${MAX_NESTING} levels`] };
+  try {
+    const ext = externalRefs(doc);
+    if (ext.length)
+      return {
+        ok: false,
+        errors: ext.slice(0, 10).map((r) => `external $ref not allowed (${r})`),
+      };
+    const dangling = danglingRefs(doc);
+    if (dangling.length)
+      return {
+        ok: false,
+        errors: dangling.slice(0, 10).map((r) => `$ref does not resolve in the document (${r})`),
+      };
+    const r = protocol === 'asyncapi' ? validateAsyncApi(doc) : validateEventSchema(doc);
+    if (r.ok && r.operations.length > MAX_OPERATIONS)
+      return { ok: false, errors: [`too many operations (max ${MAX_OPERATIONS})`] };
+    return r;
+  } catch (e) {
+    // Untrusted input must never surface as a server error (stack exhaustion, malformed URIs).
+    if (e instanceof RangeError || e instanceof URIError)
+      return { ok: false, errors: [`contract could not be analysed: ${e.message.slice(0, 200)}`] };
+    throw e;
+  }
 }
 
 /** What a protocol's contract is called in messages to people. */

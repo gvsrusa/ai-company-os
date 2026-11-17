@@ -159,3 +159,25 @@ describe('OpenAPI through validateContract', () => {
     expect((await errorsOf('openapi', asyncApi3()))[0]).toMatch(/OpenAPI 3\.0\.x and 3\.1\.x/);
   });
 });
+
+describe('untrusted documents never throw (fix round 1)', () => {
+  const D = 'https://json-schema.org/draft/2020-12/schema';
+  it('a malformed percent-encoded $ref is a validation error', async () => {
+    const r = await validateContract('json_schema_event', {
+      $schema: D,
+      title: 'e.x',
+      properties: { a: { $ref: '#/%ZZ' } },
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.errors[0]).toMatch(/does not resolve/);
+  });
+  it('deep nesting is refused before any recursive walk, for every protocol', async () => {
+    let d: Record<string, unknown> = {};
+    for (let i = 0; i < 20_000; i++) d = { properties: { a: d } };
+    for (const p of ['json_schema_event', 'asyncapi', 'openapi'] as const) {
+      const r = await validateContract(p, { $schema: D, title: 'e.x', openapi: '3.1.0', ...d });
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.errors[0]).toMatch(/nested deeper than 64 levels/);
+    }
+  });
+});

@@ -23,7 +23,6 @@ import {
   withTenantTx,
   type ChangeProposalsTable,
   type DB as Schema,
-  type InterfacesTable,
   type TenantScope,
 } from '@aicos/database';
 import { DB } from '../tokens.js';
@@ -46,8 +45,9 @@ export function consumersByEnvironment(
 ): In<typeof EnvironmentConsumers>[] {
   const out = new Map<string, In<typeof EnvironmentConsumers>>();
   for (const c of consumers) {
+    // dependency_edges.environment is CHECK-constrained to these three values.
     const e = out.get(c.environment) ?? {
-      environment: c.environment,
+      environment: c.environment as In<typeof EnvironmentConsumers>['environment'],
       consumerApplicationIds: [],
       edgeIds: [],
     };
@@ -126,16 +126,27 @@ export class ImpactService {
     };
   }
 
-  /** Validates a candidate under the interface's protocol (ADR-0044). */
-  private async validated(iface: Selectable<InterfacesTable>, contract: unknown) {
-    const check = await validateContract(iface.protocol, contract);
+  /**
+   * Validates a candidate under the interface's protocol (ADR-0044) before any long transaction:
+   * one short read of the (immutable) protocol, then the CPU-bound validation with no database
+   * connection held. Callers run this before `propose`/`simulate` open their transaction.
+   */
+  async precheck(scope: TenantScope, interfaceId: string, contract: unknown): Promise<void> {
+    const row = await withTenantTx(this.db, scope, (trx) =>
+      trx
+        .selectFrom('interfaces')
+        .select('protocol')
+        .where('id', '=', interfaceId)
+        .executeTakeFirst(),
+    );
+    if (!row) throw notFound();
+    const check = await validateContract(row.protocol, contract);
     if (!check.ok)
       throw new DomainError(
         'validation_failed',
-        `The candidate is not a valid, self-contained ${PROTOCOL_LABEL[iface.protocol]}.`,
+        `The candidate is not a valid, self-contained ${PROTOCOL_LABEL[row.protocol]}.`,
         { errors: check.errors.map((message) => ({ path: 'contract', message })) },
       );
-    return check;
   }
 
   /**
@@ -149,7 +160,6 @@ export class ImpactService {
       .where('id', '=', interfaceId)
       .executeTakeFirst();
     if (!iface) throw notFound();
-    await this.validated(iface, contract);
     const baseline = await trx
       .selectFrom('interface_versions')
       .selectAll()
@@ -197,6 +207,8 @@ export class ImpactService {
     input: In<typeof ChangeProposalCreate>,
     outer?: Trx,
   ) {
+    // The controller prechecks before opening its idempotent transaction; direct callers here.
+    if (!outer) await this.precheck(ctx.scope, interfaceId, input.contract);
     const run = async (trx: Trx) => {
       const { iface, baseline, diff, edges, indirect, requiredChecks } = await this.analyse(
         trx,
@@ -319,6 +331,7 @@ export class ImpactService {
     interfaceId: string,
     input: In<typeof ChangeSimulationRequest>,
   ): Promise<In<typeof ChangeSimulation>> {
+    await this.precheck(scope, interfaceId, input.contract);
     return withTenantTx(this.db, scope, async (trx) => {
       await sql`SET TRANSACTION READ ONLY`.execute(trx);
       const { iface, baseline, diff, edges, indirect, requiredChecks } = await this.analyse(
@@ -349,7 +362,7 @@ export class ImpactService {
               {
                 grantId: g.id,
                 consumerApplicationId: g.consumer_application_id,
-                environment: g.environment,
+                environment: g.environment as In<typeof EnvironmentConsumers>['environment'],
                 status: g.status as 'requested' | 'approved',
                 operations: g.operations,
                 affectedOperations: ops,

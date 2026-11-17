@@ -1,5 +1,6 @@
 import { diffContracts, type Compatibility, type DiffResult, type Finding } from './diff.js';
-import { isObj, resolveLocal, type Obj } from './json-pointer.js';
+import { Analysis, depthExceeded, MAX_SCHEMA_DEPTH, sameResolved } from './analysis.js';
+import { isObj, own, resolveLocal, type Obj } from './json-pointer.js';
 import { eventOperations, type EventOperation, type InterfaceProtocol } from './protocols.js';
 
 /**
@@ -16,7 +17,7 @@ import { eventOperations, type EventOperation, type InterfaceProtocol } from './
 export const EVENT_DIFF_RULES_VERSION = 'aicos-event-diff@1';
 
 const typeOf = (s: Obj): string | undefined => {
-  const t = s.type;
+  const t = own(s, 'type');
   return typeof t === 'string' ? t : Array.isArray(t) ? [...t].sort().join('|') : undefined;
 };
 /** Keywords whose effect these rules do not model. */
@@ -43,12 +44,25 @@ const UNMODELLED = [
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 /** `enum` and `const` both restrict the allowed values; undefined means unrestricted. */
 const allowed = (s: Obj): unknown[] | undefined =>
-  Array.isArray(s.enum) ? s.enum : 'const' in s ? [s.const] : undefined;
+  Array.isArray(own(s, 'enum'))
+    ? (own(s, 'enum') as unknown[])
+    : Object.hasOwn(s, 'const')
+      ? [s.const]
+      : undefined;
+const props = (s: Obj): Obj => {
+  const p = own(s, 'properties');
+  return isObj(p) ? p : {};
+};
+const req = (s: Obj): unknown[] => {
+  const r = own(s, 'required');
+  return Array.isArray(r) ? r : [];
+};
+type Ctx = { docs: [Obj, Obj]; an: Analysis; out: Finding[] };
 
-function unmodelled(base: unknown, cand: unknown, loc: string, out: Finding[]): boolean {
+function unmodelled(c: Ctx, base: unknown, cand: unknown, loc: string): boolean {
   if (typeof base === 'boolean' || typeof cand === 'boolean') {
     if (!same(base, cand))
-      out.push({
+      c.out.push({
         severity: 'unknown',
         rule: 'event-boolean-schema-changed',
         location: loc,
@@ -57,11 +71,17 @@ function unmodelled(base: unknown, cand: unknown, loc: string, out: Finding[]): 
     return true;
   }
   if (!isObj(base) || !isObj(cand)) return false;
-  const composed = UNMODELLED.some((k) => k in base || k in cand);
-  const extra = !same(base.additionalProperties, cand.additionalProperties);
+  const composed = UNMODELLED.some((k) => Object.hasOwn(base, k) || Object.hasOwn(cand, k));
+  const extra = !sameResolved(
+    c.docs,
+    own(base, 'additionalProperties'),
+    own(cand, 'additionalProperties'),
+    c.an,
+  );
   if (composed || extra) {
-    if (!same(base, cand))
-      out.push({
+    // References are expanded on both sides: a changed `$ref` target is a change.
+    if (!sameResolved(c.docs, base, cand, c.an))
+      c.out.push({
         severity: 'unknown',
         rule: 'event-composed-schema-changed',
         location: loc,
@@ -73,20 +93,35 @@ function unmodelled(base: unknown, cand: unknown, loc: string, out: Finding[]): 
   return false;
 }
 
-/** A payload the provider SENDS: consumers read it. */
-function compareRead(
-  docs: [Obj, Obj],
+/** Resolves both sides and decides whether to compare them (budget, depth, already compared). */
+function enter(
+  c: Ctx,
+  mode: string,
   a: unknown,
   b: unknown,
   loc: string,
-  out: Finding[],
-  depth = 0,
-): void {
-  const base = resolveLocal(docs[0], a);
-  const cand = resolveLocal(docs[1], b);
-  if (base === undefined || depth > 12) return;
+  depth: number,
+): { base: unknown; cand: unknown } | null {
+  if (!c.an.step()) return null;
+  if (depth > MAX_SCHEMA_DEPTH) {
+    c.out.push(depthExceeded(loc));
+    return null;
+  }
+  const base = resolveLocal(c.docs[0], a);
+  const cand = resolveLocal(c.docs[1], b);
+  if (!c.an.firstVisit(mode, base, cand)) return null;
+  return { base, cand };
+}
+
+/** A payload the provider SENDS: consumers read it. */
+function compareRead(c: Ctx, a: unknown, b: unknown, loc: string, depth = 0): void {
+  if (a === undefined) return;
+  const e = enter(c, 'read', a, b, loc, depth);
+  if (!e) return;
+  const { base, cand } = e;
+  if (base === undefined) return;
   if (cand === undefined) {
-    out.push({
+    c.out.push({
       severity: 'breaking',
       rule: 'event-payload-removed',
       location: loc,
@@ -94,18 +129,18 @@ function compareRead(
     });
     return;
   }
-  if (unmodelled(base, cand, loc, out) || !isObj(base) || !isObj(cand)) return;
+  if (unmodelled(c, base, cand, loc) || !isObj(base) || !isObj(cand)) return;
   const tb = typeOf(base);
   const tc = typeOf(cand);
   if (tb && tc && tb !== tc)
-    out.push({
+    c.out.push({
       severity: 'breaking',
       rule: 'event-field-type-changed',
       location: loc,
       message: `Type changed from ${tb} to ${tc}.`,
     });
   else if (tb && !tc)
-    out.push({
+    c.out.push({
       severity: 'potentially_breaking',
       rule: 'event-type-unconstrained',
       location: loc,
@@ -114,7 +149,7 @@ function compareRead(
   const ba = allowed(base);
   const ca = allowed(cand);
   if (ba && !ca)
-    out.push({
+    c.out.push({
       severity: 'potentially_breaking',
       rule: 'event-enum-widened',
       location: loc,
@@ -124,20 +159,20 @@ function compareRead(
   else if (ba && ca) {
     const added = ca.filter((v) => !ba.some((x) => same(x, v)));
     if (added.length)
-      out.push({
+      c.out.push({
         severity: 'potentially_breaking',
         rule: 'event-enum-widened',
         location: loc,
         message: `New values ${JSON.stringify(added)} may not be handled by consumers.`,
       });
   }
-  const bp = isObj(base.properties) ? base.properties : {};
-  const cp = isObj(cand.properties) ? cand.properties : {};
-  const breq = Array.isArray(base.required) ? base.required : [];
-  const creq = Array.isArray(cand.required) ? cand.required : [];
-  for (const [name, ps] of Object.entries(bp)) {
-    if (!(name in cp)) {
-      out.push({
+  const bp = props(base);
+  const cp = props(cand);
+  const breq = req(base);
+  const creq = req(cand);
+  for (const name of Object.keys(bp)) {
+    if (!Object.hasOwn(cp, name)) {
+      c.out.push({
         severity: 'breaking',
         rule: 'event-field-removed',
         location: `${loc}.${name}`,
@@ -146,17 +181,26 @@ function compareRead(
       continue;
     }
     if (breq.includes(name) && !creq.includes(name))
-      out.push({
+      c.out.push({
         severity: 'breaking',
         rule: 'event-field-optional',
         location: `${loc}.${name}`,
         message: `Field "${name}" is no longer guaranteed to be present.`,
       });
-    compareRead(docs, ps, cp[name], `${loc}.${name}`, out, depth + 1);
+    compareRead(c, bp[name], cp[name], `${loc}.${name}`, depth + 1);
   }
+  // A required name without a property schema is still a guarantee consumers may rely on.
+  for (const r of breq)
+    if (typeof r === 'string' && !Object.hasOwn(bp, r) && !creq.includes(r))
+      c.out.push({
+        severity: 'breaking',
+        rule: 'event-field-optional',
+        location: `${loc}.${r}`,
+        message: `Field "${r}" is no longer guaranteed to be present.`,
+      });
   for (const name of Object.keys(cp))
-    if (!(name in bp))
-      out.push({
+    if (!Object.hasOwn(bp, name))
+      c.out.push({
         severity: 'info',
         rule: creq.includes(name) ? 'event-required-field-added' : 'event-field-added',
         location: `${loc}.${name}`,
@@ -164,25 +208,22 @@ function compareRead(
           ? `New required field "${name}": the producer must send it; consumers may ignore it.`
           : `New optional field "${name}".`,
       });
-  if ((tb === 'array' || tc === 'array') && (base.items !== undefined || cand.items !== undefined))
-    compareRead(docs, base.items, cand.items, `${loc}[]`, out, depth + 1);
+  const bi = own(base, 'items');
+  const ci = own(cand, 'items');
+  if ((tb === 'array' || tc === 'array') && (bi !== undefined || ci !== undefined))
+    compareRead(c, bi, ci, `${loc}[]`, depth + 1);
 }
 
 /** A payload the provider RECEIVES: consumers write it. */
-function compareWrite(
-  docs: [Obj, Obj],
-  a: unknown,
-  b: unknown,
-  loc: string,
-  out: Finding[],
-  depth = 0,
-): void {
-  const base = resolveLocal(docs[0], a);
-  const cand = resolveLocal(docs[1], b);
-  if (cand === undefined || depth > 12) return;
+function compareWrite(c: Ctx, a: unknown, b: unknown, loc: string, depth = 0): void {
+  if (b === undefined) return;
+  const e = enter(c, 'write', a, b, loc, depth);
+  if (!e) return;
+  const { base, cand } = e;
+  if (cand === undefined) return;
   if (base === undefined) {
-    if (isObj(cand) && Array.isArray(cand.required) && cand.required.length)
-      out.push({
+    if (isObj(cand) && req(cand).length)
+      c.out.push({
         severity: 'breaking',
         rule: 'event-payload-required-added',
         location: loc,
@@ -190,11 +231,11 @@ function compareWrite(
       });
     return;
   }
-  if (unmodelled(base, cand, loc, out) || !isObj(base) || !isObj(cand)) return;
+  if (unmodelled(c, base, cand, loc) || !isObj(base) || !isObj(cand)) return;
   const tb = typeOf(base);
   const tc = typeOf(cand);
   if (tc && tb !== tc)
-    out.push({
+    c.out.push({
       severity: 'breaking',
       rule: 'event-field-type-changed',
       location: loc,
@@ -205,7 +246,7 @@ function compareWrite(
   if (ca) {
     const removed = ba ? ba.filter((v) => !ca.some((x) => same(x, v))) : null;
     if (removed === null || removed.length)
-      out.push({
+      c.out.push({
         severity: 'breaking',
         rule: 'event-enum-narrowed',
         location: loc,
@@ -214,21 +255,22 @@ function compareWrite(
           : 'The accepted values are now restricted.',
       });
   }
-  const breq = Array.isArray(base.required) ? base.required : [];
-  for (const r of Array.isArray(cand.required) ? cand.required : [])
+  const breq = req(base);
+  for (const r of req(cand))
     if (!breq.includes(r))
-      out.push({
+      c.out.push({
         severity: 'breaking',
         rule: 'event-field-required',
         location: `${loc}.${String(r)}`,
         message: `Field "${String(r)}" must now be sent.`,
       });
-  const bp = isObj(base.properties) ? base.properties : {};
-  const cp = isObj(cand.properties) ? cand.properties : {};
-  for (const [name, ps] of Object.entries(cp))
-    if (name in bp) compareWrite(docs, bp[name], ps, `${loc}.${name}`, out, depth + 1);
-  if (tc === 'array' && cand.items !== undefined)
-    compareWrite(docs, base.items, cand.items, `${loc}[]`, out, depth + 1);
+  const bp = props(base);
+  const cp = props(cand);
+  for (const name of Object.keys(cp))
+    if (Object.hasOwn(bp, name)) compareWrite(c, bp[name], cp[name], `${loc}.${name}`, depth + 1);
+  const ci = own(cand, 'items');
+  if (tc === 'array' && ci !== undefined)
+    compareWrite(c, own(base, 'items'), ci, `${loc}[]`, depth + 1);
 }
 
 const verdict = (findings: Finding[]): Compatibility => {
@@ -256,10 +298,11 @@ const notAnalysable = (rulesVersion: string): DiffResult => ({
 
 function diffOperations(docs: [Obj, Obj], bo: EventOperation[], co: EventOperation[]): Finding[] {
   const findings: Finding[] = [];
+  const c: Ctx = { docs, an: new Analysis(), out: findings };
   const cmap = new Map(co.map((o) => [o.key, o]));
   for (const b of bo) {
-    const c = cmap.get(b.key);
-    if (!c) {
+    const cop = cmap.get(b.key);
+    if (!cop) {
       findings.push({
         severity: 'breaking',
         rule: 'operation-removed',
@@ -269,7 +312,7 @@ function diffOperations(docs: [Obj, Obj], bo: EventOperation[], co: EventOperati
       continue;
     }
     const sends = b.action === 'SEND';
-    const cm = new Map(c.messages.map((m) => [m.name, m]));
+    const cm = new Map(cop.messages.map((m) => [m.name, m]));
     for (const m of b.messages) {
       const loc = `${b.key} ${m.name}`;
       const n = cm.get(m.name);
@@ -284,10 +327,11 @@ function diffOperations(docs: [Obj, Obj], bo: EventOperation[], co: EventOperati
         });
         continue;
       }
-      if (sends) compareRead(docs, m.payload, n.payload, loc, findings);
-      else compareWrite(docs, m.payload, n.payload, loc, findings);
+      c.an.scope();
+      if (sends) compareRead(c, m.payload, n.payload, loc);
+      else compareWrite(c, m.payload, n.payload, loc);
     }
-    for (const n of c.messages)
+    for (const n of cop.messages)
       if (!b.messages.some((m) => m.name === n.name))
         findings.push(
           sends
@@ -305,14 +349,15 @@ function diffOperations(docs: [Obj, Obj], bo: EventOperation[], co: EventOperati
               },
         );
   }
-  for (const c of co)
-    if (!bo.some((b) => b.key === c.key))
+  for (const o of co)
+    if (!bo.some((b) => b.key === o.key))
       findings.push({
         severity: 'info',
         rule: 'operation-added',
-        location: c.key,
-        message: `Operation ${c.key} was added.`,
+        location: o.key,
+        message: `Operation ${o.key} was added.`,
       });
+  c.an.limits(findings);
   return findings;
 }
 

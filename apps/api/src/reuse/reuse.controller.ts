@@ -188,6 +188,8 @@ export class ReuseController {
   ) {
     const interfaceId = uuidParam('interfaceId', id);
     const input = parse(ChangeProposalCreate, raw);
+    // Validate the candidate before the idempotent transaction opens (no connection held).
+    await this.impact.precheck(this.ctx(req).scope, interfaceId, input.contract);
     return this.idempotent(req, res, input, (trx) =>
       this.impact.propose(this.ctx(req), interfaceId, input, trx),
     );

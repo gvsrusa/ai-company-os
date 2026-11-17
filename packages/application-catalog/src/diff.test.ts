@@ -220,3 +220,53 @@ describe('contract diff (LIF-006)', () => {
     expect(diffContracts(null, base()).compatibility).toBe('unknown');
   });
 });
+
+describe('hostile and edge-case OpenAPI schemas (fix round 1)', () => {
+  const api = (schemas: Record<string, unknown>) => ({
+    openapi: '3.1.0',
+    info: { title: 'x', version: '1' },
+    paths: {
+      '/n': {
+        get: {
+          responses: {
+            '200': {
+              description: 'ok',
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/Node' } } },
+            },
+          },
+        },
+      },
+    },
+    components: { schemas },
+  });
+  it('self-referencing schemas finish quickly', () => {
+    const props: Record<string, unknown> = {};
+    for (let i = 0; i < 30; i++) props[`p${i}`] = { $ref: '#/components/schemas/Node' };
+    const base = api({ Node: { type: 'object', properties: props } });
+    const t = Date.now();
+    expect(diffContracts(base, structuredClone(base)).compatibility).toBe('compatible');
+    expect(Date.now() - t).toBeLessThan(1000);
+  });
+  it('composed schemas with a changed $ref target are unknown', () => {
+    const doc = (t: string) =>
+      api({
+        Node: {
+          type: 'object',
+          properties: { a: { oneOf: [{ $ref: '#/components/schemas/A' }] } },
+        },
+        A: { type: 'object', properties: { x: { type: t } } },
+      });
+    expect(diffContracts(doc('string'), doc('integer')).compatibility).toBe('unknown');
+  });
+  it('too-deep schemas are unknown and prototype names are ordinary', () => {
+    let b: Record<string, unknown> = { type: 'string' };
+    for (let i = 0; i < 40; i++) b = { type: 'object', properties: { n: b } };
+    const deep = diffContracts(api({ Node: b }), api({ Node: structuredClone(b) }));
+    expect(deep.findings.map((f) => f.rule)).toEqual(['analysis-depth-exceeded']);
+    const proto = diffContracts(
+      api({ Node: { type: 'object', properties: { toString: { type: 'string' } } } }),
+      api({ Node: { type: 'object', properties: {} } }),
+    );
+    expect(proto.findings.map((f) => f.rule)).toEqual(['response-property-removed']);
+  });
+});

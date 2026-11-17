@@ -478,6 +478,34 @@ describe('change simulation (LIF-011)', () => {
   });
 });
 
+describe('hostile candidates (review fix round 1)', () => {
+  it('malformed refs, deep nesting and self-references are 400 or bounded, never 500 or slow', async () => {
+    const url = `/v1/interfaces/${orderCreated}/change-simulations`;
+    const bad = { ...orderCreatedSchema(), properties: { id: { $ref: '#/%ZZ' } } };
+    expect((await dave.post(url, { contract: bad }, h).expect(400)).body.errors[0].message).toMatch(
+      /does not resolve/,
+    );
+    let deep: Record<string, unknown> = {};
+    for (let i = 0; i < 1000; i++) deep = { properties: { a: deep } };
+    expect(
+      (await dave.post(url, { contract: { ...orderCreatedSchema(), ...deep } }, h).expect(400)).body
+        .errors[0].message,
+    ).toMatch(/nested deeper than 64 levels/);
+    const props: Record<string, unknown> = { id: { type: 'string' } };
+    for (let i = 0; i < 30; i++) props[`p${i}`] = { $ref: '#' };
+    const t = Date.now();
+    const sim = ChangeSimulation.parse(
+      (
+        await dave
+          .post(url, { contract: { ...orderCreatedSchema(), properties: props } }, h)
+          .expect(200)
+      ).body,
+    );
+    expect(Date.now() - t).toBeLessThan(2000);
+    expect(sim.compatibility).toBe('breaking'); // `status` was removed
+  });
+});
+
 describe('event schema evolution gates publication (LIF-006 for events)', () => {
   it('a breaking event change needs an approved proposal; consumers are listed per environment', async () => {
     const publish = (contract: unknown, version: string, extra: Record<string, unknown> = {}) =>

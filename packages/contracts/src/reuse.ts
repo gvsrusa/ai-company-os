@@ -145,7 +145,7 @@ export const IndirectConsumer = z
   .meta({ id: 'IndirectConsumer' });
 export const EnvironmentConsumers = z
   .object({
-    environment: z.string(),
+    environment: Environment,
     consumerApplicationIds: z.array(Uuid),
     edgeIds: z.array(Uuid),
   })
@@ -198,7 +198,6 @@ export const ChangeProposalList = z
   .object({ items: z.array(ChangeProposal) })
   .strict()
   .meta({ id: 'ChangeProposalList' });
-
 
 // ------------------------------------------------------------------ capability requests (CAP-001..011)
 export const CapabilityState = z.enum([
@@ -563,7 +562,7 @@ export const AffectedGrant = z
   .object({
     grantId: Uuid,
     consumerApplicationId: Uuid,
-    environment: z.string(),
+    environment: Environment,
     status: z.enum(['requested', 'approved']),
     operations: z.array(z.string()),
     /** The granted operations with breaking, unknown or potentially breaking findings. */

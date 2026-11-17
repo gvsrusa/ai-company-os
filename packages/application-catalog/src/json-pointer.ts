@@ -2,6 +2,22 @@
 export type Obj = Record<string, unknown>;
 export const isObj = (v: unknown): v is Obj =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
+/** An own property only: `toString`, `constructor` and `__proto__` are ordinary names here. */
+export const own = (o: Obj, k: string): unknown => (Object.hasOwn(o, k) ? o[k] : undefined);
+
+/** Deepest nesting of objects/arrays a contract may have; checked before any recursive walk. */
+export const MAX_NESTING = 64;
+/** Iterative depth check, so a hostile document cannot overflow the stack while being measured. */
+export function exceedsNesting(doc: unknown, limit = MAX_NESTING): boolean {
+  const stack: [unknown, number][] = [[doc, 0]];
+  for (let top = stack.pop(); top; top = stack.pop()) {
+    const [node, depth] = top;
+    if (typeof node !== 'object' || node === null) continue;
+    if (depth >= limit) return true;
+    for (const v of Array.isArray(node) ? node : Object.values(node)) stack.push([v, depth + 1]);
+  }
+  return false;
+}
 
 /** Reference keywords that would make a resolver load another document. */
 const REF_KEYS = ['$ref', '$dynamicRef', '$recursiveRef'];
@@ -25,7 +41,13 @@ export function pointer(doc: unknown, ref: string): unknown {
   if (!ref.startsWith('#/')) return undefined;
   let cur: unknown = doc;
   for (const raw of ref.slice(2).split('/')) {
-    const part = decodeURIComponent(raw).replace(/~1/g, '/').replace(/~0/g, '~');
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch {
+      return undefined; // malformed percent-encoding resolves to nothing
+    }
+    const part = decoded.replace(/~1/g, '/').replace(/~0/g, '~');
     if (Array.isArray(cur)) cur = /^\d+$/.test(part) ? cur[Number(part)] : undefined;
     else if (isObj(cur))
       cur = Object.prototype.hasOwnProperty.call(cur, part) ? cur[part] : undefined;
