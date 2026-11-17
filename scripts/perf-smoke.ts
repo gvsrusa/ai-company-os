@@ -45,7 +45,7 @@ async function measure(name: string, fn: (i: number) => Promise<Response>, expec
   const p = (q: number) =>
     times[Math.min(times.length - 1, Math.floor(q * times.length))]!.toFixed(1);
   console.log(
-    `${name.padEnd(34)} n=${times.length} p50=${p(0.5)}ms p95=${p(0.95)}ms max=${times.at(-1)!.toFixed(1)}ms failures=${failures}`,
+    `${name.padEnd(34)} n=${times.length} p50=${p(0.5)}ms p95=${p(0.95)}ms max=${(times.at(-1) ?? NaN).toFixed(1)}ms failures=${failures}`,
   );
   if (failures) process.exitCode = 1;
 }
