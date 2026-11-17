@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
-import { ApplicationDetail } from '@aicos/contracts';
+import { ApplicationDetail, ConnectionList } from '@aicos/contracts';
 import { VersionStamp, label, when } from '@/components/chrome';
 import { ProvenanceTag, VerificationTag, shortDigest } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
@@ -10,8 +10,10 @@ import {
   createInterfaceAction,
   registerRepositoryAction,
 } from '@/app/catalog-actions';
+import { verifyRepositoryAction } from '@/app/engineering-actions';
+import { AccessGrants } from '@/components/reuse-bits';
 import { api } from '@/server/api';
-import { canCreateProjects, loadTenant, must } from '@/server/data';
+import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
 
 export const dynamic = 'force-dynamic';
 
@@ -33,6 +35,11 @@ export default async function ApplicationRecord({
     }).then(must),
   ]);
   const a = d.application;
+  const connections = must(
+    await api(ConnectionList, `/v1/companies/${encodeURIComponent(a.companyId)}/connections`, {
+      tenantId,
+    }),
+  ).items.filter((c) => c.status === 'active');
   const write = canCreateProjects(tenant.role);
   return (
     <>
@@ -152,6 +159,25 @@ export default async function ApplicationRecord({
                 </a>{' '}
                 <VerificationTag status={r.verificationStatus} />
                 {r.observedAt ? ` last checked ${when(r.observedAt)}` : ''}
+                {write && connections.length > 0 && r.verificationStatus !== 'verified' && (
+                  <ActionForm
+                    id={`verify-${r.id}`}
+                    action={verifyRepositoryAction.bind(null, tenantId, applicationId, r.id)}
+                    submit="Verify on GitHub"
+                    pending="Checking GitHub…"
+                    fields={[
+                      {
+                        kind: 'select',
+                        name: 'connectionId',
+                        label: 'Connection',
+                        options: connections.map((c) => ({
+                          value: c.id,
+                          label: `${c.displayName} (${c.accountLogin ?? 'unverified'})`,
+                        })),
+                      },
+                    ]}
+                  />
+                )}
               </li>
             ))}
           </ul>
@@ -296,6 +322,17 @@ export default async function ApplicationRecord({
           </section>
         </div>
       )}
+      <AccessGrants
+        tenantId={tenantId}
+        applicationId={applicationId}
+        interfaces={[
+          ...new Map(
+            d.consumes.map((e) => [e.interfaceId, { id: e.interfaceId, name: e.interfaceName }]),
+          ).values(),
+        ]}
+        write={write}
+        manage={canManageCompanies(tenant.role)}
+      />
     </>
   );
 }

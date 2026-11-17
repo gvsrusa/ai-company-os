@@ -6,7 +6,7 @@ import { chromium, type Browser } from 'playwright-core';
  * Renders a design concept prototype in headless Chromium at the review viewports (DES-003) and
  * runs axe accessibility checks (DES-004).
  *
- * Prototypes are untrusted HTML. The page receives a Content-Security-Policy that forbids every
+ * Prototypes are untrusted HTML. The page is served with a Content-Security-Policy header that forbids every
  * script and every network fetch (`default-src 'none'`, inline styles and data: images only),
  * the browser context is offline, and every request is aborted. axe is evaluated through the
  * DevTools protocol, which CSP does not govern, so the prototype's own scripts never run.
@@ -39,11 +39,21 @@ let queue: Promise<unknown> = Promise.resolve();
 
 export const RENDERER_ID = `chromium-headless@playwright-core-1.64.1+axe-core-${(JSON.parse(readFileSync(createRequire(import.meta.url).resolve('axe-core/package.json'), 'utf8')) as { version: string }).version}`;
 
-function harden(html: string): string {
-  const meta = `<meta http-equiv="Content-Security-Policy" content="${CSP}">`;
-  return /<head[^>]*>/i.test(html)
-    ? html.replace(/<head[^>]*>/i, (m) => `${m}${meta}`)
-    : `<!doctype html><html><head>${meta}</head><body>${html}</body></html>`;
+const ORIGIN = 'https://prototype.invalid/';
+const EVAL_TIMEOUT_MS = 15_000;
+
+/** page.evaluate has no timeout of its own; a prototype that busy-loops must not stall the queue. */
+function bounded<T>(p: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    p,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error('the prototype did not finish rendering in time')),
+        EVAL_TIMEOUT_MS,
+      );
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 async function renderOnce(html: string): Promise<RenderResult[]> {
@@ -59,19 +69,33 @@ async function renderOnce(html: string): Promise<RenderResult[]> {
       serviceWorkers: 'block',
     });
     try {
-      await context.route('**/*', (route) => route.abort());
+      // The CSP travels as a response header, which markup cannot move or disable (unlike <meta>).
+      await context.route('**/*', (route) =>
+        route.request().url() === ORIGIN && route.request().isNavigationRequest()
+          ? route.fulfill({
+              status: 200,
+              contentType: 'text/html; charset=utf-8',
+              headers: { 'Content-Security-Policy': CSP },
+              body: html,
+            })
+          : route.abort(),
+      );
       const page = await context.newPage();
-      page.setDefaultTimeout(15_000);
-      await page.setContent(harden(html), { waitUntil: 'load' });
-      const fullHeight = (await page.evaluate('document.documentElement.scrollHeight')) as number;
+      page.setDefaultTimeout(EVAL_TIMEOUT_MS);
+      await page.goto(ORIGIN, { waitUntil: 'load' });
+      const fullHeight = (await bounded(
+        page.evaluate('document.documentElement.scrollHeight'),
+      )) as number;
       const png = await page.screenshot(
         fullHeight <= MAX_HEIGHT
           ? { type: 'png', fullPage: true }
           : { type: 'png', clip: { x: 0, y: 0, width: vp.width, height: MAX_HEIGHT } },
       );
-      await page.evaluate(axeSource);
-      const axe = (await page.evaluate(
-        "axe.run({ runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } })",
+      await bounded(page.evaluate(axeSource));
+      const axe = (await bounded(
+        page.evaluate(
+          "axe.run({ runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } })",
+        ),
       )) as { violations: { id: string; impact: string | null; help: string; nodes: unknown[] }[] };
       const violations = axe.violations.map((v) => ({
         id: v.id,

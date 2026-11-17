@@ -28,6 +28,8 @@ import {
 } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
+import { ImpactService } from '../reuse/impact.service.js';
+import { CapabilityService } from '../reuse/capability.service.js';
 import type { CursorCodec } from '../common/cursor.js';
 import {
   toApplication,
@@ -68,7 +70,11 @@ async function guarded<T>(
 
 @Injectable()
 export class CatalogService {
-  constructor(@Inject(DB) private readonly db: Kysely<Schema>) {}
+  constructor(
+    @Inject(DB) private readonly db: Kysely<Schema>,
+    @Inject(ImpactService) private readonly impact: ImpactService,
+    @Inject(CapabilityService) private readonly capability: CapabilityService,
+  ) {}
 
   private async company(trx: Trx, companyId: string): Promise<void> {
     if (
@@ -575,6 +581,13 @@ export class CatalogService {
       throw conflict(
         `This exact contract is already published as version ${same.semantic_version}.`,
       );
+    // Release gate (SAD §13.3): breaking/unknown changes need an approved change proposal.
+    const proposalId = await this.impact.gate(
+      trx,
+      interfaceId,
+      input.contract,
+      input.changeProposalId,
+    );
     const row = await guarded(
       () =>
         trx
@@ -627,6 +640,8 @@ export class CatalogService {
         verifier_id: ctx.scope.userId,
       })
       .execute();
+    if (proposalId) await this.impact.markPublished(trx, proposalId, interfaceId, row.id);
+    await this.capability.invalidateForNewVersion(trx, ctx, interfaceId, row.id);
     await this.audit(
       trx,
       ctx,

@@ -23,21 +23,31 @@ export default async function TenantLayout({
     <>
       <TopBar userName={name} tenantName={tenant.name} role={label(tenant.role)} />
       <div className="workbench">
-        <nav className="rail" aria-label="Companies">
-          <h2>
-            <Link href={`/t/${tenantId}`}>Companies</Link>
-          </h2>
-          {companies.items.length === 0 ? (
-            <p className="empty">None yet.</p>
-          ) : (
-            <RailLinks tenantId={tenantId} companies={companies.items} />
-          )}
-          {companies.nextCursor && (
-            <p className="more">
-              <Link href={`/t/${tenantId}`}>All companies</Link>
-            </p>
-          )}
-        </nav>
+        <div className="rail">
+          <nav aria-label="Workspace">
+            <h2>
+              <Link href={`/t/${tenantId}/approvals`}>Approvals</Link>
+            </h2>
+            <h2>
+              <Link href={`/t/${tenantId}/operations`}>Operations</Link>
+            </h2>
+          </nav>
+          <nav aria-label="Companies">
+            <h2>
+              <Link href={`/t/${tenantId}`}>Companies</Link>
+            </h2>
+            {companies.items.length === 0 ? (
+              <p className="empty">None yet.</p>
+            ) : (
+              <RailLinks tenantId={tenantId} companies={companies.items} />
+            )}
+            {companies.nextCursor && (
+              <p className="more">
+                <Link href={`/t/${tenantId}`}>All companies</Link>
+              </p>
+            )}
+          </nav>
+        </div>
         <main id="main" className="main">
           {children}
         </main>

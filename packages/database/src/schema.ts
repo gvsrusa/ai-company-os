@@ -501,6 +501,173 @@ export interface WebhookDeliveriesTable {
   received_at: CreatedAt;
 }
 
+export interface InvitationsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  role: 'admin' | 'member' | 'auditor';
+  code_sha256: string;
+  note: Generated<string>;
+  expires_at: Date;
+  created_by: string;
+  created_at: CreatedAt;
+  redeemed_by: string | null;
+  redeemed_at: Date | null;
+  revoked_at: Date | null;
+}
+
+type EnvName = 'development' | 'staging' | 'production';
+
+export interface AccessGrantsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  consumer_application_id: string;
+  provider_application_id: string;
+  interface_id: string;
+  environment: EnvName;
+  operations: string[];
+  justification: string;
+  status: Generated<'requested' | 'approved' | 'rejected' | 'revoked'>;
+  requested_by: string;
+  decided_by: string | null;
+  decided_at: Date | null;
+  decision_reason: string | null;
+  expires_at: Date | null;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface ServiceCredentialsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  application_id: string;
+  client_id: string;
+  secret_sha256: string;
+  environment: EnvName;
+  created_by: string;
+  created_at: CreatedAt;
+  revoked_at: Date | null;
+}
+
+export interface ChangeProposalsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  interface_id: string;
+  application_id: string;
+  baseline_version_id: string;
+  candidate_semantic_version: string;
+  candidate_digest: string;
+  candidate_contract_artifact_id: string;
+  compatibility: 'compatible' | 'potentially_breaking' | 'breaking' | 'unknown';
+  findings: ColumnType<
+    { severity: string; rule: string; location: string; message: string }[],
+    string,
+    never
+  >;
+  rules_version: string;
+  known_consumers: ColumnType<
+    {
+      edgeId: string;
+      consumerApplicationId: string;
+      consumerName: string;
+      owningProjectId: string;
+      semanticVersion: string;
+      environment: string;
+      provenance: string;
+      migrationTaskId: string | null;
+    }[],
+    string,
+    never
+  >;
+  coverage_note: string;
+  required_checks: ColumnType<string[], string, never>;
+  status: Generated<'pending_review' | 'approved' | 'rejected' | 'superseded' | 'published'>;
+  proposed_by: string;
+  decided_by: string | null;
+  decided_at: Date | null;
+  decision_reason: string | null;
+  published_version_id: string | null;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface TaskDependenciesTable {
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  depends_on_task_id: string;
+  reason: string;
+  created_at: CreatedAt;
+}
+
+export type CapabilityState =
+  | 'draft'
+  | 'submitted'
+  | 'triage'
+  | 'needs_clarification'
+  | 'accepted'
+  | 'rejected'
+  | 'provider_in_progress'
+  | 'provider_review'
+  | 'published'
+  | 'consumer_integration'
+  | 'verified_closed'
+  | 'cancelled'
+  | 'expired';
+
+export interface CapabilityRequestsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  requester_project_id: string;
+  consumer_application_id: string;
+  provider_application_id: string;
+  provider_project_id: string;
+  title: string;
+  requested_outcome: string;
+  acceptance_criteria: ColumnType<string[], string, never>;
+  inspected_version_ids: ColumnType<string[], string[] | undefined, never>;
+  gap_evidence: string;
+  target_environment: EnvName;
+  data_classification: 'public' | 'internal' | 'confidential' | 'restricted';
+  priority: number;
+  state: Generated<CapabilityState>;
+  provider_task_id: string | null;
+  delivered_version_id: string | null;
+  alternative_version_id: string | null;
+  escalated_at: Date | null;
+  requested_by: string;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface CapabilityRequestLinksTable {
+  tenant_id: string;
+  company_id: string;
+  request_id: string;
+  blocked_task_id: string;
+  created_at: CreatedAt;
+}
+
+export interface CapabilityDecisionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  request_id: string;
+  kind: string;
+  actor_id: string;
+  reason: string;
+  from_state: string;
+  to_state: string;
+  evidence_id: string | null;
+  created_at: CreatedAt;
+}
+
 /** Tables reachable by the runtime role. `users` is intentionally absent (ADR-0020). */
 export interface DB {
   tenants: TenantsTable;
@@ -533,4 +700,12 @@ export interface DB {
   design_reviews: DesignReviewsTable;
   pull_requests: PullRequestsTable;
   webhook_deliveries: WebhookDeliveriesTable;
+  invitations: InvitationsTable;
+  access_grants: AccessGrantsTable;
+  service_credentials: ServiceCredentialsTable;
+  change_proposals: ChangeProposalsTable;
+  task_dependencies: TaskDependenciesTable;
+  capability_requests: CapabilityRequestsTable;
+  capability_request_links: CapabilityRequestLinksTable;
+  capability_decisions: CapabilityDecisionsTable;
 }

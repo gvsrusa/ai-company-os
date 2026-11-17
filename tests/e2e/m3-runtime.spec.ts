@@ -72,8 +72,11 @@ test('M3: an AI employee runs a bounded task with a real model; a person accepts
 
   // Task → ready → run.
   await page.goto(projectUrl);
-  await page.getByLabel('Title').fill('Name the primary colour of a clear daytime sky');
-  await page.getByLabel('Acceptance criteria').fill('Names one colour');
+  const nt = page.getByRole('region', { name: 'New task' });
+  await nt
+    .getByLabel('Title', { exact: true })
+    .fill('Name the primary colour of a clear daytime sky');
+  await nt.getByLabel('Acceptance criteria').fill('Names one colour');
   await page.getByRole('button', { name: 'Create task' }).click();
   await expect(page).toHaveURL(/\/task\/[0-9a-f-]{36}$/);
   const taskUrl = page.url();

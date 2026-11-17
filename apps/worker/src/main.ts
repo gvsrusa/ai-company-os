@@ -7,7 +7,10 @@ import { createWorker } from './worker.js';
 
 const env = loadWorkerEnv();
 const log = pino({ level: env.LOG_LEVEL });
-const db = createDb(env.WORKER_DATABASE_URL, { max: 8 });
+const db = createDb(env.WORKER_DATABASE_URL, {
+  max: 8,
+  onIdleError: (e) => log.warn({ err: e }, 'database connection dropped while idle'),
+});
 const { worker, connection } = await createWorker({
   address: env.TEMPORAL_ADDRESS,
   namespace: env.TEMPORAL_NAMESPACE,

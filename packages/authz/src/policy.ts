@@ -18,6 +18,11 @@ export const ACTIONS = [
   'integration.manage',
   'design.write',
   'design.review',
+  'member.invite',
+  /** Provider/approver side of reuse: grants, change approvals, credentials, capability delivery. */
+  'reuse.decide',
+  /** Read the tenant audit trail (owners, admins, auditors). */
+  'audit.read',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -51,6 +56,7 @@ const MATRIX: Readonly<Record<Role, ReadonlySet<Action>>> = {
     'project.read',
     'catalog.read',
     'run.read',
+    'audit.read',
   ]),
 };
 

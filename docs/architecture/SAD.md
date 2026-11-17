@@ -1287,5 +1287,15 @@ approved design.
 | Readiness | §8.1 `/health/ready` internal | Separate management port (4001), bound to localhost | threat model |
 | Packages | §17 lists ten | Only packages with code exist (domain, contracts, database, authz) | ADR-0021 |
 | Versions | NestJS/Next unspecified | NestJS 12 (ESM), Next.js 16.4.5, TypeScript 6.0, PostgreSQL 17.12, Keycloak 26.8.1 | `package.json`, compose |
+| Contract storage | §13 object store for contracts | Contract snapshots and evidence artifacts in PostgreSQL, content-addressed | ADR-0022, ADR-0024 |
+| Worker identity | §11 worker principal | `aicos_worker` role confined by RLS to the run in an HMAC-signed envelope | ADR-0023 |
+| Unauthenticated intake (webhooks, invitations) | §12.3 inbox | Flag-gated SECURITY DEFINER functions; owner policies apply only while the flag is set | ADR-0025 |
+| Grant table name | §7.1 `integration_grants` | `access_grants` (PRD §14.1 name); operation-, environment- and expiry-scoped | ADR-0026 |
+| Service-to-service auth | §15 integration grants | Per-application service credential → 5-minute ES256 token, scope = requested ∩ granted operations; JWKS at `/.well-known/aicos-service-jwks.json` | ADR-0026 |
+| Release gate | §13.3 human approval for breaking changes | Breaking/unknown diffs (rules `aicos-openapi-diff@1`) need an approved proposal whose digest matches the published contract; proposer ≠ approver | ADR-0026 |
+| Approvals | §8.1 `/v1/approvals/:id/decisions`, generic table | Approval center is a read model over the owning records; generic approvals deferred until a deployment-type action exists | ADR-0027 |
+| Audit API | §8.1 `/v1/audit-events` | Owners, admins, auditors; enforced by API action and RLS role predicate | ADR-0027 |
+| Reconciliation | §12.3 periodic job | On-demand per company (`POST /v1/companies/:id/reconciliation`); scheduled job needs a service principal (deferred) | ADR-0027 |
+| Secret references | §15 credential indirection | Tenant-chosen refs limited to `env:T_<tenant>_…` or operator-shared refs | ADR-0028 |
 
-Milestone status: see `docs/milestones/M1-report.md`.
+Milestone status: see `docs/milestones/M1-report.md` … `M6-report.md`.

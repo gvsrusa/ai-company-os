@@ -21,6 +21,12 @@ const EnvSchema = z.object({
   WORKER_ENVELOPE_KEY: z.string().min(32, 'must be at least 32 characters'),
   /** Self-serve tenant creations allowed per user per minute (abuse control). */
   TENANT_CREATE_LIMIT_PER_MIN: z.coerce.number().int().min(1).max(1000).default(10),
+  /** Secret reference (env:NAME) to the PKCS#8 EC P-256 key that signs service tokens (LIF-007). */
+  SERVICE_TOKEN_SIGNING_KEY_REF: z
+    .string()
+    .regex(/^env:[A-Z0-9_]+$/)
+    .default('env:SERVICE_TOKEN_SIGNING_KEY'),
+  SERVICE_TOKEN_ISSUER: z.string().min(1).default('aicos'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   /** Origins allowed to call the API from a browser. Empty = none (BFF calls server-to-server). */
   CORS_ORIGINS: z

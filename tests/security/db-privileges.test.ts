@@ -91,7 +91,7 @@ describe('least privilege for app_runtime (SEC-002, SAD §7 follow-up 4)', () =>
       expect(await code(c.query(`SELECT * FROM users`))).toBe('42501');
     });
   });
-  it('cannot update or delete audit events, nor read them', async () => {
+  it('cannot update or delete audit events; only owners, admins and auditors read them', async () => {
     await asRuntime(db.runtimeUrl, { userId: a.userId, tenantId: a.tenantId }, async (c) => {
       expect(await code(c.query(`UPDATE audit_events SET action = 'x'`))).toBe('42501');
     });
@@ -99,7 +99,29 @@ describe('least privilege for app_runtime (SEC-002, SAD §7 follow-up 4)', () =>
       expect(await code(c.query(`DELETE FROM audit_events`))).toBe('42501');
     });
     await asRuntime(db.runtimeUrl, { userId: a.userId, tenantId: a.tenantId }, async (c) => {
-      expect(await code(c.query(`SELECT * FROM audit_events`))).toBe('42501');
+      await c.query(
+        `INSERT INTO audit_events (tenant_id, actor_type, actor_id, action, resource_type, correlation_id) VALUES ($1,'human',$2,'probe','y',gen_random_uuid())`,
+        [a.tenantId, a.userId],
+      );
+      expect((await c.query(`SELECT action FROM audit_events`)).rows).toEqual([
+        { action: 'probe' },
+      ]);
+    });
+    // A member of the same tenant sees nothing, enforced by the row policy.
+    const m = await db.su.query<{ id: string }>(
+      `INSERT INTO users (oidc_issuer, oidc_subject, display_name) VALUES ('http://localhost:8080/realms/aicos', 'audit-member', 'M') RETURNING id`,
+    );
+    const memberId = m.rows[0]?.id ?? '';
+    await db.su.query(
+      `INSERT INTO memberships (tenant_id, user_id, role, state) VALUES ($1, $2, 'member', 'active')`,
+      [a.tenantId, memberId],
+    );
+    await db.su.query(
+      `INSERT INTO audit_events (tenant_id, actor_type, actor_id, action, resource_type, correlation_id) VALUES ($1,'human',$2,'seen-by-owner','y',gen_random_uuid())`,
+      [a.tenantId, a.userId],
+    );
+    await asRuntime(db.runtimeUrl, { userId: memberId, tenantId: a.tenantId }, async (c) => {
+      expect((await c.query(`SELECT 1 FROM audit_events`)).rowCount).toBe(0);
     });
   });
   it('cannot delete companies, tenants or memberships', async () => {

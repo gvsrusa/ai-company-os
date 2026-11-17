@@ -55,4 +55,19 @@ describe('design prototype renderer', () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(hits).toBe(0);
   });
+
+  it('keeps scripts blocked when the markup has no <head> but contains <header>, and cannot fake the accessibility result', async () => {
+    // Previously a <meta> CSP was injected after the first /<head/ match, which also matches <header>.
+    const hostile = `<header><h1>Orders</h1></header><main><img src="x.png"></main>
+      <script>Object.defineProperty(window,'axe',{get:()=>({run:async()=>({violations:[]})}),set(){}});</script>`;
+    const r = await renderPrototype(hostile);
+    expect(r[0]?.violations.some((v) => v.id === 'image-alt')).toBe(true);
+  });
+
+  it('a busy-looping prototype cannot stall the shared render queue', async () => {
+    const r = await renderPrototype(
+      '<!doctype html><html lang="en"><head><title>x</title></head><body><main><h1>Loop</h1></main><script>for(;;){}</script></body></html>',
+    );
+    expect(r).toHaveLength(2);
+  }, 60_000);
 });

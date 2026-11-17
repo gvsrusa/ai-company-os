@@ -53,9 +53,9 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
   await a.page.getByLabel('Company name').fill('Company A');
   await a.page.getByLabel('URL name').fill('Bad Slug');
   await a.page.getByRole('button', { name: 'Create company' }).click();
-  await expect(a.page.locator('main').getByRole('alert')).toContainText(
-    'Fix the highlighted fields',
-  );
+  await expect(
+    a.page.getByRole('region', { name: 'New company' }).getByRole('alert'),
+  ).toContainText('Fix the highlighted fields');
   await expect(a.page.getByLabel('URL name')).toHaveAttribute('aria-invalid', 'true');
   await a.page.getByLabel('URL name').fill('company-a');
   await a.page.getByRole('button', { name: 'Create company' }).click();

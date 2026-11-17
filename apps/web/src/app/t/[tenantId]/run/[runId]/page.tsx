@@ -24,6 +24,9 @@ const EVENT_TEXT: Record<string, string> = {
   RUN_CANCELLED: 'Cancelled',
   RUN_FAILED: 'Failed',
   RUN_COMPLETED: 'Finished (awaiting review)',
+  WORKSPACE_PREPARED: 'Prepared the working copy',
+  SANDBOX_EXECUTED: 'Ran tests in the sandbox',
+  PR_OPENED: 'Opened a pull request',
 };
 
 function detail(type: string, p: Record<string, unknown>): string {
@@ -43,6 +46,12 @@ function detail(type: string, p: Record<string, unknown>): string {
       return s('tool');
     case 'TOOL_FAILED':
       return `${s('tool')}: ${s('error')}`;
+    case 'WORKSPACE_PREPARED':
+      return `base ${s('baseSha').slice(0, 12)} on ${s('defaultBranch')}, ${s('files')} files`;
+    case 'SANDBOX_EXECUTED':
+      return `exit ${s('exitCode')}${p.timedOut ? ' (timed out)' : ''}`;
+    case 'PR_OPENED':
+      return `#${s('number')} ${s('url')}, tests ${p.testsPassed ? 'passed' : 'failed'}`;
     case 'BUDGET_EXHAUSTED':
     case 'RUN_FAILED':
     case 'RUN_CANCELLED':

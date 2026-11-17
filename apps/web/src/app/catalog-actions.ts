@@ -184,6 +184,9 @@ export async function publishVersionAction(
     environments: fd.getAll('environments').filter((v): v is string => typeof v === 'string'),
     requiredScopes: scopes,
     contract,
+    ...(text(fd, 'changeProposalId').trim()
+      ? { changeProposalId: text(fd, 'changeProposalId').trim() }
+      : {}),
   };
   const r = await post(
     InterfaceVersion,

@@ -4,6 +4,9 @@ import {
   ProviderError,
   redact,
   resolveSecret,
+  resolveTenantSecret,
+  tenantMayUse,
+  tenantSecretPrefix,
   SecretUnavailable,
   signGitHubPayload,
   summarizeChecks,
@@ -18,6 +21,22 @@ describe('secret references', () => {
     expect(() => resolveSecret('env:MISSING_ONE', {})).toThrow(SecretUnavailable);
     for (const bad of ['GITHUB_TOKEN', 'file:/etc/passwd', 'env:lower', 'env:A', 'vault:x'])
       expect(() => resolveSecret(bad, {})).toThrow(SecretUnavailable);
+  });
+  it('lets a tenant use only its own namespace or operator-shared references', () => {
+    const t = '0b5e8a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b';
+    const other = '9f9e8a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b';
+    const own = `env:${tenantSecretPrefix(t)}GITHUB`;
+    const env = {
+      [own.slice(4)]: 'tok-own',
+      GITHUB_TOKEN: 'tok-platform',
+      SHARED_SECRET_REFS: 'env:SHARED_GH',
+      SHARED_GH: 'tok-shared',
+    };
+    expect(resolveTenantSecret(own, t, env)).toBe('tok-own');
+    expect(resolveTenantSecret('env:SHARED_GH', t, env)).toBe('tok-shared');
+    expect(() => resolveTenantSecret('env:GITHUB_TOKEN', t, env)).toThrow(/not permitted/);
+    expect(() => resolveTenantSecret(own, other, env)).toThrow(/not permitted/);
+    expect(tenantMayUse('env:SHARED_GH_EXTRA', t, env)).toBe(false);
   });
   it('redacts secret values from text', () => {
     expect(redact('token ghp_abcdef123456 leaked', ['ghp_abcdef123456'])).toBe(

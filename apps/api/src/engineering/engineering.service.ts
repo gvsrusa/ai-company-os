@@ -14,7 +14,9 @@ import {
   GitHubRepositoryService,
   ProviderError,
   redact,
-  resolveSecret,
+  resolveTenantSecret,
+  tenantMayUse,
+  tenantSecretPrefix,
   SecretUnavailable,
   verifyGitHubSignature,
 } from '@aicos/integrations';
@@ -75,15 +77,17 @@ const toPr = (p: Selectable<PullRequestsTable>): In<typeof PullRequest> => ({
 });
 
 /** Turns a credential problem into a stable, secret-free API error. */
-function github(ref: string): { gh: GitHubRepositoryService; token: string } {
+function github(ref: string, tenantId: string): { gh: GitHubRepositoryService; token: string } {
   try {
-    const token = resolveSecret(ref);
+    const token = resolveTenantSecret(ref, tenantId);
     return { gh: new GitHubRepositoryService(token), token };
   } catch (e) {
     if (e instanceof SecretUnavailable)
       throw new DomainError(
         'conflict',
-        `The connection's credential (${ref}) is not available to the API.`,
+        tenantMayUse(ref, tenantId)
+          ? `The connection's credential (${ref}) is not available to the API.`
+          : `The connection's credential (${ref}) is not permitted for this organization.`,
       );
     throw e;
   }
@@ -142,6 +146,25 @@ export class EngineeringService {
         .executeTakeFirst())
     )
       throw notFound();
+    // Secret references are chosen by the tenant: only its own namespace or operator-shared refs.
+    const refused = [
+      ['credentialRef', input.credentialRef],
+      ['webhookSecretRef', input.webhookSecretRef],
+    ].filter(
+      (x): x is [string, string] =>
+        typeof x[1] === 'string' && !tenantMayUse(x[1], ctx.scope.tenantId),
+    );
+    if (refused.length)
+      throw new DomainError(
+        'validation_failed',
+        `Secret references must be in this organization's namespace (env:${tenantSecretPrefix(ctx.scope.tenantId)}…) or shared by the operator.`,
+        {
+          errors: refused.map(([path]) => ({
+            path,
+            message: 'reference not permitted for this organization',
+          })),
+        },
+      );
     const c = await trx
       .insertInto('connections')
       .values({
@@ -204,7 +227,7 @@ export class EngineeringService {
       last_error: string | null;
     }>;
     try {
-      const { gh, token } = github(c.credential_ref);
+      const { gh, token } = github(c.credential_ref, ctx.scope.tenantId);
       try {
         const me = await gh.whoAmI();
         update = {
@@ -269,7 +292,7 @@ export class EngineeringService {
         throw new DomainError('conflict', 'Verify the connection before using it.');
       return { repo, conn };
     });
-    const { gh, token } = github(conn.credential_ref);
+    const { gh, token } = github(conn.credential_ref, ctx.scope.tenantId);
     let info: Awaited<ReturnType<typeof gh.getRepository>> | undefined;
     let status: 'verified' | 'unreachable' = 'verified';
     try {
@@ -336,7 +359,7 @@ export class EngineeringService {
       if (!conn) throw new DomainError('conflict', 'The repository has no active connection.');
       return { pr, repo, conn };
     });
-    const { gh, token } = github(conn.credential_ref);
+    const { gh, token } = github(conn.credential_ref, ctx.scope.tenantId);
     const live = await gh
       .getPullRequest(repo.owner_name, repo.repo_name, pr.number)
       .catch((e: unknown) => providerError(e, token));
@@ -423,7 +446,7 @@ export class EngineeringService {
     if (!t?.webhook_secret_ref || t.status !== 'active') return 'rejected';
     let secret: string;
     try {
-      secret = resolveSecret(t.webhook_secret_ref);
+      secret = resolveTenantSecret(t.webhook_secret_ref, t.tenant_id);
     } catch {
       return 'rejected';
     }

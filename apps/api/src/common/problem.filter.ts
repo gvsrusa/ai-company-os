@@ -69,6 +69,11 @@ export class ProblemFilter implements ExceptionFilter {
           : (CODE_BY_STATUS[status] ?? (status >= 500 ? 'internal_error' : 'bad_request'));
       detail =
         SAFE_DETAIL[status] ?? (status >= 500 ? detail : 'The request could not be processed.');
+    } else if (isDatabaseUnavailable(exception)) {
+      status = 503;
+      code = 'not_ready';
+      detail = 'The service is temporarily unavailable. Try again shortly.';
+      headers['Retry-After'] = '5';
     } else if (isBodyParserError(exception)) {
       status = exception.status;
       code = status === 413 ? 'payload_too_large' : 'validation_failed';
@@ -104,5 +109,19 @@ function isBodyParserError(e: unknown): e is { status: number; type: string } {
     typeof e.status === 'number' &&
     e.status >= 400 &&
     e.status < 500
+  );
+}
+
+/** Connection-level database failures (server down, restarting, admin shutdown): retryable. */
+function isDatabaseUnavailable(e: unknown): boolean {
+  if (typeof e !== 'object' || e === null) return false;
+  const code = (e as { code?: unknown }).code;
+  return (
+    typeof code === 'string' &&
+    (code === 'ECONNREFUSED' ||
+      code === 'ECONNRESET' ||
+      code === '57P01' ||
+      code === '57P03' ||
+      code.startsWith('08'))
   );
 }

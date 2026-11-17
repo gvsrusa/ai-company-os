@@ -66,6 +66,8 @@ describe.skipIf(!enabled)('coding loop against a real GitHub repository', () => 
   let model: ScriptedModel;
 
   beforeAll(async () => {
+    // Single-organization install: the operator shares the platform GitHub token (ADR-0028).
+    process.env.SHARED_SECRET_REFS = 'env:GITHUB_TOKEN';
     db = await createTestDatabase();
     api = await startApi(db, { taskQueue });
     worker = await startTestWorker(db, taskQueue, () => model);

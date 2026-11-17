@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { Connection, DesignBriefDetail, DesignConcept } from '@aicos/contracts';
-import { signGitHubPayload } from '@aicos/integrations';
+import { signGitHubPayload, tenantSecretPrefix } from '@aicos/integrations';
 import { closeRenderer } from '../../apps/api/src/design/renderer.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
@@ -13,6 +13,8 @@ let api: TestApi;
 let alice: ApiClient;
 let carol: ApiClient;
 let p: Portfolio;
+let tenant: string;
+const ref = (name: string) => `env:${tenantSecretPrefix(tenant)}${name}`;
 let h: Record<string, string>;
 
 const page = (title: string, extra = '') =>
@@ -23,7 +25,9 @@ beforeAll(async () => {
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
-  const tenant = await createTenant(alice, 'eng-tenant');
+  // Multi-tenant install: no operator-shared secret references (ADR-0028).
+  delete process.env.SHARED_SECRET_REFS;
+  tenant = await createTenant(alice, 'eng-tenant');
   p = await seedPortfolio(alice, tenant);
   h = { 'X-Tenant-Id': tenant };
   await carol.get('/v1/me').expect(200);
@@ -211,8 +215,8 @@ describe('Integration Hub: connections and webhooks (INT-001, INT-011)', () => {
             `/v1/companies/${p.company}/connections`,
             {
               displayName: 'GitHub (test)',
-              credentialRef: 'env:AICOS_TEST_MISSING_TOKEN',
-              webhookSecretRef: 'env:AICOS_TEST_WEBHOOK_SECRET',
+              credentialRef: ref('MISSING_TOKEN'),
+              webhookSecretRef: ref('WEBHOOK_SECRET'),
             },
             h,
           )
@@ -250,6 +254,26 @@ describe('Integration Hub: connections and webhooks (INT-001, INT-011)', () => {
       .expect(400);
   });
 
+  it('refuses secret references outside the organization’s namespace (platform or other tenants)', async () => {
+    for (const credentialRef of [
+      'env:GITHUB_TOKEN',
+      'env:DATABASE_URL',
+      `env:${tenantSecretPrefix('9f9e8a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b')}GITHUB`,
+    ]) {
+      const r = await alice
+        .post(`/v1/companies/${p.company}/connections`, { displayName: 'x', credentialRef }, h)
+        .expect(400);
+      expect(r.body.errors[0].path).toBe('credentialRef');
+    }
+    await alice
+      .post(
+        `/v1/companies/${p.company}/connections`,
+        { displayName: 'x', credentialRef: ref('X'), webhookSecretRef: 'env:PATH' },
+        h,
+      )
+      .expect(400);
+  });
+
   it('members cannot manage connections', async () => {
     await carol
       .post(
@@ -261,7 +285,7 @@ describe('Integration Hub: connections and webhooks (INT-001, INT-011)', () => {
   });
 
   it('accepts only correctly signed deliveries, records each once, and invalidates matching PRs', async () => {
-    process.env.AICOS_TEST_WEBHOOK_SECRET = secret;
+    process.env[ref('WEBHOOK_SECRET').slice(4)] = secret;
     await db.su.query(
       `UPDATE connections SET status = 'active', account_login = 'test', last_verified_at = now() WHERE id = $1`,
       [connectionId],

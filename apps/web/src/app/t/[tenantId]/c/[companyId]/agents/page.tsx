@@ -13,6 +13,14 @@ export const dynamic = 'force-dynamic';
 const TOOLS = [
   { value: 'catalog_search', label: 'Search the catalog (read-only)' },
   { value: 'task_details', label: 'Read its task (read-only)' },
+  { value: 'workspace_list', label: 'List repository files (sandboxed copy)' },
+  { value: 'workspace_read', label: 'Read repository files (sandboxed copy)' },
+  {
+    value: 'workspace_write',
+    label: 'Edit repository files (sandboxed copy, published as a pull request)',
+  },
+  { value: 'run_tests', label: 'Run tests in the isolated sandbox' },
+  { value: 'submit_design_concept', label: 'Submit design concepts for review' },
 ];
 
 export default async function Agents({

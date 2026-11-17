@@ -6,4 +6,6 @@ export * from './projects.js';
 export * from './catalog.js';
 export * from './runtime.js';
 export * from './engineering.js';
+export * from './reuse.js';
 export * from './openapi.js';
+export * from './operations.js';

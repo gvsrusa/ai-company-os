@@ -160,6 +160,8 @@ export const InterfaceVersionPublish = z
       .max(50)
       .default([]),
     contract: z.record(z.string(), z.unknown()),
+    /** Required when the change is breaking or unknown versus the latest version (LIF-006). */
+    changeProposalId: Uuid.optional(),
   })
   .strict()
   .meta({ id: 'InterfaceVersionPublish' });

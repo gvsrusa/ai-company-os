@@ -323,6 +323,21 @@ export class RuntimeService {
       .where('id', '=', projectId)
       .executeTakeFirst();
     if (!project) throw notFound();
+    if (input.repositoryId) {
+      // CAP-006/010: a team may only point its agents at repositories of applications it owns.
+      const repo = await trx
+        .selectFrom('repositories as r')
+        .innerJoin('applications as a', 'a.id', 'r.application_id')
+        .select('a.owning_project_id')
+        .where('r.id', '=', input.repositoryId)
+        .executeTakeFirst();
+      if (!repo) throw notFound();
+      if (repo.owning_project_id !== projectId)
+        throw new DomainError(
+          'forbidden',
+          'This repository belongs to another team’s application. Raise a capability request instead.',
+        );
+    }
     const row = await trx
       .insertInto('tasks')
       .values({

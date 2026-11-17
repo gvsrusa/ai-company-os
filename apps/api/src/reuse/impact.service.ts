@@ -1,0 +1,374 @@
+import { createHash } from 'node:crypto';
+import { Inject, Injectable } from '@nestjs/common';
+import type { Kysely, Selectable, Transaction } from 'kysely';
+import type { z } from 'zod';
+import type {
+  ChangeProposal,
+  ChangeProposalCreate,
+  ChangeProposalDecision,
+} from '@aicos/contracts';
+import { contractDigest, diffContracts, validateOpenApi } from '@aicos/application-catalog';
+import { DomainError } from '@aicos/domain';
+import {
+  withTenantTx,
+  type ChangeProposalsTable,
+  type DB as Schema,
+  type TenantScope,
+} from '@aicos/database';
+import { DB } from '../tokens.js';
+import { recordChange } from '../audit/record.js';
+
+type Trx = Transaction<Schema>;
+type In<T extends z.ZodType> = z.infer<T>;
+export interface Ctx {
+  scope: TenantScope;
+  correlationId: string;
+}
+const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
+
+/** Never "safe": the catalog can only speak for consumers that were registered (SAD §13.3). */
+export const COVERAGE_NOTE =
+  'Only registered consumers are known. Applications that call this interface without a registered dependency are not covered by this assessment.';
+
+/**
+ * Change impact (LIF-006, NFR-012): compares a candidate contract with the latest published
+ * version, resolves every known consumer of the interface, creates migration tasks in their
+ * projects, and records a proposal that must be approved by someone other than the proposer
+ * before a breaking or unknown change can be published.
+ */
+@Injectable()
+export class ImpactService {
+  constructor(@Inject(DB) private readonly db: Kysely<Schema>) {}
+
+  private async toProposal(
+    trx: Trx,
+    p: Selectable<ChangeProposalsTable>,
+  ): Promise<In<typeof ChangeProposal>> {
+    const base = await trx
+      .selectFrom('interface_versions')
+      .select('semantic_version')
+      .where('id', '=', p.baseline_version_id)
+      .executeTakeFirstOrThrow();
+    return {
+      id: p.id,
+      interfaceId: p.interface_id,
+      applicationId: p.application_id,
+      baselineVersionId: p.baseline_version_id,
+      baselineSemanticVersion: base.semantic_version,
+      candidateSemanticVersion: p.candidate_semantic_version,
+      candidateDigest: p.candidate_digest,
+      compatibility: p.compatibility,
+      findings: p.findings,
+      rulesVersion: p.rules_version,
+      knownConsumers: p.known_consumers,
+      coverageNote: p.coverage_note,
+      requiredChecks: p.required_checks,
+      status: p.status,
+      proposedBy: p.proposed_by,
+      decidedBy: p.decided_by,
+      decisionReason: p.decision_reason,
+      publishedVersionId: p.published_version_id,
+      version: p.version,
+      createdAt: p.created_at.toISOString(),
+    };
+  }
+
+  async propose(ctx: Ctx, interfaceId: string, input: In<typeof ChangeProposalCreate>) {
+    const check = await validateOpenApi(input.contract);
+    if (!check.ok)
+      throw new DomainError(
+        'validation_failed',
+        'The candidate is not a valid, self-contained OpenAPI document.',
+        { errors: check.errors.map((message) => ({ path: 'contract', message })) },
+      );
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const iface = await trx
+        .selectFrom('interfaces')
+        .selectAll()
+        .where('id', '=', interfaceId)
+        .executeTakeFirst();
+      if (!iface) throw notFound();
+      const baseline = await trx
+        .selectFrom('interface_versions')
+        .selectAll()
+        .where('interface_id', '=', interfaceId)
+        .orderBy('published_at', 'desc')
+        .executeTakeFirst();
+      if (!baseline)
+        throw new DomainError('conflict', 'Publish a first version before proposing changes.');
+      const diff = diffContracts(baseline.contract, input.contract);
+      // Known consumers: active edges on ANY version of this interface (they may migrate at different paces).
+      const edges = await trx
+        .selectFrom('dependency_edges as e')
+        .innerJoin('interface_versions as v', 'v.id', 'e.interface_version_id')
+        .innerJoin('applications as a', 'a.id', 'e.consumer_application_id')
+        .select([
+          'e.id',
+          'e.consumer_application_id',
+          'a.name',
+          'a.owning_project_id',
+          'v.semantic_version',
+          'e.environment',
+          'e.provenance',
+        ])
+        .where('v.interface_id', '=', interfaceId)
+        .where('e.retired_at', 'is', null)
+        .where('e.provenance', '!=', 'inferred_candidate')
+        .execute();
+      const breakingish = diff.compatibility !== 'compatible';
+      const consumers = [];
+      for (const e of edges) {
+        let migrationTaskId: string | null = null;
+        if (breakingish) {
+          const t = await trx
+            .insertInto('tasks')
+            .values({
+              tenant_id: ctx.scope.tenantId,
+              company_id: iface.company_id,
+              project_id: e.owning_project_id,
+              title: `Migrate ${e.name} for ${iface.name} ${input.semanticVersion}`,
+              description: `A ${diff.compatibility.replace('_', ' ')} change to ${iface.name} is proposed (${baseline.semantic_version} → ${input.semanticVersion}). Findings:\n${diff.findings
+                .filter((f) => f.severity !== 'info')
+                .map((f) => `- ${f.location}: ${f.message}`)
+                .join('\n')}`,
+              acceptance_criteria: JSON.stringify([
+                `${e.name} works against ${iface.name} ${input.semanticVersion}`,
+                'Consumer contract tests pass against the candidate contract',
+              ]),
+              assignee_agent_id: null,
+              created_by: ctx.scope.userId,
+            })
+            .returning('id')
+            .executeTakeFirstOrThrow();
+          migrationTaskId = t.id;
+        }
+        consumers.push({
+          edgeId: e.id,
+          consumerApplicationId: e.consumer_application_id,
+          consumerName: e.name,
+          owningProjectId: e.owning_project_id,
+          semanticVersion: e.semantic_version,
+          environment: e.environment,
+          provenance: e.provenance,
+          migrationTaskId,
+        });
+      }
+      const artBytes = Buffer.from(JSON.stringify(input.contract), 'utf8');
+      const art = await trx
+        .insertInto('artifacts')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: iface.company_id,
+          kind: 'file_content',
+          content_type: 'text/plain; charset=utf-8',
+          sha256: `sha256:${createHash('sha256').update(artBytes).digest('hex')}`,
+          size_bytes: artBytes.byteLength,
+          bytes: artBytes,
+          run_id: null,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      const requiredChecks = [
+        ...(breakingish
+          ? ['Consumer contract tests for every known consumer pass against the candidate']
+          : []),
+        ...(diff.compatibility === 'unknown'
+          ? ['Manual compatibility review of the changes the rules could not decide']
+          : []),
+        'Provider tests pass for the candidate',
+      ];
+      const p = await trx
+        .insertInto('change_proposals')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: iface.company_id,
+          interface_id: interfaceId,
+          application_id: iface.application_id,
+          baseline_version_id: baseline.id,
+          candidate_semantic_version: input.semanticVersion,
+          candidate_digest: contractDigest(input.contract),
+          candidate_contract_artifact_id: art.id,
+          compatibility: diff.compatibility,
+          findings: JSON.stringify(diff.findings),
+          rules_version: diff.rulesVersion,
+          known_consumers: JSON.stringify(consumers),
+          coverage_note: COVERAGE_NOTE,
+          required_checks: JSON.stringify(requiredChecks),
+          proposed_by: ctx.scope.userId,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await recordChange(trx, {
+        tenantId: ctx.scope.tenantId,
+        actorId: ctx.scope.userId,
+        correlationId: ctx.correlationId,
+        action: 'change_proposal.created',
+        resourceType: 'change_proposal',
+        resourceId: p.id,
+        metadata: {
+          interfaceId,
+          compatibility: diff.compatibility,
+          knownConsumers: consumers.length,
+          migrationTasks: consumers.filter((c) => c.migrationTaskId).length,
+        },
+        event: {
+          type: 'ChangeProposed',
+          version: 1,
+          payload: { proposalId: p.id, interfaceId, compatibility: diff.compatibility },
+        },
+      });
+      return this.toProposal(trx, p);
+    });
+  }
+
+  async decide(ctx: Ctx, id: string, expected: number, input: In<typeof ChangeProposalDecision>) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const p = await trx
+        .selectFrom('change_proposals')
+        .selectAll()
+        .where('id', '=', id)
+        .executeTakeFirst();
+      if (!p) throw notFound();
+      if (p.version !== expected)
+        throw new DomainError('precondition_failed', 'The proposal changed since you loaded it.', {
+          etag: `"${p.version}"`,
+        });
+      if (p.status !== 'pending_review')
+        throw new DomainError('conflict', `The proposal is already ${p.status}.`);
+      if (p.proposed_by === ctx.scope.userId)
+        throw new DomainError('forbidden', 'The person who proposed a change cannot approve it.');
+      const row = await trx
+        .updateTable('change_proposals')
+        .set({
+          status: input.decision,
+          decided_by: ctx.scope.userId,
+          decided_at: new Date(),
+          decision_reason: input.reason,
+        })
+        .where('id', '=', id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await recordChange(trx, {
+        tenantId: ctx.scope.tenantId,
+        actorId: ctx.scope.userId,
+        correlationId: ctx.correlationId,
+        action: `change_proposal.${input.decision}`,
+        resourceType: 'change_proposal',
+        resourceId: id,
+        metadata: { reason: input.reason },
+        event: {
+          type: 'ChangeDecided',
+          version: 1,
+          payload: { proposalId: id, decision: input.decision },
+        },
+      });
+      return this.toProposal(trx, row);
+    });
+  }
+
+  async get(scope: TenantScope, id: string) {
+    return withTenantTx(this.db, scope, async (trx) => {
+      const p = await trx
+        .selectFrom('change_proposals')
+        .selectAll()
+        .where('id', '=', id)
+        .executeTakeFirst();
+      if (!p) throw notFound();
+      return this.toProposal(trx, p);
+    });
+  }
+
+  async list(scope: TenantScope, interfaceId: string) {
+    return withTenantTx(this.db, scope, async (trx) => {
+      if (
+        !(await trx
+          .selectFrom('interfaces')
+          .select('id')
+          .where('id', '=', interfaceId)
+          .executeTakeFirst())
+      )
+        throw notFound();
+      const rows = await trx
+        .selectFrom('change_proposals')
+        .selectAll()
+        .where('interface_id', '=', interfaceId)
+        .orderBy('created_at', 'desc')
+        .limit(100)
+        .execute();
+      return { items: await Promise.all(rows.map((r) => this.toProposal(trx, r))) };
+    });
+  }
+
+  /**
+   * Release gate used by version publication (SAD §13.3): a breaking/unknown change versus the
+   * latest version needs an approved proposal for exactly this content. Returns the proposal id
+   * to mark as published, or null when the change is compatible.
+   */
+  async gate(
+    trx: Trx,
+    interfaceId: string,
+    contract: unknown,
+    changeProposalId: string | undefined,
+  ): Promise<string | null> {
+    const latest = await trx
+      .selectFrom('interface_versions')
+      .select(['contract', 'semantic_version'])
+      .where('interface_id', '=', interfaceId)
+      .orderBy('published_at', 'desc')
+      .executeTakeFirst();
+    if (!latest) return null;
+    const diff = diffContracts(latest.contract, contract);
+    const digest = contractDigest(contract);
+    if (diff.compatibility === 'compatible' || diff.compatibility === 'potentially_breaking') {
+      if (!changeProposalId) return null;
+      // A proposal named on an ungated change is recorded only when it is exactly this change.
+      const own = await trx
+        .selectFrom('change_proposals')
+        .select('id')
+        .where('id', '=', changeProposalId)
+        .where('interface_id', '=', interfaceId)
+        .where('candidate_digest', '=', digest)
+        .executeTakeFirst();
+      if (!own)
+        throw new DomainError(
+          'conflict',
+          'The change proposal does not match this interface and contract.',
+        );
+      return own.id;
+    }
+    if (!changeProposalId) {
+      throw new DomainError(
+        'conflict',
+        `This change is ${diff.compatibility} versus ${latest.semantic_version} (${diff.findings.filter((f) => f.severity === 'breaking' || f.severity === 'unknown').length} findings). Create a change proposal and get it approved before publishing.`,
+      );
+    }
+    const p = await trx
+      .selectFrom('change_proposals')
+      .select(['status', 'candidate_digest', 'interface_id'])
+      .where('id', '=', changeProposalId)
+      .executeTakeFirst();
+    if (!p || p.interface_id !== interfaceId)
+      throw new DomainError('not_found', 'The change proposal was not found for this interface.');
+    if (p.candidate_digest !== digest)
+      throw new DomainError(
+        'conflict',
+        'The contract differs from the one that was reviewed. Propose the change again.',
+      );
+    if (p.status !== 'approved')
+      throw new DomainError(
+        'conflict',
+        `The change proposal is ${p.status.replace('_', ' ')}, not approved.`,
+      );
+    return changeProposalId;
+  }
+
+  async markPublished(trx: Trx, proposalId: string, interfaceId: string, versionId: string) {
+    await trx
+      .updateTable('change_proposals')
+      .set({ status: 'published', published_version_id: versionId })
+      .where('id', '=', proposalId)
+      .where('interface_id', '=', interfaceId)
+      .where('status', '=', 'approved')
+      .execute();
+  }
+}

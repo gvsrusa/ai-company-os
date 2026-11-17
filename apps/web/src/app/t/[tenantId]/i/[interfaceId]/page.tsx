@@ -5,8 +5,9 @@ import { label, when } from '@/components/chrome';
 import { shortDigest } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import { declareConsumerAction, publishVersionAction } from '@/app/catalog-actions';
+import { ChangeProposals } from '@/components/reuse-bits';
 import { api } from '@/server/api';
-import { canCreateProjects, loadTenant, must } from '@/server/data';
+import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
 
 export const dynamic = 'force-dynamic';
 
@@ -149,6 +150,13 @@ export default async function InterfaceRecord({
                   maxLength: 500,
                 },
                 {
+                  kind: 'text',
+                  name: 'changeProposalId',
+                  label: 'Approved change proposal',
+                  help: 'Required when the change is breaking or cannot be classified. Paste the id of an approved proposal for exactly this contract.',
+                  maxLength: 36,
+                },
+                {
                   kind: 'textarea',
                   name: 'contract',
                   label: 'OpenAPI document (JSON)',
@@ -198,6 +206,12 @@ export default async function InterfaceRecord({
           )}
         </div>
       )}
+      <ChangeProposals
+        tenantId={tenantId}
+        interfaceId={interfaceId}
+        write={write}
+        manage={canManageCompanies(tenant.role)}
+      />
     </>
   );
 }

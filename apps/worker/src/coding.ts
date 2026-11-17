@@ -6,7 +6,7 @@ import {
   GitHubRepositoryService,
   ProviderError,
   redact,
-  resolveSecret,
+  resolveTenantSecret,
   SecretUnavailable,
   type RepositoryService,
 } from '@aicos/integrations';
@@ -30,6 +30,7 @@ export interface CodingTarget {
   owner: string;
   name: string;
   credentialRef: string;
+  tenantId: string;
 }
 
 /** Resolves the run's repository; it must be verified against GitHub through an active connection. */
@@ -48,6 +49,7 @@ export async function codingTarget(
       'r.verification_status',
       'c.credential_ref',
       'c.status as connection_status',
+      'r.tenant_id',
     ])
     .where('r.id', '=', repositoryId)
     .executeTakeFirst();
@@ -67,12 +69,13 @@ export async function codingTarget(
     owner: r.owner_name,
     name: r.repo_name,
     credentialRef: r.credential_ref,
+    tenantId: r.tenant_id,
   };
 }
 
 export function repoService(target: CodingTarget): { gh: RepositoryService; token: string } {
   try {
-    const token = resolveSecret(target.credentialRef);
+    const token = resolveTenantSecret(target.credentialRef, target.tenantId);
     return { gh: new GitHubRepositoryService(token), token };
   } catch (e) {
     if (e instanceof SecretUnavailable)

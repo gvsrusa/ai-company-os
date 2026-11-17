@@ -491,3 +491,68 @@ tr.row-alert td {
   border-color: var(--alert);
   color: var(--alert);
 }
+
+/* M4 engineering */
+.conn {
+  border-top: 1px solid var(--line);
+  padding-top: 1rem;
+  margin-top: 1rem;
+}
+.conn:first-of-type {
+  border-top: 0;
+  margin-top: 0;
+  padding-top: 0;
+}
+.conn h3,
+.concept h3 {
+  margin: 0 0 0.5rem;
+  font-size: 1.05rem;
+}
+.concept {
+  border-top: 1px solid var(--line);
+  padding-top: 1rem;
+  margin-top: 1rem;
+}
+.shots {
+  display: grid;
+  grid-template-columns: 3fr 1fr;
+  gap: 1rem;
+  align-items: start;
+}
+.shots figure {
+  margin: 0;
+}
+.shots img {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  max-height: 28rem;
+  object-fit: cover;
+  object-position: top;
+}
+.shots figcaption {
+  color: var(--slate);
+  font-size: 0.85rem;
+  margin-top: 0.3rem;
+}
+@media (max-width: 760px) {
+  .shots {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* M6 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+.scroll-x {
+  overflow-x: auto;
+}

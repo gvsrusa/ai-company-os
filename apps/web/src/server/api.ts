@@ -71,3 +71,24 @@ export async function api<S extends z.ZodType>(
   if (problem.success) return { ok: false, status: res.status, problem: problem.data };
   throw new Error(`API ${opts.method ?? 'GET'} ${path} failed with ${res.status}`);
 }
+
+/** Fetches raw artifact bytes through the BFF (the browser never holds an API token). */
+export async function apiArtifact(
+  tenantId: string,
+  artifactId: string,
+): Promise<{ ok: true; body: ArrayBuffer; contentType: string } | { ok: false; status: number }> {
+  const session = await requireSession(false);
+  const res = await fetch(
+    new URL(`/v1/artifacts/${encodeURIComponent(artifactId)}`, webEnv().API_BASE_URL),
+    {
+      headers: { Authorization: `Bearer ${session.accessToken}`, 'X-Tenant-Id': tenantId },
+      cache: 'no-store',
+    },
+  );
+  if (!res.ok) return { ok: false, status: res.status };
+  return {
+    ok: true,
+    body: await res.arrayBuffer(),
+    contentType: res.headers.get('content-type') ?? 'application/octet-stream',
+  };
+}

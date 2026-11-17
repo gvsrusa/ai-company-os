@@ -75,7 +75,7 @@ export async function startApi(
     OIDC_AUDIENCE: OIDC.audience,
     OIDC_JWKS_URL: OIDC.jwksUrl,
     CURSOR_HMAC_KEY: 'test-only-cursor-key-0123456789abcdef',
-    LOG_LEVEL: 'silent',
+    LOG_LEVEL: process.env.TEST_API_LOG ?? 'silent',
     TENANT_CREATE_LIMIT_PER_MIN: String(opts.tenantCreateLimit ?? 100),
     WORKER_ENVELOPE_KEY: TEST_ENVELOPE_KEY,
     TEMPORAL_TASK_QUEUE: opts.taskQueue ?? 'agent-runs-unused-in-test',

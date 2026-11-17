@@ -36,8 +36,9 @@ pnpm build
 step 'Browser acceptance + accessibility (Playwright)'
 pnpm test:e2e
 
-step 'Operational checks: persistence across restart, backup/restore'
+step 'Operational checks: persistence across restart, database failure drill, backup/restore'
 bash tests/ops/persistence.sh
+bash tests/ops/failure-drill.sh
 bash scripts/restore-test.sh
 
 step 'Dependency audit (fails on high/critical)'

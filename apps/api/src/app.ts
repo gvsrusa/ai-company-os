@@ -31,6 +31,13 @@ import { RuntimeService } from './runtime/runtime.service.js';
 import { EngineeringController, WebhookController } from './engineering/engineering.controller.js';
 import { EngineeringService } from './engineering/engineering.service.js';
 import { DesignService } from './design/design.service.js';
+import { InvitationsController } from './people/invitations.controller.js';
+import { ReuseController, ServiceJwksController } from './reuse/reuse.controller.js';
+import { GrantsService } from './reuse/grants.service.js';
+import { ImpactService } from './reuse/impact.service.js';
+import { CapabilityService } from './reuse/capability.service.js';
+import { OperationsController } from './operations/operations.controller.js';
+import { OperationsService } from './operations/operations.service.js';
 import { Client, Connection } from '@temporalio/client';
 
 export interface AppDeps {
@@ -61,15 +68,19 @@ export function createLogger(env: Pick<Env, 'LOG_LEVEL'>): Logger {
 }
 
 export function defaultDeps(env: Env): AppDeps {
+  const log = createLogger(env);
   return {
     env,
-    db: createDb(env.DATABASE_URL, { max: env.DATABASE_POOL_MAX }),
+    db: createDb(env.DATABASE_URL, {
+      max: env.DATABASE_POOL_MAX,
+      onIdleError: (e) => log.warn({ err: e }, 'database connection dropped while idle'),
+    }),
     verify: createVerifier({
       issuer: env.OIDC_ISSUER,
       audience: env.OIDC_AUDIENCE,
       keys: remoteKeys(env.OIDC_JWKS_URL),
     }),
-    log: createLogger(env),
+    log,
     // Lazy: the API starts and serves non-runtime routes even while Temporal is unavailable.
     temporal: new Client({
       connection: Connection.lazy({ address: env.TEMPORAL_ADDRESS }),
@@ -90,6 +101,10 @@ function appModule(deps: AppDeps) {
       RuntimeController,
       EngineeringController,
       WebhookController,
+      InvitationsController,
+      ReuseController,
+      ServiceJwksController,
+      OperationsController,
     ],
     providers: [
       { provide: ENV, useValue: deps.env },
@@ -107,6 +122,10 @@ function appModule(deps: AppDeps) {
       RuntimeService,
       DesignService,
       EngineeringService,
+      GrantsService,
+      ImpactService,
+      CapabilityService,
+      OperationsService,
       { provide: TEMPORAL, useValue: deps.temporal },
       // Order matters: authenticate, then resolve tenant + authorize.
       { provide: APP_GUARD, useClass: AuthGuard },

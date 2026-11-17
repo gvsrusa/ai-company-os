@@ -19,7 +19,14 @@ const expected: Record<Role, Action[]> = {
     'design.write',
     'design.review',
   ],
-  auditor: ['tenant.read', 'company.read', 'project.read', 'catalog.read', 'run.read'],
+  auditor: [
+    'tenant.read',
+    'company.read',
+    'project.read',
+    'catalog.read',
+    'run.read',
+    'audit.read',
+  ],
 };
 
 describe('role matrix', () => {

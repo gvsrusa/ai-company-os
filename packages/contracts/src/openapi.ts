@@ -3,10 +3,63 @@ import { createDocument, type ZodOpenApiOperationObject } from 'zod-openapi';
 
 export type OpenApiDocument = ReturnType<typeof createDocument>;
 import { ListQuery, Problem, Uuid } from './common.js';
-import { Me } from './identity.js';
+import {
+  Invitation,
+  InvitationCreate,
+  InvitationCreated,
+  InvitationList,
+  InvitationRedeem,
+  InvitationRedeemed,
+  Me,
+} from './identity.js';
 import { Tenant, TenantCreate } from './tenants.js';
+import {
+  AccessGrant,
+  AccessGrantDecision,
+  AccessGrantList,
+  AccessGrantRequest,
+  CapabilityAction,
+  CapabilityRequest,
+  CapabilityRequestCreate,
+  CapabilityRequestList,
+  ChangeProposal,
+  ChangeProposalCreate,
+  ChangeProposalDecision,
+  ChangeProposalList,
+  ConsumerVerification,
+  Escalation,
+  ProviderDelivery,
+  ServiceCredential,
+  ServiceCredentialCreate,
+  ServiceCredentialIssued,
+  ServiceCredentialList,
+  ServiceToken,
+  ServiceTokenRequest,
+} from './reuse.js';
+import {
+  ApprovalList,
+  AuditEventPage,
+  OperationsSummary,
+  ReconciliationResult,
+} from './operations.js';
 import { Company, CompanyCreate, CompanyPage, CompanyUpdate } from './companies.js';
 import { Project, ProjectCreate, ProjectPage } from './projects.js';
+import {
+  Connection,
+  ConnectionCreate,
+  ConnectionList,
+  DesignBrief,
+  DesignBriefCreate,
+  DesignBriefDetail,
+  DesignBriefList,
+  DesignConcept,
+  DesignConceptSubmit,
+  DesignReview,
+  DesignReviewCreate,
+  PullRequest,
+  RepositoryVerify,
+  TaskEvidence,
+} from './engineering.js';
 import {
   Agent,
   AgentCreate,
@@ -111,8 +164,65 @@ export const API_ROUTES = [
   ['get', '/v1/agent-runs/:runId'],
   ['get', '/v1/agent-runs/:runId/events'],
   ['post', '/v1/agent-runs/:runId/cancel'],
+  ['post', '/v1/companies/:companyId/connections'],
+  ['get', '/v1/companies/:companyId/connections'],
+  ['post', '/v1/connections/:connectionId/verify'],
+  ['post', '/v1/repositories/:repositoryId/verify'],
+  ['post', '/v1/pull-requests/:pullRequestId/refresh'],
+  ['get', '/v1/tasks/:taskId/evidence'],
+  ['get', '/v1/artifacts/:artifactId'],
+  ['post', '/v1/projects/:projectId/design-briefs'],
+  ['get', '/v1/projects/:projectId/design-briefs'],
+  ['get', '/v1/design-briefs/:briefId'],
+  ['post', '/v1/design-briefs/:briefId/concepts'],
+  ['post', '/v1/design-concepts/:conceptId/render'],
+  ['post', '/v1/design-briefs/:briefId/reviews'],
+  ['post', '/webhooks/github/:connectionId'],
+  ['post', '/v1/tenants/:tenantId/invitations'],
+  ['get', '/v1/tenants/:tenantId/invitations'],
+  ['post', '/v1/tenants/:tenantId/invitations/:invitationId/revoke'],
+  ['post', '/v1/invitations/redeem'],
+  ['post', '/v1/access-grants'],
+  ['get', '/v1/applications/:applicationId/access-grants'],
+  ['post', '/v1/access-grants/:grantId/decision'],
+  ['post', '/v1/access-grants/:grantId/revoke'],
+  ['post', '/v1/applications/:applicationId/service-credentials'],
+  ['post', '/v1/service-tokens'],
+  ['get', '/v1/applications/:applicationId/service-credentials'],
+  ['post', '/v1/service-credentials/:credentialId/revoke'],
+  ['post', '/v1/interfaces/:interfaceId/change-proposals'],
+  ['get', '/v1/interfaces/:interfaceId/change-proposals'],
+  ['get', '/v1/change-proposals/:proposalId'],
+  ['post', '/v1/change-proposals/:proposalId/decision'],
+  ['post', '/v1/companies/:companyId/capability-requests'],
+  ['get', '/v1/companies/:companyId/capability-requests'],
+  ['get', '/v1/capability-requests/:requestId'],
+  ['post', '/v1/capability-requests/:requestId/actions'],
+  ['post', '/v1/capability-requests/:requestId/delivery'],
+  ['post', '/v1/capability-requests/:requestId/verification'],
+  ['post', '/v1/capability-requests/:requestId/escalation'],
+  ['get', '/.well-known/aicos-service-jwks.json'],
+  ['get', '/v1/tenants/:tenantId/approvals'],
+  ['get', '/v1/tenants/:tenantId/audit-events'],
+  ['get', '/v1/tenants/:tenantId/operations'],
+  ['post', '/v1/companies/:companyId/reconciliation'],
 ] as const;
 
+const tenantPost = (
+  path: Record<string, z.ZodType>,
+  body: z.ZodType | null,
+  schema: z.ZodType,
+  status: '200' | '201' = '200',
+) =>
+  op({
+    requestParams: { path: z.object(path), header: tenantHeader },
+    ...(body ? { requestBody: json(body) } : {}),
+    responses: {
+      [status]: { description: 'OK', ...json(schema) },
+      ...errors,
+      '409': problem('Conflict'),
+    },
+  });
 /** Catalog operations share one shape: X-Tenant-Id, optional idempotency, standard errors. */
 const tenantGet = (path: Record<string, z.ZodType>, schema: z.ZodType, query?: z.ZodObject) =>
   op({
@@ -351,6 +461,219 @@ export function buildOpenApi(): OpenApiDocument {
             '409': problem('Run already ended'),
           },
         }),
+      },
+      '/v1/companies/{companyId}/connections': {
+        post: tenantCreate({ companyId: Uuid }, ConnectionCreate, Connection),
+        get: tenantGet({ companyId: Uuid }, ConnectionList),
+      },
+      '/v1/connections/{connectionId}/verify': {
+        post: tenantPost({ connectionId: Uuid }, null, Connection),
+      },
+      '/v1/repositories/{repositoryId}/verify': {
+        post: tenantPost({ repositoryId: Uuid }, RepositoryVerify, Repository),
+      },
+      '/v1/pull-requests/{pullRequestId}/refresh': {
+        post: tenantPost({ pullRequestId: Uuid }, null, PullRequest),
+      },
+      '/v1/tasks/{taskId}/evidence': { get: tenantGet({ taskId: Uuid }, TaskEvidence) },
+      '/v1/artifacts/{artifactId}': {
+        get: op({
+          requestParams: { path: z.object({ artifactId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': {
+              description: 'Artifact bytes (image/png or text/plain; HTML is served as text)',
+              content: {
+                'image/png': { schema: { type: 'string', format: 'binary' } },
+                'text/plain': { schema: { type: 'string' } },
+              },
+            },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/projects/{projectId}/design-briefs': {
+        post: tenantCreate({ projectId: Uuid }, DesignBriefCreate, DesignBrief),
+        get: tenantGet({ projectId: Uuid }, DesignBriefList),
+      },
+      '/v1/design-briefs/{briefId}': { get: tenantGet({ briefId: Uuid }, DesignBriefDetail) },
+      '/v1/design-briefs/{briefId}/concepts': {
+        post: tenantPost({ briefId: Uuid }, DesignConceptSubmit, DesignConcept, '201'),
+      },
+      '/v1/design-concepts/{conceptId}/render': {
+        post: tenantPost({ conceptId: Uuid }, null, DesignConcept),
+      },
+      '/v1/design-briefs/{briefId}/reviews': {
+        post: op({
+          requestParams: {
+            path: z.object({ briefId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(DesignReviewCreate),
+          responses: {
+            '201': { description: 'Review recorded', ...json(DesignReview) },
+            ...errors,
+            '409': problem('Approval rules not met (DES-004/007)'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/webhooks/github/{connectionId}': {
+        post: {
+          security: [],
+          description:
+            'GitHub webhook intake. Authenticated by X-Hub-Signature-256 over the raw body.',
+          requestParams: {
+            path: z.object({ connectionId: Uuid }),
+            header: z.object({
+              'x-hub-signature-256': z.string(),
+              'x-github-delivery': z.string(),
+              'x-github-event': z.string(),
+            }),
+          },
+          responses: {
+            '202': {
+              description: 'Recorded or duplicate',
+              ...json(z.object({ status: z.enum(['recorded', 'duplicate']) })),
+            },
+            '401': problem('Invalid signature or unknown connection'),
+          },
+        },
+      },
+      '/v1/tenants/{tenantId}/invitations': {
+        post: op({
+          requestParams: { path: z.object({ tenantId: Uuid }) },
+          requestBody: json(InvitationCreate),
+          responses: {
+            '201': {
+              description: 'Created; the code is shown only now',
+              ...json(InvitationCreated),
+            },
+            ...errors,
+          },
+        }),
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }) },
+          responses: { '200': { description: 'Invitations', ...json(InvitationList) }, ...errors },
+        }),
+      },
+      '/v1/tenants/{tenantId}/invitations/{invitationId}/revoke': {
+        post: op({
+          requestParams: { path: z.object({ tenantId: Uuid, invitationId: Uuid }) },
+          responses: { '200': { description: 'Revoked', ...json(Invitation) }, ...errors },
+        }),
+      },
+      '/v1/invitations/redeem': {
+        post: op({
+          requestBody: json(InvitationRedeem),
+          responses: {
+            '200': { description: 'Joined', ...json(InvitationRedeemed) },
+            ...errors,
+            '429': problem('Too many attempts'),
+          },
+        }),
+      },
+      '/v1/access-grants': { post: tenantPost({}, AccessGrantRequest, AccessGrant, '201') },
+      '/v1/applications/{applicationId}/access-grants': {
+        get: tenantGet({ applicationId: Uuid }, AccessGrantList),
+      },
+      '/v1/access-grants/{grantId}/decision': {
+        post: tenantPost({ grantId: Uuid }, AccessGrantDecision, AccessGrant),
+      },
+      '/v1/access-grants/{grantId}/revoke': {
+        post: tenantPost({ grantId: Uuid }, Escalation, AccessGrant),
+      },
+      '/v1/applications/{applicationId}/service-credentials': {
+        post: tenantPost(
+          { applicationId: Uuid },
+          ServiceCredentialCreate,
+          ServiceCredentialIssued,
+          '201',
+        ),
+        get: tenantGet({ applicationId: Uuid }, ServiceCredentialList),
+      },
+      '/v1/service-credentials/{credentialId}/revoke': {
+        post: tenantPost({ credentialId: Uuid }, null, ServiceCredential),
+      },
+      '/v1/service-tokens': {
+        post: {
+          security: [],
+          requestBody: json(ServiceTokenRequest),
+          responses: {
+            '200': { description: 'Token', ...json(ServiceToken) },
+            '400': errors['400'],
+            '401': errors['401'],
+            '403': errors['403'],
+          },
+        },
+      },
+      '/v1/interfaces/{interfaceId}/change-proposals': {
+        post: tenantPost({ interfaceId: Uuid }, ChangeProposalCreate, ChangeProposal, '201'),
+        get: tenantGet({ interfaceId: Uuid }, ChangeProposalList),
+      },
+      '/v1/change-proposals/{proposalId}': { get: tenantGet({ proposalId: Uuid }, ChangeProposal) },
+      '/v1/change-proposals/{proposalId}/decision': {
+        post: tenantPost({ proposalId: Uuid }, ChangeProposalDecision, ChangeProposal),
+      },
+      '/v1/companies/{companyId}/capability-requests': {
+        post: tenantPost({ companyId: Uuid }, CapabilityRequestCreate, CapabilityRequest, '201'),
+        get: tenantGet({ companyId: Uuid }, CapabilityRequestList),
+      },
+      '/v1/capability-requests/{requestId}': {
+        get: tenantGet({ requestId: Uuid }, CapabilityRequest),
+      },
+      '/v1/capability-requests/{requestId}/actions': {
+        post: tenantPost({ requestId: Uuid }, CapabilityAction, CapabilityRequest),
+      },
+      '/v1/capability-requests/{requestId}/delivery': {
+        post: tenantPost({ requestId: Uuid }, ProviderDelivery, CapabilityRequest),
+      },
+      '/v1/capability-requests/{requestId}/verification': {
+        post: tenantPost({ requestId: Uuid }, ConsumerVerification, CapabilityRequest),
+      },
+      '/v1/capability-requests/{requestId}/escalation': {
+        post: tenantPost({ requestId: Uuid }, Escalation, CapabilityRequest),
+      },
+      '/.well-known/aicos-service-jwks.json': {
+        get: {
+          security: [],
+          responses: {
+            '200': {
+              description: 'Service token verification keys',
+              ...json(z.object({ keys: z.array(z.record(z.string(), z.unknown())) })),
+            },
+          },
+        },
+      },
+      '/v1/tenants/{tenantId}/approvals': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }) },
+          responses: {
+            '200': { description: 'Pending decisions', ...json(ApprovalList) },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tenants/{tenantId}/audit-events': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }), query: ListQuery },
+          responses: {
+            '200': { description: 'Audit trail, newest first', ...json(AuditEventPage) },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tenants/{tenantId}/operations': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }) },
+          responses: {
+            '200': { description: 'Operations summary', ...json(OperationsSummary) },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/reconciliation': {
+        post: tenantPost({ companyId: Uuid }, null, ReconciliationResult),
       },
       '/health/live': {
         get: {

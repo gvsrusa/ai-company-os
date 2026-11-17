@@ -85,6 +85,8 @@ export async function createTaskAction(
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean),
+    repositoryId: text(fd, 'repositoryId') || null,
+    designBriefId: text(fd, 'designBriefId') || null,
   };
   const r = await api(Task, `/v1/projects/${encodeURIComponent(projectId)}/tasks`, {
     method: 'POST',

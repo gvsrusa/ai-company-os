@@ -7,6 +7,8 @@ export interface DbOptions {
   max?: number;
   /** Server-side statement timeout in ms (defense against runaway queries). */
   statementTimeoutMs?: number;
+  /** Observes connections the server dropped while idle (they are discarded, not reused). */
+  onIdleError?: (e: Error) => void;
 }
 
 export function createDb(connectionString: string, options: DbOptions = {}): Kysely<DB> {
@@ -16,5 +18,8 @@ export function createDb(connectionString: string, options: DbOptions = {}): Kys
     statement_timeout: options.statementTimeoutMs ?? 10_000,
     application_name: 'aicos-api',
   });
+  // An idle client dropped by the server (restart, failover) emits 'error' on the pool. Unhandled,
+  // that event kills the process; the pool already discards the client and reconnects on demand.
+  pool.on('error', (e) => options.onIdleError?.(e));
   return new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
 }

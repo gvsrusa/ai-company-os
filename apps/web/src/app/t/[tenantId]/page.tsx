@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { CompanyPage } from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
 import { CreateCompanyForm } from '@/components/forms';
+import { ActionForm } from '@/components/action-form';
+import { inviteAction } from '@/app/people-actions';
 import { api } from '@/server/api';
 import { canManageCompanies, loadTenant, must } from '@/server/data';
 
@@ -82,6 +84,52 @@ export default async function TenantPage({
           <CreateCompanyForm tenantId={tenantId} idempotencyKey={randomUUID()} />
         </section>
       ) : null}
+      {manage && (
+        <section className="section" aria-labelledby="invite-h">
+          <h2 id="invite-h">Invite a person</h2>
+          <p className="hint">
+            Creates a single-use link. The person signs in and joins with the role you choose. Only
+            owners and admins can invite.
+          </p>
+          <ActionForm
+            id="invite"
+            action={inviteAction.bind(null, tenantId)}
+            submit="Create invitation link"
+            pending="Creating…"
+            fields={[
+              {
+                kind: 'select',
+                name: 'role',
+                label: 'Role',
+                defaultValue: 'member',
+                options: [
+                  { value: 'member', label: 'Member: works on tasks, catalog and designs' },
+                  {
+                    value: 'admin',
+                    label: 'Admin: also manages companies, agents and integrations',
+                  },
+                  { value: 'auditor', label: 'Auditor: read-only' },
+                ],
+              },
+              {
+                kind: 'text',
+                name: 'note',
+                label: 'Note for yourself',
+                help: 'Optional, e.g. who the link is for.',
+                maxLength: 200,
+              },
+              {
+                kind: 'number',
+                name: 'expiresInHours',
+                label: 'Expires after (hours)',
+                min: 1,
+                max: 336,
+                defaultValue: 72,
+              },
+            ]}
+          />
+        </section>
+      )}
     </>
   );
 }
