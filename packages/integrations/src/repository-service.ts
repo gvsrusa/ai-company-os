@@ -54,11 +54,49 @@ export interface ChecksSummary {
   runs: CheckRunInfo[];
 }
 
+/** One file read from a repository at a revision (`getFile`). */
+export interface RepositoryFile {
+  path: string;
+  /** The revision that was read (branch name or commit sha, as requested). */
+  ref: string;
+  /** Provider blob id (git object sha). */
+  blobSha: string;
+  size: number;
+  content: Uint8Array;
+}
+
+/** Largest file `getFile` returns; larger files are refused (ProviderError 413). */
+export const MAX_REPOSITORY_FILE_BYTES = 1024 * 1024;
+
+const PATH_SEGMENT = /^[A-Za-z0-9_@+=,~][A-Za-z0-9._@+=,~-]{0,254}$/;
+
+/**
+ * A repository-relative file path: `/`-separated segments of safe characters, no empty, `.` or
+ * `..` segments, no leading `-` or `/`, at most 300 characters. Returns null when acceptable,
+ * otherwise the reason. Shared by the adapters and the catalog (interface `sourcePath`).
+ */
+export function repositoryPathProblem(path: string): string | null {
+  if (path.length === 0 || path.length > 300) return 'must be 1 to 300 characters';
+  const parts = path.split('/');
+  for (const part of parts) {
+    if (part === '' || part === '.' || part === '..')
+      return 'must not contain empty, . or .. segments';
+    if (!PATH_SEGMENT.test(part))
+      return 'segments may contain only letters, digits and . _ @ + = , ~ - (not leading . or -)';
+  }
+  return null;
+}
+
 export interface RepositoryService {
   readonly provider: string;
   capabilities(): RepositoryCapability[];
   whoAmI(): Promise<{ login: string; scopes: string[] }>;
   getRepository(owner: string, name: string): Promise<RepositoryInfo>;
+  /**
+   * Reads one file at `ref` (default: the default branch head). Missing files are ProviderError
+   * 404; files over MAX_REPOSITORY_FILE_BYTES are ProviderError 413. Capability `read`.
+   */
+  getFile(owner: string, name: string, path: string, ref?: string): Promise<RepositoryFile>;
   /** Downloads the tree at `ref` as a gzipped tarball. */
   downloadTarball(owner: string, name: string, ref: string): Promise<Uint8Array>;
   /** Creates one commit with the changes on a new branch from `baseSha`. Idempotent per branch. */

@@ -26,6 +26,8 @@ import {
   ListQuery,
   ProductCreate,
   RepositoryRegister,
+  ApplicationUpdate,
+  InterfaceSourceUpdate,
 } from '@aicos/contracts';
 import { withTenantTx, type DB as Schema } from '@aicos/database';
 import { CURSORS, DB } from '../tokens.js';
@@ -193,6 +195,26 @@ export class CatalogController {
     return this.catalog.getApplication(this.scope(req), uuidParam('applicationId', id));
   }
 
+  @Patch('applications/:applicationId')
+  @RequireAction('catalog.write')
+  async updateApplication(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('applicationId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const applicationId = uuidParam('applicationId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(ApplicationUpdate, raw);
+    const a = await this.catalog.updateApplication(
+      { scope: this.scope(req), correlationId: req.correlationId },
+      applicationId,
+      expected,
+      input,
+    );
+    return send(res, { status: 200, body: a });
+  }
+
   @Post('applications/:applicationId/repositories')
   @HttpCode(201)
   @RequireAction('catalog.write')
@@ -257,6 +279,16 @@ export class CatalogController {
   @RequireAction('catalog.read')
   getInterface(@Req() req: AppRequest, @Param('interfaceId') id: string) {
     return this.catalog.getInterface(this.scope(req), uuidParam('interfaceId', id));
+  }
+
+  @Patch('interfaces/:interfaceId')
+  @RequireAction('catalog.write')
+  updateInterface(@Req() req: AppRequest, @Param('interfaceId') id: string, @Body() raw: unknown) {
+    return this.catalog.updateInterfaceSource(
+      { scope: this.scope(req), correlationId: req.correlationId },
+      uuidParam('interfaceId', id),
+      parse(InterfaceSourceUpdate, raw),
+    );
   }
 
   @Post('interfaces/:interfaceId/versions')

@@ -119,16 +119,28 @@ export const Application = z
   .strict()
   .meta({ id: 'Application' });
 export const ApplicationPage = pageOf(Application).meta({ id: 'ApplicationPage' });
+/** Lifecycle change of an application (If-Match). Retiring it retires its interface versions. */
+export const ApplicationUpdate = z
+  .object({ lifecycleState: ApplicationLifecycle })
+  .strict()
+  .meta({ id: 'ApplicationUpdate' });
 
-/** Only https://github.com/<owner>/<repo> in M2 (INT-003 provider adapter arrives in M4). */
+/**
+ * https://github.com/<owner>/<repo>, or a local git repository file://<LOCAL_GIT_ROOT>/<owner>/<repo>
+ * where the deployment allows local repositories (ADR-0037; off in production by default).
+ */
 export const RepositoryRegister = z
   .object({
     url: z
       .string()
       .trim()
-      .regex(
-        /^https:\/\/github\.com\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}?(?:\.git)?\/?$/,
-        'must be https://github.com/<owner>/<repository>',
+      .max(500)
+      .refine(
+        (u) =>
+          /^https:\/\/github\.com\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}?(?:\.git)?\/?$/.test(
+            u,
+          ) || /^file:\/\/\/[A-Za-z0-9._~/-]+$/.test(u),
+        'must be https://github.com/<owner>/<repository> or file:///<path>',
       ),
   })
   .strict()
@@ -137,10 +149,10 @@ export const Repository = z
   .object({
     id: Uuid,
     applicationId: Uuid,
-    provider: z.literal('github'),
+    provider: z.enum(['github', 'local_git']),
     ownerName: z.string(),
     repoName: z.string(),
-    sourceSystem: z.enum(['manual', 'github']),
+    sourceSystem: z.enum(['manual', 'github', 'local_git']),
     sourceUri: z.string(),
     verificationStatus: VerificationStatus,
     observedAt: Timestamp.nullable(),
@@ -224,10 +236,35 @@ export const Interface = z
     name: z.string(),
     description: z.string(),
     classification: Classification,
+    /** Where the contract lives in source; reconciliation compares it (LIF-010). */
+    sourceRepositoryId: Uuid.nullable(),
+    sourcePath: z.string().nullable(),
     createdAt: Timestamp,
   })
   .strict()
   .meta({ id: 'Interface' });
+
+/** A repository-relative path: safe segments, no empty, `.` or `..` segments. */
+export const RepositoryPath = z
+  .string()
+  .min(1)
+  .max(300)
+  .regex(
+    /^[A-Za-z0-9_@+=,~][A-Za-z0-9._@+=,~-]*(?:\/[A-Za-z0-9_@+=,~][A-Za-z0-9._@+=,~-]*)*$/,
+    'must be a repository-relative path of safe segments',
+  );
+/** Registers (or clears, with both null) where an interface's contract lives in source. */
+export const InterfaceSourceUpdate = z
+  .object({
+    sourceRepositoryId: Uuid.nullable(),
+    sourcePath: RepositoryPath.nullable(),
+  })
+  .strict()
+  .refine((v) => (v.sourceRepositoryId === null) === (v.sourcePath === null), {
+    message: 'sourceRepositoryId and sourcePath are set together or cleared together',
+    path: ['sourcePath'],
+  })
+  .meta({ id: 'InterfaceSourceUpdate' });
 export const InterfaceDetail = Interface.extend({
   applicationName: z.string(),
   versions: z.array(InterfaceVersion),

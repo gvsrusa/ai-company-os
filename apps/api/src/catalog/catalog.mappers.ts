@@ -87,6 +87,8 @@ export const toInterface = (r: Selectable<InterfacesTable>): z.infer<typeof Inte
   name: r.name,
   description: r.description,
   classification: r.classification,
+  sourceRepositoryId: r.source_repository_id,
+  sourcePath: r.source_path,
   createdAt: iso(r.created_at),
 });
 

@@ -105,7 +105,7 @@ export class EngineeringController {
     return this.eng.verifyRepository(
       this.ctx(req),
       uuidParam('repositoryId', id),
-      parse(RepositoryVerify, raw).connectionId,
+      parse(RepositoryVerify, raw ?? {}).connectionId,
     );
   }
 

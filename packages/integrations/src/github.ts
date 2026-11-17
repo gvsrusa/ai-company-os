@@ -1,4 +1,6 @@
 import {
+  MAX_REPOSITORY_FILE_BYTES,
+  repositoryPathProblem,
   summarizeChecks,
   type ChecksSummary,
   type CommitAuthor,
@@ -6,6 +8,7 @@ import {
   type MergeResult,
   type PullRequestInfo,
   type RepositoryCapability,
+  type RepositoryFile,
   type RepositoryInfo,
   type RepositoryService,
 } from './repository-service.js';
@@ -143,6 +146,38 @@ export class GitHubRepositoryService implements RepositoryService {
       visibility: r.private ? 'private' : 'public',
       headSha: head.object.sha,
     };
+  }
+
+  /** Contents API (`GET /repos/{o}/{r}/contents/{path}`): base64 content, 1 MB cap. */
+  async getFile(owner: string, name: string, path: string, ref?: string): Promise<RepositoryFile> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    const problem = repositoryPathProblem(path);
+    if (problem) throw new ProviderError(`invalid path: ${problem}`, 400, false);
+    if (ref !== undefined && !SHA.test(ref)) check('ref', ref, BRANCH);
+    const r = await this.call<{
+      type?: string;
+      size?: number;
+      sha?: string;
+      encoding?: string;
+      content?: string;
+    }>(
+      'GET',
+      `/repos/${enc(owner)}/${enc(name)}/contents/${path.split('/').map(enc).join('/')}${
+        ref ? `?ref=${enc(ref)}` : ''
+      }`,
+    );
+    if (r.type !== 'file' || typeof r.sha !== 'string' || typeof r.size !== 'number')
+      throw new ProviderError('not a file', 404, false);
+    // Over 1 MB GitHub answers with encoding "none" and no content; refuse either way.
+    if (r.size > MAX_REPOSITORY_FILE_BYTES)
+      throw new ProviderError('file exceeds 1 MB', 413, false);
+    if (r.encoding !== 'base64' || typeof r.content !== 'string')
+      throw new ProviderError('file content unavailable', 413, false);
+    const content = new Uint8Array(Buffer.from(r.content.replace(/\s/g, ''), 'base64'));
+    if (content.byteLength !== r.size)
+      throw new ProviderError('file content does not match its size', 502, true);
+    return { path, ref: ref ?? 'HEAD', blobSha: r.sha, size: r.size, content };
   }
 
   async downloadTarball(owner: string, name: string, ref: string): Promise<Uint8Array> {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  allowLocalGitRepositories,
   allowLoopbackIntegrationTargets,
   deliveryBackoffMs,
   parseIntegrationToolId,
@@ -110,5 +111,21 @@ describe('delivery backoff', () => {
   it('doubles and caps', () => {
     expect([1, 2, 3, 4].map((n) => deliveryBackoffMs(n))).toEqual([5000, 10000, 20000, 40000]);
     expect(deliveryBackoffMs(30)).toBe(3_600_000);
+  });
+});
+
+describe('local git repositories flag (ADR-0037)', () => {
+  it('defaults on only in development and test, off when unset or production', () => {
+    expect(allowLocalGitRepositories({ NODE_ENV: 'test' })).toBe(true);
+    expect(allowLocalGitRepositories({ NODE_ENV: 'development' })).toBe(true);
+    expect(allowLocalGitRepositories({})).toBe(false);
+    expect(allowLocalGitRepositories({ NODE_ENV: 'production' })).toBe(false);
+    expect(
+      allowLocalGitRepositories({ NODE_ENV: 'production', ALLOW_LOCAL_GIT_REPOSITORIES: 'true' }),
+    ).toBe(true);
+    expect(
+      allowLocalGitRepositories({ NODE_ENV: 'test', ALLOW_LOCAL_GIT_REPOSITORIES: 'false' }),
+    ).toBe(false);
+    expect(() => allowLocalGitRepositories({ ALLOW_LOCAL_GIT_REPOSITORIES: 'yes' })).toThrow();
   });
 });

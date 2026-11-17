@@ -6,6 +6,7 @@ import type { ConnectionCreate, EvidenceItem, PullRequest, TaskEvidence } from '
 import { DomainError } from '@aicos/domain';
 import {
   GitHubRepositoryService,
+  LocalGitRepositoryService,
   ProviderError,
   redact,
   resolveTenantSecret,
@@ -13,18 +14,22 @@ import {
   tenantSecretPrefix,
   SecretUnavailable,
   verifyGitHubSignature,
+  type RepositoryInfo,
+  type RepositoryService,
 } from '@aicos/integrations';
 import {
   isUniqueViolation,
   withTenantTx,
   type DB as Schema,
   type PullRequestsTable,
+  type RepositoriesTable,
   type TenantScope,
 } from '@aicos/database';
 import { DB, ENV, GITHUB_CLIENT } from '../tokens.js';
 import type { Env } from '../config/env.js';
 import { toConnection, verifyIntegration, type VerifyUpdate } from '../integrations/connectors.js';
 import { recordChange } from '../audit/record.js';
+import { actorTx, type ActorCtx } from '../common/actor-tx.js';
 import { toRepository } from '../catalog/catalog.mappers.js';
 import { DesignService } from '../design/design.service.js';
 import { RuntimeService } from '../runtime/runtime.service.js';
@@ -32,9 +37,7 @@ import { KnowledgeIngestService } from '../knowledge/knowledge-ingest.service.js
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
-export interface Ctx {
-  scope: TenantScope;
-  correlationId: string;
+export interface Ctx extends ActorCtx {
   /** The caller's tenant role, where a rule depends on it (owner-only settings). */
   role?: string;
 }
@@ -85,11 +88,17 @@ export function github(
   }
 }
 
-function providerError(e: unknown, token: string): never {
+export function providerError(e: unknown, token: string, provider = 'GitHub'): never {
   if (e instanceof ProviderError) {
     if (e.transient)
-      throw new DomainError('not_ready', 'GitHub is unavailable right now. Try again shortly.');
-    throw new DomainError('conflict', redact(`GitHub refused the request: ${e.message}`, [token]));
+      throw new DomainError(
+        'not_ready',
+        `${provider} is unavailable right now. Try again shortly.`,
+      );
+    throw new DomainError(
+      'conflict',
+      redact(`${provider} refused the request: ${e.message}`, [token]),
+    );
   }
   throw e;
 }
@@ -117,6 +126,7 @@ export class EngineeringService {
     return recordChange(trx, {
       tenantId: ctx.scope.tenantId,
       actorId: ctx.scope.userId,
+      actorType: ctx.actorType ?? 'human',
       correlationId: ctx.correlationId,
       action,
       resourceType: type,
@@ -323,44 +333,105 @@ export class EngineeringService {
   }
 
   // ------------------------------------------------------------------ repositories (LIF-002)
-  /** Reconciles a registered repository with GitHub: verified, unreachable — never assumed. */
-  async verifyRepository(ctx: Ctx, repositoryId: string, connectionId: string) {
-    const { repo, credentialRef } = await withTenantTx(this.db, ctx.scope, async (trx) => {
+  /** The local git adapter (ADR-0037), only where the deployment allows local repositories. */
+  localGit(): LocalGitRepositoryService {
+    if (!this.env.LOCAL_GIT_ALLOWED || !this.env.LOCAL_GIT_ROOT)
+      throw new DomainError(
+        'conflict',
+        'Local git repositories are disabled on this deployment (ALLOW_LOCAL_GIT_REPOSITORIES, LOCAL_GIT_ROOT).',
+      );
+    this.localGitService ??= new LocalGitRepositoryService(this.env.LOCAL_GIT_ROOT);
+    return this.localGitService;
+  }
+  private localGitService: LocalGitRepositoryService | undefined;
+
+  /**
+   * The adapter that reads a registered repository (INT-003): the local git adapter for
+   * `local_git` repositories, otherwise GitHub through the repository's active connection.
+   * Returns the secret to redact from provider messages (none for local git).
+   */
+  async repositoryClient(
+    trx: Trx,
+    tenantId: string,
+    repo: Selectable<RepositoriesTable>,
+  ): Promise<{ service: RepositoryService; secret: string | null }> {
+    if (repo.provider === 'local_git') return { service: this.localGit(), secret: null };
+    const conn = repo.connection_id
+      ? await trx
+          .selectFrom('connections')
+          .selectAll()
+          .where('id', '=', repo.connection_id)
+          .executeTakeFirst()
+      : undefined;
+    if (!conn?.credential_ref || conn.provider !== 'github' || conn.status !== 'active')
+      throw new DomainError('conflict', 'The repository has no active connection.');
+    const { gh, token } = github(conn.credential_ref, tenantId, this.githubClient);
+    return { service: gh, secret: token };
+  }
+
+  /**
+   * Reconciles a registered repository with its provider: verified, unreachable — never assumed.
+   * GitHub repositories are read through `connectionId`; local git repositories need none.
+   */
+  async verifyRepository(ctx: Ctx, repositoryId: string, connectionId: string | undefined) {
+    const { repo, credentialRef } = await actorTx(this.db, ctx, async (trx) => {
       const repo = await trx
         .selectFrom('repositories')
         .selectAll()
         .where('id', '=', repositoryId)
         .executeTakeFirst();
+      if (!repo) throw notFound();
+      if (repo.provider === 'local_git') {
+        if (connectionId)
+          throw new DomainError(
+            'validation_failed',
+            'Local git repositories are verified without a connection.',
+            { errors: [{ path: 'connectionId', message: 'not used for local git repositories' }] },
+          );
+        return { repo, credentialRef: null };
+      }
+      if (!connectionId)
+        throw new DomainError('validation_failed', 'GitHub repositories need a connection.', {
+          errors: [{ path: 'connectionId', message: 'required' }],
+        });
       const conn = await trx
         .selectFrom('connections')
         .selectAll()
         .where('id', '=', connectionId)
         .executeTakeFirst();
-      if (!repo || !conn || conn.company_id !== repo.company_id) throw notFound();
+      if (!conn || conn.company_id !== repo.company_id) throw notFound();
       if (conn.status !== 'active')
         throw new DomainError('conflict', 'Verify the connection before using it.');
       if (conn.provider !== 'github' || !conn.credential_ref)
         throw new DomainError('conflict', 'Repositories are verified through a GitHub connection.');
-      return { repo, conn, credentialRef: conn.credential_ref };
+      return { repo, credentialRef: conn.credential_ref };
     });
-    const { gh, token } = github(credentialRef, ctx.scope.tenantId, this.githubClient);
-    let info: Awaited<ReturnType<typeof gh.getRepository>> | undefined;
+    let service: RepositoryService;
+    let secret: string | null = null;
+    if (credentialRef === null) service = this.localGit();
+    else {
+      const c = github(credentialRef, ctx.scope.tenantId, this.githubClient);
+      service = c.gh;
+      secret = c.token;
+    }
+    let info: RepositoryInfo | undefined;
     let status: 'verified' | 'unreachable' = 'verified';
     try {
-      info = await gh.getRepository(repo.owner_name, repo.repo_name);
+      info = await service.getRepository(repo.owner_name, repo.repo_name);
     } catch (e) {
       if (e instanceof ProviderError && (e.status === 404 || e.status === 403))
         status = 'unreachable';
-      else providerError(e, token);
+      else providerError(e, secret ?? '', secret === null ? 'The local git repository' : 'GitHub');
     }
-    return withTenantTx(this.db, ctx.scope, async (trx) => {
+    return actorTx(this.db, ctx, async (trx) => {
       const row = await trx
         .updateTable('repositories')
         .set({
           verification_status: status,
           observed_at: new Date(),
-          connection_id: connectionId,
-          source_system: 'github',
+          ...(repo.provider === 'local_git'
+            ? { source_system: 'local_git' as const }
+            : { connection_id: connectionId ?? null, source_system: 'github' as const }),
           ...(info
             ? {
                 provider_repo_id: info.providerRepoId,
@@ -388,7 +459,7 @@ export class EngineeringService {
   // ------------------------------------------------------------------ pull requests (INT-002)
   /** Re-reads authoritative PR and check state from GitHub (SAD §12.2 step 5). */
   async refreshPullRequest(ctx: Ctx, id: string) {
-    const { pr, repo, credentialRef } = await withTenantTx(this.db, ctx.scope, async (trx) => {
+    const { pr, repo, credentialRef } = await actorTx(this.db, ctx, async (trx) => {
       const pr = await trx
         .selectFrom('pull_requests')
         .selectAll()
@@ -432,7 +503,7 @@ export class EngineeringService {
             })
         : null;
     const observedAt = new Date();
-    return withTenantTx(this.db, ctx.scope, async (trx) => {
+    return actorTx(this.db, ctx, async (trx) => {
       const row = await trx
         .updateTable('pull_requests')
         .set({

@@ -255,8 +255,9 @@ export const ConnectionList = z
   .object({ items: z.array(Connection) })
   .strict()
   .meta({ id: 'ConnectionList' });
+/** GitHub repositories are verified through a connection; local git repositories need none. */
 export const RepositoryVerify = z
-  .object({ connectionId: Uuid })
+  .object({ connectionId: Uuid.optional() })
   .strict()
   .meta({ id: 'RepositoryVerify' });
 

@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { temporalTlsFromEnv } from '@aicos/integrations';
-import { allowLoopbackIntegrationTargets, workerPoolsEnabled } from '@aicos/domain';
+import {
+  allowLocalGitRepositories,
+  allowLoopbackIntegrationTargets,
+  workerPoolsEnabled,
+} from '@aicos/domain';
 
 const url = z.url();
 const EnvSchema = z.object({
@@ -58,6 +62,22 @@ const EnvSchema = z.object({
    * NODE_ENV is development or test.
    */
   ALLOW_LOOPBACK_INTEGRATION_TARGETS: z.enum(['true', 'false']).optional(),
+  /**
+   * Whether tenants may register file:// repositories read by the local git adapter (ADR-0037).
+   * Unset: on only when the raw NODE_ENV is development or test. Always confined to LOCAL_GIT_ROOT.
+   */
+  ALLOW_LOCAL_GIT_REPOSITORIES: z.enum(['true', 'false']).optional(),
+  /** The only directory local git repositories are read from (<root>/<owner>/<name>). */
+  LOCAL_GIT_ROOT: z
+    .string()
+    .regex(/^\/[^\0]*$/, 'must be an absolute path')
+    .optional(),
+  /**
+   * Scheduled reconciliation loop in this API process (ADR-0037). Unset: on. Each pass claims due
+   * schedules with a lease, so several API processes never run one schedule twice.
+   */
+  RECONCILIATION_SCHEDULER: z.enum(['true', 'false']).default('true'),
+  RECONCILIATION_POLL_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   /** Origins allowed to call the API from a browser. Empty = none (BFF calls server-to-server). */
   CORS_ORIGINS: z
@@ -79,6 +99,8 @@ export type Env = z.infer<typeof EnvSchema> & {
   POOLS_ENABLED: boolean;
   /** ALLOW_LOOPBACK_INTEGRATION_TARGETS decided from the raw environment (ADR-0036). */
   LOOPBACK_INTEGRATIONS: boolean;
+  /** ALLOW_LOCAL_GIT_REPOSITORIES decided from the raw environment (ADR-0037). */
+  LOCAL_GIT_ALLOWED: boolean;
 };
 
 /**
@@ -99,6 +121,7 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
         ...r.data,
         POOLS_ENABLED: workerPoolsEnabled(source),
         LOOPBACK_INTEGRATIONS: allowLoopbackIntegrationTargets(source),
+        LOCAL_GIT_ALLOWED: allowLocalGitRepositories(source),
       };
     } catch (e) {
       throw new Error(`Invalid configuration:\n  ${(e as Error).message}`, { cause: e });

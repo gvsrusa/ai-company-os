@@ -94,6 +94,8 @@ export const OperationsSummary = z
         repositoriesUnverified: z.number().int(),
         repositoriesUnreachable: z.number().int(),
         webhookDeliveriesLastDay: z.number().int(),
+        /** Open drift findings across the tenant's companies (LIF-010). */
+        openDriftFindings: z.number().int(),
       })
       .strict(),
     generatedAt: Timestamp,
@@ -101,13 +103,24 @@ export const OperationsSummary = z
   .strict()
   .meta({ id: 'OperationsSummary' });
 
+const Failure = z.object({ id: Uuid, error: z.string() }).strict();
+
+export const DriftKind = z.enum([
+  'api_spec_drift',
+  'stale_repository',
+  'stale_dependency',
+  'consumer_missing_version',
+]);
+
 export const ReconciliationResult = z
   .object({
+    /** The recorded run (reconciliation_runs). */
+    runId: Uuid,
     pullRequests: z
       .object({
         checked: z.number().int(),
         refreshed: z.number().int(),
-        failed: z.array(z.object({ id: Uuid, error: z.string() }).strict()),
+        failed: z.array(Failure),
       })
       .strict(),
     repositories: z
@@ -115,9 +128,103 @@ export const ReconciliationResult = z
         checked: z.number().int(),
         verified: z.number().int(),
         unreachable: z.number().int(),
-        failed: z.array(z.object({ id: Uuid, error: z.string() }).strict()),
+        failed: z.array(Failure),
+      })
+      .strict(),
+    /** Drift detection (LIF-010): explicit findings, never a rewrite of catalog data. */
+    drift: z
+      .object({
+        interfacesChecked: z.number().int(),
+        detected: z.number().int(),
+        newFindings: z.number().int(),
+        stillOpen: z.number().int(),
+        noLongerDetected: z.number().int(),
+        knowledgeMarkedStale: z.number().int(),
+        failed: z.array(Failure),
       })
       .strict(),
   })
   .strict()
   .meta({ id: 'ReconciliationResult' });
+
+// ------------------------------------------------------------------ schedules and runs (ADR-0037)
+export const ReconciliationSchedule = z
+  .object({
+    companyId: Uuid,
+    /** False when no schedule was stored yet (version 0). */
+    configured: z.boolean(),
+    intervalMinutes: z.number().int(),
+    enabled: z.boolean(),
+    nextRunAt: Timestamp.nullable(),
+    lastRunAt: Timestamp.nullable(),
+    version: z.number().int().min(0),
+  })
+  .strict()
+  .meta({ id: 'ReconciliationSchedule' });
+export const ReconciliationScheduleUpdate = z
+  .object({
+    intervalMinutes: z.number().int().min(15).max(10080),
+    enabled: z.boolean(),
+  })
+  .strict()
+  .meta({ id: 'ReconciliationScheduleUpdate' });
+
+export const ReconciliationRun = z
+  .object({
+    id: Uuid,
+    companyId: Uuid,
+    scheduleId: Uuid.nullable(),
+    trigger: z.enum(['schedule', 'manual']),
+    actorType: z.enum(['human', 'service']),
+    actorId: Uuid,
+    status: z.enum(['succeeded', 'completed_with_failures']),
+    counts: z.record(z.string(), z.unknown()),
+    failures: z.array(
+      z.object({ kind: z.string(), id: Uuid.nullable(), error: z.string() }).strict(),
+    ),
+    startedAt: Timestamp,
+    finishedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'ReconciliationRun' });
+export const ReconciliationRunList = z
+  .object({ items: z.array(ReconciliationRun) })
+  .strict()
+  .meta({ id: 'ReconciliationRunList' });
+
+// ------------------------------------------------------------------ drift findings (LIF-010)
+export const DriftFinding = z
+  .object({
+    id: Uuid,
+    companyId: Uuid,
+    kind: DriftKind,
+    subjectType: z.enum(['interface', 'repository', 'dependency_edge', 'access_grant']),
+    subjectId: Uuid,
+    details: z.record(z.string(), z.unknown()),
+    detectedAt: Timestamp,
+    lastSeenAt: Timestamp,
+    detectedBy: Uuid,
+    resolvedAt: Timestamp.nullable(),
+    resolvedBy: Uuid.nullable(),
+    resolution: z.enum(['resolved', 'no_longer_detected']).nullable(),
+    resolutionReason: z.string().nullable(),
+    version: z.number().int(),
+  })
+  .strict()
+  .meta({ id: 'DriftFinding' });
+export const DriftFindingList = z
+  .object({ items: z.array(DriftFinding), truncated: z.boolean() })
+  .strict()
+  .meta({ id: 'DriftFindingList' });
+export const DriftFindingQuery = z
+  .object({
+    status: z.enum(['open', 'resolved', 'all']).default('open'),
+    kind: DriftKind.optional(),
+    limit: z.coerce.number().int().min(1).max(200).default(100),
+  })
+  .strict()
+  .meta({ id: 'DriftFindingQuery' });
+export const DriftFindingResolve = z
+  .object({ reason: z.string().trim().min(1).max(1000) })
+  .strict()
+  .meta({ id: 'DriftFindingResolve' });

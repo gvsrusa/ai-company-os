@@ -1,40 +1,27 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
 import type { z } from 'zod';
-import type {
-  ApprovalItem,
-  AuditEventPage,
-  OperationsSummary,
-  ReconciliationResult,
-} from '@aicos/contracts';
+import type { ApprovalItem, AuditEventPage, OperationsSummary } from '@aicos/contracts';
 import { can } from '@aicos/authz';
-import { DomainError, type Role } from '@aicos/domain';
+import type { Role } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB } from '../tokens.js';
 import type { CursorCodec } from '../common/cursor.js';
-import { recordChange } from '../audit/record.js';
-import { EngineeringService } from '../engineering/engineering.service.js';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 
 type Item = z.infer<typeof ApprovalItem>;
 const iso = (d: Date) => d.toISOString();
 const WINDOW_DAYS = 7;
-const RECONCILE_LIMIT = 50;
-/** Open PRs observed longer ago than this are re-read during reconciliation. */
-const PR_STALE_MS = 60 * 60_000;
-/** Repositories observed longer ago than this are re-verified. */
-const REPO_STALE_MS = 24 * 60 * 60_000;
 
 /**
- * Operations read models (M6): the approval center, the audit trail, the operations summary, and
- * on-demand provider reconciliation. Everything here is derived from authoritative records;
+ * Operations read models (M6): the approval center, the audit trail and the operations summary
+ * (reconciliation lives in ReconciliationService). Everything here is derived from authoritative records;
  * nothing is estimated or invented.
  */
 @Injectable()
 export class OperationsService {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
-    @Inject(EngineeringService) private readonly eng: EngineeringService,
     @Inject(ApprovalsService) private readonly gated: ApprovalsService,
   ) {}
 
@@ -281,6 +268,11 @@ export class OperationsService {
           ),
         ])
         .executeTakeFirstOrThrow();
+      const drift = await trx
+        .selectFrom('drift_findings')
+        .select(sql<number>`count(*)::int`.as('n'))
+        .where('resolved_at', 'is', null)
+        .executeTakeFirstOrThrow();
       const hooks = await trx
         .selectFrom('webhook_deliveries')
         .select(sql<number>`count(*)::int`.as('n'))
@@ -312,101 +304,10 @@ export class OperationsService {
           repositoriesUnverified: repos.unverified,
           repositoriesUnreachable: repos.unreachable,
           webhookDeliveriesLastDay: hooks.n,
+          openDriftFindings: drift.n,
         },
         generatedAt: iso(new Date()),
       };
     });
-  }
-
-  /**
-   * Provider reconciliation for one company (SAD §12.3): re-reads pull requests that a webhook
-   * invalidated or that have not been observed recently, and re-verifies repositories whose
-   * observation is stale. Each item succeeds or fails on its own; failures are reported, not hidden.
-   */
-  async reconcile(
-    ctx: { scope: TenantScope; correlationId: string },
-    companyId: string,
-  ): Promise<z.infer<typeof ReconciliationResult>> {
-    const { prs, repos } = await withTenantTx(this.db, ctx.scope, async (trx) => {
-      if (
-        !(await trx
-          .selectFrom('companies')
-          .select('id')
-          .where('id', '=', companyId)
-          .executeTakeFirst())
-      )
-        throw new DomainError('not_found', 'The requested resource was not found.');
-      const prs = await trx
-        .selectFrom('pull_requests')
-        .select('id')
-        .where('company_id', '=', companyId)
-        .where((eb) =>
-          eb.or([
-            eb('needs_refresh', '=', true),
-            eb.and([
-              eb('state', '=', 'open'),
-              eb('observed_at', '<', new Date(Date.now() - PR_STALE_MS)),
-            ]),
-          ]),
-        )
-        .orderBy('observed_at')
-        .limit(RECONCILE_LIMIT)
-        .execute();
-      const repos = await trx
-        .selectFrom('repositories')
-        .select(['id', 'connection_id'])
-        .where('company_id', '=', companyId)
-        .where('connection_id', 'is not', null)
-        .where((eb) =>
-          eb.or([
-            eb('observed_at', 'is', null),
-            eb('observed_at', '<', new Date(Date.now() - REPO_STALE_MS)),
-          ]),
-        )
-        .orderBy('observed_at')
-        .limit(RECONCILE_LIMIT)
-        .execute();
-      return { prs, repos };
-    });
-    const message = (e: unknown) =>
-      (e instanceof DomainError || e instanceof Error ? e.message : 'unknown error').slice(0, 300);
-    const out: z.infer<typeof ReconciliationResult> = {
-      pullRequests: { checked: prs.length, refreshed: 0, failed: [] },
-      repositories: { checked: repos.length, verified: 0, unreachable: 0, failed: [] },
-    };
-    for (const p of prs) {
-      try {
-        await this.eng.refreshPullRequest(ctx, p.id);
-        out.pullRequests.refreshed += 1;
-      } catch (e) {
-        out.pullRequests.failed.push({ id: p.id, error: message(e) });
-      }
-    }
-    for (const r of repos) {
-      try {
-        // connection_id is non-null by the query above.
-        const v = await this.eng.verifyRepository(ctx, r.id, r.connection_id as string);
-        if (v.verificationStatus === 'verified') out.repositories.verified += 1;
-        else out.repositories.unreachable += 1;
-      } catch (e) {
-        out.repositories.failed.push({ id: r.id, error: message(e) });
-      }
-    }
-    await withTenantTx(this.db, ctx.scope, (trx) =>
-      recordChange(trx, {
-        tenantId: ctx.scope.tenantId,
-        actorId: ctx.scope.userId,
-        correlationId: ctx.correlationId,
-        action: 'reconciliation.ran',
-        resourceType: 'company',
-        resourceId: companyId,
-        metadata: {
-          pullRequests: { ...out.pullRequests, failed: out.pullRequests.failed.length },
-          repositories: { ...out.repositories, failed: out.repositories.failed.length },
-        },
-        event: { type: 'ReconciliationRan', version: 1, payload: { companyId } },
-      }),
-    );
-    return out;
   }
 }

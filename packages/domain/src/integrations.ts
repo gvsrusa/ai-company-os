@@ -147,6 +147,20 @@ export function allowLoopbackIntegrationTargets(env: Record<string, string | und
   return env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
 }
 
+/**
+ * ALLOW_LOCAL_GIT_REPOSITORIES (ADR-0037): whether tenants may register `file://` repositories
+ * served by the local git adapter (always confined to LOCAL_GIT_ROOT). Default on only where
+ * NODE_ENV is exactly `development` or `test`; unset counts as production.
+ */
+export function allowLocalGitRepositories(env: Record<string, string | undefined>): boolean {
+  const v = env.ALLOW_LOCAL_GIT_REPOSITORIES;
+  if (v === 'true') return true;
+  if (v === 'false') return false;
+  if (v !== undefined && v !== '')
+    throw new Error('ALLOW_LOCAL_GIT_REPOSITORIES must be "true" or "false"');
+  return env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
+}
+
 /** Delay before delivery attempt `n + 1` after `n` failed attempts (exponential, capped). */
 export function deliveryBackoffMs(
   failedAttempts: number,

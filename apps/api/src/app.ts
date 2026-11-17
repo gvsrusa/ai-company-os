@@ -55,6 +55,8 @@ import { ImpactService } from './reuse/impact.service.js';
 import { CapabilityService } from './reuse/capability.service.js';
 import { OperationsController } from './operations/operations.controller.js';
 import { OperationsService } from './operations/operations.service.js';
+import { ReconciliationService } from './operations/reconciliation.service.js';
+import { ReconciliationScheduler } from './operations/reconciliation.scheduler.js';
 import { WorkController } from './work/work.controller.js';
 import { WorkService } from './work/work.service.js';
 import { InsightsController } from './work/insights.controller.js';
@@ -185,6 +187,8 @@ function appModule(deps: AppDeps) {
       ImpactService,
       CapabilityService,
       OperationsService,
+      ReconciliationService,
+      ReconciliationScheduler,
       ApprovalsService,
       IntegrationsService,
       { provide: TEMPORAL, useValue: deps.temporal },

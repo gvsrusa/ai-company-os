@@ -124,6 +124,8 @@ export default async function Operations({
           <dd>{n(ops.integrations.repositoriesUnreachable)}</dd>
           <dt>Webhook deliveries, last 24 hours</dt>
           <dd>{n(ops.integrations.webhookDeliveriesLastDay)}</dd>
+          <dt>Open drift findings</dt>
+          <dd>{n(ops.integrations.openDriftFindings)}</dd>
         </dl>
         <p className="hint">Refresh stale records from each company’s Integrations page.</p>
       </section>

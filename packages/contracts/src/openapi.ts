@@ -67,8 +67,15 @@ import {
 import {
   ApprovalList,
   AuditEventPage,
+  DriftFinding,
+  DriftFindingList,
+  DriftFindingQuery,
+  DriftFindingResolve,
   OperationsSummary,
   ReconciliationResult,
+  ReconciliationRunList,
+  ReconciliationSchedule,
+  ReconciliationScheduleUpdate,
 } from './operations.js';
 import { Company, CompanyCreate, CompanyPage, CompanyUpdate } from './companies.js';
 import { Project, ProjectCreate, ProjectPage, ProjectUpdate } from './projects.js';
@@ -150,6 +157,7 @@ import {
   ApplicationCreate,
   ApplicationDetail,
   ApplicationPage,
+  ApplicationUpdate,
   CatalogSearchResult,
   DataAsset,
   DataAssetCreate,
@@ -162,6 +170,7 @@ import {
   Interface,
   InterfaceCreate,
   InterfaceDetail,
+  InterfaceSourceUpdate,
   InterfaceVersion,
   InterfaceVersionDetail,
   InterfaceVersionPublish,
@@ -329,6 +338,13 @@ export const API_ROUTES = [
   ['get', '/v1/approval-requests/:requestId'],
   ['post', '/v1/approval-requests/:requestId/decisions'],
   ['post', '/v1/approval-requests/:requestId/execute'],
+  ['get', '/v1/companies/:companyId/reconciliation-schedule'],
+  ['put', '/v1/companies/:companyId/reconciliation-schedule'],
+  ['get', '/v1/companies/:companyId/reconciliation-runs'],
+  ['get', '/v1/companies/:companyId/drift-findings'],
+  ['post', '/v1/drift-findings/:findingId/resolve'],
+  ['patch', '/v1/interfaces/:interfaceId'],
+  ['patch', '/v1/applications/:applicationId'],
 ] as const;
 
 const tenantPost = (
@@ -606,6 +622,7 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/applications/{applicationId}': {
         get: tenantGet({ applicationId: Uuid }, ApplicationDetail),
+        patch: tenantPatch({ applicationId: Uuid }, ApplicationUpdate, Application),
       },
       '/v1/applications/{applicationId}/repositories': {
         post: tenantCreate({ applicationId: Uuid }, RepositoryRegister, Repository),
@@ -619,7 +636,15 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/applications/{applicationId}/dependencies': {
         post: tenantCreate({ applicationId: Uuid }, DependencyDeclare, DependencyEdge),
       },
-      '/v1/interfaces/{interfaceId}': { get: tenantGet({ interfaceId: Uuid }, InterfaceDetail) },
+      '/v1/interfaces/{interfaceId}': {
+        get: tenantGet({ interfaceId: Uuid }, InterfaceDetail),
+        // Interfaces are not versioned rows: no If-Match. Only the source location changes.
+        patch: op({
+          requestParams: { path: z.object({ interfaceId: Uuid }), header: tenantHeader },
+          requestBody: json(InterfaceSourceUpdate),
+          responses: { '200': { description: 'Updated', ...json(Interface) }, ...errors },
+        }),
+      },
       '/v1/interfaces/{interfaceId}/versions': {
         post: tenantCreate({ interfaceId: Uuid }, InterfaceVersionPublish, InterfaceVersion),
       },
@@ -1056,6 +1081,35 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/companies/{companyId}/reconciliation': {
         post: tenantPost({ companyId: Uuid }, null, ReconciliationResult),
+      },
+      '/v1/companies/{companyId}/reconciliation-schedule': {
+        get: tenantGet({ companyId: Uuid }, ReconciliationSchedule),
+        put: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(ReconciliationScheduleUpdate),
+          responses: {
+            '200': {
+              description: 'Stored schedule',
+              headers: etag,
+              ...json(ReconciliationSchedule),
+            },
+            ...errors,
+            '412': problem('Stale version ("0" while no schedule is stored)'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/reconciliation-runs': {
+        get: tenantGet({ companyId: Uuid }, ReconciliationRunList),
+      },
+      '/v1/companies/{companyId}/drift-findings': {
+        get: tenantGet({ companyId: Uuid }, DriftFindingList, DriftFindingQuery),
+      },
+      '/v1/drift-findings/{findingId}/resolve': {
+        post: tenantIfMatch({ findingId: Uuid }, DriftFindingResolve, DriftFinding),
       },
       '/health/live': {
         get: {

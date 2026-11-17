@@ -14,13 +14,11 @@ import {
 } from '@aicos/database';
 import { DB, LOGGER } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
+import type { ActorCtx } from '../common/actor-tx.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
-export interface Ctx {
-  scope: TenantScope;
-  correlationId: string;
-}
+export type Ctx = ActorCtx;
 
 /** Operations listed in an API-spec fact; the full contract stays at the source URI. */
 const MAX_LISTED_OPERATIONS = 300;
@@ -95,6 +93,7 @@ export class KnowledgeIngestService {
       await recordChange(trx, {
         tenantId: ctx.scope.tenantId,
         actorId: ctx.scope.userId,
+        actorType: ctx.actorType ?? 'human',
         correlationId: ctx.correlationId,
         action: 'knowledge.ingest_failed',
         resourceType: 'knowledge_ingest_failure',
@@ -125,6 +124,7 @@ export class KnowledgeIngestService {
     await recordChange(trx, {
       tenantId: ctx.scope.tenantId,
       actorId: ctx.scope.userId,
+      actorType: ctx.actorType ?? 'human',
       correlationId: ctx.correlationId,
       action: 'knowledge.ingested',
       resourceType: 'knowledge_item',
@@ -394,6 +394,7 @@ export class KnowledgeIngestService {
       await recordChange(trx, {
         tenantId: ctx.scope.tenantId,
         actorId: ctx.scope.userId,
+        actorType: ctx.actorType ?? 'human',
         correlationId: ctx.correlationId,
         action: 'knowledge.marked_stale',
         resourceType: 'repository',
@@ -403,6 +404,55 @@ export class KnowledgeIngestService {
           type: 'KnowledgeMarkedStale',
           version: 1,
           payload: { repositoryId: repo.id, companyId: repo.company_id, defaultHead: head },
+        },
+      });
+    });
+    return marked;
+  }
+
+  /**
+   * LIF-010: the interface's contract in source no longer matches its latest published version,
+   * so current API-spec facts about the interface are stale. Runs behind a savepoint like
+   * ingestion. Returns the ids marked stale. (Restricted items are outside the service
+   * principal's view and are not marked; ADR-0037.)
+   */
+  async markInterfaceStale(
+    trx: Trx,
+    ctx: Ctx,
+    iface: { id: string; companyId: string },
+    subject: { type: KnowledgeIngestSubjectType; id: string },
+    reason: Record<string, unknown>,
+  ): Promise<string[]> {
+    let marked: string[] = [];
+    await this.guarded(trx, ctx, { companyId: iface.companyId, ...subject }, async () => {
+      const rows = await trx
+        .updateTable('knowledge_items')
+        .set({ status: 'stale' })
+        .where('company_id', '=', iface.companyId)
+        .where('source_type', '=', 'api_spec')
+        .where('status', '=', 'current')
+        .where(
+          'origin_interface_version_id',
+          'in',
+          trx.selectFrom('interface_versions').select('id').where('interface_id', '=', iface.id),
+        )
+        .returning('id')
+        .execute();
+      marked = rows.map((r) => r.id);
+      if (marked.length === 0) return;
+      await recordChange(trx, {
+        tenantId: ctx.scope.tenantId,
+        actorId: ctx.scope.userId,
+        actorType: ctx.actorType ?? 'human',
+        correlationId: ctx.correlationId,
+        action: 'knowledge.marked_stale',
+        resourceType: 'interface',
+        resourceId: iface.id,
+        metadata: { ...reason, count: marked.length, items: marked.slice(0, 100) },
+        event: {
+          type: 'KnowledgeMarkedStale',
+          version: 1,
+          payload: { interfaceId: iface.id, companyId: iface.companyId },
         },
       });
     });

@@ -5,6 +5,7 @@ import type { z } from 'zod';
 import type {
   ApplicationCreate,
   ApplicationDetail,
+  ApplicationUpdate,
   CatalogSearchResult,
   DataAssetCreate,
   DepartmentCreate,
@@ -12,6 +13,7 @@ import type {
   DependencyDeclare,
   InterfaceCreate,
   InterfaceDetail,
+  InterfaceSourceUpdate,
   InterfaceVersionDetail,
   InterfaceVersionPublish,
   ProductCreate,
@@ -28,7 +30,9 @@ import {
   type DB as Schema,
   type TenantScope,
 } from '@aicos/database';
-import { DB } from '../tokens.js';
+import { parseLocalRepositoryUrl } from '@aicos/integrations';
+import { DB, ENV } from '../tokens.js';
+import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
 import { assertActiveMember, cycle } from '../common/members.js';
 import { ImpactService } from '../reuse/impact.service.js';
@@ -81,6 +85,7 @@ export class CatalogService {
     @Inject(CapabilityService) private readonly capability: CapabilityService,
     @Inject(AssetGraphService) private readonly assets: AssetGraphService,
     @Inject(KnowledgeIngestService) private readonly ingest: KnowledgeIngestService,
+    @Inject(ENV) private readonly env: Env,
   ) {}
 
   private async company(trx: Trx, companyId: string): Promise<void> {
@@ -527,10 +532,44 @@ export class CatalogService {
     input: In<typeof RepositoryRegister>,
   ) {
     const a = await this.app(trx, applicationId);
-    const m = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(input.url);
-    if (!m?.[1] || !m[2])
-      throw new DomainError('validation_failed', 'Repository URL is not a GitHub repository URL.');
-    const [owner, repo] = [m[1], m[2]];
+    let source: { provider: 'github' | 'local_git'; owner: string; repo: string; uri: string };
+    if (input.url.startsWith('file://')) {
+      // Local git repositories (ADR-0037): only where the deployment allows them, and only
+      // <LOCAL_GIT_ROOT>/<owner>/<name>; nothing else on the host is addressable.
+      if (!this.env.LOCAL_GIT_ALLOWED || !this.env.LOCAL_GIT_ROOT)
+        throw new DomainError(
+          'validation_failed',
+          'Local git repositories are disabled on this deployment.',
+          { errors: [{ path: 'url', message: 'file:// repositories are not allowed here' }] },
+        );
+      const local = parseLocalRepositoryUrl(input.url, this.env.LOCAL_GIT_ROOT);
+      if (!local)
+        throw new DomainError(
+          'validation_failed',
+          'Local repositories must be file://<LOCAL_GIT_ROOT>/<owner>/<name>.',
+          { errors: [{ path: 'url', message: 'not a repository under the local git root' }] },
+        );
+      source = {
+        provider: 'local_git',
+        owner: local.owner,
+        repo: local.name,
+        uri: `file://${this.env.LOCAL_GIT_ROOT.replace(/\/+$/, '')}/${local.owner}/${local.name}`,
+      };
+    } else {
+      const m = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(input.url);
+      if (!m?.[1] || !m[2])
+        throw new DomainError(
+          'validation_failed',
+          'Repository URL is not a GitHub repository URL.',
+        );
+      source = {
+        provider: 'github',
+        owner: m[1],
+        repo: m[2],
+        uri: `https://github.com/${m[1]}/${m[2]}`,
+      };
+    }
+    const [owner, repo] = [source.owner, source.repo];
     const row = await guarded(
       () =>
         trx
@@ -539,12 +578,12 @@ export class CatalogService {
             tenant_id: ctx.scope.tenantId,
             company_id: a.company_id,
             application_id: applicationId,
-            provider: 'github',
+            provider: source.provider,
             owner_name: owner,
             repo_name: repo,
-            // Manual registration: nothing has checked GitHub yet, so nothing is claimed (LIF-002).
+            // Manual registration: nothing has checked the provider yet, so nothing is claimed (LIF-002).
             source_system: 'manual',
-            source_uri: `https://github.com/${owner}/${repo}`,
+            source_uri: source.uri,
             created_by: ctx.scope.userId,
           })
           .returningAll()
@@ -573,6 +612,92 @@ export class CatalogService {
   }
 
   // ------------------------------------------------------------- interfaces
+  /**
+   * Records where an interface's contract lives in source (LIF-010), or clears it. The
+   * repository must be registered in the interface's company. Interfaces are not versioned rows.
+   */
+  async updateInterfaceSource(
+    ctx: Ctx,
+    interfaceId: string,
+    input: In<typeof InterfaceSourceUpdate>,
+  ) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const i = await trx
+        .selectFrom('interfaces')
+        .selectAll()
+        .where('id', '=', interfaceId)
+        .executeTakeFirst();
+      if (!i) throw notFound();
+      if (input.sourceRepositoryId) {
+        const r = await trx
+          .selectFrom('repositories')
+          .select(['id', 'company_id'])
+          .where('id', '=', input.sourceRepositoryId)
+          .executeTakeFirst();
+        if (!r || r.company_id !== i.company_id)
+          throw new DomainError('not_found', 'The repository was not found in this company.');
+      }
+      const row = await trx
+        .updateTable('interfaces')
+        .set({ source_repository_id: input.sourceRepositoryId, source_path: input.sourcePath })
+        .where('id', '=', interfaceId)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await this.audit(
+        trx,
+        ctx,
+        'interface.source_updated',
+        'interface',
+        interfaceId,
+        { from: { repositoryId: i.source_repository_id, path: i.source_path }, to: input },
+        'InterfaceSourceUpdated',
+        { interfaceId, ...input },
+      );
+      return toInterface(row);
+    });
+  }
+
+  /** Lifecycle change of an application (If-Match). Retired applications' versions are retired. */
+  async updateApplication(
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    input: In<typeof ApplicationUpdate>,
+  ) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const cur = await this.app(trx, id);
+      if (cur.version !== expected)
+        throw new DomainError(
+          'precondition_failed',
+          'The application changed since you loaded it. Reload and retry.',
+          { etag: `"${cur.version}"` },
+        );
+      const row = await trx
+        .updateTable('applications')
+        .set({ lifecycle_state: input.lifecycleState })
+        .where('id', '=', id)
+        .where('version', '=', expected)
+        .returningAll()
+        .executeTakeFirst();
+      if (!row)
+        throw new DomainError(
+          'precondition_failed',
+          'The application changed since you loaded it. Reload and retry.',
+        );
+      await this.audit(
+        trx,
+        ctx,
+        'application.updated',
+        'application',
+        id,
+        { lifecycleState: { from: cur.lifecycle_state, to: row.lifecycle_state } },
+        'ApplicationUpdated',
+        { applicationId: id, lifecycleState: row.lifecycle_state },
+      );
+      return toApplication(row);
+    });
+  }
+
   async createInterface(
     trx: Trx,
     ctx: Ctx,

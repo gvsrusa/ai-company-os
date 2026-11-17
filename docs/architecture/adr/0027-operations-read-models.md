@@ -1,6 +1,6 @@
 # ADR-0027: The approval center is a read model; reconciliation runs on demand; the audit trail is readable by role
 
-- **Status:** Proposed default (M6); decision 1 amended by ADR-0033 (generic approval requests for gated actions)
+- **Status:** Proposed default (M6); decision 1 amended by ADR-0033 (generic approval requests for gated actions); decision 4 amended by ADR-0037 (scheduled reconciliation as the service principal, drift findings)
 - **Date:** 2026-11-17
 - **Requirements:** OPS-001, OPS-002, OPS-003, NFR-011; SAD §8.1 (M6 routes), §9.2, §12.3, §18
 
@@ -39,6 +39,9 @@ The platform performs no production deployments, destructive operations or money
    - repositories last observed over 24 hours ago.
 
    Each item succeeds or fails independently. Failures are returned and audited, never swallowed. Scheduled reconciliation needs a non-human service identity with tenant context, which this ADR does not introduce.
+   - **Amended by ADR-0037:** the same reconciliation also runs on a per-company schedule as the
+     tenant's service principal (ADR-0036), records every run, and adds drift detection
+     (`drift_findings`) for API specs in source, repositories, dependencies and consumers.
 
 ## Alternatives considered
 

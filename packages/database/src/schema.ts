@@ -163,13 +163,13 @@ export interface RepositoriesTable {
   tenant_id: string;
   company_id: string;
   application_id: string;
-  provider: 'github';
+  provider: 'github' | 'local_git';
   owner_name: string;
   repo_name: string;
   provider_repo_id: string | null;
   default_branch: string | null;
   visibility: Generated<'public' | 'private' | 'unknown'>;
-  source_system: 'manual' | 'github';
+  source_system: 'manual' | 'github' | 'local_git';
   source_uri: string;
   verification_status: Generated<'unverified' | 'verified' | 'stale' | 'unreachable'>;
   observed_at: Date | null;
@@ -188,6 +188,9 @@ export interface InterfacesTable {
   name: string;
   description: Generated<string>;
   classification: Generated<Classification>;
+  /** Where the contract lives in source (LIF-010): both or neither. */
+  source_repository_id: ColumnType<string | null, string | null | undefined, string | null>;
+  source_path: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: CreatedAt;
 }
 
@@ -1083,4 +1086,67 @@ export interface DB {
   worker_pools: WorkerPoolsTable;
   event_subscriptions: EventSubscriptionsTable;
   event_deliveries: EventDeliveriesTable;
+  reconciliation_schedules: ReconciliationSchedulesTable;
+  reconciliation_runs: ReconciliationRunsTable;
+  drift_findings: DriftFindingsTable;
+}
+
+/** One reconciliation schedule per company (ADR-0037); lease columns belong to the scheduler. */
+export interface ReconciliationSchedulesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  interval_minutes: number;
+  enabled: boolean;
+  next_run_at: ColumnType<Date, Date | undefined, Date>;
+  last_run_at: Date | null;
+  claim_token: string | null;
+  claimed_until: Date | null;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  updated_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export type DriftKind =
+  'api_spec_drift' | 'stale_repository' | 'stale_dependency' | 'consumer_missing_version';
+export type DriftSubjectType = 'interface' | 'repository' | 'dependency_edge' | 'access_grant';
+
+/** One immutable row per reconciliation run (ADR-0037). */
+export interface ReconciliationRunsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  schedule_id: string | null;
+  trigger: 'schedule' | 'manual';
+  actor_type: 'human' | 'service';
+  actor_id: string;
+  status: 'succeeded' | 'completed_with_failures';
+  counts: ColumnType<Record<string, unknown>, string, never>;
+  failures: ColumnType<unknown[], string, never>;
+  started_at: Date;
+  finished_at: ColumnType<Date, Date | undefined, never>;
+}
+
+/** An explicit discrepancy found by reconciliation (LIF-010); never a catalog rewrite. */
+export interface DriftFindingsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  kind: DriftKind;
+  subject_type: DriftSubjectType;
+  subject_id: string;
+  fingerprint: string;
+  details: ColumnType<Record<string, unknown>, string, string>;
+  detected_at: ColumnType<Date, Date | undefined, never>;
+  last_seen_at: ColumnType<Date, Date | undefined, Date>;
+  detected_by: string;
+  resolved_at: Date | null;
+  resolved_by: string | null;
+  resolution: 'resolved' | 'no_longer_detected' | null;
+  resolution_reason: string | null;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
 }
