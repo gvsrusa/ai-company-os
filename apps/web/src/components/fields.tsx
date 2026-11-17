@@ -7,14 +7,14 @@ interface FieldProps {
   id: string;
   name: string;
   label: string;
-  help?: string;
+  help?: string | undefined;
   error?: string | undefined;
   defaultValue?: string | undefined;
-  required?: boolean;
-  pattern?: string;
-  maxLength?: number;
-  autoComplete?: string;
-  multiline?: boolean;
+  required?: boolean | undefined;
+  pattern?: string | undefined;
+  maxLength?: number | undefined;
+  autoComplete?: string | undefined;
+  multiline?: boolean | undefined;
 }
 
 export function Field({
@@ -74,7 +74,7 @@ export function SelectField({
   id: string;
   name: string;
   label: string;
-  options: readonly string[];
+  options: readonly (string | { value: string; label: string })[];
   defaultValue?: string | undefined;
   error?: string | undefined;
 }) {
@@ -88,12 +88,17 @@ export function SelectField({
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? `${id}-error` : undefined}
       >
-        {options.map((o) => (
-          <option key={o} value={o}>
-            {o[0]?.toUpperCase()}
-            {o.slice(1)}
-          </option>
-        ))}
+        {options.map((o) => {
+          const { value, label: text } =
+            typeof o === 'string'
+              ? { value: o, label: `${o[0]?.toUpperCase() ?? ''}${o.slice(1)}` }
+              : o;
+          return (
+            <option key={value} value={value}>
+              {text}
+            </option>
+          );
+        })}
       </select>
       {error && (
         <span className="error" id={`${id}-error`}>

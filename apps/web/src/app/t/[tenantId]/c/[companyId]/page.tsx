@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import { Company, ProjectPage } from '@aicos/contracts';
 import { VersionStamp, label, when } from '@/components/chrome';
+import { CompanyNav } from '@/components/catalog-bits';
 import { CreateProjectForm, EditCompanyForm } from '@/components/forms';
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
@@ -23,6 +24,7 @@ export default async function CompanyRecord({
   ]);
   return (
     <>
+      <CompanyNav tenantId={tenantId} companyId={companyId} current="record" />
       <div className="record-head">
         <div>
           <h1>{company.name}</h1>
