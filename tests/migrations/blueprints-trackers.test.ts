@@ -1,3 +1,4 @@
+import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   asRuntime,
@@ -322,5 +323,45 @@ describe('tracker links and conflicts', () => {
       // Without the definer, the runtime sees nothing.
       expect((await c.query(`SELECT count(*)::int AS n FROM tracker_links`)).rows[0].n).toBe(0);
     });
+  });
+
+  it('the shared webhook definer context may only read and flag links, never insert or delete (0029)', async () => {
+    const l = await link();
+    const policies = await db.su.query<{ policyname: string; cmd: string }>(
+      `SELECT policyname, cmd FROM pg_policies
+        WHERE tablename = 'tracker_links' AND 'aicos_owner' = ANY(roles) ORDER BY policyname`,
+    );
+    expect(policies.rows).toEqual([
+      { policyname: 'tracker_links_definer_flag', cmd: 'UPDATE' },
+      { policyname: 'tracker_links_definer_read', cmd: 'SELECT' },
+    ]);
+    const owner = new pg.Client({ connectionString: db.ownerUrl });
+    await owner.connect();
+    try {
+      await owner.query('BEGIN');
+      await owner.query(`SELECT set_config('app.definer', 'webhook', true)`);
+      const del = await owner.query(`DELETE FROM tracker_links WHERE id = $1`, [l.id]);
+      expect(del.rowCount).toBe(0);
+      const upd = await owner.query(
+        `UPDATE tracker_links SET needs_sync = true WHERE id = $1 RETURNING id`,
+        [l.id],
+      );
+      expect(upd.rowCount).toBe(1);
+      await owner.query('SAVEPOINT s');
+      expect(
+        await state(
+          owner.query(
+            `INSERT INTO tracker_links (tenant_id, company_id, created_by, task_id, provider, repository_id, issue_number, issue_url)
+             VALUES ($1,$2,$3,$4,'github_issues',$5,999999,'https://github.com/acme/orders/issues/9')`,
+            [a.tenantId, a.companyId, a.userId, task, repo],
+          ),
+        ),
+      ).toBe('42501');
+      await owner.query('ROLLBACK');
+    } finally {
+      await owner.end();
+    }
+    const still = await db.su.query(`SELECT 1 FROM tracker_links WHERE id = $1`, [l.id]);
+    expect(still.rowCount).toBe(1);
   });
 });

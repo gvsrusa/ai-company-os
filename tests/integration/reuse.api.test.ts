@@ -648,6 +648,67 @@ describe('capability requests (CAP-001..011)', () => {
     expect(esc.state).toBe('rejected');
   });
 
+  it('a delivery leaves a consumer task blocked while another of its dependencies is open (ORG-003)', async () => {
+    const mk = async (title: string) =>
+      (await dave.post(`/v1/projects/${p.analyticsProject}/tasks`, { title }, h).expect(201)).body
+        .id as string;
+    const prereq = await mk('Prepare analytics schema');
+    const t = await mk('Show refunds per order');
+    await dave
+      .post(`/v1/tasks/${t}/dependencies`, { dependsOnTaskId: prereq, reason: 'schema first' }, h)
+      .expect(201);
+    blocked = t;
+    let c = CapabilityRequest.parse(
+      (
+        await dave
+          .post(
+            `/v1/companies/${p.company}/capability-requests`,
+            { ...body(), title: 'Refund totals (held)' },
+            h,
+          )
+          .expect(201)
+      ).body,
+    );
+    expect(await taskState(t)).toBe('blocked');
+    const step = async (action: string) =>
+      (c = CapabilityRequest.parse(
+        (
+          await alice
+            .post(
+              `/v1/capability-requests/${c.id}/actions`,
+              { action, reason: action },
+              ifm(c.version),
+            )
+            .expect(200)
+        ).body,
+      ));
+    for (const a of ['triage', 'accept', 'start', 'submit_review']) await step(a);
+    const ev = (
+      await db.su.query(`SELECT id FROM evidence_records WHERE subject_id = $1`, [p.ordersV1])
+    ).rows[0].id as string;
+    c = CapabilityRequest.parse(
+      (
+        await alice
+          .post(
+            `/v1/capability-requests/${c.id}/delivery`,
+            { interfaceVersionId: p.ordersV1, providerEvidenceIds: [ev], reason: 'Published' },
+            ifm(c.version),
+          )
+          .expect(200)
+      ).body,
+    );
+    expect(c.state).toBe('published');
+    // The prerequisite is still open: the consumer task is not released past it.
+    expect(await taskState(t)).toBe('blocked');
+    const held = c.decisions.find((d) => d.kind === 'consumer_task_held');
+    expect(held?.reason).toContain(prereq);
+    const audit = await db.su.query(
+      `SELECT 1 FROM audit_events WHERE action = 'capability_request.consumer_task_held' AND resource_id = $1`,
+      [c.id],
+    );
+    expect(audit.rowCount).toBe(1);
+  });
+
   it('other tenants cannot read or act on requests', async () => {
     await bob.get(`/v1/capability-requests/${cr.id}`, h).expect(404);
     await bob.get(`/v1/companies/${p.company}/capability-requests`, h).expect(404);

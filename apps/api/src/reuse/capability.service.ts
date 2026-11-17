@@ -953,19 +953,94 @@ export class CapabilityService {
         .execute();
   }
 
-  /** Releases this request's own blocked tasks after a published delivery. */
+  /**
+   * Releases this request's own blocked tasks after a published delivery. A blocked task that
+   * still waits on another open dependency (ORG-003: anything but accepted or cancelled work,
+   * other than this request's provider task) stays blocked; a `consumer_task_held` decision
+   * records which dependency holds it.
+   */
   private async releaseBlocked(
     trx: Trx,
     ctx: Ctx,
     r: Pick<Selectable<CapabilityRequestsTable>, 'id' | 'company_id'>,
     reason: string,
   ) {
+    const req = await trx
+      .selectFrom('capability_requests')
+      .select(['provider_task_id', 'state'])
+      .where('id', '=', r.id)
+      .executeTakeFirstOrThrow();
+    const providerTask = req.provider_task_id;
     for (const l of await trx
       .selectFrom('capability_request_links')
       .select('blocked_task_id')
       .where('request_id', '=', r.id)
-      .execute())
+      .execute()) {
+      const open = await trx
+        .selectFrom('task_dependencies as d')
+        .innerJoin('tasks as t', 't.id', 'd.depends_on_task_id')
+        .select(['t.id', 't.title', 't.state'])
+        .where('d.task_id', '=', l.blocked_task_id)
+        .where('t.state', 'not in', ['accepted', 'cancelled'])
+        .$if(providerTask !== null, (q) => q.where('t.id', '!=', providerTask as string))
+        .orderBy('d.created_at')
+        .executeTakeFirst();
+      if (open) {
+        const moved = await trx
+          .selectFrom('tasks')
+          .select('state')
+          .where('id', '=', l.blocked_task_id)
+          .executeTakeFirst();
+        // Only a task this delivery would have released is held; anything else is left alone.
+        if (moved?.state === 'blocked')
+          await this.holdConsumerTask(trx, ctx, { ...r, state: req.state }, l.blocked_task_id, {
+            id: open.id,
+            title: open.title,
+            state: open.state,
+          });
+        continue;
+      }
       await this.setTask(trx, ctx, l.blocked_task_id, r.company_id, 'blocked', 'ready', reason);
+    }
+  }
+
+  /** Records that a consumer task stays blocked after a delivery: another dependency is open. */
+  private async holdConsumerTask(
+    trx: Trx,
+    ctx: Ctx,
+    r: Pick<Selectable<CapabilityRequestsTable>, 'id' | 'company_id' | 'state'>,
+    taskId: string,
+    open: { id: string; title: string; state: string },
+  ) {
+    const reason = `Task ${taskId} stays blocked: it also depends on "${open.title}" (${open.id}), which is ${open.state} and not accepted yet.`;
+    await trx
+      .insertInto('capability_decisions')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: r.company_id,
+        request_id: r.id,
+        kind: 'consumer_task_held',
+        actor_id: ctx.scope.userId,
+        reason: reason.slice(0, 2000),
+        from_state: r.state,
+        to_state: r.state,
+        evidence_id: null,
+      })
+      .execute();
+    await recordChange(trx, {
+      tenantId: ctx.scope.tenantId,
+      actorId: ctx.scope.userId,
+      correlationId: ctx.correlationId,
+      action: 'capability_request.consumer_task_held',
+      resourceType: 'capability_request',
+      resourceId: r.id,
+      metadata: { taskId, blockingTaskId: open.id, reason },
+      event: {
+        type: 'CapabilityRequestChanged',
+        version: 1,
+        payload: { requestId: r.id, kind: 'consumer_task_held', taskId },
+      },
+    });
   }
 
   /**
