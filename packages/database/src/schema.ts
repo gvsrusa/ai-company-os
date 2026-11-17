@@ -1,5 +1,13 @@
 import type { ColumnType, Generated } from 'kysely';
-import type { CompanyStatus, MembershipState, ProjectStatus, Role } from '@aicos/domain';
+import type {
+  CompanyStatus,
+  MembershipState,
+  ProjectStatus,
+  Role,
+  RunOutcome,
+  RunState,
+  TaskState,
+} from '@aicos/domain';
 
 type CreatedAt = ColumnType<Date, never, never>;
 type Json = ColumnType<unknown, string, string>;
@@ -217,6 +225,141 @@ export interface DependencyEdgesTable {
   retired_at: Date | null;
 }
 
+export interface AgentsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  department_id: string | null;
+  slug: string;
+  name: string;
+  role_title: string;
+  instructions: string;
+  instructions_digest: string;
+  allowed_tools: string[];
+  model_route: string;
+  status: Generated<'active' | 'paused' | 'retired'>;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface ExecutionPoliciesTable {
+  tenant_id: string;
+  company_id: string;
+  allowed_tools: string[];
+  allowed_model_routes: string[];
+  max_steps: number;
+  max_tool_calls: number;
+  max_total_tokens: number;
+  max_duration_seconds: number;
+  version: ColumnType<number, never, never>;
+  updated_by: string;
+  updated_at: ColumnType<Date, Date | undefined, Date>;
+}
+
+export interface TasksTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  title: string;
+  description: Generated<string>;
+  acceptance_criteria: ColumnType<string[], string, string>;
+  state: Generated<TaskState>;
+  assignee_agent_id: string | null;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface TaskTransitionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  from_state: TaskState;
+  to_state: TaskState;
+  actor_type: 'human' | 'agent' | 'service';
+  actor_id: string;
+  reason: string;
+  run_id: string | null;
+  correlation_id: string;
+  created_at: CreatedAt;
+}
+
+export interface RunUsage {
+  steps: number;
+  toolCalls: number;
+  promptTokens: number;
+  completionTokens: number;
+}
+
+export interface AgentRunsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  task_id: string;
+  agent_id: string;
+  agent_version: number;
+  instructions_digest: string;
+  model_provider: string;
+  model_id: string;
+  adapter_id: string;
+  workflow_id: string;
+  state: Generated<RunState>;
+  outcome: RunOutcome | null;
+  limits: ColumnType<RunLimits, string, string>;
+  effective_tools: string[];
+  usage: ColumnType<RunUsage, string | undefined, string>;
+  output: string | null;
+  failure_reason: string | null;
+  initiated_by: string;
+  cancel_requested_at: Date | null;
+  created_at: CreatedAt;
+  started_at: Date | null;
+  ended_at: Date | null;
+}
+
+export interface RunLimits {
+  maxSteps: number;
+  maxToolCalls: number;
+  maxTotalTokens: number;
+  maxDurationSeconds: number;
+}
+
+export interface RunEventsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  run_id: string;
+  seq: number;
+  type: RunEventType;
+  schema_version: Generated<number>;
+  payload: ColumnType<Record<string, unknown>, string, never>;
+  created_at: CreatedAt;
+}
+
+export const RUN_EVENT_TYPES = [
+  'RUN_QUEUED',
+  'RUN_STARTED',
+  'MODEL_REQUESTED',
+  'MODEL_COMPLETED',
+  'MODEL_FAILED',
+  'TOOL_REQUESTED',
+  'TOOL_ALLOWED',
+  'TOOL_REJECTED',
+  'TOOL_SUCCEEDED',
+  'TOOL_FAILED',
+  'BUDGET_EXHAUSTED',
+  'RUN_CANCELLED',
+  'RUN_FAILED',
+  'RUN_COMPLETED',
+] as const;
+export type RunEventType = (typeof RUN_EVENT_TYPES)[number];
+
 /** Tables reachable by the runtime role. `users` is intentionally absent (ADR-0020). */
 export interface DB {
   tenants: TenantsTable;
@@ -235,4 +378,10 @@ export interface DB {
   data_assets: DataAssetsTable;
   evidence_records: EvidenceRecordsTable;
   dependency_edges: DependencyEdgesTable;
+  agents: AgentsTable;
+  execution_policies: ExecutionPoliciesTable;
+  tasks: TasksTable;
+  task_transitions: TaskTransitionsTable;
+  agent_runs: AgentRunsTable;
+  run_events: RunEventsTable;
 }

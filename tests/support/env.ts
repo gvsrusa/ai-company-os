@@ -5,10 +5,21 @@ const pw = {
   su: process.env.POSTGRES_SUPERUSER_PASSWORD ?? 'dev-only-postgres',
   owner: process.env.AICOS_OWNER_PASSWORD ?? 'dev-only-owner',
   runtime: process.env.AICOS_RUNTIME_PASSWORD ?? 'dev-only-runtime',
+  worker: process.env.AICOS_WORKER_PASSWORD ?? 'dev-only-worker',
 };
 
-export function pgUrl(role: 'postgres' | 'aicos_owner' | 'app_runtime', database: string): string {
-  const password = role === 'postgres' ? pw.su : role === 'aicos_owner' ? pw.owner : pw.runtime;
+export function pgUrl(
+  role: 'postgres' | 'aicos_owner' | 'app_runtime' | 'aicos_worker',
+  database: string,
+): string {
+  const password =
+    role === 'postgres'
+      ? pw.su
+      : role === 'aicos_owner'
+        ? pw.owner
+        : role === 'aicos_worker'
+          ? pw.worker
+          : pw.runtime;
   return `postgres://${role}:${encodeURIComponent(password)}@${host}:${port}/${database}`;
 }
 

@@ -9,6 +9,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-dev-only-postgres}
       AICOS_OWNER_PASSWORD: ${AICOS_OWNER_PASSWORD:-dev-only-owner}
       AICOS_RUNTIME_PASSWORD: ${AICOS_RUNTIME_PASSWORD:-dev-only-runtime}
+      AICOS_WORKER_PASSWORD: ${AICOS_WORKER_PASSWORD:-dev-only-worker}
     ports: ['127.0.0.1:${POSTGRES_PORT:-55432}:5432']
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -45,5 +46,32 @@ services:
       retries: 40
       start_period: 20s
 
+  # Durable workflow service for the agent runtime (ADR-006, M3). Development server with
+  # SQLite persistence on a named volume; production uses a full Temporal cluster.
+  temporal:
+    image: temporalio/temporal:1.9.1@sha256:ad4c82c97bd12b417d1ea942610dbcd511afb250c4d5ed26c694009533df447e
+    command:
+      [
+        'server',
+        'start-dev',
+        '--ip',
+        '0.0.0.0',
+        '--db-filename',
+        '/home/temporal/temporal.db',
+        '--namespace',
+        'aicos',
+        '--ui-port',
+        '8233',
+      ]
+    ports: ['127.0.0.1:7233:7233', '127.0.0.1:8233:8233']
+    volumes:
+      - temporaldata:/home/temporal
+    healthcheck:
+      test: ['CMD', 'temporal', 'operator', 'cluster', 'health', '--address', '127.0.0.1:7233']
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
 volumes:
   pgdata:
+  temporaldata:
