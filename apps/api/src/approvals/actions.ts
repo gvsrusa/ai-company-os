@@ -18,6 +18,7 @@ import { parseTarget } from './targets.js';
 import { architectureReuse, contractRetireException } from '../reuse/portfolio-actions.js';
 import { dataExport, httpWrite, mcpCall } from '../integrations/actions.js';
 import { github, type GitHubClientFactory } from '../engineering/engineering.service.js';
+import { changeImplement } from '../incidents/change-actions.js';
 import { gatedEnvironments, lockDeployment, promoteDeployment } from '../releases/promotion.js';
 
 type Trx = Transaction<Schema>;
@@ -325,6 +326,7 @@ export const APPROVAL_REGISTRY: Readonly<Record<ApprovalActionName, ApprovalActi
   'deployment.promote': deploymentPromote,
   'architecture.reuse': architectureReuse,
   'contract.retire_exception': contractRetireException,
+  'change.implement': changeImplement,
 };
 
 export function actionDef(action: string): ApprovalActionDef | undefined {

@@ -149,6 +149,7 @@ export interface ApplicationsTable {
   product_id: string;
   owning_project_id: string;
   owning_department_id: string | null;
+  on_call_user_id: ColumnType<string | null, string | null | undefined, string | null>;
   slug: string;
   name: string;
   description: Generated<string>;
@@ -1277,6 +1278,12 @@ export interface DB {
   builds: BuildsTable;
   artifacts_built: ArtifactsBuiltTable;
   deployments: DeploymentsTable;
+  operations_settings: OperationsSettingsTable;
+  signal_sources: SignalSourcesTable;
+  signals: SignalsTable;
+  change_records: ChangeRecordsTable;
+  policy_attestations: PolicyAttestationsTable;
+  security_alert_syncs: SecurityAlertSyncsTable;
 }
 
 /** A CI or reported build of an application's repository at an exact revision (ADR-0038). */
@@ -1408,4 +1415,117 @@ export interface DriftFindingsTable {
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
+}
+
+type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+type Upd<T> = ColumnType<T, T | undefined, T>;
+
+/** Per-company operations settings (ADR-0041); absent row = default threshold `high`. */
+export interface OperationsSettingsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  severity_threshold: Severity;
+  updated_by: string;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+/** A signed signal webhook source; the secret is a tenant-namespaced reference (ADR-0028). */
+export interface SignalSourcesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  name: string;
+  secret_ref: string;
+  status: Generated<'active' | 'disabled'>;
+  created_by: string;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+/** An incident, alert, vulnerability or test failure (OPS-004). Title/details are untrusted. */
+export interface SignalsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  kind: 'incident' | 'alert' | 'vulnerability' | 'test_failure';
+  origin: 'api' | 'webhook' | 'github_dependabot';
+  source_id: string | null;
+  repository_id: string | null;
+  external_id: string | null;
+  severity: Severity;
+  application_id: Upd<string | null>;
+  title: string;
+  details: Generated<string>;
+  url: string | null;
+  received_at: ColumnType<Date, Date | undefined, never>;
+  status: Generated<'open' | 'closed'>;
+  task_id: Upd<string | null>;
+  reported_by: string;
+  closed_at: Upd<Date | null>;
+  closed_by: Upd<string | null>;
+  resolution: Upd<string | null>;
+  closing_change_record_id: Upd<string | null>;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+/** A remediation change record of a task (OPS-005). */
+export interface ChangeRecordsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  signal_id: string | null;
+  summary: string;
+  rollback_plan: string;
+  risk: 'low' | 'medium' | 'high';
+  verification_plan: string;
+  status: Generated<'draft' | 'approved' | 'implemented' | 'verified' | 'rolled_back'>;
+  approval_request_id: Upd<string | null>;
+  approved_by: Upd<string | null>;
+  approved_at: Upd<Date | null>;
+  implemented_by: Upd<string | null>;
+  implemented_at: Upd<Date | null>;
+  verified_by: Upd<string | null>;
+  verified_at: Upd<Date | null>;
+  rolled_back_by: Upd<string | null>;
+  rolled_back_at: Upd<Date | null>;
+  rollback_reason: Upd<string | null>;
+  rollback_deployment_id: Upd<string | null>;
+  created_by: string;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+/** Immutable owner/admin attestation that a policy was reviewed (OPS-006). */
+export interface PolicyAttestationsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  subject: 'approval_policy' | 'execution_policy' | 'access_grants' | 'worker_pools';
+  note: Generated<string>;
+  attested_by: string;
+  attested_at: ColumnType<Date, never, never>;
+  expires_at: ColumnType<Date, Date, never>;
+}
+
+/** One immutable Dependabot read of a repository (synced, not enabled or failed). */
+export interface SecurityAlertSyncsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  repository_id: string;
+  outcome: 'synced' | 'not_enabled' | 'failed';
+  open_alerts: number | null;
+  recorded: number | null;
+  closed: number | null;
+  detail: string | null;
+  synced_by: string;
+  synced_at: ColumnType<Date, never, never>;
 }

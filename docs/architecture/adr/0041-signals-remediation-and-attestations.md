@@ -1,0 +1,92 @@
+# ADR-0041: Operational signals, remediation change records, service ownership and policy attestations
+
+- **Status:** Accepted
+- **Date:** 2026-11-17
+- **Owner:** platform
+- **Requirements:** PRD OPS-004 (incident/alert/vulnerability/test-failure intake), OPS-005
+  (remediation and change records), OPS-006 (ownership, attestations, reliability metrics);
+  builds on ADR-0025 (flag-gated definers), ADR-0028 (tenant-namespaced secrets), ADR-0029
+  (`tasks.source = 'incident'`), ADR-0033 (approvals registry), ADR-0036 (service principal),
+  ADR-0038 (deployments and rollback)
+
+## Context
+
+Operations could see runs, usage and integration freshness, but nothing recorded what went wrong
+in production, who owns a service, how a fix was made and verified, or whether the policies that
+gate risky work are still reviewed. Signals arrive from people, from monitoring systems that can
+only send webhooks, and from GitHub. Their text is written by outsiders.
+
+## Decision
+
+1. **Signals** (`signals`, migration 0024): kind `incident|alert|vulnerability|test_failure`,
+   severity `critical|high|medium|low|info`, origin `api|webhook|github_dependabot`. Reported
+   content (kind, severity, title, details, url, external id, received_at) is immutable; the
+   application and the remediation task are set once; `closed` is terminal. Deduplication is a
+   unique external id per webhook source, per repository (Dependabot) and per company (API).
+2. **Threshold and tasks:** a company's `operations_settings.severity_threshold` (default
+   `high`, owners/admins via `policy.manage`, If-Match `"0"` creates). A new signal at or above it
+   that names an application creates a task in the application's owning project with
+   `source='incident'`, `source_ref=<signal id>`, linked from the signal. A signal without an
+   application is never assigned by inference: it waits in the triage queue until a person sets
+   the application (which then links the task).
+3. **Signed webhook** `POST /webhooks/signals/:sourceId`: `signal_sources` hold a
+   tenant-namespaced secret reference. `auth.signal_source_target` (flag `signal-webhook`) is the
+   only unauthenticated read; the API verifies `X-AICOS-Signature = sha256=HMAC(secret,
+"<X-AICOS-Timestamp>.<raw body>")` with a 5-minute tolerance (the same scheme as outbound
+   event delivery) and then records the signal **as the tenant's service principal**
+   (`withServiceTx`, service action `signals.ingest`, audited `actor_type='service'`). Replays
+   inside the window are stopped by the external-id dedupe. Unknown or disabled source, bad
+   signature and stale timestamp are one uniform 401; a correctly signed but invalid body is 400.
+   Disabling a source is terminal.
+4. **Dependabot** `POST /v1/repositories/:id/sync-security-alerts` reads open alerts through the
+   GitHub adapter. Each immutable `security_alert_syncs` row records `synced` (with counts),
+   `not_enabled` (GitHub 403/404, never zero vulnerabilities) or `failed` (a transient failure
+   is recorded and answered 503). Alerts no longer open upstream close their signals.
+5. **Untrusted text:** titles and details are stored verbatim, rendered as text, and never copied
+   into the task (agents read tasks); the task names the signal id only. Any future agent use
+   must wrap them with `untrusted()`.
+6. **Change records** (`change_records`): summary, mandatory rollback and verification plans,
+   risk `low|medium|high`, `draft → approved → implemented → verified | rolled_back`
+   (`verified → rolled_back`). Enforced by a trigger: content is immutable; each step names the
+   person in context; a low/medium change is approved by someone other than its author; a
+   high-risk change only by an approved `change.implement` request whose target names the record
+   (registered in the approvals registry; the target binds a digest of task, summary and plans);
+   `verified` needs at least one `change_record` evidence record (`evidence_type='verification'`);
+   a rollback may name a deployment, which must itself be a rollback deployment (ADR-0038).
+7. **Incident close** requires a verified change record of that incident with evidence (API and
+   trigger); other kinds close with a resolution.
+8. **Ownership:** `applications.on_call_user_id` (an active member, If-Match on the application);
+   `GET /v1/companies/:id/service-ownership` lists application → owning project → department →
+   manager → on-call with open signal counts.
+9. **Attestations** (`policy_attestations`, immutable): an owner/admin attests
+   `approval_policy|execution_policy|access_grants|worker_pools` for 1–366 days (default 90);
+   `attested_at` is the database clock (no column grant), so it cannot be backdated. A subject is
+   overdue when no unexpired attestation exists.
+10. **Metrics** (`OperationsSummary.reliability`, 30-day window): open incidents and
+    vulnerabilities by severity, MTTR = mean(closed_at − received_at) over incidents closed in the
+    window, change-failure rate = rolled back / implemented over changes implemented in the
+    window, and overdue attestations. A zero denominator is `null` ("n/a"), never 0.
+
+## Alternatives considered
+
+- Recording webhook signals inside a definer (like GitHub deliveries): rejected; it would also
+  have to create tasks and audit rows outside RLS. Only the lookup needs a definer.
+- Copying the reported title into the task: rejected (prompt injection into agent runs).
+- Per-signal "service credential" API tokens: not built; machines use signed webhook sources.
+
+## Verification
+
+- `tests/migrations/signals.test.ts`: dedupe, immutability, set-once triage, incident close
+  rule, change-record state machine and approval gate, attestation bounds, isolation, definer.
+- `tests/integration/incidents.api.test.ts`: signature/timestamp/dedupe/uniform 401, service
+  principal authorship, threshold and triage, Dependabot synced/not enabled/failed,
+  change.implement SoD, close-with-verification, attestations, ownership, metrics, cross-tenant 404.
+- `tests/integration/github.live.test.ts`: guarded read-only Dependabot call.
+
+## Consequences
+
+- At most 100 open Dependabot alerts are read per sync (one page); larger backlogs need paging.
+- Closed signals never reopen; an alert reopened upstream after closing is not re-recorded under
+  the same external id.
+- The service principal can create tasks in any project of its tenant at the database level;
+  the boundary is the code path (ADR-0036).

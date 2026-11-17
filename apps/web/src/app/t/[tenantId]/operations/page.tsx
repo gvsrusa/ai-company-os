@@ -8,6 +8,19 @@ export const dynamic = 'force-dynamic';
 
 const label = (s: string) => cap(s.replace(/_/g, ' '));
 const n = (v: number) => v.toLocaleString('en-US');
+const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const;
+const SUBJECT: Record<string, string> = {
+  approval_policy: 'Approval policies',
+  execution_policy: 'Agent execution policy',
+  access_grants: 'Access grants',
+  worker_pools: 'Private worker pools',
+};
+/** A duration in seconds as hours and minutes. */
+const dur = (s: number) => {
+  const h = Math.floor(s / 3600);
+  const m = Math.round((s % 3600) / 60);
+  return h > 0 ? `${h} h ${m} min` : `${m} min`;
+};
 
 /** Operations (OPS-001/002): run health, attributed usage, integration freshness and the audit trail. */
 export default async function Operations({
@@ -128,6 +141,71 @@ export default async function Operations({
           <dd>{n(ops.integrations.openDriftFindings)}</dd>
         </dl>
         <p className="hint">Refresh stale records from each company’s Integrations page.</p>
+      </section>
+      <section className="section" aria-labelledby="rel-h">
+        <h2 id="rel-h">Reliability</h2>
+        <p className="hint">
+          Computed from recorded signals and change records over the last{' '}
+          {ops.reliability.windowDays} days. A rate without any records shows n/a.
+        </p>
+        <div className="scroll-x">
+          <table className="table">
+            <thead>
+              <tr>
+                <th scope="col">Open</th>
+                {SEVERITIES.map((s) => (
+                  <th key={s} scope="col">
+                    {label(s)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Incidents</th>
+                {SEVERITIES.map((s) => (
+                  <td key={s}>{n(ops.reliability.openIncidentsBySeverity[s] ?? 0)}</td>
+                ))}
+              </tr>
+              <tr>
+                <th scope="row">Vulnerabilities</th>
+                {SEVERITIES.map((s) => (
+                  <td key={s}>{n(ops.reliability.openVulnerabilitiesBySeverity[s] ?? 0)}</td>
+                ))}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <dl className="kv">
+          <dt>Mean time to restore</dt>
+          <dd>
+            {ops.reliability.mttrSeconds === null
+              ? 'n/a'
+              : `${dur(ops.reliability.mttrSeconds)} over ${n(ops.reliability.incidentsClosed)} closed incident(s)`}
+          </dd>
+          <dt>Change-failure rate</dt>
+          <dd>
+            {ops.reliability.changeFailureRate === null
+              ? 'n/a'
+              : `${Math.round(ops.reliability.changeFailureRate * 100)}% (${n(ops.reliability.changesRolledBack)} rolled back of ${n(ops.reliability.changesImplemented)} implemented)`}
+          </dd>
+          <dt>Signals waiting for triage</dt>
+          <dd>{n(ops.reliability.untriagedSignals)}</dd>
+        </dl>
+        <h3>Overdue policy attestations</h3>
+        {ops.reliability.overdueAttestations.length === 0 ? (
+          <p className="empty">Every policy has a current attestation.</p>
+        ) : (
+          <ul>
+            {ops.reliability.overdueAttestations.map((o) => (
+              <li key={`${o.companyId}-${o.subject}`}>
+                <Link href={`/t/${tenantId}/c/${o.companyId}/incidents`}>{o.companyName}</Link>:{' '}
+                {SUBJECT[o.subject]}{' '}
+                {o.lastExpiredAt ? `(expired ${when(o.lastExpiredAt)})` : '(never attested)'}
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
       <section className="section" aria-labelledby="pending-h">
         <h2 id="pending-h">Pending approvals</h2>

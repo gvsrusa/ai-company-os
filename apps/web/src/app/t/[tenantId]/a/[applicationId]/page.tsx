@@ -11,6 +11,7 @@ import {
   registerRepositoryAction,
 } from '@/app/catalog-actions';
 import { verifyRepositoryAction } from '@/app/engineering-actions';
+import { syncSecurityAlertsAction } from '@/app/incident-actions';
 import { AccessGrants } from '@/components/reuse-bits';
 import { Releases } from '@/components/releases';
 import { api } from '@/server/api';
@@ -179,6 +180,17 @@ export default async function ApplicationRecord({
                     ]}
                   />
                 )}
+                {canManageCompanies(tenant.role) &&
+                  r.provider === 'github' &&
+                  r.verificationStatus === 'verified' && (
+                    <ActionForm
+                      id={`dependabot-${r.id}`}
+                      action={syncSecurityAlertsAction.bind(null, tenantId, a.companyId)}
+                      submit="Read Dependabot alerts"
+                      pending="Reading GitHub…"
+                      fields={[{ kind: 'hidden', name: 'repositoryId', value: r.id }]}
+                    />
+                  )}
               </li>
             ))}
           </ul>

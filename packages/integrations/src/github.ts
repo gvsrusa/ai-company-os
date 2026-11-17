@@ -4,6 +4,7 @@ import {
   summarizeChecks,
   type ChecksSummary,
   type CommitAuthor,
+  type DependabotAlertInfo,
   type FileChange,
   type MergeResult,
   type ProviderDeployment,
@@ -402,6 +403,40 @@ export class GitHubRepositoryService implements RepositoryService {
         url: w.html_url ?? null,
         startedAt: w.run_started_at ?? null,
         updatedAt: w.updated_at ?? null,
+      }));
+  }
+
+  /**
+   * Open Dependabot alerts of a repository (`GET /repos/{o}/{r}/dependabot/alerts?state=open`),
+   * at most 100. GitHub answers 403/404 when Dependabot alerts are disabled or the token may not
+   * read them; that is surfaced as a ProviderError for the caller to record as "not enabled",
+   * never as an empty list.
+   */
+  async listDependabotAlerts(owner: string, name: string): Promise<DependabotAlertInfo[]> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    const r = await this.call<
+      {
+        number: number;
+        state: string;
+        html_url?: string | null;
+        dependency?: { package?: { ecosystem?: string; name?: string }; manifest_path?: string };
+        security_advisory?: { ghsa_id?: string; summary?: string; severity?: string };
+        security_vulnerability?: { severity?: string; vulnerable_version_range?: string };
+      }[]
+    >('GET', `/repos/${enc(owner)}/${enc(name)}/dependabot/alerts?state=open&per_page=100`);
+    return (Array.isArray(r) ? r : [])
+      .filter((a) => typeof a.number === 'number' && a.state === 'open')
+      .map((a) => ({
+        number: a.number,
+        url: a.html_url ?? null,
+        ghsaId: a.security_advisory?.ghsa_id ?? null,
+        summary: a.security_advisory?.summary ?? null,
+        severity: a.security_vulnerability?.severity ?? a.security_advisory?.severity ?? null,
+        ecosystem: a.dependency?.package?.ecosystem ?? null,
+        packageName: a.dependency?.package?.name ?? null,
+        manifestPath: a.dependency?.manifest_path ?? null,
+        vulnerableRange: a.security_vulnerability?.vulnerable_version_range ?? null,
       }));
   }
 

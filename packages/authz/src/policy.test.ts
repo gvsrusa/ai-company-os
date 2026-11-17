@@ -27,6 +27,7 @@ const expected: Record<PrincipalRole, Action[]> = {
     'approval.read',
     'approval.request',
     'approval.decide',
+    'signal.write',
   ],
   auditor: [
     'tenant.read',
@@ -38,7 +39,7 @@ const expected: Record<PrincipalRole, Action[]> = {
     'audit.read',
     'approval.read',
   ],
-  service: ['events.relay', 'integration.reconcile', 'knowledge.ingest'],
+  service: ['events.relay', 'integration.reconcile', 'knowledge.ingest', 'signals.ingest'],
 };
 
 describe('role matrix', () => {

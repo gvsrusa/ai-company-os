@@ -80,6 +80,9 @@ import { ReleasesController } from './releases/releases.controller.js';
 import { ReleasesService } from './releases/releases.service.js';
 import { IntegrationsController } from './integrations/integrations.controller.js';
 import { IntegrationsService } from './integrations/integrations.service.js';
+import { IncidentsController, SignalWebhookController } from './incidents/incidents.controller.js';
+import { SignalsService } from './incidents/signals.service.js';
+import { ChangeRecordsService } from './incidents/change-records.service.js';
 import { Client, Connection } from '@temporalio/client';
 
 export interface AppDeps {
@@ -163,6 +166,8 @@ function appModule(deps: AppDeps) {
       ReleasesController,
       PortfolioController,
       IntegrationsController,
+      IncidentsController,
+      SignalWebhookController,
     ],
     providers: [
       { provide: ENV, useValue: deps.env },
@@ -207,6 +212,8 @@ function appModule(deps: AppDeps) {
       ApprovalsService,
       ReleasesService,
       IntegrationsService,
+      SignalsService,
+      ChangeRecordsService,
       { provide: TEMPORAL, useValue: deps.temporal },
       { provide: GITHUB_CLIENT, useValue: deps.github ?? defaultGitHubClient },
       // Order matters: authenticate, then resolve tenant + authorize.
@@ -244,6 +251,7 @@ export async function createApp(deps: AppDeps): Promise<INestApplication> {
   // 1 MB: OpenAPI contract snapshots are published as JSON bodies (M2).
   // Webhooks need the exact raw bytes for HMAC verification; parse them before the JSON parser.
   app.use('/webhooks/github', express.raw({ type: 'application/json', limit: '1mb' }));
+  app.use('/webhooks/signals', express.raw({ type: 'application/json', limit: '256kb' }));
   app.use(express.json({ limit: '1mb', strict: true, type: 'application/json' }));
   app.enableCors({ origin: deps.env.CORS_ORIGINS.length ? deps.env.CORS_ORIGINS : false });
   app.useGlobalFilters(new ProblemFilter(deps.log));

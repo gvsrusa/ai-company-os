@@ -34,6 +34,17 @@ describe.skipIf(!token || !repo)('GitHub adapter against a real repository', () 
     expect(['unknown', 'pending', 'success', 'failure', 'neutral']).toContain(checks.status);
   });
 
+  it('reads Dependabot alerts, or answers 403/404 when they are not enabled (OPS-004)', async () => {
+    try {
+      const alerts = await gh.listDependabotAlerts(owner, name);
+      for (const a of alerts) expect(a.number).toBeGreaterThan(0);
+    } catch (e) {
+      // Recorded as "not enabled" by the API, never as zero vulnerabilities.
+      expect(e).toMatchObject({ transient: false });
+      expect([403, 404]).toContain((e as { status: number }).status);
+    }
+  });
+
   it('reports a missing repository as a non-transient 404', async () => {
     await expect(gh.getRepository(owner, 'definitely-not-a-repo-aicos')).rejects.toMatchObject({
       status: 404,

@@ -13,6 +13,7 @@ export const APPROVAL_ACTIONS = [
   'deployment.promote',
   'architecture.reuse',
   'contract.retire_exception',
+  'change.implement',
 ] as const;
 export type ApprovalActionName = (typeof APPROVAL_ACTIONS)[number];
 export const isApprovalAction = (v: unknown): v is ApprovalActionName =>

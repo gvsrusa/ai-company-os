@@ -4,6 +4,34 @@ import { createDocument, type ZodOpenApiOperationObject } from 'zod-openapi';
 export type OpenApiDocument = ReturnType<typeof createDocument>;
 import { ListQuery, Problem, Uuid } from './common.js';
 import {
+  ChangeRecord,
+  ChangeRecordCreate,
+  ChangeRecordList,
+  ChangeRecordRollback,
+  ChangeRecordVerify,
+  OnCallUpdate,
+  OperationsSettings,
+  OperationsSettingsUpdate,
+  PolicyAttestation,
+  PolicyAttestationCreate,
+  PolicyAttestationList,
+  SecurityAlertSyncResult,
+  ServiceOwner,
+  ServiceOwnershipList,
+  Signal,
+  SignalClose,
+  SignalCreate,
+  SignalDetail,
+  SignalIntake,
+  SignalList,
+  SignalQuery,
+  SignalSource,
+  SignalSourceCreate,
+  SignalSourceList,
+  SignalTriage,
+  SignalWebhookBody,
+} from './signals.js';
+import {
   Invitation,
   InvitationCreate,
   InvitationCreated,
@@ -421,6 +449,29 @@ export const API_ROUTES = [
   ['post', '/v1/deployments/:deploymentId/refresh'],
   ['post', '/v1/deployments/:deploymentId/abandon'],
   ['get', '/v1/deployments/:deploymentId/trace'],
+  ['post', '/v1/companies/:companyId/signals'],
+  ['get', '/v1/companies/:companyId/signals'],
+  ['get', '/v1/signals/:signalId'],
+  ['patch', '/v1/signals/:signalId'],
+  ['post', '/v1/signals/:signalId/close'],
+  ['post', '/v1/companies/:companyId/signal-sources'],
+  ['get', '/v1/companies/:companyId/signal-sources'],
+  ['post', '/v1/signal-sources/:sourceId/disable'],
+  ['post', '/v1/repositories/:repositoryId/sync-security-alerts'],
+  ['get', '/v1/companies/:companyId/operations-settings'],
+  ['put', '/v1/companies/:companyId/operations-settings'],
+  ['get', '/v1/companies/:companyId/service-ownership'],
+  ['put', '/v1/applications/:applicationId/on-call'],
+  ['post', '/v1/companies/:companyId/policy-attestations'],
+  ['get', '/v1/companies/:companyId/policy-attestations'],
+  ['post', '/v1/tasks/:taskId/change-records'],
+  ['get', '/v1/tasks/:taskId/change-records'],
+  ['get', '/v1/change-records/:changeRecordId'],
+  ['post', '/v1/change-records/:changeRecordId/approve'],
+  ['post', '/v1/change-records/:changeRecordId/implement'],
+  ['post', '/v1/change-records/:changeRecordId/verify'],
+  ['post', '/v1/change-records/:changeRecordId/rollback'],
+  ['post', '/webhooks/signals/:sourceId'],
 ] as const;
 
 const tenantPost = (
@@ -1335,6 +1386,157 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/deployments/{deploymentId}/trace': {
         get: tenantGet({ deploymentId: Uuid }, DeploymentTrace),
+      },
+      '/v1/companies/{companyId}/signals': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(SignalCreate),
+          responses: {
+            '201': {
+              description: 'Recorded (task created when at or above the threshold)',
+              ...json(SignalIntake),
+            },
+            '200': {
+              description: 'Duplicate of an earlier signal with this externalId',
+              ...json(SignalIntake),
+            },
+            ...errors,
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+        get: tenantGet({ companyId: Uuid }, SignalList, SignalQuery),
+      },
+      '/v1/signals/{signalId}': {
+        get: op({
+          requestParams: { path: z.object({ signalId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'OK', headers: etag, ...json(SignalDetail) },
+            ...errors,
+          },
+        }),
+        patch: tenantPatch({ signalId: Uuid }, SignalTriage, Signal),
+      },
+      '/v1/signals/{signalId}/close': {
+        post: tenantIfMatch({ signalId: Uuid }, SignalClose, Signal),
+      },
+      '/v1/companies/{companyId}/signal-sources': {
+        post: tenantCreate({ companyId: Uuid }, SignalSourceCreate, SignalSource),
+        get: tenantGet({ companyId: Uuid }, SignalSourceList),
+      },
+      '/v1/signal-sources/{sourceId}/disable': {
+        post: tenantIfMatch({ sourceId: Uuid }, null, SignalSource),
+      },
+      '/v1/repositories/{repositoryId}/sync-security-alerts': {
+        post: op({
+          requestParams: { path: z.object({ repositoryId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': {
+              description: 'Recorded read: synced, not enabled (GitHub 403/404) or failed',
+              ...json(SecurityAlertSyncResult),
+            },
+            ...errors,
+            '409': problem('Not a GitHub repository or no active GitHub connection'),
+            '503': problem('GitHub unavailable (the failure is recorded)'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/operations-settings': {
+        get: op({
+          requestParams: { path: z.object({ companyId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'OK', headers: etag, ...json(OperationsSettings) },
+            ...errors,
+          },
+        }),
+        put: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(OperationsSettingsUpdate),
+          responses: {
+            '200': { description: 'Stored settings', headers: etag, ...json(OperationsSettings) },
+            ...errors,
+            '412': problem('Stale version ("0" while the default applies)'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/service-ownership': {
+        get: tenantGet({ companyId: Uuid }, ServiceOwnershipList),
+      },
+      '/v1/applications/{applicationId}/on-call': {
+        put: op({
+          requestParams: {
+            path: z.object({ applicationId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(OnCallUpdate),
+          responses: {
+            '200': { description: 'Updated', headers: etag, ...json(ServiceOwner) },
+            ...errors,
+            '412': problem('Stale application version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/policy-attestations': {
+        post: tenantCreate({ companyId: Uuid }, PolicyAttestationCreate, PolicyAttestation),
+        get: tenantGet({ companyId: Uuid }, PolicyAttestationList),
+      },
+      '/v1/tasks/{taskId}/change-records': {
+        post: tenantCreate({ taskId: Uuid }, ChangeRecordCreate, ChangeRecord),
+        get: tenantGet({ taskId: Uuid }, ChangeRecordList),
+      },
+      '/v1/change-records/{changeRecordId}': {
+        get: op({
+          requestParams: { path: z.object({ changeRecordId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'OK', headers: etag, ...json(ChangeRecord) },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/change-records/{changeRecordId}/approve': {
+        post: tenantIfMatch({ changeRecordId: Uuid }, null, ChangeRecord),
+      },
+      '/v1/change-records/{changeRecordId}/implement': {
+        post: tenantIfMatch({ changeRecordId: Uuid }, null, ChangeRecord),
+      },
+      '/v1/change-records/{changeRecordId}/verify': {
+        post: tenantIfMatch({ changeRecordId: Uuid }, ChangeRecordVerify, ChangeRecord),
+      },
+      '/v1/change-records/{changeRecordId}/rollback': {
+        post: tenantIfMatch({ changeRecordId: Uuid }, ChangeRecordRollback, ChangeRecord),
+      },
+      '/webhooks/signals/{sourceId}': {
+        post: {
+          security: [],
+          description:
+            'Signed signal intake. X-AICOS-Signature: sha256=<hex HMAC-SHA256(secret, "<X-AICOS-Timestamp>.<raw body>")>; the timestamp must be within 5 minutes. Deduplicated on externalId per source.',
+          requestParams: {
+            path: z.object({ sourceId: Uuid }),
+            header: z.object({ 'x-aicos-signature': z.string(), 'x-aicos-timestamp': z.string() }),
+          },
+          requestBody: json(SignalWebhookBody),
+          responses: {
+            '202': {
+              description: 'Recorded or duplicate',
+              ...json(
+                z.object({
+                  status: z.enum(['recorded', 'duplicate']),
+                  signalId: Uuid,
+                  taskId: Uuid.nullable(),
+                }),
+              ),
+            },
+            '400': problem('Signed body does not match SignalWebhookBody'),
+            '401': problem('Unknown or disabled source, invalid signature or stale timestamp'),
+          },
+        },
       },
       '/health/live': {
         get: {

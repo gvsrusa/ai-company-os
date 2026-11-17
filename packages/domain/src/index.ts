@@ -10,3 +10,4 @@ export * from './models.js';
 export * from './pools.js';
 export * from './integrations.js';
 export * from './releases.js';
+export * from './signals.js';

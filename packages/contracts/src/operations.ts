@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ReliabilitySummary } from './signals.js';
 import { pageOf, Timestamp, Uuid } from './common.js';
 
 // ------------------------------------------------------------------ approval center (OPS-003)
@@ -98,6 +99,8 @@ export const OperationsSummary = z
         openDriftFindings: z.number().int(),
       })
       .strict(),
+    /** Incidents, vulnerabilities, change failure and attestations (OPS-006). */
+    reliability: ReliabilitySummary,
     generatedAt: Timestamp,
   })
   .strict()

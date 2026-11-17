@@ -283,6 +283,7 @@ describe('approval policies (ORG-005)', () => {
         'deployment.promote',
         'architecture.reuse',
         'contract.retire_exception',
+        'change.implement',
       ].map((action) => ({
         action,
         requiredApprovals: 1,

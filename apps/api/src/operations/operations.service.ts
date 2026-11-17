@@ -8,6 +8,7 @@ import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/databa
 import { DB } from '../tokens.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { ApprovalsService } from '../approvals/approvals.service.js';
+import { reliability } from '../incidents/reliability.js';
 
 type Item = z.infer<typeof ApprovalItem>;
 const iso = (d: Date) => d.toISOString();
@@ -306,6 +307,7 @@ export class OperationsService {
           webhookDeliveriesLastDay: hooks.n,
           openDriftFindings: drift.n,
         },
+        reliability: await reliability(trx),
         generatedAt: iso(new Date()),
       };
     });

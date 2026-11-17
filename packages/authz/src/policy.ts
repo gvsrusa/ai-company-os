@@ -46,6 +46,8 @@ export const ACTIONS = [
   'approval.decide',
   /** Run a company's read-only database connector query (INT-007). */
   'integration.query',
+  /** Report operational signals and record remediation change records (OPS-004, OPS-005). */
+  'signal.write',
   // ---- background actions of the per-tenant service principal only (ADR-0036)
   /** Deliver outbox events to event subscriptions (INT-012). */
   'events.relay',
@@ -53,6 +55,8 @@ export const ACTIONS = [
   'integration.reconcile',
   /** Ingest knowledge automatically (KNW, Task 9). */
   'knowledge.ingest',
+  /** Record signals delivered to a signed signal webhook (OPS-004, Task 13). */
+  'signals.ingest',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -61,6 +65,7 @@ export const SERVICE_ACTIONS = [
   'events.relay',
   'integration.reconcile',
   'knowledge.ingest',
+  'signals.ingest',
 ] as const;
 const PEOPLE_ACTIONS = ACTIONS.filter((a) => !(SERVICE_ACTIONS as readonly string[]).includes(a));
 
@@ -96,6 +101,7 @@ const MATRIX: Readonly<Record<PrincipalRole, ReadonlySet<Action>>> = {
     'approval.read',
     'approval.request',
     'approval.decide',
+    'signal.write',
   ]),
   auditor: new Set<Action>([
     'tenant.read',

@@ -63,6 +63,19 @@ export interface WorkflowRunInfo {
   updatedAt: string | null;
 }
 
+/** An open Dependabot alert as GitHub reports it (provider text is untrusted). */
+export interface DependabotAlertInfo {
+  number: number;
+  url: string | null;
+  ghsaId: string | null;
+  summary: string | null;
+  severity: string | null;
+  ecosystem: string | null;
+  packageName: string | null;
+  manifestPath: string | null;
+  vulnerableRange: string | null;
+}
+
 /** A deployment recorded with the provider (GitHub Deployments API). */
 export interface ProviderDeployment {
   id: string;
