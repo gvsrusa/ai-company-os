@@ -25,6 +25,11 @@ auth.current_user_id() AND membership_role IN (owner, admin)`), through
   `PUT /v1/tenants/:tenantId/members/:userId/design-roles` (action `member.roles`), audited as
   `member.design_roles_changed` with the added/removed lists. The member directory returns
   `designRoles`. The service principal never holds one.
+- The design-roles PUT replaces a person's whole role set and is **last-write-wins**:
+  `member_roles` rows are unversioned, so the route takes no `If-Match`, and two owners/admins
+  editing the same person concurrently both succeed, the later request deciding the final set.
+  Each change is audited with its added/removed lists, so an overwritten edit stays visible in the
+  audit trail. Versioning the set is a follow-up if concurrent role administration becomes common.
 - Agents: `agents.design_role ∈ {creative_director, product_designer, none}` (default `none`),
   set on create/update by whoever manages agents.
 - Concept submission requires the author to hold `product_designer` or `creative_director`. The
