@@ -34,7 +34,9 @@ relation, to_type, to_id, origin, evidence_id, observed_at)` in the tenant's RLS
    would need the definer's visibility; the service already runs in the member's context.
    `derives_from` (lineage) is declared by a person: `POST /v1/companies/:id/asset-relations`.
    built_from and deployed_as wait for build and deployment records (Task 10); until then no
-   deployment can be an endpoint.
+   deployment can be an endpoint. _Amended by ADR-0038:_ application produces artifact, artifact
+   built_from repository and artifact deployed_as deployment are written with builds and
+   promotions; built artifacts count as artifacts and deployments are records.
 3. **Impact traversal.** Change proposals add `indirectConsumers`: whatever consumes or derives
    from the interface, then whatever consumes or derives from what those applications produce,
    up to 4 consumes/derives_from relations, each with the relations that lead to it. Direct

@@ -37,14 +37,20 @@ export interface Ctx {
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 const key = (type: string, id: string) => `${type}:${id}`;
 
-/** Where each asset type lives and how it is named; deployments have no records yet. */
+/** Where each asset type lives and how it is named (an artifact may be a built artifact). */
 const ASSET_TABLES = {
-  product: { table: 'products', name: sql<string>`name` },
-  application: { table: 'applications', name: sql<string>`name` },
-  repository: { table: 'repositories', name: sql<string>`owner_name || '/' || repo_name` },
-  artifact: { table: 'artifacts', name: sql<string>`kind || ' ' || left(sha256, 19)` },
-  interface: { table: 'interfaces', name: sql<string>`name` },
-  data_asset: { table: 'data_assets', name: sql<string>`name` },
+  product: [{ table: 'products', name: sql<string>`name` }],
+  application: [{ table: 'applications', name: sql<string>`name` }],
+  repository: [{ table: 'repositories', name: sql<string>`owner_name || '/' || repo_name` }],
+  artifact: [
+    { table: 'artifacts', name: sql<string>`kind || ' ' || left(sha256, 19)` },
+    { table: 'artifacts_built', name: sql<string>`name || ' ' || left(digest, 19)` },
+  ],
+  deployment: [
+    { table: 'deployments', name: sql<string>`environment || ' ' || left(revision, 12)` },
+  ],
+  interface: [{ table: 'interfaces', name: sql<string>`name` }],
+  data_asset: [{ table: 'data_assets', name: sql<string>`name` }],
 } as const;
 
 export function toRelation(r: Selectable<AssetRelationsTable>): In<typeof AssetRelation> {
@@ -194,15 +200,15 @@ export class AssetGraphService {
       const t = n.type as keyof typeof ASSET_TABLES;
       byType.set(t, [...(byType.get(t) ?? []), n.id]);
     }
-    for (const [type, ids] of byType) {
-      const { table, name } = ASSET_TABLES[type];
-      const rows = await trx
-        .selectFrom(table)
-        .select(['id', name.as('name')])
-        .where('id', 'in', ids)
-        .execute();
-      for (const r of rows) out.set(key(type, r.id), r.name);
-    }
+    for (const [type, ids] of byType)
+      for (const { table, name } of ASSET_TABLES[type]) {
+        const rows = await trx
+          .selectFrom(table)
+          .select(['id', name.as('name')])
+          .where('id', 'in', ids)
+          .execute();
+        for (const r of rows) out.set(key(type, r.id), r.name);
+      }
     return out;
   }
 

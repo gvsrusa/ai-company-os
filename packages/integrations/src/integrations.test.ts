@@ -112,6 +112,7 @@ describe('GitHub adapter', () => {
         html_url: 'https://github.com/acme/shop/pull/7',
         state: 'closed',
         merged_at: '2026-01-01T00:00:00Z',
+        merge_commit_sha: 'd'.repeat(40),
         head: { ref: 'b', sha: 'a'.repeat(40) },
         base: { ref: 'main' },
       }),
@@ -124,7 +125,21 @@ describe('GitHub adapter', () => {
       headSha: 'a'.repeat(40),
       baseBranch: 'main',
       mergedAt: '2026-01-01T00:00:00Z',
+      mergeCommitSha: 'd'.repeat(40),
     });
+    // An open PR's merge_commit_sha is GitHub's test merge, not a merge.
+    const open = new GitHubRepositoryService('t', async () =>
+      Response.json({
+        number: 8,
+        html_url: 'https://github.com/acme/shop/pull/8',
+        state: 'open',
+        merged_at: null,
+        merge_commit_sha: 'e'.repeat(40),
+        head: { ref: 'c', sha: 'b'.repeat(40) },
+        base: { ref: 'main' },
+      }),
+    );
+    expect((await open.getPullRequest('acme', 'shop', 8)).mergeCommitSha).toBeNull();
   });
   it('merges with the expected head SHA and maps 405/409 to a conflict', async () => {
     const sent: { method: string; url: string; body: unknown }[] = [];
@@ -166,5 +181,138 @@ describe('GitHub adapter', () => {
       ProviderError,
     );
     expect(sent).toHaveLength(4);
+  });
+  it('lists workflow runs for one commit, keeping the provider conclusion', async () => {
+    const urls: string[] = [];
+    let runs: unknown[] = [];
+    const gh = new GitHubRepositoryService('t', async (url) => {
+      urls.push(String(url));
+      return Response.json({ total_count: runs.length, workflow_runs: runs });
+    });
+    expect(await gh.listWorkflowRuns('acme', 'shop', 'a'.repeat(40))).toEqual([]);
+    expect(urls[0]).toBe(
+      `https://api.github.com/repos/acme/shop/actions/runs?head_sha=${'a'.repeat(40)}&per_page=50`,
+    );
+    runs = [
+      {
+        id: 11,
+        name: 'ci',
+        head_sha: 'a'.repeat(40),
+        status: 'completed',
+        conclusion: 'startup_failure',
+        html_url: 'https://github.com/acme/shop/actions/runs/11',
+        run_started_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:01:00Z',
+      },
+      { id: 12, head_sha: 'b'.repeat(40), status: 'queued', conclusion: null },
+    ];
+    expect(await gh.listWorkflowRuns('acme', 'shop', 'a'.repeat(40))).toEqual([
+      {
+        id: '11',
+        name: 'ci',
+        headSha: 'a'.repeat(40),
+        status: 'completed',
+        conclusion: 'startup_failure',
+        url: 'https://github.com/acme/shop/actions/runs/11',
+        startedAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:01:00Z',
+      },
+    ]);
+    await expect(gh.listWorkflowRuns('acme', 'shop', 'main')).rejects.toBeInstanceOf(ProviderError);
+  });
+  it('creates deployments of an exact commit and maps refusals to a conflict', async () => {
+    const sent: { method: string; url: string; body: unknown }[] = [];
+    let reply: () => Response = () =>
+      Response.json(
+        {
+          id: 42,
+          sha: 'a'.repeat(40),
+          environment: 'production',
+          url: 'https://api.github.com/repos/acme/shop/deployments/42',
+          created_at: '2026-01-01T00:00:00Z',
+        },
+        { status: 201 },
+      );
+    const gh = new GitHubRepositoryService('t', async (url, init) => {
+      sent.push({
+        method: String(init?.method),
+        url: String(url),
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
+      return reply();
+    });
+    const input = {
+      sha: 'a'.repeat(40),
+      environment: 'production',
+      description: 'Promote',
+      payload: { aicosDeploymentId: 'x' },
+      productionEnvironment: true,
+    };
+    expect(await gh.createDeployment('acme', 'shop', input)).toEqual({
+      id: '42',
+      sha: 'a'.repeat(40),
+      environment: 'production',
+      url: 'https://api.github.com/repos/acme/shop/deployments/42',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+    expect(sent[0]).toEqual({
+      method: 'POST',
+      url: 'https://api.github.com/repos/acme/shop/deployments',
+      body: {
+        ref: 'a'.repeat(40),
+        environment: 'production',
+        description: 'Promote',
+        payload: { aicosDeploymentId: 'x' },
+        auto_merge: false,
+        production_environment: true,
+        transient_environment: false,
+      },
+    });
+    reply = () =>
+      Response.json({ message: 'Conflict: Commit status checks failed' }, { status: 409 });
+    await expect(gh.createDeployment('acme', 'shop', input)).rejects.toBeInstanceOf(
+      ProviderConflict,
+    );
+    reply = () => Response.json({ message: 'Auto-merged main into topic' }, { status: 202 });
+    await expect(gh.createDeployment('acme', 'shop', input)).rejects.toBeInstanceOf(
+      ProviderConflict,
+    );
+    reply = () => new Response('', { status: 503 });
+    await expect(gh.createDeployment('acme', 'shop', input)).rejects.toMatchObject({
+      transient: true,
+    });
+    reply = () =>
+      Response.json([
+        { id: 1, state: 'in_progress', created_at: '2026-01-01T00:00:00Z' },
+        {
+          id: 2,
+          state: 'success',
+          created_at: '2026-01-01T00:05:00Z',
+          environment_url: 'https://x',
+        },
+      ]);
+    expect((await gh.listDeploymentStatuses('acme', 'shop', '42')).map((s) => s.state)).toEqual([
+      'success',
+      'in_progress',
+    ]);
+    await expect(gh.listDeploymentStatuses('acme', 'shop', '../1')).rejects.toBeInstanceOf(
+      ProviderError,
+    );
+    reply = () =>
+      Response.json(
+        { id: 3, state: 'success', created_at: '2026-01-01T00:06:00Z' },
+        { status: 201 },
+      );
+    expect(
+      await gh.createDeploymentStatus('acme', 'shop', '42', {
+        state: 'success',
+        environmentUrl: 'https://orders.example',
+      }),
+    ).toMatchObject({ id: '3', state: 'success' });
+    expect(sent.at(-1)).toEqual({
+      method: 'POST',
+      url: 'https://api.github.com/repos/acme/shop/deployments/42/statuses',
+      body: { state: 'success', environment_url: 'https://orders.example', auto_inactive: false },
+    });
   });
 });

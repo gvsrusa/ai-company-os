@@ -70,6 +70,8 @@ import { AssetGraphService } from './knowledge/asset-graph.service.js';
 import { AssetsController } from './knowledge/assets.controller.js';
 import { ApprovalsController } from './approvals/approvals.controller.js';
 import { ApprovalsService } from './approvals/approvals.service.js';
+import { ReleasesController } from './releases/releases.controller.js';
+import { ReleasesService } from './releases/releases.service.js';
 import { IntegrationsController } from './integrations/integrations.controller.js';
 import { IntegrationsService } from './integrations/integrations.service.js';
 import { Client, Connection } from '@temporalio/client';
@@ -151,6 +153,7 @@ function appModule(deps: AppDeps) {
       KnowledgeController,
       AssetsController,
       ApprovalsController,
+      ReleasesController,
       IntegrationsController,
     ],
     providers: [
@@ -190,6 +193,7 @@ function appModule(deps: AppDeps) {
       ReconciliationService,
       ReconciliationScheduler,
       ApprovalsService,
+      ReleasesService,
       IntegrationsService,
       { provide: TEMPORAL, useValue: deps.temporal },
       { provide: GITHUB_CLIENT, useValue: deps.github ?? defaultGitHubClient },

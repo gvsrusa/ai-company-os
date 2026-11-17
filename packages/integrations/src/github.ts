@@ -6,11 +6,14 @@ import {
   type CommitAuthor,
   type FileChange,
   type MergeResult,
+  type ProviderDeployment,
+  type ProviderDeploymentStatus,
   type PullRequestInfo,
   type RepositoryCapability,
   type RepositoryFile,
   type RepositoryInfo,
   type RepositoryService,
+  type WorkflowRunInfo,
 } from './repository-service.js';
 
 export class ProviderError extends Error {
@@ -57,7 +60,16 @@ export class GitHubRepositoryService implements RepositoryService {
   ) {}
 
   capabilities(): RepositoryCapability[] {
-    return ['read', 'branch', 'commit', 'pull_request', 'checks', 'webhooks'];
+    return [
+      'read',
+      'branch',
+      'commit',
+      'pull_request',
+      'checks',
+      'webhooks',
+      'workflow_runs',
+      'deployments',
+    ];
   }
 
   private async call<T>(
@@ -244,9 +256,15 @@ export class GitHubRepositoryService implements RepositoryService {
     html_url: string;
     state: string;
     merged_at: string | null;
+    merge_commit_sha?: string | null;
     head: { ref: string; sha: string };
     base: { ref: string };
   }): PullRequestInfo {
+    // GitHub fills merge_commit_sha with a test merge for open PRs; only a merge's commit counts.
+    const mergeCommit =
+      p.merged_at && typeof p.merge_commit_sha === 'string' && SHA.test(p.merge_commit_sha)
+        ? p.merge_commit_sha
+        : null;
     return {
       number: p.number,
       url: p.html_url,
@@ -255,6 +273,7 @@ export class GitHubRepositoryService implements RepositoryService {
       headSha: p.head.sha,
       baseBranch: p.base.ref,
       mergedAt: p.merged_at,
+      mergeCommitSha: mergeCommit,
     };
   }
 
@@ -349,5 +368,170 @@ export class GitHubRepositoryService implements RepositoryService {
       url: c.html_url,
     }));
     return { status: summarizeChecks(runs), runs };
+  }
+
+  /**
+   * GitHub Actions workflow runs for one commit (`GET /repos/{o}/{r}/actions/runs?head_sha=`),
+   * newest first, at most 50. An empty list is GitHub's real answer (for example, Actions
+   * disabled or blocked by billing), never an assumption.
+   */
+  async listWorkflowRuns(owner: string, name: string, headSha: string): Promise<WorkflowRunInfo[]> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    check('sha', headSha, SHA);
+    const r = await this.call<{
+      workflow_runs?: {
+        id: number;
+        name?: string | null;
+        head_sha: string;
+        status: string | null;
+        conclusion: string | null;
+        html_url?: string | null;
+        run_started_at?: string | null;
+        updated_at?: string | null;
+      }[];
+    }>('GET', `/repos/${enc(owner)}/${enc(name)}/actions/runs?head_sha=${headSha}&per_page=50`);
+    return (r.workflow_runs ?? [])
+      .filter((w) => w.head_sha === headSha)
+      .map((w) => ({
+        id: String(w.id),
+        name: w.name ?? null,
+        headSha: w.head_sha,
+        status: w.status ?? 'queued',
+        conclusion: w.conclusion ?? null,
+        url: w.html_url ?? null,
+        startedAt: w.run_started_at ?? null,
+        updatedAt: w.updated_at ?? null,
+      }));
+  }
+
+  /**
+   * Records a deployment of exactly `sha` (`POST /repos/{o}/{r}/deployments`). No auto-merge; the
+   * commit status checks GitHub requires by default still apply. A 409 (failed required checks)
+   * or a 202 without a deployment is a ProviderConflict.
+   */
+  async createDeployment(
+    owner: string,
+    name: string,
+    input: {
+      sha: string;
+      environment: string;
+      description: string;
+      payload: Record<string, string>;
+      productionEnvironment: boolean;
+    },
+  ): Promise<ProviderDeployment> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    check('sha', input.sha, SHA);
+    check('environment', input.environment, NAME);
+    try {
+      const d = await this.call<{
+        id?: number;
+        sha?: string;
+        environment?: string;
+        url?: string;
+        created_at?: string;
+        message?: string;
+      }>('POST', `/repos/${enc(owner)}/${enc(name)}/deployments`, {
+        ref: input.sha,
+        environment: input.environment,
+        description: input.description.slice(0, 140),
+        payload: input.payload,
+        auto_merge: false,
+        production_environment: input.productionEnvironment,
+        transient_environment: false,
+      });
+      if (typeof d.id !== 'number' || d.sha !== input.sha)
+        throw new ProviderConflict(
+          `GitHub did not create the deployment${d.message ? `: ${d.message.slice(0, 200)}` : ''}`,
+          202,
+        );
+      return {
+        id: String(d.id),
+        sha: d.sha,
+        environment: d.environment ?? input.environment,
+        url: d.url ?? '',
+        createdAt: d.created_at ?? new Date().toISOString(),
+      };
+    } catch (e) {
+      if (e instanceof ProviderError && !(e instanceof ProviderConflict) && e.status === 409)
+        throw new ProviderConflict(e.message, e.status);
+      throw e;
+    }
+  }
+
+  /** Adds a status to a deployment (`POST /repos/{o}/{r}/deployments/{id}/statuses`). */
+  async createDeploymentStatus(
+    owner: string,
+    name: string,
+    deploymentId: string,
+    input: {
+      state: 'in_progress' | 'success' | 'failure' | 'error' | 'queued' | 'pending' | 'inactive';
+      description?: string;
+      environmentUrl?: string;
+      logUrl?: string;
+    },
+  ): Promise<ProviderDeploymentStatus> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    if (!/^\d{1,20}$/.test(deploymentId))
+      throw new ProviderError('invalid deployment id', 400, false);
+    const s = await this.call<{
+      id: number;
+      state: string;
+      description?: string | null;
+      environment_url?: string | null;
+      log_url?: string | null;
+      created_at: string;
+    }>('POST', `/repos/${enc(owner)}/${enc(name)}/deployments/${deploymentId}/statuses`, {
+      state: input.state,
+      ...(input.description ? { description: input.description.slice(0, 140) } : {}),
+      ...(input.environmentUrl ? { environment_url: input.environmentUrl } : {}),
+      ...(input.logUrl ? { log_url: input.logUrl } : {}),
+      auto_inactive: false,
+    });
+    return {
+      id: String(s.id),
+      state: s.state,
+      description: s.description ?? null,
+      environmentUrl: s.environment_url ?? null,
+      logUrl: s.log_url ?? null,
+      createdAt: s.created_at,
+    };
+  }
+
+  /** Statuses of a deployment, newest first (`GET …/deployments/{id}/statuses`). */
+  async listDeploymentStatuses(
+    owner: string,
+    name: string,
+    deploymentId: string,
+  ): Promise<ProviderDeploymentStatus[]> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    if (!/^\d{1,20}$/.test(deploymentId))
+      throw new ProviderError('invalid deployment id', 400, false);
+    const list = await this.call<
+      {
+        id: number;
+        state: string;
+        description?: string | null;
+        environment_url?: string | null;
+        log_url?: string | null;
+        created_at: string;
+      }[]
+    >('GET', `/repos/${enc(owner)}/${enc(name)}/deployments/${deploymentId}/statuses?per_page=30`);
+    return list
+      .map((s) => ({
+        id: String(s.id),
+        state: s.state,
+        description: s.description ?? null,
+        environmentUrl: s.environment_url ?? null,
+        logUrl: s.log_url ?? null,
+        createdAt: s.created_at,
+      }))
+      .sort(
+        (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || Number(b.id) - Number(a.id),
+      );
   }
 }

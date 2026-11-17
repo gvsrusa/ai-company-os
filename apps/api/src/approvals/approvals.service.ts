@@ -13,6 +13,7 @@ import type {
 import {
   APPROVAL_ACTIONS,
   canonicalJson,
+  DEFAULT_GATED_ENVIRONMENTS,
   DEFAULT_POLICY_VERSION,
   DomainError,
   roleMeets,
@@ -74,6 +75,8 @@ interface PolicyView {
   version: number;
   isDefault: boolean;
   updatedAt: Date | null;
+  /** deployment.promote only. */
+  gatedEnvironments?: string[];
 }
 
 /**
@@ -143,6 +146,10 @@ export class ApprovalsService {
       .where('company_id', '=', companyId)
       .where('action', '=', action)
       .executeTakeFirst();
+    const gated =
+      action === 'deployment.promote'
+        ? { gatedEnvironments: [...(row?.gated_environments ?? DEFAULT_GATED_ENVIRONMENTS)] }
+        : {};
     if (row)
       return {
         requiredApprovals: row.required_approvals,
@@ -151,9 +158,10 @@ export class ApprovalsService {
         version: row.version,
         isDefault: false,
         updatedAt: row.updated_at,
+        ...gated,
       };
     const d = this.def(action).defaultPolicy;
-    return { ...d, version: DEFAULT_POLICY_VERSION, isDefault: true, updatedAt: null };
+    return { ...d, version: DEFAULT_POLICY_VERSION, isDefault: true, updatedAt: null, ...gated };
   }
 
   private toPolicy(action: string, p: PolicyView): In<typeof ApprovalPolicy> {
@@ -165,6 +173,9 @@ export class ApprovalsService {
       version: p.version,
       isDefault: p.isDefault,
       updatedAt: p.updatedAt ? iso(p.updatedAt) : null,
+      ...(p.gatedEnvironments
+        ? { gatedEnvironments: p.gatedEnvironments as ('development' | 'staging' | 'production')[] }
+        : {}),
     };
   }
 
@@ -187,6 +198,10 @@ export class ApprovalsService {
     input: In<typeof ApprovalPolicyUpdate>,
   ) {
     this.def(action);
+    if (input.gatedEnvironments && action !== 'deployment.promote')
+      throw new DomainError('validation_failed', 'Only deployment.promote gates environments.', {
+        errors: [{ path: 'gatedEnvironments', message: 'only for deployment.promote' }],
+      });
     return withTenantTx(this.db, ctx.scope, async (trx) => {
       await this.company(trx, companyId);
       const current = await this.policyFor(trx, companyId, action);
@@ -199,6 +214,9 @@ export class ApprovalsService {
         required_approvals: input.requiredApprovals,
         approver_role: input.approverRole,
         expires_after_hours: input.expiresAfterHours,
+        // Omitted for deployment.promote: production only (the default).
+        gated_environments:
+          action === 'deployment.promote' ? (input.gatedEnvironments ?? null) : null,
         updated_by: ctx.scope.userId,
         updated_at: new Date(),
       };
@@ -724,6 +742,7 @@ export class ApprovalsService {
                   trx,
                   ctx,
                   companyId: r.company_id,
+                  requestId: r.id,
                   github: this.githubClient,
                   loopbackIntegrations: this.env.LOOPBACK_INTEGRATIONS,
                 },

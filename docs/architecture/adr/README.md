@@ -32,6 +32,7 @@
 | [0035](0035-private-outbound-only-worker-pools.md)                | Private outbound-only worker pools: activity split by task queue, pool tokens, re-validation          | Accepted                                     |
 | [0036](0036-integration-hub-event-relay-and-service-principal.md) | Integration kinds, SSRF guard, MCP/REST tools, read-only DB connector, event relay, service principal | Accepted                                     |
 | [0037](0037-scheduled-reconciliation-and-drift-findings.md)       | Scheduled reconciliation as the service principal, drift findings, local git adapter                  | Accepted (amends 0027)                       |
+| [0038](0038-builds-deployments-and-release-approvals.md)          | Builds, artifacts, deployments; production promotion gated by approval; deployed-revision trace       | Accepted (amends 0032, 0033)                 |
 
 ADR-0006…0012 and 0015 (Temporal, adapters, object store, graph, product communication,
 sandboxes, Paperclip spike, capability requests) are recorded in SAD §21 and will be written

@@ -15,3 +15,4 @@ export * from './assets.js';
 export * from './approvals.js';
 export * from './models.js';
 export * from './pools.js';
+export * from './releases.js';

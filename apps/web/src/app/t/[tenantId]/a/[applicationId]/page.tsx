@@ -12,6 +12,7 @@ import {
 } from '@/app/catalog-actions';
 import { verifyRepositoryAction } from '@/app/engineering-actions';
 import { AccessGrants } from '@/components/reuse-bits';
+import { Releases } from '@/components/releases';
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
 
@@ -202,6 +203,14 @@ export default async function ApplicationRecord({
           />
         )}
       </section>
+
+      <Releases
+        tenantId={tenantId}
+        applicationId={applicationId}
+        companyId={a.companyId}
+        write={write}
+        promote={write}
+      />
 
       <section className="section" aria-labelledby="data-h">
         <h2 id="data-h">Data assets</h2>

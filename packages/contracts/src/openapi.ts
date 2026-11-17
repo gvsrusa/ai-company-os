@@ -181,6 +181,19 @@ import {
   Repository,
   RepositoryRegister,
 } from './catalog.js';
+import {
+  Build,
+  BuildCreate,
+  BuildList,
+  BuildSyncResult,
+  Deployment,
+  DeploymentCreate,
+  DeploymentList,
+  DeploymentQuery,
+  DeploymentReport,
+  DeploymentTrace,
+  DeploymentUpdate,
+} from './releases.js';
 
 const json = <T extends z.ZodType>(schema: T) => ({ content: { 'application/json': { schema } } });
 const problem = (description: string) => ({
@@ -345,6 +358,17 @@ export const API_ROUTES = [
   ['post', '/v1/drift-findings/:findingId/resolve'],
   ['patch', '/v1/interfaces/:interfaceId'],
   ['patch', '/v1/applications/:applicationId'],
+  ['post', '/v1/applications/:applicationId/builds'],
+  ['get', '/v1/applications/:applicationId/builds'],
+  ['post', '/v1/repositories/:repositoryId/sync-builds'],
+  ['post', '/v1/applications/:applicationId/deployments'],
+  ['get', '/v1/applications/:applicationId/deployments'],
+  ['get', '/v1/deployments/:deploymentId'],
+  ['patch', '/v1/deployments/:deploymentId'],
+  ['post', '/v1/deployments/:deploymentId/promote'],
+  ['post', '/v1/deployments/:deploymentId/report'],
+  ['post', '/v1/deployments/:deploymentId/refresh'],
+  ['get', '/v1/deployments/:deploymentId/trace'],
 ] as const;
 
 const tenantPost = (
@@ -1110,6 +1134,69 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/drift-findings/{findingId}/resolve': {
         post: tenantIfMatch({ findingId: Uuid }, DriftFindingResolve, DriftFinding),
+      },
+      '/v1/applications/{applicationId}/builds': {
+        post: tenantCreate({ applicationId: Uuid }, BuildCreate, Build),
+        get: tenantGet({ applicationId: Uuid }, BuildList),
+      },
+      '/v1/repositories/{repositoryId}/sync-builds': {
+        post: op({
+          requestParams: { path: z.object({ repositoryId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': {
+              description: 'Workflow runs GitHub reported for recent pull request heads',
+              ...json(BuildSyncResult),
+            },
+            ...errors,
+            '409': problem('Local git repository or no active GitHub connection'),
+            '503': problem('GitHub unavailable'),
+          },
+        }),
+      },
+      '/v1/applications/{applicationId}/deployments': {
+        post: tenantCreate({ applicationId: Uuid }, DeploymentCreate, Deployment),
+        get: tenantGet({ applicationId: Uuid }, DeploymentList, DeploymentQuery),
+      },
+      '/v1/deployments/{deploymentId}': {
+        get: op({
+          requestParams: { path: z.object({ deploymentId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'OK', headers: etag, ...json(Deployment) },
+            ...errors,
+          },
+        }),
+        patch: tenantPatch({ deploymentId: Uuid }, DeploymentUpdate, Deployment),
+      },
+      '/v1/deployments/{deploymentId}/promote': {
+        post: op({
+          requestParams: {
+            path: z.object({ deploymentId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          responses: {
+            '200': {
+              description: 'Promoted (in progress or failed)',
+              headers: etag,
+              ...json(Deployment),
+            },
+            ...errors,
+            '409': problem(
+              'Not requested, no approved deployment.promote for a gated environment, approval no longer matches, or provider refused',
+            ),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+            '503': problem('Provider unavailable'),
+          },
+        }),
+      },
+      '/v1/deployments/{deploymentId}/report': {
+        post: tenantIfMatch({ deploymentId: Uuid }, DeploymentReport, Deployment),
+      },
+      '/v1/deployments/{deploymentId}/refresh': {
+        post: tenantPost({ deploymentId: Uuid }, null, Deployment),
+      },
+      '/v1/deployments/{deploymentId}/trace': {
+        get: tenantGet({ deploymentId: Uuid }, DeploymentTrace),
       },
       '/health/live': {
         get: {

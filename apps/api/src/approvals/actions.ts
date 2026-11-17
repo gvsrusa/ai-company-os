@@ -1,6 +1,11 @@
 import type { Transaction } from 'kysely';
 import type { z } from 'zod';
-import { PullRequestMergeRequest, PullRequestMergeTarget } from '@aicos/contracts';
+import {
+  DeploymentPromoteRequest,
+  DeploymentPromoteTarget,
+  PullRequestMergeRequest,
+  PullRequestMergeTarget,
+} from '@aicos/contracts';
 import { ProviderConflict, ProviderError, redact } from '@aicos/integrations';
 import {
   DEFAULT_APPROVAL_POLICY,
@@ -12,6 +17,7 @@ import type { DB as Schema, TenantScope } from '@aicos/database';
 import { parse } from '../common/validation.js';
 import { dataExport, httpWrite, mcpCall } from '../integrations/actions.js';
 import { github, type GitHubClientFactory } from '../engineering/engineering.service.js';
+import { lockDeployment, promoteDeployment } from '../releases/promotion.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -35,6 +41,8 @@ export interface ExecutionDeps {
   trx: Trx;
   ctx: ActionCtx;
   companyId: string;
+  /** The approval request being executed (locked by the caller). */
+  requestId: string;
   github: GitHubClientFactory;
   /** ALLOW_LOOPBACK_INTEGRATION_TARGETS (ADR-0036). */
   loopbackIntegrations: boolean;
@@ -210,7 +218,12 @@ const pullRequestMerge: ApprovalActionDef = {
     // The next refresh records the merge time and stales outdated knowledge (KNW-010).
     await trx
       .updateTable('pull_requests')
-      .set({ state: 'merged', observed_at: observed, needs_refresh: true })
+      .set({
+        state: 'merged',
+        observed_at: observed,
+        needs_refresh: true,
+        ...(merged.mergeCommitSha ? { merge_commit_sha: merged.mergeCommitSha } : {}),
+      })
       .where('id', '=', row.id)
       .execute();
     const result = {
@@ -228,12 +241,97 @@ const pullRequestMerge: ApprovalActionDef = {
   },
 };
 
+// ------------------------------------------------------------------ deployment.promote
+type PromoteTarget = In<typeof DeploymentPromoteTarget>;
+
+/**
+ * Promotes a requested deployment (OPS-003, ADR-0038). The target binds the application,
+ * environment, revision and artifact digest; any change to the deployment after approval makes
+ * the execution fail, and a new approval is needed.
+ */
+const deploymentPromote: ApprovalActionDef = {
+  defaultPolicy: DEFAULT_APPROVAL_POLICY,
+
+  async resolve(trx, _ctx, companyId, raw) {
+    const input = parseTarget(DeploymentPromoteRequest, raw);
+    const d = await trx
+      .selectFrom('deployments')
+      .selectAll()
+      .where('id', '=', input.deploymentId)
+      .where('company_id', '=', companyId)
+      .executeTakeFirst();
+    if (!d) throw notFound();
+    if (d.status !== 'requested')
+      throw new DomainError(
+        'conflict',
+        `Only a requested deployment can be promoted (this one is ${d.status}).`,
+      );
+    const target: PromoteTarget = {
+      deploymentId: d.id,
+      applicationId: d.application_id,
+      environment: d.environment,
+      revision: d.revision,
+      artifactDigest: d.artifact_digest,
+    };
+    return target;
+  },
+
+  title(raw) {
+    const t = raw as PromoteTarget;
+    return `Promote ${t.revision.slice(0, 12)} (${t.artifactDigest.slice(7, 19)}) to ${t.environment}`;
+  },
+
+  async execute({ trx, ctx, companyId, requestId, github: client }, raw) {
+    const t = DeploymentPromoteTarget.parse(raw);
+    const d = await lockDeployment(trx, t.deploymentId);
+    if (
+      !d ||
+      d.company_id !== companyId ||
+      d.application_id !== t.applicationId ||
+      d.environment !== t.environment
+    )
+      return { kind: 'failed', error: 'The approved deployment no longer exists as approved.' };
+    if (d.revision !== t.revision || d.artifact_digest !== t.artifactDigest)
+      return {
+        kind: 'failed',
+        error: `The deployment changed after approval (now ${d.revision.slice(0, 12)} / ${d.artifact_digest.slice(0, 19)}). Request a new approval for the new artifact.`,
+      };
+    if (d.status !== 'requested')
+      return {
+        kind: 'failed',
+        error: `The deployment is ${d.status}; only a requested deployment can be promoted.`,
+      };
+    const out = await promoteDeployment(trx, ctx, client, d, requestId);
+    if (out.kind === 'failed') return { kind: 'failed', error: out.error };
+    const r = out.deployment;
+    const result = {
+      deploymentId: r.id,
+      status: r.status,
+      provider: r.provider,
+      externalId: r.external_id,
+      revision: r.revision,
+      artifactDigest: r.artifact_digest,
+      environment: r.environment,
+    };
+    return {
+      kind: 'executed',
+      result,
+      evidence: {
+        origin: r.provider === 'github' ? 'github:deployments' : 'platform:deployment-record',
+        artifactUri: r.external_url,
+        summary: result,
+      },
+    };
+  },
+};
+
 /** The registry of gated actions the platform can execute (ADR-0033). */
 export const APPROVAL_REGISTRY: Readonly<Record<ApprovalActionName, ApprovalActionDef>> = {
   'pull_request.merge': pullRequestMerge,
   'http.write': httpWrite,
   'mcp.call': mcpCall,
   'data.export': dataExport,
+  'deployment.promote': deploymentPromote,
 };
 
 export function actionDef(action: string): ApprovalActionDef | undefined {

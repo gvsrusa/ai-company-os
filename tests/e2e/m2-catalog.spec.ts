@@ -138,6 +138,10 @@ test('M2: register two products, publish a contract, record a consumer, discover
   await expect(page.getByRole('region', { name: 'Known consumers' })).toContainText(
     'Analytics Service uses Orders API 1.0.0 in staging',
   );
+  // Releases (LIF-009): honest empty states until builds and deployments are recorded.
+  const releases = page.getByRole('region', { name: 'Releases' });
+  await expect(releases).toContainText('No deployments recorded.');
+  await expect(releases).toContainText('No builds recorded.');
   await expect(page.getByRole('region', { name: 'Known consumers' })).toContainText(
     'Declared by a person',
   );

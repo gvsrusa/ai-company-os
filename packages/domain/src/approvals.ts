@@ -10,6 +10,7 @@ export const APPROVAL_ACTIONS = [
   'http.write',
   'mcp.call',
   'data.export',
+  'deployment.promote',
 ] as const;
 export type ApprovalActionName = (typeof APPROVAL_ACTIONS)[number];
 export const isApprovalAction = (v: unknown): v is ApprovalActionName =>

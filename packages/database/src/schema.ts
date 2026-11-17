@@ -653,6 +653,8 @@ export interface PullRequestsTable {
   >;
   observed_at: Date;
   needs_refresh: Generated<boolean>;
+  /** The commit a merge produced (null unless merged and observed). */
+  merge_commit_sha: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: CreatedAt;
 }
 
@@ -984,6 +986,8 @@ export interface ApprovalPoliciesTable {
   required_approvals: number;
   approver_role: 'owner' | 'admin' | 'member';
   expires_after_hours: number;
+  /** deployment.promote only: environments whose promotion needs approval (null: production). */
+  gated_environments: ColumnType<Env[] | null, Env[] | null | undefined, Env[] | null>;
   version: Generated<number>;
   updated_by: string;
   updated_at: Generated<Date>;
@@ -1089,6 +1093,78 @@ export interface DB {
   reconciliation_schedules: ReconciliationSchedulesTable;
   reconciliation_runs: ReconciliationRunsTable;
   drift_findings: DriftFindingsTable;
+  builds: BuildsTable;
+  artifacts_built: ArtifactsBuiltTable;
+  deployments: DeploymentsTable;
+}
+
+/** A CI or reported build of an application's repository at an exact revision (ADR-0038). */
+export interface BuildsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  application_id: string;
+  repository_id: string;
+  revision: string;
+  source: 'github_actions' | 'manual' | 'api';
+  external_id: string | null;
+  name: string | null;
+  status: 'queued' | 'in_progress' | 'succeeded' | 'failed' | 'cancelled';
+  conclusion: string | null;
+  url: string | null;
+  started_at: Date | null;
+  finished_at: Date | null;
+  recorded_by: string;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+/** Immutable output of a succeeded build. */
+export interface ArtifactsBuiltTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  build_id: string;
+  name: string;
+  digest: string;
+  kind: 'container' | 'package' | 'bundle';
+  uri: string | null;
+  created_by: string;
+  created_at: CreatedAt;
+}
+
+export type DeploymentStatusValue =
+  'requested' | 'approved' | 'in_progress' | 'succeeded' | 'failed' | 'rolled_back';
+
+/** A deployment of one built artifact to one environment; state machine in the database. */
+export interface DeploymentsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  application_id: string;
+  environment: Env;
+  repository_id: string;
+  build_id: string;
+  artifact_id: string;
+  revision: string;
+  artifact_digest: string;
+  status: Generated<DeploymentStatusValue>;
+  approval_request_id: string | null;
+  provider: 'github' | 'none' | null;
+  external_id: string | null;
+  external_url: string | null;
+  environment_url: string | null;
+  log_url: string | null;
+  status_detail: string | null;
+  rolls_back_deployment_id: ColumnType<string | null, string | null | undefined, never>;
+  requested_by: string;
+  promoted_by: string | null;
+  started_at: Date | null;
+  finished_at: Date | null;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
 }
 
 /** One reconciliation schedule per company (ADR-0037); lease columns belong to the scheduler. */

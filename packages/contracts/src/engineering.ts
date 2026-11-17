@@ -287,6 +287,8 @@ export const PullRequest = z
     /** When GitHub was last read. Older observations are shown as such, never as current. */
     observedAt: Timestamp,
     needsRefresh: z.boolean(),
+    /** The commit the merge produced, once a merge was observed. */
+    mergeCommitSha: z.string().nullable(),
   })
   .strict()
   .meta({ id: 'PullRequest' });

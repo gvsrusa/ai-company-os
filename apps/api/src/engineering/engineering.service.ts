@@ -60,6 +60,7 @@ const toPr = (p: Selectable<PullRequestsTable>): In<typeof PullRequest> => ({
   checks: p.checks,
   observedAt: iso(p.observed_at),
   needsRefresh: p.needs_refresh,
+  mergeCommitSha: p.merge_commit_sha,
 });
 
 /** Builds the GitHub adapter for a token; the API injects it so tests can point it elsewhere. */
@@ -509,6 +510,8 @@ export class EngineeringService {
         .set({
           state: live.state,
           head_sha: live.headSha,
+          // The trace from a deployed revision follows merge commits too (LIF-009).
+          ...(live.mergeCommitSha ? { merge_commit_sha: live.mergeCommitSha } : {}),
           checks_status: checks.status,
           checks: JSON.stringify(checks.runs),
           observed_at: observedAt,

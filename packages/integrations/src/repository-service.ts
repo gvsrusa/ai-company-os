@@ -3,7 +3,16 @@
  * callers check them instead of assuming every provider supports every operation.
  */
 export type RepositoryCapability =
-  'read' | 'branch' | 'commit' | 'pull_request' | 'checks' | 'webhooks';
+  | 'read'
+  | 'branch'
+  | 'commit'
+  | 'pull_request'
+  | 'checks'
+  | 'webhooks'
+  /** Lists CI workflow runs for a commit (GitHub Actions). */
+  | 'workflow_runs'
+  /** Records deployments and their statuses with the provider (GitHub Deployments). */
+  | 'deployments';
 
 export interface RepositoryInfo {
   providerRepoId: string;
@@ -35,6 +44,42 @@ export interface PullRequestInfo {
   baseBranch: string;
   /** When the pull request was merged (ISO 8601); null unless merged. */
   mergedAt: string | null;
+  /** The commit the merge produced on the base branch; null unless merged. */
+  mergeCommitSha: string | null;
+}
+
+/** One CI workflow run for a commit (GitHub Actions). */
+export interface WorkflowRunInfo {
+  id: string;
+  name: string | null;
+  headSha: string;
+  /** Provider status: queued, in_progress, completed, waiting, requested, pending. */
+  status: string;
+  /** Provider conclusion once completed (success, failure, startup_failure, …). */
+  conclusion: string | null;
+  url: string | null;
+  startedAt: string | null;
+  /** The run's last update; its finish time once completed. */
+  updatedAt: string | null;
+}
+
+/** A deployment recorded with the provider (GitHub Deployments API). */
+export interface ProviderDeployment {
+  id: string;
+  sha: string;
+  environment: string;
+  url: string;
+  createdAt: string;
+}
+
+/** One status of a provider deployment, newest first when listed. */
+export interface ProviderDeploymentStatus {
+  id: string;
+  state: string;
+  description: string | null;
+  environmentUrl: string | null;
+  logUrl: string | null;
+  createdAt: string;
 }
 
 export interface MergeResult {

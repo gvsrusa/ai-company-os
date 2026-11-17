@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { APPROVAL_STATUSES, APPROVER_ROLES } from '@aicos/domain';
 import { Timestamp, Uuid } from './common.js';
+import { Environment } from './catalog.js';
 
 /** Open action name (`noun.verb`); the API accepts only actions registered with an executor. */
 export const ApprovalActionName = z
@@ -35,6 +36,26 @@ export const PullRequestMergeTarget = z
   .strict()
   .meta({ id: 'PullRequestMergeTarget' });
 
+/** What a person asks for: promoting a requested deployment (OPS-003). */
+export const DeploymentPromoteRequest = z
+  .object({ deploymentId: Uuid })
+  .strict()
+  .meta({ id: 'DeploymentPromoteRequest' });
+/**
+ * The exact, stored target of `deployment.promote`: the application, environment, revision and
+ * artifact digest. Any change to the deployment after approval invalidates the approval.
+ */
+export const DeploymentPromoteTarget = z
+  .object({
+    deploymentId: Uuid,
+    applicationId: Uuid,
+    environment: Environment,
+    revision: Sha,
+    artifactDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+  })
+  .strict()
+  .meta({ id: 'DeploymentPromoteTarget' });
+
 // ------------------------------------------------------------------ policies (ORG-005)
 export const ApprovalPolicy = z
   .object({
@@ -46,6 +67,8 @@ export const ApprovalPolicy = z
     version: z.number().int().nonnegative(),
     isDefault: z.boolean(),
     updatedAt: Timestamp.nullable(),
+    /** deployment.promote only: environments whose promotion needs approval (always production). */
+    gatedEnvironments: z.array(Environment).optional(),
   })
   .strict()
   .meta({ id: 'ApprovalPolicy' });
@@ -58,6 +81,17 @@ export const ApprovalPolicyUpdate = z
     requiredApprovals: z.number().int().min(1).max(3),
     approverRole: ApproverRole,
     expiresAfterHours: z.number().int().min(1).max(720),
+    /**
+     * deployment.promote only: environments whose promotion needs approval. Production is always
+     * gated; omitted, only production is.
+     */
+    gatedEnvironments: z
+      .array(Environment)
+      .min(1)
+      .max(3)
+      .refine((v) => v.includes('production'), 'must include production')
+      .refine((v) => new Set(v).size === v.length, 'must not repeat an environment')
+      .optional(),
   })
   .strict()
   .meta({ id: 'ApprovalPolicyUpdate' });

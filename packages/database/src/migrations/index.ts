@@ -17,6 +17,7 @@ import * as m0015 from './0015_model_routing.js';
 import * as m0016 from './0016_worker_pools.js';
 import * as m0017 from './0017_integrations.js';
 import * as m0018 from './0018_reconciliation.js';
+import * as m0019 from './0019_releases.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -38,4 +39,5 @@ export const migrations: Record<string, Migration> = {
   '0016_worker_pools': m0016,
   '0017_integrations': m0017,
   '0018_reconciliation': m0018,
+  '0019_releases': m0019,
 };
