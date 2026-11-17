@@ -5,6 +5,7 @@ import {
   type ChecksSummary,
   type CommitAuthor,
   type DependabotAlertInfo,
+  type DependabotAlertRead,
   type FileChange,
   type MergeResult,
   type ProviderDeployment,
@@ -41,6 +42,30 @@ const NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,99})$/;
 const BRANCH = /^[A-Za-z0-9._/-]{1,200}$/;
 const SHA = /^[0-9a-f]{40}$/;
 const enc = encodeURIComponent;
+
+/**
+ * The `rel="next"` target of a Link header as a path on `baseUrl`. A link to any other origin
+ * yields a sentinel path that the caller cannot follow (the token never leaves GitHub's host).
+ */
+export function nextLink(header: string | null, baseUrl: string): string | null {
+  if (!header) return null;
+  for (const part of header.split(',')) {
+    const m = /<([^>]+)>\s*;\s*rel="?next"?/.exec(part.trim());
+    if (!m?.[1]) continue;
+    let u: URL;
+    try {
+      u = new URL(m[1], baseUrl);
+    } catch {
+      return FOREIGN_LINK;
+    }
+    const base = new URL(baseUrl);
+    if (u.origin !== base.origin || !u.pathname.startsWith(base.pathname.replace(/\/$/, '')))
+      return FOREIGN_LINK;
+    return `${u.pathname.slice(base.pathname.replace(/\/$/, '').length)}${u.search}`;
+  }
+  return null;
+}
+export const FOREIGN_LINK = '\u0000foreign';
 
 function check(kind: string, value: string, re: RegExp) {
   if (!re.test(value) || value.includes('..'))
@@ -79,6 +104,18 @@ export class GitHubRepositoryService implements RepositoryService {
     body?: unknown,
     accept = 'application/vnd.github+json',
   ): Promise<T> {
+    const res = await this.send(method, path, body, accept);
+    if (accept.includes('json')) return (await res.json()) as T;
+    return new Uint8Array(await res.arrayBuffer()) as T;
+  }
+
+  /** One page of a paginated GET plus the `rel="next"` path from the Link header, if any. */
+  private async page<T>(path: string): Promise<{ data: T; next: string | null }> {
+    const res = await this.send('GET', path, undefined, 'application/vnd.github+json');
+    return { data: (await res.json()) as T, next: nextLink(res.headers.get('link'), this.baseUrl) };
+  }
+
+  private async send(method: string, path: string, body: unknown, accept: string) {
     let res: Response;
     try {
       res = await this.fetchImpl(`${this.baseUrl}${path}`, {
@@ -111,8 +148,7 @@ export class GitHubRepositoryService implements RepositoryService {
       }
       throw new ProviderError(message, res.status, transient);
     }
-    if (accept.includes('json')) return (await res.json()) as T;
-    return new Uint8Array(await res.arrayBuffer()) as T;
+    return res;
   }
 
   async whoAmI() {
@@ -408,36 +444,71 @@ export class GitHubRepositoryService implements RepositoryService {
 
   /**
    * Open Dependabot alerts of a repository (`GET /repos/{o}/{r}/dependabot/alerts?state=open`),
-   * at most 100. GitHub answers 403/404 when Dependabot alerts are disabled or the token may not
-   * read them; that is surfaced as a ProviderError for the caller to record as "not enabled",
-   * never as an empty list.
+   * following the Link header's `rel="next"` (100 per page) up to `maxPages`. A read is
+   * `complete` only when the last page had no next link; a later page that fails, a next link to
+   * another host, or the page cap make it partial (with the reason), so callers never treat a
+   * truncated list as "everything else is closed". GitHub answers 403/404 on the first page when
+   * Dependabot alerts are disabled or unreadable: that is thrown as a ProviderError for the caller
+   * to record as "not enabled", never as an empty list.
    */
-  async listDependabotAlerts(owner: string, name: string): Promise<DependabotAlertInfo[]> {
+  async listDependabotAlerts(
+    owner: string,
+    name: string,
+    maxPages = 50,
+  ): Promise<DependabotAlertRead> {
     check('owner', owner, NAME);
     check('repository', name, NAME);
-    const r = await this.call<
-      {
-        number: number;
-        state: string;
-        html_url?: string | null;
-        dependency?: { package?: { ecosystem?: string; name?: string }; manifest_path?: string };
-        security_advisory?: { ghsa_id?: string; summary?: string; severity?: string };
-        security_vulnerability?: { severity?: string; vulnerable_version_range?: string };
-      }[]
-    >('GET', `/repos/${enc(owner)}/${enc(name)}/dependabot/alerts?state=open&per_page=100`);
-    return (Array.isArray(r) ? r : [])
-      .filter((a) => typeof a.number === 'number' && a.state === 'open')
-      .map((a) => ({
-        number: a.number,
-        url: a.html_url ?? null,
-        ghsaId: a.security_advisory?.ghsa_id ?? null,
-        summary: a.security_advisory?.summary ?? null,
-        severity: a.security_vulnerability?.severity ?? a.security_advisory?.severity ?? null,
-        ecosystem: a.dependency?.package?.ecosystem ?? null,
-        packageName: a.dependency?.package?.name ?? null,
-        manifestPath: a.dependency?.manifest_path ?? null,
-        vulnerableRange: a.security_vulnerability?.vulnerable_version_range ?? null,
-      }));
+    type Raw = {
+      number: number;
+      state: string;
+      html_url?: string | null;
+      dependency?: { package?: { ecosystem?: string; name?: string }; manifest_path?: string };
+      security_advisory?: { ghsa_id?: string; summary?: string; severity?: string };
+      security_vulnerability?: { severity?: string; vulnerable_version_range?: string };
+    };
+    const alerts: DependabotAlertInfo[] = [];
+    let path: string | null =
+      `/repos/${enc(owner)}/${enc(name)}/dependabot/alerts?state=open&per_page=100`;
+    let pages = 0;
+    let incomplete: string | null = null;
+    while (path) {
+      if (pages >= maxPages) {
+        incomplete = `stopped after ${maxPages} pages`;
+        break;
+      }
+      let r: { data: Raw[]; next: string | null };
+      try {
+        r = await this.page<Raw[]>(path);
+      } catch (e) {
+        if (pages === 0) throw e;
+        incomplete = `page ${pages + 1} failed: ${(e as Error).message}`;
+        break;
+      }
+      pages += 1;
+      if (!Array.isArray(r.data)) {
+        incomplete = `page ${pages} was not a list`;
+        break;
+      }
+      for (const a of r.data)
+        if (typeof a.number === 'number' && a.state === 'open')
+          alerts.push({
+            number: a.number,
+            url: a.html_url ?? null,
+            ghsaId: a.security_advisory?.ghsa_id ?? null,
+            summary: a.security_advisory?.summary ?? null,
+            severity: a.security_vulnerability?.severity ?? a.security_advisory?.severity ?? null,
+            ecosystem: a.dependency?.package?.ecosystem ?? null,
+            packageName: a.dependency?.package?.name ?? null,
+            manifestPath: a.dependency?.manifest_path ?? null,
+            vulnerableRange: a.security_vulnerability?.vulnerable_version_range ?? null,
+          });
+      if (r.next === FOREIGN_LINK) {
+        incomplete = 'the next-page link does not point at the GitHub API';
+        break;
+      }
+      path = r.next;
+    }
+    return { alerts, pages, complete: incomplete === null, incomplete };
   }
 
   /**

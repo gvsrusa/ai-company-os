@@ -38,7 +38,7 @@ import {
   tenantMayUse,
   tenantSecretPrefix,
   verifyEventSignature,
-  type DependabotAlertInfo,
+  type DependabotAlertRead,
 } from '@aicos/integrations';
 import {
   isForeignKeyViolation,
@@ -66,6 +66,8 @@ import {
 } from './mappers.js';
 
 type In<T extends z.ZodType> = z.infer<T>;
+/** Pages of 100 Dependabot alerts read per sync before the read counts as partial. */
+const DEPENDABOT_MAX_PAGES = 50;
 const KIND_LABEL: Record<SignalKind, string> = {
   incident: 'incident',
   alert: 'alert',
@@ -97,7 +99,11 @@ export class SignalsService {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(GITHUB_CLIENT) private readonly githubClient: GitHubClientFactory,
-  ) {}
+  ) {
+    // The authz matrix is static: checked once at startup rather than on every delivery.
+    if (!can('service', 'signals.ingest'))
+      throw new Error('the service principal must hold signals.ingest to record webhook signals');
+  }
 
   private audit(
     trx: Trx,
@@ -332,7 +338,6 @@ export class SignalsService {
       throw new DomainError('validation_failed', 'The signal does not match SignalWebhookBody.', {
         errors: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
       });
-    if (!can('service', 'signals.ingest')) return 'rejected';
     return withServiceTx(this.db, t.tenant_id, (trx, scope) =>
       this.intake(
         trx,
@@ -437,11 +442,14 @@ export class SignalsService {
       if (input.changeRecordId) {
         const r = await trx
           .selectFrom('change_records')
-          .select(['id', 'signal_id', 'status'])
+          .select(['id', 'signal_id', 'task_id', 'status'])
           .where('id', '=', input.changeRecordId)
           .executeTakeFirst();
-        if (!r || r.signal_id !== s.id)
-          throw new DomainError('conflict', 'The change record does not remediate this signal.');
+        if (!r || r.signal_id !== s.id || !s.task_id || r.task_id !== s.task_id)
+          throw new DomainError(
+            'conflict',
+            'The change record does not remediate this signal through its remediation task.',
+          );
         if (r.status !== 'verified')
           throw new DomainError(
             'conflict',
@@ -592,7 +600,7 @@ export class SignalsService {
     });
     const { gh, token } = github(credentialRef, ctx.scope.tenantId, this.githubClient);
     const record = (
-      outcome: 'synced' | 'not_enabled' | 'failed',
+      outcome: 'synced' | 'partial' | 'not_enabled' | 'failed',
       detail: string | null,
       counts: { open: number; recorded: number; closed: number } | null,
       trx: Trx,
@@ -633,9 +641,9 @@ export class SignalsService {
             syncedAt: row.synced_at.toISOString(),
           };
         });
-    let alerts: DependabotAlertInfo[];
+    let read: DependabotAlertRead;
     try {
-      alerts = await gh.listDependabotAlerts(repo.owner_name, repo.repo_name);
+      read = await gh.listDependabotAlerts(repo.owner_name, repo.repo_name, DEPENDABOT_MAX_PAGES);
     } catch (e) {
       if (!(e instanceof ProviderError)) throw e;
       const detail = redact(e.message, [token]).slice(0, 1000);
@@ -655,6 +663,7 @@ export class SignalsService {
         );
       return result;
     }
+    const alerts = read.alerts;
     return withTenantTx(this.db, ctx.scope, async (trx) => {
       let recorded = 0;
       for (const a of alerts) {
@@ -690,6 +699,18 @@ export class SignalsService {
         );
         if (r.status === 'recorded') recorded += 1;
       }
+      // Only a complete read may close what is missing from it: a partial list (page cap, a
+      // failed later page) says nothing about the alerts it did not reach.
+      if (!read.complete)
+        return record(
+          'partial',
+          redact(
+            `Read ${read.pages} page(s) of Dependabot alerts, then stopped (${read.incomplete}); nothing was closed.`,
+            [token],
+          ).slice(0, 1000),
+          { open: alerts.length, recorded, closed: 0 },
+          trx,
+        );
       const open = new Set(alerts.map((a) => String(a.number)));
       const gone = (
         await trx

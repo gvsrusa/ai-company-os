@@ -1434,7 +1434,8 @@ export function buildOpenApi(): OpenApiDocument {
           requestParams: { path: z.object({ repositoryId: Uuid }), header: tenantHeader },
           responses: {
             '200': {
-              description: 'Recorded read: synced, not enabled (GitHub 403/404) or failed',
+              description:
+                'Recorded read: synced, partial (pagination cut short; nothing closed), not enabled (GitHub 403/404) or failed',
               ...json(SecurityAlertSyncResult),
             },
             ...errors,
@@ -1535,6 +1536,7 @@ export function buildOpenApi(): OpenApiDocument {
             },
             '400': problem('Signed body does not match SignalWebhookBody'),
             '401': problem('Unknown or disabled source, invalid signature or stale timestamp'),
+            '429': problem('Too many deliveries from this client IP'),
           },
         },
       },

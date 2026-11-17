@@ -67,6 +67,18 @@ only send webhooks, and from GitHub. Their text is written by outsiders.
     window, change-failure rate = rolled back / implemented over changes implemented in the
     window, and overdue attestations. A zero denominator is `null` ("n/a"), never 0.
 
+## Fix round 1 (migration 0025)
+
+- Dependabot reads follow the Link header's `rel="next"` (100 per page, at most 50 pages, only
+  on the API origin). A read cut short (page cap, a failed later page, a next link elsewhere) is
+  recorded as `partial` with what was read and closes nothing; only a complete read closes
+  signals whose alerts are no longer open.
+- A change record links a signal only through that signal's remediation task (`signals.task_id =
+change_records.task_id`): an untriaged signal is triaged first, and a signal closes only with
+  a change record of its own task (API and triggers).
+- `/webhooks/signals` is rate limited per client IP (`SIGNAL_WEBHOOK_IP_LIMIT_PER_MIN`, default 600) before any lookup, like pool heartbeats (ADR-0035).
+- The service principal's `signals.ingest` grant is asserted once at startup.
+
 ## Alternatives considered
 
 - Recording webhook signals inside a definer (like GitHub deliveries): rejected; it would also
@@ -85,7 +97,6 @@ only send webhooks, and from GitHub. Their text is written by outsiders.
 
 ## Consequences
 
-- At most 100 open Dependabot alerts are read per sync (one page); larger backlogs need paging.
 - Closed signals never reopen; an alert reopened upstream after closing is not re-recorded under
   the same external id.
 - The service principal can create tasks in any project of its tenant at the database level;

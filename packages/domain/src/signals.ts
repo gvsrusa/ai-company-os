@@ -77,5 +77,5 @@ export const DEFAULT_ATTESTATION_DAYS = 90;
 export const MAX_ATTESTATION_DAYS = 366;
 
 /** Outcome of reading a repository's Dependabot alerts. */
-export const SECURITY_SYNC_OUTCOMES = ['synced', 'not_enabled', 'failed'] as const;
+export const SECURITY_SYNC_OUTCOMES = ['synced', 'partial', 'not_enabled', 'failed'] as const;
 export type SecuritySyncOutcome = (typeof SECURITY_SYNC_OUTCOMES)[number];

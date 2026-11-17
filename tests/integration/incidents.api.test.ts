@@ -49,6 +49,11 @@ const github = {
   server: undefined as Server | undefined,
   url: '',
   alerts: [] as unknown[],
+  /** When set, alerts are served in these pages, linked with Link rel="next". */
+  pages: null as unknown[][] | null,
+  failPage: -1,
+  foreignNext: false,
+  pageRequests: [] as number[],
   status: 0,
 };
 const alert = (number: number, severity: string, summary: string) => ({
@@ -110,10 +115,19 @@ beforeAll(async () => {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
     };
-    if (req.method === 'GET' && path === '/repos/acme/orders/dependabot/alerts')
-      return github.status
-        ? reply(github.status, { message: 'Server Error' })
-        : reply(200, github.alerts);
+    if (req.method === 'GET' && path === '/repos/acme/orders/dependabot/alerts') {
+      if (github.status) return reply(github.status, { message: 'Server Error' });
+      if (!github.pages) return reply(200, github.alerts);
+      const idx = Number(new URLSearchParams((req.url ?? '').split('?')[1]).get('after') ?? 0);
+      github.pageRequests.push(idx);
+      if (idx === github.failPage) return reply(502, { message: 'Bad Gateway' });
+      if (idx + 1 < github.pages.length)
+        res.setHeader(
+          'Link',
+          `<${github.foreignNext ? 'https://elsewhere.example' : github.url}/repos/acme/orders/dependabot/alerts?per_page=100&after=${idx + 1}>; rel="next"`,
+        );
+      return reply(200, github.pages[idx] ?? []);
+    }
     if (req.method === 'GET' && path === '/repos/acme/legacy/dependabot/alerts')
       return reply(403, { message: 'Dependabot alerts are disabled for this repository.' });
     return reply(404, { message: 'Not Found' });
@@ -263,6 +277,11 @@ describe('signal sources and the signed webhook (OPS-004)', () => {
         { ...body, externalId: 'x2' },
         { ts: Math.floor(Date.now() / 1000) - 360 },
       ),
+      await deliver(
+        ids.source!,
+        { ...body, externalId: 'x2f' },
+        { ts: Math.floor(Date.now() / 1000) + 360 },
+      ),
       await deliver('00000000-0000-4000-8000-000000000000', { ...body, externalId: 'x3' }),
       await deliver('not-a-uuid', { ...body, externalId: 'x4' }),
     ];
@@ -364,6 +383,21 @@ describe('member intake, threshold and triage (OPS-004)', () => {
         ifm(orphan.signal.version),
       )
       .expect(400);
+    // An untriaged signal (no remediation task) cannot be linked to a change record.
+    const unlinked = await dave
+      .post(
+        `/v1/tasks/${ids.incidentTask}/change-records`,
+        {
+          summary: 's',
+          rollbackPlan: 'r',
+          risk: 'low',
+          verificationPlan: 'v',
+          signalId: orphan.signal.id,
+        },
+        h,
+      )
+      .expect(409);
+    expect(unlinked.body.detail).toMatch(/triage it first/);
     const t = Signal.parse(
       (
         await dave
@@ -382,6 +416,7 @@ describe('member intake, threshold and triage (OPS-004)', () => {
       .patch(`/v1/signals/${t.id}`, { applicationId: p.commerceApp }, ifm(t.version))
       .expect(409);
     ids.alertSignal = low.signal.id;
+    ids.triagedTask = t.taskId!;
   });
 
   it('owners/admins set the threshold; members cannot', async () => {
@@ -740,48 +775,202 @@ describe('reliability metrics (OPS-006)', () => {
 });
 
 describe('tenant isolation (cross-tenant ids are 404)', () => {
+  const change = { summary: 's', rollbackPlan: 'r', risk: 'low', verificationPlan: 'v' };
   it.each([
-    ['get', () => `/v1/signals/${ids.incident}`],
-    ['patch', () => `/v1/signals/${ids.incident}`],
-    ['post', () => `/v1/signals/${ids.incident}/close`],
-    ['get', () => `/v1/change-records/${ids.highChange}`],
-    ['post', () => `/v1/change-records/${ids.highChange}/rollback`],
-    ['get', () => `/v1/tasks/${ids.incidentTask}/change-records`],
-    ['post', () => `/v1/tasks/${ids.incidentTask}/change-records`],
-    ['post', () => `/v1/repositories/${ids.repo}/sync-security-alerts`],
-    ['post', () => `/v1/signal-sources/${ids.source}/disable`],
-    ['get', () => `/v1/companies/${p.company}/signals`],
-    ['post', () => `/v1/companies/${p.company}/signals`],
-    ['get', () => `/v1/companies/${p.company}/service-ownership`],
-    ['get', () => `/v1/companies/${p.company}/policy-attestations`],
-    ['post', () => `/v1/companies/${p.company}/policy-attestations`],
-    ['get', () => `/v1/companies/${p.company}/operations-settings`],
-    ['put', () => `/v1/applications/${p.commerceApp}/on-call`],
-  ] as const)('%s %s', async (method, path) => {
+    ['get', () => `/v1/signals/${ids.incident}`, null],
+    ['patch', () => `/v1/signals/${ids.incident}`, () => ({ applicationId: bp.commerceApp })],
+    ['post', () => `/v1/signals/${ids.incident}/close`, () => ({ resolution: 'x' })],
+    ['get', () => `/v1/change-records/${ids.highChange}`, null],
+    ['post', () => `/v1/change-records/${ids.highChange}/approve`, () => ({})],
+    ['post', () => `/v1/change-records/${ids.highChange}/implement`, () => ({})],
+    ['post', () => `/v1/change-records/${ids.highChange}/verify`, () => ({ summary: 'x' })],
+    ['post', () => `/v1/change-records/${ids.highChange}/rollback`, () => ({ reason: 'x' })],
+    ['get', () => `/v1/tasks/${ids.incidentTask}/change-records`, null],
+    ['post', () => `/v1/tasks/${ids.incidentTask}/change-records`, () => change],
+    ['post', () => `/v1/repositories/${ids.repo}/sync-security-alerts`, () => ({})],
+    ['post', () => `/v1/signal-sources/${ids.source}/disable`, () => ({})],
+    ['get', () => `/v1/companies/${p.company}/signal-sources`, null],
+    [
+      'post',
+      () => `/v1/companies/${p.company}/signal-sources`,
+      () => ({ name: 'x', secretRef: 'env:SOME_SECRET' }),
+    ],
+    ['get', () => `/v1/companies/${p.company}/signals`, null],
+    [
+      'post',
+      () => `/v1/companies/${p.company}/signals`,
+      () => ({ kind: 'alert', severity: 'high', title: 'x' }),
+    ],
+    ['get', () => `/v1/companies/${p.company}/service-ownership`, null],
+    ['get', () => `/v1/companies/${p.company}/policy-attestations`, null],
+    [
+      'post',
+      () => `/v1/companies/${p.company}/policy-attestations`,
+      () => ({ subject: 'access_grants' }),
+    ],
+    ['get', () => `/v1/companies/${p.company}/operations-settings`, null],
+    [
+      'put',
+      () => `/v1/companies/${p.company}/operations-settings`,
+      () => ({ severityThreshold: 'low' }),
+    ],
+    ['put', () => `/v1/applications/${p.commerceApp}/on-call`, () => ({ onCallUserId: null })],
+  ] as const)('%s %s', async (method, path, body) => {
     const hdr = { ...bh, 'If-Match': '"1"' };
-    const body = path().endsWith('/signals')
-      ? { kind: 'alert', severity: 'high', title: 'x' }
-      : path().includes('change-records') && method === 'post' && !path().includes('rollback')
-        ? { summary: 's', rollbackPlan: 'r', risk: 'low', verificationPlan: 'v' }
-        : path().includes('rollback')
-          ? { reason: 'x' }
-          : path().includes('close')
-            ? { resolution: 'x' }
-            : path().includes('on-call')
-              ? { onCallUserId: null }
-              : path().includes('attestations')
-                ? { subject: 'access_grants' }
-                : path().startsWith('/v1/signals/') && method === 'patch'
-                  ? { applicationId: bp.commerceApp }
-                  : {};
+    const b = body ? body() : {};
     const r =
       method === 'get'
         ? await bob.get(path(), bh)
         : method === 'patch'
-          ? await bob.patch(path(), body, hdr)
+          ? await bob.patch(path(), b, hdr)
           : method === 'put'
-            ? await bob.put(path(), body, hdr)
-            : await bob.post(path(), body, hdr);
+            ? await bob.put(path(), b, hdr)
+            : await bob.post(path(), b, hdr);
     expect(r.status).toBe(404);
+  });
+});
+
+describe('Dependabot pagination (fix round 1)', () => {
+  const bulk = (from: number, n: number) =>
+    Array.from({ length: n }, (_, i) => alert(from + i, 'low', `Advisory ${from + i}`));
+
+  it('follows the Link header: a full first page and a second page close nothing still open', async () => {
+    github.pages = [bulk(1, 100), [alert(101, 'low', 'Advisory 101')]];
+    const r = SecurityAlertSyncResult.parse(
+      (await alice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
+        .body,
+    );
+    expect(r).toMatchObject({ outcome: 'synced', openAlerts: 101, closed: 0 });
+    expect(github.pageRequests).toEqual([0, 1]);
+    const open = await db.su.query<{ external_id: string }>(
+      `SELECT external_id FROM signals WHERE repository_id = $1 AND status = 'open'`,
+      [ids.repo],
+    );
+    // Every alert on either page is open, including #1 (seen before) and #101 (page 2).
+    expect(open.rows.map((x) => Number(x.external_id)).sort((a, b) => a - b)).toEqual(
+      Array.from({ length: 101 }, (_, i) => i + 1).filter((n) => n !== 2),
+    );
+  });
+
+  it('a failed second page is recorded as partial and closes nothing', async () => {
+    github.pages = [bulk(1, 100), [alert(101, 'low', 'Advisory 101')]];
+    github.failPage = 1;
+    github.pageRequests = [];
+    const r = SecurityAlertSyncResult.parse(
+      (await alice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
+        .body,
+    );
+    github.failPage = -1;
+    expect(r).toMatchObject({ outcome: 'partial', openAlerts: 100, recorded: 0, closed: 0 });
+    expect(r.detail).toMatch(/page 2 failed/);
+    const s101 = await db.su.query(
+      `SELECT status FROM signals WHERE repository_id = $1 AND external_id = '101'`,
+      [ids.repo],
+    );
+    expect(s101.rows).toEqual([{ status: 'open' }]);
+  });
+
+  it('a truncated read (next link off the API host) is partial too', async () => {
+    github.pages = [bulk(1, 100), []];
+    github.foreignNext = true;
+    const r = SecurityAlertSyncResult.parse(
+      (await alice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
+        .body,
+    );
+    github.foreignNext = false;
+    github.pages = null;
+    expect(r).toMatchObject({ outcome: 'partial', closed: 0 });
+    const n = await db.su.query(
+      `SELECT count(*)::int AS n FROM signals WHERE repository_id = $1 AND external_id = '101' AND status = 'open'`,
+      [ids.repo],
+    );
+    expect(n.rows[0].n).toBe(1);
+  });
+});
+
+describe('rollback linked to a real rollback deployment (fix round 1)', () => {
+  const sha = (c: string) => c.repeat(40);
+  const dg = (c: string) => `sha256:${c.repeat(64)}`;
+  const deployment = async (revision: string, digest: string, extra = {}) => {
+    const d = (
+      await alice
+        .post(
+          `/v1/applications/${p.commerceApp}/deployments`,
+          { environment: 'staging', revision, artifactDigest: digest, ...extra },
+          h,
+        )
+        .expect(201)
+    ).body as { id: string; version: number };
+    const promoted = (
+      await dave.post(`/v1/deployments/${d.id}/promote`, {}, ifm(d.version)).expect(200)
+    ).body as { version: number };
+    await alice
+      .post(`/v1/deployments/${d.id}/report`, { outcome: 'succeeded' }, ifm(promoted.version))
+      .expect(200);
+    return d.id;
+  };
+
+  it('records the rollback deployment on the change record; a forward deployment is refused', async () => {
+    const local = (
+      await db.su.query<{ id: string }>(
+        `INSERT INTO repositories (tenant_id, company_id, application_id, provider, owner_name, repo_name, source_system, source_uri, created_by)
+         VALUES ($1,$2,$3,'local_git','acme','orders-local','local_git','file:///srv/git/acme/orders-local',$4) RETURNING id`,
+        [p.tenant, p.company, p.commerceApp, ids.alice],
+      )
+    ).rows[0]!.id;
+    for (const [rev, d] of [
+      [sha('a'), dg('a')],
+      [sha('b'), dg('b')],
+    ] as const)
+      await alice
+        .post(
+          `/v1/applications/${p.commerceApp}/builds`,
+          {
+            repositoryId: local,
+            revision: rev,
+            source: 'api',
+            externalId: `pipeline-${rev.slice(0, 4)}`,
+            name: 'release',
+            status: 'succeeded',
+            startedAt: new Date(Date.now() - 60_000).toISOString(),
+            finishedAt: new Date().toISOString(),
+            artifacts: [{ name: 'orders', digest: d, kind: 'container' }],
+          },
+          h,
+        )
+        .expect(201);
+    await deployment(sha('a'), dg('a'));
+    const forward = await deployment(sha('b'), dg('b'));
+    const back = await deployment(sha('a'), dg('a'), { rollsBackDeploymentId: forward });
+
+    const c = await newChange(ids.triagedTask!, 'low');
+    await step(c.id, 'approve', carol);
+    await step(c.id, 'implement', dave);
+    await step(c.id, 'rollback', dave, { reason: 'Regression', deploymentId: forward }, 409);
+    const rb = ChangeRecord.parse(
+      (await step(c.id, 'rollback', dave, { reason: 'Regression in 2.1', deploymentId: back }))
+        .body,
+    );
+    expect(rb).toMatchObject({ status: 'rolled_back', rollbackDeploymentId: back });
+  });
+});
+
+describe('webhook rate limit per client IP (fix round 1)', () => {
+  it('refuses with 429 before any lookup once the per-IP budget is spent', async () => {
+    const limited = await startApi(db, { env: { SIGNAL_WEBHOOK_IP_LIMIT_PER_MIN: '2' } });
+    try {
+      const post = () =>
+        limited.anon
+          .post('/webhooks/signals/00000000-0000-4000-8000-000000000000')
+          .set('Content-Type', 'application/json')
+          .send('{}');
+      expect((await post()).status).toBe(401);
+      expect((await post()).status).toBe(401);
+      const r = await post();
+      expect(r.status).toBe(429);
+      expect(r.body.code).toBe('rate_limited');
+    } finally {
+      await limited.close();
+    }
   });
 });

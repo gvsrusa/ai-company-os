@@ -228,9 +228,11 @@ export async function syncSecurityAlertsAction(
     done:
       d.outcome === 'synced'
         ? `GitHub reports ${d.openAlerts} open alert(s): ${d.recorded} new, ${d.closed} closed.`
-        : d.outcome === 'not_enabled'
-          ? `Dependabot alerts are not enabled for this repository (${d.detail}).`
-          : `The read failed: ${d.detail}`,
+        : d.outcome === 'partial'
+          ? `Partial read: ${d.detail} ${d.recorded} new alert(s) recorded.`
+          : d.outcome === 'not_enabled'
+            ? `Dependabot alerts are not enabled for this repository (${d.detail}).`
+            : `The read failed: ${d.detail}`,
   };
 }
 

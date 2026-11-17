@@ -76,6 +76,15 @@ export interface DependabotAlertInfo {
   vulnerableRange: string | null;
 }
 
+/** A paginated Dependabot read; `complete` only when every page was read. */
+export interface DependabotAlertRead {
+  alerts: DependabotAlertInfo[];
+  pages: number;
+  complete: boolean;
+  /** Why the read stopped early (page cap, failed page, unfollowable link). */
+  incomplete: string | null;
+}
+
 /** A deployment recorded with the provider (GitHub Deployments API). */
 export interface ProviderDeployment {
   id: string;

@@ -9,3 +9,4 @@ export const CURSORS = Symbol('CURSORS');
 export const TEMPORAL = Symbol('TEMPORAL');
 /** Builds the GitHub adapter for a resolved token (the provider seam; ADR-0032 fix round 1). */
 export const GITHUB_CLIENT = Symbol('GITHUB_CLIENT');
+export const SIGNAL_WEBHOOK_LIMITER = Symbol('SIGNAL_WEBHOOK_LIMITER');

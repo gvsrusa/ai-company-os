@@ -29,7 +29,8 @@ import {
 } from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
 import { withTenantTx, type DB as Schema } from '@aicos/database';
-import { DB } from '../tokens.js';
+import { DB, SIGNAL_WEBHOOK_LIMITER } from '../tokens.js';
+import type { RateLimiter } from '../common/rate-limiter.js';
 import { runIdempotent } from '../common/idempotency.js';
 import { etagFor, expectedVersion, send } from '../common/http.js';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
@@ -418,13 +419,18 @@ export class IncidentsController {
 /** Signed signal webhook intake: public, authenticated by HMAC + timestamp only (OPS-004). */
 @Controller('webhooks')
 export class SignalWebhookController {
-  constructor(@Inject(SignalsService) private readonly signals: SignalsService) {}
+  constructor(
+    @Inject(SignalsService) private readonly signals: SignalsService,
+    @Inject(SIGNAL_WEBHOOK_LIMITER) private readonly limiter: RateLimiter,
+  ) {}
 
   @Public()
   @NoTenant()
   @Post('signals/:sourceId')
   @HttpCode(202)
   async receive(@Req() req: AppRequest, @Param('sourceId') id: string) {
+    // Per client IP, before any lookup: unknown sources and bad signatures count too (429).
+    this.limiter.consume(`signal-webhook-ip:${req.ip ?? 'unknown'}`);
     const body = req.body as unknown;
     const raw = Buffer.isBuffer(body) ? body : null;
     const sourceId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)

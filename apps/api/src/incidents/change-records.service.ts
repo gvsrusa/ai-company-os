@@ -72,23 +72,35 @@ export class ChangeRecordsService {
       .where('id', '=', taskId)
       .executeTakeFirst();
     if (!task) throw notFound();
-    let signalId = input.signalId ?? null;
-    if (!signalId && task.source === 'incident' && task.source_ref && UUID.test(task.source_ref))
-      signalId = task.source_ref;
-    if (signalId) {
+    // A change record links a signal only through that signal's remediation task: an untriaged
+    // signal (no task yet) is triaged first. Without an explicit signal, the task's own incident
+    // signal is linked when the task is its remediation task.
+    let signalId: string | null = null;
+    const candidate =
+      input.signalId ??
+      (task.source === 'incident' && task.source_ref && UUID.test(task.source_ref)
+        ? task.source_ref
+        : null);
+    if (candidate) {
       const s = await trx
         .selectFrom('signals')
-        .select(['id', 'company_id', 'task_id', 'status'])
-        .where('id', '=', signalId)
+        .select(['id', 'company_id', 'task_id'])
+        .where('id', '=', candidate)
         .executeTakeFirst();
-      if (!s || s.company_id !== task.company_id) {
-        if (input.signalId)
+      if (input.signalId) {
+        if (!s || s.company_id !== task.company_id)
           throw new DomainError('validation_failed', 'signalId is not a signal of this company.', {
             errors: [{ path: 'signalId', message: 'not found in this company' }],
           });
-        signalId = null;
-      } else if (s.task_id && s.task_id !== task.id)
-        throw new DomainError('conflict', 'That signal is remediated by another task.');
+        if (!s.task_id)
+          throw new DomainError(
+            'conflict',
+            'That signal has no remediation task yet; triage it first.',
+          );
+        if (s.task_id !== task.id)
+          throw new DomainError('conflict', 'That signal is remediated by another task.');
+      }
+      if (s && s.task_id === task.id) signalId = s.id;
     }
     const row = await trx
       .insertInto('change_records')

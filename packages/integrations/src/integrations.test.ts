@@ -316,3 +316,43 @@ describe('GitHub adapter', () => {
     });
   });
 });
+
+describe('GitHub Link header pagination (Dependabot reads)', () => {
+  it('follows rel="next" on the API host only', async () => {
+    const { nextLink, FOREIGN_LINK } = await import('./github.js');
+    const base = 'https://api.github.com';
+    expect(nextLink(null, base)).toBeNull();
+    expect(
+      nextLink(
+        '<https://api.github.com/repositories/1/dependabot/alerts?per_page=100&after=abc>; rel="next", <https://api.github.com/x?before=1>; rel="prev"',
+        base,
+      ),
+    ).toBe('/repositories/1/dependabot/alerts?per_page=100&after=abc');
+    expect(nextLink('<https://api.github.com/x?page=1>; rel="prev"', base)).toBeNull();
+    expect(nextLink('<https://evil.example/steal>; rel="next"', base)).toBe(FOREIGN_LINK);
+    expect(nextLink('<http://127.0.0.1:9/a?b=1>; rel="next"', 'http://127.0.0.1:9')).toBe('/a?b=1');
+  });
+});
+
+describe('Dependabot reads stop at the page cap as partial', () => {
+  it('never reports a capped read as complete', async () => {
+    let calls = 0;
+    const fake = (async () => {
+      calls += 1;
+      return new Response(JSON.stringify([{ number: calls, state: 'open' }]), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          link: `<https://api.github.com/repositories/1/dependabot/alerts?after=${calls}>; rel="next"`,
+        },
+      });
+    }) as typeof fetch;
+    const r = await new GitHubRepositoryService('t', fake).listDependabotAlerts(
+      'acme',
+      'orders',
+      3,
+    );
+    expect(r).toMatchObject({ complete: false, pages: 3, incomplete: 'stopped after 3 pages' });
+    expect(r.alerts.map((a) => a.number)).toEqual([1, 2, 3]);
+  });
+});

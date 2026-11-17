@@ -1521,7 +1521,7 @@ export interface SecurityAlertSyncsTable {
   tenant_id: string;
   company_id: string;
   repository_id: string;
-  outcome: 'synced' | 'not_enabled' | 'failed';
+  outcome: 'synced' | 'partial' | 'not_enabled' | 'failed';
   open_alerts: number | null;
   recorded: number | null;
   closed: number | null;

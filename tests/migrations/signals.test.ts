@@ -144,6 +144,9 @@ describe('signals', () => {
         ),
       );
     expect(await state(close(null))).toBe('23514');
+    // An untriaged signal (no remediation task) cannot be linked (0025).
+    expect(await state(change('low', s))).toBe('23514');
+    await db.su.query(`UPDATE signals SET task_id = $2 WHERE id = $1`, [s, task]);
     const cr = await change('low', s);
     expect(await state(close(cr))).toBe('23514'); // draft
     // Drive the record forward with the person's context set on the superuser session.
@@ -309,6 +312,24 @@ describe('attestations, Dependabot reads, isolation and grants', () => {
         ),
       ),
     ).toBe('23514'); // a failure says why
+    // 0025: a partial read records what it read and closes nothing.
+    const partial = (closed: number) =>
+      db.su.query(
+        `INSERT INTO security_alert_syncs (tenant_id, company_id, repository_id, outcome, open_alerts, recorded, closed, detail, synced_by)
+         VALUES ($1,$2,$3,'partial',100,3,$4,'page 2 failed',$5)`,
+        [a.tenantId, a.companyId, repo, closed, a.userId],
+      );
+    expect(await state(partial(1))).toBe('23514');
+    expect(await state(partial(0))).toBeUndefined();
+    expect(
+      await state(
+        db.su.query(
+          `INSERT INTO security_alert_syncs (tenant_id, company_id, repository_id, outcome, synced_by)
+           VALUES ($1,$2,$3,'partial',$4)`,
+          [a.tenantId, a.companyId, repo, a.userId],
+        ),
+      ),
+    ).toBe('23514');
     expect(
       await state(
         db.su.query(

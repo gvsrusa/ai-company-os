@@ -18,6 +18,7 @@ import {
   TEMPORAL,
   TENANT_CREATE_LIMITER,
   POOL_HEARTBEAT_LIMITER,
+  SIGNAL_WEBHOOK_LIMITER,
   VERIFIER,
 } from './tokens.js';
 import { correlationMiddleware } from './common/correlation.js';
@@ -178,6 +179,10 @@ function appModule(deps: AppDeps) {
       {
         provide: TENANT_CREATE_LIMITER,
         useValue: new RateLimiter(deps.env.TENANT_CREATE_LIMIT_PER_MIN, 60_000),
+      },
+      {
+        provide: SIGNAL_WEBHOOK_LIMITER,
+        useValue: new RateLimiter(deps.env.SIGNAL_WEBHOOK_IP_LIMIT_PER_MIN, 60_000),
       },
       {
         provide: POOL_HEARTBEAT_LIMITER,

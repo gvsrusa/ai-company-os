@@ -39,6 +39,11 @@ const EnvSchema = z.object({
    * unknown tokens included). High enough for many pools behind one NAT or load balancer.
    */
   POOL_HEARTBEAT_IP_LIMIT_PER_MIN: z.coerce.number().int().min(1).max(100000).default(600),
+  /**
+   * Signal webhook deliveries per client IP per minute, consumed before any lookup or signature
+   * check (unknown sources and bad signatures included).
+   */
+  SIGNAL_WEBHOOK_IP_LIMIT_PER_MIN: z.coerce.number().int().min(1).max(100000).default(600),
   /** Heartbeats per pool per minute, counted only after the token matched an active pool. */
   POOL_HEARTBEAT_LIMIT_PER_MIN: z.coerce.number().int().min(1).max(10000).default(120),
   /** Signs work envelopes for the worker (ADR-0023); must match the worker's key. */
