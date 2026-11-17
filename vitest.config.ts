@@ -10,6 +10,7 @@ const alias = {
   '@aicos/database': src('database'),
   '@aicos/application-catalog': src('application-catalog'),
   '@aicos/agent-runtime': src('agent-runtime'),
+  '@aicos/integrations': src('integrations'),
 };
 
 export default defineConfig({
