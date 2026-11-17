@@ -39,6 +39,7 @@
 | [0042](0042-blueprints-tracker-sync-and-neutral-integrations.md)  | Company blueprints, external tracker sync (GitHub Issues) and neutral integration interfaces (INT-008 blocked) | Accepted                                     |
 | [0043](0043-operational-metrics-and-correlation.md)               | Management-port Prometheus metrics, platform loop heartbeats and end-to-end correlation ids                    | Accepted                                     |
 
-ADR-0006…0012 and 0015 (Temporal, adapters, object store, graph, product communication,
-sandboxes, Paperclip spike, capability requests) are recorded in SAD §21 and will be written
-before the milestone that needs them.
+Numbers 0007–0012 and 0015 (adapters, object store, graph, product communication, sandboxes,
+Paperclip spike, capability requests) are proposals recorded only in SAD §21. No separate file
+exists for them. Where one of those topics was implemented, the decision is in a later ADR, for
+example the graph in ADR-0032 and capability requests in ADR-0026 and ADR-0039.

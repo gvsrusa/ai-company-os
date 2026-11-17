@@ -1297,5 +1297,23 @@ approved design.
 | Audit API | §8.1 `/v1/audit-events` | Owners, admins, auditors; enforced by API action and RLS role predicate | ADR-0027 |
 | Reconciliation | §12.3 periodic job | On-demand per company (`POST /v1/companies/:id/reconciliation`); scheduled job needs a service principal (deferred) | ADR-0027 |
 | Secret references | §15 credential indirection | Tenant-chosen refs limited to `env:T_<tenant>_…` or operator-shared refs | ADR-0028 |
+| Organization and work structure | §7, §9.1 | Department hierarchy, agent reporting lines, objectives, task reviewer/source/provenance and dependency gates enforced by triggers and checked again by the API; migrations relax FORCE RLS only inside their own transaction | ADR-0029 |
+| Member directory and requirements | §5.3, §9.1 | Other members' names only through the flag-gated definer `auth.tenant_members()`; requirement keys assigned by the database; requirement verification derived on read, never stored | ADR-0030 |
+| Knowledge store | §4 knowledge service | One PostgreSQL table, one row per version; authority rules (fact, decision, summary, inference) as CHECK constraints; restricted visibility in the row policy; full-text search, freshness computed on read | ADR-0031 |
+| Asset graph and ingestion | §6.4 graph store | `asset_relations` rows traversed by recursive CTE (no graph database); ingestion inside the triggering request behind a savepoint; rule-based invalidation | ADR-0032 |
+| Approvals | §9.2, §10, §12; ADR-0027 deferred generic approvals | Generic approval policies and requests for a code registry of high-risk actions; the policy snapshot and expiry are derived in the database; execution re-checks everything immediately before the effect | ADR-0033 (amends ADR-0027) |
+| Model routing and budgets | §10.4 no fallback | Ordered routes with fallback only on provider unavailability and only within policy; `observed` routing on measured stats; integer micro-dollar cost budgets; OpenAI-compatible endpoints; authorization context fixed on the run | ADR-0034 |
+| Customer-hosted workers | §11 platform worker only | Private outbound-only pools on their own Temporal queue, token heartbeats, results re-validated; off in production until a Temporal authorizer and per-pool mTLS exist (release blocker) | ADR-0035 |
+| Integration hub | §12 integration adapters | Per-tenant service principal; GitHub, HTTP, MCP and PostgreSQL connections; SSRF guard on one DNS resolution; read-only DB connector; signed outbox relay; no inbound inbox | ADR-0036 |
+| Reconciliation | §12.3 periodic job; ADR-0027 on demand | Scheduled reconciliation as the service principal (claim and lease), drift findings that never rewrite source data, local git adapter as the second repository adapter | ADR-0037 (amends ADR-0027) |
+| Releases | §13.3 release gate | Builds, artifacts and deployments with a DB state machine; production promotion gated by approval; outcomes of GitHub deployments only from GitHub; deployed-revision trace with explicit unknown links | ADR-0038 |
+| Capability portfolio | §13.2A cross-team requests | `pg_trgm` duplicate detection, consolidation that keeps grants separate, append-only scheduling decisions, reuse proposals, multi-stage deprecation and consumer migration plans | ADR-0039 |
+| Design systems and implementation review | §16.3 design review pipeline | Designer roles in `member_roles`; versioned design systems with a strict token grammar; implemented-UI review with PNG deviation scores bound to the PR head; acceptance gate in the database | ADR-0040 |
+| Operational signals | §18 operations | Signals from members, signed webhooks and Dependabot; change records with rollback and verification plans; on-call ownership; immutable policy attestations | ADR-0041 |
+| Blueprints and trackers | §9 company templates; §12 adapters | Versioned company blueprints keyed by template slug that never weaken policies silently; GitHub Issues sync with explicit conflict policies; neutral interfaces for INT-008 systems (blocked externally) | ADR-0042 |
+| Observability | §18.1, §18.2, §18.4 | Prometheus metrics on the management port only, DB heartbeats for platform loops, SLO with burn-rate alerts (`docs/runbooks/slo.md`); correlation id carried from the request through run, approval and execution | ADR-0043 |
+
+PRD requirement status: see `docs/product/traceability.md`. PRD completion delivery record:
+`docs/milestones/PRD-completion-report.md`.
 
 Milestone status: see `docs/milestones/M1-report.md` … `M6-report.md`.

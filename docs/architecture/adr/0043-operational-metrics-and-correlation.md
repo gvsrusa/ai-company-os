@@ -73,3 +73,11 @@ the approved action could not be joined to the request that started it.
   lag recorded in the database, which is what an operator needs whichever process runs it.
 - `operational_metrics()` counts unpublished outbox rows on each scrape; `outbox_unpublished_idx`
   (partial, unpublished only) keeps that proportional to the backlog, not to history.
+- `auth.record_heartbeat(component)` is callable by any `app_runtime` session: it checks no
+  caller identity, and only the component CHECK limits what it writes. Any code holding the
+  runtime credential could therefore record a heartbeat for a loop that is not running and mask
+  a stalled relay or scheduler alert. This is accepted because the runtime credential already
+  carries the API's full authority. The function writes only a timestamp, reveals nothing and
+  cannot touch tenant data. The outbox lag gauge, computed from the outbox itself, is the
+  independent signal for the relay. Binding heartbeats to a dedicated role is the upgrade path
+  if the loops move to their own credentials.

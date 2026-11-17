@@ -1,0 +1,269 @@
+# PRD completion report
+
+**Date:** 2026-11-17
+**Branch:** `feat/m1-foundation`, commits `4b2ea22..HEAD`
+**Plan:** `docs/superpowers/plans/2026-11-17-prd-completion.md`
+**Gap analysis:** `docs/superpowers/plans/prd-gaps-2026-11-17.md`
+
+**Status:** All 15 implementation tasks are complete, and each passed an independent review with
+every Critical and Important finding fixed. Of the 99 PRD requirement rows, 85 are DONE, 11 are
+DONE-WITH-LIMITS and 3 are BLOCKED-EXTERNAL: RUN-007 (proprietary model APIs, CLI harnesses),
+RUN-012 (private pools in production) and INT-008. The per-row evidence is in
+`docs/product/traceability.md`. The release is still blocked by the items under
+[Release blockers](#release-blockers).
+
+## Delivered per task
+
+Each task was built test-first by an implementer, then reviewed against the PRD, SAD and global
+constraints. The fix rounds are separate commits.
+
+| Task | Scope (PRD)                                                                                                                         | Commits                                                         | Migrations | ADR  |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ---------- | ---- |
+| 1    | Org hierarchy, objectives, task dependencies, provenance (ORG-002, ORG-003, WORK-002)                                               | `d648b69`; `9173f2a` (prettier ignore for the SDD scratch area) | 0009       | 0029 |
+| 2    | Project dashboard, timeline, requirement traceability, member directory (WORK-001, WORK-004)                                        | `20dfe3b`, fix `5177193`                                        | 0010       | 0030 |
+| 3    | Knowledge store with provenance, freshness and kinds (KNW-001/002/003/008/009)                                                      | `828dfd5`                                                       | 0011       | 0031 |
+| 4    | Asset relations, automatic ingestion, invalidation, traversal (KNW-004/005/007/010, LIF-011 lineage)                                | `f08f309`, fix `06164e9`                                        | 0012       | 0032 |
+| 5    | Approval policies and gated actions; PR merge first (ORG-005, OPS-003, NFR-002)                                                     | `32d8d7f`, fix `9e98632`                                        | 0013, 0014 | 0033 |
+| 6    | Model routing, cost budgets, OpenAI-compatible endpoints, run authorization context (RUN-003/007/008/009/010/011, NFR-010, OPS-002) | `1115c4e`, fix `45ef1e9`                                        | 0015       | 0034 |
+| 7    | Private outbound-only worker pools (RUN-012)                                                                                        | `03302d1`, fixes `df31400`, `af8de35`, `11c3ffa`                | 0016       | 0035 |
+| 8    | Integration kinds, SSRF guard, MCP/REST tools, read-only DB export, event relay, service principal (INT-001/005/007/012)            | `7ca448b`, fixes `64cf04a`, `ce40784`                           | 0017       | 0036 |
+| 9    | Scheduled reconciliation as the service principal, drift findings, local git adapter (INT-003, INT-011, LIF-010, NFR-014)           | `e9ee00d`, fix `ba9b00c`                                        | 0018       | 0037 |
+| 10   | Builds, artifacts, deployments, approval-gated production promotion, deployed-revision trace (LIF-009, OPS-003, KNW-004)            | `f2d0c12`, fix `3837f3f`                                        | 0019       | 0038 |
+| 11   | Capability portfolio: duplicates, consolidation, scheduling, reuse proposals, deprecation, migration plans (CAP-012..015, LIF-008)  | `ad65987`, fix `dfd6039`                                        | 0020, 0021 | 0039 |
+| 12   | Design systems, designer roles, implemented-UI review with deviation tracking (DES-002/005/006/008)                                 | `7b7a0f8`, fix `e73023d`                                        | 0022, 0023 | 0040 |
+| 13   | Signals intake, remediation change records, service ownership, attestations (OPS-004/005/006)                                       | `2eb0e62`, fix `557c294`                                        | 0024, 0025 | 0041 |
+| 14   | Versioned blueprints, GitHub Issues tracker sync, neutral integration interfaces (ORG-006, WORK-003, INT-006, INT-008)              | `4abba4f`, fix `45d6399`                                        | 0026       | 0042 |
+| 15   | Metrics and SLO, end-to-end correlation, accessibility audit, RPO/RTO, performance refresh (NFR-003/005/006/008/009/011)            | `a406c08`                                                       | 0027       | 0043 |
+| 16   | Traceability, this report, SAD §26 rows, ADR index, threat model T33–T50                                                            | this commit                                                     | —          | —    |
+
+### What each task delivered
+
+1. **Organization and work.**
+   - Department hierarchy with managers, agent reporting lines and status rules.
+   - Objectives linked to projects.
+   - Task reviewer, source and source reference, and a derived task outcome.
+   - Task dependencies with acyclic triggers under per-company advisory locks. A dependency
+     blocks `→ ready` and run start until it is accepted.
+   - A named reviewer is the only person who can accept, enforced by the API and a trigger.
+2. **Project insight.**
+   - Project dashboard (counts, blockers with their owners, pending reviews).
+   - Cursor-paginated timeline.
+   - Requirements with database-assigned keys, polymorphic trace links and verification
+     derived on read.
+   - Tenant member directory through a flag-gated definer.
+3. **Knowledge store.**
+   - Versioned items with kinds (fact, decision, summary, inference) whose authority rules are
+     CHECK constraints.
+   - Provenance (source URI and revision, capture time, validity), classification and
+     restricted visibility in the row policy.
+   - PostgreSQL full-text search; the agent tool reads through the run-bound role.
+4. **Knowledge graph.**
+   - `asset_relations` derived from the catalog, plus person-declared lineage.
+   - Impact traversal and indirect consumers.
+   - Automatic ingestion on task acceptance and contract publication, behind a savepoint, with
+     failures recorded.
+   - Time-guarded stale marking against the default-branch head.
+5. **Approvals.**
+   - Per-company approval policies and requests that bind an exact target.
+   - Append-only decisions, expiry, and re-approval after a policy change.
+   - Execution re-checks everything on a locked row.
+   - Agents can only ask. The first gated action is a pull-request merge, tested live.
+6. **Runtime routing.**
+   - Ordered model routes, with fallback only on provider unavailability, only within policy and
+     never silent.
+   - `observed` routing from per-company call statistics.
+   - Micro-dollar cost budgets and an OpenAI-compatible adapter.
+   - An authorization context and adapter version recorded on every run, with cost shown next
+     to tokens.
+7. **Private worker pools.**
+   - Company-scoped pools on their own Temporal queue, with token heartbeats and an offline
+     detector.
+   - A pool-only worker entry point; results are re-validated with Zod.
+   - Temporal TLS/mTLS and the `WORKER_POOLS_ENABLED` flag.
+8. **Integration hub.**
+   - A per-tenant service principal.
+   - HTTP, MCP and PostgreSQL connection kinds behind an SSRF guard.
+   - Scoped REST and MCP tools for agents, with approval-gated writes (`http.write`,
+     `mcp.call`).
+   - A read-only database connector with byte bounds; approved exports (`data.export`).
+   - A signed outbox relay with event subscriptions and a per-attempt delivery log.
+9. **Reconciliation.**
+   - Scheduled reconciliation per company as the service principal (claim, lease, renewal).
+   - Drift findings for API specs, stale dependencies, consumers missing a version, and stale
+     repositories. Acknowledgements are scoped to one episode.
+   - Forward-only application lifecycle.
+   - `LocalGitRepositoryService` as the second repository adapter.
+   - Stale-metadata benchmark: 10 of 10 detected, 0 false positives.
+10. **Releases.**
+    - Builds (reported, or synced from GitHub Actions), artifacts and deployments, with a
+      database state machine.
+    - Production promotion gated by `deployment.promote`, idempotent on retry.
+    - GitHub Deployments outcomes taken from GitHub only.
+    - An abandon route, live-only rollback, and a deployed-revision trace with labelled evidence.
+11. **Capability portfolio.**
+    - `pg_trgm` duplicate detection.
+    - Same-environment consolidation that keeps grants and acceptance separate, and releases
+      followers when the primary is cancelled.
+    - Append-only scheduling decisions and a provider queue.
+    - Reuse candidates and proposals (`architecture.reuse`).
+    - Multi-stage deprecation and retirement (`contract.retire_exception`) and consumer
+      migration plans that create linked tasks.
+12. **Design.**
+    - Creative-director and product-designer roles.
+    - Versioned design systems with a strict token grammar, adopted per project.
+    - Implemented-UI review with PNG deviation scores and re-review above a threshold.
+    - The acceptance gate in the database, with rejections bound to the PR head.
+13. **Operations.**
+    - Signals (incident, alert, vulnerability, test failure) from members, signed webhooks and
+      paginated Dependabot reads. Above the threshold they become tasks.
+    - Change records with mandatory rollback and verification plans and `change.implement`
+      approval. An incident closes only through a verified change record.
+    - On-call ownership, 90-day policy attestations and reliability metrics.
+14. **Blueprints and trackers.**
+    - Versioned company blueprints with dry-run planning and idempotent apply by template key.
+      Policies are never silently weakened.
+    - GitHub Issues sync with conflict detection and explicit policies; the platform owns
+      acceptance.
+    - INT-008 recorded as blocked, with the neutral interfaces that would admit it.
+15. **Operational NFRs.**
+    - Prometheus metrics on the management port only.
+    - Heartbeats for platform loops.
+    - SLO with burn-rate and `absent()` alerts.
+    - A correlation id carried from the request through the run, the approval request and the
+      execution evidence, tested end to end.
+    - Accessibility audit: 17 pages plus keyboard-only journeys, and title and reflow fixes.
+    - Measured restore drill with RPO/RTO per tier; refreshed performance smoke (p95 ≤ 29.1 ms).
+    - A PR-publication idempotency test.
+
+## Review findings fixed
+
+Every Critical and Important finding was fixed in a fix round and re-reviewed. The
+security-relevant ones:
+
+| Task | Severity             | Finding                                                                                                                                                                          | Fix                                                                                                                                                                                                                     |
+| ---- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 5    | Important            | **Approval snapshot forgery:** a worker or API insert could carry a weaker policy snapshot (fewer approvers, lower role) and an unbounded expiry                                 | Migration 0014: a `BEFORE INSERT` trigger derives snapshot, `created_at` and `expires_at` in the database (720 h cap). Re-baseline on drift. Only active approvers who meet the role count. Executor filters by company |
+| 6    | Important            | **Redirect SSRF:** the OpenAI-compatible adapter followed redirects to arbitrary hosts                                                                                           | `redirect: 'manual'`, and any 3xx is a permanent error (never a fallback). Loopback endpoints gated by `ALLOW_LOOPBACK_MODEL_ENDPOINTS` (false in production)                                                           |
+| 6    | Important            | Malformed tool arguments coerced into calls; missing usage billed as zero on priced routes; fabricated `maxCostMicros` backfill                                                  | `TOOL_REJECTED` with the reason; a permanent `ModelError` for missing usage on priced routes; the backfill removed from 0015                                                                                            |
+| 6–8  | (constraint)         | **Tenant-controlled secret references** on the new credential holders (model endpoints, connections, event subscriptions)                                                        | Every new secret ref is restricted to the tenant namespace or the operator-shared list (ADR-0028), checked at creation and at resolution. Pool secrets come from the pool's own environment only                        |
+| 7    | Important (3 rounds) | Shared Temporal: a pool could poll or complete the platform queue (all tenants); pools defaulted on when `NODE_ENV` was unset; heartbeat limiter bypassed by varying fake tokens | Temporal TLS/mTLS; `WORKER_POOLS_ENABLED` on only for `development`/`test`; IP bucket first, per-pool bucket only after a match; production stays off (release blocker)                                                 |
+| 8    | **Critical**         | **REST path-glob bypass** through backslashes and control characters                                                                                                             | Only RFC 3986 path characters; encoded separators and dot segments refused; the parser's path must equal the checked path                                                                                               |
+| 8    | Important            | Path-glob bypass through `;` matrix parameters (`..;/`); unbounded PostgreSQL result bytes                                                                                       | `;` and `%3b` refused; `%` only as `%XX`; server-side byte bound per query and export; file-access and writer roles refused                                                                                             |
+| 9    | Important            | A resolved drift finding suppressed every recurrence; application lifecycle PATCH unconstrained                                                                                  | Acknowledgements lapse per episode; forward-only lifecycle in the API and a trigger                                                                                                                                     |
+| 10   | Important            | **Member-forged deployment success** via `/report` (also posted to GitHub); stuck `in_progress` deployments locked out promotion                                                 | `report` only for platform-only deployments, success on production only by an owner/admin who did not request it; DB guard on outcome source; `abandon` route                                                           |
+| 11   | Important            | Consolidation across environments; orphaned followers on primary cancel; scheduling/consolidating actors could verify (SoD)                                                      | Same-environment only; followers released with a decision; those actors treated as provider-side for verification                                                                                                       |
+| 12   | Important            | **Design-gate bypass** through the capability auto-accept; a rejected deviation cleared by resubmitting the same head                                                            | Migration 0023 puts the gate in a trigger; capability delivery holds the provider task (`provider_task_held`); rejections bound to `head_sha`                                                                           |
+| 13   | Important            | **Dependabot false closures:** a single-page read closed alerts that were still open                                                                                             | Paginated reads limited to the API origin, page cap, outcome `partial` that skips the close pass (0025)                                                                                                                 |
+| 14   | Important            | Blueprint apply silently weakened default policies                                                                                                                               | Weaker items planned as `weakens`; applied only with `allowWeakerPolicies` and audited                                                                                                                                  |
+| 14   | Important            | **`untrusted()` tag escape:** a literal `</tool_result>` in untrusted data closed the wrapper (pre-existing, newly reachable through issue bodies)                               | Data serialized with `<`, `>`, `&` escaped. Task 15 also sanitized the tool name                                                                                                                                        |
+
+The other Important finding was not a security issue. In Task 4, stale marking ignored recency
+and the default-branch head, and the refresh path was untested; both were fixed with tests. Task
+2's review had no Critical or Important findings, and four of its Minors were fixed (pending-review
+overcount, `blocked` semantics, the PR join, the `pull_request` link type). Task 15's review was clean apart from 6 Minor documentation nits;
+Task 16 addressed three of them (below).
+
+## Release blockers
+
+Each item stays open until it is resolved outside this branch:
+
+1. **Private worker pools in production:** a Temporal authorizer that restricts each pool
+   identity to its own task queue, per-pool mTLS certificates revoked with the pool, and
+   TLS-only Temporal (ADR-0035 "Release blocker"). Until then `WORKER_POOLS_ENABLED` stays off in
+   production.
+2. **GitHub Actions billing on the demo repository:**
+   - Workflow runs come back as `failure`, so live CI evidence on PRs and builds is not
+     available.
+   - Real deployments of the demo head are refused while status-check verification is on.
+   - The platform records these honestly; it does not bypass CI.
+3. **Human design and security sign-off:**
+   - The design concepts (ADR-0014) are unsigned, and so is the security review, open since
+     M1-20.
+   - The accessibility audit has no human screen-reader session (K3 in
+     `docs/design/a11y-audit.md`).
+4. **VM sandbox for hostile code:** Docker is not a hostile multi-tenant boundary. Shared
+   untrusted execution needs microVMs (threat model, accepted risks M3–M4).
+5. **Platforms:** only macOS arm64 has been verified. Linux and Windows hosts are unverified.
+
+## Known limits and parked minors
+
+**Limits recorded in ADRs** (each is also in the notes column of `docs/product/traceability.md`):
+
+- **Blocked externally:**
+  - Proprietary model APIs and third-party CLI harnesses (ADR-0034 decision 11). No ADR records
+    the CLI-harness part yet.
+  - Trackers other than GitHub Issues, and the INT-008 systems (ADR-0042 §13).
+- **LIF-011 (P2):** only the lineage part was built. Broader protocols, event-schema evolution
+  and change simulations were not in the plan.
+- **Row locks across provider calls:** gated-action execution (ADR-0033), promotion (ADR-0038)
+  and the relay per event (ADR-0036) each hold a row lock while calling the provider, for at
+  most 10–30 s.
+- **Service principal reach:** it is an active member at the database level and can read its
+  whole tenant under RLS. Its limits are code paths (ADR-0036). It cannot read restricted
+  knowledge, so scheduled runs do not stale restricted items (ADR-0037).
+- **Process placement and metrics:**
+  - The reconciliation scheduler runs in the API process.
+  - Metrics are per process and in memory.
+  - Any `app_runtime` session can record a loop heartbeat (ADR-0043).
+- **Missing UIs:** there is no web UI for:
+  - worker pools;
+  - blueprints and tracker links;
+  - approval-policy editing;
+  - knowledge item edit and invalidate;
+  - the delivery log;
+  - ingest failures.
+
+  The API covers each of these.
+
+- **Ingestion and source limits:**
+  - Build ingestion is member-only; there is no service credential (ADR-0038 §4).
+  - Signals from machines arrive through signed webhooks only (ADR-0041).
+  - Closed signals never reopen.
+- **Asset-graph limits:** there is no relation retirement path, and path enumeration in dense
+  graphs is unbounded before de-duplication (ADR-0032 follow-ups).
+
+**Parked minors from the reviews** (low impact; recorded here so they are not lost):
+
+- **Task 1:**
+  - No audit note when the capability auto-accept is skipped.
+  - A narrow TOCTOU window between the API dependency check and the trigger backstop.
+  - The dev database was hand-patched to the final 0009 function.
+- **Task 2:**
+  - The directory GUC owner policy follows the ADR-0025 pattern (owner role only, own tenant).
+  - A requirement author may agree their own requirement (no SoD was asked for).
+  - PR timeline rows are untested with live data.
+- **Task 5** (ADR-0033 "Known limitations"):
+  - A policy change racing an execution is not held with `FOR SHARE`.
+  - The `alreadyMerged` path is untested.
+- **Task 6:** an in-flight drain note for runs that span the deploy (ADR-0034).
+- **Task 8:**
+  - A `//` empty segment under a `**` glob.
+  - The HTTP method is echoed unsanitized in one refusal message.
+- **Task 13:** an alert reopened upstream is not re-recorded, because closed signals stay
+  closed.
+- **Task 14:**
+  - Creating a link with `createIssue: true` can leave an orphaned GitHub issue if the final
+    transaction fails. It is audited and closed on a best-effort basis.
+  - Scheduled tracker sync is a follow-up.
+- **Task 15:** 6 documentation nits. Task 16 fixed three:
+  - the single-node RTO cell is marked "(target)" in `docs/runbooks/backup-restore.md`;
+  - `docs/runbooks/slo.md` already uses `absent()` for never-succeeded relay and scheduler
+    alerts (confirmed);
+  - ADR-0043 now notes that `auth.record_heartbeat` is callable by `app_runtime` and guarded
+    only by the component CHECK.
+
+**Migrations edited in place before release:**
+
+- 0010 (`pull_req` → `pull_request` link type).
+- 0015 (the fabricated `maxCostMicros` backfill removed).
+- 0019 (deployment outcome sources and the abandon transition).
+
+They were edited rather than superseded because none had been released. **Any development
+database that applied an early draft of 0010, 0015 or 0019 must be reset** (drop and
+`pnpm db:migrate`). The same applies to databases that ran the first drafts of 0009 or 0023
+during development; those were hand-patched in the controller's dev database. Fresh databases
+get the final migrations.
+
+## Verification (clean clone)
+
+Recorded after the final clean-clone `pnpm verify` run.
