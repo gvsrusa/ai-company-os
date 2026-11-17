@@ -18,7 +18,8 @@ import { ReconciliationScheduler } from '../../apps/api/src/operations/reconcili
  * - 5 contract files changed in source after publication            → api_spec_drift
  * - 3 versions retired (their provider applications) with consumers → stale_dependency
  * - 2 repositories aged: last observed 30 days ago and no longer readable → stale_repository
- * Everything else (15 interfaces, 5 live dependencies, 4 healthy repositories) must stay clean.
+ * Everything else (15 interfaces, one of them only reformatted in source, 5 live dependencies,
+ * 4 healthy repositories) must stay clean.
  */
 const N = 20;
 let db: TestDatabase;
@@ -190,6 +191,10 @@ describe('NFR-014: drift detection precision and recall', () => {
         .expect(200);
       expected.add(`stale_dependency:${edges[17 + k]}`);
     }
+    // Negative control: a formatting-only edit (reindented, keys reordered) is the same contract.
+    const reformatted = JSON.parse(spec(10)) as Record<string, unknown>;
+    const reordered = Object.fromEntries(Object.entries(reformatted).reverse());
+    repos.commit('acme', repoOf(10), { [path(10)]: JSON.stringify(reordered, null, 4) });
     // 2 repositories aged: last observation 30 days ago, and the source is gone.
     for (const name of ['aged-0', 'aged-1']) {
       await db.su.query(

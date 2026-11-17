@@ -16,7 +16,8 @@ export interface SchedulerPass {
 
 /** Scheduled runs claimed per pass, and how long a claim protects a schedule from other runners. */
 const BATCH = 10;
-const LEASE_SECONDS = 1800;
+/** Renewed at least once a minute while a run works, and re-checked before the run is recorded. */
+const LEASE_SECONDS = 600;
 
 /**
  * Scheduled reconciliation (INT-011, LIF-010; ADR-0037). The same pattern as the outbox relay
@@ -76,6 +77,7 @@ export class ReconciliationScheduler {
           await this.recon.run(ctx, c.company_id, {
             trigger: 'schedule',
             scheduleId: c.schedule_id,
+            lease: { scheduleId: c.schedule_id, token: c.claim_token, seconds: LEASE_SECONDS },
           });
           pass.ran += 1;
         } catch (e) {

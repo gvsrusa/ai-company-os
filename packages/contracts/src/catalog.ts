@@ -119,7 +119,11 @@ export const Application = z
   .strict()
   .meta({ id: 'Application' });
 export const ApplicationPage = pageOf(Application).meta({ id: 'ApplicationPage' });
-/** Lifecycle change of an application (If-Match). Retiring it retires its interface versions. */
+/**
+ * Lifecycle change of an application (If-Match). Forward only: planned → development → live →
+ * deprecated → retired; retired is terminal. Reconciliation reports consumers of a retired
+ * application's interface versions as stale dependencies (ADR-0037).
+ */
 export const ApplicationUpdate = z
   .object({ lifecycleState: ApplicationLifecycle })
   .strict()
@@ -262,6 +266,11 @@ export const InterfaceSourceUpdate = z
   .strict()
   .refine((v) => (v.sourceRepositoryId === null) === (v.sourcePath === null), {
     message: 'sourceRepositoryId and sourcePath are set together or cleared together',
+    path: ['sourcePath'],
+  })
+  // Published contracts are JSON OpenAPI documents; a YAML source cannot be compared with them.
+  .refine((v) => v.sourcePath === null || v.sourcePath.toLowerCase().endsWith('.json'), {
+    message: 'must be a JSON OpenAPI document (.json); YAML sources are not supported',
     path: ['sourcePath'],
   })
   .meta({ id: 'InterfaceSourceUpdate' });

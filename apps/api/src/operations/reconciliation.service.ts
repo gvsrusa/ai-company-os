@@ -62,8 +62,22 @@ interface DriftCounts {
   stillOpen: number;
   noLongerDetected: number;
   knowledgeMarkedStale: number;
+  /** Current restricted API-spec items a service run could not see, so did not mark stale. */
+  restrictedKnowledgeNotMarked: number;
+  /** More interfaces have a registered source than one run compares (INTERFACE_LIMIT). */
+  interfacesTruncated: boolean;
   failed: { id: string; error: string }[];
 }
+
+/** The scheduler's claim on a schedule: renewed while the run works, re-checked before recording. */
+export interface ScheduleLease {
+  scheduleId: string;
+  token: string;
+  seconds: number;
+}
+
+/** Subjects a kind evaluated: all of the company's, or an explicit set. */
+type Evaluated = 'all' | Set<string>;
 
 const fingerprint = (v: Record<string, unknown>) =>
   createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -140,11 +154,20 @@ export class ReconciliationService {
   async run(
     ctx: ActorCtx,
     companyId: string,
-    opts: { trigger: 'manual' | 'schedule'; scheduleId?: string },
+    opts: { trigger: 'manual' | 'schedule'; scheduleId?: string; lease?: ScheduleLease },
   ): Promise<Result> {
     if (ctx.actorType === 'service' && !can('service', 'integration.reconcile'))
       throw new DomainError('forbidden', 'integration.reconcile is not granted to the service.');
     const startedAt = new Date();
+    // A scheduled run renews its lease while it works (at most once a minute) and stops if it
+    // lost it, so a slow run is never duplicated by another runner (ADR-0037).
+    let renewedAt = Date.now();
+    const keepLease = async (force = false) => {
+      const lease = opts.lease;
+      if (!lease || (!force && Date.now() - renewedAt < 60_000)) return;
+      await actorTx(this.db, ctx, (trx) => this.renewLease(trx, lease));
+      renewedAt = Date.now();
+    };
     const { prs, repos } = await actorTx(this.db, ctx, async (trx) => {
       if (
         !(await trx
@@ -198,6 +221,8 @@ export class ReconciliationService {
         stillOpen: 0,
         noLongerDetected: 0,
         knowledgeMarkedStale: 0,
+        restrictedKnowledgeNotMarked: 0,
+        interfacesTruncated: false,
         failed: [],
       },
     };
@@ -208,6 +233,7 @@ export class ReconciliationService {
       } catch (e) {
         out.pullRequests.failed.push({ id: p.id, error: message(e) });
       }
+      await keepLease();
     }
     for (const r of repos) {
       try {
@@ -221,8 +247,9 @@ export class ReconciliationService {
       } catch (e) {
         out.repositories.failed.push({ id: r.id, error: message(e) });
       }
+      await keepLease();
     }
-    out.drift = await this.detectDrift(ctx, companyId);
+    out.drift = await this.detectDrift(ctx, companyId, keepLease);
 
     const failures = [
       ...out.pullRequests.failed.map((f) => ({ kind: 'pull_request', ...f })),
@@ -235,6 +262,8 @@ export class ReconciliationService {
       drift: { ...out.drift, failed: out.drift.failed.length },
     };
     const runId = await actorTx(this.db, ctx, async (trx) => {
+      // Still holding the schedule? (Re-checked in the transaction that records the run.)
+      if (opts.lease) await this.renewLease(trx, opts.lease);
       const run = await this.recordRun(trx, ctx, companyId, opts, startedAt, counts, failures);
       await recordChange(trx, {
         tenantId: ctx.scope.tenantId,
@@ -250,6 +279,17 @@ export class ReconciliationService {
       return run;
     });
     return { runId, ...out };
+  }
+
+  /** Extends the scheduler's lease; throws when another runner holds the schedule now. */
+  private async renewLease(trx: Trx, lease: ScheduleLease): Promise<void> {
+    const r = await trx
+      .updateTable('reconciliation_schedules')
+      .set({ claimed_until: sql<Date>`now() + make_interval(secs => ${lease.seconds}::integer)` })
+      .where('id', '=', lease.scheduleId)
+      .where('claim_token', '=', lease.token)
+      .executeTakeFirst();
+    if (Number(r.numUpdatedRows) !== 1) throw new Error('reconciliation schedule lease lost');
   }
 
   private async recordRun(
@@ -314,7 +354,11 @@ export class ReconciliationService {
   }
 
   // ------------------------------------------------------------------ drift detection (LIF-010)
-  private async detectDrift(ctx: ActorCtx, companyId: string): Promise<DriftCounts> {
+  private async detectDrift(
+    ctx: ActorCtx,
+    companyId: string,
+    keepLease: () => Promise<void>,
+  ): Promise<DriftCounts> {
     const counts: DriftCounts = {
       interfacesChecked: 0,
       detected: 0,
@@ -322,6 +366,8 @@ export class ReconciliationService {
       stillOpen: 0,
       noLongerDetected: 0,
       knowledgeMarkedStale: 0,
+      restrictedKnowledgeNotMarked: 0,
+      interfacesTruncated: false,
       failed: [],
     };
     // 1. Interfaces with a registered source in a verified repository, their latest published
@@ -337,8 +383,12 @@ export class ReconciliationService {
         .where('r.default_branch', 'is not', null)
         .orderBy('i.created_at')
         .orderBy('i.id')
-        .limit(INTERFACE_LIMIT)
+        .limit(INTERFACE_LIMIT + 1)
         .execute();
+      if (rows.length > INTERFACE_LIMIT) {
+        counts.interfacesTruncated = true;
+        rows.length = INTERFACE_LIMIT;
+      }
       if (rows.length === 0) return [];
       const latest = await trx
         .selectFrom('interface_versions')
@@ -397,6 +447,7 @@ export class ReconciliationService {
       let reason: 'content_differs' | 'missing' | 'unparseable' | null = null;
       let sourceDigest: string | null = null;
       let blobSha: string | null = null;
+      await keepLease();
       try {
         const file = await service.getFile(repo.owner_name, repo.repo_name, path, ref);
         blobSha = file.blobSha;
@@ -420,7 +471,8 @@ export class ReconciliationService {
       if (!reason) continue;
       specDetections.set(iface.id, {
         subjectId: iface.id,
-        fingerprint: fingerprint({ v: version.id, blob: blobSha, reason }),
+        // The canonical digest, not the blob: reformatting the file is not a new discrepancy.
+        fingerprint: fingerprint({ v: version.id, digest: sourceDigest, reason }),
         details: {
           reason,
           interfaceName: iface.name,
@@ -524,6 +576,8 @@ export class ReconciliationService {
         .select(['g.id', 'g.consumer_application_id', 'g.interface_id', 'g.environment'])
         .where('g.company_id', '=', companyId)
         .where('g.status', '=', 'approved')
+        // An expired grant no longer authorizes anything, so no version is missing for it.
+        .where('g.expires_at', '>', new Date())
         .where(({ not, exists, selectFrom }) =>
           not(
             exists(
@@ -551,24 +605,58 @@ export class ReconciliationService {
           },
         });
 
+      // Open API-spec findings whose interface can no longer be compared at all (source cleared,
+      // repository no longer verified, interface gone) are closed with that reason. Interfaces
+      // that failed to read, or were beyond this run's limit, stay as they are.
+      const openSpec = await trx
+        .selectFrom('drift_findings')
+        .select('subject_id')
+        .where('company_id', '=', companyId)
+        .where('kind', '=', 'api_spec_drift')
+        .where('resolved_at', 'is', null)
+        .execute();
+      const unknown = openSpec.map((f) => f.subject_id).filter((id) => !evaluated.has(id));
+      const unevaluable = new Map<string, string>();
+      if (unknown.length) {
+        const stillComparable = new Set(
+          (
+            await trx
+              .selectFrom('interfaces as i')
+              .innerJoin('repositories as r', 'r.id', 'i.source_repository_id')
+              .select('i.id')
+              .where('i.id', 'in', unknown)
+              .where('i.source_path', 'is not', null)
+              .where('r.verification_status', '=', 'verified')
+              .where('r.default_branch', 'is not', null)
+              .execute()
+          ).map((r) => r.id),
+        );
+        for (const id of unknown)
+          if (!stillComparable.has(id))
+            unevaluable.set(
+              id,
+              'The interface source is no longer registered in a verified repository; it cannot be compared.',
+            );
+      }
       await this.apply(
         trx,
         ctx,
         companyId,
         'api_spec_drift',
         specDetections,
-        (id) => evaluated.has(id),
+        evaluated,
         counts,
+        unevaluable,
       );
-      await this.apply(trx, ctx, companyId, 'stale_repository', repoDetections, () => true, counts);
-      await this.apply(trx, ctx, companyId, 'stale_dependency', depDetections, () => true, counts);
+      await this.apply(trx, ctx, companyId, 'stale_repository', repoDetections, 'all', counts);
+      await this.apply(trx, ctx, companyId, 'stale_dependency', depDetections, 'all', counts);
       await this.apply(
         trx,
         ctx,
         companyId,
         'consumer_missing_version',
         grantDetections,
-        () => true,
+        'all',
         counts,
       );
     });
@@ -587,9 +675,11 @@ export class ReconciliationService {
     companyId: string,
     kind: DriftKind,
     detected: Map<string, Detection>,
-    wasEvaluated: (subjectId: string) => boolean,
+    evaluated: Evaluated,
     counts: DriftCounts,
+    unevaluable: Map<string, string> = new Map(),
   ): Promise<void> {
+    const wasEvaluated = (id: string) => evaluated === 'all' || evaluated.has(id);
     const now = new Date();
     const actorType = ctx.actorType ?? 'human';
     const audit = (id: string, action: string, metadata: Record<string, unknown>, event: string) =>
@@ -622,7 +712,7 @@ export class ReconciliationService {
           .execute();
         counts.stillOpen += 1;
         pending.delete(f.subject_id);
-      } else if (d || wasEvaluated(f.subject_id)) {
+      } else if (d || wasEvaluated(f.subject_id) || unevaluable.has(f.subject_id)) {
         await trx
           .updateTable('drift_findings')
           .set({
@@ -631,7 +721,7 @@ export class ReconciliationService {
             resolution: 'no_longer_detected',
             resolution_reason: d
               ? 'Superseded by a newer discrepancy on the same subject.'
-              : 'No longer detected by reconciliation.',
+              : (unevaluable.get(f.subject_id) ?? 'No longer detected by reconciliation.'),
           })
           .where('id', '=', f.id)
           .execute();
@@ -644,6 +734,22 @@ export class ReconciliationService {
         counts.noLongerDetected += 1;
       }
     }
+    // A person's acknowledgement covers one episode: once the subject is seen clean, it lapses,
+    // so a later recurrence of the same discrepancy is raised again.
+    const clean = evaluated === 'all' ? null : [...evaluated].filter((id) => !detected.has(id));
+    if (clean === null || clean.length > 0)
+      await trx
+        .updateTable('drift_findings')
+        .set({ acknowledgement_lapsed_at: now })
+        .where('company_id', '=', companyId)
+        .where('kind', '=', kind)
+        .where('resolution', '=', 'resolved')
+        .where('acknowledgement_lapsed_at', 'is', null)
+        .$if(clean !== null, (q) => q.where('subject_id', 'in', clean as string[]))
+        .$if(clean === null && detected.size > 0, (q) =>
+          q.where('subject_id', 'not in', [...detected.keys()]),
+        )
+        .execute();
     for (const d of pending.values()) {
       const acknowledged = await trx
         .selectFrom('drift_findings')
@@ -653,6 +759,7 @@ export class ReconciliationService {
         .where('subject_id', '=', d.subjectId)
         .where('fingerprint', '=', d.fingerprint)
         .where('resolution', '=', 'resolved')
+        .where('acknowledgement_lapsed_at', 'is', null)
         .executeTakeFirst();
       if (acknowledged) continue;
       const row = await trx
@@ -687,6 +794,13 @@ export class ReconciliationService {
           { findingId: row.id, reason: d.details.reason },
         );
         counts.knowledgeMarkedStale += marked.length;
+        if (ctx.actorType === 'service') {
+          // Restricted items are invisible to the service role: report how many stay current.
+          const r = await sql<{
+            n: number | null;
+          }>`SELECT auth.restricted_api_spec_knowledge(${d.iface.id}::uuid) AS n`.execute(trx);
+          counts.restrictedKnowledgeNotMarked += r.rows[0]?.n ?? 0;
+        }
       }
     }
   }

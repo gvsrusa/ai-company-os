@@ -657,7 +657,11 @@ export class CatalogService {
     });
   }
 
-  /** Lifecycle change of an application (If-Match). Retired applications' versions are retired. */
+  /**
+   * Lifecycle change of an application (If-Match). Forward only (planned → development → live →
+   * deprecated → retired), retired is terminal: 409 otherwise, and a database trigger enforces
+   * the same. Reconciliation then reports dependencies on its versions as stale (ADR-0037).
+   */
   async updateApplication(
     ctx: Ctx,
     id: string,
@@ -671,6 +675,16 @@ export class CatalogService {
           'precondition_failed',
           'The application changed since you loaded it. Reload and retry.',
           { etag: `"${cur.version}"` },
+        );
+      const order = ['planned', 'development', 'live', 'deprecated', 'retired'];
+      if (
+        input.lifecycleState !== cur.lifecycle_state &&
+        (cur.lifecycle_state === 'retired' ||
+          order.indexOf(input.lifecycleState) < order.indexOf(cur.lifecycle_state))
+      )
+        throw new DomainError(
+          'conflict',
+          `An application's lifecycle only moves forward; ${cur.lifecycle_state} cannot become ${input.lifecycleState}.`,
         );
       const row = await trx
         .updateTable('applications')

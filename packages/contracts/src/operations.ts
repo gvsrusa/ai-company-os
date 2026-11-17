@@ -140,6 +140,10 @@ export const ReconciliationResult = z
         stillOpen: z.number().int(),
         noLongerDetected: z.number().int(),
         knowledgeMarkedStale: z.number().int(),
+        /** Current restricted API-spec items a scheduled run could not see (ADR-0037). */
+        restrictedKnowledgeNotMarked: z.number().int(),
+        /** More interfaces have a source than one run compares; the rest wait for later runs. */
+        interfacesTruncated: z.boolean(),
         failed: z.array(Failure),
       })
       .strict(),

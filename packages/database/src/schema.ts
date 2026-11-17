@@ -1146,6 +1146,8 @@ export interface DriftFindingsTable {
   resolved_by: string | null;
   resolution: 'resolved' | 'no_longer_detected' | null;
   resolution_reason: string | null;
+  /** A person's acknowledgement lapses when the subject is next seen clean (one episode). */
+  acknowledgement_lapsed_at: ColumnType<Date | null, never, Date>;
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;

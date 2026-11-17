@@ -315,3 +315,110 @@ describe('drift findings', () => {
     });
   });
 });
+
+describe('fix round 1 constraints', () => {
+  it('application lifecycle moves forward only; retired is terminal', async () => {
+    const set = (state: string) =>
+      db.su.query(`UPDATE applications SET lifecycle_state = $1 WHERE id = $2`, [state, app]);
+    expect(await sqlState(set('live'))).toBeUndefined();
+    expect(await sqlState(set('development'))).toBe('23514');
+    expect(await sqlState(set('retired'))).toBeUndefined();
+    for (const back of ['deprecated', 'live', 'planned'])
+      expect(await sqlState(set(back))).toBe('23514');
+  });
+
+  it('findings name their detector and resolver; a resolved acknowledgement lapses once', async () => {
+    const repoSubject = repo;
+    await asRuntime(db.runtimeUrl, { userId: a.userId, tenantId: a.tenantId }, async (c) => {
+      expect(
+        await sqlState(
+          c.query(
+            `INSERT INTO drift_findings (tenant_id, company_id, kind, subject_type, subject_id, fingerprint, details, detected_by)
+             VALUES ($1,$2,'stale_repository','repository',$3,$4,'{}',$5)`,
+            [a.tenantId, a.companyId, repoSubject, 'd'.repeat(64), b.userId],
+          ),
+        ),
+      ).toBe('42501');
+    });
+    const f = (
+      await db.su.query(
+        `INSERT INTO drift_findings (tenant_id, company_id, kind, subject_type, subject_id, fingerprint, details, detected_by)
+         VALUES ($1,$2,'stale_repository','repository',$3,$4,'{}',$5) RETURNING id`,
+        [a.tenantId, a.companyId, repoSubject, 'd'.repeat(64), a.userId],
+      )
+    ).rows[0].id as string;
+    await asRuntime(db.runtimeUrl, { userId: a.userId, tenantId: a.tenantId }, async (c) => {
+      // Resolving in someone else's name is refused.
+      expect(
+        await sqlState(
+          c.query(
+            `UPDATE drift_findings SET resolved_at = now(), resolved_by = $1, resolution = 'resolved', resolution_reason = 'x' WHERE id = $2`,
+            [b.userId, f],
+          ),
+        ),
+      ).toBe('42501');
+    });
+    // An open finding's acknowledgement cannot lapse.
+    expect(
+      await sqlState(
+        db.su.query(`UPDATE drift_findings SET acknowledgement_lapsed_at = now() WHERE id = $1`, [
+          f,
+        ]),
+      ),
+    ).toBe('23514');
+    await db.su.query(
+      `UPDATE drift_findings SET resolved_at = now(), resolved_by = $1, resolution = 'resolved', resolution_reason = 'ack' WHERE id = $2`,
+      [a.userId, f],
+    );
+    // The reconciling actor (here the service principal) may lapse it; it lapses only once.
+    const s = await committed(
+      async (c) =>
+        (await c.query<{ id: string }>(`SELECT auth.service_principal($1) AS id`, [a.tenantId]))
+          .rows[0]!.id,
+    );
+    await asRuntime(db.runtimeUrl, { userId: s, tenantId: a.tenantId }, async (c) => {
+      const r = await c.query(
+        `UPDATE drift_findings SET acknowledgement_lapsed_at = now() WHERE id = $1`,
+        [f],
+      );
+      expect(r.rowCount).toBe(1);
+    });
+    await db.su.query(`UPDATE drift_findings SET acknowledgement_lapsed_at = now() WHERE id = $1`, [
+      f,
+    ]);
+    expect(
+      await sqlState(
+        db.su.query(`UPDATE drift_findings SET acknowledgement_lapsed_at = now() WHERE id = $1`, [
+          f,
+        ]),
+      ),
+    ).toBe('23514');
+    // After it lapsed, the same fingerprint may be recorded again.
+    expect(
+      await sqlState(
+        db.su.query(
+          `INSERT INTO drift_findings (tenant_id, company_id, kind, subject_type, subject_id, fingerprint, details, detected_by)
+           VALUES ($1,$2,'stale_repository','repository',$3,$4,'{}',$5)`,
+          [a.tenantId, a.companyId, repoSubject, 'd'.repeat(64), a.userId],
+        ),
+      ),
+    ).toBeUndefined();
+  });
+
+  it('counts restricted API-spec knowledge for the service principal only', async () => {
+    const s = await committed(
+      async (c) =>
+        (await c.query<{ id: string }>(`SELECT auth.service_principal($1) AS id`, [a.tenantId]))
+          .rows[0]!.id,
+    );
+    const count = (userId: string) =>
+      asRuntime(
+        db.runtimeUrl,
+        { userId, tenantId: a.tenantId },
+        async (c) =>
+          (await c.query(`SELECT auth.restricted_api_spec_knowledge($1) AS n`, [iface])).rows[0].n,
+      );
+    expect(await count(s)).toBe(0);
+    expect(await count(a.userId)).toBeNull();
+  });
+});

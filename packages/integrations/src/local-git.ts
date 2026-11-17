@@ -56,8 +56,8 @@ export function parseLocalRepositoryUrl(
  * outside the configured root is ever read: names are validated, and the resolved real path
  * (symlinks followed) must stay under the root's real path.
  *
- * Capability `read` only. Writing operations (branches, commits, pull requests, checks, merges)
- * are not offered: callers check `capabilities()` first, and calling them is a ProviderError 501.
+ * Capability `read` only (repository info and single files). Archives and writing operations
+ * (branches, commits, pull requests, checks, merges) are not offered: callers check `capabilities()` first, and calling them is a ProviderError 501.
  */
 export class LocalGitRepositoryService implements RepositoryService {
   readonly provider = 'local_git';
@@ -74,7 +74,7 @@ export class LocalGitRepositoryService implements RepositoryService {
 
   /** Resolves `<root>/<owner>/<name>(.git)` to its real path; 404 when absent or outside. */
   private repoPath(owner: string, name: string): string {
-    if (!OWNER.test(owner) || !NAME.test(name) || name.includes('..'))
+    if (!OWNER.test(owner) || !NAME.test(name) || name.includes('..') || /^\.+$/.test(name))
       throw new ProviderError('invalid repository name', 400, false);
     for (const candidate of [join(this.root, owner, name), join(this.root, owner, `${name}.git`)]) {
       let real: string;
@@ -175,14 +175,6 @@ export class LocalGitRepositoryService implements RepositoryService {
     return { path, ref: ref ?? rev, blobSha, size, content: new Uint8Array(content) };
   }
 
-  async downloadTarball(owner: string, name: string, ref: string): Promise<Uint8Array> {
-    if (!SHA.test(ref)) throw new ProviderError('invalid ref', 400, false);
-    const repo = this.repoPath(owner, name);
-    return new Uint8Array(
-      await this.git(repo, ['archive', '--format=tar.gz', ref], 256 * 1024 * 1024),
-    );
-  }
-
   private unsupported(): ProviderError {
     return new ProviderError(
       'not supported by the local git adapter (capability: read)',
@@ -191,6 +183,10 @@ export class LocalGitRepositoryService implements RepositoryService {
     );
   }
 
+  /** Not offered: nothing reads local repositories as archives (agents work on GitHub). */
+  downloadTarball(): Promise<Uint8Array> {
+    return Promise.reject(this.unsupported());
+  }
   commitToNewBranch(): Promise<{ sha: string }> {
     return Promise.reject(this.unsupported());
   }

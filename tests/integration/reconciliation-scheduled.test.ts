@@ -1,3 +1,4 @@
+import { renameSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   Application,
@@ -151,6 +152,10 @@ describe('local git repositories (ADR-0037)', () => {
         h,
       )
       .expect(400);
+    const yaml = await alice
+      .patch(`/v1/interfaces/${p.ordersInterface}`, { ...body, sourcePath: 'specs/orders.yaml' }, h)
+      .expect(400);
+    expect(JSON.stringify(yaml.body)).toMatch(/YAML sources are not supported/);
     const i = Interface.parse(
       (await dave.patch(`/v1/interfaces/${p.ordersInterface}`, body, h).expect(200)).body,
     );
@@ -245,9 +250,29 @@ describe('drift detection', () => {
       [p.ordersV1],
     );
     expect(facts.rows.length).toBeGreaterThan(0);
+    // A restricted fact is invisible to the service role: it stays current and is counted.
+    const restricted = await db.su.query<{ id: string }>(
+      `INSERT INTO knowledge_items (tenant_id, company_id, scope_type, scope_id, kind, title, body, source_type, classification, origin_interface_version_id, author_type, author_id)
+       SELECT tenant_id, company_id, 'application', application_id, 'fact', 'Orders internals', 'restricted notes', 'api_spec', 'restricted', id, 'human', published_by
+         FROM interface_versions WHERE id = $1 RETURNING id`,
+      [p.ordersV1],
+    );
     repos.commit('acme', 'orders', { [SPEC]: changedSpec('Orders (edited in source)') });
     await due(p.company);
     expect((await scheduler().runOnce()).ran).toBe(1);
+    const lastRun = ReconciliationRunList.parse(
+      (await alice.get(`/v1/companies/${p.company}/reconciliation-runs`, h).expect(200)).body,
+    ).items[0]!;
+    expect(lastRun.counts).toMatchObject({
+      drift: { restrictedKnowledgeNotMarked: 1, interfacesTruncated: false },
+    });
+    expect(
+      (
+        await db.su.query(`SELECT status FROM knowledge_items WHERE id = $1`, [
+          restricted.rows[0]!.id,
+        ])
+      ).rows[0].status,
+    ).toBe('current');
     const open = await findings(dave);
     expect(open).toHaveLength(1);
     finding = open[0]!;
@@ -328,6 +353,84 @@ describe('drift detection', () => {
     expect(gone).toMatchObject({ resolution: 'no_longer_detected' });
   });
 
+  it('closes an open finding when its interface can no longer be compared', async () => {
+    repos.commit('acme', 'orders', { [SPEC]: changedSpec('Orders (edited a third time)') });
+    await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
+    const [open] = await findings();
+    expect(open?.kind).toBe('api_spec_drift');
+    await alice
+      .patch(
+        `/v1/interfaces/${p.ordersInterface}`,
+        { sourceRepositoryId: null, sourcePath: null },
+        h,
+      )
+      .expect(200);
+    await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
+    expect(await findings()).toEqual([]);
+    const closed = (await findings(alice, '?status=resolved')).find((f) => f.id === open!.id);
+    expect(closed).toMatchObject({ resolution: 'no_longer_detected' });
+    expect(closed?.resolutionReason).toMatch(/no longer registered/);
+    repos.commit('acme', 'orders', { [SPEC]: JSON.stringify(ordersV1()) });
+    await alice
+      .patch(
+        `/v1/interfaces/${p.ordersInterface}`,
+        { sourceRepositoryId: repo.id, sourcePath: SPEC },
+        h,
+      )
+      .expect(200);
+  });
+
+  it('an acknowledgement covers one episode: a recurrence after recovery is raised again', async () => {
+    repos.create('acme', 'spare', { 'README.md': 'spare' });
+    const spare = Repository.parse(
+      (
+        await alice
+          .post(
+            `/v1/applications/${p.commerceApp}/repositories`,
+            { url: repos.url('acme', 'spare') },
+            h,
+          )
+          .expect(201)
+      ).body,
+    );
+    await alice.post(`/v1/repositories/${spare.id}/verify`, {}, h).expect(200);
+    const dir = `${repos.root}/acme/spare`;
+    const breakIt = async () => {
+      renameSync(dir, `${dir}-gone`);
+      await db.su.query(
+        `UPDATE repositories SET observed_at = now() - interval '2 days' WHERE id = $1`,
+        [spare.id],
+      );
+      await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
+    };
+    await breakIt();
+    const first = (await findings(alice, '?kind=stale_repository'))[0]!;
+    expect(first).toMatchObject({ subjectId: spare.id, details: { reason: 'unreachable' } });
+    await alice
+      .post(
+        `/v1/drift-findings/${first.id}/resolve`,
+        { reason: 'Archiving it' },
+        ifm(first.version),
+      )
+      .expect(200);
+    await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
+    expect(await findings(alice, '?kind=stale_repository')).toEqual([]); // acknowledged
+    // Recovery: readable again and re-verified; the next run sees it clean.
+    renameSync(`${dir}-gone`, dir);
+    await alice.post(`/v1/repositories/${spare.id}/verify`, {}, h).expect(200);
+    await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
+    // The same discrepancy again is a new episode and a new finding.
+    await breakIt();
+    const second = await findings(alice, '?kind=stale_repository');
+    expect(second).toHaveLength(1);
+    expect(second[0]!.id).not.toBe(first.id);
+    // Leave it healthy for the next tests.
+    renameSync(`${dir}-gone`, dir);
+    await alice.post(`/v1/repositories/${spare.id}/verify`, {}, h).expect(200);
+    await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
+    expect(await findings()).toEqual([]);
+  });
+
   it('reports dependencies on retired versions and grants without a recorded version', async () => {
     await dave
       .post(
@@ -349,12 +452,33 @@ describe('drift detection', () => {
         .body,
     );
     expect(retired.lifecycleState).toBe('retired');
+    // Forward only; retired is terminal (409), and the database refuses it too.
+    for (const back of ['live', 'deprecated', 'planned'])
+      await alice
+        .patch(`/v1/applications/${p.commerceApp}`, { lifecycleState: back }, ifm(retired.version))
+        .expect(409);
+    const analytics = (await alice.get(`/v1/applications/${p.analyticsApp}`, h).expect(200)).body
+      .application as { version: number; lifecycleState: string };
+    expect(analytics.lifecycleState).toBe('development');
+    await alice
+      .patch(
+        `/v1/applications/${p.analyticsApp}`,
+        { lifecycleState: 'planned' },
+        ifm(analytics.version),
+      )
+      .expect(409);
     // An approved grant (as recorded by the reuse flow) for a consumer with no dependency version.
     const owner = (await alice.get('/v1/me').expect(200)).body.id as string;
     const member = (await dave.get('/v1/me').expect(200)).body.id as string;
     const grant = await db.su.query<{ id: string }>(
       `INSERT INTO access_grants (tenant_id, company_id, consumer_application_id, provider_application_id, interface_id, environment, operations, justification, status, requested_by, decided_by, decided_at, expires_at)
        SELECT tenant_id, company_id, $1, application_id, id, 'production', '{getOrder}', 'reporting', 'approved', $2, $3, now(), now() + interval '30 days' FROM interfaces WHERE id = $4 RETURNING id`,
+      [p.analyticsApp, member, owner, p.ordersInterface],
+    );
+    // An expired grant authorizes nothing: no finding for it.
+    await db.su.query(
+      `INSERT INTO access_grants (tenant_id, company_id, consumer_application_id, provider_application_id, interface_id, environment, operations, justification, status, requested_by, decided_by, decided_at, expires_at)
+       SELECT tenant_id, company_id, $1, application_id, id, 'development', '{getOrder}', 'old', 'approved', $2, $3, now() - interval '40 days', now() - interval '1 day' FROM interfaces WHERE id = $4`,
       [p.analyticsApp, member, owner, p.ordersInterface],
     );
     const r = ReconciliationResult.parse(

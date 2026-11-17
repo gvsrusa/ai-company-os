@@ -94,6 +94,8 @@ describe('LocalGitRepositoryService', () => {
       );
     expect(await status(svc.getRepository('..', 'outside'))).toBe(400);
     expect(await status(svc.getRepository('acme', '..'))).toBe(400);
+    expect(await status(svc.getRepository('acme', '.'))).toBe(400);
+    expect(await status(svc.downloadTarball())).toBe(501);
     expect(await status(svc.getRepository('evil', 'link'))).toBe(404);
     expect(await status(svc.getFile('evil', 'link', 'passwd.json', 'trunk'))).toBe(404);
     expect(await status(svc.getFile('acme', 'orders', '../../outside/x', 'main'))).toBe(400);

@@ -46,7 +46,10 @@ principal) for the scheduler. Audit rows and runs carry the actor's own kind (`s
   then re-checked (still claimed, still enabled) and run under `withServiceTx` for its tenant. The
   claim is released and `next_run_at = now() + interval` set whatever the outcome; a run that
   failed outright is still recorded with its error. Several API processes can run the loop:
-  the lease (30 minutes) means one schedule is never run twice concurrently.
+  the lease (10 minutes) is renewed at least once a minute while the run works (between pull
+  requests, repositories and interfaces, each bounded by its provider timeout), and re-checked in
+  the transaction that records the run, so one schedule is never run twice concurrently; a run
+  that lost its lease stops and is recorded as failed.
 - Why the API process and not the worker: the reconciliation code (GitHub adapter factory,
   tenant credential resolution, knowledge invalidation) already lives in the API and the API
   already holds tenant credentials for verification (ADR-0036). Moving it to the worker would
@@ -66,28 +69,36 @@ versions, dependencies, repositories' recorded identity are untouched):
 | -------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `api_spec_drift`           | interface       | the interface has `source_repository_id` + `source_path` in a **verified** repository, a published version exists, and the file at the default-branch head is missing, not JSON, or its `contractDigest` differs from the latest published version's |
 | `stale_repository`         | repository      | after re-verification the repository is `unreachable`/`stale`, or its last observation is older than 24 h (it could not be re-observed)                                                                                                              |
-| `stale_dependency`         | dependency edge | an active, non-candidate edge whose provider application is `retired` (its versions are retired), or with no observation (`verified_at`, else `created_at`) in 90 days                                                                               |
-| `consumer_missing_version` | access grant    | an approved access grant whose consumer has no active dependency edge on any version of the interface in that environment                                                                                                                            |
+| `stale_dependency`         | dependency edge | an active, non-candidate edge whose provider application is `retired`, or with no observation (`verified_at`, else `created_at`) in 90 days                                                                                                          |
+| `consumer_missing_version` | access grant    | an approved, unexpired access grant whose consumer has no active dependency edge on any version of the interface in that environment                                                                                                                 |
 
 - Interfaces record their source with `PATCH /v1/interfaces/:id {sourceRepositoryId, sourcePath}`
   (`catalog.write`; set together or cleared together; the repository must be in the interface's
   company — composite FK; the path is a safe relative path in the contract, the adapters and a
-  database CHECK). Interfaces are not versioned rows, so no If-Match.
-- Applications change lifecycle with `PATCH /v1/applications/:id {lifecycleState}` (If-Match).
-  Interface versions have no lifecycle of their own yet (CAP-015 adds `active | deprecated |
+  database CHECK). Interfaces are not versioned rows, so no If-Match. Only `.json` sources are
+  accepted (400 otherwise): published contracts are JSON and no YAML parser is a dependency.
+- Applications change lifecycle with `PATCH /v1/applications/:id {lifecycleState}` (If-Match),
+  forward only — planned → development → live → deprecated → retired; retired is terminal — in
+  the API (409) and in a database trigger. Interface versions have no lifecycle of their own yet (CAP-015 adds `active | deprecated |
 retired` with consumer migration); until then a version is retired when its provider
   application is.
 - One open finding per (kind, subject) (partial unique index). Each finding has a fingerprint of
-  what identifies the discrepancy (version + blob + reason; reason; reason + version; grant). A
-  run refreshes `last_seen_at` of a finding seen again (no new version), resolves as
+  what identifies the discrepancy (version + canonical source digest + reason, so reformatting a
+  file is not a new discrepancy; reason; reason + version; grant). A run refreshes `last_seen_at` of a finding seen again (no new version), resolves as
   `no_longer_detected` a finding whose subject was evaluated and is clean (or now shows a
   different discrepancy), and records new ones. A subject whose source could not be read
   (adapter error, missing credential) is reported as a run failure and its open finding is left
-  alone — an error never looks like a fix.
+  alone — an error never looks like a fix. An open `api_spec_drift` finding whose interface can no
+  longer be compared at all (source cleared, repository no longer verified) is closed as
+  `no_longer_detected` with that reason; one beyond the run's interface limit is left open.
+- Findings name their actor: RLS requires `detected_by` (insert) and `resolved_by` (resolution)
+  to be the user in context.
 - People resolve with `POST /v1/drift-findings/:id/resolve {reason}` (`catalog.write`, If-Match,
-  terminal; 409 when already resolved). A fingerprint a person resolved is not raised again
-  (unique index excluding `no_longer_detected`), so acknowledging a known difference is durable;
-  a new change in source has a new fingerprint and is a new finding.
+  terminal; 409 when already resolved). An acknowledgement covers **one episode**: the same
+  fingerprint is not raised again while the discrepancy lasts, and the first run that evaluates
+  the subject clean sets `acknowledgement_lapsed_at` (the only change a resolved finding accepts),
+  so a later recurrence is raised as a new finding. A new change in source has a new fingerprint
+  and is a new finding at once.
 - A new `api_spec_drift` finding marks the interface's current `api_spec` knowledge items stale
   (`KnowledgeIngestService.markInterfaceStale`, behind a savepoint like ingestion, audited as
   the actor). The operations summary counts open findings (`integrations.openDriftFindings`).
@@ -100,10 +111,22 @@ retired` with consumer migration); until then a version is retired when its prov
   `encoding: none` there) and maps a missing file to 404.
 - `LocalGitRepositoryService` (packages/integrations) runs the real `git` CLI (`execFile`, no
   shell, fixed environment without system/global config, 10 s timeout, bounded output) against
-  `<LOCAL_GIT_ROOT>/<owner>/<name>[.git]`. It declares capability `read` only; writing operations
-  answer 501. It never reads outside the root: owner/name/ref/path are validated (no `..`, no
-  leading `-` or `/`), and the resolved real path (symlinks followed) must be under the real
-  root.
+  `<LOCAL_GIT_ROOT>/<owner>/<name>[.git]`. It declares capability `read` (repository info and
+  single files); archives and writing operations answer 501 (nothing uses them for local
+  repositories). Names are validated (no `.`/`..` names, no `..`, no leading `-` or `/` in paths
+  or refs), and the resolved real path of the repository directory (symlinks followed) must be
+  under the real root.
+- **Trust boundary of the local adapter.** It is a development/test and operator tool, not a
+  tenant-safe provider:
+  - The repositories under `LOCAL_GIT_ROOT` are trusted. Git honours repository-local
+    configuration and `.gitattributes`; reading blobs with `cat-file` runs no filters or hooks,
+    but a hostile repository's own config is still loaded.
+  - A `.git` gitfile, `objects/info/alternates` or similar indirection can point git at objects
+    outside the root; the realpath check covers the repository directory only.
+  - The root is shared by every tenant of the deployment: any tenant allowed to register a local
+    repository can read any repository under it.
+  - Therefore the root is operator-controlled, and the feature is off in production unless an
+    operator turns it on deliberately (`ALLOW_LOCAL_GIT_REPOSITORIES=true`).
 - Repositories gain provider `local_git` (`file://` source, no connection; CHECKs). Registration
   accepts `file://<LOCAL_GIT_ROOT>/<owner>/<name>` only when `ALLOW_LOCAL_GIT_REPOSITORIES` is on
   (default on only when the raw `NODE_ENV` is `development` or `test`; off when unset or in
@@ -130,13 +153,16 @@ retired` with consumer migration); until then a version is retired when its prov
   100% detection and no false positives (current result: 10/10, precision 1.000, recall 1.000).
 - **Restricted knowledge.** The service principal's role is `service`, so restricted knowledge
   items (visible to owners/admins only, ADR-0031) are not marked stale by a scheduled run; a
-  manual run by an owner/admin marks them.
+  manual run by an owner/admin marks them. The run reports how many stayed current
+  (`drift.restrictedKnowledgeNotMarked`, via `auth.restricted_api_spec_knowledge`, a definer that
+  returns a count to the service principal only).
 - **Aged ≠ stale by itself.** A repository whose old observation can be renewed is re-verified
   and is not reported; only one that cannot be re-observed (unreachable, missing credential) is.
 - A run reads at most 50 pull requests, 50 repositories and 500 interfaces per company; larger
   companies are covered over successive runs (oldest observations first) — interfaces are taken
-  in registration order, so beyond 500 a later interface is not compared. Raising this needs
-  per-interface `last_compared_at` ordering.
+  in registration order, so beyond 500 a later interface is not compared; the run records
+  `drift.interfacesTruncated: true` when that happens. Raising this needs per-interface
+  `last_compared_at` ordering.
 - Runs execute inside the API process: long provider calls (10–30 s timeouts) occupy the loop,
   not request handling, but share the process's database pool.
 - ADR-0027 decision 4 is amended: reconciliation runs on demand **and** on a schedule.

@@ -142,6 +142,8 @@ CREATE TABLE drift_findings (
   resolved_by uuid,
   resolution text CHECK (resolution IN ('resolved','no_longer_detected')),
   resolution_reason text CHECK (length(resolution_reason) BETWEEN 1 AND 1000),
+  -- A person's acknowledgement covers one episode: set when the subject is next seen clean.
+  acknowledgement_lapsed_at timestamptz,
   version integer NOT NULL DEFAULT 1 CHECK (version > 0),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
@@ -152,14 +154,16 @@ CREATE TABLE drift_findings (
   CHECK ((resolved_at IS NULL) = (resolved_by IS NULL)
          AND (resolved_at IS NULL) = (resolution IS NULL)
          AND (resolved_at IS NULL) = (resolution_reason IS NULL)),
-  CHECK (last_seen_at >= detected_at)
+  CHECK (last_seen_at >= detected_at),
+  CHECK (acknowledgement_lapsed_at IS NULL OR resolution = 'resolved')
 );
 -- One open finding per discrepancy subject. A discrepancy a person resolved (same fingerprint)
--- is not raised again; one that went away by itself (no_longer_detected) may come back.
+-- is not raised again while that episode lasts; once the subject is seen clean the
+-- acknowledgement lapses, and a recurrence (or one that went away by itself) is raised again.
 CREATE UNIQUE INDEX drift_findings_open_idx ON drift_findings (tenant_id, company_id, kind, subject_id)
   WHERE resolved_at IS NULL;
 CREATE UNIQUE INDEX drift_findings_fingerprint_idx ON drift_findings (tenant_id, company_id, kind, subject_id, fingerprint)
-  WHERE resolution IS DISTINCT FROM 'no_longer_detected';
+  WHERE resolution IS DISTINCT FROM 'no_longer_detected' AND acknowledgement_lapsed_at IS NULL;
 CREATE INDEX drift_findings_company_idx ON drift_findings (tenant_id, company_id, detected_at DESC);
 
 CREATE FUNCTION drift_finding_guard() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -171,7 +175,19 @@ BEGIN
     RAISE EXCEPTION 'a drift finding keeps its subject and detection' USING ERRCODE = 'check_violation';
   END IF;
   IF OLD.resolved_at IS NOT NULL THEN
+    -- The only change to a resolved finding: its acknowledgement lapses, once.
+    IF OLD.resolution = 'resolved' AND OLD.acknowledgement_lapsed_at IS NULL
+       AND NEW.acknowledgement_lapsed_at IS NOT NULL
+       AND (NEW.details, NEW.last_seen_at, NEW.resolved_at, NEW.resolved_by, NEW.resolution, NEW.resolution_reason)
+           IS NOT DISTINCT FROM (OLD.details, OLD.last_seen_at, OLD.resolved_at, OLD.resolved_by, OLD.resolution, OLD.resolution_reason) THEN
+      NEW.version := OLD.version;
+      NEW.updated_at := now();
+      RETURN NEW;
+    END IF;
     RAISE EXCEPTION 'a resolved drift finding cannot change' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.acknowledgement_lapsed_at IS NOT NULL THEN
+    RAISE EXCEPTION 'only a resolved finding''s acknowledgement can lapse' USING ERRCODE = 'check_violation';
   END IF;
   -- Only resolution is a new version (If-Match); a run seeing the finding again is not.
   NEW.version := CASE WHEN NEW.resolved_at IS DISTINCT FROM OLD.resolved_at THEN OLD.version + 1 ELSE OLD.version END;
@@ -230,18 +246,73 @@ CREATE POLICY reconciliation_runs_runtime ON reconciliation_runs FOR ALL TO app_
   USING (tenant_id = auth.current_tenant_id() AND (SELECT auth.is_active_member()))
   WITH CHECK (tenant_id = auth.current_tenant_id() AND (SELECT auth.is_active_member())
               AND actor_id = auth.current_user_id() AND actor_type = (SELECT auth.current_user_kind()));
-CREATE POLICY drift_findings_runtime ON drift_findings FOR ALL TO app_runtime
+-- Detection and resolution name the actor in context; lapsing an acknowledgement (the only change
+-- to a resolved row, enforced by the guard) keeps the original resolver.
+CREATE POLICY drift_findings_read ON drift_findings FOR SELECT TO app_runtime
+  USING (tenant_id = auth.current_tenant_id() AND (SELECT auth.is_active_member()));
+CREATE POLICY drift_findings_insert ON drift_findings FOR INSERT TO app_runtime
+  WITH CHECK (tenant_id = auth.current_tenant_id() AND (SELECT auth.is_active_member())
+              AND detected_by = auth.current_user_id() AND resolved_by IS NULL);
+CREATE POLICY drift_findings_update ON drift_findings FOR UPDATE TO app_runtime
   USING (tenant_id = auth.current_tenant_id() AND (SELECT auth.is_active_member()))
-  WITH CHECK (tenant_id = auth.current_tenant_id() AND (SELECT auth.is_active_member()));
+  WITH CHECK (tenant_id = auth.current_tenant_id() AND (SELECT auth.is_active_member())
+              AND (resolved_by IS NULL OR resolved_by = auth.current_user_id()
+                   OR acknowledgement_lapsed_at IS NOT NULL));
 
 REVOKE ALL ON reconciliation_schedules, reconciliation_runs, drift_findings FROM PUBLIC, app_runtime, aicos_worker;
 GRANT SELECT, INSERT, UPDATE (interval_minutes, enabled, updated_by, next_run_at, last_run_at, claim_token, claimed_until)
   ON reconciliation_schedules TO app_runtime;
 GRANT SELECT, INSERT ON reconciliation_runs TO app_runtime;
-GRANT SELECT, INSERT, UPDATE (details, last_seen_at, resolved_at, resolved_by, resolution, resolution_reason)
-  ON drift_findings TO app_runtime;
+GRANT SELECT, INSERT, UPDATE (details, last_seen_at, resolved_at, resolved_by, resolution, resolution_reason,
+  acknowledgement_lapsed_at) ON drift_findings TO app_runtime;
 
 REVOKE ALL ON FUNCTION auth.claim_reconciliation_schedules(integer, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION auth.claim_reconciliation_schedules(integer, integer) TO app_runtime;
+
+-- ------------------------------------------------------------------ restricted knowledge count
+-- The service principal cannot read restricted knowledge (owners/admins only, ADR-0031), so a
+-- scheduled run cannot mark it stale. This reports how many such current API-spec items an
+-- interface has, to the service principal only (a count, never content), so the run can say so.
+CREATE POLICY knowledge_items_restricted_count ON knowledge_items FOR SELECT TO aicos_owner
+  USING (current_setting('app.definer', true) = 'restricted-count');
+CREATE POLICY interface_versions_restricted_count ON interface_versions FOR SELECT TO aicos_owner
+  USING (current_setting('app.definer', true) = 'restricted-count');
+CREATE FUNCTION auth.restricted_api_spec_knowledge(p_interface uuid) RETURNS integer
+  LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE v integer;
+BEGIN
+  IF NOT coalesce(auth.is_active_member(), false) OR auth.current_user_kind() IS DISTINCT FROM 'service' THEN
+    RETURN NULL;
+  END IF;
+  PERFORM set_config('app.definer', 'restricted-count', true);
+  SELECT count(*)::int INTO v FROM public.knowledge_items k
+   WHERE k.tenant_id = auth.current_tenant_id() AND k.source_type = 'api_spec' AND k.status = 'current'
+     AND k.classification = 'restricted'
+     AND k.origin_interface_version_id IN (
+       SELECT iv.id FROM public.interface_versions iv
+        WHERE iv.tenant_id = auth.current_tenant_id() AND iv.interface_id = p_interface);
+  PERFORM set_config('app.definer', '', true);
+  RETURN v;
+END $$;
+REVOKE ALL ON FUNCTION auth.restricted_api_spec_knowledge(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION auth.restricted_api_spec_knowledge(uuid) TO app_runtime;
+
+-- ------------------------------------------------------------------ application lifecycle
+-- Forward only: planned → development → live → deprecated → retired; retired is terminal.
+CREATE FUNCTION application_lifecycle_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  v_order constant text[] := ARRAY['planned','development','live','deprecated','retired'];
+BEGIN
+  IF NEW.lifecycle_state = OLD.lifecycle_state THEN RETURN NEW; END IF;
+  IF OLD.lifecycle_state = 'retired'
+     OR array_position(v_order, NEW.lifecycle_state) < array_position(v_order, OLD.lifecycle_state) THEN
+    RAISE EXCEPTION 'illegal application lifecycle transition % > %', OLD.lifecycle_state, NEW.lifecycle_state
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER applications_lifecycle_guard BEFORE UPDATE OF lifecycle_state ON applications
+  FOR EACH ROW EXECUTE FUNCTION application_lifecycle_guard();
 `.execute(db);
 }
