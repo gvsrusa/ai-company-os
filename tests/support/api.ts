@@ -44,6 +44,7 @@ export interface ApiClient {
   get(path: string, headers?: Record<string, string>): request.Test;
   post(path: string, body?: unknown, headers?: Record<string, string>): request.Test;
   patch(path: string, body?: unknown, headers?: Record<string, string>): request.Test;
+  put(path: string, body?: unknown, headers?: Record<string, string>): request.Test;
 }
 
 function client(server: Server, token?: string): ApiClient {
@@ -56,12 +57,15 @@ function client(server: Server, token?: string): ApiClient {
     get: (p, h) => auth(request(server).get(p), h),
     post: (p, b, h) => auth(request(server).post(p), h).send(b as object),
     patch: (p, b, h) => auth(request(server).patch(p), h).send(b as object),
+    put: (p, b, h) => auth(request(server).put(p), h).send(b as object),
   };
 }
 
+export const TEST_ENVELOPE_KEY = 'test-only-envelope-key-0123456789abcdef';
+
 export async function startApi(
   db: TestDatabase,
-  opts: { tenantCreateLimit?: number } = {},
+  opts: { tenantCreateLimit?: number; taskQueue?: string } = {},
 ): Promise<TestApi> {
   const env = loadEnv({
     NODE_ENV: 'test',
@@ -73,6 +77,8 @@ export async function startApi(
     CURSOR_HMAC_KEY: 'test-only-cursor-key-0123456789abcdef',
     LOG_LEVEL: 'silent',
     TENANT_CREATE_LIMIT_PER_MIN: String(opts.tenantCreateLimit ?? 100),
+    WORKER_ENVELOPE_KEY: TEST_ENVELOPE_KEY,
+    TEMPORAL_TASK_QUEUE: opts.taskQueue ?? 'agent-runs-unused-in-test',
   });
   const deps = { ...defaultDeps(env), log: createLogger(env) };
   const app = await createApp(deps);
@@ -86,6 +92,7 @@ export async function startApi(
     async close() {
       await app.close();
       await deps.db.destroy();
+      await deps.temporal.connection.close();
     },
   };
 }

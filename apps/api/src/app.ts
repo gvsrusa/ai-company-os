@@ -8,7 +8,7 @@ import { pino, type Logger } from 'pino';
 import { pinoHttp } from 'pino-http';
 import { createDb, type DB as Schema } from '@aicos/database';
 import type { Env } from './config/env.js';
-import { CURSORS, DB, ENV, LOGGER, TENANT_CREATE_LIMITER, VERIFIER } from './tokens.js';
+import { CURSORS, DB, ENV, LOGGER, TEMPORAL, TENANT_CREATE_LIMITER, VERIFIER } from './tokens.js';
 import { correlationMiddleware } from './common/correlation.js';
 import { ProblemFilter } from './common/problem.filter.js';
 import { CursorCodec } from './common/cursor.js';
@@ -26,12 +26,16 @@ import { ProjectsService } from './projects/projects.service.js';
 import { HealthController } from './health/health.controller.js';
 import { CatalogController } from './catalog/catalog.controller.js';
 import { CatalogService } from './catalog/catalog.service.js';
+import { RuntimeController } from './runtime/runtime.controller.js';
+import { RuntimeService } from './runtime/runtime.service.js';
+import { Client, Connection } from '@temporalio/client';
 
 export interface AppDeps {
   env: Env;
   db: Kysely<Schema>;
   verify: TokenVerifier;
   log: Logger;
+  temporal: Client;
 }
 
 export function createLogger(env: Pick<Env, 'LOG_LEVEL'>): Logger {
@@ -63,6 +67,11 @@ export function defaultDeps(env: Env): AppDeps {
       keys: remoteKeys(env.OIDC_JWKS_URL),
     }),
     log: createLogger(env),
+    // Lazy: the API starts and serves non-runtime routes even while Temporal is unavailable.
+    temporal: new Client({
+      connection: Connection.lazy({ address: env.TEMPORAL_ADDRESS }),
+      namespace: env.TEMPORAL_NAMESPACE,
+    }),
   };
 }
 
@@ -75,6 +84,7 @@ function appModule(deps: AppDeps) {
       CompaniesController,
       ProjectsController,
       CatalogController,
+      RuntimeController,
     ],
     providers: [
       { provide: ENV, useValue: deps.env },
@@ -89,6 +99,8 @@ function appModule(deps: AppDeps) {
       CompaniesService,
       ProjectsService,
       CatalogService,
+      RuntimeService,
+      { provide: TEMPORAL, useValue: deps.temporal },
       // Order matters: authenticate, then resolve tenant + authorize.
       { provide: APP_GUARD, useClass: AuthGuard },
       { provide: APP_GUARD, useClass: TenantGuard },

@@ -25,5 +25,13 @@ export default async function setup(): Promise<() => Promise<void>> {
   );
   if (!(res instanceof Response) || !res.ok)
     throw new Error('Keycloak unavailable. Run `pnpm infra:up` first.');
+  const { Connection } = await import('@temporalio/client');
+  const conn = await Connection.connect({
+    address: process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
+    connectTimeout: 3000,
+  }).catch((e: unknown) => {
+    throw new Error('Temporal unavailable. Run `pnpm infra:up` first.', { cause: e });
+  });
+  await conn.close();
   return async () => undefined;
 }

@@ -1,0 +1,105 @@
+import {
+  ModelError,
+  type ChatMessage,
+  type ModelAdapter,
+  type ModelRequest,
+  type ModelResponse,
+  type ToolCall,
+} from './model.js';
+
+interface OllamaChatResponse {
+  message?: {
+    content?: string;
+    tool_calls?: { id?: string; function?: { name?: string; arguments?: unknown } }[];
+  };
+  prompt_eval_count?: number;
+  eval_count?: number;
+  total_duration?: number;
+}
+
+const toOllama = (m: ChatMessage) => {
+  switch (m.role) {
+    case 'tool':
+      return { role: 'tool', content: m.content, tool_name: m.name };
+    case 'assistant':
+      return {
+        role: 'assistant',
+        content: m.content,
+        ...(m.toolCalls?.length
+          ? {
+              tool_calls: m.toolCalls.map((c) => ({
+                function: { name: c.name, arguments: c.arguments },
+              })),
+            }
+          : {}),
+      };
+    default:
+      return { role: m.role, content: m.content };
+  }
+};
+
+/** Removes reasoning blocks some open-weight models emit even when thinking is disabled. */
+export function stripReasoning(text: string): string {
+  return text
+    .replace(/<think>[\s\S]*?<\/think>/g, '')
+    .replace(/^[\s\S]*<\/think>/, '')
+    .trim();
+}
+
+/**
+ * Local open-weight inference through Ollama's /api/chat (no data leaves the host).
+ * Deterministic sampling (temperature 0, fixed seed) for reproducible runs.
+ */
+export class OllamaAdapter implements ModelAdapter {
+  readonly id = 'ollama-chat@1';
+  readonly provider = 'ollama';
+
+  constructor(
+    readonly model: string,
+    private readonly baseUrl: string,
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {}
+
+  async chat(req: ModelRequest): Promise<ModelResponse> {
+    let res: Response;
+    try {
+      res = await this.fetchImpl(new URL('/api/chat', this.baseUrl), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: this.model,
+          stream: false,
+          think: false,
+          options: { temperature: 0, seed: 7 },
+          messages: req.messages.map(toOllama),
+          tools: req.tools.map((t) => ({ type: 'function', function: t })),
+        }),
+        signal: req.signal
+          ? AbortSignal.any([AbortSignal.timeout(req.timeoutMs), req.signal])
+          : AbortSignal.timeout(req.timeoutMs),
+      });
+    } catch (e) {
+      throw new ModelError(`model endpoint unreachable: ${(e as Error).name}`, true);
+    }
+    if (!res.ok) {
+      const transient = res.status >= 500 || res.status === 429;
+      throw new ModelError(`model endpoint returned ${res.status}`, transient);
+    }
+    const body = (await res.json()) as OllamaChatResponse;
+    const calls: ToolCall[] = (body.message?.tool_calls ?? []).map((c, i) => ({
+      id: c.id ?? `call_${i}`,
+      name: typeof c.function?.name === 'string' ? c.function.name : '',
+      arguments:
+        c.function?.arguments && typeof c.function.arguments === 'object'
+          ? (c.function.arguments as Record<string, unknown>)
+          : {},
+    }));
+    return {
+      content: stripReasoning(body.message?.content ?? ''),
+      toolCalls: calls,
+      promptTokens: body.prompt_eval_count ?? 0,
+      completionTokens: body.eval_count ?? 0,
+      durationMs: Math.round((body.total_duration ?? 0) / 1e6),
+    };
+  }
+}

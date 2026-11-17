@@ -7,6 +7,7 @@ const valid = {
   OIDC_AUDIENCE: 'aicos-api',
   OIDC_JWKS_URL: 'http://localhost:8080/realms/aicos/protocol/openid-connect/certs',
   CURSOR_HMAC_KEY: 'k'.repeat(32),
+  WORKER_ENVELOPE_KEY: 'w'.repeat(32),
 };
 
 describe('loadEnv (M1-05)', () => {

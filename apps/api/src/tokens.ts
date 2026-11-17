@@ -5,3 +5,4 @@ export const VERIFIER = Symbol('VERIFIER');
 export const LOGGER = Symbol('LOGGER');
 export const TENANT_CREATE_LIMITER = Symbol('TENANT_CREATE_LIMITER');
 export const CURSORS = Symbol('CURSORS');
+export const TEMPORAL = Symbol('TEMPORAL');

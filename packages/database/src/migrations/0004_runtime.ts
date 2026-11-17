@@ -241,7 +241,7 @@ END $$;
 GRANT USAGE ON SCHEMA public, auth TO aicos_worker;
 GRANT EXECUTE ON FUNCTION auth.current_tenant_id(), auth.current_run_id() TO aicos_worker;
 GRANT SELECT ON agents, execution_policies, projects, applications, interfaces, interface_versions, data_assets TO aicos_worker;
-GRANT SELECT, UPDATE (state, outcome, usage, output, failure_reason, started_at, ended_at) ON agent_runs TO aicos_worker;
+GRANT SELECT, UPDATE (state, outcome, usage, output, failure_reason, started_at, ended_at, adapter_id) ON agent_runs TO aicos_worker;
 GRANT SELECT, UPDATE (state) ON tasks TO aicos_worker;
 GRANT SELECT, INSERT ON run_events TO aicos_worker;
 GRANT INSERT ON task_transitions, audit_events, outbox_events TO aicos_worker;

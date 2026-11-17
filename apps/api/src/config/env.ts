@@ -14,6 +14,11 @@ const EnvSchema = z.object({
   OIDC_JWKS_URL: url,
   /** Integrity key for pagination cursors; at least 32 bytes. */
   CURSOR_HMAC_KEY: z.string().min(32, 'must be at least 32 characters'),
+  TEMPORAL_ADDRESS: z.string().min(1).default('127.0.0.1:7233'),
+  TEMPORAL_NAMESPACE: z.string().min(1).default('aicos'),
+  TEMPORAL_TASK_QUEUE: z.string().min(1).default('agent-runs'),
+  /** Signs work envelopes for the worker (ADR-0023); must match the worker's key. */
+  WORKER_ENVELOPE_KEY: z.string().min(32, 'must be at least 32 characters'),
   /** Self-serve tenant creations allowed per user per minute (abuse control). */
   TENANT_CREATE_LIMIT_PER_MIN: z.coerce.number().int().min(1).max(1000).default(10),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),

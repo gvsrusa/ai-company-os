@@ -8,6 +8,21 @@ import { Tenant, TenantCreate } from './tenants.js';
 import { Company, CompanyCreate, CompanyPage, CompanyUpdate } from './companies.js';
 import { Project, ProjectCreate, ProjectPage } from './projects.js';
 import {
+  Agent,
+  AgentCreate,
+  AgentList,
+  AgentRun,
+  ExecutionPolicy,
+  ExecutionPolicyUpdate,
+  RunEventList,
+  RunStart,
+  Task,
+  TaskCreate,
+  TaskDetail,
+  TaskPage,
+  TaskTransitionRequest,
+} from './runtime.js';
+import {
   ApplicationCreate,
   ApplicationDetail,
   ApplicationPage,
@@ -83,6 +98,19 @@ export const API_ROUTES = [
   ['post', '/v1/interfaces/:interfaceId/versions'],
   ['get', '/v1/interface-versions/:versionId'],
   ['get', '/v1/companies/:companyId/catalog/search'],
+  ['post', '/v1/companies/:companyId/agents'],
+  ['get', '/v1/companies/:companyId/agents'],
+  ['get', '/v1/agents/:agentId'],
+  ['get', '/v1/companies/:companyId/execution-policy'],
+  ['put', '/v1/companies/:companyId/execution-policy'],
+  ['post', '/v1/projects/:projectId/tasks'],
+  ['get', '/v1/projects/:projectId/tasks'],
+  ['get', '/v1/tasks/:taskId'],
+  ['post', '/v1/tasks/:taskId/transitions'],
+  ['post', '/v1/tasks/:taskId/runs'],
+  ['get', '/v1/agent-runs/:runId'],
+  ['get', '/v1/agent-runs/:runId/events'],
+  ['post', '/v1/agent-runs/:runId/cancel'],
 ] as const;
 
 /** Catalog operations share one shape: X-Tenant-Id, optional idempotency, standard errors. */
@@ -248,6 +276,81 @@ export function buildOpenApi(): OpenApiDocument {
           CatalogSearchResult,
           z.object({ q: z.string().min(2).max(100) }),
         ),
+      },
+      '/v1/companies/{companyId}/agents': {
+        post: tenantCreate({ companyId: Uuid }, AgentCreate, Agent),
+        get: tenantGet({ companyId: Uuid }, AgentList),
+      },
+      '/v1/agents/{agentId}': { get: tenantGet({ agentId: Uuid }, Agent) },
+      '/v1/companies/{companyId}/execution-policy': {
+        get: tenantGet({ companyId: Uuid }, ExecutionPolicy),
+        put: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(ExecutionPolicyUpdate),
+          responses: {
+            '200': { description: 'Saved', ...json(ExecutionPolicy) },
+            ...errors,
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/projects/{projectId}/tasks': {
+        post: tenantCreate({ projectId: Uuid }, TaskCreate, Task),
+        get: tenantGet({ projectId: Uuid }, TaskPage, ListQuery),
+      },
+      '/v1/tasks/{taskId}': { get: tenantGet({ taskId: Uuid }, TaskDetail) },
+      '/v1/tasks/{taskId}/transitions': {
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(TaskTransitionRequest),
+          responses: {
+            '200': { description: 'Transitioned', ...json(Task) },
+            ...errors,
+            '409': problem('Transition not allowed'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/tasks/{taskId}/runs': {
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(RunStart),
+          responses: {
+            '202': { description: 'Run queued and dispatched', ...json(AgentRun) },
+            ...errors,
+            '409': problem('Task not ready, run in progress, agent inactive or route not allowed'),
+            '503': problem('Execution service unavailable; run not started'),
+          },
+        }),
+      },
+      '/v1/agent-runs/{runId}': { get: tenantGet({ runId: Uuid }, AgentRun) },
+      '/v1/agent-runs/{runId}/events': {
+        get: tenantGet(
+          { runId: Uuid },
+          RunEventList,
+          z.object({ after: z.number().int().optional() }),
+        ),
+      },
+      '/v1/agent-runs/{runId}/cancel': {
+        post: op({
+          requestParams: { path: z.object({ runId: Uuid }), header: tenantHeader },
+          responses: {
+            '202': { description: 'Cancellation requested', ...json(AgentRun) },
+            ...errors,
+            '409': problem('Run already ended'),
+          },
+        }),
       },
       '/health/live': {
         get: {

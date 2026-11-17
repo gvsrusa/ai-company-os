@@ -52,3 +52,26 @@ export async function enterTenant(trx: Transaction<DB>, tenantId: string): Promi
   assertUuid('tenantId', tenantId);
   await sql`SELECT set_config('app.tenant_id', ${tenantId}, true)`.execute(trx);
 }
+
+export interface RunScope {
+  tenantId: string;
+  runId: string;
+}
+
+/**
+ * Worker transaction bound to one run (ADR-0023). Use only with the `aicos_worker` role and only
+ * after the work envelope has been verified; RLS then limits the worker to that run.
+ */
+export async function withRunTx<T>(
+  db: Kysely<DB>,
+  scope: RunScope,
+  fn: (trx: Transaction<DB>) => Promise<T>,
+): Promise<T> {
+  assertUuid('tenantId', scope.tenantId);
+  assertUuid('runId', scope.runId);
+  return db.transaction().execute(async (trx) => {
+    await sql`SELECT set_config('app.tenant_id', ${scope.tenantId}, true),
+                     set_config('app.run_id', ${scope.runId}, true)`.execute(trx);
+    return fn(trx);
+  });
+}

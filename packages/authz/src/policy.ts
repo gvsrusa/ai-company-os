@@ -9,14 +9,21 @@ export const ACTIONS = [
   'project.read',
   'catalog.read',
   'catalog.write',
+  'agent.manage',
+  'policy.manage',
+  'task.write',
+  'task.review',
+  'run.start',
+  'run.read',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
 /**
- * M1 role matrix. Deny by default: anything not listed is refused.
- * owner/admin: full M1 surface. member: read + create projects. auditor: read-only.
- * Job titles grant nothing (SAD §5.2); only tenant membership role is evaluated here,
- * after the caller's active membership has been verified server-side.
+ * Role matrix. Deny by default: anything not listed is refused.
+ * owner/admin: everything, including agent identities and the execution policy.
+ * member: read, register catalog entries, create/review tasks and start runs.
+ * auditor: read-only.
+ * Job titles grant nothing (SAD §5.2); only the verified tenant membership role is evaluated.
  */
 const MATRIX: Readonly<Record<Role, ReadonlySet<Action>>> = {
   owner: new Set(ACTIONS),
@@ -28,8 +35,18 @@ const MATRIX: Readonly<Record<Role, ReadonlySet<Action>>> = {
     'project.create',
     'catalog.read',
     'catalog.write',
+    'task.write',
+    'task.review',
+    'run.start',
+    'run.read',
   ]),
-  auditor: new Set<Action>(['tenant.read', 'company.read', 'project.read', 'catalog.read']),
+  auditor: new Set<Action>([
+    'tenant.read',
+    'company.read',
+    'project.read',
+    'catalog.read',
+    'run.read',
+  ]),
 };
 
 export function can(role: Role, action: Action): boolean {

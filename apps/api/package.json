@@ -10,6 +10,7 @@
     "start": "node --env-file-if-exists=../../.env dist/main.js"
   },
   "dependencies": {
+    "@aicos/agent-runtime": "workspace:*",
     "@aicos/application-catalog": "workspace:*",
     "@aicos/authz": "workspace:*",
     "@aicos/contracts": "workspace:*",
@@ -18,6 +19,7 @@
     "@nestjs/common": "12.3.2",
     "@nestjs/core": "12.3.2",
     "@nestjs/platform-express": "12.3.2",
+    "@temporalio/client": "1.25.0",
     "express": "5.3.0",
     "jose": "6.2.15",
     "kysely": "0.29.8",
