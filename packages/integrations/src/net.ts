@@ -37,14 +37,17 @@ for (const [net, prefix] of [
 ] as const)
   PRIVATE.addSubnet(net, prefix, 'ipv4');
 for (const [net, prefix] of [
-  ['::', 128],
+  // ::/96 IPv4-compatible (deprecated) addresses; ::1 is classified as loopback first.
+  ['::', 96],
   ['64:ff9b::', 96],
+  ['64:ff9b:1::', 48],
   ['100::', 64],
   ['2001::', 23],
   ['2001:db8::', 32],
   ['2002::', 16],
   ['fc00::', 7],
   ['fe80::', 10],
+  ['fec0::', 10],
   ['ff00::', 8],
 ] as const)
   PRIVATE.addSubnet(net, prefix, 'ipv6');
@@ -110,30 +113,42 @@ function admits(cls: AddressClass, policy: NetPolicy): boolean {
 /** Throws NetworkRefused unless the policy admits the address. */
 export function assertAddressAllowed(address: string, policy: NetPolicy): void {
   const cls = classifyAddress(address);
+  // The message names the class only: resolved addresses are not disclosed to callers.
   if (!admits(cls, policy))
-    throw new NetworkRefused(`${cls} address ${address} is not reachable from integrations`);
+    throw new NetworkRefused(`the target is a ${cls} address, which integrations may not reach`);
 }
 
-/** Resolves a host and checks every address it resolves to (any refused address refuses all). */
-export async function resolveAllowed(host: string, policy: NetPolicy): Promise<LookupAddress[]> {
-  const bare = host.replace(/^\[|\]$/g, '');
-  if (isIP(bare)) {
-    assertAddressAllowed(bare, policy);
-    return [{ address: bare, family: isIP(bare) }];
-  }
-  const addresses = await new Promise<LookupAddress[]>((resolve, reject) =>
-    dnsLookup(bare, { all: true }, (err, list) =>
-      err ? reject(new OutboundError(`could not resolve ${bare}`, true)) : resolve(list),
+/** Resolves a host name to all of its addresses (injectable for tests). */
+export type Resolver = (host: string) => Promise<LookupAddress[]>;
+const dnsResolve: Resolver = (host) =>
+  new Promise<LookupAddress[]>((resolve, reject) =>
+    dnsLookup(host, { all: true }, (err, list) =>
+      err ? reject(new OutboundError('could not resolve the target host', true)) : resolve(list),
     ),
   );
-  if (addresses.length === 0) throw new OutboundError(`could not resolve ${bare}`, true);
+
+/** Resolves a host and checks every address it resolves to (any refused address refuses all). */
+export async function resolveAllowed(
+  host: string,
+  policy: NetPolicy,
+  opts: { plainHttp?: boolean; resolver?: Resolver } = {},
+): Promise<LookupAddress[]> {
+  const bare = host.replace(/^\[|\]$/g, '');
+  const addresses = isIP(bare)
+    ? [{ address: bare, family: isIP(bare) }]
+    : await (opts.resolver ?? dnsResolve)(bare);
+  if (addresses.length === 0) throw new OutboundError('could not resolve the target host', true);
   for (const a of addresses) assertAddressAllowed(a.address, policy);
+  // Plain http only to non-public addresses the policy admits (a local or private service),
+  // decided on the same resolution the socket connects with.
+  if (opts.plainHttp && addresses.some((a) => classifyAddress(a.address) === 'public'))
+    throw new NetworkRefused('public targets must use https');
   return addresses;
 }
 
-function guardedLookup(policy: NetPolicy): LookupFunction {
+function guardedLookup(policy: NetPolicy, plainHttp: boolean, resolver?: Resolver): LookupFunction {
   return (hostname, options, callback) => {
-    resolveAllowed(hostname, policy).then(
+    resolveAllowed(hostname, policy, { plainHttp, ...(resolver ? { resolver } : {}) }).then(
       (list) => {
         const [first] = list;
         if (options.all) callback(null, list);
@@ -162,6 +177,8 @@ export interface GuardedRequest {
   maxBytes?: number;
   /** `error` rejects an oversized response; `truncate` returns the first maxBytes. */
   overflow?: 'error' | 'truncate';
+  /** Host resolution (tests); default: the system resolver. */
+  resolver?: Resolver;
 }
 
 /**
@@ -179,14 +196,10 @@ export async function guardedRequest(req: GuardedRequest): Promise<GuardedRespon
     throw new NetworkRefused('only http and https targets are supported');
   if (u.username || u.password) throw new NetworkRefused('credentials in URLs are not allowed');
   const host = u.hostname.replace(/^\[|\]$/g, '');
-  // Literal addresses are checked here (no lookup happens for them); names inside the lookup.
-  if (isIP(host)) assertAddressAllowed(host, req.policy);
-  // Plain http only to a non-public address the policy admits (a local or private service).
-  if (u.protocol === 'http:') {
-    const addrs = await resolveAllowed(host, req.policy);
-    if (addrs.every((a) => classifyAddress(a.address) === 'public'))
-      throw new NetworkRefused('public targets must use https');
-  }
+  const plainHttp = u.protocol === 'http:';
+  // Literal addresses are checked here (no lookup happens for them); names inside the socket's
+  // own lookup, which also decides the plain-http allowance on that same resolution.
+  if (isIP(host)) await resolveAllowed(host, req.policy, { plainHttp });
   const timeoutMs = req.timeoutMs ?? INTEGRATION_TIMEOUT_MS;
   const maxBytes = req.maxBytes ?? INTEGRATION_RESPONSE_CAP_BYTES;
   const mod = u.protocol === 'https:' ? https : http;
@@ -200,7 +213,7 @@ export async function guardedRequest(req: GuardedRequest): Promise<GuardedRespon
           ...(req.headers ?? {}),
           ...(body ? { 'content-length': String(body.length) } : {}),
         },
-        lookup: guardedLookup(req.policy),
+        lookup: guardedLookup(req.policy, plainHttp, req.resolver),
         agent: false,
         timeout: timeoutMs,
       },

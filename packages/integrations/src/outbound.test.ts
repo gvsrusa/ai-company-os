@@ -6,7 +6,7 @@ import { classifyAddress, guardedRequest, NetworkRefused, OutboundError } from '
 import { ScopeRefused, scopedHttpRequest, scopedUrl } from './http.js';
 import { McpClient, McpError, parseRpcResponse } from './mcp.js';
 import { signEvent, verifyEventSignature } from './events.js';
-import { toCsv } from './postgres-readonly.js';
+import { postgresClientConfig, QueryRefused, toCsv } from './postgres-readonly.js';
 
 const OPEN = { allowLoopback: true, allowPrivate: false };
 const CLOSED = { allowLoopback: false, allowPrivate: false };
@@ -30,6 +30,10 @@ describe('address classification', () => {
     ['8.8.8.8', 'public'],
     ['2606:4700:4700::1111', 'public'],
     ['not an ip', 'private'],
+    ['::a00:1', 'private'],
+    ['::7f00:1', 'private'],
+    ['64:ff9b:1::a', 'private'],
+    ['fec0::1', 'private'],
   ])('%s is %s', (ip, cls) => expect(classifyAddress(ip)).toBe(cls));
 });
 
@@ -122,6 +126,52 @@ describe('guardedRequest', () => {
   });
 });
 
+describe('resolution and plain http (one decision per connect)', () => {
+  it('decides the plain-http allowance on the same resolution the socket connects with', async () => {
+    let calls = 0;
+    // Rebinding: loopback first, a public address afterwards. Only the first answer is used.
+    const resolver = async () => {
+      calls += 1;
+      return calls === 1
+        ? [{ address: '127.0.0.1', family: 4 }]
+        : [{ address: '93.184.216.34', family: 4 }];
+    };
+    const port = new URL(base).port;
+    const r = await guardedRequest({
+      url: `http://rebind.test:${port}/x`,
+      method: 'GET',
+      policy: OPEN,
+      resolver,
+    });
+    expect(r.status).toBe(200);
+    expect(calls).toBe(1);
+  });
+
+  it('refuses plain http to a name that resolves to a public address, resolving once', async () => {
+    let calls = 0;
+    const resolver = async () => {
+      calls += 1;
+      return [{ address: '93.184.216.34', family: 4 }];
+    };
+    await expect(
+      guardedRequest({ url: 'http://public.test/x', method: 'GET', policy: OPEN, resolver }),
+    ).rejects.toThrow('public targets must use https');
+    expect(calls).toBe(1);
+  });
+
+  it('does not disclose resolved addresses in refusals', async () => {
+    const e = await guardedRequest({
+      url: 'http://inside.test/x',
+      method: 'GET',
+      policy: CLOSED,
+      resolver: async () => [{ address: '10.9.8.7', family: 4 }],
+    }).catch((x: unknown) => x as Error);
+    expect(e).toBeInstanceOf(NetworkRefused);
+    expect((e as Error).message).not.toContain('10.9.8.7');
+    expect((e as Error).message).toMatch(/private address/);
+  });
+});
+
 describe('scoped REST', () => {
   const config = () => ({ baseUrl: `${base}/api`, allowedPaths: ['/v1/orders/*', '/v1/items/**'] });
 
@@ -143,6 +193,32 @@ describe('scoped REST', () => {
     expect(() => scopedUrl(config(), { method: 'TRACE' as never, path: '/v1/orders/1' })).toThrow(
       ScopeRefused,
     );
+  });
+
+  it('refuses paths that URL parsing would rewrite (backslash, encodings, whitespace) and never sends them', async () => {
+    const before = seen.length;
+    for (const path of [
+      '/v1/orders/x\\..\\..\\admin',
+      '/v1/orders/.\t./admin',
+      '/v1/orders/%5C..%5Cadmin',
+      '/v1/orders/%5c',
+      '/v1/orders/a\tb',
+      '/v1/orders/a\nb',
+      '/v1/orders/a b',
+      '/v1/orders/%00',
+      '/v1/orders/%252e%252e',
+    ]) {
+      expect(() => scopedUrl(config(), { method: 'GET', path }), path).toThrow(ScopeRefused);
+      await expect(
+        scopedHttpRequest({
+          config: config(),
+          call: { method: 'GET', path },
+          token: null,
+          policy: OPEN,
+        }),
+      ).rejects.toThrow(ScopeRefused);
+    }
+    expect(seen.length).toBe(before);
   });
 
   it('sends the bearer credential and JSON body, and hashes the response', async () => {
@@ -260,5 +336,22 @@ describe('CSV', () => {
         ],
       ),
     ).toBe('a,b\r\n"x,y",\'=1+1\r\n,"{""k"":1}"\r\n');
+  });
+});
+
+describe('postgres connection config', () => {
+  it('requires TLS except for a loopback database', () => {
+    const url = (q: string) => `postgres://ro:pw@db.internal:5432/app${q}`;
+    expect(postgresClientConfig(url(''), '127.0.0.1').ssl).toBe(false);
+    expect(postgresClientConfig(url(''), '10.1.2.3').ssl).toMatchObject({
+      rejectUnauthorized: true,
+      servername: 'db.internal',
+    });
+    expect(postgresClientConfig(url('?sslmode=require'), '8.8.8.8').ssl).toMatchObject({
+      rejectUnauthorized: true,
+    });
+    expect(() => postgresClientConfig(url('?sslmode=disable'), '10.1.2.3')).toThrow(QueryRefused);
+    expect(() => postgresClientConfig(url('?sslmode=disable'), '8.8.8.8')).toThrow(QueryRefused);
+    expect(postgresClientConfig(url('?sslmode=disable'), '127.0.0.1').ssl).toBe(false);
   });
 });

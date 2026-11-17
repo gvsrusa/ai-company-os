@@ -48,6 +48,12 @@ export function loadWorkerEnv(source: Record<string, string | undefined> = proce
       'Invalid worker configuration: WORKER_DATABASE_URL must use the aicos_worker role',
     );
   }
+  // Production (or an unset NODE_ENV) must relay events: a silent outbox backlog is a failure.
+  const prodLike = !source.NODE_ENV || source.NODE_ENV === 'production';
+  if (!r.data.RELAY_DATABASE_URL && prodLike)
+    throw new Error(
+      'Invalid worker configuration: RELAY_DATABASE_URL (app_runtime) is required when NODE_ENV is production or unset',
+    );
   if (
     r.data.RELAY_DATABASE_URL &&
     (r.data.RELAY_DATABASE_URL.includes('aicos_owner') ||

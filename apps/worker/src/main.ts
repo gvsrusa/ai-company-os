@@ -44,7 +44,8 @@ const relay = relayDb
       intervalMs: env.RELAY_INTERVAL_MS,
     }).start()
   : null;
-if (!relay) log.info('outbox relay disabled (RELAY_DATABASE_URL is not set)');
+if (!relay)
+  log.warn('outbox relay disabled (RELAY_DATABASE_URL is not set): events are not delivered');
 
 // Liveness for orchestrators and local tooling: 200 only while the worker is polling.
 const health = createServer((req, res) => {

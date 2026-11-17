@@ -249,10 +249,27 @@ describe('platform-side pool check (WORKER_POOLS_ENABLED)', () => {
     const w = {
       WORKER_DATABASE_URL: 'postgres://aicos_worker:pw@localhost:5432/aicos',
       WORKER_ENVELOPE_KEY: 'w'.repeat(32),
+      RELAY_DATABASE_URL: 'postgres://app_runtime:pw@localhost:5432/aicos',
     };
     expect(loadWorkerEnv(w).WORKER_POOLS_ENABLED).toBe(false);
     expect(loadWorkerEnv({ ...w, NODE_ENV: 'production' }).WORKER_POOLS_ENABLED).toBe(false);
     expect(loadWorkerEnv({ ...w, NODE_ENV: 'development' }).WORKER_POOLS_ENABLED).toBe(true);
     expect(loadWorkerEnv({ ...w, NODE_ENV: 'test' }).WORKER_POOLS_ENABLED).toBe(true);
+  });
+  it('requires the outbox relay connection when NODE_ENV is production or unset (ADR-0036)', () => {
+    const w = {
+      WORKER_DATABASE_URL: 'postgres://aicos_worker:pw@localhost:5432/aicos',
+      WORKER_ENVELOPE_KEY: 'w'.repeat(32),
+    };
+    expect(() => loadWorkerEnv(w)).toThrow(/RELAY_DATABASE_URL/);
+    expect(() => loadWorkerEnv({ ...w, NODE_ENV: 'production' })).toThrow(/RELAY_DATABASE_URL/);
+    expect(loadWorkerEnv({ ...w, NODE_ENV: 'development' }).RELAY_DATABASE_URL).toBeUndefined();
+    expect(() =>
+      loadWorkerEnv({
+        ...w,
+        NODE_ENV: 'production',
+        RELAY_DATABASE_URL: 'postgres://aicos_owner:pw@localhost:5432/aicos',
+      }),
+    ).toThrow(/app_runtime/);
   });
 });

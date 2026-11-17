@@ -26,6 +26,9 @@ export const INTEGRATION_TIMEOUT_MS = 10_000;
 export const DB_QUERY_ROW_CAP = 1000;
 export const DB_STATEMENT_TIMEOUT_MS = 5000;
 export const DB_QUERY_MAX_LENGTH = 2000;
+/** Result size bounds (JSON bytes of the rows): a query answer, and an approved CSV export. */
+export const DB_QUERY_MAX_BYTES = 1024 * 1024;
+export const DB_EXPORT_MAX_BYTES = 5 * 1024 * 1024;
 
 export type IntegrationToolId =
   { kind: 'http'; alias: string } | { kind: 'mcp'; alias: string; tool: string };
@@ -68,8 +71,17 @@ export function toolIdFromModelName(name: string, granted: readonly string[]): s
  */
 export const PATH_GLOB = /^\/[A-Za-z0-9._~!$&'()+,;=:@%/*-]{0,199}$/;
 
+/**
+ * Characters a request path may contain: the RFC 3986 path characters only. Excludes `\`
+ * (WHATWG URL parsing treats it as `/`), whitespace and control characters (stripped by URL
+ * parsing), so the checked path is the path the URL parser produces.
+ */
+const PATH_CHARS = /^\/[A-Za-z0-9._~!$&'()+,;=:@%/-]*$/;
+/** Percent-encodings of separators, dots, backslash, control characters and percent itself. */
+const ENCODED_UNSAFE = /%(2e|2f|5c|25|[01][0-9a-f]|7f)/i;
+
 export function pathAllowed(path: string, globs: readonly string[]): boolean {
-  if (!path.startsWith('/') || path.includes('?') || path.includes('#')) return false;
+  if (path.length > 500 || !PATH_CHARS.test(path) || ENCODED_UNSAFE.test(path)) return false;
   const segs = path.split('/').slice(1);
   // Dot segments would let a request escape its allowed prefix after normalization.
   if (segs.some((s) => s === '.' || s === '..' || /%2e/i.test(s) || /%2f/i.test(s))) return false;

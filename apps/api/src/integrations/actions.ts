@@ -3,6 +3,7 @@ import type { Transaction } from 'kysely';
 import { z } from 'zod';
 import { DataExportTarget, HttpWriteTarget, McpCallTarget, Uuid } from '@aicos/contracts';
 import {
+  DB_EXPORT_MAX_BYTES,
   DEFAULT_APPROVAL_POLICY,
   DomainError,
   readOnlyStatementProblem,
@@ -291,6 +292,7 @@ export const dataExport: ApprovalActionDef = {
         connectionString: token,
         query: t.query,
         policy: netPolicyFor(c, loopbackIntegrations),
+        maxBytes: DB_EXPORT_MAX_BYTES,
       });
       const bytes = Buffer.from(toCsv(r.columns, r.rows), 'utf8');
       if (bytes.length > 5_242_880)

@@ -58,7 +58,10 @@ resolved and **every** address classified (loopback, private/link-local/CGNAT/mu
 documentation/IPv4-mapped, public); the check runs inside the socket's own DNS lookup, so the
 connection goes to the checked address (no rebinding window). Redirects are never followed (a
 3xx is returned as is), responses are capped at 256 KB (truncate or error per caller), calls
-time out after 10 s. Plain http is accepted only to an admitted non-public address.
+time out after 10 s. Plain http is accepted only when every resolved address is an admitted
+non-public one, decided on the same resolution the socket connects with. Non-public includes
+IPv4-compatible `::/96`, NAT64 `64:ff9b::/96` and `64:ff9b:1::/48`, site-local `fec0::/10`.
+Refusals name the address class, never the resolved address.
 
 - Connections reach loopback/private addresses only when an **owner** set
   `allowPrivateNetwork` at creation **and** the deployment flag
@@ -76,8 +79,12 @@ time out after 10 s. Plain http is accepted only to an admitted non-public addre
   grants, policy and what the company's active connections offer. Model-facing names replace
   `:` by `__` (OpenAI-compatible function names); the worker maps them back against the run's
   grants only.
-- `http:<alias>`: method, path (matched against the allowed globs below the base URL; dot
-  segments and encoded slashes refused), query, body. **GET is `read`** and runs in the worker.
+- `http:<alias>`: method, path, query, body. The path may contain only RFC 3986 path
+  characters (no `\`, whitespace or control characters, which WHATWG URL parsing rewrites or
+  strips), no encoded dots, slashes, backslashes, control characters or `%`, and no dot
+  segments; it is matched against the allowed globs, the URL is built, and the path the parser
+  produced must equal the checked path and match again (fix round 1: `x\..\admin` and `.\t.`
+  bypasses). The same check applies to agent calls and to `http.write` requests by people. **GET is `read`** and runs in the worker.
   Any other method is `high`: the worker records an approval request **`http.write`** whose
   target is the exact request (method, path, query, body, resolved URL); the API executor
   performs exactly that request after approval and records the response status and digest as
@@ -93,10 +100,16 @@ time out after 10 s. Plain http is accepted only to an admitted non-public addre
 
 - `postgres` connections resolve their credential reference to a connection string in the
   process that needs it. Each query runs in `BEGIN TRANSACTION READ ONLY` with
-  `statement_timeout = 5s` and a 1000-row cap (`LIMIT 1001` around the statement). A conservative
+  `statement_timeout = 5s`, a 1000-row cap (`LIMIT 1001` around the statement) and a byte cap
+  (1 MB for query answers, 5 MB for exports): the database serializes each row as JSON with a
+  running size total and sends NULL instead of any row past the bound, so an oversized result is
+  refused without being held by the API. Result columns must have distinct names. A conservative
   allow-list (first keyword SELECT/WITH, no semicolons) is a usability guard; **the read-only
-  transaction (and a read-only database role) is the real protection**. TLS verifies the server
-  certificate unless the connection string says `sslmode=disable`.
+  transaction is the real protection**. Verify refuses superuser and BYPASSRLS roles and roles
+  with INSERT/UPDATE/DELETE/TRUNCATE on any table or view, or CREATE on a schema or the database
+  (sequence USAGE is tolerated; `nextval` fails in the READ ONLY transaction). TLS is required
+  and verified (`sslmode=require` is treated as verify-full); `sslmode=disable` is accepted only
+  for a loopback database.
 - `POST /v1/connections/:id/query` (`integration.query`: owners/admins) returns rows; the read
   is audited with the query digest and row count, never the data.
 - `POST /v1/connections/:id/exports {query, reason}` (`approval.request`) raises a
@@ -147,9 +160,33 @@ per-source secret, signature verification on the raw body, and a unique (source,
   the worker (run-time reads, relay signing).
 - With `RELAY_DATABASE_URL` unset no events are delivered and the outbox grows; this is visible
   as unpublished rows and per-subscription delivery counts.
-- The service principal can read every row of its tenant at the database level (it is an active
-  member); what it does is bounded by code paths that check `can('service', …)`. Task 9 reuses it
-  for reconciliation and automatic ingestion.
+- **Service principal breadth.** At the database level the principal is an active member, so
+  under RLS it can read, and write wherever members can, every row of its own tenant. The
+  boundary is code: only `withServiceTx` callers act as it, and they check
+  `can('service', …)`. Like every principal, its context is a transaction-local `set_config` on
+  an `app_runtime` connection. Any code holding an `app_runtime` connection can set `app.user_id`
+  to any user id, the principal included. RLS guards against a wrong tenant or user from a
+  verified caller; it does not guard against compromised API/worker code. Task 9 reuses the
+  principal for reconciliation and automatic ingestion.
+- **Relay limits.** Events are processed one at a time in claim order, across tenants, by
+  however many relay loops run. A tenant with many slow or failing subscriptions (10 s timeout
+  each) delays everyone's delivery: this is a noisy neighbour. The relay keeps the event row locked
+  (one transaction, one pooled connection) while it POSTs to the subscriptions. Upgrade path:
+  per-subscription delivery rows claimed independently (the lock is held only to record),
+  per-tenant fairness (round-robin over tenants in the claim) and concurrency limits per tenant
+  and target, then a queue (Temporal activities) if volume requires it.
+- **Company derivation and backlog.** The event's company comes from the aggregate type mapped
+  to a table name (`x` → `xs`, `y` → `ies`, `company` → itself). Aggregates whose table does not
+  follow the convention, or that are tenant-level, get no company and reach no subscription.
+  An aggregate that needs delivery must follow the convention or get an explicit mapping. On first
+  start the relay publishes the existing backlog of unpublished events without delivering it:
+  only subscriptions older than an event receive it.
+- **Export vs query.** A member may _request_ an export (`approval.request`), because nothing
+  leaves before an approver of the policy's role (default admin) approves the exact query digest.
+  A direct query (`integration.query`) returns data immediately, so it is owner/admin only.
+  Export files are served to owners and admins only.
+- **Relay required in production.** The worker refuses to start without `RELAY_DATABASE_URL`
+  when `NODE_ENV` is production or unset. Elsewhere it logs a warning.
 - Approved `http.write` / `mcp.call` / `data.export` executions run inside the approval's locked
   transaction (as `pull_request.merge` does, ADR-0033), bounded by the 10 s / 5 s timeouts.
 - Not done here: agent-facing database tool (queries are API-only), retry/replay of

@@ -36,9 +36,13 @@ export function scopedUrl(config: HttpConnectionConfig, call: ScopedCall): strin
   const u = new URL(base.origin);
   u.pathname = `${prefix}${call.path}`;
   for (const [k, v] of Object.entries(call.query ?? {})) u.searchParams.append(k, v);
-  // The URL parser must not have normalized the path out of its prefix.
-  if (!u.pathname.startsWith(`${prefix}/`) && u.pathname !== prefix)
-    throw new ScopeRefused('the path leaves the connection base URL');
+  // The URL parser must not have changed the path (normalization, stripping, encoding): the
+  // path that is sent is exactly the path that was checked, and it is checked again.
+  const sent = u.pathname.startsWith(`${prefix}/`) ? u.pathname.slice(prefix.length) : null;
+  if (sent !== call.path || !pathAllowed(sent, config.allowedPaths))
+    throw new ScopeRefused(
+      'the path changes when normalized; it is not allowed on this connection',
+    );
   return u.toString();
 }
 

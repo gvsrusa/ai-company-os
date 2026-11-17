@@ -52,6 +52,14 @@ describe('allowed path globs', () => {
     ['/v1/orders/a%2Fb', false],
     ['/v1/orders/1?x=1', false],
     ['v1/orders/1', false],
+    ['/v1/orders/x\\..\\..\\admin', false],
+    ['/v1/orders/.\t./admin', false],
+    ['/v1/orders/a\nb', false],
+    ['/v1/orders/%5C', false],
+    ['/v1/orders/%5c', false],
+    ['/v1/orders/a b', false],
+    ['/v1/orders/%252e', false],
+    ['/v1/orders/%01', false],
   ])('%s → %s', (p, ok) => expect(pathAllowed(p, globs)).toBe(ok));
 });
 

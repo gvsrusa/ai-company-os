@@ -94,6 +94,7 @@ const body = (req: IncomingMessage) =>
 
 /** Throwaway database with a read-only role for the Postgres connector. */
 const ro = {
+  writer: `aicos_rw_${randomBytes(4).toString('hex')}`,
   db: `aicos_ro_${randomBytes(4).toString('hex')}`,
   role: `aicos_ro_${randomBytes(4).toString('hex')}`,
   password: randomBytes(12).toString('hex'),
@@ -198,6 +199,7 @@ beforeAll(async () => {
   await su.connect();
   await su.query(`CREATE DATABASE ${ro.db}`);
   await su.query(`CREATE ROLE ${ro.role} LOGIN PASSWORD '${ro.password}'`);
+  await su.query(`CREATE ROLE ${ro.writer} LOGIN PASSWORD '${ro.password}'`);
   await su.end();
   const rdb = new pg.Client({ connectionString: pgUrl('postgres', ro.db) });
   await rdb.connect();
@@ -210,6 +212,9 @@ beforeAll(async () => {
   await rdb.query(`GRANT CONNECT ON DATABASE ${ro.db} TO ${ro.role}`);
   await rdb.query(`GRANT USAGE ON SCHEMA public TO ${ro.role}`);
   await rdb.query(`GRANT SELECT ON items TO ${ro.role}`);
+  await rdb.query(`GRANT CONNECT ON DATABASE ${ro.db} TO ${ro.writer}`);
+  await rdb.query(`GRANT USAGE ON SCHEMA public TO ${ro.writer}`);
+  await rdb.query(`GRANT SELECT, INSERT ON items TO ${ro.writer}`);
   await rdb.query(`CREATE SEQUENCE ticket_seq`);
   await rdb.query(`GRANT USAGE ON SEQUENCE ticket_seq TO ${ro.role}`);
   await rdb.end();
@@ -227,6 +232,7 @@ afterAll(async () => {
   await su.connect();
   await su.query(`DROP DATABASE IF EXISTS ${ro.db} WITH (FORCE)`);
   await su.query(`DROP ROLE IF EXISTS ${ro.role}`);
+  await su.query(`DROP ROLE IF EXISTS ${ro.writer}`);
   await su.end();
   for (const v of envVars) Reflect.deleteProperty(process.env, v);
 });
@@ -324,7 +330,8 @@ describe('connections (INT-001)', () => {
     );
     const v = await verify(c.id);
     expect(v.status).toBe('failed');
-    expect(v.lastError).toMatch(/loopback address 127\.0\.0\.1 is not reachable/);
+    expect(v.lastError).toMatch(/loopback address, which integrations may not reach/);
+    expect(v.lastError).not.toContain('127.0.0.1');
     const m = Connection.parse(
       (
         await create(alice, {
@@ -335,7 +342,7 @@ describe('connections (INT-001)', () => {
         }).expect(201)
       ).body,
     );
-    expect((await verify(m.id)).lastError).toMatch(/private address 169\.254\.169\.254/);
+    expect((await verify(m.id)).lastError).toMatch(/private address/);
   });
 
   it('revokes with If-Match; revocation is terminal', async () => {
@@ -488,6 +495,14 @@ describe('MCP tool gateway and scoped REST tool (INT-005)', () => {
                 reason: 'Fix quantity',
               }),
               call('http__orders', { method: 'GET', path: '/admin' }),
+              // WHATWG URL parsing would turn these into /api/v1/admin: refused, never sent.
+              call('http__orders', { method: 'GET', path: '/v1/orders/x\\..\\..\\admin' }),
+              call('http__orders', {
+                method: 'POST',
+                path: '/v1/orders/.\t./admin',
+                body: {},
+                reason: 'sneak',
+              }),
             ],
           };
         }
@@ -536,6 +551,8 @@ describe('MCP tool gateway and scoped REST tool (INT-005)', () => {
       const failed = ev.filter((e) => e.type === 'TOOL_FAILED');
       expect(failed.map((e) => [e.payload.tool, e.payload.error])).toEqual([
         ['http:orders', 'path /admin is not allowed on this connection'],
+        ['http:orders', 'path /v1/orders/x\\..\\..\\admin is not allowed on this connection'],
+        ['http:orders', 'path /v1/orders/.\t./admin is not allowed on this connection'],
       ]);
       const pending = ev.filter((e) => e.type === 'TOOL_SUCCEEDED' && e.payload.approvalRequestId);
       expect(pending.map((e) => e.payload.tool)).toEqual(['mcp:docs:create_ticket', 'http:orders']);
@@ -558,6 +575,19 @@ describe('MCP tool gateway and scoped REST tool (INT-005)', () => {
 
   it('performs an approved write exactly as approved, once', async () => {
     const before = rest.seen.length;
+    // A person cannot ask for a path that URL parsing would rewrite either.
+    for (const path of ['/v1/orders/.\t./admin', '/v1/orders/x\\..\\admin', '/v1/orders/%5Cadmin'])
+      await dave
+        .post(
+          `/v1/companies/${p.company}/approval-requests`,
+          {
+            action: 'http.write',
+            target: { connectionId: ids.http, method: 'POST', path },
+            reason: 'sneak',
+          },
+          h,
+        )
+        .expect(403);
     // The person who started the run cannot approve its requests.
     const r = await getApproval(ids.httpApproval);
     await alice
@@ -645,6 +675,56 @@ describe('read-only database connector and approved export (INT-007)', () => {
       (await rdb.query('SELECT last_value::int AS v, is_called FROM ticket_seq')).rows[0],
     ).toEqual({ v: 1, is_called: false });
     await rdb.end();
+  });
+
+  it('refuses results larger than 1 MB without holding them', async () => {
+    const t = await q(alice, "SELECT repeat('x', 400000) AS big FROM generate_series(1, 5)").expect(
+      409,
+    );
+    expect(t.body.detail).toMatch(/larger than 1048576 bytes/);
+    const one = ConnectionQueryResult.parse(
+      (await q(alice, "SELECT length(repeat('x', 400000)) AS n").expect(200)).body,
+    );
+    expect(one.rows).toEqual([[400000]]);
+  });
+
+  it('refuses superuser and write-capable roles on verify', async () => {
+    const host = `${process.env.TEST_PG_HOST ?? '127.0.0.1'}:${process.env.POSTGRES_PORT ?? '55432'}`;
+    const su = Connection.parse(
+      (
+        await create(alice, {
+          provider: 'postgres',
+          alias: 'as-superuser',
+          displayName: 'Superuser',
+          credentialRef: secret(p.tenant, 'SU_URL', `${pgUrl('postgres', ro.db)}?sslmode=disable`),
+          allowPrivateNetwork: true,
+        }).expect(201)
+      ).body,
+    );
+    const v1 = await verify(su.id);
+    expect(v1.status).toBe('failed');
+    expect(v1.lastError).toMatch(/superuser; use a read-only role/);
+    expect(v1.lastError).not.toContain(
+      process.env.POSTGRES_SUPERUSER_PASSWORD ?? 'dev-only-postgres',
+    );
+    const w = Connection.parse(
+      (
+        await create(alice, {
+          provider: 'postgres',
+          alias: 'as-writer',
+          displayName: 'Writer',
+          credentialRef: secret(
+            p.tenant,
+            'WRITER_URL',
+            `postgres://${ro.writer}:${ro.password}@${host}/${ro.db}?sslmode=disable`,
+          ),
+          allowPrivateNetwork: true,
+        }).expect(201)
+      ).body,
+    );
+    const v2 = await verify(w.id);
+    expect(v2.status).toBe('failed');
+    expect(v2.lastError).toMatch(/can write \(write access to 1 table\(s\)\)/);
   });
 
   it('stops queries after 5 seconds', { timeout: 20_000 }, async () => {
