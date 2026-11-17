@@ -22,6 +22,7 @@ import {
   type TenantScope,
 } from '@aicos/database';
 import { DB } from '../tokens.js';
+import { designAcceptanceBlock } from '../design/impl-review.service.js';
 import { recordChange } from '../audit/record.js';
 
 type Trx = Transaction<Schema>;
@@ -735,7 +736,20 @@ export class CapabilityService {
           .executeTakeFirst();
         // A named reviewer accepts the provider task themselves (WORK-002); nobody accepts for them.
         const reviewerOk = !pt?.reviewer_user_id || pt.reviewer_user_id === ctx.scope.userId;
-        if (pt?.state === 'in_review' && reviewerOk)
+        // DES-006: an implementation awaiting design re-review (or with a rejected deviation)
+        // keeps the provider task in review; the publish itself stands, with the hold on record.
+        const designHold =
+          pt?.state === 'in_review' && reviewerOk
+            ? await designAcceptanceBlock(trx, r.provider_task_id)
+            : null;
+        if (designHold)
+          await this.holdProviderTask(
+            trx,
+            ctx,
+            { ...r, state: 'published' },
+            `Provider task left in review: ${designHold}. Accept it after the design re-review.`,
+          );
+        else if (pt?.state === 'in_review' && reviewerOk)
           await this.setTask(
             trx,
             ctx,
@@ -978,6 +992,46 @@ export class CapabilityService {
         'conflict',
         `This request is consolidated into "${p.title}" (${p.id}); the provider acts on that request.`,
       );
+  }
+
+  /** Records that the provider task was not accepted on delivery because of the design gate. */
+  private async holdProviderTask(
+    trx: Trx,
+    ctx: Ctx,
+    r: Pick<
+      Selectable<CapabilityRequestsTable>,
+      'id' | 'company_id' | 'state' | 'provider_task_id'
+    >,
+    reason: string,
+  ) {
+    await trx
+      .insertInto('capability_decisions')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: r.company_id,
+        request_id: r.id,
+        kind: 'provider_task_held',
+        actor_id: ctx.scope.userId,
+        reason: reason.slice(0, 2000),
+        from_state: r.state,
+        to_state: r.state,
+        evidence_id: null,
+      })
+      .execute();
+    await recordChange(trx, {
+      tenantId: ctx.scope.tenantId,
+      actorId: ctx.scope.userId,
+      correlationId: ctx.correlationId,
+      action: 'capability_request.provider_task_held',
+      resourceType: 'capability_request',
+      resourceId: r.id,
+      metadata: { providerTaskId: r.provider_task_id, reason },
+      event: {
+        type: 'CapabilityRequestChanged',
+        version: 1,
+        payload: { requestId: r.id, kind: 'provider_task_held', taskId: r.provider_task_id },
+      },
+    });
   }
 
   /** Appends a decision that changes no state (from = to). */

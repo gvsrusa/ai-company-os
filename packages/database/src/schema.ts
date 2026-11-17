@@ -693,6 +693,8 @@ export interface DesignImplReviewsTable {
   pull_request_id: string;
   html_artifact_id: string;
   design_system_version_id: string | null;
+  /** Pull request head the review was taken at (DES-006). */
+  head_sha: ColumnType<string | null, string, never>;
   status: DesignImplReviewStatus;
   deviation_score: number | null;
   threshold: number;

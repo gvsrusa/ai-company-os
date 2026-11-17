@@ -323,9 +323,9 @@ export const API_ROUTES = [
   ['post', '/v1/design-systems/:designSystemId/versions'],
   ['get', '/v1/projects/:projectId/design-system'],
   ['put', '/v1/projects/:projectId/design-system'],
-  ['post', '/v1/design-briefs/:briefId/impl-reviews'],
-  ['get', '/v1/design-impl-reviews/:reviewId'],
-  ['post', '/v1/design-impl-reviews/:reviewId/decision'],
+  ['post', '/v1/design-briefs/:briefId/implementation-reviews'],
+  ['get', '/v1/design-implementation-reviews/:reviewId'],
+  ['post', '/v1/design-implementation-reviews/:reviewId/decision'],
   ['put', '/v1/tenants/:tenantId/members/:userId/design-roles'],
   ['post', '/webhooks/github/:connectionId'],
   ['post', '/v1/tenants/:tenantId/invitations'],
@@ -963,13 +963,13 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
       },
-      '/v1/design-briefs/{briefId}/impl-reviews': {
+      '/v1/design-briefs/{briefId}/implementation-reviews': {
         post: tenantCreate({ briefId: Uuid }, DesignImplReviewCreate, DesignImplReview),
       },
-      '/v1/design-impl-reviews/{reviewId}': {
+      '/v1/design-implementation-reviews/{reviewId}': {
         get: tenantGet({ reviewId: Uuid }, DesignImplReview),
       },
-      '/v1/design-impl-reviews/{reviewId}/decision': {
+      '/v1/design-implementation-reviews/{reviewId}/decision': {
         post: tenantIfMatch({ reviewId: Uuid }, DesignImplReviewDecision, DesignImplReview),
       },
       '/v1/tenants/{tenantId}/members/{userId}/design-roles': {

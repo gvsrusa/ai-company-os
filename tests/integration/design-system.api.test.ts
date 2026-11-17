@@ -399,6 +399,8 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
        SELECT t.tenant_id, t.company_id, t.project_id, t.id, $2, 1, $3, 'test', 'scripted', 'x', $4, '{}', '{}', $5, 'succeeded', 'completed_unverified', now() FROM tasks t WHERE t.id = $1 RETURNING id`,
       [ids.task, agent.rows[0]!.id, `sha256:${'a'.repeat(64)}`, `wf-${randomUUID()}`, ids.alice],
     );
+    ids.repo = repo.rows[0]!.id;
+    ids.run = run.rows[0]!.id;
     ids.pr = (
       await db.su.query<{ id: string }>(
         `INSERT INTO pull_requests (tenant_id, company_id, repository_id, task_id, run_id, number, url, head_branch, head_sha, base_branch, base_sha, state, observed_at)
@@ -426,7 +428,7 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
   const implReview = async (who: ApiClient, html: string, pullRequestId = ids.pr, status = 201) =>
     (
       await who
-        .post(`/v1/design-briefs/${ids.brief}/impl-reviews`, { pullRequestId, html }, h)
+        .post(`/v1/design-briefs/${ids.brief}/implementation-reviews`, { pullRequestId, html }, h)
         .expect(status)
     ).body;
   const accept = async (status: number) => {
@@ -482,11 +484,11 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
     expect(r.status).toBe('re_review_required');
     expect(r.deviationScore!).toBeGreaterThan(0.15);
     const blocked = await accept(409);
-    expect(blocked.body.detail).toMatch(/pull request #3 deviates from the approved design/);
+    expect(blocked.body.detail).toMatch(/pull request #3 awaits design re-review/);
 
     const decide = (who: ApiClient, v: number | null, decision = 'approved') =>
       who.post(
-        `/v1/design-impl-reviews/${r.id}/decision`,
+        `/v1/design-implementation-reviews/${r.id}/decision`,
         { decision, notes: 'The plain layout is an intended simplification.' },
         v === null ? h : ifm(v),
       );
@@ -522,15 +524,28 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
     expect(r.renders[0]!.newBlocking).toEqual(expect.arrayContaining(['image-alt']));
     const rej = await carol
       .post(
-        `/v1/design-impl-reviews/${r.id}/decision`,
+        `/v1/design-implementation-reviews/${r.id}/decision`,
         { decision: 'rejected', notes: 'Inputs need labels and images need alt text.' },
         ifm(1),
       )
       .expect(200);
     expect(rej.body.status).toBe('deviation_rejected');
     expect((await accept(409)).body.detail).toMatch(/was rejected/);
-    // The fixed implementation passes, and the task can be accepted.
-    expect((await implReview(dave, page('Ledger'))).status).toBe('passed');
+    // Same head, different HTML: refused (the rejection stands until the pull request moves on).
+    const same = await implReview(dave, page('Ledger'), ids.pr, 409);
+    expect(same.detail).toMatch(/at this pull request head \(ccccccc\) was rejected/);
+    // The task can still not be accepted, also not by a direct database write (trigger).
+    await db.su.query(`UPDATE tasks SET state = 'accepted' WHERE id = $1`, [ids.task]).then(
+      () => expect.unreachable('the database must refuse'),
+      (e: { code?: string }) => expect(e.code).toBe('23514'),
+    );
+    // A pushed fix moves the head: the review of the new head passes and acceptance proceeds.
+    await db.su.query(`UPDATE pull_requests SET head_sha = $2 WHERE id = $1`, [
+      ids.pr,
+      'e'.repeat(40),
+    ]);
+    const fixed = await implReview(dave, page('Ledger'));
+    expect(fixed).toMatchObject({ status: 'passed', headSha: 'e'.repeat(40) });
     await accept(200);
   });
 
@@ -543,10 +558,10 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
       ['get', `/v1/projects/${p.analyticsProject}/design-system`],
       [
         'post',
-        `/v1/design-briefs/${ids.brief}/impl-reviews`,
+        `/v1/design-briefs/${ids.brief}/implementation-reviews`,
         { pullRequestId: ids.pr, html: page('x') },
       ],
-      ['get', `/v1/design-impl-reviews/${review}`],
+      ['get', `/v1/design-implementation-reviews/${review}`],
       ['get', `/v1/companies/${p.company}/design-systems`],
     ];
     for (const [m, url, body] of cases) {
@@ -562,7 +577,7 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
       .expect(404);
     await bob
       .post(
-        `/v1/design-impl-reviews/${review}/decision`,
+        `/v1/design-implementation-reviews/${review}/decision`,
         { decision: 'approved', notes: 'x' },
         { ...bobH, 'If-Match': '"1"' },
       )
@@ -584,7 +599,7 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
       .expect(403);
     await dave
       .post(
-        `/v1/design-briefs/${ids.brief}/impl-reviews`,
+        `/v1/design-briefs/${ids.brief}/implementation-reviews`,
         { pullRequestId: ids.pr, html: page('x') },
         h,
       )
@@ -593,5 +608,91 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
       `UPDATE memberships SET role = 'member' WHERE tenant_id = $1 AND user_id = $2`,
       [tenant, ids.dave],
     );
+  });
+});
+
+describe('capability delivery respects the design gate (DES-006)', () => {
+  it('a delivery publishes but leaves a provider task awaiting design re-review in review', async () => {
+    const consumerTask = (
+      await dave
+        .post(`/v1/projects/${p.analyticsProject}/tasks`, { title: 'Show refunds' }, h)
+        .expect(201)
+    ).body.id as string;
+    let cr = (
+      await dave
+        .post(
+          `/v1/companies/${p.company}/capability-requests`,
+          {
+            requesterProjectId: p.analyticsProject,
+            consumerApplicationId: p.analyticsApp,
+            providerApplicationId: p.commerceApp,
+            title: 'Refund totals',
+            requestedOutcome: 'Orders expose refunds.',
+            acceptanceCriteria: ['Refunds are returned'],
+            inspectedVersionIds: [p.ordersV1],
+            gapEvidence: 'No refund data in 1.0.0.',
+            targetEnvironment: 'staging',
+            dataClassification: 'internal',
+            blockedTaskIds: [consumerTask],
+          },
+          h,
+        )
+        .expect(201)
+    ).body;
+    for (const action of ['triage', 'accept', 'start', 'submit_review'])
+      cr = (
+        await alice
+          .post(
+            `/v1/capability-requests/${cr.id}/actions`,
+            { action, reason: action },
+            ifm(cr.version),
+          )
+          .expect(200)
+      ).body;
+    const providerTask = cr.providerTaskId as string;
+    for (const s of ['ready', 'running', 'in_review'])
+      await db.su.query(`UPDATE tasks SET state = $2 WHERE id = $1 AND state <> $2`, [
+        providerTask,
+        s,
+      ]);
+    // The provider task's pull request awaits a design re-review.
+    await db.su.query(`UPDATE tasks SET design_brief_id = $2 WHERE id = $1`, [
+      providerTask,
+      ids.brief,
+    ]);
+    const pr = (
+      await db.su.query<{ id: string }>(
+        `INSERT INTO pull_requests (tenant_id, company_id, repository_id, task_id, run_id, number, url, head_branch, head_sha, base_branch, base_sha, state, observed_at)
+         VALUES ($1,$2,$3,$4,$5,9,'https://github.com/acme/insights/pull/9','refunds',$6,'main',$6,'open',now()) RETURNING id`,
+        [tenant, p.company, ids.repo, providerTask, ids.run, '9'.repeat(40)],
+      )
+    ).rows[0]!.id;
+    const plain = `<!doctype html><html lang="en"><head><title>Plain</title></head><body><main><h1>Plain</h1><p>Totals.</p></main></body></html>`;
+    const review = await dave
+      .post(
+        `/v1/design-briefs/${ids.brief}/implementation-reviews`,
+        { pullRequestId: pr, html: plain },
+        h,
+      )
+      .expect(201);
+    expect(review.body.status).toBe('re_review_required');
+
+    const ev = (
+      await db.su.query(`SELECT id FROM evidence_records WHERE subject_id = $1`, [p.ordersV1])
+    ).rows[0].id as string;
+    cr = (
+      await alice
+        .post(
+          `/v1/capability-requests/${cr.id}/delivery`,
+          { interfaceVersionId: p.ordersV1, providerEvidenceIds: [ev], reason: 'Published' },
+          ifm(cr.version),
+        )
+        .expect(200)
+    ).body;
+    expect(cr.state).toBe('published');
+    const held = cr.decisions.find((d: { kind: string }) => d.kind === 'provider_task_held');
+    expect(held.reason).toMatch(/pull request #9 awaits design re-review/);
+    const state = await db.su.query(`SELECT state FROM tasks WHERE id = $1`, [providerTask]);
+    expect(state.rows[0].state).toBe('in_review');
   });
 });

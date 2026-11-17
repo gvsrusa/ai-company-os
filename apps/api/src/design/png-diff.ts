@@ -44,7 +44,9 @@ export function decodePng(buf: Buffer): DecodedPng {
     if (crc32(buf.subarray(pos + 4, pos + 8 + len)) !== crc)
       throw new PngError(`bad CRC in ${type} chunk`);
     pos += 12 + len;
+    if (!sawHeader && type !== 'IHDR') throw new PngError('IHDR must be the first chunk');
     if (type === 'IHDR') {
+      if (sawHeader) throw new PngError('more than one IHDR chunk');
       if (len !== 13) throw new PngError('bad IHDR length');
       width = data.readUInt32BE(0);
       height = data.readUInt32BE(4);
@@ -65,7 +67,6 @@ export function decodePng(buf: Buffer): DecodedPng {
       channels = colour === 6 ? 4 : 3;
       sawHeader = true;
     } else if (type === 'IDAT') {
-      if (!sawHeader) throw new PngError('IDAT before IHDR');
       idat.push(data);
     } else if (type === 'IEND') {
       sawEnd = true;

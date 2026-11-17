@@ -365,6 +365,8 @@ export const DesignImplReview = z
     briefId: Uuid,
     conceptId: Uuid,
     pullRequestId: Uuid,
+    /** Pull request head the implementation was reviewed at. */
+    headSha: z.string().nullable(),
     htmlArtifactId: Uuid,
     status: z.enum(IMPL_REVIEW_STATUSES),
     /** Highest per-viewport deviation; null when rendering failed. */

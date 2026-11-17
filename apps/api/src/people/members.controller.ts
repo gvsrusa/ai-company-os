@@ -87,6 +87,8 @@ export class MembersController {
         await trx
           .insertInto('member_roles')
           .values({ tenant_id: scope.tenantId, user_id: userId, role, assigned_by: scope.userId })
+          // A concurrent identical assignment already holds the role: nothing to add.
+          .onConflict((oc) => oc.columns(['tenant_id', 'user_id', 'role']).doNothing())
           .execute();
       if (added.length || removed.length)
         await recordChange(trx, {

@@ -124,3 +124,22 @@ export async function runIdempotent(
     throw e;
   }
 }
+
+/**
+ * Read-only replay check before expensive work outside the transaction (e.g. rendering): returns
+ * the stored response for (user, key) if this request was already completed, null otherwise.
+ * runIdempotent still serializes and re-checks, so a race only costs repeated work.
+ */
+export async function priorIdempotent(
+  db: Kysely<DB>,
+  input: IdempotencyInput,
+): Promise<StoredResponse | null> {
+  const { key, userId } = input;
+  if (key === undefined || !KEY_PATTERN.test(key)) return null;
+  const hash = requestHash(
+    input.method,
+    `${input.tenantId ?? '-'}:${input.path.toLowerCase()}`,
+    input.body,
+  );
+  return withUserTx(db, userId, (trx) => findPrior(trx, userId, key, hash));
+}

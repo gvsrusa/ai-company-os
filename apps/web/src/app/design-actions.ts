@@ -138,7 +138,7 @@ export async function createImplReviewAction(
 ): Promise<FormState> {
   const r = await api(
     DesignImplReview,
-    `/v1/design-briefs/${encodeURIComponent(briefId)}/impl-reviews`,
+    `/v1/design-briefs/${encodeURIComponent(briefId)}/implementation-reviews`,
     {
       method: 'POST',
       body: { pullRequestId: text(fd, 'pullRequestId'), html: text(fd, 'html') },
@@ -171,7 +171,7 @@ export async function decideImplReviewAction(
 ): Promise<FormState> {
   const r = await api(
     DesignImplReview,
-    `/v1/design-impl-reviews/${encodeURIComponent(reviewId)}/decision`,
+    `/v1/design-implementation-reviews/${encodeURIComponent(reviewId)}/decision`,
     {
       method: 'POST',
       body: { decision: text(fd, 'decision'), notes: text(fd, 'notes') },

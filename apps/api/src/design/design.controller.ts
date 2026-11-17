@@ -161,7 +161,7 @@ export class DesignController {
     return a;
   }
 
-  @Post('design-briefs/:briefId/impl-reviews')
+  @Post('design-briefs/:briefId/implementation-reviews')
   @HttpCode(201)
   @RequireAction('design.write')
   async createImplReview(
@@ -180,7 +180,7 @@ export class DesignController {
     return send(res, r);
   }
 
-  @Get('design-impl-reviews/:reviewId')
+  @Get('design-implementation-reviews/:reviewId')
   @RequireAction('project.read')
   async getImplReview(
     @Req() req: AppRequest,
@@ -192,7 +192,7 @@ export class DesignController {
     return r;
   }
 
-  @Post('design-impl-reviews/:reviewId/decision')
+  @Post('design-implementation-reviews/:reviewId/decision')
   @HttpCode(200)
   @RequireAction('design.review')
   async decide(

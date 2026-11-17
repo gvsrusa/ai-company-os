@@ -97,6 +97,17 @@ describe('PNG decoder (DES-006)', () => {
     const bad = encode(2, 2, gradient);
     bad[bad.length - 20] = bad[bad.length - 20]! ^ 0xff;
     expect(() => decodePng(bad)).toThrow(/CRC|inflate|size/);
+    // IHDR must come first, once.
+    const ok = encode(2, 2, gradient);
+    const ihdr = ok.subarray(8, 8 + 25);
+    const rest = ok.subarray(8 + 25);
+    const sig = ok.subarray(0, 8);
+    expect(() => decodePng(Buffer.concat([sig, ihdr, ihdr, rest]))).toThrow(/more than one IHDR/);
+    const idatLen = rest.readUInt32BE(0) + 12;
+    const idat = rest.subarray(0, idatLen);
+    expect(() => decodePng(Buffer.concat([sig, idat, ihdr, rest.subarray(idatLen)]))).toThrow(
+      /IHDR must be the first chunk/,
+    );
   });
 });
 

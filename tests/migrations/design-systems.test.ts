@@ -242,19 +242,19 @@ describe('implementation reviews (DES-006/008)', () => {
        VALUES ($1,$2,$3,'github','acme','web','manual','https://github.com/acme/web',$4) RETURNING id`,
       [a.tenantId, a.companyId, app, a.userId],
     );
-    const task = await one(
+    s.task = await one(
       `INSERT INTO tasks (tenant_id, company_id, project_id, title, created_by, design_brief_id) VALUES ($1,$2,$3,'T',$4,$5) RETURNING id`,
       [a.tenantId, a.companyId, s.project, a.userId, s.brief],
     );
     const run = await one(
       `INSERT INTO agent_runs (tenant_id, company_id, project_id, task_id, agent_id, agent_version, instructions_digest, model_provider, model_id, adapter_id, workflow_id, limits, effective_tools, initiated_by, state, outcome, ended_at)
        VALUES ($1,$2,$3,$4,$5,1,$6,'test','scripted','x','wf-design','{}','{}',$7,'succeeded','completed_unverified',now()) RETURNING id`,
-      [a.tenantId, a.companyId, s.project, task, s.plainAgent, sha('a'), a.userId],
+      [a.tenantId, a.companyId, s.project, s.task, s.plainAgent, sha('a'), a.userId],
     );
     s.pr = await one(
       `INSERT INTO pull_requests (tenant_id, company_id, repository_id, task_id, run_id, number, url, head_branch, head_sha, base_branch, base_sha, state, observed_at)
        VALUES ($1,$2,$3,$4,$5,1,'https://github.com/acme/web/pull/1','b',$6,'main',$6,'open',now()) RETURNING id`,
-      [a.tenantId, a.companyId, repo, task, run, 'a'.repeat(40)],
+      [a.tenantId, a.companyId, repo, s.task, run, 'a'.repeat(40)],
     );
   });
 
@@ -266,8 +266,8 @@ describe('implementation reviews (DES-006/008)', () => {
       ...extra,
     };
     return db.su.query(
-      `INSERT INTO design_impl_reviews (tenant_id, company_id, brief_id, concept_id, pull_request_id, html_artifact_id, status, deviation_score, threshold, new_blocking_a11y, failure_reason, renderer, requested_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0.15,$9,$10,'r',$11) RETURNING id`,
+      `INSERT INTO design_impl_reviews (tenant_id, company_id, brief_id, concept_id, pull_request_id, html_artifact_id, status, deviation_score, threshold, new_blocking_a11y, failure_reason, renderer, requested_by, head_sha)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0.15,$9,$10,'r',$11,$12) RETURNING id`,
       [
         a.tenantId,
         a.companyId,
@@ -280,6 +280,7 @@ describe('implementation reviews (DES-006/008)', () => {
         v.new_blocking_a11y,
         v.failure_reason,
         director,
+        (extra.head_sha as string | undefined) ?? 'a'.repeat(40),
       ],
     );
   };
@@ -354,5 +355,34 @@ describe('implementation reviews (DES-006/008)', () => {
         }),
       ),
     ).toBe('23514');
+  });
+  it('the database refuses task acceptance while the design gate blocks (0023)', async () => {
+    expect(await sqlState(review('passed', { head_sha: 'short' }))).toBe('23514');
+    for (const st of ['ready', 'running', 'in_review'])
+      await db.su.query(`UPDATE tasks SET state = $2 WHERE id = $1`, [s.task, st]);
+    const accept = () => db.su.query(`UPDATE tasks SET state = 'accepted' WHERE id = $1`, [s.task]);
+    // Reviews left re_review_required by the previous test block acceptance.
+    expect(await sqlState(accept())).toBe('23514');
+    // Record the rejection directly; the decision guard needs a caller identity.
+    await db.su.query(`ALTER TABLE design_impl_reviews DISABLE TRIGGER design_impl_reviews_guard`);
+    await db.su.query(
+      `UPDATE design_impl_reviews SET status = 'deviation_rejected', decided_by = $1, decision_notes = 'no', decided_at = now()
+        WHERE status = 're_review_required'`,
+      [a.userId],
+    );
+    await db.su.query(`ALTER TABLE design_impl_reviews ENABLE TRIGGER design_impl_reviews_guard`);
+    // Rejected at head a…: a later passing review of the same head does not supersede it.
+    await review('passed', { deviation_score: 0 });
+    expect(await sqlState(accept())).toBe('23514');
+    // A passing review of a newer head does.
+    await review('passed', { deviation_score: 0, head_sha: 'b'.repeat(40) });
+    expect(await sqlState(accept())).toBeUndefined();
+  });
+
+  it('capability decisions accept the provider_task_held kind', async () => {
+    const check = await db.su.query<{ def: string }>(
+      `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'capability_decisions_kind_check'`,
+    );
+    expect(check.rows[0]!.def).toContain('provider_task_held');
   });
 });

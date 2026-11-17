@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import type { Kysely, Selectable, Transaction } from 'kysely';
+import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type {
   DesignImplReview,
@@ -17,7 +17,7 @@ import {
 } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
-import { runIdempotent } from '../common/idempotency.js';
+import { priorIdempotent, runIdempotent } from '../common/idempotency.js';
 import { renderPrototype, RENDERER_ID, type RenderResult } from './renderer.js';
 import { diffPngs } from './png-diff.js';
 import { cssTokens } from './tokens.js';
@@ -40,6 +40,7 @@ export function toImplReview(
     briefId: r.brief_id,
     conceptId: r.concept_id,
     pullRequestId: r.pull_request_id,
+    headSha: r.head_sha,
     htmlArtifactId: r.html_artifact_id,
     status: r.status,
     deviationScore: r.deviation_score,
@@ -96,34 +97,43 @@ export async function loadImplReviews(trx: Trx, briefId: string): Promise<View[]
 }
 
 /**
- * DES-004/006 acceptance gate: a task is not accepted while an implementation review of one of
- * its pull requests awaits design re-review, or while a pull request's latest rendered review
- * had its deviation rejected (a new review of a changed implementation is needed).
+ * DES-004/006 acceptance gate, shared with the database trigger on tasks (migration 0023): a
+ * task is not accepted while an implementation review of one of its pull requests awaits design
+ * re-review, or while a rejected deviation has not been superseded by a later rendered review of
+ * a different head of the same pull request. Returns the reason, or null.
  */
+export async function designAcceptanceBlock(trx: Trx, taskId: string): Promise<string | null> {
+  const r = await sql<{
+    reason: string | null;
+  }>`SELECT design_acceptance_block(${taskId}::uuid) AS reason`.execute(trx);
+  return r.rows[0]?.reason ?? null;
+}
+
 export async function assertDesignAcceptance(trx: Trx, taskId: string): Promise<void> {
-  const rows = await trx
-    .selectFrom('design_impl_reviews as r')
-    .innerJoin('pull_requests as p', 'p.id', 'r.pull_request_id')
-    .select(['r.id', 'r.status', 'r.pull_request_id', 'p.number'])
-    .where('p.task_id', '=', taskId)
-    .where('r.status', '<>', 'render_failed')
-    .orderBy('r.created_at', 'desc')
-    .orderBy('r.id', 'desc')
-    .execute();
-  const pending = rows.find((r) => r.status === 're_review_required');
-  if (pending)
+  const reason = await designAcceptanceBlock(trx, taskId);
+  if (reason)
     throw new DomainError(
       'conflict',
-      `The implementation of pull request #${pending.number} deviates from the approved design and needs a design re-review before acceptance (DES-006).`,
-      { implReviewId: pending.id },
+      `This task cannot be accepted yet: ${reason} (DES-006). A creative director or an owner/admin decides re-reviews; a rejected deviation needs a passing review of a newer pull request head.`,
     );
-  const latest = new Map<string, (typeof rows)[number]>();
-  for (const r of rows) if (!latest.has(r.pull_request_id)) latest.set(r.pull_request_id, r);
-  const rejected = [...latest.values()].find((r) => r.status === 'deviation_rejected');
+}
+
+/**
+ * A rejected deviation is cleared only by a review of a newer head of the pull request: the same
+ * head cannot be resubmitted with different HTML (ADR-0040, attestation limit).
+ */
+async function assertHeadNotRejected(trx: Trx, pullRequestId: string, headSha: string) {
+  const rejected = await trx
+    .selectFrom('design_impl_reviews')
+    .select('id')
+    .where('pull_request_id', '=', pullRequestId)
+    .where('head_sha', '=', headSha)
+    .where('status', '=', 'deviation_rejected')
+    .executeTakeFirst();
   if (rejected)
     throw new DomainError(
       'conflict',
-      `The design deviation of pull request #${rejected.number} was rejected. Review the changed implementation again before acceptance (DES-006).`,
+      `The design deviation at this pull request head (${headSha.slice(0, 7)}) was rejected. Push a changed implementation and review the new head.`,
       { implReviewId: rejected.id },
     );
 }
@@ -145,6 +155,17 @@ export class ImplReviewService {
     idempotencyKey: string | undefined,
     path: string,
   ) {
+    const idem = {
+      userId: ctx.scope.userId,
+      key: idempotencyKey,
+      method: 'POST',
+      path,
+      tenantId: ctx.scope.tenantId,
+      body: input,
+    };
+    // A replay answers from the record without rendering again.
+    const prior = await priorIdempotent(this.db, idem);
+    if (prior) return prior;
     const plan = await withTenantTx(this.db, ctx.scope, async (trx) => {
       const b = await trx
         .selectFrom('design_briefs')
@@ -155,7 +176,7 @@ export class ImplReviewService {
       const pr = await trx
         .selectFrom('pull_requests as p')
         .innerJoin('tasks as t', 't.id', 'p.task_id')
-        .select(['p.id', 'p.company_id', 'p.number', 't.design_brief_id'])
+        .select(['p.id', 'p.company_id', 'p.number', 'p.head_sha', 't.design_brief_id'])
         .where('p.id', '=', input.pullRequestId)
         .executeTakeFirst();
       if (!pr || pr.company_id !== b.company_id)
@@ -170,6 +191,7 @@ export class ImplReviewService {
           'conflict',
           'This brief has no approved design yet; there is nothing to compare with.',
         );
+      await assertHeadNotRejected(trx, pr.id, pr.head_sha);
       const conceptRenders = await trx
         .selectFrom('design_renders as r')
         .innerJoin('artifacts as a', 'a.id', 'r.screenshot_artifact_id')
@@ -186,6 +208,7 @@ export class ImplReviewService {
       return {
         b,
         conceptId: b.approved_concept_id,
+        headSha: pr.head_sha,
         conceptRenders,
         tokens: dsv ? cssTokens(dsv.tokens) : [],
       };
@@ -229,15 +252,31 @@ export class ImplReviewService {
     const stored = await runIdempotent(
       this.db,
       (fn) => withTenantTx(this.db, ctx.scope, fn),
-      {
-        userId: ctx.scope.userId,
-        key: idempotencyKey,
-        method: 'POST',
-        path,
-        tenantId: ctx.scope.tenantId,
-        body: input,
-      },
+      idem,
       async (trx) => {
+        // Rendering ran outside the transaction: the brief and the pull request head must still
+        // be what was compared.
+        const now = await trx
+          .selectFrom('design_briefs')
+          .select(['status', 'approved_concept_id'])
+          .where('id', '=', briefId)
+          .executeTakeFirst();
+        if (now?.status !== 'approved' || now.approved_concept_id !== plan.conceptId)
+          throw new DomainError(
+            'conflict',
+            'The approved design changed while the page was rendered. Submit the review again.',
+          );
+        const head = await trx
+          .selectFrom('pull_requests')
+          .select('head_sha')
+          .where('id', '=', input.pullRequestId)
+          .executeTakeFirst();
+        if (head?.head_sha !== plan.headSha)
+          throw new DomainError(
+            'conflict',
+            'The pull request moved to a new head while the page was rendered. Submit the review again.',
+          );
+        await assertHeadNotRejected(trx, input.pullRequestId, plan.headSha);
         const art = async (
           kind: 'prototype' | 'screenshot',
           type: 'image/png' | 'text/html; charset=utf-8',
@@ -280,6 +319,7 @@ export class ImplReviewService {
             pull_request_id: input.pullRequestId,
             html_artifact_id: htmlId,
             design_system_version_id: plan.b.design_system_version_id,
+            head_sha: plan.headSha,
             status,
             deviation_score: deviation,
             threshold: plan.b.deviation_threshold,

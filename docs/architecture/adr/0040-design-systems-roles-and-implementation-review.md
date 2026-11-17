@@ -80,7 +80,7 @@ route-aborting context are unchanged.
 
 ### 4. Implemented-UI review (DES-006, DES-008)
 
-- `POST /v1/design-briefs/:id/impl-reviews {pullRequestId, html}` (design.write, idempotent). The
+- `POST /v1/design-briefs/:id/implementation-reviews {pullRequestId, html}` (design.write, idempotent). The
   pull request must belong to a task linked to the brief (409 otherwise; unknown/other-company PR 404) and the brief must have an approved concept (409). The HTML is rendered with the same
   contained renderer and tokens at both review viewports.
 - Comparison (pure Node, no new dependency): a minimal PNG decoder over `node:zlib` supports what
@@ -98,7 +98,7 @@ route-aborting context are unchanged.
   decoder failure is stored as `render_failed` with the reason (explicit error state, NFR-010),
   never as a pass. The HTML, both screenshots per viewport and the concept screenshots compared
   against are artifacts; the row links approved concept → pull request → implementation renders.
-- Re-review: `POST /v1/design-impl-reviews/:id/decision {decision: approved|rejected, notes}` with
+- Re-review: `POST /v1/design-implementation-reviews/:id/decision {decision: approved|rejected, notes}` with
   `If-Match`, by an owner/admin or creative director who did not request the review. A trigger
   allows only `re_review_required → deviation_approved | deviation_rejected`, once, by the
   caller, with the role, and keeps every other column fixed; `decided_by <> requested_by` is a
@@ -121,3 +121,25 @@ route-aborting context are unchanged.
   growth moves it to a worker pool.
 - Full-page screenshots are capped at 4000 px height by the renderer, so very long pages compare
   their first 4000 px.
+
+## Fix round 1 (migration 0023)
+
+- **Gate in the database.** `design_acceptance_block(task)` returns why a task cannot be accepted
+  for design reasons; a BEFORE UPDATE OF state trigger on `tasks` refuses `→ accepted` when it is
+  non-null (check_violation), for every writer of `tasks.state`. The API keeps its own check for a
+  readable 409. Capability delivery (`capability.service`) no longer auto-accepts a provider task
+  the gate blocks: the delivery is published and a `provider_task_held` decision records why the
+  task stays in review.
+- **Head-bound rejections.** Each implementation review records the pull request's `head_sha`.
+  A `deviation_rejected` review keeps blocking until a later non-failed review of a _different_
+  head of that pull request exists; a new review of the rejected head is refused (409). Brief
+  status, the approved concept and the head are re-checked in the insert transaction, because
+  rendering happens outside it.
+- **Attestation limit.** The HTML is supplied by the caller, not built from the pull request. The
+  platform binds the review to the observed PR head and stores the HTML as an artifact, so a
+  misrepresentation is attributable and cannot clear a rejection at the same head, but the
+  platform does not prove the HTML is what that head serves. Building the PR in the sandbox is
+  the way to close this.
+- Routes are `/v1/design-briefs/:id/implementation-reviews` and
+  `/v1/design-implementation-reviews/:id[/decision]`. An idempotent replay is answered before
+  rendering.
