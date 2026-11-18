@@ -98,6 +98,9 @@ export function pathAllowed(path: string, globs: readonly string[]): boolean {
   const segs = path.split('/').slice(1);
   // Dot segments would let a request escape its allowed prefix after normalization.
   if (segs.some((s) => s === '.' || s === '..' || /%2e/i.test(s) || /%2f/i.test(s))) return false;
+  // An empty segment other than a trailing slash (`//`) is collapsed by many servers and proxies,
+  // so `/v1/items//admin` could reach another resource than the one checked.
+  if (segs.some((s, i) => s === '' && i < segs.length - 1)) return false;
   return globs.some((g) => {
     const gs = g.split('/').slice(1);
     for (let i = 0; i < gs.length; i += 1) {
@@ -116,6 +119,12 @@ export function pathAllowed(path: string, globs: readonly string[]): boolean {
  * transaction and a read-only database role are the real protection.
  */
 /** A refused path as it may be echoed in errors: control characters replaced, at most 200 chars. */
+/** A refused HTTP method as it may be echoed in errors: letters only, at most 10 chars. */
+export const methodForMessage = (method: unknown): string =>
+  String(method)
+    .replace(/[^A-Za-z]/g, '?')
+    .slice(0, 10);
+
 export const pathForMessage = (path: string): string =>
   // eslint-disable-next-line no-control-regex
   path.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').slice(0, 200);

@@ -75,6 +75,12 @@ describe('allowed path globs', () => {
     ['/v1/items/%c0%ae%c0%ae/admin', false],
     ['/v1/items/%ef%bc%8e%ef%bc%8e', false],
     ['/v1/orders/%41', true],
+    // Empty segments: only a trailing slash is admitted.
+    ['/v1/items//admin', false],
+    ['/v1/items/a//b', false],
+    ['//v1/items/a', false],
+    ['/v1//items', false],
+    ['/v1/items/a/', true],
   ])('%s → %s', (p, ok) => expect(pathAllowed(p, globs)).toBe(ok));
 });
 

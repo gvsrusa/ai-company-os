@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { pathAllowed, pathForMessage } from '@aicos/domain';
+import { methodForMessage, pathAllowed, pathForMessage } from '@aicos/domain';
 import { guardedRequest, OutboundError, type NetPolicy } from './net.js';
 
 /**
@@ -28,7 +28,7 @@ export interface ScopedCall {
 /** Validates a call against the connection scope and returns the exact URL it will reach. */
 export function scopedUrl(config: HttpConnectionConfig, call: ScopedCall): string {
   if (!(HTTP_METHODS as readonly string[]).includes(call.method))
-    throw new ScopeRefused(`method ${String(call.method).slice(0, 10)} is not supported`);
+    throw new ScopeRefused(`method ${methodForMessage(call.method)} is not supported`);
   if (!pathAllowed(call.path, config.allowedPaths))
     throw new ScopeRefused(`path ${pathForMessage(call.path)} is not allowed on this connection`);
   const base = new URL(config.baseUrl);

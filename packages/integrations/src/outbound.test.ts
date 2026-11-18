@@ -193,6 +193,18 @@ describe('scoped REST', () => {
     expect(() => scopedUrl(config(), { method: 'TRACE' as never, path: '/v1/orders/1' })).toThrow(
       ScopeRefused,
     );
+    // An empty non-trailing segment is refused.
+    expect(() => scopedUrl(config(), { method: 'GET', path: '/v1/items//admin' })).toThrow(
+      ScopeRefused,
+    );
+    // The refused method is echoed sanitized: no control characters or header injection.
+    let msg = '';
+    try {
+      scopedUrl(config(), { method: 'G\r\nX-Evil: 1' as never, path: '/v1/orders/1' });
+    } catch (e) {
+      msg = (e as Error).message;
+    }
+    expect(msg).toBe('method G??X?Evil? is not supported');
   });
 
   it('refuses paths that URL parsing would rewrite (backslash, encodings, whitespace) and never sends them', async () => {
