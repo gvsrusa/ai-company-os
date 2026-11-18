@@ -331,6 +331,42 @@ describe('pool hardening (0038)', () => {
     ).toBeUndefined();
   });
 
+  it('members may only cancel an open job (0041)', async () => {
+    const job = await insertJob(a, ids.run3!, ids.pool!, 20);
+    const l = (await lease('token-a'))[0]!;
+    expect(l.job_id).toBe(job);
+    const asMember = (text: string) =>
+      asRuntime(db.runtimeUrl, { userId: a.userId, tenantId: a.tenantId }, async (c) => {
+        const r = await c.query(text, [job]);
+        await c.query('COMMIT');
+        return r;
+      });
+    // Re-queueing a leased job or forging a lease expiry is refused by the policy.
+    for (const set of [
+      `status = 'queued', lease_expires_at = NULL`,
+      `lease_expires_at = now() + interval '1 day'`,
+    ])
+      expect(await sqlState(asMember(`UPDATE pool_jobs SET ${set} WHERE id = $1`)), set).toBe(
+        '42501',
+      );
+    expect(await status(job)).toMatchObject({ status: 'leased' });
+    // Another tenant's member matches no row.
+    const other = await asRuntime(db.runtimeUrl, { userId: b.userId, tenantId: b.tenantId }, (c) =>
+      c.query(
+        `UPDATE pool_jobs SET status = 'cancelled', lease_expires_at = NULL, finished_at = now()
+           WHERE id = $1`,
+        [job],
+      ),
+    );
+    expect(other.rowCount).toBe(0);
+    // Cancelling remains, once; a finished job is no longer updatable by members.
+    const cancel = `UPDATE pool_jobs SET status = 'cancelled', lease_expires_at = NULL,
+                           finished_at = now() WHERE id = $1`;
+    expect((await asMember(cancel)).rowCount).toBe(1);
+    expect(await status(job)).toMatchObject({ status: 'cancelled' });
+    expect((await asMember(cancel)).rowCount).toBe(0);
+  });
+
   it('a lease records the pool as seen at most once per 5 seconds', async () => {
     const seen = async () =>
       (

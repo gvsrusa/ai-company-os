@@ -122,6 +122,15 @@ and PostgreSQL row-level security.
     3 s to prove a run whose pool stops leasing mid-run fails with `pool_offline` and its open job
     is cancelled.
 
+## Amendment: members only cancel (migration 0041)
+
+20. **Member updates end as `cancelled`.** 0030 gave `app_runtime` one `FOR ALL` policy with
+    `UPDATE (status, lease_expires_at, finished_at)`, so a future member-context bug could
+    re-queue a leased job or forge a lease expiry. 0041 splits it: members read metadata as
+    before, and an update must start from an open job (`queued` or `leased`) and end as
+    `cancelled`. Run cancellation is the only member writer and is unchanged. Test:
+    `tests/migrations/pool-jobs.test.ts` ("members may only cancel an open job").
+
 ## Why this is safe where the Temporal transport was not
 
 The pool's only credential is its token, and the token reaches only the definer functions, whose
