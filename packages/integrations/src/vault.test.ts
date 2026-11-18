@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   DEV_ONLY_MASTER_KEY,
+  logTouchFailure,
   masterKeyringFromEnv,
   openSecret,
   resolveTenantSecret,
@@ -176,5 +177,24 @@ describe('resolveTenantSecret', () => {
     await expect(resolveTenantSecret('env:GITHUB_TOKEN', T, { env })).rejects.toThrow(
       /not permitted/,
     );
+  });
+});
+
+describe('logTouchFailure (best-effort last-used update)', () => {
+  it('logs the company and the error code only, never the secret name, value or message', () => {
+    const lines: { obj: object; msg: string }[] = [];
+    const log = { warn: (obj: object, msg: string) => void lines.push({ obj, msg }) };
+    const e = Object.assign(new Error('update of MODEL_KEY=sk-live-123 failed'), {
+      code: '40001',
+    });
+    logTouchFailure(log, 'c-1')(e);
+    expect(lines).toEqual([
+      { obj: { companyId: 'c-1', code: '40001' }, msg: 'secret last-used time not recorded' },
+    ]);
+    expect(JSON.stringify(lines)).not.toMatch(/MODEL_KEY|sk-live/);
+    logTouchFailure(log, 'c-1')('weird');
+    expect(lines[1]!.obj).toEqual({ companyId: 'c-1', code: null });
+    // No logger: nothing thrown.
+    expect(() => logTouchFailure(undefined, 'c-1')(e)).not.toThrow();
   });
 });

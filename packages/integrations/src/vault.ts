@@ -243,6 +243,20 @@ export interface VaultAccess {
   touched?(record: VaultRecord): Promise<void>;
 }
 
+/**
+ * Reports a failed last-used update (best effort, ADR-0047): the company and the database error
+ * code only, never the secret's name, value or the driver's message.
+ */
+export const logTouchFailure =
+  (log: { warn(obj: object, msg: string): void } | undefined, companyId: string) =>
+  (e: unknown): void => {
+    const code = (e as { code?: unknown } | null)?.code;
+    log?.warn(
+      { companyId, code: typeof code === 'string' ? code : null },
+      'secret last-used time not recorded',
+    );
+  };
+
 export interface TenantSecretOptions {
   /** The company of the record that holds the reference; required for `vault:` references. */
   companyId?: string | null;

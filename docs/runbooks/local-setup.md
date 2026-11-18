@@ -20,6 +20,12 @@ pnpm --filter './packages/*' build
 pnpm dev                        # API :4000 (mgmt :4001), web :3000
 ```
 
+The tenant secret store (`vault:` references, ADR-0047) is off by default. To switch it on
+locally, uncomment `SECRET_STORE_MASTER_KEY_REF` and the DEV-ONLY `SECRET_STORE_MASTER_KEY_V1`
+in `.env` (accepted only with `NODE_ENV=development` or `test`), or generate your own key with
+`echo "SECRET_STORE_MASTER_KEY_V1=$(openssl rand -base64 32)" >> .env`, then restart the API and
+worker.
+
 Open http://localhost:3000 and sign in as `alice@alpha.test` / `dev-only-Password1!`
 (also `bob@beta.test`, `carol@alpha.test`, `dave@alpha.test`). These accounts exist only in the
 local Keycloak realm imported from `infrastructure/compose/keycloak/aicos-realm.json`.

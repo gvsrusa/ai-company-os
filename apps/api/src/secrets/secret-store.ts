@@ -1,6 +1,8 @@
 import type { Kysely, Transaction } from 'kysely';
+import type { Logger } from 'pino';
 import { DomainError } from '@aicos/domain';
 import {
+  logTouchFailure,
   resolveTenantSecret,
   SecretStoreNotConfigured,
   SecretUnavailable,
@@ -46,10 +48,14 @@ export const vaultAccess = (
   db: Kysely<DB>,
   trx: Trx,
   keyring: MasterKeyring | null,
+  log?: Pick<Logger, 'warn'>,
 ): VaultAccess => ({
   keyring,
   read: (companyId, name) => readTenantSecret(trx, companyId, name),
-  touched: (rec) => touchTenantSecret(db, trx, rec.companyId, rec.name),
+  // Best effort (ADR-0047): a failed last-used update is logged with its error code only, never
+  // the secret's name or value, and never fails the use.
+  touched: (rec) =>
+    touchTenantSecret(db, trx, rec.companyId, rec.name, logTouchFailure(log, rec.companyId)),
 });
 
 /**
@@ -61,6 +67,7 @@ export class SecretStore {
   constructor(
     readonly db: Kysely<DB>,
     readonly keyring: MasterKeyring | null,
+    private readonly log?: Pick<Logger, 'warn'>,
   ) {}
 
   /** The value of a reference; throws SecretUnavailable (never with a value in the message). */
@@ -69,7 +76,7 @@ export class SecretStore {
     const run = (trx: Trx) =>
       resolveTenantSecret(ref, use.tenantId, {
         companyId: use.companyId,
-        vault: vaultAccess(this.db, trx, this.keyring),
+        vault: vaultAccess(this.db, trx, this.keyring, this.log),
       });
     const at = use.at;
     if ('scope' in at) return withTenantTx(this.db, at.scope, run);

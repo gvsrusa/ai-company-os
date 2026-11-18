@@ -1,6 +1,12 @@
 import type { Kysely, Transaction } from 'kysely';
+import type { Logger } from 'pino';
 import { readTenantSecret, touchTenantSecret, type DB } from '@aicos/database';
-import { resolveTenantSecret, type MasterKeyring, type VaultAccess } from '@aicos/integrations';
+import {
+  logTouchFailure,
+  resolveTenantSecret,
+  type MasterKeyring,
+  type VaultAccess,
+} from '@aicos/integrations';
 
 /** What a worker path needs to resolve vault: references: its pool and the keyring. */
 export interface WorkerSecrets {
@@ -8,6 +14,8 @@ export interface WorkerSecrets {
   db: Kysely<DB>;
   /** SECRET_STORE_MASTER_KEY_REF; null: vault: references are refused. */
   keyring: MasterKeyring | null;
+  /** Where a failed last-used update is reported (never the secret's name or value). */
+  log?: Pick<Logger, 'warn'>;
 }
 
 /**
@@ -19,7 +27,14 @@ export interface WorkerSecrets {
 export const workerVault = (trx: Transaction<DB>, secrets: WorkerSecrets): VaultAccess => ({
   keyring: secrets.keyring,
   read: (companyId, name) => readTenantSecret(trx, companyId, name),
-  touched: (rec) => touchTenantSecret(secrets.db, trx, rec.companyId, rec.name),
+  touched: (rec) =>
+    touchTenantSecret(
+      secrets.db,
+      trx,
+      rec.companyId,
+      rec.name,
+      logTouchFailure(secrets.log, rec.companyId),
+    ),
 });
 
 /** Resolves an `env:` or `vault:` reference of a record of `companyId` in this transaction. */

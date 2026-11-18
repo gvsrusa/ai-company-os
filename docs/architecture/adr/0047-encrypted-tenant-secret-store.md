@@ -106,7 +106,10 @@ tenantId, {companyId, vault})` in `packages/integrations` reads the ciphertext t
   exposes the store, as it already exposed `env:` credentials.
 - Rotation needs the owner connection and both keys in one operator shell; it is not audited per
   tenant (it changes no tenant-visible state) and prints only counts and secret ids.
-- `last_used_at` is approximate: throttled to once a minute and skipped while the row is locked.
+- `last_used_at` is best effort and approximate: written in its own short transaction after the
+  value was read, throttled to once a minute and skipped while the row is locked. A failed write
+  never fails the use; it is logged (`secret last-used time not recorded`, with the company id
+  and the database error code only, never the secret's name or value).
 
 ## Verification
 

@@ -239,7 +239,10 @@ function appModule(deps: AppDeps) {
       TrackersService,
       TrackerSyncScheduler,
       SecretsService,
-      { provide: SECRET_STORE, useValue: new SecretStore(deps.db, deps.env.SECRET_STORE_KEYRING) },
+      {
+        provide: SECRET_STORE,
+        useValue: new SecretStore(deps.db, deps.env.SECRET_STORE_KEYRING, deps.log),
+      },
       { provide: TEMPORAL, useValue: deps.temporal },
       { provide: GITHUB_CLIENT, useValue: deps.github ?? defaultGitHubClient },
       // Order matters: authenticate, then resolve tenant + authorize.
