@@ -9,9 +9,10 @@
 LIF-011/RUN-007 follow-up) are complete, and each passed an independent review with every Critical
 and Important finding fixed. A final whole-branch review found 3 Important and 4 Minor issues and
 one stale report; all were fixed in one wave (see
-[Final whole-branch review](#final-whole-branch-review)). Of the 99 PRD requirement rows, 85 are DONE, 11 are
-DONE-WITH-LIMITS and 3 are BLOCKED-EXTERNAL: RUN-007 (proprietary model APIs, CLI harnesses),
-RUN-012 (private pools in production) and INT-008. The per-row evidence is in
+[Final whole-branch review](#final-whole-branch-review)). Of the 99 PRD requirement rows, 85 are DONE, 12 are
+DONE-WITH-LIMITS and 2 are BLOCKED-EXTERNAL: RUN-007 (proprietary model APIs, CLI harnesses) and
+INT-008. (Updated 2026-11-18: RUN-012 moved to DONE-WITH-LIMITS when private pools moved to the
+HTTPS job protocol, ADR-0046; its former release blocker is resolved.) The per-row evidence is in
 `docs/product/traceability.md`. The release is still blocked by the items under
 [Release blockers](#release-blockers).
 
@@ -84,6 +85,8 @@ constraints. The fix rounds are separate commits.
      detector.
    - A pool-only worker entry point; results are re-validated with Zod.
    - Temporal TLS/mTLS and the `WORKER_POOLS_ENABLED` flag.
+   - (2026-11-18: the pool transport moved from Temporal queues to the HTTPS job protocol of
+     ADR-0046.)
 8. **Integration hub.**
    - A per-tenant service principal.
    - HTTP, MCP and PostgreSQL connection kinds behind an SSRF guard.
@@ -206,10 +209,10 @@ in one wave after `70c3f86`.
 
 Each item stays open until it is resolved outside this branch:
 
-1. **Private worker pools in production:** a Temporal authorizer that restricts each pool
-   identity to its own task queue, per-pool mTLS certificates revoked with the pool, and
-   TLS-only Temporal (ADR-0035 "Release blocker"). Until then `WORKER_POOLS_ENABLED` stays off in
-   production.
+1. ~~**Private worker pools in production**~~ — **resolved 2026-11-18** (completion phase 2,
+   Task 1, ADR-0046): pools no longer connect to Temporal; they lease their own jobs over HTTPS
+   with their token, confined to their pool by definer functions. `WORKER_POOLS_ENABLED` remains
+   an operator switch (off by default in production), not a blocker.
 2. **GitHub Actions billing on the demo repository:**
    - Workflow runs come back as `failure`, so live CI evidence on PRs and builds is not
      available.

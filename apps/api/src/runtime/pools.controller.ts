@@ -1,7 +1,14 @@
 import { Body, Controller, Get, HttpCode, Inject, Param, Post, Req, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import type { Kysely } from 'kysely';
-import { WorkerPoolCreate, WorkerPoolHeartbeat } from '@aicos/contracts';
+import {
+  WorkerPoolCreate,
+  WorkerPoolHeartbeat,
+  WorkerPoolJobFailure,
+  WorkerPoolJobRenew,
+  WorkerPoolJobResult,
+  WorkerPoolLease,
+} from '@aicos/contracts';
 import { withTenantTx, type DB as Schema } from '@aicos/database';
 import { DB, POOL_HEARTBEAT_LIMITER } from '../tokens.js';
 import type { RateLimiter } from '../common/rate-limiter.js';
@@ -14,7 +21,7 @@ import { NoTenant, RequireAction } from '../tenancy/tenant.guard.js';
 import type { Ctx } from './runtime.service.js';
 import { WorkerPoolsService } from './pools.service.js';
 
-/** Private outbound-only worker pools (RUN-012, ADR-0035). */
+/** Private outbound-only worker pools (RUN-012, ADR-0035; HTTPS jobs ADR-0046). */
 @Controller('v1')
 export class WorkerPoolsController {
   constructor(
@@ -103,5 +110,76 @@ export class WorkerPoolsController {
     //    bounded by the number of real pools, never by what callers send.
     this.limiter.pool.consume(`pool-heartbeat:${result.poolId}`);
     return result;
+  }
+
+  /**
+   * Job endpoints (ADR-0046), authenticated only by the pool token. Every request first consumes
+   * its client address's bucket, as for the heartbeat; a lease also consumes the pool's own
+   * bucket once the token matched (renew, result and fail need a live lease of the pool, so they
+   * are bounded by leases).
+   */
+  @Public()
+  @NoTenant()
+  @Post('worker-pools/jobs/lease')
+  async lease(@Req() req: AppRequest, @Res() res: Response, @Body() raw: unknown) {
+    res.setHeader('Cache-Control', 'no-store');
+    this.limiter.ip.consume(`pool-heartbeat-ip:${req.ip ?? 'unknown'}`);
+    // A client that gives up stops the long-poll at the next database poll.
+    const gone = new AbortController();
+    res.once('close', () => gone.abort());
+    const job = await this.pools.lease(
+      req.header('authorization'),
+      () => parse(WorkerPoolLease, raw),
+      (poolId) => this.limiter.pool.consume(`pool-jobs:${poolId}`),
+      gone.signal,
+    );
+    if (!job) return res.status(204).end();
+    return res.status(200).json(job);
+  }
+
+  @Public()
+  @NoTenant()
+  @Post('worker-pools/jobs/:jobId/renew')
+  @HttpCode(200)
+  async renew(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('jobId') id: string,
+    @Body() raw: unknown,
+  ) {
+    res.setHeader('Cache-Control', 'no-store');
+    this.limiter.ip.consume(`pool-heartbeat-ip:${req.ip ?? 'unknown'}`);
+    const jobId = uuidParam('jobId', id);
+    const r = await this.pools.report(req.header('authorization'), jobId, () => ({
+      kind: 'renew',
+      leaseId: parse(WorkerPoolJobRenew, raw).leaseId,
+    }));
+    return { leaseExpiresAt: r.leaseExpiresAt };
+  }
+
+  @Public()
+  @NoTenant()
+  @Post('worker-pools/jobs/:jobId/result')
+  @HttpCode(204)
+  async result(@Req() req: AppRequest, @Param('jobId') id: string, @Body() raw: unknown) {
+    this.limiter.ip.consume(`pool-heartbeat-ip:${req.ip ?? 'unknown'}`);
+    const jobId = uuidParam('jobId', id);
+    await this.pools.report(req.header('authorization'), jobId, () => ({
+      kind: 'complete',
+      ...parse(WorkerPoolJobResult, raw),
+    }));
+  }
+
+  @Public()
+  @NoTenant()
+  @Post('worker-pools/jobs/:jobId/fail')
+  @HttpCode(204)
+  async fail(@Req() req: AppRequest, @Param('jobId') id: string, @Body() raw: unknown) {
+    this.limiter.ip.consume(`pool-heartbeat-ip:${req.ip ?? 'unknown'}`);
+    const jobId = uuidParam('jobId', id);
+    await this.pools.report(req.header('authorization'), jobId, () => ({
+      kind: 'fail',
+      ...parse(WorkerPoolJobFailure, raw),
+    }));
   }
 }

@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 
 /**
- * Temporal client TLS/mTLS from configuration (ADR-0035), shaped like the SDK's native
+ * Temporal client TLS/mTLS from configuration (ADR-0035; the API and the platform worker only,
+ * private pools no longer connect to Temporal, ADR-0046), shaped like the SDK's native
  * `TLSConfig` (`Connection`/`NativeConnection` `tls` option). Each of TEMPORAL_TLS_CA,
  * TEMPORAL_TLS_CERT and TEMPORAL_TLS_KEY is a PEM text or a path to a PEM file.
  * TEMPORAL_TLS=true enables TLS with the system trust store and no client certificate.

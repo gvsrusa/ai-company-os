@@ -29,7 +29,7 @@
 | [0032](0032-asset-relations-and-automatic-knowledge.md)                  | Asset relations in PostgreSQL, ingestion behind a savepoint, rule-based invalidation                                   | Accepted                                     |
 | [0033](0033-approval-policies-and-gated-actions.md)                      | Approval policies and gated high-risk actions; the first gated action is a pull request merge                          | Accepted (amends 0027)                       |
 | [0034](0034-model-routing-cost-budgets-and-run-authorization.md)         | Model routing, cost budgets, OpenAI-compatible endpoints and run authorization context                                 | Accepted                                     |
-| [0035](0035-private-outbound-only-worker-pools.md)                       | Private outbound-only worker pools: activity split by task queue, pool tokens, re-validation                           | Accepted                                     |
+| [0035](0035-private-outbound-only-worker-pools.md)                       | Private outbound-only worker pools: activity split by task queue, pool tokens, re-validation                           | Superseded in part by 0046                   |
 | [0036](0036-integration-hub-event-relay-and-service-principal.md)        | Integration kinds, SSRF guard, MCP/REST tools, read-only DB connector, event relay, service principal                  | Accepted                                     |
 | [0037](0037-scheduled-reconciliation-and-drift-findings.md)              | Scheduled reconciliation as the service principal, drift findings, local git adapter                                   | Accepted (amends 0027)                       |
 | [0038](0038-builds-deployments-and-release-approvals.md)                 | Builds, artifacts, deployments; production promotion gated by approval; deployed-revision trace                        | Accepted (amends 0032, 0033)                 |
@@ -40,6 +40,7 @@
 | [0043](0043-operational-metrics-and-correlation.md)                      | Management-port Prometheus metrics, platform loop heartbeats and end-to-end correlation ids                            | Accepted                                     |
 | [0044](0044-event-protocols-environment-graphs-and-change-simulation.md) | AsyncAPI and JSON Schema event contracts, aicos-event-diff@1, environment-filtered graphs, read-only change simulation | Accepted                                     |
 | [0045](0045-cli-harness-adapters-blocked-external.md)                    | Third-party CLI harness adapters blocked by unavailable harnesses (RUN-007)                                            | Accepted (BLOCKED-EXTERNAL)                  |
+| [0046](0046-private-pools-over-https-job-leases.md)                      | Private pools lease their own jobs over HTTPS (pool token, definer functions); no Temporal for pools                   | Accepted (supersedes 0035 transport)         |
 
 Numbers 0007–0012 and 0015 (adapters, object store, graph, product communication, sandboxes,
 Paperclip spike, capability requests) are proposals recorded only in SAD §21. No separate file

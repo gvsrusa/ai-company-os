@@ -73,7 +73,8 @@ services:
       retries: 40
 
   # Optional (profile `private-pool`): a private outbound-only worker for one worker pool
-  # (RUN-012). Create the pool first (POST /v1/companies/{id}/worker-pools) and export its
+  # (RUN-012, ADR-0046: it leases its pool's jobs from the API over HTTP(S); no Temporal, no
+  # database). Create the pool first (POST /v1/companies/{id}/worker-pools) and export its
   # one-time token as PRIVATE_POOL_TOKEN. Model steps use the host's Ollama; workspace tests need
   # Docker on the pool host, which this container does not get (no Docker socket is mounted).
   private-worker:
@@ -87,15 +88,10 @@ services:
       # refuses to start without a valid aicos_pool_ token (private-env.ts).
       PRIVATE_POOL_TOKEN: ${PRIVATE_POOL_TOKEN:-}
       AICOS_API_URL: ${AICOS_API_URL:-http://host.docker.internal:4000}
-      TEMPORAL_ADDRESS: temporal:7233
-      TEMPORAL_NAMESPACE: aicos
       OLLAMA_URL: ${POOL_OLLAMA_URL:-http://host.docker.internal:11434}
       # DEV-ONLY: the local stack's API is plain http.
       NODE_ENV: development
     extra_hosts: ['host.docker.internal:host-gateway']
-    depends_on:
-      temporal:
-        condition: service_healthy
 
 volumes:
   pgdata:

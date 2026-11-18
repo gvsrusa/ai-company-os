@@ -1,23 +1,21 @@
 import { createServer } from 'node:http';
-import { NativeConnection, Worker } from '@temporalio/worker';
 import { pino } from 'pino';
 import { WorkerPoolHeartbeatResult } from './pool-heartbeat.js';
 import { loadPrivateWorkerEnv, PRIVATE_WORKER_VERSION } from './private-env.js';
 import { modelRegistry } from './models.js';
 import { createPoolActivities } from './pool.js';
+import { createPoolClient, PoolTokenRejected } from './pool-client.js';
 import { withTestModel } from './test-model.js';
 
 /**
- * Private outbound-only worker (RUN-012, ADR-0035). Runs on customer infrastructure and opens
- * only outbound connections: Temporal (to poll its pool's task queue) and the control plane (to
- * heartbeat). It registers the pool activities only (no workflows), holds no database
- * credentials and no envelope key, and serves models and repositories with credentials from its
- * own environment.
+ * Private outbound-only worker (RUN-012, ADR-0035, ADR-0046). Runs on customer infrastructure
+ * and opens only outbound HTTPS requests to the control plane, authenticated by its pool token:
+ * heartbeats, and leasing and answering its own pool's jobs. It has no Temporal connection, no
+ * database credentials and no envelope key, and serves models and repositories with credentials
+ * from its own environment.
  */
 const env = loadPrivateWorkerEnv();
 const log = pino({ level: env.LOG_LEVEL });
-
-class PoolTokenRejected extends Error {}
 
 async function heartbeat() {
   const res = await fetch(new URL('/v1/worker-pools/heartbeat', env.AICOS_API_URL), {
@@ -35,7 +33,7 @@ async function heartbeat() {
   return WorkerPoolHeartbeatResult.parse(await res.json());
 }
 
-// PRIVATE_POOL_TOKEN check: the control plane must accept the token before anything is polled.
+// PRIVATE_POOL_TOKEN check: the control plane must accept the token before anything is leased.
 let pool;
 try {
   pool = await heartbeat();
@@ -44,14 +42,12 @@ try {
   process.exit(1);
 }
 
-const connection = await NativeConnection.connect({
-  address: env.TEMPORAL_ADDRESS,
-  tls: env.TLS,
-});
-const worker = await Worker.create({
-  connection,
-  namespace: env.TEMPORAL_NAMESPACE,
-  taskQueue: pool.taskQueue,
+const client = createPoolClient({
+  apiUrl: env.AICOS_API_URL,
+  token: env.PRIVATE_POOL_TOKEN,
+  version: PRIVATE_WORKER_VERSION,
+  concurrency: env.POOL_CONCURRENCY,
+  log,
   activities: createPoolActivities({
     tenantId: pool.tenantId,
     modelFor: withTestModel(
@@ -62,39 +58,37 @@ const worker = await Worker.create({
     ),
     log,
   }),
-  maxConcurrentActivityTaskExecutions: 4,
-  shutdownGraceTime: '10 seconds',
 });
 
 const beat = setInterval(() => {
   heartbeat().catch((e: unknown) => {
     if (e instanceof PoolTokenRejected) {
       log.error('pool token rejected; stopping');
-      worker.shutdown();
+      client.stop();
     } else log.warn({ err: (e as Error).message }, 'heartbeat failed; will retry');
   });
 }, env.HEARTBEAT_INTERVAL_SECONDS * 1000);
 
 const health = createServer((req, res) => {
-  const state = worker.getState();
-  const status = req.url === '/health/live' ? (state === 'RUNNING' ? 200 : 503) : 404;
+  const running = !client.stopped;
+  const status = req.url === '/health/live' ? (running ? 200 : 503) : 404;
   res.writeHead(status, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ status: state === 'RUNNING' ? 'ok' : state.toLowerCase() }));
+  res.end(JSON.stringify({ status: running ? 'ok' : 'stopping' }));
 }).listen(env.WORKER_HEALTH_PORT, '127.0.0.1');
 
 log.info(
   {
     poolId: pool.poolId,
-    taskQueue: pool.taskQueue,
     healthPort: env.WORKER_HEALTH_PORT,
+    concurrency: env.POOL_CONCURRENCY,
     testModel: env.AICOS_PRIVATE_POOL_TEST_MODEL ? 'TEST-ONLY scripted model enabled' : undefined,
   },
   'private worker started',
 );
-process.on('SIGTERM', () => worker.shutdown());
-process.on('SIGINT', () => worker.shutdown());
-await worker.run();
+process.on('SIGTERM', () => client.stop());
+process.on('SIGINT', () => client.stop());
+const ended = await client.run();
+if (ended === 'rejected') log.error('pool token rejected; stopping');
 clearInterval(beat);
 health.close();
-await connection.close();
 log.info('private worker stopped');

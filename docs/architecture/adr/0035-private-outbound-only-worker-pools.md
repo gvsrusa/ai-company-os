@@ -1,6 +1,7 @@
 # ADR-0035: Private outbound-only worker pools
 
-- **Status:** Accepted
+- **Status:** Accepted; superseded in part by [ADR-0046](0046-private-pools-over-https-job-leases.md)
+  (transport: decisions 5, 10 and 11 for private workers, and the release blocker)
 - **Date:** 2026-11-17
 - **Owner:** platform
 - **Requirements:** PRD RUN-012 (customer-hosted outbound-only workers for private repositories
@@ -164,6 +165,12 @@ only outbound, and never be trusted with anything it returns.
 - No web UI for pools yet; they are managed through the API.
 
 ## Release blocker
+
+> **Superseded by ADR-0046.** Pools no longer connect to Temporal; they lease their own jobs over
+> HTTPS with their token through definer functions confined to their pool. The Temporal
+> authorizer, per-pool mTLS and TLS-only Temporal are no longer prerequisites, and this is no
+> longer a release blocker. `WORKER_POOLS_ENABLED` remains an operator switch. The text below is
+> kept as the original record.
 
 - **Private worker pools must not be enabled in production** (`WORKER_POOLS_ENABLED` stays
   `false`, the production default) until the three production prerequisites above are in place.

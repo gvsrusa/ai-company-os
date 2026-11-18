@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto';
 import { access } from 'node:fs/promises';
-import { Context } from '@temporalio/activity';
-import { ApplicationFailure } from '@temporalio/common';
 import type { Logger } from 'pino';
 import type { z } from 'zod';
 import { ModelError } from '@aicos/agent-runtime';
+import type { POOL_JOB_ERROR_TYPES, PoolJobKind } from '@aicos/domain';
 import {
   GitHubRepositoryService,
   ProviderError,
@@ -40,11 +39,11 @@ import {
 } from './pool-contract.js';
 
 /**
- * Activities of a private worker pool (RUN-012, ADR-0035). They run on customer-hosted
- * infrastructure with no database access: every input arrives as data from the platform's
- * workflow and every result is returned as data for the platform worker to re-validate and
- * persist. Credentials (model endpoint keys, repository token) are references the pool resolves
- * from its own environment; the platform never sends a secret.
+ * Work of a private worker pool (RUN-012, ADR-0035, ADR-0046). It runs on customer-hosted
+ * infrastructure with no database access: every input arrives as the data of one leased job and
+ * every result is returned as data for the platform worker to re-validate and persist.
+ * Credentials (model endpoint keys, repository token) are references the pool resolves from its
+ * own environment; the platform never sends a secret.
  */
 export interface PoolDeps {
   /** The tenant this pool belongs to (from its heartbeat); work for any other tenant is refused. */
@@ -57,13 +56,24 @@ export interface PoolDeps {
 
 const sha = (b: Uint8Array | string) => `sha256:${createHash('sha256').update(b).digest('hex')}`;
 
+export type PoolJobErrorType = (typeof POOL_JOB_ERROR_TYPES)[number];
+
+/** A job failure reported to the platform (`/fail`); retryable ones may be dispatched again. */
+export class PoolJobError extends Error {
+  constructor(
+    readonly type: PoolJobErrorType,
+    message: string,
+    readonly retryable = false,
+  ) {
+    super(message);
+    this.name = 'PoolJobError';
+  }
+}
+
 function parsed<T>(schema: z.ZodType<T>, v: unknown): T {
   const r = schema.safeParse(v);
   if (!r.success)
-    throw ApplicationFailure.nonRetryable(
-      `invalid pool activity input: ${firstIssue(r.error)}`,
-      'PoolInputInvalid',
-    );
+    throw new PoolJobError('PoolInputInvalid', `invalid pool job input: ${firstIssue(r.error)}`);
   return r.data;
 }
 
@@ -73,19 +83,18 @@ const exists = (p: string) =>
     () => false,
   );
 
-/** Provider errors: transient ones are retried by Temporal, permanent ones fail the step. */
+/** Provider errors: transient ones may be retried by the platform, permanent ones fail the step. */
 function providerFailure(e: unknown): never {
-  if (e instanceof ProviderError && !e.transient)
-    throw ApplicationFailure.nonRetryable(e.message, 'ProviderError');
+  if (e instanceof ProviderError) throw new PoolJobError('ProviderError', e.message, e.transient);
   throw e;
 }
 
 export function createPoolActivities(deps: PoolDeps) {
   const ownTenant = (tenantId: string) => {
     if (tenantId !== deps.tenantId)
-      throw ApplicationFailure.nonRetryable(
-        'this private worker pool serves another organization',
+      throw new PoolJobError(
         'PoolTenantMismatch',
+        'this private worker pool serves another organization',
       );
   };
 
@@ -100,9 +109,9 @@ export function createPoolActivities(deps: PoolDeps) {
       };
     } catch (e) {
       if (e instanceof SecretUnavailable)
-        throw ApplicationFailure.nonRetryable(
-          `${e.message} (the private worker resolves repository credentials from its own environment)`,
+        throw new PoolJobError(
           'SecretUnavailable',
+          `${e.message} (the private worker resolves repository credentials from its own environment)`,
         );
       throw e;
     }
@@ -113,10 +122,9 @@ export function createPoolActivities(deps: PoolDeps) {
 
   return {
     /** One model call on the pool's own models; provider failures are returned as data. */
-    async poolModelCall(raw: unknown): Promise<PoolModelOutcome> {
+    async poolModelCall(raw: unknown, signal: AbortSignal): Promise<PoolModelOutcome> {
       const input = parsed(PoolModelInput, raw);
       ownTenant(input.tenantId);
-      const activity = Context.current();
       const started = Date.now();
       let adapter;
       try {
@@ -136,13 +144,12 @@ export function createPoolActivities(deps: PoolDeps) {
           latencyMs: 0,
         };
       }
-      const beat = setInterval(() => activity.heartbeat(), 5000);
       try {
         const res = await adapter.chat({
           messages: input.messages,
           tools: input.tools,
           timeoutMs: 150_000,
-          signal: activity.cancellationSignal,
+          signal,
         });
         return {
           ok: true,
@@ -158,15 +165,13 @@ export function createPoolActivities(deps: PoolDeps) {
           latencyMs: Date.now() - started,
         };
       } catch (e) {
-        if (activity.cancellationSignal.aborted) throw e;
+        if (signal.aborted) throw e;
         return {
           ok: false,
           transient: e instanceof ModelError && e.transient,
           error: (e instanceof ModelError ? e.message : 'model call failed').slice(0, 1000),
           latencyMs: Date.now() - started,
         };
-      } finally {
-        clearInterval(beat);
       }
     },
 
@@ -188,7 +193,7 @@ export function createPoolActivities(deps: PoolDeps) {
         for (const w of input.writes) await writeText(dir, w.path, w.content);
       } catch (e) {
         if (e instanceof WorkspacePathError)
-          throw ApplicationFailure.nonRetryable(e.message, 'RepositoryNotReady');
+          throw new PoolJobError('RepositoryNotReady', e.message);
         throw e;
       }
       const files = await listFiles(dir);
@@ -285,3 +290,21 @@ export function createPoolActivities(deps: PoolDeps) {
 }
 
 export type PoolActivities = ReturnType<typeof createPoolActivities>;
+
+/** Which pool activity serves each job kind (ADR-0046). */
+export function poolJobHandler(
+  activities: PoolActivities,
+  kind: PoolJobKind,
+): (input: unknown, signal: AbortSignal) => Promise<unknown> {
+  switch (kind) {
+    case 'model_step':
+      return (i, s) => activities.poolModelCall(i, s);
+    case 'prepare_workspace':
+      return (i) => activities.poolPrepareWorkspace(i);
+    case 'workspace_tool':
+    case 'run_tests':
+      return (i) => activities.poolWorkspaceTool(i);
+    case 'publish':
+      return (i) => activities.poolPublish(i);
+  }
+}

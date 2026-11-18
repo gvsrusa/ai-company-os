@@ -1,7 +1,7 @@
 import { pino } from 'pino';
 import { describe, expect, it } from 'vitest';
 import { modelRegistry } from './models.js';
-import { createPoolActivities } from './pool.js';
+import { createPoolActivities, poolJobHandler, PoolJobError } from './pool.js';
 import { poolOf, type Deps } from './activities.js';
 import { loadWorkerEnv } from './env.js';
 import { PoolModelOutcome, PoolWorkspaceToolResult, publicationProblem } from './pool-contract.js';
@@ -13,22 +13,14 @@ const OTHER = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
 const RUN = '0f8fad5b-d9cb-469f-a165-70867728950e';
 const token = `aicos_pool_${'A'.repeat(43)}`;
 const base = { PRIVATE_POOL_TOKEN: token, AICOS_API_URL: 'http://127.0.0.1:4000' };
-const PEM = (k: string) => `-----BEGIN ${k}-----\nMIIB\n-----END ${k}-----\n`;
-const mtls = {
-  TEMPORAL_TLS_CERT: PEM('CERTIFICATE'),
-  TEMPORAL_TLS_KEY: PEM('PRIVATE KEY'),
-  TEMPORAL_TLS_CA: PEM('CERTIFICATE'),
-};
-const prod = { ...base, AICOS_API_URL: 'https://api.example', NODE_ENV: 'production', ...mtls };
+const prod = { ...base, AICOS_API_URL: 'https://api.example', NODE_ENV: 'production' };
 
 describe('private worker configuration (RUN-012)', () => {
   it('starts with a pool token and the control plane URL only (development)', () => {
     const env = loadPrivateWorkerEnv({ ...base, NODE_ENV: 'development' });
-    expect(env).toMatchObject({
-      TEMPORAL_ADDRESS: '127.0.0.1:7233',
-      ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'true',
-      TLS: null,
-    });
+    expect(env).toMatchObject({ ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'true', POOL_CONCURRENCY: 4 });
+    // No Temporal connection exists (ADR-0046): Temporal settings are not part of it.
+    expect(env).not.toHaveProperty('TEMPORAL_ADDRESS');
     expect(() =>
       loadPrivateWorkerEnv({ ...base, NODE_ENV: 'test', PRIVATE_POOL_TOKEN: 'x' }),
     ).toThrow(/aicos_pool_/);
@@ -37,18 +29,14 @@ describe('private worker configuration (RUN-012)', () => {
     for (const k of ['WORKER_DATABASE_URL', 'DATABASE_URL', 'WORKER_ENVELOPE_KEY'])
       expect(() => loadPrivateWorkerEnv({ ...prod, [k]: 'x' }), k).toThrow(/must not be set/);
   });
-  it('requires Temporal mTLS outside development and tests (unset NODE_ENV = production)', () => {
-    const noPair: Record<string, string> = { ...prod };
-    delete noPair.TEMPORAL_TLS_CERT;
-    delete noPair.TEMPORAL_TLS_KEY;
-    expect(() => loadPrivateWorkerEnv(noPair)).toThrow(/mTLS is required/);
-    expect(() => loadPrivateWorkerEnv({ ...noPair, TEMPORAL_TLS: 'true' })).toThrow(/mTLS/);
-    const unset = { ...noPair };
+  it('needs only HTTPS and the pool token in production (no Temporal mTLS; unset NODE_ENV = production)', () => {
+    expect(loadPrivateWorkerEnv(prod).NODE_ENV).toBe('production');
+    const unset: Record<string, string> = { ...prod };
     delete unset.NODE_ENV;
-    expect(() => loadPrivateWorkerEnv(unset)).toThrow(/mTLS is required/);
-    const ok = loadPrivateWorkerEnv(prod);
-    expect(ok.TLS?.clientCertPair).toBeDefined();
-    expect(ok.TLS?.serverRootCACertificate).toBeDefined();
+    expect(loadPrivateWorkerEnv(unset).NODE_ENV).toBe('production');
+    expect(() => loadPrivateWorkerEnv({ ...unset, AICOS_API_URL: 'http://api.example' })).toThrow(
+      /https/,
+    );
   });
   it('allows plain http only to a loopback host or in development/test', () => {
     expect(() =>
@@ -115,7 +103,7 @@ describe('pool activities', () => {
   it('refuses work for another organization and malformed input', async () => {
     await expect(
       acts.poolWorkspaceTool({ repo: repo(OTHER), name: 'workspace_list', arguments: {} }),
-    ).rejects.toMatchObject({ type: 'PoolTenantMismatch', nonRetryable: true });
+    ).rejects.toMatchObject({ type: 'PoolTenantMismatch', retryable: false });
     await expect(
       acts.poolWorkspaceTool({
         repo: { ...repo(), token: 'smuggled' },
@@ -125,6 +113,20 @@ describe('pool activities', () => {
     ).rejects.toMatchObject({ type: 'PoolInputInvalid' });
     await expect(
       acts.poolWorkspaceTool({ repo: repo(), name: 'shell', arguments: {} }),
+    ).rejects.toMatchObject({ type: 'PoolInputInvalid' });
+  });
+
+  it('maps every job kind to its pool activity; failures are PoolJobErrors', async () => {
+    const lost = { repo: repo(), name: 'workspace_list', arguments: {} };
+    for (const kind of ['workspace_tool', 'run_tests'] as const)
+      expect(await poolJobHandler(acts, kind)(lost, new AbortController().signal)).toEqual({
+        status: 'lost',
+      });
+    await expect(
+      poolJobHandler(acts, 'model_step')({ tenantId: OTHER }, new AbortController().signal),
+    ).rejects.toBeInstanceOf(PoolJobError);
+    await expect(
+      poolJobHandler(acts, 'publish')({}, new AbortController().signal),
     ).rejects.toMatchObject({ type: 'PoolInputInvalid' });
   });
 

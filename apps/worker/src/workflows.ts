@@ -5,7 +5,6 @@ import {
   isCancellation,
   proxyActivities,
   sleep,
-  TimeoutFailure,
 } from '@temporalio/workflow';
 import {
   exhaustedBudget,
@@ -15,7 +14,7 @@ import {
   type RunUsage,
 } from '@aicos/agent-runtime/policy';
 import type { Activities, Outcome, PoolStepNext, StepResult } from './activities.js';
-import type { PoolActivities } from './pool.js';
+import type { PoolModelInput, PoolPrepareInput, PoolPublishInput } from './pool-contract.js';
 import type { ChatMessage, ToolSpec } from '@aicos/agent-runtime';
 
 // Deterministic workflow code only (SAD §10.1): every side effect lives in an activity.
@@ -64,10 +63,11 @@ const model = proxyActivities<Activities>({
 });
 
 /**
- * Private worker pools (RUN-012, ADR-0035): the workflow stays on the platform queue; model,
- * workspace and sandbox activities of a pool run are scheduled on the pool's own queue. A pool
- * that picks nothing up within 2 minutes is offline: the run fails (pool_offline) instead of
- * waiting. Provider failures come back as data, so Temporal retries only infrastructure faults.
+ * Private worker pools (RUN-012, ADR-0035, ADR-0046): the workflow and every activity stay on the
+ * platform queue. Model, workspace and sandbox work of a pool run is a pool job that the pool
+ * leases over HTTPS; the platform activity waits for it with heartbeats. A job no worker of the
+ * pool leases within 2 minutes fails the run (pool_offline) instead of waiting. Provider failures
+ * come back as data; only a failure the pool calls transient is dispatched again.
  */
 const POOL_NON_RETRYABLE = [
   'PoolInputInvalid',
@@ -75,36 +75,37 @@ const POOL_NON_RETRYABLE = [
   'SecretUnavailable',
   'ProviderError',
   'RepositoryNotReady',
+  'PoolOffline',
+  'PoolJobExpired',
+  'PoolJobCancelled',
+  'PoolJobTooLarge',
+  'PoolUnavailable',
+  'EnvelopeRejected',
+  'RunNotFound',
 ];
-const poolModel = (taskQueue: string) =>
-  proxyActivities<PoolActivities>({
-    taskQueue,
-    scheduleToStartTimeout: '2 minutes',
-    startToCloseTimeout: '3 minutes',
-    heartbeatTimeout: '20 seconds',
+const poolDispatch = (maximumAttempts: number, startToCloseTimeout: `${number} minutes`) =>
+  proxyActivities<Activities>({
+    // Three leases of a renewable 60 s lease, plus the 2-minute pickup window.
+    startToCloseTimeout,
+    heartbeatTimeout: '30 seconds',
     retry: {
       initialInterval: '2 seconds',
-      maximumAttempts: 2,
-      nonRetryableErrorTypes: POOL_NON_RETRYABLE,
-    },
-  });
-const poolWork = (taskQueue: string) =>
-  proxyActivities<PoolActivities>({
-    taskQueue,
-    scheduleToStartTimeout: '2 minutes',
-    startToCloseTimeout: '6 minutes',
-    retry: {
-      initialInterval: '5 seconds',
       backoffCoefficient: 2,
-      maximumAttempts: 4,
+      maximumAttempts,
       nonRetryableErrorTypes: POOL_NON_RETRYABLE,
     },
   });
+const poolModel = poolDispatch(2, '10 minutes');
+const poolWork = poolDispatch(4, '15 minutes');
+const poolModelCall = (token: string, seq: number, input: PoolModelInput) =>
+  poolModel.poolJob({ token, seq, kind: 'model_step', input });
+const poolPrepare = (token: string, seq: number, input: PoolPrepareInput) =>
+  poolWork.poolJob({ token, seq, kind: 'prepare_workspace', input });
+const poolPublish = (token: string, seq: number, input: PoolPublishInput) =>
+  poolWork.poolJob({ token, seq, kind: 'publish', input });
 
 const failureMessage = (e: unknown): string => {
   const cause = e instanceof ActivityFailure ? e.cause : e;
-  if (cause instanceof TimeoutFailure && cause.timeoutType === 'SCHEDULE_TO_START')
-    return 'pool_offline: no private worker of the pool picked up the work within 2 minutes';
   if (cause instanceof ApplicationFailure) return `${cause.type ?? 'error'}: ${cause.message}`;
   return cause instanceof Error ? cause.message : 'unknown failure';
 };
@@ -114,17 +115,14 @@ const failureMessage = (e: unknown): string => {
  * Mirrors modelStep: one fallback per attempt within policy, MODEL_STEP_ATTEMPTS attempts with
  * backoff for an unavailable provider, each attempt in its own event slots.
  */
-async function poolModelStep(
-  taskQueue: string,
-  input: {
-    token: string;
-    seq: number;
-    routeIndex: number;
-    messages: ChatMessage[];
-    tools: ToolSpec[];
-    usage: RunUsage;
-  },
-): Promise<StepResult> {
+async function poolModelStep(input: {
+  token: string;
+  seq: number;
+  routeIndex: number;
+  messages: ChatMessage[];
+  tools: ToolSpec[];
+  usage: RunUsage;
+}): Promise<StepResult> {
   for (let attempt = 1; ; attempt += 1) {
     const plan = await store.poolStepPlan({
       token: input.token,
@@ -136,7 +134,7 @@ async function poolModelStep(
     let target = { route: plan.route, routeIndex: plan.routeIndex, endpoint: plan.endpoint };
     let next: PoolStepNext | undefined;
     for (const call of [1, 2] as const) {
-      const outcome = await poolModel(taskQueue).poolModelCall({
+      const outcome = await poolModelCall(input.token, input.seq, {
         tenantId: plan.tenantId,
         runId: plan.runId,
         route: target.route,
@@ -213,10 +211,15 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
 
   const pool = ctx.pool ?? null;
   // Pool runs: a working copy lost on the pool (restart) is rebuilt from the recorded writes.
-  const withWorkingCopy = async <T extends { status: string }>(fn: () => Promise<T>) => {
+  // The results are untrusted data, re-validated by the record activities.
+  const withWorkingCopy = async (seqOf: number, fn: () => Promise<unknown>) => {
     const first = await fn();
-    if (first.status !== 'lost' || !pool) return first;
-    await poolWork(pool.taskQueue).poolPrepareWorkspace(await store.poolWorkspacePlan({ token }));
+    const lost =
+      typeof first === 'object' &&
+      first !== null &&
+      (first as { status?: unknown }).status === 'lost';
+    if (!lost || !pool) return first;
+    await poolPrepare(token, seqOf, await store.poolWorkspacePlan({ token }));
     return fn();
   };
 
@@ -226,7 +229,7 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       seq += 1;
       if (pool) {
         const plan = await store.poolWorkspacePlan({ token });
-        const result = await poolWork(pool.taskQueue).poolPrepareWorkspace(plan);
+        const result = await poolPrepare(token, prepSeq, plan);
         await store.poolWorkspacePrepared({ token, seq: prepSeq, result });
       } else {
         await code.prepareWorkspace({ token, seq: prepSeq });
@@ -250,9 +253,7 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
         tools: ctx.tools,
         usage: { ...usage },
       };
-      const res = pool
-        ? await poolModelStep(pool.taskQueue, stepInput)
-        : await model.modelStep(stepInput);
+      const res = pool ? await poolModelStep(stepInput) : await model.modelStep(stepInput);
       routeIndex = res.routeIndex;
       usage.steps += 1;
       usage.promptTokens += res.promptTokens;
@@ -271,8 +272,8 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
             if ('existing' in plan) pr = { url: plan.existing.url, testsPassed: null };
             else if ('nothing' in plan) pr = null;
             else {
-              const result = await withWorkingCopy(() =>
-                poolWork(pool.taskQueue).poolPublish(plan.publish),
+              const result = await withWorkingCopy(publishSeq, () =>
+                poolPublish(token, publishSeq, plan.publish),
               );
               pr = await store.poolPublishRecord({
                 token,
@@ -309,8 +310,13 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
         if (r.delegate && pool) {
           // An allowed workspace tool of a pool run: executed on the pool, recorded here.
           const delegate = r.delegate;
-          const result = await withWorkingCopy(() =>
-            poolWork(pool.taskQueue).poolWorkspaceTool(delegate),
+          const result = await withWorkingCopy(toolSeq, () =>
+            poolWork.poolJob({
+              token,
+              seq: toolSeq,
+              kind: delegate.name === 'run_tests' ? 'run_tests' : 'workspace_tool',
+              input: delegate,
+            }),
           );
           content = (
             await store.poolToolRecord({

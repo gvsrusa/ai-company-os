@@ -2,8 +2,21 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import type { z } from 'zod';
-import type { WorkerPool, WorkerPoolCreate, WorkerPoolHeartbeatResult } from '@aicos/contracts';
-import { DomainError, POOL_OFFLINE_AFTER_SECONDS, POOL_TOKEN_PATTERN } from '@aicos/domain';
+import type {
+  WorkerPool,
+  WorkerPoolCreate,
+  WorkerPoolHeartbeatResult,
+  WorkerPoolJob,
+  WorkerPoolJobFailure,
+  WorkerPoolLease,
+} from '@aicos/contracts';
+import {
+  DomainError,
+  POOL_LEASE_MAX_WAIT_SECONDS,
+  POOL_OFFLINE_AFTER_SECONDS,
+  POOL_TOKEN_PATTERN,
+  type PoolJobKind,
+} from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB, ENV } from '../tokens.js';
 import type { Env } from '../config/env.js';
@@ -17,6 +30,12 @@ const sha = (s: string) => `sha256:${createHash('sha256').update(s).digest('hex'
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 const unauthenticated = () =>
   new DomainError('unauthenticated', 'A valid, active worker pool token is required.');
+/** The pool token from `Authorization: Bearer …`; malformed tokens never reach the database. */
+function bearer(authorization: string | undefined): string {
+  const token = /^Bearer (\S+)$/.exec(authorization ?? '')?.[1];
+  if (!token || !POOL_TOKEN_PATTERN.test(token)) throw unauthenticated();
+  return token;
+}
 
 /** Online = seen within POOL_OFFLINE_AFTER_SECONDS, judged by the database clock. */
 const ONLINE = sql<boolean>`coalesce(last_seen_at > now() - make_interval(secs => ${POOL_OFFLINE_AFTER_SECONDS}), false)`;
@@ -59,10 +78,44 @@ const toPool = (r: PoolRow): In<typeof WorkerPool> => ({
   revokedAt: r.revoked_at ? r.revoked_at.toISOString() : null,
 });
 
+/** Long-poll interval of the lease endpoint (database poll, no busy loop). */
+const LEASE_POLL_MS = 500;
+
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((res) => {
+    if (signal.aborted) return res();
+    const t = setTimeout(done, ms);
+    function done() {
+      clearTimeout(t);
+      signal.removeEventListener('abort', done);
+      res();
+    }
+    signal.addEventListener('abort', done, { once: true });
+  });
+
+/** What the report definer function answered, as an HTTP problem (or nothing when accepted). */
+function reportProblem(outcome: string): DomainError | null {
+  switch (outcome) {
+    case 'accepted':
+      return null;
+    case 'not_found':
+      return notFound();
+    case 'cancelled':
+      return new DomainError('conflict', 'The job was cancelled (its run was cancelled or ended).');
+    case 'finished':
+      return new DomainError('conflict', 'The job was already answered or has expired.');
+    default:
+      return new DomainError(
+        'conflict',
+        'The lease is no longer held: it expired or the job was leased again.',
+      );
+  }
+}
+
 /**
- * Private outbound-only worker pools (RUN-012, ADR-0035). A pool is a Temporal task queue that a
- * customer-hosted worker polls; it is identified to the platform only by its token, which is
- * shown once and stored as a SHA-256 digest.
+ * Private outbound-only worker pools (RUN-012, ADR-0035, ADR-0046). A customer-hosted worker
+ * leases its pool's jobs over HTTPS; it is identified to the platform only by its token, which
+ * is shown once and stored as a SHA-256 digest.
  */
 @Injectable()
 export class WorkerPoolsService {
@@ -71,7 +124,7 @@ export class WorkerPoolsService {
     @Inject(ENV) private readonly env: Env,
   ) {}
 
-  /** WORKER_POOLS_ENABLED (ADR-0035): off in production until Temporal isolates pool queues. */
+  /** WORKER_POOLS_ENABLED (ADR-0035, ADR-0046): an operator switch, off unless enabled. */
   enabled(): boolean {
     return this.env.POOLS_ENABLED;
   }
@@ -80,7 +133,7 @@ export class WorkerPoolsService {
     if (!this.enabled())
       throw new DomainError(
         'conflict',
-        'Private worker pools are disabled on this deployment (WORKER_POOLS_ENABLED is not true): they need Temporal isolation per pool first (ADR-0035).',
+        'Private worker pools are disabled on this deployment (WORKER_POOLS_ENABLED is not true).',
       );
   }
 
@@ -204,8 +257,7 @@ export class WorkerPoolsService {
     body: () => { version: string },
   ): Promise<In<typeof WorkerPoolHeartbeatResult>> {
     this.assertEnabled();
-    const token = /^Bearer (\S+)$/.exec(authorization ?? '')?.[1];
-    if (!token || !POOL_TOKEN_PATTERN.test(token)) throw unauthenticated();
+    const token = bearer(authorization);
     const { version } = body();
     const rows = await sql<{
       pool_id: string;
@@ -222,5 +274,89 @@ export class WorkerPoolsService {
       taskQueue: r.task_queue,
       offlineAfterSeconds: POOL_OFFLINE_AFTER_SECONDS,
     };
+  }
+
+  /**
+   * Leases the next job of the token's own pool (ADR-0046), long-polling up to `waitSeconds`
+   * (default and maximum 20) at 500 ms database polls; `null` when there is none. `onPool` runs
+   * once the token matched an active pool and before anything is leased (per-pool rate limit),
+   * so a refused request never strands a leased job. Leasing also records the pool as seen.
+   */
+  async lease(
+    authorization: string | undefined,
+    body: () => In<typeof WorkerPoolLease>,
+    onPool: (poolId: string) => void,
+    signal: AbortSignal,
+  ): Promise<In<typeof WorkerPoolJob> | null> {
+    this.assertEnabled();
+    const digest = sha(bearer(authorization));
+    const { version, waitSeconds = POOL_LEASE_MAX_WAIT_SECONDS } = body();
+    const seen = await sql<{
+      pool_id: string;
+    }>`SELECT pool_id FROM auth.worker_pool_heartbeat(${digest}, ${version})`.execute(this.db);
+    const poolId = seen.rows[0]?.pool_id;
+    if (!poolId) throw unauthenticated();
+    onPool(poolId);
+    const until = Date.now() + waitSeconds * 1000;
+    for (;;) {
+      const rows = await sql<{
+        pool_id: string;
+        job_id: string | null;
+        lease_id: string | null;
+        kind: PoolJobKind | null;
+        input: Record<string, unknown> | null;
+        attempt: number | null;
+        lease_expires_at: Date | null;
+      }>`SELECT * FROM auth.worker_pool_lease(${digest}, ${version})`.execute(this.db);
+      const r = rows.rows[0];
+      // Revoked while waiting: the same uniform 401.
+      if (!r) throw unauthenticated();
+      if (r.job_id && r.lease_id && r.kind && r.input && r.attempt && r.lease_expires_at)
+        return {
+          jobId: r.job_id,
+          leaseId: r.lease_id,
+          kind: r.kind,
+          input: r.input,
+          attempt: r.attempt,
+          leaseExpiresAt: r.lease_expires_at.toISOString(),
+        };
+      if (signal.aborted || Date.now() + LEASE_POLL_MS > until) return null;
+      await sleep(LEASE_POLL_MS, signal);
+    }
+  }
+
+  /**
+   * Renews, completes or fails a job of the token's own pool under the lease it was given
+   * (ADR-0046). Another pool's or tenant's job is 404; a cancelled job, a repeated answer and a
+   * lost or expired lease are 409. The result itself is stored as data: the platform worker
+   * re-validates it with the pool contract before anything reaches the run.
+   */
+  async report(
+    authorization: string | undefined,
+    jobId: string,
+    body: () =>
+      | { kind: 'renew'; leaseId: string }
+      | { kind: 'complete'; leaseId: string; result: Record<string, unknown> }
+      | ({ kind: 'fail' } & In<typeof WorkerPoolJobFailure>),
+  ): Promise<{ leaseExpiresAt: string | null }> {
+    // Order as for the heartbeat: flag, token format, then the body, then the lookup.
+    this.assertEnabled();
+    const digest = sha(bearer(authorization));
+    const action = body();
+    const rows = await sql<{
+      pool_id: string;
+      outcome: string;
+      lease_expires_at: Date | null;
+    }>`SELECT * FROM auth.worker_pool_job_report(${digest}, ${jobId}::uuid, ${action.leaseId}::uuid,
+         ${action.kind},
+         ${action.kind === 'complete' ? JSON.stringify(action.result) : null}::jsonb,
+         ${action.kind === 'fail' ? action.errorType : null},
+         ${action.kind === 'fail' ? action.message : null},
+         ${action.kind === 'fail' ? action.retryable : null}::boolean)`.execute(this.db);
+    const r = rows.rows[0];
+    if (!r) throw unauthenticated();
+    const problem = reportProblem(r.outcome);
+    if (problem) throw problem;
+    return { leaseExpiresAt: r.lease_expires_at ? r.lease_expires_at.toISOString() : null };
   }
 }

@@ -548,7 +548,7 @@ export interface WorkerPoolsTable {
   tenant_id: string;
   company_id: string;
   name: string;
-  /** `pool-<uuid>`: the Temporal task queue the pool's worker polls. */
+  /** `pool-<uuid>`: the pool's generated queue name (its jobs are leased over HTTPS, ADR-0046). */
   task_queue: string;
   token_sha256: ColumnType<never, string, never>;
   status: ColumnType<'active' | 'revoked', never, 'revoked'>;
@@ -558,6 +558,36 @@ export interface WorkerPoolsTable {
   created_at: CreatedAt;
   revoked_at: ColumnType<Date | null, never, Date>;
   revoked_by: ColumnType<string | null, never, string>;
+}
+
+export type PoolJobKind =
+  'model_step' | 'workspace_tool' | 'run_tests' | 'prepare_workspace' | 'publish';
+export type PoolJobStatus = 'queued' | 'leased' | 'completed' | 'failed' | 'expired' | 'cancelled';
+
+/**
+ * One unit of private-pool work (RUN-012, ADR-0046): inserted by the run-bound worker, leased and
+ * answered by the pool over HTTPS through definer functions only.
+ */
+export interface PoolJobsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  pool_id: string;
+  run_id: string;
+  seq: number;
+  kind: PoolJobKind;
+  input: ColumnType<unknown, string, never>;
+  status: ColumnType<PoolJobStatus, never, PoolJobStatus>;
+  attempts: ColumnType<number, never, never>;
+  lease_id: ColumnType<string | null, never, string | null>;
+  lease_expires_at: ColumnType<Date | null, never, Date | null>;
+  leased_at: ColumnType<Date | null, never, never>;
+  result: ColumnType<unknown, never, never>;
+  error_type: ColumnType<string | null, never, string>;
+  error_message: ColumnType<string | null, never, string>;
+  retryable: ColumnType<boolean | null, never, boolean>;
+  created_at: CreatedAt;
+  finished_at: ColumnType<Date | null, never, Date>;
 }
 
 export interface ModelCallStatsTable {
@@ -1287,6 +1317,7 @@ export interface DB {
   model_endpoints: ModelEndpointsTable;
   model_call_stats: ModelCallStatsTable;
   worker_pools: WorkerPoolsTable;
+  pool_jobs: PoolJobsTable;
   event_subscriptions: EventSubscriptionsTable;
   event_deliveries: EventDeliveriesTable;
   reconciliation_schedules: ReconciliationSchedulesTable;

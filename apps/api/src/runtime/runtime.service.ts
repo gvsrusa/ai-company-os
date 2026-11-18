@@ -1412,6 +1412,15 @@ export class RuntimeService {
         .set({ cancel_requested_at: new Date() })
         .where('id', '=', id)
         .execute();
+      // A pool run's open job is cancelled with it: no pool leases it any more and a late
+      // result is refused (409). ADR-0046.
+      if (r.worker_pool_id)
+        await trx
+          .updateTable('pool_jobs')
+          .set({ status: 'cancelled', lease_expires_at: null, finished_at: new Date() })
+          .where('run_id', '=', id)
+          .where('status', 'in', ['queued', 'leased'])
+          .execute();
       await this.audit(
         trx,
         ctx,

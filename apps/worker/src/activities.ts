@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { Context } from '@temporalio/activity';
 import { ApplicationFailure } from '@temporalio/common';
-import type { Kysely, Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import type { Logger } from 'pino';
 import {
   AGENT_RUNTIME_VERSION,
@@ -46,6 +46,10 @@ import {
   parseIntegrationToolId,
   toolIdFromModelName,
   toolModelName,
+  POOL_JOB_ERROR_TYPES,
+  POOL_JOB_MAX_BYTES,
+  POOL_JOB_PICKUP_SECONDS,
+  type PoolJobKind,
 } from '@aicos/domain';
 import type { ModelRegistry } from './models.js';
 import {
@@ -91,9 +95,9 @@ export interface RunContext {
   coding: boolean;
   taskTitle: string;
   /**
-   * Private worker pool of the run (RUN-012): model, workspace and sandbox activities run on this
-   * task queue; database activities stay on the platform worker. Absent for platform runs (and
-   * on runs started before pools existed).
+   * Private worker pool of the run (RUN-012): model, workspace and sandbox work is handed to the
+   * pool as pool jobs (ADR-0046); database activities stay on the platform worker. Absent for
+   * platform runs (and on runs started before pools existed).
    */
   pool?: { taskQueue: string; workspaceTools: string[] } | null;
 }
@@ -735,9 +739,138 @@ export function createActivities(deps: Deps) {
 
     // ---------------------------------------------------------------- private pools (RUN-012)
     /**
+     * Pool runs (ADR-0046): hands one unit of work to the run's pool as a pool job (inside the
+     * run's own scope) and waits for the pool's answer over the HTTPS lease protocol,
+     * heartbeating. The answer is returned as untrusted data: the record activities re-validate
+     * it with the pool contract before anything is persisted. A lease that runs out is leased
+     * again at most three times, then the step fails (PoolJobExpired); a job no worker of the
+     * pool leases within 2 minutes fails it with pool_offline; workflow cancellation, a revoked
+     * pool or any other exit cancels the open job, so no pool works on it any longer.
+     */
+    async poolJob(input: {
+      token: string;
+      seq: number;
+      kind: PoolJobKind;
+      input: unknown;
+    }): Promise<unknown> {
+      const env = envelope(input.token, envelopeKey);
+      const activity = Context.current();
+      const body = JSON.stringify(input.input);
+      if (Buffer.byteLength(body) > POOL_JOB_MAX_BYTES)
+        throw ApplicationFailure.nonRetryable(
+          `the pool job input exceeds ${POOL_JOB_MAX_BYTES} bytes`,
+          'PoolJobTooLarge',
+        );
+      const cancelOpen = (trx: Transaction<DB>) =>
+        trx
+          .updateTable('pool_jobs')
+          .set({ status: 'cancelled', lease_expires_at: null, finished_at: new Date() })
+          .where('run_id', '=', env.runId)
+          .where('status', 'in', ['queued', 'leased'])
+          .execute();
+      const jobId = await withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const pool = await poolOf(trx, deps, run);
+        if (!pool || !run.worker_pool_id)
+          throw ApplicationFailure.nonRetryable(
+            'the run has no private worker pool',
+            'PoolUnavailable',
+          );
+        // A dispatch retried after a platform worker restart replaces the run's open job.
+        await cancelOpen(trx);
+        const row = await trx
+          .insertInto('pool_jobs')
+          .values({
+            tenant_id: env.tenantId,
+            company_id: run.company_id,
+            pool_id: run.worker_pool_id,
+            run_id: env.runId,
+            seq: input.seq,
+            kind: input.kind,
+            input: body,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        return row.id;
+      });
+      let open = true;
+      let queuedSince = Date.now();
+      let cancelledAt: number | null = null;
+      try {
+        for (;;) {
+          activity.heartbeat();
+          const job = await withRunTx(db, env, async (trx) => {
+            // A lease that ran out: leased again by the pool, or expired after the third lease.
+            await sql`UPDATE pool_jobs SET status = 'expired', lease_expires_at = NULL,
+                        finished_at = now(), error_type = 'PoolJobExpired',
+                        error_message = 'the private worker pool leased the job 3 times without returning a result'
+                      WHERE id = ${jobId} AND status = 'leased' AND lease_expires_at <= now()
+                        AND attempts >= 3`.execute(trx);
+            await sql`UPDATE pool_jobs SET status = 'queued', lease_expires_at = NULL
+                      WHERE id = ${jobId} AND status = 'leased' AND lease_expires_at <= now()
+                        AND attempts < 3`.execute(trx);
+            const row = await trx
+              .selectFrom('pool_jobs')
+              .select(['status', 'result', 'error_type', 'error_message', 'retryable'])
+              .where('id', '=', jobId)
+              .executeTakeFirstOrThrow();
+            // Revocation takes effect while waiting, too. An answer that already arrived is
+            // returned: the record activity re-checks the pool and refuses it visibly.
+            if (row.status === 'queued' || row.status === 'leased')
+              await poolOf(trx, deps, await runRow(trx, env));
+            return row;
+          });
+          if (job.status === 'completed') {
+            open = false;
+            return job.result;
+          }
+          if (job.status === 'failed' || job.status === 'expired') {
+            open = false;
+            const reported = job.error_type ?? '';
+            const type =
+              job.status === 'expired'
+                ? 'PoolJobExpired'
+                : (POOL_JOB_ERROR_TYPES as readonly string[]).includes(reported)
+                  ? reported
+                  : 'PoolJobFailed';
+            throw ApplicationFailure.create({
+              type,
+              message: `${job.status === 'expired' ? '' : 'the private worker reported: '}${job.error_message ?? 'failed'}`,
+              // Only a failure the pool itself called transient is dispatched again.
+              nonRetryable: job.status === 'expired' || job.retryable !== true,
+            });
+          }
+          if (job.status === 'cancelled') {
+            open = false;
+            // Cancelled with its run: Temporal's cancellation follows; wait for it (bounded).
+            cancelledAt ??= Date.now();
+            if (Date.now() - cancelledAt > 30_000)
+              throw ApplicationFailure.nonRetryable(
+                'the pool job was cancelled',
+                'PoolJobCancelled',
+              );
+          }
+          if (job.status !== 'queued') queuedSince = Date.now();
+          else if (Date.now() - queuedSince > POOL_JOB_PICKUP_SECONDS * 1000)
+            throw ApplicationFailure.nonRetryable(
+              `pool_offline: no private worker of the pool leased the work within ${POOL_JOB_PICKUP_SECONDS / 60} minutes`,
+              'PoolOffline',
+            );
+          // Rejects with CancelledFailure when the workflow is cancelled (delivered by heartbeat).
+          await activity.sleep(500);
+        }
+      } finally {
+        if (open)
+          await withRunTx(db, env, cancelOpen).catch((e: unknown) =>
+            deps.log.warn({ err: e, runId: env.runId }, 'open pool job not cancelled'),
+          );
+      }
+    },
+
+    /**
      * Pool runs, before a model call on the pool: re-checks the pool, resolves the route the
      * step uses and its endpoint coordinates (credential by reference only) and records
-     * MODEL_REQUESTED. The call itself runs on the pool's queue (poolModelCall).
+     * MODEL_REQUESTED. The call itself is a pool job (poolJob, kind model_step).
      */
     async poolStepPlan(input: {
       token: string;

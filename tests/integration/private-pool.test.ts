@@ -6,7 +6,6 @@ import type { AddressInfo } from 'node:net';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { pino } from 'pino';
-import { NativeConnection, Worker } from '@temporalio/worker';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   AgentRun,
@@ -14,10 +13,12 @@ import {
   InvitationCreated,
   WorkerPool,
   WorkerPoolIssued,
+  WorkerPoolJob,
   WorkerPoolList,
 } from '@aicos/contracts';
 import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations';
 import { createPoolActivities } from '../../apps/worker/src/pool.js';
+import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { modelRegistry } from '../../apps/worker/src/models.js';
 import { workspaceDir } from '../../apps/worker/src/workspace.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
@@ -33,15 +34,18 @@ import {
 } from '../support/runtime.js';
 
 /**
- * Task 7 (RUN-012): private outbound-only worker pools. Real PostgreSQL, Keycloak tokens,
- * Temporal and platform worker (aicos_worker role, production model registry only). The private
- * worker is started as a SEPARATE OS PROCESS (`apps/worker/src/private-main.ts`) without any
- * database URL or envelope key; it serves the run's model step with its TEST-ONLY scripted model
- * (AICOS_PRIVATE_POOL_TEST_MODEL), and, when Ollama is up, with real local inference.
+ * RUN-012: private outbound-only worker pools over the HTTPS job protocol (ADR-0046). Real
+ * PostgreSQL, Keycloak tokens, Temporal and platform worker (aicos_worker role, production model
+ * registry only). The private worker is started as a SEPARATE OS PROCESS
+ * (`apps/worker/src/private-main.ts`) without any database URL, envelope key or Temporal
+ * setting; it leases its pool's jobs over HTTP(S) and serves the run's model step with its
+ * TEST-ONLY scripted model (AICOS_PRIVATE_POOL_TEST_MODEL), and, when Ollama is up, with real
+ * local inference.
  *
- * In-process pool workers (the same pool activities, on their own pool queues) cover what a
- * separate process cannot make deterministic: a pool that returns malformed data, and a coding
- * run whose repository host is a local in-memory stand-in for the GitHub API.
+ * In-process pool clients (the same HTTPS job loop and pool activities) cover what a separate
+ * process cannot make deterministic: a pool that returns malformed data, and a coding run whose
+ * repository host is a local in-memory stand-in for the GitHub API. The job endpoints are also
+ * driven directly (a "pool" made of plain HTTP requests) for the access-control cases.
  */
 const OLLAMA = process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434';
 const ollamaUp = await fetch(`${OLLAMA}/api/tags`).then(
@@ -129,21 +133,58 @@ const finished = (id: string, timeoutMs = 60_000) =>
     timeoutMs,
   ).then((r) => AgentRun.parse(r));
 
-/** A pool worker inside the test process (same pool activities; no workflows, no database). */
-async function inProcessPool(
-  queue: string,
-  activities: ReturnType<typeof createPoolActivities>,
-): Promise<void> {
-  const connection = await NativeConnection.connect({
-    address: process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
+/** A pool worker inside the test process: the real HTTPS job loop, no database, no Temporal. */
+function inProcessPool(token: string, activities: ReturnType<typeof createPoolActivities>) {
+  const client = createPoolClient({
+    apiUrl,
+    token,
+    version: 'test-pool/1',
+    activities,
+    log: pino({ level: 'silent' }),
+    concurrency: 1,
+    waitSeconds: 2,
   });
-  const w = await Worker.create({ connection, namespace: 'aicos', taskQueue: queue, activities });
-  const running = w.run();
+  const running = client.run();
   stops.push(async () => {
-    w.shutdown();
+    client.stop();
     await running;
-    await connection.close();
   });
+}
+
+const lease = (token: string, waitSeconds = 0) =>
+  api.anon
+    .post('/v1/worker-pools/jobs/lease', { version: 'test-pool/1', waitSeconds })
+    .set('Authorization', `Bearer ${token}`);
+
+/** Leases the pool's next job, waiting for the workflow to dispatch it. */
+async function leaseNext(token: string, timeoutMs = 30_000) {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const r = await lease(token, 2);
+    if (r.status === 200) return WorkerPoolJob.parse(r.body);
+    expect(r.status).toBe(204);
+    if (Date.now() > until) throw new Error('no job was dispatched to the pool');
+  }
+}
+
+const answer = (token: string, jobId: string, body: Record<string, unknown>) =>
+  api.anon
+    .post(`/v1/worker-pools/jobs/${jobId}/result`, body)
+    .set('Authorization', `Bearer ${token}`);
+
+const scriptedOutcome = (content: string) => ({
+  ok: true,
+  adapter: { id: 'scripted-test@1', provider: 'test', model: 'scripted' },
+  response: { content, toolCalls: [], promptTokens: 3, completionTokens: 2, durationMs: 1 },
+  latencyMs: 1,
+});
+
+async function startPoolRun(slug: string, poolId: string) {
+  const agentId = await agent(slug, ['test:scripted'], poolId);
+  const taskId = await readyTask(`${slug} task`);
+  return AgentRun.parse(
+    (await alice.post(`/v1/tasks/${taskId}/runs`, { agentId }, h).expect(202)).body,
+  );
 }
 
 /** The separate private worker process: an environment built from scratch (no database URL). */
@@ -159,8 +200,6 @@ function startPrivateWorker(token: string, extra: Record<string, string> = {}) {
         NODE_ENV: 'test',
         PRIVATE_POOL_TOKEN: token,
         AICOS_API_URL: apiUrl,
-        TEMPORAL_ADDRESS: process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
-        TEMPORAL_NAMESPACE: 'aicos',
         OLLAMA_URL: OLLAMA,
         WORKER_HEALTH_PORT: String(20_000 + Math.floor(Math.random() * 20_000)),
         HEARTBEAT_INTERVAL_SECONDS: '5',
@@ -361,7 +400,7 @@ describe('runs on a private pool', () => {
     expect(task.task.state).toBe('ready');
   });
 
-  it('runs the model step in a separately started private worker process (no database URL)', async () => {
+  it('runs the model step in a separately started private worker process (no database URL, no Temporal)', async () => {
     const pool = await createPool('Private process');
     const proc = startPrivateWorker(pool.token!);
     processWorker = proc;
@@ -370,7 +409,7 @@ describe('runs on a private pool', () => {
       await proc.exited;
     });
     const online = await waitOnline(pool.id);
-    expect(online.lastVersion).toBe('aicos-private-worker/0.1.0');
+    expect(online.lastVersion).toBe('aicos-private-worker/0.2.0');
     const agentId = await agent('pool-agent', ['test:scripted'], pool.id);
     ids.poolAgent = agentId;
     const taskId = await readyTask('Pool task');
@@ -393,6 +432,12 @@ describe('runs on a private pool', () => {
     // The process never had database credentials: it said so only through its own log.
     expect(proc.output()).toContain('private worker started');
     expect(proc.output()).not.toMatch(/postgres(ql)?:\/\//);
+    expect(proc.output()).toContain('job leased');
+    const jobs = await db.su.query(
+      `SELECT kind, status, attempts FROM pool_jobs WHERE run_id = $1`,
+      [run.id],
+    );
+    expect(jobs.rows).toEqual([{ kind: 'model_step', status: 'completed', attempts: 1 }]);
     ids.processPool = pool.id;
     ids.processToken = pool.token!;
   });
@@ -422,7 +467,7 @@ describe('runs on a private pool', () => {
       modelFor: modelRegistry(OLLAMA),
       log: pino({ level: 'silent' }),
     });
-    await inProcessPool(pool.taskQueue, {
+    inProcessPool(pool.token!, {
       ...honest,
       // A compromised or broken pool: content is not text and token counts are negative.
       poolModelCall: async () =>
@@ -457,7 +502,7 @@ describe('runs on a private pool', () => {
     expect(ev.some((e) => e.type === 'MODEL_COMPLETED')).toBe(false);
   });
 
-  it('re-checks the pool when recording: a result from a pool revoked meanwhile is not persisted', async () => {
+  it('a pool revoked mid-step: its late answer is refused and the run fails without storing it', async () => {
     const pool = await createPool('Revoked mid-step');
     await heartbeat(pool.token!).expect(200);
     const honest = createPoolActivities({
@@ -465,7 +510,7 @@ describe('runs on a private pool', () => {
       modelFor: modelRegistry(OLLAMA),
       log: pino({ level: 'silent' }),
     });
-    await inProcessPool(pool.taskQueue, {
+    inProcessPool(pool.token!, {
       ...honest,
       // The pool is revoked while its (valid) answer is in flight.
       poolModelCall: async () => {
@@ -494,6 +539,28 @@ describe('runs on a private pool', () => {
     expect(run.failureReason).toMatch(/PoolUnavailable: .*revoked/);
     expect(run.output).toBeNull();
     const ev = await events(alice, h['X-Tenant-Id']!, run.id);
+    expect(ev.some((e) => e.type === 'MODEL_COMPLETED')).toBe(false);
+    // The revoked token could not deliver the answer; the open job was cancelled.
+    const jobs = await db.su.query(`SELECT status FROM pool_jobs WHERE run_id = $1`, [run.id]);
+    expect(jobs.rows).toEqual([{ status: 'cancelled' }]);
+  });
+
+  it('re-checks the pool when recording: a result accepted just before revocation is not persisted', async () => {
+    const pool = await createPool('Revoked before record');
+    await heartbeat(pool.token!).expect(200);
+    const run = await startPoolRun('revoked-before-record', pool.id);
+    const job = await leaseNext(pool.token!);
+    await alice.post(`/v1/worker-pools/${pool.id}/revoke`, {}, h).expect(200);
+    // The result had been accepted just before the revocation committed.
+    await db.su.query(
+      `UPDATE pool_jobs SET status = 'completed', result = $2, lease_expires_at = NULL, finished_at = now() WHERE id = $1`,
+      [job.jobId, JSON.stringify(scriptedOutcome('should not be stored'))],
+    );
+    const ended = await finished(run.id);
+    expect(ended.state).toBe('failed');
+    expect(ended.failureReason).toMatch(/PoolUnavailable: .*revoked/);
+    expect(ended.output).toBeNull();
+    const ev = await events(alice, h['X-Tenant-Id']!, ended.id);
     expect(ev.find((e) => e.type === 'MODEL_FAILED')?.payload.error).toMatch(/revoked/);
     expect(ev.some((e) => e.type === 'MODEL_COMPLETED')).toBe(false);
   });
@@ -610,8 +677,8 @@ describe('runs on a private pool', () => {
       });
       const pool = await createPool('Coding pool');
       await heartbeat(pool.token!).expect(200);
-      await inProcessPool(
-        pool.taskQueue,
+      inProcessPool(
+        pool.token!,
         createPoolActivities({
           tenantId: h['X-Tenant-Id']!,
           modelFor: () => model,
@@ -678,6 +745,8 @@ describe('runs on a private pool', () => {
     expect(revoked).toMatchObject({ status: 'revoked', online: false });
     await alice.post(`/v1/worker-pools/${id}/revoke`, {}, h).expect(409);
     await heartbeat(ids.processToken!).expect(401);
+    // A revoked token leases nothing (uniform 401).
+    await lease(ids.processToken!).expect(401);
     // The running private worker sees its token rejected at the next heartbeat and stops.
     expect(await processWorker!.exited).toBe(0);
     expect(processWorker!.output()).toMatch(/pool token rejected; stopping/);
@@ -705,7 +774,172 @@ describe('runs on a private pool', () => {
   }, 60_000);
 });
 
-describe('WORKER_POOLS_ENABLED=false (the production default until Temporal isolates pools)', () => {
+describe('pool job protocol over HTTPS (ADR-0046)', () => {
+  it('a pool leases and answers only its own jobs: other pool and other tenant 404, foreign lease 409, duplicate 409', async () => {
+    const mine = await createPool('Protocol pool');
+    const sibling = await createPool('Sibling pool');
+    const theirs = WorkerPoolIssued.parse(
+      (
+        await bob
+          .post(`/v1/companies/${ids.bobCompany}/worker-pools`, { name: 'Bob' }, bh)
+          .expect(201)
+      ).body,
+    );
+    await heartbeat(mine.token!).expect(200);
+    const first = await startPoolRun('protocol-one', mine.id);
+    const second = await startPoolRun('protocol-two', mine.id);
+    const a = await leaseNext(mine.token!);
+    const b = await leaseNext(mine.token!);
+    expect(a.kind).toBe('model_step');
+    expect(new Set([a.input.runId, b.input.runId])).toEqual(new Set([first.id, second.id]));
+    expect(a.attempt).toBe(1);
+    // Nothing more for this pool; other pools of the company and of another tenant see nothing.
+    await lease(mine.token!).expect(204);
+    await lease(sibling.token!).expect(204);
+    await lease(theirs.token!).expect(204);
+    // Malformed, unknown tokens: uniform 401 before any lookup.
+    await lease('nope').expect(401);
+    await lease(`aicos_pool_${'B'.repeat(43)}`).expect(401);
+    await api.anon.post('/v1/worker-pools/jobs/lease', { version: 'v1' }).expect(401);
+    const ok = { leaseId: a.leaseId, result: scriptedOutcome('From the HTTP pool.') };
+    // Another pool of the same company, and another tenant's pool: not found.
+    await answer(sibling.token!, a.jobId, ok).expect(404);
+    await answer(theirs.token!, a.jobId, ok).expect(404);
+    await api.anon
+      .post(`/v1/worker-pools/jobs/${a.jobId}/renew`, { leaseId: a.leaseId })
+      .set('Authorization', `Bearer ${theirs.token!}`)
+      .expect(404);
+    // The other job's lease (another run) does not answer this job.
+    expect(
+      (await answer(mine.token!, a.jobId, { ...ok, leaseId: b.leaseId }).expect(409)).body.code,
+    ).toBe('conflict');
+    // Strict bodies.
+    await answer(mine.token!, a.jobId, { ...ok, extra: 1 }).expect(400);
+    await answer(mine.token!, 'not-a-uuid', ok).expect(400);
+    // Renew, then answer exactly once.
+    const renewed = await api.anon
+      .post(`/v1/worker-pools/jobs/${a.jobId}/renew`, { leaseId: a.leaseId })
+      .set('Authorization', `Bearer ${mine.token!}`)
+      .expect(200);
+    expect(Date.parse(renewed.body.leaseExpiresAt)).toBeGreaterThan(Date.now() + 50_000);
+    await answer(mine.token!, a.jobId, ok).expect(204);
+    await answer(mine.token!, a.jobId, ok).expect(409);
+    await api.anon
+      .post(`/v1/worker-pools/jobs/${a.jobId}/fail`, {
+        leaseId: a.leaseId,
+        errorType: 'ProviderError',
+        message: 'late',
+        retryable: false,
+      })
+      .set('Authorization', `Bearer ${mine.token!}`)
+      .expect(409);
+    // The other job fails, as reported by the pool: the step fails visibly.
+    await api.anon
+      .post(`/v1/worker-pools/jobs/${b.jobId}/fail`, {
+        leaseId: b.leaseId,
+        errorType: 'SecretUnavailable',
+        message: 'no model credential on this host',
+        retryable: false,
+      })
+      .set('Authorization', `Bearer ${mine.token!}`)
+      .expect(204);
+    const runA = await finished(a.input.runId as string);
+    expect(runA.state, runA.failureReason ?? '').toBe('succeeded');
+    expect(runA.output).toBe('From the HTTP pool.');
+    const runB = await finished(b.input.runId as string);
+    expect(runB.state).toBe('failed');
+    expect(runB.failureReason).toMatch(
+      /SecretUnavailable: the private worker reported: no model credential on this host/,
+    );
+  }, 90_000);
+
+  it('a result larger than 1 MB is refused with 413 and the lease stays usable', async () => {
+    const pool = await createPool('Large results');
+    await heartbeat(pool.token!).expect(200);
+    const run = await startPoolRun('large-result', pool.id);
+    const job = await leaseNext(pool.token!);
+    const big = await answer(pool.token!, job.jobId, {
+      leaseId: job.leaseId,
+      result: { blob: 'x'.repeat(1024 * 1024 + 1) },
+    }).expect(413);
+    expect(big.body.code).toBe('payload_too_large');
+    // Still leased: a valid answer is accepted afterwards, and the run completes.
+    await answer(pool.token!, job.jobId, {
+      leaseId: job.leaseId,
+      result: scriptedOutcome('Small enough.'),
+    }).expect(204);
+    expect((await finished(run.id)).output).toBe('Small enough.');
+  }, 60_000);
+
+  it('an expired lease is leased again, then the step fails visibly after the third lease', async () => {
+    const pool = await createPool('Expiring pool');
+    await heartbeat(pool.token!).expect(200);
+    const run = await startPoolRun('expiring', pool.id);
+    const expire = (jobId: string) =>
+      db.su.query(
+        `UPDATE pool_jobs SET lease_expires_at = now() - interval '1 second' WHERE id = $1`,
+        [jobId],
+      );
+    const first = await leaseNext(pool.token!);
+    await expire(first.jobId);
+    // The old lease can no longer answer.
+    await answer(pool.token!, first.jobId, {
+      leaseId: first.leaseId,
+      result: scriptedOutcome('too late'),
+    }).expect(409);
+    const second = await leaseNext(pool.token!);
+    expect(second).toMatchObject({ jobId: first.jobId, attempt: 2 });
+    await expire(first.jobId);
+    const third = await leaseNext(pool.token!);
+    expect(third).toMatchObject({ jobId: first.jobId, attempt: 3 });
+    await expire(first.jobId);
+    const failed = await finished(run.id);
+    expect(failed.state).toBe('failed');
+    expect(failed.failureReason).toMatch(
+      /PoolJobExpired: the private worker pool leased the job 3 times without returning a result/,
+    );
+    await lease(pool.token!).expect(204);
+    const rows = await db.su.query(`SELECT status, attempts FROM pool_jobs WHERE run_id = $1`, [
+      run.id,
+    ]);
+    expect(rows.rows).toEqual([{ status: 'expired', attempts: 3 }]);
+  }, 60_000);
+
+  it('cancelling a run cancels its job: nothing to lease, a late result is 409', async () => {
+    const pool = await createPool('Cancelled pool');
+    await heartbeat(pool.token!).expect(200);
+    const run = await startPoolRun('cancelled-pool', pool.id);
+    const job = await leaseNext(pool.token!);
+    await alice.post(`/v1/agent-runs/${run.id}/cancel`, {}, h).expect(202);
+    const late = await answer(pool.token!, job.jobId, {
+      leaseId: job.leaseId,
+      result: scriptedOutcome('after cancel'),
+    }).expect(409);
+    expect(late.body.detail).toMatch(/cancelled/);
+    await lease(pool.token!).expect(204);
+    const ended = await finished(run.id);
+    expect(ended.state).toBe('cancelled');
+    expect(ended.output).toBeNull();
+  }, 60_000);
+
+  it('long-polls: a lease waits for a job dispatched meanwhile', async () => {
+    const pool = await createPool('Long-poll pool');
+    await heartbeat(pool.token!).expect(200);
+    const waiting = lease(pool.token!, 15);
+    const run = await startPoolRun('long-poll', pool.id);
+    const r = await waiting;
+    expect(r.status).toBe(200);
+    const job = WorkerPoolJob.parse(r.body);
+    expect(job.input.runId).toBe(run.id);
+    await answer(pool.token!, job.jobId, {
+      leaseId: job.leaseId,
+      result: scriptedOutcome('Waited.'),
+    }).expect(204);
+    expect((await finished(run.id)).output).toBe('Waited.');
+  }, 60_000);
+});
+
+describe('WORKER_POOLS_ENABLED=false (operator switch; the production default)', () => {
   let off: TestApi;
   let offAlice: ApiClient;
   beforeAll(async () => {
@@ -761,6 +995,10 @@ describe('WORKER_POOLS_ENABLED=false (the production default until Temporal isol
       .post('/v1/worker-pools/heartbeat', { version: 'v1' })
       .set('Authorization', `Bearer ${pool.token!}`)
       .expect(409);
+    await off.anon
+      .post('/v1/worker-pools/jobs/lease', { version: 'v1', waitSeconds: 0 })
+      .set('Authorization', `Bearer ${pool.token!}`)
+      .expect(409);
   });
 
   it('rate-limits heartbeats per client address (429)', async () => {
@@ -810,6 +1048,20 @@ describe('heartbeat rate limits', () => {
     const codes: number[] = [];
     for (let i = 0; i < 4; i += 1) codes.push((await beat(limited, pool.token!)).status);
     expect(codes).toEqual([200, 200, 200, 429]);
+  });
+
+  it('leases share the per-pool cap (counted after the token matched, before anything is leased)', async () => {
+    const pool = await createPool('Lease cap');
+    const codes: number[] = [];
+    for (let i = 0; i < 4; i += 1)
+      codes.push(
+        (
+          await limited.anon
+            .post('/v1/worker-pools/jobs/lease', { version: 'v1', waitSeconds: 0 })
+            .set('Authorization', `Bearer ${pool.token!}`)
+        ).status,
+      );
+    expect(codes).toEqual([204, 204, 204, 429]);
   });
 
   it('200 requests with a different well-formed fake token each are cut off per address (429)', async () => {

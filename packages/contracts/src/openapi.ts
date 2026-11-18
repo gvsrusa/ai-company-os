@@ -229,6 +229,12 @@ import {
   WorkerPoolHeartbeat,
   WorkerPoolHeartbeatResult,
   WorkerPoolIssued,
+  WorkerPoolJob,
+  WorkerPoolJobFailure,
+  WorkerPoolJobRenew,
+  WorkerPoolJobRenewed,
+  WorkerPoolJobResult,
+  WorkerPoolLease,
   WorkerPoolList,
 } from './pools.js';
 import {
@@ -338,6 +344,10 @@ export const API_ROUTES = [
   ['get', '/v1/worker-pools/:poolId'],
   ['post', '/v1/worker-pools/:poolId/revoke'],
   ['post', '/v1/worker-pools/heartbeat'],
+  ['post', '/v1/worker-pools/jobs/lease'],
+  ['post', '/v1/worker-pools/jobs/:jobId/renew'],
+  ['post', '/v1/worker-pools/jobs/:jobId/result'],
+  ['post', '/v1/worker-pools/jobs/:jobId/fail'],
   ['post', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/tasks/:taskId'],
@@ -853,6 +863,72 @@ export function buildOpenApi(): OpenApiDocument {
             '200': { description: 'Recorded', ...json(WorkerPoolHeartbeatResult) },
             '400': errors['400'],
             '401': errors['401'],
+          },
+        },
+      },
+      '/v1/worker-pools/jobs/lease': {
+        post: {
+          // Pool token only. Long-polls up to waitSeconds (default 20) for the pool's next job.
+          security: [{ bearer: [] }],
+          requestBody: json(WorkerPoolLease),
+          responses: {
+            '200': {
+              description: 'A job leased for 60 seconds (renewable)',
+              ...json(WorkerPoolJob),
+            },
+            '204': { description: 'No job for this pool within the wait' },
+            '400': errors['400'],
+            '401': errors['401'],
+            '409': problem('Worker pools are disabled on this deployment'),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/worker-pools/jobs/{jobId}/renew': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ jobId: Uuid }) },
+          requestBody: json(WorkerPoolJobRenew),
+          responses: {
+            '200': { description: 'Lease extended', ...json(WorkerPoolJobRenewed) },
+            '400': errors['400'],
+            '401': errors['401'],
+            '404': errors['404'],
+            '409': problem('Cancelled, already answered, or the lease was lost or expired'),
+            '413': problem('Result larger than 1 MB'),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/worker-pools/jobs/{jobId}/result': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ jobId: Uuid }) },
+          requestBody: json(WorkerPoolJobResult),
+          responses: {
+            '204': { description: 'Result accepted (re-validated by the platform)' },
+            '400': errors['400'],
+            '401': errors['401'],
+            '404': errors['404'],
+            '409': problem('Cancelled, already answered, or the lease was lost or expired'),
+            '413': problem('Result larger than 1 MB'),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/worker-pools/jobs/{jobId}/fail': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ jobId: Uuid }) },
+          requestBody: json(WorkerPoolJobFailure),
+          responses: {
+            '204': { description: 'Failure recorded' },
+            '400': errors['400'],
+            '401': errors['401'],
+            '404': errors['404'],
+            '409': problem('Cancelled, already answered, or the lease was lost or expired'),
+            '413': problem('Result larger than 1 MB'),
+            '429': problem('Rate limited'),
           },
         },
       },
