@@ -208,13 +208,20 @@ const canonical = (v: unknown): string => {
 
 /** Most findings a diff returns; the verdict is always computed from all of them first. */
 export const MAX_FINDINGS = 1000;
-/** Keeps the most severe findings (stable within a severity) and says how many were left out. */
+/**
+ * Keeps the most severe findings (stable within a severity) and says how many were left out. The
+ * `analysis-*` limit markers (the analysis was cut short) are always kept, whatever else is cut.
+ */
 export function capFindings(findings: Finding[]): Finding[] {
   if (findings.length <= MAX_FINDINGS) return findings;
-  const kept = findings
-    .map((f, i) => ({ f, i }))
+  const isLimit = (f: Finding) => f.rule.startsWith('analysis-');
+  const indexed = findings.map((f, i) => ({ f, i }));
+  const limits = indexed.filter((x) => isLimit(x.f)).slice(0, MAX_FINDINGS - 1);
+  const kept = indexed
+    .filter((x) => !isLimit(x.f))
     .sort((a, b) => RANK[b.f.severity] - RANK[a.f.severity] || a.i - b.i)
-    .slice(0, MAX_FINDINGS - 1)
+    .slice(0, MAX_FINDINGS - 1 - limits.length)
+    .concat(limits)
     .sort((a, b) => a.i - b.i)
     .map((x) => x.f);
   kept.push({
