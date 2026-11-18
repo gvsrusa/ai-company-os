@@ -1,0 +1,123 @@
+import { randomUUID } from 'node:crypto';
+import { pino } from 'pino';
+import { createDb } from '@aicos/database';
+import type {
+  ChatMessage,
+  ModelAdapter,
+  ModelPricing,
+  ModelRequest,
+  ModelResponse,
+  ToolCall,
+} from '@aicos/agent-runtime';
+import type { MasterKeyring } from '@aicos/integrations';
+import { createWorker } from '../../apps/worker/src/worker.js';
+import type { ModelRegistry } from '../../apps/worker/src/models.js';
+import { pgUrl } from './env.js';
+import { TEST_ENVELOPE_KEY, type ApiClient } from './api.js';
+import type { TestDatabase } from './db.js';
+
+/**
+ * TEST-ONLY model: returns scripted responses so policy, budget and cancellation behaviour can be
+ * asserted deterministically. It is never registered in the production worker.
+ */
+export class ScriptedModel implements ModelAdapter {
+  readonly id = 'scripted-test@1';
+  readonly provider = 'test';
+  readonly model = 'scripted';
+  calls = 0;
+  constructor(
+    private readonly script: (
+      step: number,
+      messages: ChatMessage[],
+    ) => Partial<ModelResponse> & { delayMs?: number },
+    /** Declared price; an `openai-compatible:` route is charged at its endpoint's price instead. */
+    readonly pricing: ModelPricing = { promptPer1kMicros: 0, completionPer1kMicros: 0 },
+  ) {}
+  async chat(req: ModelRequest): Promise<ModelResponse> {
+    const step = this.calls++;
+    const r = this.script(step, req.messages);
+    if (r.delayMs) await new Promise((res) => setTimeout(res, r.delayMs));
+    return {
+      content: r.content ?? '',
+      toolCalls: r.toolCalls ?? [],
+      promptTokens: r.promptTokens ?? 100,
+      completionTokens: r.completionTokens ?? 20,
+      durationMs: r.delayMs ?? 1,
+    };
+  }
+}
+
+export const call = (name: string, args: Record<string, unknown> = {}): ToolCall => ({
+  id: `c_${randomUUID().slice(0, 8)}`,
+  name,
+  arguments: args,
+});
+
+export interface TestWorker {
+  taskQueue: string;
+  stop(): Promise<void>;
+}
+
+/** Real Temporal worker with the real activities and the aicos_worker database role. */
+export async function startTestWorker(
+  db: TestDatabase,
+  taskQueue: string,
+  modelFor: ModelRegistry,
+  opts: {
+    loopbackIntegrations?: boolean;
+    secretKeyring?: MasterKeyring | null;
+    poolPickupSeconds?: number;
+  } = {},
+): Promise<TestWorker> {
+  const wdb = createDb(pgUrl('aicos_worker', db.name), { max: 4 });
+  const { worker, connection } = await createWorker({
+    address: process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
+    namespace: 'aicos',
+    taskQueue,
+    deps: {
+      db: wdb,
+      envelopeKey: TEST_ENVELOPE_KEY,
+      modelFor,
+      log: pino({ level: 'silent' }),
+      loopbackIntegrations: opts.loopbackIntegrations ?? true,
+      secretKeyring: opts.secretKeyring ?? null,
+      ...(opts.poolPickupSeconds ? { poolPickupSeconds: opts.poolPickupSeconds } : {}),
+    },
+  });
+  const running = worker.run();
+  return {
+    taskQueue,
+    async stop() {
+      worker.shutdown();
+      await running;
+      await connection.close();
+      await wdb.destroy();
+    },
+  };
+}
+
+export async function waitForRun(
+  api: ApiClient,
+  tenantId: string,
+  runId: string,
+  done: (run: { state: string }) => boolean,
+  timeoutMs = 60_000,
+) {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    const r = await api.get(`/v1/agent-runs/${runId}`, { 'X-Tenant-Id': tenantId });
+    if (r.status !== 200) throw new Error(`run read failed ${r.status}`);
+    if (done(r.body)) return r.body;
+    if (Date.now() > until)
+      throw new Error(`timed out waiting for run ${runId}; last state ${r.body.state}`);
+    await new Promise((res) => setTimeout(res, 250));
+  }
+}
+
+export async function events(
+  api: ApiClient,
+  tenantId: string,
+  runId: string,
+): Promise<{ seq: number; type: string; payload: Record<string, unknown> }[]> {
+  return (await api.get(`/v1/agent-runs/${runId}/events`, { 'X-Tenant-Id': tenantId })).body.items;
+}

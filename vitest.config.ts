@@ -1,0 +1,47 @@
+import { fileURLToPath } from 'node:url';
+import { defineConfig } from 'vitest/config';
+
+const src = (p: string) => fileURLToPath(new URL(`./packages/${p}/src/index.ts`, import.meta.url));
+// Tests run against package sources, not stale dist builds.
+const alias = {
+  '@aicos/domain': src('domain'),
+  '@aicos/authz': src('authz'),
+  '@aicos/contracts': src('contracts'),
+  '@aicos/database': src('database'),
+  '@aicos/application-catalog': src('application-catalog'),
+  '@aicos/agent-runtime': src('agent-runtime'),
+  '@aicos/integrations': src('integrations'),
+};
+
+export default defineConfig({
+  resolve: { alias },
+  test: {
+    projects: [
+      {
+        resolve: { alias },
+        test: {
+          name: 'unit',
+          include: [
+            'packages/*/src/**/*.test.ts',
+            'apps/*/src/**/*.test.ts',
+            'tests/boundaries/**/*.test.ts',
+          ],
+          environment: 'node',
+        },
+      },
+      {
+        resolve: { alias },
+        test: {
+          name: 'db',
+          include: ['tests/{migrations,security,integration,contracts}/**/*.test.ts'],
+          environment: 'node',
+          globalSetup: ['tests/support/global-setup.ts'],
+          // Real PostgreSQL + Keycloak; files share one database, so run files serially.
+          fileParallelism: false,
+          testTimeout: 30_000,
+          hookTimeout: 60_000,
+        },
+      },
+    ],
+  },
+});

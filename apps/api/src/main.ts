@@ -1,0 +1,44 @@
+import { loadEnv } from './config/env.js';
+import { createApp, defaultDeps } from './app.js';
+import { createMgmtServer } from './health/mgmt-server.js';
+import { ReconciliationScheduler } from './operations/reconciliation.scheduler.js';
+import { TrackerSyncScheduler } from './trackers/tracker-sync.scheduler.js';
+
+const env = loadEnv();
+const deps = defaultDeps(env);
+const app = await createApp(deps);
+await app.listen(env.API_PORT, '127.0.0.1');
+const mgmt = createMgmtServer(deps.db, deps.metrics ? { metrics: deps.metrics } : {}).listen(
+  env.MGMT_PORT,
+  '127.0.0.1',
+);
+deps.log.info({ port: env.API_PORT, mgmtPort: env.MGMT_PORT }, 'api listening');
+if (!env.SECRET_STORE_KEYRING)
+  deps.log.warn('secret store disabled (SECRET_STORE_MASTER_KEY_REF is not set): vault: refused');
+// Scheduled reconciliation (ADR-0037): leased claims, so running it in every API process is safe.
+const scheduler =
+  env.RECONCILIATION_SCHEDULER === 'true'
+    ? app.get(ReconciliationScheduler).start(env.RECONCILIATION_POLL_MS)
+    : null;
+if (!scheduler) deps.log.warn('reconciliation scheduler disabled (RECONCILIATION_SCHEDULER=false)');
+// Scheduled tracker sync (ADR-0042): leased claims, safe in every API process.
+const trackerSync =
+  env.TRACKER_SYNC_SCHEDULER === 'true'
+    ? app.get(TrackerSyncScheduler).start(env.TRACKER_SYNC_POLL_MS)
+    : null;
+if (!trackerSync) deps.log.warn('tracker sync scheduler disabled (TRACKER_SYNC_SCHEDULER=false)');
+
+let stopping = false;
+async function shutdown(signal: string): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  deps.log.info({ signal }, 'shutting down');
+  mgmt.close();
+  await scheduler?.stop();
+  await trackerSync?.stop();
+  await app.close();
+  await deps.db.destroy();
+  process.exit(0);
+}
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));

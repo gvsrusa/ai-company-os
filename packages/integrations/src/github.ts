@@ -1,0 +1,803 @@
+import {
+  MAX_REPOSITORY_FILE_BYTES,
+  repositoryPathProblem,
+  summarizeChecks,
+  type ChecksSummary,
+  type CommitAuthor,
+  type DependabotAlertInfo,
+  type DependabotAlertRead,
+  type FileChange,
+  type MergeResult,
+  type ProviderDeployment,
+  type ProviderDeploymentStatus,
+  type PullRequestInfo,
+  type RepositoryCapability,
+  type RepositoryFile,
+  type RepositoryInfo,
+  type RepositoryService,
+  type WorkflowRunInfo,
+} from './repository-service.js';
+import type {
+  TrackerContainer,
+  TrackerItem,
+  TrackerItemWrite,
+  TrackerService,
+} from './tracker-service.js';
+
+export class ProviderError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly transient: boolean,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * The provider refused because the target is not in the expected state (GitHub 405 "not
+ * mergeable" or 409 "head branch was modified"). Never transient: the caller must re-check.
+ */
+export class ProviderConflict extends ProviderError {
+  constructor(message: string, status: number) {
+    super(message, status, false);
+  }
+}
+
+const NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,99})$/;
+const BRANCH = /^[A-Za-z0-9._/-]{1,200}$/;
+const SHA = /^[0-9a-f]{40}$/;
+const enc = encodeURIComponent;
+
+/**
+ * The `rel="next"` target of a Link header as a path on `baseUrl`. A link to any other origin
+ * yields a sentinel path that the caller cannot follow (the token never leaves GitHub's host).
+ */
+export function nextLink(header: string | null, baseUrl: string): string | null {
+  if (!header) return null;
+  for (const part of header.split(',')) {
+    const m = /<([^>]+)>\s*;\s*rel="?next"?/.exec(part.trim());
+    if (!m?.[1]) continue;
+    let u: URL;
+    try {
+      u = new URL(m[1], baseUrl);
+    } catch {
+      return FOREIGN_LINK;
+    }
+    const base = new URL(baseUrl);
+    if (u.origin !== base.origin || !u.pathname.startsWith(base.pathname.replace(/\/$/, '')))
+      return FOREIGN_LINK;
+    return `${u.pathname.slice(base.pathname.replace(/\/$/, '').length)}${u.search}`;
+  }
+  return null;
+}
+export const FOREIGN_LINK = '\u0000foreign';
+
+function check(kind: string, value: string, re: RegExp) {
+  if (!re.test(value) || value.includes('..'))
+    throw new ProviderError(`invalid ${kind}`, 400, false);
+}
+
+/**
+ * GitHub REST adapter (API version 2022-11-28). Uses only documented endpoints; the token is
+ * held in memory for the adapter's lifetime and never logged.
+ */
+export class GitHubRepositoryService implements RepositoryService {
+  readonly provider = 'github';
+
+  constructor(
+    private readonly token: string,
+    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly baseUrl = 'https://api.github.com',
+  ) {}
+
+  capabilities(): RepositoryCapability[] {
+    return [
+      'read',
+      'branch',
+      'commit',
+      'pull_request',
+      'checks',
+      'webhooks',
+      'workflow_runs',
+      'deployments',
+    ];
+  }
+
+  private async call<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    accept = 'application/vnd.github+json',
+  ): Promise<T> {
+    const res = await this.send(method, path, body, accept);
+    if (accept.includes('json')) return (await res.json()) as T;
+    return new Uint8Array(await res.arrayBuffer()) as T;
+  }
+
+  /** A JSON request to a GitHub REST path (used by the GitHub Issues tracker). */
+  request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    return this.call<T>(method, path, body);
+  }
+
+  /** One page of a paginated GET plus the `rel="next"` path from the Link header, if any. */
+  private async page<T>(path: string): Promise<{ data: T; next: string | null }> {
+    const res = await this.send('GET', path, undefined, 'application/vnd.github+json');
+    return { data: (await res.json()) as T, next: nextLink(res.headers.get('link'), this.baseUrl) };
+  }
+
+  private async send(method: string, path: string, body: unknown, accept: string) {
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          Accept: accept,
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'aicos-integration-hub',
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(30_000),
+        redirect: 'follow',
+      });
+    } catch (e) {
+      throw new ProviderError(`GitHub unreachable (${(e as Error).name})`, 0, true);
+    }
+    if (!res.ok) {
+      const transient =
+        res.status >= 500 ||
+        res.status === 429 ||
+        (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0');
+      let message = `GitHub returned ${res.status}`;
+      try {
+        const j = (await res.json()) as { message?: unknown };
+        if (typeof j.message === 'string') message += `: ${j.message.slice(0, 200)}`;
+      } catch {
+        /* non-JSON error body */
+      }
+      throw new ProviderError(message, res.status, transient);
+    }
+    return res;
+  }
+
+  async whoAmI() {
+    const res = await this.fetchImpl(`${this.baseUrl}/user`, {
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'aicos-integration-hub',
+      },
+      signal: AbortSignal.timeout(15_000),
+    }).catch((e: unknown) => {
+      throw new ProviderError(`GitHub unreachable (${(e as Error).name})`, 0, true);
+    });
+    if (!res.ok)
+      throw new ProviderError(`GitHub returned ${res.status}`, res.status, res.status >= 500);
+    const scopes = (res.headers.get('x-oauth-scopes') ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const j = (await res.json()) as { login: string };
+    return { login: j.login, scopes };
+  }
+
+  async getRepository(owner: string, name: string): Promise<RepositoryInfo> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    const r = await this.call<{
+      id: number;
+      name: string;
+      owner: { login: string };
+      default_branch: string;
+      private: boolean;
+    }>('GET', `/repos/${enc(owner)}/${enc(name)}`);
+    const head = await this.call<{ object: { sha: string } }>(
+      'GET',
+      `/repos/${enc(owner)}/${enc(name)}/git/ref/heads/${enc(r.default_branch)}`,
+    );
+    return {
+      providerRepoId: String(r.id),
+      owner: r.owner.login,
+      name: r.name,
+      defaultBranch: r.default_branch,
+      visibility: r.private ? 'private' : 'public',
+      headSha: head.object.sha,
+    };
+  }
+
+  /** Contents API (`GET /repos/{o}/{r}/contents/{path}`): base64 content, 1 MB cap. */
+  async getFile(owner: string, name: string, path: string, ref?: string): Promise<RepositoryFile> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    const problem = repositoryPathProblem(path);
+    if (problem) throw new ProviderError(`invalid path: ${problem}`, 400, false);
+    if (ref !== undefined && !SHA.test(ref)) check('ref', ref, BRANCH);
+    const r = await this.call<{
+      type?: string;
+      size?: number;
+      sha?: string;
+      encoding?: string;
+      content?: string;
+    }>(
+      'GET',
+      `/repos/${enc(owner)}/${enc(name)}/contents/${path.split('/').map(enc).join('/')}${
+        ref ? `?ref=${enc(ref)}` : ''
+      }`,
+    );
+    if (r.type !== 'file' || typeof r.sha !== 'string' || typeof r.size !== 'number')
+      throw new ProviderError('not a file', 404, false);
+    // Over 1 MB GitHub answers with encoding "none" and no content; refuse either way.
+    if (r.size > MAX_REPOSITORY_FILE_BYTES)
+      throw new ProviderError('file exceeds 1 MB', 413, false);
+    if (r.encoding !== 'base64' || typeof r.content !== 'string')
+      throw new ProviderError('file content unavailable', 413, false);
+    const content = new Uint8Array(Buffer.from(r.content.replace(/\s/g, ''), 'base64'));
+    if (content.byteLength !== r.size)
+      throw new ProviderError('file content does not match its size', 502, true);
+    return { path, ref: ref ?? 'HEAD', blobSha: r.sha, size: r.size, content };
+  }
+
+  async downloadTarball(owner: string, name: string, ref: string): Promise<Uint8Array> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    check('ref', ref, SHA);
+    return this.call<Uint8Array>(
+      'GET',
+      `/repos/${enc(owner)}/${enc(name)}/tarball/${ref}`,
+      undefined,
+      'application/vnd.github.raw',
+    );
+  }
+
+  async commitToNewBranch(
+    owner: string,
+    name: string,
+    branch: string,
+    baseSha: string,
+    message: string,
+    changes: FileChange[],
+    author?: CommitAuthor,
+  ) {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    check('branch', branch, BRANCH);
+    check('sha', baseSha, SHA);
+    const base = `/repos/${enc(owner)}/${enc(name)}`;
+    // Idempotent: if a previous attempt already created the branch, reuse its commit.
+    try {
+      const existing = await this.call<{ object: { sha: string } }>(
+        'GET',
+        `${base}/git/ref/heads/${branch.split('/').map(enc).join('/')}`,
+      );
+      return { sha: existing.object.sha };
+    } catch (e) {
+      if (!(e instanceof ProviderError) || e.status !== 404) throw e;
+    }
+    const baseCommit = await this.call<{ tree: { sha: string } }>(
+      'GET',
+      `${base}/git/commits/${baseSha}`,
+    );
+    const tree = await this.call<{ sha: string }>('POST', `${base}/git/trees`, {
+      base_tree: baseCommit.tree.sha,
+      tree: changes.map((c) => ({
+        path: c.path,
+        mode: '100644',
+        type: 'blob',
+        ...(c.content === null ? { sha: null } : { content: c.content }),
+      })),
+    });
+    const commit = await this.call<{ sha: string }>('POST', `${base}/git/commits`, {
+      message,
+      tree: tree.sha,
+      parents: [baseSha],
+      ...(author ? { author: { name: author.name, email: author.email } } : {}),
+    });
+    await this.call('POST', `${base}/git/refs`, { ref: `refs/heads/${branch}`, sha: commit.sha });
+    return { sha: commit.sha };
+  }
+
+  private toPr(p: {
+    number: number;
+    html_url: string;
+    state: string;
+    merged_at: string | null;
+    merge_commit_sha?: string | null;
+    head: { ref: string; sha: string };
+    base: { ref: string };
+  }): PullRequestInfo {
+    // GitHub fills merge_commit_sha with a test merge for open PRs; only a merge's commit counts.
+    const mergeCommit =
+      p.merged_at && typeof p.merge_commit_sha === 'string' && SHA.test(p.merge_commit_sha)
+        ? p.merge_commit_sha
+        : null;
+    return {
+      number: p.number,
+      url: p.html_url,
+      state: p.merged_at ? 'merged' : p.state === 'open' ? 'open' : 'closed',
+      headBranch: p.head.ref,
+      headSha: p.head.sha,
+      baseBranch: p.base.ref,
+      mergedAt: p.merged_at,
+      mergeCommitSha: mergeCommit,
+    };
+  }
+
+  async openPullRequest(
+    owner: string,
+    name: string,
+    input: { head: string; base: string; title: string; body: string },
+  ) {
+    check('branch', input.head, BRANCH);
+    check('branch', input.base, BRANCH);
+    const p = await this.call<Parameters<GitHubRepositoryService['toPr']>[0]>(
+      'POST',
+      `/repos/${enc(owner)}/${enc(name)}/pulls`,
+      {
+        head: input.head,
+        base: input.base,
+        title: input.title.slice(0, 250),
+        body: input.body.slice(0, 60_000),
+      },
+    );
+    return this.toPr(p);
+  }
+
+  async findPullRequest(owner: string, name: string, head: string) {
+    check('branch', head, BRANCH);
+    const list = await this.call<Parameters<GitHubRepositoryService['toPr']>[0][]>(
+      'GET',
+      `/repos/${enc(owner)}/${enc(name)}/pulls?state=all&head=${enc(`${owner}:${head}`)}`,
+    );
+    return list[0] ? this.toPr(list[0]) : null;
+  }
+
+  async getPullRequest(owner: string, name: string, number: number) {
+    if (!Number.isInteger(number) || number <= 0)
+      throw new ProviderError('invalid pull request number', 400, false);
+    return this.toPr(await this.call('GET', `/repos/${enc(owner)}/${enc(name)}/pulls/${number}`));
+  }
+
+  /**
+   * Merges the pull request only if its head is still `expectedHeadSha` (GitHub enforces the
+   * `sha` precondition). 405 (not mergeable) and 409 (head changed) become ProviderConflict.
+   */
+  async mergePullRequest(
+    owner: string,
+    name: string,
+    number: number,
+    expectedHeadSha: string,
+    commitTitle?: string,
+  ): Promise<MergeResult> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    check('sha', expectedHeadSha, SHA);
+    if (!Number.isInteger(number) || number <= 0)
+      throw new ProviderError('invalid pull request number', 400, false);
+    try {
+      const r = await this.call<{ sha: string; merged: boolean; message: string }>(
+        'PUT',
+        `/repos/${enc(owner)}/${enc(name)}/pulls/${number}/merge`,
+        {
+          sha: expectedHeadSha,
+          merge_method: 'merge',
+          ...(commitTitle ? { commit_title: commitTitle.slice(0, 250) } : {}),
+        },
+      );
+      if (!r.merged) throw new ProviderConflict(`GitHub did not merge: ${r.message}`, 405);
+      return { merged: true, mergeCommitSha: r.sha };
+    } catch (e) {
+      if (
+        e instanceof ProviderError &&
+        !(e instanceof ProviderConflict) &&
+        [405, 409].includes(e.status)
+      )
+        throw new ProviderConflict(e.message, e.status);
+      throw e;
+    }
+  }
+
+  async getChecks(owner: string, name: string, sha: string): Promise<ChecksSummary> {
+    check('sha', sha, SHA);
+    const r = await this.call<{
+      check_runs: {
+        name: string;
+        status: string;
+        conclusion: string | null;
+        html_url: string | null;
+      }[];
+    }>('GET', `/repos/${enc(owner)}/${enc(name)}/commits/${sha}/check-runs?per_page=100`);
+    const runs = r.check_runs.map((c) => ({
+      name: c.name,
+      status: c.status,
+      conclusion: c.conclusion,
+      url: c.html_url,
+    }));
+    return { status: summarizeChecks(runs), runs };
+  }
+
+  /**
+   * GitHub Actions workflow runs for one commit (`GET /repos/{o}/{r}/actions/runs?head_sha=`),
+   * newest first, at most 50. An empty list is GitHub's real answer (for example, Actions
+   * disabled or blocked by billing), never an assumption.
+   */
+  async listWorkflowRuns(owner: string, name: string, headSha: string): Promise<WorkflowRunInfo[]> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    check('sha', headSha, SHA);
+    const r = await this.call<{
+      workflow_runs?: {
+        id: number;
+        name?: string | null;
+        head_sha: string;
+        status: string | null;
+        conclusion: string | null;
+        html_url?: string | null;
+        run_started_at?: string | null;
+        updated_at?: string | null;
+      }[];
+    }>('GET', `/repos/${enc(owner)}/${enc(name)}/actions/runs?head_sha=${headSha}&per_page=50`);
+    return (r.workflow_runs ?? [])
+      .filter((w) => w.head_sha === headSha)
+      .map((w) => ({
+        id: String(w.id),
+        name: w.name ?? null,
+        headSha: w.head_sha,
+        status: w.status ?? 'queued',
+        conclusion: w.conclusion ?? null,
+        url: w.html_url ?? null,
+        startedAt: w.run_started_at ?? null,
+        updatedAt: w.updated_at ?? null,
+      }));
+  }
+
+  /**
+   * Open Dependabot alerts of a repository (`GET /repos/{o}/{r}/dependabot/alerts?state=open`),
+   * following the Link header's `rel="next"` (100 per page) up to `maxPages`. A read is
+   * `complete` only when the last page had no next link; a later page that fails, a next link to
+   * another host, or the page cap make it partial (with the reason), so callers never treat a
+   * truncated list as "everything else is closed". GitHub answers 403/404 on the first page when
+   * Dependabot alerts are disabled or unreadable: that is thrown as a ProviderError for the caller
+   * to record as "not enabled", never as an empty list.
+   */
+  async listDependabotAlerts(
+    owner: string,
+    name: string,
+    maxPages = 50,
+  ): Promise<DependabotAlertRead> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    type Raw = {
+      number: number;
+      state: string;
+      html_url?: string | null;
+      dependency?: { package?: { ecosystem?: string; name?: string }; manifest_path?: string };
+      security_advisory?: { ghsa_id?: string; summary?: string; severity?: string };
+      security_vulnerability?: { severity?: string; vulnerable_version_range?: string };
+    };
+    const alerts: DependabotAlertInfo[] = [];
+    let path: string | null =
+      `/repos/${enc(owner)}/${enc(name)}/dependabot/alerts?state=open&per_page=100`;
+    let pages = 0;
+    let incomplete: string | null = null;
+    while (path) {
+      if (pages >= maxPages) {
+        incomplete = `stopped after ${maxPages} pages`;
+        break;
+      }
+      let r: { data: Raw[]; next: string | null };
+      try {
+        r = await this.page<Raw[]>(path);
+      } catch (e) {
+        if (pages === 0) throw e;
+        incomplete = `page ${pages + 1} failed: ${(e as Error).message}`;
+        break;
+      }
+      pages += 1;
+      if (!Array.isArray(r.data)) {
+        incomplete = `page ${pages} was not a list`;
+        break;
+      }
+      for (const a of r.data)
+        if (typeof a.number === 'number' && a.state === 'open')
+          alerts.push({
+            number: a.number,
+            url: a.html_url ?? null,
+            ghsaId: a.security_advisory?.ghsa_id ?? null,
+            summary: a.security_advisory?.summary ?? null,
+            severity: a.security_vulnerability?.severity ?? a.security_advisory?.severity ?? null,
+            ecosystem: a.dependency?.package?.ecosystem ?? null,
+            packageName: a.dependency?.package?.name ?? null,
+            manifestPath: a.dependency?.manifest_path ?? null,
+            vulnerableRange: a.security_vulnerability?.vulnerable_version_range ?? null,
+          });
+      if (r.next === FOREIGN_LINK) {
+        incomplete = 'the next-page link does not point at the GitHub API';
+        break;
+      }
+      path = r.next;
+    }
+    return { alerts, pages, complete: incomplete === null, incomplete };
+  }
+
+  /**
+   * Records a deployment of exactly `sha` (`POST /repos/{o}/{r}/deployments`). No auto-merge; the
+   * commit status checks GitHub requires by default still apply. A 409 (failed required checks)
+   * or a 202 without a deployment is a ProviderConflict.
+   */
+  async createDeployment(
+    owner: string,
+    name: string,
+    input: {
+      sha: string;
+      environment: string;
+      description: string;
+      payload: Record<string, string>;
+      productionEnvironment: boolean;
+    },
+  ): Promise<ProviderDeployment> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    check('sha', input.sha, SHA);
+    check('environment', input.environment, NAME);
+    try {
+      const d = await this.call<{
+        id?: number;
+        sha?: string;
+        environment?: string;
+        url?: string;
+        created_at?: string;
+        message?: string;
+      }>('POST', `/repos/${enc(owner)}/${enc(name)}/deployments`, {
+        ref: input.sha,
+        environment: input.environment,
+        description: input.description.slice(0, 140),
+        payload: input.payload,
+        auto_merge: false,
+        production_environment: input.productionEnvironment,
+        transient_environment: false,
+      });
+      if (typeof d.id !== 'number' || d.sha !== input.sha)
+        throw new ProviderConflict(
+          `GitHub did not create the deployment${d.message ? `: ${d.message.slice(0, 200)}` : ''}`,
+          202,
+        );
+      return {
+        id: String(d.id),
+        sha: d.sha,
+        environment: d.environment ?? input.environment,
+        url: d.url ?? '',
+        createdAt: d.created_at ?? new Date().toISOString(),
+      };
+    } catch (e) {
+      if (e instanceof ProviderError && !(e instanceof ProviderConflict) && e.status === 409)
+        throw new ProviderConflict(e.message, e.status);
+      throw e;
+    }
+  }
+
+  /**
+   * Deployments of exactly `sha` to `environment` (`GET /repos/{o}/{r}/deployments`), newest
+   * first, with their payloads, so a retried promotion can find the deployment an earlier
+   * attempt created (for example when its response was lost) instead of creating another.
+   */
+  async findDeployments(
+    owner: string,
+    name: string,
+    sha: string,
+    environment: string,
+  ): Promise<(ProviderDeployment & { payload: Record<string, unknown> })[]> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    check('sha', sha, SHA);
+    check('environment', environment, NAME);
+    const list = await this.call<
+      {
+        id: number;
+        sha: string;
+        environment: string;
+        url?: string;
+        created_at: string;
+        payload?: unknown;
+      }[]
+    >(
+      'GET',
+      `/repos/${enc(owner)}/${enc(name)}/deployments?sha=${sha}&environment=${enc(environment)}&per_page=30`,
+    );
+    const payloadOf = (p: unknown): Record<string, unknown> => {
+      if (typeof p === 'string')
+        try {
+          const j: unknown = JSON.parse(p);
+          return j && typeof j === 'object' ? (j as Record<string, unknown>) : {};
+        } catch {
+          return {};
+        }
+      return p && typeof p === 'object' ? (p as Record<string, unknown>) : {};
+    };
+    return list
+      .filter((d) => d.sha === sha && d.environment === environment)
+      .map((d) => ({
+        id: String(d.id),
+        sha: d.sha,
+        environment: d.environment,
+        url: d.url ?? '',
+        createdAt: d.created_at,
+        payload: payloadOf(d.payload),
+      }));
+  }
+
+  /** Adds a status to a deployment (`POST /repos/{o}/{r}/deployments/{id}/statuses`). */
+  async createDeploymentStatus(
+    owner: string,
+    name: string,
+    deploymentId: string,
+    input: {
+      state: 'in_progress' | 'success' | 'failure' | 'error' | 'queued' | 'pending' | 'inactive';
+      description?: string;
+      environmentUrl?: string;
+      logUrl?: string;
+    },
+  ): Promise<ProviderDeploymentStatus> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    if (!/^\d{1,20}$/.test(deploymentId))
+      throw new ProviderError('invalid deployment id', 400, false);
+    const s = await this.call<{
+      id: number;
+      state: string;
+      description?: string | null;
+      environment_url?: string | null;
+      log_url?: string | null;
+      created_at: string;
+    }>('POST', `/repos/${enc(owner)}/${enc(name)}/deployments/${deploymentId}/statuses`, {
+      state: input.state,
+      ...(input.description ? { description: input.description.slice(0, 140) } : {}),
+      ...(input.environmentUrl ? { environment_url: input.environmentUrl } : {}),
+      ...(input.logUrl ? { log_url: input.logUrl } : {}),
+      auto_inactive: false,
+    });
+    return {
+      id: String(s.id),
+      state: s.state,
+      description: s.description ?? null,
+      environmentUrl: s.environment_url ?? null,
+      logUrl: s.log_url ?? null,
+      createdAt: s.created_at,
+    };
+  }
+
+  /** Statuses of a deployment, newest first (`GET …/deployments/{id}/statuses`). */
+  async listDeploymentStatuses(
+    owner: string,
+    name: string,
+    deploymentId: string,
+  ): Promise<ProviderDeploymentStatus[]> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    if (!/^\d{1,20}$/.test(deploymentId))
+      throw new ProviderError('invalid deployment id', 400, false);
+    const list = await this.call<
+      {
+        id: number;
+        state: string;
+        description?: string | null;
+        environment_url?: string | null;
+        log_url?: string | null;
+        created_at: string;
+      }[]
+    >('GET', `/repos/${enc(owner)}/${enc(name)}/deployments/${deploymentId}/statuses?per_page=30`);
+    return list
+      .map((s) => ({
+        id: String(s.id),
+        state: s.state,
+        description: s.description ?? null,
+        environmentUrl: s.environment_url ?? null,
+        logUrl: s.log_url ?? null,
+        createdAt: s.created_at,
+      }))
+      .sort(
+        (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || Number(b.id) - Number(a.id),
+      );
+  }
+}
+
+type RawIssue = {
+  number?: unknown;
+  html_url?: unknown;
+  title?: unknown;
+  body?: unknown;
+  state?: unknown;
+  labels?: unknown;
+  updated_at?: unknown;
+  pull_request?: unknown;
+};
+
+/** A GitHub issue as a tracker item; a pull request (same number space) is refused. */
+function toIssue(r: RawIssue): TrackerItem {
+  if (r.pull_request !== undefined && r.pull_request !== null)
+    throw new ProviderError('the number names a pull request, not an issue', 422, false);
+  if (
+    typeof r.number !== 'number' ||
+    typeof r.html_url !== 'string' ||
+    typeof r.title !== 'string' ||
+    (r.state !== 'open' && r.state !== 'closed') ||
+    typeof r.updated_at !== 'string' ||
+    Number.isNaN(Date.parse(r.updated_at))
+  )
+    throw new ProviderError('GitHub returned an unexpected issue shape', 502, false);
+  return {
+    number: r.number,
+    url: r.html_url,
+    title: r.title,
+    body: typeof r.body === 'string' ? r.body : '',
+    state: r.state,
+    labels: Array.isArray(r.labels)
+      ? r.labels.flatMap((l: unknown) =>
+          typeof l === 'string'
+            ? [l]
+            : l && typeof (l as { name?: unknown }).name === 'string'
+              ? [(l as { name: string }).name]
+              : [],
+        )
+      : [],
+    updatedAt: new Date(r.updated_at).toISOString(),
+  };
+}
+
+/**
+ * GitHub Issues as a TrackerService (`/repos/{o}/{r}/issues`, API version 2022-11-28). Labels the
+ * platform sets that do not exist yet are created by GitHub on write.
+ */
+export class GitHubIssuesTracker implements TrackerService {
+  readonly provider = 'github_issues';
+
+  /** Uses the repository adapter's HTTP client (token, base URL, timeouts, error mapping). */
+  constructor(private readonly github: GitHubRepositoryService) {}
+
+  private gh() {
+    return this.github;
+  }
+
+  private path(where: TrackerContainer, number?: number) {
+    check('owner', where.owner, NAME);
+    check('repository', where.name, NAME);
+    if (number !== undefined && (!Number.isInteger(number) || number <= 0))
+      throw new ProviderError('invalid issue number', 400, false);
+    return `/repos/${enc(where.owner)}/${enc(where.name)}/issues${number === undefined ? '' : `/${number}`}`;
+  }
+
+  async getItem(where: TrackerContainer, number: number): Promise<TrackerItem> {
+    return toIssue(await this.gh().request<RawIssue>('GET', this.path(where, number)));
+  }
+
+  async createItem(
+    where: TrackerContainer,
+    item: Pick<TrackerItemWrite, 'title' | 'body' | 'labels'>,
+  ): Promise<TrackerItem> {
+    return toIssue(
+      await this.gh().request<RawIssue>('POST', this.path(where), {
+        title: item.title,
+        body: item.body,
+        labels: item.labels,
+      }),
+    );
+  }
+
+  async updateItem(
+    where: TrackerContainer,
+    number: number,
+    item: TrackerItemWrite,
+  ): Promise<TrackerItem> {
+    return toIssue(
+      await this.gh().request<RawIssue>('PATCH', this.path(where, number), {
+        title: item.title,
+        body: item.body,
+        state: item.state,
+        ...(item.state === 'closed' && item.stateReason ? { state_reason: item.stateReason } : {}),
+        labels: item.labels,
+      }),
+    );
+  }
+}

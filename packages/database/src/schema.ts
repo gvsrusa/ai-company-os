@@ -1,0 +1,1718 @@
+import type { ColumnType, Generated } from 'kysely';
+import type {
+  CompanyStatus,
+  ConnectionProvider,
+  MembershipState,
+  PrincipalRole,
+  ProjectStatus,
+  RunOutcome,
+  RunState,
+  TaskState,
+} from '@aicos/domain';
+
+type CreatedAt = ColumnType<Date, never, never>;
+type Json = ColumnType<unknown, string, string>;
+
+export interface TenantsTable {
+  id: string;
+  slug: string;
+  name: string;
+  created_at: CreatedAt;
+}
+
+export interface MembershipsTable {
+  tenant_id: string;
+  user_id: string;
+  role: PrincipalRole;
+  state: Generated<MembershipState>;
+  joined_at: CreatedAt;
+}
+
+export interface CompaniesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  slug: string;
+  name: string;
+  status: Generated<CompanyStatus>;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface ProjectsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  slug: string;
+  name: string;
+  description: Generated<string>;
+  status: Generated<ProjectStatus>;
+  objective_id: ColumnType<string | null, string | null | undefined, string | null>;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+  blueprint_version_id: ColumnType<string | null, string | null | undefined, never>;
+  blueprint_key: ColumnType<string | null, string | null | undefined, never>;
+}
+
+export interface AuditEventsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  actor_type: 'human' | 'agent' | 'service';
+  actor_id: string;
+  action: string;
+  resource_type: string;
+  resource_id: string | null;
+  correlation_id: string;
+  event_metadata: Json;
+  created_at: CreatedAt;
+}
+
+export interface OutboxEventsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  event_type: string;
+  aggregate_type: string;
+  aggregate_id: string;
+  aggregate_version: number;
+  payload: Json;
+  created_at: CreatedAt;
+  published_at: Date | null;
+  /** Derived from the aggregate by a trigger (0017); null for tenant-level events. */
+  company_id: ColumnType<string | null, never, never>;
+  next_attempt_at: ColumnType<Date, never, Date>;
+  claim_token: ColumnType<string | null, never, string | null>;
+  claimed_until: ColumnType<Date | null, never, Date | null>;
+}
+
+export interface IdempotencyKeysTable {
+  user_id: string;
+  key: string;
+  method: string;
+  path: string;
+  request_hash: string;
+  status_code: number;
+  response_body: Json;
+  created_at: CreatedAt;
+}
+
+type Ro<T> = ColumnType<T, T, never>;
+type Env = 'development' | 'staging' | 'production';
+type Classification = 'public' | 'internal' | 'confidential' | 'restricted';
+
+export interface DepartmentsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  slug: string;
+  name: string;
+  parent_department_id: ColumnType<string | null, string | null | undefined, string | null>;
+  manager_user_id: ColumnType<string | null, string | null | undefined, string | null>;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+  blueprint_version_id: ColumnType<string | null, string | null | undefined, never>;
+  blueprint_key: ColumnType<string | null, string | null | undefined, never>;
+}
+
+export type ObjectiveStatus = 'proposed' | 'active' | 'achieved' | 'abandoned';
+export interface ObjectivesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  title: string;
+  description: Generated<string>;
+  owner_user_id: string;
+  status: Generated<ObjectiveStatus>;
+  /** `date` column. Select it as `target_date::text` (YYYY-MM-DD); pg would build a local Date. */
+  target_date: string | null;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface ProductsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  slug: string;
+  name: string;
+  description: Generated<string>;
+  owner_department_id: string | null;
+  lifecycle: Generated<'idea' | 'building' | 'live' | 'maintained' | 'retired'>;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface ApplicationsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  product_id: string;
+  owning_project_id: string;
+  owning_department_id: string | null;
+  on_call_user_id: ColumnType<string | null, string | null | undefined, string | null>;
+  slug: string;
+  name: string;
+  description: Generated<string>;
+  lifecycle_state: Generated<'planned' | 'development' | 'live' | 'deprecated' | 'retired'>;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface RepositoriesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  application_id: string;
+  provider: 'github' | 'local_git';
+  owner_name: string;
+  repo_name: string;
+  provider_repo_id: string | null;
+  default_branch: string | null;
+  visibility: Generated<'public' | 'private' | 'unknown'>;
+  source_system: 'manual' | 'github' | 'local_git';
+  source_uri: string;
+  verification_status: Generated<'unverified' | 'verified' | 'stale' | 'unreachable'>;
+  observed_at: Date | null;
+  connection_id: ColumnType<string | null, string | null | undefined, string | null>;
+  created_by: string;
+  created_at: CreatedAt;
+}
+
+export type InterfaceProtocol = 'openapi' | 'asyncapi' | 'json_schema_event';
+
+export interface InterfacesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  application_id: string;
+  /** Set at creation, never changed (ADR-0044). */
+  protocol: ColumnType<InterfaceProtocol, InterfaceProtocol | undefined, never>;
+  slug: string;
+  name: string;
+  description: Generated<string>;
+  classification: Generated<Classification>;
+  /** Where the contract lives in source (LIF-010): both or neither. */
+  source_repository_id: ColumnType<string | null, string | null | undefined, string | null>;
+  source_path: ColumnType<string | null, string | null | undefined, string | null>;
+  created_at: CreatedAt;
+}
+
+export interface InterfaceVersionsTable {
+  id: Generated<string>;
+  tenant_id: Ro<string>;
+  company_id: Ro<string>;
+  application_id: Ro<string>;
+  interface_id: Ro<string>;
+  semantic_version: Ro<string>;
+  contract_digest: Ro<string>;
+  contract: ColumnType<unknown, string, never>;
+  operations: ColumnType<unknown, string, never>;
+  environments: Ro<Env[]>;
+  required_scopes: ColumnType<string[], string[] | undefined, never>;
+  published_by: Ro<string>;
+  published_at: CreatedAt;
+  /** Lifecycle (CAP-015): active → deprecated → retired, forward only; contract columns never change. */
+  lifecycle: ColumnType<VersionLifecycle, never, VersionLifecycle>;
+  deprecated_at: ColumnType<Date | null, never, Date>;
+  /** `date`; select as text. */
+  sunset_date: ColumnType<string | null, never, string>;
+  replacement_version_id: ColumnType<string | null, never, string | null>;
+  retired_at: ColumnType<Date | null, never, Date>;
+  lifecycle_version: ColumnType<number, never, never>;
+}
+export type VersionLifecycle = 'active' | 'deprecated' | 'retired';
+
+export interface DataAssetsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  owning_application_id: string;
+  slug: string;
+  name: string;
+  description: Generated<string>;
+  schema_ref: string | null;
+  classification: Generated<Classification>;
+  supported_access_methods: ColumnType<string[], string[] | undefined, never>;
+  created_at: CreatedAt;
+}
+
+export interface EvidenceRecordsTable {
+  id: Generated<string>;
+  tenant_id: Ro<string>;
+  company_id: Ro<string>;
+  subject_type: Ro<string>;
+  subject_id: Ro<string>;
+  evidence_type: Ro<string>;
+  origin: Ro<string>;
+  artifact_uri: ColumnType<string | null, string | null | undefined, never>;
+  content_sha256: ColumnType<string | null, string | null | undefined, never>;
+  summary: ColumnType<unknown, string | undefined, never>;
+  verifier_id: Ro<string>;
+  observed_at: ColumnType<Date, Date | undefined, never>;
+  created_at: CreatedAt;
+}
+
+export interface DependencyEdgesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  consumer_application_id: string;
+  provider_application_id: string;
+  interface_version_id: string;
+  environment: Env;
+  provenance:
+    'declared' | 'verified_contract' | 'verified_code' | 'observed_runtime' | 'inferred_candidate';
+  evidence_id: string | null;
+  verified_at: Date | null;
+  created_by: string;
+  created_at: CreatedAt;
+  retired_at: Date | null;
+}
+
+export interface AgentsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  department_id: string | null;
+  reports_to_agent_id: ColumnType<string | null, string | null | undefined, string | null>;
+  slug: string;
+  name: string;
+  role_title: string;
+  instructions: string;
+  instructions_digest: string;
+  allowed_tools: string[];
+  /** Ordered, preferred first (RUN-008). */
+  model_routes: string[];
+  /** Private worker pool for model, workspace and sandbox activities (RUN-012); null = platform. */
+  worker_pool_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /** Design role (DES-002). */
+  design_role: Generated<'creative_director' | 'product_designer' | 'none'>;
+  status: Generated<'active' | 'paused' | 'retired'>;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+  blueprint_version_id: ColumnType<string | null, string | null | undefined, never>;
+  blueprint_key: ColumnType<string | null, string | null | undefined, never>;
+}
+
+export interface ExecutionPoliciesTable {
+  tenant_id: string;
+  company_id: string;
+  allowed_tools: string[];
+  allowed_model_routes: string[];
+  max_steps: number;
+  max_tool_calls: number;
+  max_total_tokens: number;
+  max_duration_seconds: number;
+  /** Integer micro-dollars; pg returns int8 as a string. */
+  max_cost_micros: ColumnType<string, number | undefined, number>;
+  routing: ColumnType<
+    'ordered' | 'observed',
+    'ordered' | 'observed' | undefined,
+    'ordered' | 'observed'
+  >;
+  sandbox_network: ColumnType<'none', never, never>;
+  version: ColumnType<number, never, never>;
+  updated_by: string;
+  updated_at: ColumnType<Date, Date | undefined, Date>;
+}
+
+export interface TasksTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  title: string;
+  description: Generated<string>;
+  acceptance_criteria: ColumnType<string[], string, string>;
+  state: Generated<TaskState>;
+  assignee_agent_id: string | null;
+  repository_id: ColumnType<string | null, string | null | undefined, string | null>;
+  design_brief_id: ColumnType<string | null, string | null | undefined, string | null>;
+  reviewer_user_id: ColumnType<string | null, string | null | undefined, string | null>;
+  source: Generated<TaskSource>;
+  source_ref: ColumnType<string | null, string | null | undefined, string | null>;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+  blueprint_version_id: ColumnType<string | null, string | null | undefined, never>;
+  blueprint_key: ColumnType<string | null, string | null | undefined, never>;
+}
+
+export interface TaskTransitionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  from_state: TaskState;
+  to_state: TaskState;
+  actor_type: 'human' | 'agent' | 'service';
+  actor_id: string;
+  reason: string;
+  run_id: string | null;
+  correlation_id: string;
+  created_at: CreatedAt;
+}
+
+export interface RunUsage {
+  steps: number;
+  toolCalls: number;
+  promptTokens: number;
+  completionTokens: number;
+  /** Integer micro-dollars (OPS-002); absent on runs from before migration 0015 (backfilled). */
+  costMicros?: number;
+}
+
+/** What a run may use, fixed when it is queued (RUN-010). */
+export interface RunAuthzCtx {
+  /** Execution policy version (0 = defaults). */
+  policyVersion: number;
+  /** Effective tools: agent grants ∩ policy ∩ implemented and available for the task. */
+  tools: string[];
+  connectionIds: string[];
+  grantIds: string[];
+}
+
+export interface AgentRunsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  task_id: string;
+  agent_id: string;
+  agent_version: number;
+  instructions_digest: string;
+  model_provider: string;
+  model_id: string;
+  adapter_id: string;
+  workflow_id: string;
+  state: Generated<RunState>;
+  outcome: RunOutcome | null;
+  limits: ColumnType<RunLimits, string, string>;
+  effective_tools: string[];
+  /** Ordered route candidates (RUN-008/009). */
+  model_routes: string[];
+  routing: 'ordered' | 'observed';
+  /** @aicos/agent-runtime package version that served the run (RUN-011). */
+  adapter_version: ColumnType<string, string | undefined, string>;
+  /** `{}` on runs queued before migration 0015. */
+  authz_ctx: ColumnType<Partial<RunAuthzCtx>, string, never>;
+  /** Private worker pool the run was queued for (RUN-012); null = platform worker. */
+  worker_pool_id: ColumnType<string | null, string | null | undefined, never>;
+  usage: ColumnType<RunUsage, string | undefined, string>;
+  output: string | null;
+  failure_reason: string | null;
+  initiated_by: string;
+  /** X-Request-Id of the request that queued the run (0027); null on earlier runs. */
+  correlation_id: ColumnType<string | null, string | null | undefined, never>;
+  cancel_requested_at: Date | null;
+  created_at: CreatedAt;
+  started_at: Date | null;
+  ended_at: Date | null;
+}
+
+export interface RunLimits {
+  maxSteps: number;
+  maxToolCalls: number;
+  maxTotalTokens: number;
+  maxDurationSeconds: number;
+  /** Integer micro-dollars; absent on runs from before migration 0015 (backfilled). */
+  maxCostMicros?: number;
+}
+
+export interface RunEventsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  run_id: string;
+  seq: number;
+  type: RunEventType;
+  schema_version: Generated<number>;
+  payload: ColumnType<Record<string, unknown>, string, never>;
+  created_at: CreatedAt;
+}
+
+export const RUN_EVENT_TYPES = [
+  'RUN_QUEUED',
+  'RUN_STARTED',
+  'MODEL_REQUESTED',
+  'MODEL_COMPLETED',
+  'MODEL_FAILED',
+  'MODEL_FALLBACK',
+  'TOOL_REQUESTED',
+  'TOOL_ALLOWED',
+  'TOOL_REJECTED',
+  'TOOL_SUCCEEDED',
+  'TOOL_FAILED',
+  'BUDGET_EXHAUSTED',
+  'RUN_CANCELLED',
+  'RUN_FAILED',
+  'RUN_COMPLETED',
+  'WORKSPACE_PREPARED',
+  'SANDBOX_EXECUTED',
+  'ARTIFACT_RECORDED',
+  'PR_OPENED',
+] as const;
+export type RunEventType = (typeof RUN_EVENT_TYPES)[number];
+
+export interface ConnectionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  provider: ConnectionProvider;
+  display_name: string;
+  credential_ref: string | null;
+  webhook_secret_ref: string | null;
+  alias: string | null;
+  config: ColumnType<Record<string, unknown>, string | undefined, never>;
+  allow_private_network: ColumnType<boolean, boolean | undefined, never>;
+  /** MCP tools discovered on verify: [{ name, description, inputSchema }]. */
+  discovered_tools: ColumnType<DiscoveredTool[], string | undefined, string>;
+  read_only_tools: ColumnType<string[], string[] | undefined, string[]>;
+  revoked_at: Date | null;
+  revoked_by: string | null;
+  status: Generated<'pending' | 'active' | 'failed' | 'revoked'>;
+  account_login: string | null;
+  capabilities: ColumnType<string[], string[] | undefined, string[]>;
+  last_verified_at: Date | null;
+  last_error: string | null;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface DiscoveredTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface EventSubscriptionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  name: string;
+  event_types: string[];
+  target_url: string;
+  secret_ref: string;
+  status: Generated<'active' | 'revoked'>;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+  revoked_at: Date | null;
+  revoked_by: string | null;
+}
+
+/** Tenant secret store (ADR-0047): ciphertext only; never a value. */
+export interface TenantSecretsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  name: string;
+  status: Generated<'active' | 'revoked'>;
+  /** Set explicitly to the next version with a new value or revocation (bound into the AAD). */
+  version: Generated<number>;
+  value_ct: Buffer | null;
+  data_key_ct: Buffer | null;
+  key_version: number | null;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_by: string;
+  updated_at: ColumnType<Date, never, never>;
+  revoked_at: Date | null;
+  revoked_by: string | null;
+  last_used_at: Date | null;
+}
+
+export interface EventDeliveriesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  subscription_id: string;
+  event_id: string;
+  event_type: string;
+  attempt: number;
+  /** 1 for the original delivery; each requested redelivery starts the next round. */
+  round: Generated<number>;
+  outcome: 'delivered' | 'failed' | 'dead_lettered';
+  response_status: number | null;
+  error: string | null;
+  duration_ms: number;
+  attempted_at: ColumnType<Date, Date | undefined, never>;
+}
+
+/** A person's request to deliver a dead-lettered event again (one row per round). */
+export interface EventRedeliveriesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  subscription_id: string;
+  event_id: string;
+  round: number;
+  requested_by: string;
+  requested_at: ColumnType<Date, never, never>;
+}
+
+export interface ModelEndpointsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  alias: string;
+  base_url: string;
+  credential_ref: string | null;
+  price_per_1k_prompt_micros: number;
+  price_per_1k_completion_micros: number;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+/** Private outbound-only worker pool (RUN-012, ADR-0035). The API role never reads the digest. */
+export interface WorkerPoolsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  name: string;
+  /** `pool-<uuid>`: the pool's generated queue name (its jobs are leased over HTTPS, ADR-0046). */
+  task_queue: string;
+  token_sha256: ColumnType<never, string, never>;
+  status: ColumnType<'active' | 'revoked', never, 'revoked'>;
+  last_seen_at: ColumnType<Date | null, never, never>;
+  last_version: ColumnType<string | null, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  revoked_at: ColumnType<Date | null, never, Date>;
+  revoked_by: ColumnType<string | null, never, string>;
+}
+
+export type PoolJobKind =
+  'model_step' | 'workspace_tool' | 'run_tests' | 'prepare_workspace' | 'publish';
+export type PoolJobStatus = 'queued' | 'leased' | 'completed' | 'failed' | 'expired' | 'cancelled';
+
+/**
+ * One unit of private-pool work (RUN-012, ADR-0046): inserted by the run-bound worker, leased and
+ * answered by the pool over HTTPS through definer functions only.
+ */
+export interface PoolJobsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  pool_id: string;
+  run_id: string;
+  seq: number;
+  kind: PoolJobKind;
+  input: ColumnType<unknown, string, never>;
+  status: ColumnType<PoolJobStatus, never, PoolJobStatus>;
+  attempts: ColumnType<number, never, never>;
+  lease_id: ColumnType<string | null, never, string | null>;
+  lease_expires_at: ColumnType<Date | null, never, Date | null>;
+  leased_at: ColumnType<Date | null, never, never>;
+  result: ColumnType<unknown, never, never>;
+  error_type: ColumnType<string | null, never, string>;
+  error_message: ColumnType<string | null, never, string>;
+  retryable: ColumnType<boolean | null, never, boolean>;
+  created_at: CreatedAt;
+  finished_at: ColumnType<Date | null, never, Date>;
+}
+
+export interface ModelCallStatsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  run_id: string;
+  route: string;
+  ok: boolean;
+  latency_ms: number;
+  /** pg returns int8 as a string. */
+  cost_micros: ColumnType<string, number, never>;
+  error: string | null;
+  created_at: CreatedAt;
+}
+
+export interface ModelQualityStatsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  run_id: string;
+  route: string;
+  outcome: 'accepted' | 'rework';
+  reviewed_by: string;
+  created_at: CreatedAt;
+}
+
+export interface ArtifactsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  kind: 'screenshot' | 'test_log' | 'diff' | 'file_content' | 'prototype' | 'data_export';
+  content_type:
+    | 'image/png'
+    | 'text/plain; charset=utf-8'
+    | 'text/html; charset=utf-8'
+    | 'text/csv; charset=utf-8';
+  sha256: string;
+  size_bytes: number;
+  bytes: Buffer;
+  run_id: string | null;
+  created_at: CreatedAt;
+}
+
+export interface DesignBriefsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  title: string;
+  problem: string;
+  audience: string;
+  journeys: ColumnType<string[], string, string>;
+  acceptance_criteria: ColumnType<string[], string, string>;
+  status: Generated<'exploring' | 'approved'>;
+  approved_concept_id: string | null;
+  /** Adopted design system version of the project at creation (DES-005). */
+  design_system_version_id: ColumnType<string | null, string | null | undefined, never>;
+  /** Implementation deviation above which a design re-review is needed (DES-006). */
+  deviation_threshold: ColumnType<number, number | undefined, never>;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface DesignConceptsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  brief_id: string;
+  title: string;
+  rationale: string;
+  prototype_artifact_id: string;
+  author_type: 'human' | 'agent';
+  author_id: string;
+  run_id: string | null;
+  render_status: Generated<'pending' | 'rendered' | 'failed'>;
+  created_at: CreatedAt;
+}
+
+export interface DesignRendersTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  concept_id: string;
+  viewport: 'desktop' | 'narrow';
+  width: number;
+  height: number;
+  screenshot_artifact_id: string;
+  a11y_critical: number;
+  a11y_serious: number;
+  a11y_violations: ColumnType<
+    { id: string; impact: string | null; help: string; nodes: number }[],
+    string,
+    never
+  >;
+  renderer: string;
+  design_system_version_id: ColumnType<string | null, string | null | undefined, never>;
+  created_at: CreatedAt;
+}
+
+export type DesignRole = 'creative_director' | 'product_designer';
+
+export interface MemberRolesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  user_id: string;
+  role: DesignRole;
+  assigned_by: string;
+  created_at: CreatedAt;
+}
+
+export interface DesignSystemsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  name: string;
+  created_by: string;
+  created_at: CreatedAt;
+}
+
+export interface DesignSystemVersionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  design_system_id: string;
+  semver: string;
+  tokens: ColumnType<Record<string, unknown>, string, never>;
+  components: ColumnType<{ name: string; html: string; css: string }[], string, never>;
+  digest: string;
+  published_by: string;
+  created_at: CreatedAt;
+}
+
+export interface ProjectDesignSystemsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  design_system_version_id: string;
+  adopted_by: string;
+  adopted_at: ColumnType<Date, Date | undefined, Date>;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export type DesignImplReviewStatus =
+  'passed' | 're_review_required' | 'deviation_approved' | 'deviation_rejected' | 'render_failed';
+
+export interface DesignImplReviewsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  brief_id: string;
+  concept_id: string;
+  pull_request_id: string;
+  html_artifact_id: string;
+  design_system_version_id: string | null;
+  /** Pull request head the review was taken at (DES-006). */
+  head_sha: ColumnType<string | null, string, never>;
+  status: DesignImplReviewStatus;
+  deviation_score: number | null;
+  threshold: number;
+  new_blocking_a11y: number | null;
+  failure_reason: string | null;
+  renderer: string;
+  requested_by: string;
+  decided_by: ColumnType<string | null, null | undefined, string>;
+  decision_notes: ColumnType<string | null, null | undefined, string>;
+  decided_at: ColumnType<Date | null, null | undefined, Date>;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface DesignImplRendersTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  review_id: string;
+  viewport: 'desktop' | 'narrow';
+  width: number;
+  height: number;
+  screenshot_artifact_id: string;
+  concept_screenshot_artifact_id: string;
+  deviation: number;
+  differing_pixels: number;
+  total_pixels: number;
+  a11y_critical: number;
+  a11y_serious: number;
+  a11y_violations: ColumnType<
+    { id: string; impact: string | null; help: string; nodes: number }[],
+    string,
+    never
+  >;
+  new_blocking: ColumnType<string[], string, never>;
+  created_at: CreatedAt;
+}
+
+export interface DesignReviewsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  brief_id: string;
+  concept_id: string;
+  reviewer_id: string;
+  decision: 'approved' | 'changes_requested';
+  notes: string;
+  created_at: CreatedAt;
+}
+
+export interface PullRequestsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  repository_id: string;
+  task_id: string;
+  run_id: string;
+  number: number;
+  url: string;
+  head_branch: string;
+  head_sha: string;
+  base_branch: string;
+  base_sha: string;
+  state: 'open' | 'closed' | 'merged';
+  checks_status: Generated<'unknown' | 'pending' | 'success' | 'failure' | 'neutral'>;
+  checks: ColumnType<
+    { name: string; status: string; conclusion: string | null; url: string | null }[],
+    string | undefined,
+    string
+  >;
+  observed_at: Date;
+  needs_refresh: Generated<boolean>;
+  /** The commit a merge produced (null unless merged and observed). */
+  merge_commit_sha: ColumnType<string | null, string | null | undefined, string | null>;
+  created_at: CreatedAt;
+}
+
+export interface WebhookDeliveriesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  connection_id: string;
+  delivery_id: string;
+  event: string;
+  payload_sha256: string;
+  summary: ColumnType<Record<string, unknown>, string, never>;
+  received_at: CreatedAt;
+}
+
+export interface InvitationsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  role: 'admin' | 'member' | 'auditor';
+  code_sha256: string;
+  note: Generated<string>;
+  expires_at: Date;
+  created_by: string;
+  created_at: CreatedAt;
+  redeemed_by: string | null;
+  redeemed_at: Date | null;
+  revoked_at: Date | null;
+}
+
+type EnvName = 'development' | 'staging' | 'production';
+
+export interface AccessGrantsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  consumer_application_id: string;
+  provider_application_id: string;
+  interface_id: string;
+  environment: EnvName;
+  operations: string[];
+  justification: string;
+  status: Generated<'requested' | 'approved' | 'rejected' | 'revoked'>;
+  requested_by: string;
+  decided_by: string | null;
+  decided_at: Date | null;
+  decision_reason: string | null;
+  expires_at: Date | null;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface ServiceCredentialsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  application_id: string;
+  client_id: string;
+  secret_sha256: string;
+  environment: EnvName;
+  created_by: string;
+  created_at: CreatedAt;
+  revoked_at: Date | null;
+}
+
+/** A consumer reached through other assets (KNW-007), with the relations that lead to it. */
+export interface IndirectConsumerRow {
+  assetType: AssetType;
+  assetId: string;
+  name: string;
+  depth: number;
+  path: {
+    fromType: AssetType;
+    fromId: string;
+    relation: AssetRelationType;
+    toType: AssetType;
+    toId: string;
+  }[];
+}
+
+export interface ChangeProposalsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  interface_id: string;
+  application_id: string;
+  baseline_version_id: string;
+  candidate_semantic_version: string;
+  candidate_digest: string;
+  candidate_contract_artifact_id: string;
+  compatibility: 'compatible' | 'potentially_breaking' | 'breaking' | 'unknown';
+  findings: ColumnType<
+    { severity: string; rule: string; location: string; message: string }[],
+    string,
+    never
+  >;
+  rules_version: string;
+  known_consumers: ColumnType<
+    {
+      edgeId: string;
+      consumerApplicationId: string;
+      consumerName: string;
+      owningProjectId: string;
+      semanticVersion: string;
+      environment: string;
+      provenance: string;
+      migrationTaskId: string | null;
+    }[],
+    string,
+    never
+  >;
+  coverage_note: string;
+  indirect_consumers: ColumnType<IndirectConsumerRow[], string | undefined, never>;
+  required_checks: ColumnType<string[], string, never>;
+  status: Generated<'pending_review' | 'approved' | 'rejected' | 'superseded' | 'published'>;
+  proposed_by: string;
+  decided_by: string | null;
+  decided_at: Date | null;
+  decision_reason: string | null;
+  published_version_id: string | null;
+  /** Migration plan approval (LIF-008): someone other than the proposer. */
+  plan_approved_by: ColumnType<string | null, never, string>;
+  plan_approved_at: ColumnType<Date | null, never, Date>;
+  plan_approval_reason: ColumnType<string | null, never, string>;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export type TaskSource =
+  'human' | 'capability_request' | 'change_proposal' | 'incident' | 'tracker' | 'blueprint';
+
+export interface TaskDependenciesTable {
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  depends_on_task_id: string;
+  reason: string;
+  created_at: CreatedAt;
+}
+
+export type CapabilityState =
+  | 'draft'
+  | 'submitted'
+  | 'triage'
+  | 'needs_clarification'
+  | 'accepted'
+  | 'rejected'
+  | 'provider_in_progress'
+  | 'provider_review'
+  | 'published'
+  | 'consumer_integration'
+  | 'verified_closed'
+  | 'cancelled'
+  | 'expired';
+
+export interface CapabilityRequestsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  requester_project_id: string;
+  consumer_application_id: string;
+  provider_application_id: string;
+  provider_project_id: string;
+  title: string;
+  requested_outcome: string;
+  acceptance_criteria: ColumnType<string[], string, never>;
+  inspected_version_ids: ColumnType<string[], string[] | undefined, never>;
+  gap_evidence: string;
+  target_environment: EnvName;
+  data_classification: 'public' | 'internal' | 'confidential' | 'restricted';
+  priority: number;
+  state: Generated<CapabilityState>;
+  provider_task_id: string | null;
+  delivered_version_id: string | null;
+  alternative_version_id: string | null;
+  escalated_at: Date | null;
+  requested_by: string;
+  /** Provider-side scheduling (CAP-013). `scheduled_for` is a `date`; select as text. */
+  provider_priority: ColumnType<number | null, never, number | null>;
+  scheduled_for: ColumnType<string | null, never, string | null>;
+  capacity_note: ColumnType<string | null, never, string | null>;
+  /** Provider-side consolidation (CAP-012): shares the primary's provider task and delivery. */
+  consolidated_into_id: ColumnType<string | null, never, string>;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface CapabilityRequestLinksTable {
+  tenant_id: string;
+  company_id: string;
+  request_id: string;
+  blocked_task_id: string;
+  created_at: CreatedAt;
+}
+
+export interface CapabilityDecisionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  request_id: string;
+  kind: string;
+  actor_id: string;
+  reason: string;
+  from_state: string;
+  to_state: string;
+  evidence_id: string | null;
+  provider_priority: ColumnType<number | null, number | null | undefined, never>;
+  /** `date`; select as text. */
+  scheduled_for: ColumnType<string | null, string | null | undefined, never>;
+  capacity_note: ColumnType<string | null, string | null | undefined, never>;
+  related_request_id: ColumnType<string | null, string | null | undefined, never>;
+  created_at: CreatedAt;
+}
+
+export type ConsumerMigrationStatus = 'pending' | 'in_progress' | 'migrated' | 'exception';
+export interface ConsumerMigrationsTable {
+  id: Generated<string>;
+  tenant_id: Ro<string>;
+  company_id: Ro<string>;
+  interface_version_id: Ro<string>;
+  edge_id: Ro<string>;
+  consumer_application_id: Ro<string>;
+  owning_project_id: Ro<string>;
+  migration_task_id: Ro<string>;
+  status: Generated<ConsumerMigrationStatus>;
+  status_reason: string | null;
+  exception_approval_id: string | null;
+  migrated_at: Date | null;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface ReuseProposalsTable {
+  id: Generated<string>;
+  tenant_id: Ro<string>;
+  company_id: Ro<string>;
+  rationale: Ro<string>;
+  proposed_owner_project_id: Ro<string>;
+  status: Generated<'proposed' | 'accepted'>;
+  approval_request_id: string | null;
+  proposed_by: Ro<string>;
+  accepted_at: Date | null;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface ReuseProposalRequestsTable {
+  tenant_id: Ro<string>;
+  company_id: Ro<string>;
+  proposal_id: Ro<string>;
+  request_id: Ro<string>;
+  created_at: CreatedAt;
+}
+
+export type RequirementStatus = 'draft' | 'agreed' | 'superseded';
+export type RequirementSubjectType =
+  'task' | 'design_brief' | 'pull_request' | 'evidence' | 'interface_version';
+
+/** WORK-004. `seq` and `key` (REQ-n) are assigned by a trigger on insert. */
+export interface RequirementsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  seq: ColumnType<number, never, never>;
+  key: ColumnType<string, never, never>;
+  statement: string;
+  rationale: Generated<string>;
+  status: Generated<RequirementStatus>;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+  blueprint_version_id: ColumnType<string | null, string | null | undefined, never>;
+  blueprint_key: ColumnType<string | null, string | null | undefined, never>;
+}
+
+export interface RequirementLinksTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  requirement_id: string;
+  subject_type: RequirementSubjectType;
+  subject_id: string;
+  created_by: string;
+  created_at: CreatedAt;
+}
+
+export type KnowledgeScopeType = 'company' | 'project' | 'agent' | 'application';
+export type KnowledgeKind = 'fact' | 'decision' | 'summary' | 'inference';
+export type KnowledgeSourceType =
+  'human' | 'document' | 'repository' | 'api_spec' | 'run_output' | 'task_completion';
+export type KnowledgeStatus = 'current' | 'stale' | 'invalidated' | 'superseded';
+export type KnowledgeAuthorType = 'human' | 'agent' | 'service';
+
+/**
+ * KNW-001..009. One row per version: content is immutable, an edit inserts a new row and marks the
+ * old one superseded. `search` (generated tsvector) is deliberately not modelled; select columns
+ * explicitly.
+ */
+export interface KnowledgeItemsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  scope_type: KnowledgeScopeType;
+  scope_id: string;
+  kind: KnowledgeKind;
+  title: string;
+  body: string;
+  source_type: KnowledgeSourceType;
+  source_uri: string | null;
+  source_revision: string | null;
+  captured_at: ColumnType<Date, Date | undefined, never>;
+  valid_until: ColumnType<Date | null, Date | null | undefined, never>;
+  classification: Generated<Classification>;
+  status: Generated<KnowledgeStatus>;
+  superseded_by: ColumnType<string | null, never, string>;
+  invalidation_reason: ColumnType<string | null, never, string>;
+  invalidated_by: ColumnType<string | null, never, string>;
+  invalidated_at: ColumnType<Date | null, never, Date>;
+  author_type: KnowledgeAuthorType;
+  author_id: string;
+  /** Automatic ingestion (KNW-005): the accepted task or published version the item came from. */
+  origin_task_id: ColumnType<string | null, string | null | undefined, never>;
+  origin_interface_version_id: ColumnType<string | null, string | null | undefined, never>;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+/** The evidence records an ingested knowledge item summarizes. */
+export interface KnowledgeEvidenceTable {
+  tenant_id: string;
+  company_id: string;
+  knowledge_item_id: string;
+  evidence_id: string;
+  created_at: CreatedAt;
+}
+
+export type KnowledgeIngestSubjectType = 'task' | 'interface_version' | 'pull_request';
+
+/** Automatic ingestion that failed; the triggering operation still succeeded (KNW-005). */
+export interface KnowledgeIngestFailuresTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  subject_type: KnowledgeIngestSubjectType;
+  subject_id: string;
+  error_code: string | null;
+  error: string;
+  actor_id: string;
+  correlation_id: string;
+  at: CreatedAt;
+}
+
+export type AssetType =
+  'product' | 'application' | 'repository' | 'artifact' | 'deployment' | 'interface' | 'data_asset';
+export type AssetRelationType =
+  'contains' | 'built_from' | 'produces' | 'deployed_as' | 'consumes' | 'derives_from';
+
+/** KNW-004: "from <relation> to" edges between catalog assets. Immutable. */
+export interface AssetRelationsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  from_type: AssetType;
+  from_id: string;
+  relation: AssetRelationType;
+  to_type: AssetType;
+  to_id: string;
+  origin: 'catalog' | 'declared';
+  evidence_id: string | null;
+  observed_at: ColumnType<Date, Date | undefined, never>;
+  created_by: string | null;
+  created_at: CreatedAt;
+}
+
+/** Tables reachable by the runtime role. `users` is intentionally absent (ADR-0020). */
+/** ORG-005: per company and action; no row means the domain default (version 0). */
+export interface ApprovalPoliciesTable {
+  tenant_id: string;
+  company_id: string;
+  action: string;
+  required_approvals: number;
+  approver_role: 'owner' | 'admin' | 'member';
+  expires_after_hours: number;
+  /** deployment.promote only: environments whose promotion needs approval (null: production). */
+  gated_environments: ColumnType<Env[] | null, Env[] | null | undefined, Env[] | null>;
+  version: Generated<number>;
+  updated_by: string;
+  updated_at: Generated<Date>;
+}
+
+export type ApprovalRequestStatus =
+  'pending' | 'approved' | 'rejected' | 'expired' | 'revoked' | 'executed' | 'failed';
+
+/** SAD §9.2: one gated action's exact target, requester, policy version and lifecycle. */
+export interface ApprovalRequestsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  action: string;
+  target: Json;
+  target_digest: string;
+  requested_by_type: 'human' | 'agent';
+  requested_by_id: string;
+  run_id: string | null;
+  reason: string;
+  policy_version: number;
+  required_approvals: number;
+  approver_role: 'owner' | 'admin' | 'member';
+  evidence_ids: ColumnType<string[], string[] | undefined, never>;
+  status: Generated<ApprovalRequestStatus>;
+  expires_at: Date;
+  executed_by: string | null;
+  executed_at: Date | null;
+  execution_result: ColumnType<Record<string, unknown> | null, never, string | null>;
+  error: string | null;
+  /** The asking request's correlation id; a run's request carries the run's (0027 trigger). */
+  correlation_id: ColumnType<string | null, string | null | undefined, never>;
+  version: Generated<number>;
+  created_at: CreatedAt;
+  updated_at: Generated<Date>;
+}
+
+/** Append-only decisions; one per person per policy version. */
+export interface ApprovalDecisionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  request_id: string;
+  actor_id: string;
+  decision: 'approved' | 'rejected';
+  reason: string;
+  policy_version: number;
+  created_at: CreatedAt;
+}
+
+export interface DB {
+  tenants: TenantsTable;
+  memberships: MembershipsTable;
+  companies: CompaniesTable;
+  projects: ProjectsTable;
+  audit_events: AuditEventsTable;
+  outbox_events: OutboxEventsTable;
+  idempotency_keys: IdempotencyKeysTable;
+  departments: DepartmentsTable;
+  objectives: ObjectivesTable;
+  products: ProductsTable;
+  applications: ApplicationsTable;
+  repositories: RepositoriesTable;
+  interfaces: InterfacesTable;
+  interface_versions: InterfaceVersionsTable;
+  data_assets: DataAssetsTable;
+  evidence_records: EvidenceRecordsTable;
+  dependency_edges: DependencyEdgesTable;
+  agents: AgentsTable;
+  execution_policies: ExecutionPoliciesTable;
+  tasks: TasksTable;
+  task_transitions: TaskTransitionsTable;
+  agent_runs: AgentRunsTable;
+  run_events: RunEventsTable;
+  connections: ConnectionsTable;
+  artifacts: ArtifactsTable;
+  design_briefs: DesignBriefsTable;
+  design_concepts: DesignConceptsTable;
+  design_renders: DesignRendersTable;
+  design_reviews: DesignReviewsTable;
+  member_roles: MemberRolesTable;
+  design_systems: DesignSystemsTable;
+  design_system_versions: DesignSystemVersionsTable;
+  project_design_systems: ProjectDesignSystemsTable;
+  design_impl_reviews: DesignImplReviewsTable;
+  design_impl_renders: DesignImplRendersTable;
+  pull_requests: PullRequestsTable;
+  webhook_deliveries: WebhookDeliveriesTable;
+  invitations: InvitationsTable;
+  access_grants: AccessGrantsTable;
+  service_credentials: ServiceCredentialsTable;
+  change_proposals: ChangeProposalsTable;
+  task_dependencies: TaskDependenciesTable;
+  capability_requests: CapabilityRequestsTable;
+  capability_request_links: CapabilityRequestLinksTable;
+  capability_decisions: CapabilityDecisionsTable;
+  consumer_migrations: ConsumerMigrationsTable;
+  reuse_proposals: ReuseProposalsTable;
+  reuse_proposal_requests: ReuseProposalRequestsTable;
+  requirements: RequirementsTable;
+  requirement_links: RequirementLinksTable;
+  knowledge_items: KnowledgeItemsTable;
+  knowledge_evidence: KnowledgeEvidenceTable;
+  knowledge_ingest_failures: KnowledgeIngestFailuresTable;
+  asset_relations: AssetRelationsTable;
+  approval_policies: ApprovalPoliciesTable;
+  approval_requests: ApprovalRequestsTable;
+  approval_decisions: ApprovalDecisionsTable;
+  model_endpoints: ModelEndpointsTable;
+  model_call_stats: ModelCallStatsTable;
+  model_quality_stats: ModelQualityStatsTable;
+  worker_pools: WorkerPoolsTable;
+  pool_jobs: PoolJobsTable;
+  event_subscriptions: EventSubscriptionsTable;
+  tenant_secrets: TenantSecretsTable;
+  event_deliveries: EventDeliveriesTable;
+  event_redeliveries: EventRedeliveriesTable;
+  reconciliation_schedules: ReconciliationSchedulesTable;
+  reconciliation_runs: ReconciliationRunsTable;
+  drift_findings: DriftFindingsTable;
+  builds: BuildsTable;
+  artifacts_built: ArtifactsBuiltTable;
+  deployments: DeploymentsTable;
+  operations_settings: OperationsSettingsTable;
+  signal_sources: SignalSourcesTable;
+  signals: SignalsTable;
+  change_records: ChangeRecordsTable;
+  policy_attestations: PolicyAttestationsTable;
+  security_alert_syncs: SecurityAlertSyncsTable;
+  blueprints: BlueprintsTable;
+  blueprint_versions: BlueprintVersionsTable;
+  blueprint_applications: BlueprintApplicationsTable;
+  tracker_links: TrackerLinksTable;
+  tracker_conflicts: TrackerConflictsTable;
+}
+
+/** A CI or reported build of an application's repository at an exact revision (ADR-0038). */
+export interface BuildsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  application_id: string;
+  repository_id: string;
+  revision: string;
+  source: 'github_actions' | 'manual' | 'api';
+  external_id: string | null;
+  name: string | null;
+  status: 'queued' | 'in_progress' | 'succeeded' | 'failed' | 'cancelled';
+  conclusion: string | null;
+  url: string | null;
+  started_at: Date | null;
+  finished_at: Date | null;
+  recorded_by: string;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+/** Immutable output of a succeeded build. */
+export interface ArtifactsBuiltTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  build_id: string;
+  name: string;
+  digest: string;
+  kind: 'container' | 'package' | 'bundle';
+  uri: string | null;
+  created_by: string;
+  created_at: CreatedAt;
+}
+
+export type DeploymentStatusValue =
+  'requested' | 'approved' | 'in_progress' | 'succeeded' | 'failed' | 'rolled_back';
+
+/** A deployment of one built artifact to one environment; state machine in the database. */
+export interface DeploymentsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  application_id: string;
+  environment: Env;
+  repository_id: string;
+  build_id: string;
+  artifact_id: string;
+  revision: string;
+  artifact_digest: string;
+  status: Generated<DeploymentStatusValue>;
+  approval_request_id: string | null;
+  provider: 'github' | 'none' | null;
+  external_id: string | null;
+  external_url: string | null;
+  environment_url: string | null;
+  log_url: string | null;
+  status_detail: string | null;
+  rolls_back_deployment_id: ColumnType<string | null, string | null | undefined, never>;
+  requested_by: string;
+  promoted_by: string | null;
+  started_at: Date | null;
+  finished_at: Date | null;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+/** One reconciliation schedule per company (ADR-0037); lease columns belong to the scheduler. */
+export interface ReconciliationSchedulesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  interval_minutes: number;
+  enabled: boolean;
+  next_run_at: ColumnType<Date, Date | undefined, Date>;
+  last_run_at: Date | null;
+  claim_token: string | null;
+  claimed_until: Date | null;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  updated_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export type DriftKind =
+  'api_spec_drift' | 'stale_repository' | 'stale_dependency' | 'consumer_missing_version';
+export type DriftSubjectType = 'interface' | 'repository' | 'dependency_edge' | 'access_grant';
+
+/** One immutable row per reconciliation run (ADR-0037). */
+export interface ReconciliationRunsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  schedule_id: string | null;
+  trigger: 'schedule' | 'manual';
+  actor_type: 'human' | 'service';
+  actor_id: string;
+  status: 'succeeded' | 'completed_with_failures';
+  counts: ColumnType<Record<string, unknown>, string, never>;
+  failures: ColumnType<unknown[], string, never>;
+  started_at: Date;
+  finished_at: ColumnType<Date, Date | undefined, never>;
+}
+
+/** An explicit discrepancy found by reconciliation (LIF-010); never a catalog rewrite. */
+export interface DriftFindingsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  kind: DriftKind;
+  subject_type: DriftSubjectType;
+  subject_id: string;
+  fingerprint: string;
+  details: ColumnType<Record<string, unknown>, string, string>;
+  detected_at: ColumnType<Date, Date | undefined, never>;
+  last_seen_at: ColumnType<Date, Date | undefined, Date>;
+  detected_by: string;
+  resolved_at: Date | null;
+  resolved_by: string | null;
+  resolution: 'resolved' | 'no_longer_detected' | null;
+  resolution_reason: string | null;
+  /** A person's acknowledgement lapses when the subject is next seen clean (one episode). */
+  acknowledgement_lapsed_at: ColumnType<Date | null, never, Date>;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+type Upd<T> = ColumnType<T, T | undefined, T>;
+
+/** Per-company operations settings (ADR-0041); absent row = default threshold `high`. */
+export interface OperationsSettingsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  severity_threshold: Severity;
+  updated_by: string;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+/** A signed signal webhook source; the secret is a tenant-namespaced reference (ADR-0028). */
+export interface SignalSourcesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  name: string;
+  secret_ref: string;
+  status: Generated<'active' | 'disabled'>;
+  created_by: string;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+/** An incident, alert, vulnerability or test failure (OPS-004). Title/details are untrusted. */
+export interface SignalsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  kind: 'incident' | 'alert' | 'vulnerability' | 'test_failure';
+  origin: 'api' | 'webhook' | 'github_dependabot';
+  source_id: string | null;
+  repository_id: string | null;
+  external_id: string | null;
+  severity: Severity;
+  application_id: Upd<string | null>;
+  title: string;
+  details: Generated<string>;
+  url: string | null;
+  received_at: ColumnType<Date, Date | undefined, never>;
+  status: Generated<'open' | 'closed'>;
+  task_id: Upd<string | null>;
+  reported_by: string;
+  closed_at: Upd<Date | null>;
+  closed_by: Upd<string | null>;
+  resolution: Upd<string | null>;
+  closing_change_record_id: Upd<string | null>;
+  /** The closed signal this one is a recurrence of (0036); set at insert, immutable. */
+  previous_signal_id: ColumnType<string | null, string | null | undefined, never>;
+  /** A Dependabot signal closed by a complete upstream read (0039); only such a signal recurs. */
+  closed_upstream: Generated<boolean>;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+/** A remediation change record of a task (OPS-005). */
+export interface ChangeRecordsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  signal_id: string | null;
+  summary: string;
+  rollback_plan: string;
+  risk: 'low' | 'medium' | 'high';
+  verification_plan: string;
+  status: Generated<'draft' | 'approved' | 'implemented' | 'verified' | 'rolled_back'>;
+  approval_request_id: Upd<string | null>;
+  approved_by: Upd<string | null>;
+  approved_at: Upd<Date | null>;
+  implemented_by: Upd<string | null>;
+  implemented_at: Upd<Date | null>;
+  verified_by: Upd<string | null>;
+  verified_at: Upd<Date | null>;
+  rolled_back_by: Upd<string | null>;
+  rolled_back_at: Upd<Date | null>;
+  rollback_reason: Upd<string | null>;
+  rollback_deployment_id: Upd<string | null>;
+  created_by: string;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+/** Immutable owner/admin attestation that a policy was reviewed (OPS-006). */
+export interface PolicyAttestationsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  subject: 'approval_policy' | 'execution_policy' | 'access_grants' | 'worker_pools';
+  note: Generated<string>;
+  attested_by: string;
+  attested_at: ColumnType<Date, never, never>;
+  expires_at: ColumnType<Date, Date, never>;
+}
+
+/** One immutable Dependabot read of a repository (synced, not enabled or failed). */
+export interface SecurityAlertSyncsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  repository_id: string;
+  outcome: 'synced' | 'partial' | 'not_enabled' | 'failed';
+  open_alerts: number | null;
+  recorded: number | null;
+  closed: number | null;
+  detail: string | null;
+  synced_by: string;
+  synced_at: ColumnType<Date, never, never>;
+}
+
+// ------------------------------------------------------------------ 0026 blueprints, trackers
+export interface BlueprintsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  name: string;
+  description: Generated<string>;
+  created_by: string;
+  created_at: CreatedAt;
+}
+
+export interface BlueprintVersionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  blueprint_id: string;
+  number: number;
+  captured_from_company_id: string;
+  content: ColumnType<Record<string, unknown>, string, never>;
+  digest: string;
+  created_by: string;
+  created_at: CreatedAt;
+}
+
+export interface BlueprintApplicationsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  blueprint_version_id: string;
+  created_count: number;
+  present_count: number;
+  kept_count: number;
+  applied_by: string;
+  applied_at: CreatedAt;
+}
+
+export interface TrackerLinksTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  provider: 'github_issues';
+  repository_id: string;
+  issue_number: number;
+  issue_url: string;
+  conflict_policy: Generated<'platform_wins' | 'tracker_wins' | 'manual'>;
+  needs_sync: Generated<boolean>;
+  last_synced_at: Date | null;
+  external_updated_at: Date | null;
+  local_version_synced: number | null;
+  last_sync_status: 'in_sync' | 'pushed' | 'pulled' | 'conflict' | 'failed' | null;
+  last_sync_error: string | null;
+  tracker_text_at: Date | null;
+  /** The tracker-sync scheduler's lease (0035); bookkeeping, not a new version. */
+  sync_claim_token: string | null;
+  sync_claimed_until: Date | null;
+  /** Consecutive failed scheduled syncs (0039), for the growing back-off; bookkeeping. */
+  sync_failures: Generated<number>;
+  created_by: string;
+  version: ColumnType<number, never, never>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+export interface TrackerConflictsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  link_id: string;
+  task_id: string;
+  reason: 'both_changed' | 'closed_in_review' | 'closed_not_cancellable' | 'task_closed';
+  local_snapshot: ColumnType<Record<string, unknown>, string, never>;
+  external_snapshot: ColumnType<Record<string, unknown>, string, never>;
+  status: Generated<'open' | 'resolved'>;
+  resolution: 'platform' | 'tracker' | null;
+  resolved_by: string | null;
+  resolved_at: Date | null;
+  detected_by: string;
+  detected_at: CreatedAt;
+  version: ColumnType<number, never, never>;
+}

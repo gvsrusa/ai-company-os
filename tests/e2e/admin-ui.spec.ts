@@ -1,0 +1,564 @@
+import { readFileSync } from 'node:fs';
+import pg from 'pg';
+import { expect, test, type Browser, type Locator, type Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+import { OIDC, pgUrl } from '../support/env.js';
+
+/**
+ * Completion phase 2, task 6: the administration pages for features that were API-only. Every
+ * page and section passes axe (no serious or critical WCAG 2.2 AA violation), reflows at 320 px,
+ * and takes at least one real write through the browser; primary actions are reached with the
+ * keyboard. Data is arranged through the public API with real Keycloak tokens (test-only
+ * direct-grant client). The only database write is the delivery history of one event (eight
+ * dead-lettered attempts take hours of real backoff); the retry itself goes through the UI.
+ */
+const API = 'http://127.0.0.1:4000';
+const run = Date.now().toString(36);
+
+async function token(user: string) {
+  const r = await fetch(OIDC.tokenUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'password',
+      client_id: OIDC.testClientId,
+      username: user,
+      password: OIDC.password,
+      scope: 'openid',
+    }),
+  });
+  return ((await r.json()) as { access_token: string }).access_token;
+}
+type Json = Record<string, unknown> & { id: string; version: number };
+const caller =
+  (tok: string, tenant?: string) =>
+  async (path: string, body?: unknown, opts: { method?: string; ifMatch?: number } = {}) => {
+    const r = await fetch(`${API}${path}`, {
+      method: opts.method ?? (body === undefined ? 'GET' : 'POST'),
+      headers: {
+        authorization: `Bearer ${tok}`,
+        'content-type': 'application/json',
+        ...(tenant ? { 'x-tenant-id': tenant } : {}),
+        ...(opts.ifMatch !== undefined ? { 'if-match': `"${opts.ifMatch}"` } : {}),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const json = (await r.json()) as Json;
+    if (r.status >= 300) throw new Error(`${path} → ${r.status} ${JSON.stringify(json)}`);
+    return json;
+  };
+
+async function login(browser: Browser, user: string) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto('/');
+  await page.fill('#username', user);
+  await page.fill('#password', OIDC.password);
+  await page.click('#kc-login');
+  await expect(page).toHaveURL(/localhost:3000\//);
+  return { context, page };
+}
+
+async function a11y(page: Page, where: string) {
+  const r = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(
+    r.violations
+      .filter((v) => v.impact === 'critical' || v.impact === 'serious')
+      .map((v) => `${where}: ${v.id} (${v.nodes.length}) ${v.help}`),
+  ).toEqual([]);
+  expect(await page.title(), `${where}: page title`).toMatch(/^.+ · AI Company OS$/);
+}
+
+/** Tab (keyboard only) until the named control has focus; fails if it is never reached. */
+async function reach(page: Page, name: string | RegExp, max = 400) {
+  await page.locator('body').focus();
+  for (let i = 0; i < max; i++) {
+    await page.keyboard.press('Tab');
+    const f = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null;
+      if (!el || el === document.body) return '';
+      const id = el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : null;
+      return (el.getAttribute('aria-label') ?? id?.textContent ?? el.textContent ?? '').trim();
+    });
+    if (typeof name === 'string' ? f === name : name.test(f)) return;
+  }
+  throw new Error(`"${String(name)}" not reached by keyboard`);
+}
+
+/** No horizontal page scrolling at 320 px (WCAG 1.4.10); tables scroll in their own box. */
+async function reflows(page: Page, where: string) {
+  await page.setViewportSize({ width: 320, height: 800 });
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow, `${where}: reflow at 320 px`).toBeLessThanOrEqual(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
+}
+
+const status = (scope: Locator) => scope.getByRole('status').first();
+const alert = (scope: Locator) => scope.getByRole('alert').first();
+
+test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoints, knowledge, events, signals, tracker, asset graph, requirement links', async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  // ---- Arrange through the API.
+  const alice = await token('alice@alpha.test');
+  const tenant = (
+    await caller(alice)('/v1/tenants', { slug: `admin-${run}`, name: `Admin ${run}` })
+  ).id;
+  const a = caller(alice, tenant);
+  const company = (
+    await caller(alice)(`/v1/tenants/${tenant}/companies`, { slug: 'acme', name: 'Acme' })
+  ).id;
+  const beta = (
+    await caller(alice)(`/v1/tenants/${tenant}/companies`, { slug: 'beta', name: 'Beta' })
+  ).id;
+  const project = (
+    await a(`/v1/companies/${company}/projects`, { slug: 'commerce', name: 'Commerce' })
+  ).id;
+  const product = (await a(`/v1/companies/${company}/products`, { slug: 'shop', name: 'Shop' })).id;
+  const app = (
+    await a(`/v1/companies/${company}/applications`, {
+      slug: 'commerce-api',
+      name: 'Commerce API',
+      productId: product,
+      owningProjectId: project,
+    })
+  ).id;
+  await a(`/v1/applications/${app}/repositories`, { url: 'https://github.com/acme/orders' });
+  const iface = (
+    await a(`/v1/applications/${app}/interfaces`, { slug: 'orders', name: 'Orders API' })
+  ).id;
+  const contract = JSON.parse(
+    readFileSync(new URL('../fixtures/commerce-orders.v1.openapi.json', import.meta.url), 'utf8'),
+  );
+  await a(`/v1/interfaces/${iface}/versions`, {
+    semanticVersion: '1.0.0',
+    environments: ['staging'],
+    requiredScopes: [],
+    contract,
+  });
+  const requirement = (
+    await a(`/v1/projects/${project}/requirements`, { statement: 'Orders can be exported' })
+  ).id;
+  const task = (await a(`/v1/projects/${project}/tasks`, { title: 'Export orders as CSV' })).id;
+  await a(`/v1/companies/${company}/departments`, { slug: 'platform', name: 'Platform' });
+  const policy = await a(`/v1/companies/${company}/execution-policy`);
+  const route = (policy.allowedModelRoutes as string[])[0]!;
+  const lead = (
+    await a(`/v1/companies/${company}/agents`, {
+      slug: 'lead',
+      name: 'Lead',
+      roleTitle: 'Engineering lead',
+      instructions: 'Review the plan.',
+      modelRoute: route,
+    })
+  ).id;
+  const builder = await a(`/v1/companies/${company}/agents`, {
+    slug: 'builder',
+    name: 'Builder',
+    roleTitle: 'Engineer',
+    instructions: 'Build what the task asks.',
+    modelRoute: route,
+  });
+  await a(
+    `/v1/agents/${builder.id}`,
+    { reportsToAgentId: lead },
+    { method: 'PATCH', ifMatch: builder.version },
+  );
+  await a(`/v1/companies/${company}/model-endpoints`, {
+    alias: 'lab',
+    baseUrl: 'https://models.example.test/v1',
+    credentialRef: null,
+    pricePer1kPromptMicros: 100,
+    pricePer1kCompletionMicros: 200,
+  });
+  await a(
+    `/v1/companies/${company}/secrets/HOOK_SECRET`,
+    { value: 'hook-signing-secret-0123456789' },
+    { method: 'PUT' },
+  );
+  await a(`/v1/companies/${company}/knowledge`, {
+    kind: 'decision',
+    title: 'Refunds within 30 days',
+    body: 'Refunds are accepted for 30 days after delivery.',
+  });
+  const sub = (
+    await a(`/v1/companies/${company}/event-subscriptions`, {
+      name: 'Orders feed',
+      eventTypes: ['ConnectionCreated'],
+      targetUrl: 'https://hooks.example.test/aicos',
+      secretRef: 'vault:HOOK_SECRET',
+    })
+  ).id;
+  await a(`/v1/companies/${company}/signal-sources`, {
+    name: 'Pager',
+    secretRef: 'vault:HOOK_SECRET',
+  });
+  await a(`/v1/companies/${company}/signals`, {
+    kind: 'incident',
+    severity: 'low',
+    title: 'Slow checkout',
+    details: 'p95 above 2 s.',
+  });
+  // Delivery history of one event: eight failed attempts, the last dead-lettered.
+  const su = new pg.Client({ connectionString: pgUrl('postgres', 'aicos') });
+  await su.connect();
+  const ev = (
+    await su.query<{ id: string }>(
+      `INSERT INTO outbox_events (tenant_id, event_type, aggregate_type, aggregate_id, aggregate_version, payload, published_at)
+       VALUES ($1,'ConnectionCreated','company',$2,1,'{}', now()) RETURNING id`,
+      [tenant, company],
+    )
+  ).rows[0]!.id;
+  for (let n = 1; n <= 8; n++)
+    await su.query(
+      `INSERT INTO event_deliveries (tenant_id, company_id, subscription_id, event_id, event_type, attempt, outcome, error, duration_ms)
+       VALUES ($1,$2,$3,$4,'ConnectionCreated',$5,$6,'HTTP 503',12)`,
+      [tenant, company, sub, ev, n, n === 8 ? 'dead_lettered' : 'failed'],
+    );
+  await su.end();
+
+  const { context, page } = await login(browser, 'alice@alpha.test');
+  const c = `/t/${tenant}/c/${company}`;
+
+  // ---- Worker pools: create (token shown once), revoke after an explicit confirmation.
+  const poolsPage = await page.goto(`${c}/worker-pools`);
+  // The token page is never stored by the browser (no back/forward cache restore of it).
+  expect(poolsPage?.headers()['cache-control']).toContain('no-store');
+  await expect(page.getByRole('navigation', { name: 'Company sections' })).toContainText(
+    'Worker pools',
+  );
+  await expect(page.getByText('No worker pools.')).toBeVisible();
+  await a11y(page, 'worker pools (empty)');
+  await reflows(page, 'worker pools');
+  const newPool = page.getByRole('region', { name: 'New worker pool' });
+  await reach(page, 'Pool name');
+  await page.keyboard.type('Build servers');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter'); // keyboard-only create
+  await expect(status(newPool)).toContainText('Created worker pool Build servers.');
+  const tokenField = newPool.getByLabel('Pool token for Build servers');
+  await expect(tokenField).toHaveValue(/^aicos_pool_/);
+  await a11y(page, 'worker pools (token shown)');
+  const shown = await tokenField.inputValue();
+  await page.reload();
+  await expect(page.getByRole('cell', { name: 'Build servers' })).toBeVisible();
+  expect(await page.content()).not.toContain(shown); // never shown again
+  const revoke = page.getByRole('group', { name: 'Revoke Build servers' });
+  await revoke.getByRole('button', { name: 'Revoke Build servers' }).click();
+  await expect(status(revoke)).toContainText('Submit again to confirm');
+  await expect(page.getByRole('cell', { name: 'Active' })).toBeVisible(); // nothing changed yet
+  await revoke.getByRole('button', { name: 'Confirm: revoke Build servers' }).click();
+  await expect(page.getByRole('cell', { name: /^Revoked/ })).toBeVisible();
+
+  // ---- Secrets: names only; set, replace (with a stale-version conflict), revoke.
+  await page.goto(`${c}/secrets`);
+  await expect(page.getByRole('cell', { name: 'vault:HOOK_SECRET' })).toBeVisible();
+  await a11y(page, 'secrets');
+  await reflows(page, 'secrets');
+  await reach(page, 'Store secret');
+  const add = page.getByRole('region', { name: 'Add a secret' });
+  await add.getByLabel('Name').fill('OPENAI_API_KEY');
+  await expect(add.getByLabel('Value')).toHaveAttribute('type', 'password');
+  await expect(add.getByLabel('Value')).toHaveAttribute('autocomplete', 'off');
+  await add.getByLabel('Value').fill('sk-test-never-shown-0123');
+  await add.getByRole('button', { name: 'Store secret' }).click();
+  await expect(status(add)).toContainText(
+    'Stored OPENAI_API_KEY. Reference it as vault:OPENAI_API_KEY.',
+  );
+  await expect(page.getByRole('cell', { name: 'vault:OPENAI_API_KEY' })).toBeVisible();
+  expect(await page.content()).not.toContain('sk-test-never-shown-0123');
+  // Someone else replaces HOOK_SECRET after this page loaded: the form shows the current version.
+  const hook = page.getByRole('group', { name: 'HOOK_SECRET' });
+  await a(
+    `/v1/companies/${company}/secrets/HOOK_SECRET`,
+    { value: 'rotated-elsewhere-0123456789' },
+    { method: 'PUT', ifMatch: 1 },
+  );
+  await hook.getByLabel('New value for HOOK_SECRET').fill('mine-0123456789');
+  await hook.getByRole('button', { name: 'Replace value' }).click();
+  await expect(alert(hook)).toContainText('changed since you opened it');
+  await expect(hook.getByText('Secret HOOK_SECRET now (version 2):')).toBeVisible();
+  await expect(hook.getByLabel('New value for HOOK_SECRET')).toHaveValue(''); // never echoed
+  await a11y(page, 'secrets (conflict)');
+  // No reload: the re-rendered form is bound to the version it just showed.
+  const hook2 = page.getByRole('group', { name: 'HOOK_SECRET' });
+  await hook2.getByLabel('New value for HOOK_SECRET').fill('mine-0123456789');
+  await hook2.getByRole('button', { name: 'Replace value' }).click();
+  await expect(status(hook2)).toContainText('Replaced the value of HOOK_SECRET (version 3).');
+  const key = page.getByRole('group', { name: 'OPENAI_API_KEY' });
+  await key.getByRole('button', { name: 'Revoke OPENAI_API_KEY' }).click();
+  // The second form in the group (after "Replace value") is the revoke form.
+  await expect(key.getByRole('status').last()).toContainText('Submit again to confirm');
+  await key.getByRole('button', { name: 'Confirm: revoke OPENAI_API_KEY' }).click();
+  await expect(
+    page.getByRole('row', { name: /OPENAI_API_KEY/ }).getByRole('cell', { name: 'Revoked' }),
+  ).toBeVisible();
+
+  // ---- Agents page: agent edit, execution policy in dollars, approval policy, endpoint edit.
+  await page.goto(`${c}/agents`);
+  await expect(page.getByRole('heading', { name: 'Approval policies' })).toBeVisible();
+  await a11y(page, 'agents and policies');
+  await reflows(page, 'agents and policies');
+  // Retiring is permanent: it needs a second, explicit submission.
+  await page.getByText('Edit Lead').click();
+  const leadForm = page
+    .locator('form')
+    .filter({ has: page.getByRole('button', { name: /^(Save|Confirm: retire) Lead$/ }) });
+  await leadForm.getByLabel('Status').selectOption('retired');
+  await leadForm.getByRole('button', { name: 'Save Lead' }).click();
+  await expect(leadForm.getByRole('status')).toContainText('Submit again to confirm');
+  expect((await a(`/v1/agents/${lead}`)).status).toBe('active'); // nothing changed yet
+  await leadForm.getByRole('button', { name: 'Confirm: retire Lead' }).click();
+  await expect(page.getByRole('cell', { name: 'Retired' })).toBeVisible();
+  // Builder still reports to the retired Lead: the edit form keeps that line unless changed.
+  await page.getByText('Edit Builder').click();
+  await a11y(page, 'agent edit open');
+  const agentForm = page
+    .locator('form')
+    .filter({ has: page.getByRole('button', { name: 'Save Builder' }) });
+  await expect(agentForm.getByLabel('Reports to')).toHaveValue(lead);
+  await expect(agentForm.getByLabel('Reports to').locator('option:checked')).toHaveText(
+    'Lead, Engineering lead (retired)',
+  );
+  await agentForm.getByLabel('Status').selectOption('paused');
+  await agentForm.getByLabel('Department').selectOption({ label: 'Platform' });
+  await agentForm.getByLabel('Design role').selectOption('product_designer');
+  await agentForm.getByRole('button', { name: 'Save Builder' }).click();
+  await expect(agentForm.getByRole('status')).toContainText('Saved Builder (version 3).');
+  await expect(page.getByRole('cell', { name: 'Paused' })).toBeVisible();
+  expect((await a(`/v1/agents/${builder.id}`)).reportsToAgentId).toBe(lead);
+
+  await page.getByText('Change policy').click();
+  const policyForm = page
+    .locator('form')
+    .filter({ has: page.getByRole('button', { name: 'Save policy' }) });
+  await policyForm.getByLabel('Cost per run (US dollars)').fill('abc');
+  await policyForm.getByRole('button', { name: 'Save policy' }).click();
+  await expect(policyForm.getByText('Enter an amount in dollars')).toBeVisible();
+  await policyForm.getByLabel('Cost per run (US dollars)').fill('0.75');
+  await policyForm.getByRole('button', { name: 'Save policy' }).click();
+  await expect(policyForm.getByRole('status')).toContainText('Policy saved');
+  await expect(page.getByText(/\$0\.75 model cost/)).toBeVisible();
+
+  await page.getByText('Change: Merge a pull request').click();
+  const merge = page
+    .locator('form')
+    .filter({ has: page.locator('#approval-pull-request-merge-requiredApprovals') });
+  await merge.getByLabel('Approvals needed').fill('2');
+  await merge.getByRole('button', { name: 'Save approval policy' }).click();
+  await expect(merge.getByRole('status')).toContainText('Saved the pull_request.merge policy');
+  await expect(
+    page
+      .getByRole('row', { name: /Merge a pull request/ })
+      .getByRole('cell', { name: '2', exact: true }),
+  ).toBeVisible();
+
+  await page.getByText('Edit endpoint lab').click();
+  const ep = page.locator('form').filter({ has: page.getByRole('button', { name: 'Save lab' }) });
+  await ep.getByLabel('API key reference').fill('vault:HOOK_SECRET');
+  await ep.getByRole('button', { name: 'Save lab' }).click();
+  await expect(ep.getByRole('status')).toContainText('Saved endpoint lab (version 2).');
+  await expect(page.getByRole('cell', { name: 'vault:HOOK_SECRET' })).toBeVisible();
+  await a11y(page, 'agents and policies (after edits)');
+
+  // ---- Blueprints: create, capture (versions with digest), dry-run plan in Beta, apply.
+  await page.goto(`${c}/blueprints`);
+  await expect(page.getByText('No blueprints yet.')).toBeVisible();
+  await a11y(page, 'blueprints (empty)');
+  const newBp = page.getByRole('region', { name: 'New blueprint' });
+  await newBp.getByLabel('Blueprint name').fill('Acme starter');
+  await newBp.getByRole('button', { name: 'Create blueprint' }).click();
+  await expect(status(newBp)).toContainText('Created blueprint Acme starter.');
+  await reach(page, 'Capture new version of Acme starter');
+  await page.keyboard.press('Enter');
+  await expect(page.getByText(/Captured version 1: 1 departments, \d+ AI employees/)).toBeVisible();
+  await expect(page.getByRole('table', { name: 'Versions of Acme starter' })).toContainText(
+    'sha256:',
+  );
+  await a11y(page, 'blueprints (versions)');
+  await reflows(page, 'blueprints');
+  await page.goto(`/t/${tenant}/c/${beta}/blueprints`);
+  await page
+    .getByLabel('Blueprint version', { exact: true })
+    .selectOption({ label: 'Acme starter, version 1' });
+  await page.getByRole('button', { name: 'Preview plan' }).click();
+  await expect(
+    page.getByRole('heading', { name: 'Plan for Acme starter, version 1' }),
+  ).toBeVisible();
+  const plan = page.getByRole('table', { name: 'Plan for Acme starter, version 1' });
+  await expect(plan).toContainText('Department');
+  await expect(plan).toContainText('Create: missing here');
+  await expect(page.getByText('Also apply weaker policies')).toBeVisible();
+  await a11y(page, 'blueprint plan');
+  await reflows(page, 'blueprint plan');
+  const applyRegion = page.getByRole('region', { name: 'Apply to Beta' });
+  await applyRegion.getByRole('button', { name: 'Apply blueprint' }).click();
+  await expect(status(applyRegion)).toContainText(/Applied: \d+ created/);
+
+  // ---- Knowledge: edit (supersede), invalidate, ingest failures.
+  await page.goto(`${c}/knowledge`);
+  await expect(page.getByRole('heading', { name: 'Automatic recording failures' })).toBeVisible();
+  await expect(page.getByText('No failures.')).toBeVisible();
+  await a11y(page, 'knowledge');
+  await reflows(page, 'knowledge');
+  await page.getByRole('link', { name: 'Edit or invalidate “Refunds within 30 days”' }).click();
+  const edit = page.getByRole('region', { name: 'Edit “Refunds within 30 days”' });
+  await expect(edit).toBeVisible();
+  await a11y(page, 'knowledge edit');
+  await edit.getByLabel('Content').fill('Refunds are accepted for 45 days after delivery.');
+  await edit.getByLabel('Title').fill('Refunds within 45 days');
+  await edit.getByRole('button', { name: 'Save new version' }).click();
+  await expect(
+    page.getByText(/superseded by a newer version and can no longer be changed/i),
+  ).toBeVisible();
+  await page.getByRole('link', { name: 'Open the newer version' }).click();
+  const edit2 = page.getByRole('region', { name: 'Edit “Refunds within 45 days”' });
+  await edit2.getByLabel('Why it is wrong').fill('The refund window is set by each market.');
+  await edit2.getByRole('button', { name: 'Invalidate entry' }).click();
+  await expect(edit2.getByText(/invalidated and can no longer be changed/i)).toBeVisible();
+
+  // ---- Integrations: delivery log with rounds; retry a dead-lettered event.
+  await page.goto(`${c}/integrations`);
+  await page.getByText('Delivery log for Orders feed').click();
+  const log = page.getByRole('table', { name: 'Delivery attempts for Orders feed, newest first' });
+  await expect(log).toContainText('Dead-lettered: no more automatic retries');
+  await a11y(page, 'integrations (delivery log)');
+  await reflows(page, 'integrations');
+  const retry = page.getByRole('group', { name: `Retry event ${ev.slice(0, 8)}` });
+  await retry.getByRole('button', { name: `Retry ConnectionCreated ${ev.slice(0, 8)}` }).click();
+  await expect(status(retry)).toContainText('Queued round 2');
+
+  // ---- Incidents: assign from the triage queue; disable a signal source after confirmation.
+  await page.goto(`${c}/incidents`);
+  const triage = page.getByRole('group', { name: 'Assign “Slow checkout”' });
+  await expect(triage).toBeVisible();
+  await a11y(page, 'incidents (triage and sources)');
+  await reflows(page, 'incidents');
+  await triage
+    .getByLabel('Application for “Slow checkout”')
+    .selectOption({ label: 'Commerce API' });
+  await triage.getByRole('button', { name: 'Assign to application' }).click();
+  await expect(page.getByText('Every open signal names its application.')).toBeVisible();
+  const disable = page
+    .locator('form')
+    .filter({ has: page.getByRole('button', { name: /disable Pager/i }) });
+  await disable.getByRole('button', { name: 'Disable Pager' }).click();
+  await expect(disable.getByRole('status')).toContainText('Submit again to confirm');
+  await disable.getByRole('button', { name: 'Confirm: disable Pager' }).click();
+  await expect(page.getByText(/Pager \(disabled\)/)).toBeVisible();
+
+  // ---- Task page: tracker link form (the repository has no GitHub connection: a real refusal).
+  await page.goto(`/t/${tenant}/task/${task}`);
+  const tracker = page.getByRole('region', { name: 'Issue tracker' });
+  await expect(tracker.getByLabel('Repository')).toBeVisible();
+  await a11y(page, 'task (tracker)');
+  await reflows(page, 'task');
+  await reach(page, 'Link issue');
+  await tracker.getByRole('button', { name: 'Link issue' }).click();
+  await expect(alert(tracker)).not.toBeEmpty();
+
+  // ---- Application: asset graph as a nested list, with filters.
+  await page.goto(`/t/${tenant}/a/${app}`);
+  const graph = page.getByRole('region', { name: 'Asset graph' });
+  const tree = graph.getByRole('list', { name: 'Assets related to Commerce API' });
+  await expect(tree).toContainText('Orders API');
+  await expect(tree).toContainText('acme/orders');
+  await a11y(page, 'application (asset graph)');
+  await reflows(page, 'application');
+  await graph.getByLabel('Direction').selectOption('up');
+  await graph.getByRole('button', { name: 'Show graph' }).click();
+  await expect(page).toHaveURL(/direction=up/);
+  await expect(graph.getByRole('list', { name: 'Assets related to Commerce API' })).toContainText(
+    'Shop',
+  );
+
+  // ---- Requirement: link an interface version (all subject types have a form when available).
+  await page.goto(`/t/${tenant}/r/${requirement}`);
+  const iv = page.getByRole('region', { name: 'Interface versions' });
+  await expect(iv.getByText('No linked interface versions.')).toBeVisible();
+  await a11y(page, 'requirement links');
+  await iv
+    .getByLabel('Interface version')
+    .selectOption({ label: 'Commerce API: Orders API 1.0.0' });
+  await iv.getByRole('button', { name: 'Link interface version' }).click();
+  await expect(iv.getByRole('link', { name: '1.0.0' })).toBeVisible();
+  await context.close();
+});
+
+test('admin pages as a member: no write controls, and the API refuses the writes', async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  // ---- Arrange through the API: an owner's company with a secret, a pool and a blueprint.
+  const alice = await token('alice@alpha.test');
+  const dave = await token('dave@alpha.test');
+  const tenant = (
+    await caller(alice)('/v1/tenants', { slug: `admin-m-${run}`, name: `Admin member ${run}` })
+  ).id;
+  const a = caller(alice, tenant);
+  const inv = await caller(alice)(`/v1/tenants/${tenant}/invitations`, { role: 'member' });
+  await caller(dave)('/v1/invitations/redeem', { code: inv.code });
+  const company = (
+    await caller(alice)(`/v1/tenants/${tenant}/companies`, { slug: 'acme', name: 'Acme' })
+  ).id;
+  await a(
+    `/v1/companies/${company}/secrets/HOOK_SECRET`,
+    { value: 'hook-signing-secret-0123456789' },
+    { method: 'PUT' },
+  );
+  const pool = (await a(`/v1/companies/${company}/worker-pools`, { name: 'Build servers' })).id;
+  await a(`/v1/companies/${company}/blueprints`, { name: 'Starter' });
+
+  // ---- The member's views: readable, accessible, and without any write form.
+  const { context, page } = await login(browser, 'dave@alpha.test');
+  const c = `/t/${tenant}/c/${company}`;
+
+  await page.goto(`${c}/secrets`);
+  await expect(
+    page.getByText('Only owners and admins can see or change the company’s secrets.'),
+  ).toBeVisible();
+  await expect(page.getByText('vault:HOOK_SECRET')).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Add a secret' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Replace or revoke' })).toHaveCount(0);
+  await a11y(page, 'secrets (member)');
+
+  await page.goto(`${c}/worker-pools`);
+  await expect(page.getByRole('cell', { name: 'Build servers' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'New worker pool' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Revoke a pool' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Revoke|Create/ })).toHaveCount(0);
+  await a11y(page, 'worker pools (member)');
+
+  await page.goto(`${c}/blueprints`);
+  await expect(page.getByRole('group', { name: /Starter/ })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'New blueprint' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: /^Apply to/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Capture new version/ })).toHaveCount(0);
+  await a11y(page, 'blueprints (member)');
+  await context.close();
+
+  // ---- Hiding is not the control: the API refuses the same writes for the member (403).
+  const asDave = async (path: string, method: string, body?: unknown) =>
+    (
+      await fetch(`${API}${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${dave}`,
+          'content-type': 'application/json',
+          'x-tenant-id': tenant,
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      })
+    ).status;
+  expect(
+    await asDave(`/v1/companies/${company}/secrets/OTHER`, 'PUT', { value: 'member-value-0123' }),
+  ).toBe(403);
+  expect(await asDave(`/v1/companies/${company}/worker-pools`, 'POST', { name: 'Mine' })).toBe(403);
+  expect(await asDave(`/v1/worker-pools/${pool}/revoke`, 'POST', {})).toBe(403);
+  expect(await asDave(`/v1/companies/${company}/blueprints`, 'POST', { name: 'Mine' })).toBe(403);
+});

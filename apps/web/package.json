@@ -1,0 +1,25 @@
+{
+  "name": "@aicos/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "sh -c \"set -a; [ -f ../../.env ] && . ../../.env; set +a; exec next dev --port 3000\"",
+    "build": "sh -c \"set -a; [ -f ../../.env ] && . ../../.env; set +a; exec next build\"",
+    "start": "sh -c \"set -a; [ -f ../../.env ] && . ../../.env; set +a; exec next start --port 3000\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@aicos/contracts": "workspace:*",
+    "jose": "6.2.15",
+    "next": "16.4.5",
+    "openid-client": "6.8.8",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0"
+  }
+}

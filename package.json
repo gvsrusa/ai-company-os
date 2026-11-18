@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.16.1",
-  "engines": { "node": ">=24.0.0 <25" },
+  "engines": {
+    "node": ">=24.0.0 <25"
+  },
   "scripts": {
     "build": "turbo run build",
     "dev": "turbo run dev --parallel",
@@ -14,8 +16,36 @@
     "test:db": "vitest run --project db",
     "test:e2e": "playwright test",
     "db:migrate": "tsx packages/database/bin/migrate.ts",
+    "secrets:rotate": "tsx apps/api/src/secrets/rotate-cli.ts",
     "infra:up": "docker compose -f infrastructure/compose/dev.yml up -d --wait",
     "infra:down": "docker compose -f infrastructure/compose/dev.yml down",
     "verify": "bash scripts/verify.sh"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.0",
+    "@eslint/js": "10.0.1",
+    "@next/eslint-plugin-next": "16.4.5",
+    "@playwright/test": "1.64.1",
+    "@readme/openapi-parser": "10.0.0",
+    "@temporalio/client": "1.25.0",
+    "@temporalio/worker": "1.25.0",
+    "@types/node": "24.19.2",
+    "@types/pg": "8.23.1",
+    "@types/supertest": "7.2.1",
+    "eslint": "10.14.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "17.14.0",
+    "jose": "6.2.15",
+    "kysely": "0.29.8",
+    "pg": "8.23.1",
+    "pino": "10.4.0",
+    "prettier": "3.9.10",
+    "supertest": "7.3.1",
+    "tsx": "4.23.15",
+    "turbo": "2.11.10",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.72.1",
+    "vitest": "5.0.5",
+    "zod": "4.6.7"
   }
 }

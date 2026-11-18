@@ -1,0 +1,363 @@
+import { z } from 'zod';
+import {
+  parseIntegrationToolId,
+  DEFAULT_MAX_COST_MICROS,
+  ROUTING_MODES,
+  RUN_OUTCOMES,
+  RUN_STATES,
+  SANDBOX_NETWORK,
+  TASK_STATES,
+} from '@aicos/domain';
+import { DisplayName, pageOf, Slug, Timestamp, Uuid, Version } from './common.js';
+import { AgentDesignRole } from './design-system.js';
+
+export const BuiltinToolName = z.enum([
+  'catalog_search',
+  'task_details',
+  'workspace_list',
+  'workspace_read',
+  'workspace_write',
+  'run_tests',
+  'submit_design_concept',
+  'knowledge_search',
+  'request_pull_request_merge',
+]);
+/** An integration tool: `http:<alias>` or `mcp:<alias>:<tool>` (ADR-0036). */
+export const IntegrationToolId = z
+  .string()
+  .max(100)
+  .refine((v) => parseIntegrationToolId(v) !== null, {
+    message: 'must be a built-in tool, http:<alias> or mcp:<alias>:<tool>',
+  });
+export const ToolName = z.union([BuiltinToolName, IntegrationToolId]);
+export const ModelRoute = z
+  .string()
+  .regex(
+    /^[a-z0-9-]+:[A-Za-z0-9._:/-]{1,100}$/,
+    'must look like provider:model, e.g. ollama:qwen3:4b',
+  );
+/** Ordered model routes, preferred first (RUN-008). */
+export const ModelRoutes = z
+  .array(ModelRoute)
+  .min(1)
+  .max(5)
+  .refine((r) => new Set(r).size === r.length, { message: 'routes must be distinct' });
+const oneRouteField = (v: {
+  modelRoute?: string | undefined;
+  modelRoutes?: string[] | undefined;
+}) => !(v.modelRoute !== undefined && v.modelRoutes !== undefined);
+
+export const AgentCreate = z
+  .object({
+    slug: Slug,
+    name: DisplayName,
+    roleTitle: DisplayName,
+    instructions: z.string().trim().min(1).max(20000),
+    allowedTools: z.array(ToolName).max(30).default([]),
+    /** Single preferred route (kept for compatibility); same as `modelRoutes: [route]`. */
+    modelRoute: ModelRoute.optional(),
+    /** Ordered routes, preferred first; later ones are fallbacks (RUN-008). */
+    modelRoutes: ModelRoutes.optional(),
+    /** Private worker pool of the company that serves this agent's model and workspace work. */
+    workerPoolId: Uuid.nullable().default(null),
+    /** Design role (DES-002): designers may submit concepts. */
+    designRole: AgentDesignRole.default('none'),
+  })
+  .strict()
+  .refine((v) => (v.modelRoute === undefined) !== (v.modelRoutes === undefined), {
+    message: 'give exactly one of modelRoute or modelRoutes',
+    path: ['modelRoutes'],
+  })
+  .meta({ id: 'AgentCreate' });
+export const AgentStatus = z.enum(['active', 'paused', 'retired']);
+/** Persistent employee configuration (RUN-001). Each change bumps the version; runs keep theirs. */
+export const AgentUpdate = z
+  .object({
+    name: DisplayName.optional(),
+    roleTitle: DisplayName.optional(),
+    instructions: z.string().trim().min(1).max(20000).optional(),
+    allowedTools: z.array(ToolName).max(30).optional(),
+    modelRoute: ModelRoute.optional(),
+    modelRoutes: ModelRoutes.optional(),
+    /** `retired` is terminal. */
+    status: AgentStatus.optional(),
+    departmentId: Uuid.nullable().optional(),
+    reportsToAgentId: Uuid.nullable().optional(),
+    /** null moves the agent back to the platform worker. */
+    workerPoolId: Uuid.nullable().optional(),
+    designRole: AgentDesignRole.optional(),
+  })
+  .strict()
+  .refine((v) => Object.values(v).some((x) => x !== undefined), {
+    message: 'at least one field is required',
+  })
+  .refine(oneRouteField, {
+    message: 'give at most one of modelRoute or modelRoutes',
+    path: ['modelRoutes'],
+  })
+  .meta({ id: 'AgentUpdate' });
+export const Agent = z
+  .object({
+    id: Uuid,
+    companyId: Uuid,
+    departmentId: Uuid.nullable(),
+    reportsToAgentId: Uuid.nullable(),
+    slug: Slug,
+    name: z.string(),
+    roleTitle: z.string(),
+    instructions: z.string(),
+    instructionsDigest: z.string(),
+    allowedTools: z.array(z.string()),
+    /** The preferred route (first of modelRoutes). */
+    modelRoute: z.string(),
+    modelRoutes: z.array(z.string()),
+    /** Private worker pool (RUN-012); null = the platform worker. */
+    workerPoolId: Uuid.nullable(),
+    designRole: AgentDesignRole,
+    status: AgentStatus,
+    version: Version,
+    createdAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'Agent' });
+export const AgentList = z
+  .object({ items: z.array(Agent) })
+  .strict()
+  .meta({ id: 'AgentList' });
+
+export const ExecutionPolicyUpdate = z
+  .object({
+    allowedTools: z.array(ToolName).max(30),
+    allowedModelRoutes: z.array(ModelRoute).min(1).max(10),
+    maxSteps: z.number().int().min(1).max(50),
+    maxToolCalls: z.number().int().min(0).max(100),
+    maxTotalTokens: z.number().int().min(1000).max(2_000_000),
+    maxDurationSeconds: z.number().int().min(10).max(7200),
+    /** Cost budget per run in integer micro-dollars (RUN-003). At 0 a run may still make one paid step (checked before each step). */
+    maxCostMicros: z.number().int().min(0).max(1_000_000_000_000).default(DEFAULT_MAX_COST_MICROS),
+    /** `observed` ranks allowed routes by measured success, latency and cost (RUN-009). */
+    routing: z.enum(ROUTING_MODES).default('ordered'),
+    /** The sandbox has no network; no other value is accepted. */
+    sandboxNetwork: z.literal(SANDBOX_NETWORK).default(SANDBOX_NETWORK),
+  })
+  .strict()
+  .meta({ id: 'ExecutionPolicyUpdate' });
+export const ExecutionPolicy = ExecutionPolicyUpdate.extend({
+  companyId: Uuid,
+  /** True when no policy was saved yet and the conservative defaults apply. */
+  isDefault: z.boolean(),
+  version: z.number().int().nonnegative(),
+})
+  .strict()
+  .meta({ id: 'ExecutionPolicy' });
+
+export const TaskState = z.enum(TASK_STATES);
+export const TaskCreate = z
+  .object({
+    title: z.string().trim().min(1).max(300),
+    description: z.string().trim().max(10000).default(''),
+    acceptanceCriteria: z.array(z.string().trim().min(1).max(500)).max(20).default([]),
+    /** Repository the task changes (enables workspace tools for coding runs). */
+    repositoryId: Uuid.nullable().default(null),
+    /** Design brief the task explores or implements (DES-008 link). */
+    designBriefId: Uuid.nullable().default(null),
+    /** Person who must accept the work (WORK-002): an active tenant member. */
+    reviewerUserId: Uuid.nullable().default(null),
+  })
+  .strict()
+  .meta({ id: 'TaskCreate' });
+export const TaskUpdate = z
+  .object({
+    title: z.string().trim().min(1).max(300).optional(),
+    description: z.string().trim().max(10000).optional(),
+    acceptanceCriteria: z.array(z.string().trim().min(1).max(500)).max(20).optional(),
+    reviewerUserId: Uuid.nullable().optional(),
+  })
+  .strict()
+  .refine((v) => Object.values(v).some((x) => x !== undefined), {
+    message: 'at least one field is required',
+  })
+  .meta({ id: 'TaskUpdate' });
+/** Where a work item came from (WORK-002). */
+export const TaskSource = z.enum([
+  'human',
+  'capability_request',
+  'change_proposal',
+  'incident',
+  'tracker',
+  'blueprint',
+]);
+export const Task = z
+  .object({
+    id: Uuid,
+    projectId: Uuid,
+    companyId: Uuid,
+    title: z.string(),
+    description: z.string(),
+    acceptanceCriteria: z.array(z.string()),
+    state: TaskState,
+    assigneeAgentId: Uuid.nullable(),
+    repositoryId: Uuid.nullable(),
+    designBriefId: Uuid.nullable(),
+    reviewerUserId: Uuid.nullable(),
+    source: TaskSource,
+    /** Originating record (capability request, change proposal, incident, tracker key...). */
+    sourceRef: z.string().nullable(),
+    createdBy: Uuid,
+    version: Version,
+    createdAt: Timestamp,
+    updatedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'Task' });
+export const TaskPage = pageOf(Task).meta({ id: 'TaskPage' });
+export const TaskTransitionRequest = z
+  .object({ to: TaskState, reason: z.string().trim().min(1).max(2000) })
+  .strict()
+  .meta({ id: 'TaskTransitionRequest' });
+export const TaskTransition = z
+  .object({
+    id: Uuid,
+    fromState: TaskState,
+    toState: TaskState,
+    actorType: z.enum(['human', 'agent', 'service']),
+    actorId: Uuid,
+    reason: z.string(),
+    runId: Uuid.nullable(),
+    createdAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'TaskTransition' });
+
+export const RunUsage = z
+  .object({
+    steps: z.number(),
+    toolCalls: z.number(),
+    promptTokens: z.number(),
+    completionTokens: z.number(),
+    /** Integer micro-dollars (OPS-002). */
+    costMicros: z.number(),
+  })
+  .strict();
+export const RunLimits = z
+  .object({
+    maxSteps: z.number(),
+    maxToolCalls: z.number(),
+    maxTotalTokens: z.number(),
+    maxDurationSeconds: z.number(),
+    /** Integer micro-dollars; null for runs queued before cost budgets existed. */
+    maxCostMicros: z.number().nullable(),
+  })
+  .strict();
+/** What the run may use, fixed when it was queued (RUN-010). */
+export const RunAuthzCtx = z
+  .object({
+    /** Execution policy version (0 = defaults); null for runs queued before 0015. */
+    policyVersion: z.number().int().nullable(),
+    /** Effective tools the run may call. */
+    tools: z.array(z.string()),
+    connectionIds: z.array(Uuid),
+    grantIds: z.array(Uuid),
+  })
+  .strict();
+export const AgentRun = z
+  .object({
+    id: Uuid,
+    taskId: Uuid,
+    taskTitle: z.string(),
+    projectId: Uuid,
+    agentId: Uuid,
+    agentName: z.string(),
+    agentVersion: z.number().int(),
+    instructionsDigest: z.string(),
+    modelProvider: z.string(),
+    modelId: z.string(),
+    adapterId: z.string(),
+    /** @aicos/agent-runtime version that served the run (RUN-011). */
+    adapterVersion: z.string(),
+    /** Ordered route candidates; fallbacks are run events (RUN-008). */
+    modelRoutes: z.array(z.string()),
+    routing: z.enum(ROUTING_MODES),
+    authzCtx: RunAuthzCtx,
+    /** Private worker pool the run was queued for (RUN-012); null = the platform worker. */
+    workerPoolId: Uuid.nullable(),
+    state: z.enum(RUN_STATES),
+    outcome: z.enum(RUN_OUTCOMES).nullable(),
+    effectiveTools: z.array(z.string()),
+    limits: RunLimits,
+    usage: RunUsage,
+    /** Agent output. Unverified: it has no authority until a human accepts the task. */
+    output: z.string().nullable(),
+    failureReason: z.string().nullable(),
+    initiatedBy: Uuid,
+    /** X-Request-Id of the request that queued the run (NFR-011); null on earlier runs. */
+    correlationId: Uuid.nullable(),
+    cancelRequestedAt: Timestamp.nullable(),
+    createdAt: Timestamp,
+    startedAt: Timestamp.nullable(),
+    endedAt: Timestamp.nullable(),
+  })
+  .strict()
+  .meta({ id: 'AgentRun' });
+export const RunStart = z.object({ agentId: Uuid }).strict().meta({ id: 'RunStart' });
+export const RunEvent = z
+  .object({
+    seq: z.number().int(),
+    type: z.string(),
+    payload: z.record(z.string(), z.unknown()),
+    createdAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'RunEvent' });
+export const RunEventList = z
+  .object({ items: z.array(RunEvent) })
+  .strict()
+  .meta({ id: 'RunEventList' });
+export const RunEventsQuery = z
+  .object({ after: z.coerce.number().int().min(-1).default(-1) })
+  .strict();
+
+/** One edge of the dependency graph, seen from the task being read. */
+export const TaskLink = z
+  .object({ taskId: Uuid, title: z.string(), state: TaskState, reason: z.string() })
+  .strict()
+  .meta({ id: 'TaskLink' });
+/**
+ * Outcome (WORK-002), derived from the last transition and recorded evidence. `accepted` is
+ * a human decision; evidenceCount says how much recorded evidence backs it.
+ */
+export const TaskOutcome = z
+  .object({
+    status: z.enum(['open', 'awaiting_review', 'accepted', 'failed', 'cancelled']),
+    decidedBy: Uuid.nullable(),
+    decidedByType: z.enum(['human', 'agent', 'service']).nullable(),
+    decidedAt: Timestamp.nullable(),
+    reason: z.string().nullable(),
+    evidenceCount: z.number().int().nonnegative(),
+  })
+  .strict()
+  .meta({ id: 'TaskOutcome' });
+export const TaskDetail = z
+  .object({
+    task: Task,
+    transitions: z.array(TaskTransition),
+    runs: z.array(AgentRun),
+    /** Tasks this one waits for. */
+    dependsOn: z.array(TaskLink),
+    /** Tasks waiting for this one. */
+    blocks: z.array(TaskLink),
+    outcome: TaskOutcome,
+  })
+  .strict()
+  .meta({ id: 'TaskDetail' });
+/**
+ * Transition result. After an acceptance, `unblockedDependents` lists the dependents whose
+ * dependencies are now all accepted. They are not moved automatically; a person moves them.
+ */
+export const TaskTransitionResult = Task.extend({
+  unblockedDependents: z.array(
+    z.object({ taskId: Uuid, title: z.string(), state: TaskState }).strict(),
+  ),
+})
+  .strict()
+  .meta({ id: 'TaskTransitionResult' });

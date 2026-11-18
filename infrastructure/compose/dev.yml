@@ -1,0 +1,98 @@
+# Local development and test stack (ADR-0013). Credentials here are DEV-ONLY,
+# published on 127.0.0.1 only, and must never be reused in any shared environment.
+name: aicos
+services:
+  postgres:
+    image: postgres:17.12-alpine@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-dev-only-postgres}
+      AICOS_OWNER_PASSWORD: ${AICOS_OWNER_PASSWORD:-dev-only-owner}
+      AICOS_RUNTIME_PASSWORD: ${AICOS_RUNTIME_PASSWORD:-dev-only-runtime}
+      AICOS_WORKER_PASSWORD: ${AICOS_WORKER_PASSWORD:-dev-only-worker}
+    ports: ['127.0.0.1:${POSTGRES_PORT:-55432}:5432']
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d aicos']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.1@sha256:3f3c5f8e03c614774b4bd9173b88391fefa4153bfc010d8012d59ad825377332
+    command: ['start-dev', '--import-realm']
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-dev-only-admin}
+      # Public issuer stays http://localhost:8080 for browser and API; containers may use
+      # http://keycloak:8080 for back-channel calls (hostname v2, SAD §22 issuer risk).
+      KC_HOSTNAME: http://localhost:8080
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: 'true'
+      KC_HEALTH_ENABLED: 'true'
+    ports: ['127.0.0.1:8080:8080']
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q '"UP"' <&3
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 20s
+
+  # Durable workflow service for the agent runtime (ADR-006, M3). Development server with
+  # SQLite persistence on a named volume; production uses a full Temporal cluster.
+  temporal:
+    image: temporalio/temporal:1.9.1@sha256:ad4c82c97bd12b417d1ea942610dbcd511afb250c4d5ed26c694009533df447e
+    command:
+      [
+        'server',
+        'start-dev',
+        '--ip',
+        '0.0.0.0',
+        '--db-filename',
+        '/home/temporal/temporal.db',
+        '--namespace',
+        'aicos',
+        '--ui-port',
+        '8233',
+      ]
+    ports: ['127.0.0.1:7233:7233', '127.0.0.1:8233:8233']
+    volumes:
+      - temporaldata:/home/temporal
+    healthcheck:
+      test: ['CMD', 'temporal', 'operator', 'cluster', 'health', '--address', '127.0.0.1:7233']
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  # Optional (profile `private-pool`): a private outbound-only worker for one worker pool
+  # (RUN-012, ADR-0046: it leases its pool's jobs from the API over HTTP(S); no Temporal, no
+  # database). Create the pool first (POST /v1/companies/{id}/worker-pools) and export its
+  # one-time token as PRIVATE_POOL_TOKEN. Model steps use the host's Ollama; workspace tests need
+  # Docker on the pool host, which this container does not get (no Docker socket is mounted).
+  private-worker:
+    profiles: ['private-pool']
+    build:
+      context: ../..
+      dockerfile: infrastructure/compose/private-worker/Dockerfile
+    environment:
+      # Not `:?`: compose interpolates every service, profiled or not, so a required variable here
+      # broke every `docker compose` command (infra:up, backup, restore drill). The private worker
+      # refuses to start without a valid aicos_pool_ token (private-env.ts).
+      PRIVATE_POOL_TOKEN: ${PRIVATE_POOL_TOKEN:-}
+      AICOS_API_URL: ${AICOS_API_URL:-http://host.docker.internal:4000}
+      OLLAMA_URL: ${POOL_OLLAMA_URL:-http://host.docker.internal:11434}
+      # DEV-ONLY: the local stack's API is plain http.
+      NODE_ENV: development
+    extra_hosts: ['host.docker.internal:host-gateway']
+
+volumes:
+  pgdata:
+  temporaldata:

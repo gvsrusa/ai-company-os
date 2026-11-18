@@ -1,0 +1,1733 @@
+import path from 'node:path';
+import { Context } from '@temporalio/activity';
+import { ApplicationFailure } from '@temporalio/common';
+import { sql, type Kysely, type Transaction } from 'kysely';
+import type { Logger } from 'pino';
+import {
+  AGENT_RUNTIME_VERSION,
+  authorizeToolCall,
+  callCostMicros,
+  ModelError,
+  modelStepSeqs,
+  nextFallback,
+  parseOpenAICompatibleRoute,
+  systemPrompt,
+  taskMessage,
+  TOOL_SPECS,
+  toolError,
+  untrusted,
+  verifyEnvelope,
+  EnvelopeRejected,
+  type ChatMessage,
+  type ModelAdapter,
+  type ModelResponse,
+  type RunLimits,
+  type RunUsage,
+  type ToolCall,
+  type ToolSpec,
+  type WorkEnvelope,
+  WORKSPACE_TOOLS,
+  DESIGN_TOOLS,
+  modelTool,
+  PULL_REQUEST_TOOLS,
+} from '@aicos/agent-runtime';
+import {
+  knowledgeProvenance,
+  searchCatalog,
+  searchKnowledge,
+  withRunTx,
+  type DB,
+  type RunEventType,
+} from '@aicos/database';
+import {
+  DEFAULT_ALLOWED_MODEL_ROUTES,
+  KNOWLEDGE_KINDS,
+  KNOWLEDGE_SCOPE_TYPES,
+  parseIntegrationToolId,
+  toolIdFromModelName,
+  toolModelName,
+  POOL_JOB_ERROR_TYPES,
+  POOL_JOB_MAX_BYTES,
+  POOL_JOB_PICKUP_SECONDS,
+  type PoolJobKind,
+} from '@aicos/domain';
+import { vaultSecretName, type MasterKeyring } from '@aicos/integrations';
+import type { ModelRegistry } from './models.js';
+import { resolveInTx } from './vault.js';
+import {
+  codingTarget,
+  correlationOf,
+  prepareWorkspace,
+  publishChanges,
+  recordedWrites,
+  storeArtifact,
+  submitDesignConcept,
+  ToolInputError,
+  workspaceTool,
+  type CodingTarget,
+} from './coding.js';
+import {
+  firstIssue,
+  publicationProblem,
+  PoolModelOutcome,
+  PoolPrepared,
+  PoolPublished,
+  PoolWorkspaceToolResult,
+  testLog,
+  type PoolModelInput,
+  type PoolPrepareInput,
+  type PoolPublishInput,
+  type PoolRepo,
+} from './pool-contract.js';
+import { requestPullRequestMerge } from './approvals.js';
+import { integrationCatalog, runIntegrationTool } from './integration-tools.js';
+
+export type Outcome = 'completed_unverified' | 'failed' | 'cancelled' | 'budget_exhausted';
+
+export interface RunContext {
+  terminal: boolean;
+  limits: RunLimits;
+  tools: ToolSpec[];
+  effectiveTools: string[];
+  messages: ChatMessage[];
+  /** Ordered route candidates recorded on the run (RUN-008). */
+  modelRoutes: string[];
+  nextSeq: number;
+  /** True when the task changes a repository: the workflow prepares a working copy and publishes a PR. */
+  coding: boolean;
+  taskTitle: string;
+  /**
+   * Private worker pool of the run (RUN-012): model, workspace and sandbox work is handed to the
+   * pool as pool jobs (ADR-0046); database activities stay on the platform worker. Absent for
+   * platform runs (and on runs started before pools existed).
+   */
+  pool?: { taskQueue: string; workspaceTools: string[] } | null;
+}
+
+/** Endpoint coordinates sent to a pool: the credential by reference name only. */
+type PoolEndpoint = PoolModelInput['endpoint'];
+
+interface Decided {
+  companyId: string;
+  next?: PoolStepNext;
+  fail?: ApplicationFailure;
+  stat?: { ok: boolean; costMicros?: number; error?: string };
+}
+
+/** What the workflow does next after a pool model call was recorded. */
+export type PoolStepNext =
+  | { done: StepResult }
+  | { retry: string }
+  | { fallback: { route: string; routeIndex: number; endpoint: PoolEndpoint } };
+
+export interface Deps {
+  db: Kysely<DB>;
+  envelopeKey: string;
+  /** Resolves a model route recorded on the run (and its company endpoint) to an adapter. */
+  modelFor: ModelRegistry;
+  log: Logger;
+  /** WORKER_POOLS_ENABLED (ADR-0035); default on (development and tests). */
+  poolsEnabled?: boolean;
+  /** ALLOW_LOOPBACK_INTEGRATION_TARGETS (ADR-0036); default off. */
+  loopbackIntegrations?: boolean;
+  /** SECRET_STORE_MASTER_KEY_REF (ADR-0047); absent/null: vault: references are refused. */
+  secretKeyring?: MasterKeyring | null;
+  /**
+   * How long a pool job may wait for a pool worker to lease it before the step fails with
+   * pool_offline (ADR-0046). Default POOL_JOB_PICKUP_SECONDS; shorter only in tests.
+   */
+  poolPickupSeconds?: number;
+}
+
+const PREVIEW = 500;
+const preview = (s: string) => (s.length > PREVIEW ? `${s.slice(0, PREVIEW)}…` : s);
+
+function envelope(token: string, key: string): WorkEnvelope {
+  try {
+    return verifyEnvelope(token, key);
+  } catch (e) {
+    // A forged, expired or tampered envelope must never be retried into success.
+    if (e instanceof EnvelopeRejected)
+      throw ApplicationFailure.nonRetryable(
+        `work envelope rejected: ${e.message}`,
+        'EnvelopeRejected',
+      );
+    throw e;
+  }
+}
+
+/** Idempotent: a retried activity re-inserting the same (run, seq) is a no-op. */
+async function emit(
+  trx: Transaction<DB>,
+  env: WorkEnvelope,
+  companyId: string,
+  seq: number,
+  type: RunEventType,
+  payload: Record<string, unknown> = {},
+) {
+  await trx
+    .insertInto('run_events')
+    .values({
+      tenant_id: env.tenantId,
+      company_id: companyId,
+      run_id: env.runId,
+      seq,
+      type,
+      payload: JSON.stringify(payload),
+    })
+    .onConflict((oc) => oc.columns(['tenant_id', 'run_id', 'seq']).doNothing())
+    .execute();
+}
+
+async function runRow(trx: Transaction<DB>, env: WorkEnvelope) {
+  const r = await trx
+    .selectFrom('agent_runs')
+    .selectAll()
+    .where('id', '=', env.runId)
+    .executeTakeFirst();
+  // RLS hides every other run, so "not found" also covers an envelope for a run in another tenant.
+  if (!r) throw ApplicationFailure.nonRetryable('run not found for this envelope', 'RunNotFound');
+  return r;
+}
+
+/** Model step result: the response plus which route served it and what it cost. */
+export interface StepResult extends ModelResponse {
+  routeIndex: number;
+  costMicros: number;
+}
+
+const poolFailure = (message: string) =>
+  ApplicationFailure.nonRetryable(message, 'PoolResultInvalid');
+
+/**
+ * A run on a private pool may use only that pool while it is active and of the run's company
+ * (revocation takes effect at the next plan or record step). With pools disabled a
+ * pool run is refused; it never moves to the platform worker instead.
+ */
+export async function poolOf(
+  trx: Transaction<DB>,
+  deps: Deps,
+  run: { worker_pool_id: string | null; company_id: string },
+) {
+  if (!run.worker_pool_id) return null;
+  if (deps.poolsEnabled === false)
+    throw ApplicationFailure.nonRetryable(
+      'private worker pools are disabled on this deployment (WORKER_POOLS_ENABLED is not true)',
+      'PoolUnavailable',
+    );
+  const pool = await trx
+    .selectFrom('worker_pools')
+    .select(['task_queue', 'status', 'company_id'])
+    .where('id', '=', run.worker_pool_id)
+    .executeTakeFirst();
+  if (!pool || pool.status !== 'active' || pool.company_id !== run.company_id)
+    throw ApplicationFailure.nonRetryable(
+      "the run's private worker pool was revoked",
+      'PoolUnavailable',
+    );
+  return pool;
+}
+
+/** Endpoint row for an `openai-compatible:` route as a pool receives it (no secret values). */
+async function poolEndpoint(
+  trx: Transaction<DB>,
+  companyId: string,
+  route: string,
+): Promise<PoolEndpoint> {
+  const compatible = parseOpenAICompatibleRoute(route);
+  if (!compatible) return null;
+  const e = await trx
+    .selectFrom('model_endpoints')
+    .selectAll()
+    .where('company_id', '=', companyId)
+    .where('alias', '=', compatible.alias)
+    .executeTakeFirst();
+  if (!e)
+    throw ApplicationFailure.nonRetryable(
+      `model route ${route} is unavailable: no model endpoint "${compatible.alias}" is configured for this company`,
+      'ModelRouteUnavailable',
+    );
+  return {
+    alias: e.alias,
+    baseUrl: e.base_url,
+    credentialRef: e.credential_ref === null ? null : poolCredential(e.credential_ref),
+    pricing: {
+      promptPer1kMicros: e.price_per_1k_prompt_micros,
+      completionPer1kMicros: e.price_per_1k_completion_micros,
+    },
+  };
+}
+
+/**
+ * Private pools resolve credentials from their own environment (ADR-0046) and are never sent
+ * secret store material: a `vault:` credential fails the run clearly instead (ADR-0047).
+ */
+function poolCredential(ref: string): string {
+  if (vaultSecretName(ref) !== null)
+    throw ApplicationFailure.nonRetryable(
+      `the credential ${ref} is in the secret store, which private worker pools cannot use; give the pool an env: reference it resolves itself`,
+      'SecretUnavailable',
+    );
+  return ref;
+}
+
+const poolRepo = (env: WorkEnvelope, t: CodingTarget): PoolRepo => ({
+  tenantId: env.tenantId,
+  runId: env.runId,
+  owner: t.owner,
+  name: t.name,
+  credentialRef: poolCredential(t.credentialRef),
+});
+
+const routesOf = (run: { model_routes: string[]; model_provider: string; model_id: string }) =>
+  run.model_routes.length ? run.model_routes : [`${run.model_provider}:${run.model_id}`];
+
+/**
+ * The adapter for one of the run's routes. An `openai-compatible:<alias>:<model>` route reads its
+ * company endpoint through the run-bound policy (only endpoints the run's routes name). The price
+ * is the endpoint's for those routes and the adapter's declared one otherwise (RUN-003).
+ */
+async function adapterFor(
+  trx: Transaction<DB>,
+  deps: Deps,
+  env: WorkEnvelope,
+  companyId: string,
+  route: string,
+): Promise<{ adapter: ModelAdapter; pricing: ModelAdapter['pricing'] }> {
+  try {
+    const compatible = parseOpenAICompatibleRoute(route);
+    const e = compatible
+      ? await trx
+          .selectFrom('model_endpoints')
+          .selectAll()
+          .where('company_id', '=', companyId)
+          .where('alias', '=', compatible.alias)
+          .executeTakeFirst()
+      : undefined;
+    const endpoint = e
+      ? {
+          alias: e.alias,
+          baseUrl: e.base_url,
+          credentialRef: e.credential_ref,
+          pricing: {
+            promptPer1kMicros: e.price_per_1k_prompt_micros,
+            completionPer1kMicros: e.price_per_1k_completion_micros,
+          },
+        }
+      : null;
+    // Resolved per use in the run's scope, never cached (ADR-0028, ADR-0047).
+    const credential = e?.credential_ref
+      ? await resolveInTx(
+          trx,
+          { db: deps.db, keyring: deps.secretKeyring ?? null, log: deps.log },
+          e.credential_ref,
+          env.tenantId,
+          companyId,
+        )
+      : null;
+    const adapter = deps.modelFor(route, { tenantId: env.tenantId, endpoint, credential });
+    return { adapter, pricing: endpoint?.pricing ?? adapter.pricing };
+  } catch (e) {
+    throw ApplicationFailure.nonRetryable(
+      `model route ${route} is unavailable: ${(e as Error).message}`,
+      'ModelRouteUnavailable',
+    );
+  }
+}
+
+export function createActivities(deps: Deps) {
+  const { db, envelopeKey } = deps;
+  const pickupSeconds = deps.poolPickupSeconds ?? POOL_JOB_PICKUP_SECONDS;
+
+  /** One row per model call for observed routing (RUN-009); never blocks the run. */
+  async function recordCall(
+    env: WorkEnvelope,
+    companyId: string,
+    route: string,
+    r: { ok: boolean; latencyMs: number; costMicros: number; error?: string },
+  ) {
+    try {
+      await withRunTx(db, env, (trx) =>
+        trx
+          .insertInto('model_call_stats')
+          .values({
+            tenant_id: env.tenantId,
+            company_id: companyId,
+            run_id: env.runId,
+            route,
+            ok: r.ok,
+            latency_ms: Math.max(0, Math.round(r.latencyMs)),
+            cost_micros: r.costMicros,
+            error: r.ok ? null : (r.error ?? 'failed').slice(0, 200),
+          })
+          .execute(),
+      );
+    } catch (e) {
+      deps.log.warn({ err: e, runId: env.runId, route }, 'model call statistics not recorded');
+    }
+  }
+
+  return {
+    /** Verifies the envelope, marks the run running, and assembles the bounded context. */
+    async startRun(token: string): Promise<RunContext> {
+      const env = envelope(token, envelopeKey);
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const base = {
+          limits: run.limits,
+          effectiveTools: run.effective_tools,
+          modelRoutes: routesOf(run),
+        };
+        if (run.state !== 'queued' && run.state !== 'running')
+          return {
+            ...base,
+            terminal: true,
+            tools: [],
+            messages: [],
+            nextSeq: 0,
+            coding: false,
+            taskTitle: '',
+          };
+        const agent = await trx
+          .selectFrom('agents')
+          .selectAll()
+          .where('id', '=', run.agent_id)
+          .executeTakeFirstOrThrow();
+        const task = await trx
+          .selectFrom('tasks')
+          .selectAll()
+          .where('id', '=', run.task_id)
+          .executeTakeFirstOrThrow();
+        const coding =
+          run.effective_tools.some((t) => WORKSPACE_TOOLS.includes(t)) &&
+          task.repository_id !== null;
+        if (coding)
+          await codingTarget(trx, task.repository_id, run, {
+            db: deps.db,
+            keyring: deps.secretKeyring ?? null,
+            log: deps.log,
+          }); // fails the run early if not verified
+        const pool = await poolOf(trx, deps, run);
+        // On a pool the adapter is the pool's; it is recorded when its first step completes.
+        const adapterId = pool
+          ? 'private-pool'
+          : (await adapterFor(trx, deps, env, run.company_id, base.modelRoutes[0] ?? '')).adapter
+              .id;
+        if (run.state === 'queued') {
+          await trx
+            .updateTable('agent_runs')
+            .set({
+              state: 'running',
+              started_at: new Date(),
+              adapter_id: adapterId,
+              adapter_version: AGENT_RUNTIME_VERSION,
+            })
+            .where('id', '=', run.id)
+            .execute();
+        }
+        await emit(trx, env, run.company_id, 1, 'RUN_STARTED', {
+          agentVersion: run.agent_version,
+          modelRoute: base.modelRoutes[0],
+          modelRoutes: base.modelRoutes,
+          routing: run.routing,
+          adapterVersion: AGENT_RUNTIME_VERSION,
+          tools: run.effective_tools,
+          ...(pool ? { workerPool: pool.task_queue } : {}),
+        });
+        const integ = await integrationCatalog(trx, run.company_id, run.effective_tools);
+        // WORK-003: text copied from a tracker issue reaches the model as untrusted data.
+        const trackerText = Boolean(
+          await trx
+            .selectFrom('tracker_links')
+            .select('id')
+            .where('task_id', '=', task.id)
+            .where('tracker_text_at', 'is not', null)
+            .executeTakeFirst(),
+        );
+        return {
+          ...base,
+          terminal: false,
+          tools: run.effective_tools.flatMap((t) => {
+            const spec = TOOL_SPECS[t] ?? integ.get(t)?.spec;
+            return spec ? [modelTool(spec)] : [];
+          }),
+          messages: [
+            {
+              role: 'system',
+              content: systemPrompt(
+                { name: agent.name, roleTitle: agent.role_title, instructions: agent.instructions },
+                run.effective_tools.map(toolModelName),
+              ),
+            },
+            {
+              role: 'user',
+              content: taskMessage(task, task.acceptance_criteria ?? [], { trackerText }),
+            },
+          ],
+          nextSeq: 2,
+          coding,
+          taskTitle: task.title,
+          pool: pool ? { taskQueue: pool.task_queue, workspaceTools: [...WORKSPACE_TOOLS] } : null,
+        };
+      });
+    },
+
+    /**
+     * One model step, recorded as MODEL_REQUESTED/COMPLETED with token usage and cost (RUN-005,
+     * OPS-002). If the route is unavailable (connection error, timeout, HTTP 5xx or 429), the step
+     * falls back once to the next route of the run, only if the company policy allows it, and
+     * says so with MODEL_FALLBACK (RUN-008, NFR-010). Refusals (4xx), redirects and malformed
+     * responses never fall back. Every failure is recorded as MODEL_FAILED before the step fails.
+     * Sequence numbers come from modelStepSeqs: each retry attempt has its own slots, so no
+     * attempt's record is swallowed by an earlier one.
+     */
+    async modelStep(input: {
+      token: string;
+      seq: number;
+      routeIndex: number;
+      messages: ChatMessage[];
+      tools: ToolSpec[];
+      usage: RunUsage;
+    }): Promise<StepResult> {
+      const env = envelope(input.token, envelopeKey);
+      const activity = Context.current();
+      const seqs = modelStepSeqs(input.seq, activity.info.attempt);
+      const first = await withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const routes = routesOf(run);
+        const route = routes[input.routeIndex] ?? routes[0] ?? '';
+        const { adapter, pricing } = await adapterFor(trx, deps, env, run.company_id, route);
+        await emit(trx, env, run.company_id, seqs.requested, 'MODEL_REQUESTED', {
+          route,
+          provider: adapter.provider,
+          model: adapter.model,
+          adapter: adapter.id,
+          messages: input.messages.length,
+        });
+        return { companyId: run.company_id, routes, route, adapter, pricing };
+      });
+      const { companyId, routes } = first;
+      const failed = (seq: number, payload: Record<string, unknown>) =>
+        withRunTx(db, env, (trx) => emit(trx, env, companyId, seq, 'MODEL_FAILED', payload));
+      const reasonOf = (e: unknown) =>
+        e instanceof ModelError || e instanceof ApplicationFailure
+          ? e.message
+          : 'model call failed';
+
+      const attempt = async (a: {
+        route: string;
+        adapter: ModelAdapter;
+        pricing: ModelAdapter['pricing'];
+      }) => {
+        const started = Date.now();
+        // Heartbeats let Temporal detect a dead worker quickly and deliver cancellation, which
+        // aborts the in-flight model request.
+        const beat = setInterval(() => activity.heartbeat(), 5000);
+        try {
+          const res = await a.adapter.chat({
+            messages: input.messages,
+            tools: input.tools,
+            timeoutMs: 150_000,
+            signal: activity.cancellationSignal,
+          });
+          const priced = a.pricing.promptPer1kMicros > 0 || a.pricing.completionPer1kMicros > 0;
+          if (priced && res.usageReported === false)
+            throw new ModelError(
+              'model endpoint reported no token usage, so a priced route cannot be metered',
+              false,
+            );
+          const costMicros = callCostMicros(res, a.pricing);
+          await recordCall(env, companyId, a.route, {
+            ok: true,
+            latencyMs: Date.now() - started,
+            costMicros,
+          });
+          return { res, costMicros };
+        } catch (e) {
+          if (!activity.cancellationSignal.aborted)
+            await recordCall(env, companyId, a.route, {
+              ok: false,
+              latencyMs: Date.now() - started,
+              costMicros: 0,
+              error: reasonOf(e),
+            });
+          throw e;
+        } finally {
+          clearInterval(beat);
+        }
+      };
+      const permanent = (e: unknown) => {
+        if (e instanceof ModelError && !e.transient)
+          return ApplicationFailure.nonRetryable(e.message, 'PermanentModelError');
+        return e;
+      };
+
+      let index = routes.indexOf(first.route);
+      let served = first.route;
+      let out: { res: ModelResponse; costMicros: number };
+      try {
+        out = await attempt(first);
+      } catch (e) {
+        if (activity.cancellationSignal.aborted) throw e;
+        if (!(e instanceof ModelError) || !e.transient) {
+          await failed(seqs.first, { route: first.route, error: reasonOf(e) });
+          throw permanent(e);
+        }
+        // The provider is unavailable: at most one fallback per step, within the policy.
+        const next = await withRunTx(db, env, async (trx) => {
+          const policy = await trx
+            .selectFrom('execution_policies')
+            .select('allowed_model_routes')
+            .where('company_id', '=', companyId)
+            .executeTakeFirst();
+          const decision = nextFallback(
+            routes,
+            index,
+            policy?.allowed_model_routes ?? DEFAULT_ALLOWED_MODEL_ROUTES,
+          );
+          if (!decision.fallback) {
+            await emit(trx, env, companyId, seqs.first, 'MODEL_FAILED', {
+              route: first.route,
+              error: e.message,
+              fallback: decision.reason,
+            });
+            return { retry: true as const };
+          }
+          let target;
+          try {
+            target = await adapterFor(trx, deps, env, companyId, decision.route);
+          } catch (unresolvable) {
+            const failure = unresolvable as ApplicationFailure;
+            await emit(trx, env, companyId, seqs.first, 'MODEL_FAILED', {
+              route: first.route,
+              error: e.message,
+              fallback: `the next route ${decision.route} cannot be used: ${failure.message}`,
+            });
+            return { failure };
+          }
+          await emit(trx, env, companyId, seqs.first, 'MODEL_FALLBACK', {
+            from: first.route,
+            to: decision.route,
+            reason: e.message,
+          });
+          return { next: { ...decision, ...target } };
+        });
+        if ('retry' in next) throw e; // transient: Temporal retries the step from its route
+        if ('failure' in next) throw next.failure;
+        try {
+          out = await attempt(next.next);
+        } catch (e2) {
+          if (!activity.cancellationSignal.aborted)
+            await failed(seqs.second, { route: next.next.route, error: reasonOf(e2) });
+          throw permanent(e2);
+        }
+        index = next.next.index;
+        served = next.next.route;
+      }
+      const { res, costMicros } = out;
+      await withRunTx(db, env, async (trx) => {
+        await emit(trx, env, companyId, seqs.completed, 'MODEL_COMPLETED', {
+          route: served,
+          promptTokens: res.promptTokens,
+          completionTokens: res.completionTokens,
+          costMicros,
+          ...(res.usageReported === false ? { usageReported: false } : {}),
+          durationMs: res.durationMs,
+          toolCalls: res.toolCalls.map((c) => c.name.slice(0, 64)),
+          contentPreview: preview(res.content),
+        });
+        const usage: RunUsage = {
+          ...input.usage,
+          steps: input.usage.steps + 1,
+          promptTokens: input.usage.promptTokens + res.promptTokens,
+          completionTokens: input.usage.completionTokens + res.completionTokens,
+          costMicros: input.usage.costMicros + costMicros,
+        };
+        await trx
+          .updateTable('agent_runs')
+          .set({ usage: JSON.stringify(usage) })
+          .where('id', '=', env.runId)
+          .where('state', '=', 'running')
+          .execute();
+      });
+      return { ...res, routeIndex: index, costMicros };
+    },
+
+    /**
+     * Server-side authorization immediately before execution (RUN-006, SEC-011). A refused call
+     * returns an explanation to the model; it never executes.
+     */
+    async runTool(input: {
+      token: string;
+      seq: number;
+      call: ToolCall;
+      effectiveTools: string[];
+    }): Promise<{
+      content: string;
+      allowed: boolean;
+      /** Pool runs: an allowed workspace tool the workflow runs on the pool's queue. */
+      delegate?: { repo: PoolRepo; name: string; arguments: Record<string, unknown> };
+    }> {
+      const env = envelope(input.token, envelopeKey);
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        // Integration tools reach the model as model-safe names; map back against the grants.
+        const name = toolIdFromModelName(input.call.name.slice(0, 64), run.effective_tools);
+        const integ = parseIntegrationToolId(name)
+          ? await integrationCatalog(trx, run.company_id, [name])
+          : null;
+        const integTool = integ?.get(name);
+        const catalog = integTool ? { ...TOOL_SPECS, [name]: integTool.spec } : TOOL_SPECS;
+        await emit(trx, env, run.company_id, input.seq, 'TOOL_REQUESTED', {
+          tool: name,
+          argumentsPreview: preview(JSON.stringify(input.call.arguments)),
+        });
+        // Re-check against the run's stored grants, not the workflow's copy. A call whose
+        // arguments the provider garbled is refused visibly; it never runs on substitutes.
+        const decision = input.call.invalid
+          ? { allowed: false as const, reason: input.call.invalid }
+          : authorizeToolCall(name, run.effective_tools, catalog);
+        if (!decision.allowed) {
+          await emit(trx, env, run.company_id, input.seq + 1, 'TOOL_REJECTED', {
+            tool: name,
+            reason: decision.reason,
+          });
+          return { allowed: false, content: `Refused: ${decision.reason}. Continue without it.` };
+        }
+        await emit(trx, env, run.company_id, input.seq + 1, 'TOOL_ALLOWED', { tool: name });
+        try {
+          let data: unknown;
+          let extra: Record<string, unknown> = {};
+          if (WORKSPACE_TOOLS.includes(name) && run.worker_pool_id) {
+            // The working copy lives on the private pool; the result is recorded by poolToolRecord.
+            await poolOf(trx, deps, run);
+            const task = await trx
+              .selectFrom('tasks')
+              .select('repository_id')
+              .where('id', '=', run.task_id)
+              .executeTakeFirstOrThrow();
+            const target = await codingTarget(trx, task.repository_id, run, {
+              db: deps.db,
+              keyring: deps.secretKeyring ?? null,
+              log: deps.log,
+            });
+            if (!target) throw new ToolInputError('this task has no repository');
+            return {
+              allowed: true,
+              content: '',
+              delegate: { repo: poolRepo(env, target), name, arguments: input.call.arguments },
+            };
+          } else if (WORKSPACE_TOOLS.includes(name)) {
+            const task = await trx
+              .selectFrom('tasks')
+              .select('repository_id')
+              .where('id', '=', run.task_id)
+              .executeTakeFirstOrThrow();
+            const target = await codingTarget(trx, task.repository_id, run, {
+              db: deps.db,
+              keyring: deps.secretKeyring ?? null,
+              log: deps.log,
+            });
+            if (!target) throw new ToolInputError('this task has no repository');
+            ({ data, event: extra } = await workspaceTool(
+              trx,
+              env,
+              run.company_id,
+              target,
+              name,
+              input.call.arguments,
+            ));
+          } else if (PULL_REQUEST_TOOLS.includes(name)) {
+            // High risk: records an approval request only; nothing outside the run changes.
+            ({ data, event: extra } = await requestPullRequestMerge(
+              trx,
+              env,
+              run,
+              input.call.arguments,
+            ));
+          } else if (integTool) {
+            // GET / read-only MCP: performed here, result untrusted. Anything else: approval only.
+            ({ data, event: extra } = await runIntegrationTool(
+              trx,
+              env,
+              run,
+              integTool,
+              input.call.arguments,
+              deps.loopbackIntegrations ?? false,
+              { db: deps.db, keyring: deps.secretKeyring ?? null, log: deps.log },
+            ));
+          } else if (DESIGN_TOOLS.includes(name)) {
+            ({ data, event: extra } = await submitDesignConcept(
+              trx,
+              env,
+              run,
+              input.call.arguments,
+            ));
+          } else {
+            data = await executeTool(trx, run.company_id, run.task_id, name, input.call.arguments);
+          }
+          await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_SUCCEEDED', {
+            tool: name,
+            ...extra,
+            resultPreview: preview(JSON.stringify(data)),
+          });
+          return { allowed: true, content: untrusted(name, data) };
+        } catch (e) {
+          if (e instanceof ApplicationFailure) throw e;
+          const message = e instanceof ToolInputError ? e.message : 'tool failed';
+          await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_FAILED', {
+            tool: name,
+            error: message,
+          });
+          return { allowed: true, content: toolError(message) };
+        }
+      });
+    },
+
+    // ---------------------------------------------------------------- private pools (RUN-012)
+    /**
+     * Pool runs (ADR-0046): hands one unit of work to the run's pool as a pool job (inside the
+     * run's own scope) and waits for the pool's answer over the HTTPS lease protocol,
+     * heartbeating. The answer is returned as untrusted data: the record activities re-validate
+     * it with the pool contract before anything is persisted. A lease that runs out is leased
+     * again at most three times, then the step fails (PoolJobExpired); a job no worker of the
+     * pool leases within the pickup timeout fails it with pool_offline; workflow cancellation, a
+     * revoked pool or any other exit cancels the open job, so no pool works on it any longer.
+     */
+    async poolJob(input: {
+      token: string;
+      seq: number;
+      kind: PoolJobKind;
+      input: unknown;
+    }): Promise<unknown> {
+      const env = envelope(input.token, envelopeKey);
+      const activity = Context.current();
+      const body = JSON.stringify(input.input);
+      if (Buffer.byteLength(body) > POOL_JOB_MAX_BYTES)
+        throw ApplicationFailure.nonRetryable(
+          `the pool job input exceeds ${POOL_JOB_MAX_BYTES} bytes`,
+          'PoolJobTooLarge',
+        );
+      const cancelOpen = (trx: Transaction<DB>) =>
+        trx
+          .updateTable('pool_jobs')
+          .set({ status: 'cancelled', lease_expires_at: null, finished_at: new Date() })
+          .where('run_id', '=', env.runId)
+          .where('status', 'in', ['queued', 'leased'])
+          .execute();
+      const jobId = await withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const pool = await poolOf(trx, deps, run);
+        if (!pool || !run.worker_pool_id)
+          throw ApplicationFailure.nonRetryable(
+            'the run has no private worker pool',
+            'PoolUnavailable',
+          );
+        // A dispatch retried after a platform worker restart replaces the run's open job.
+        await cancelOpen(trx);
+        const row = await trx
+          .insertInto('pool_jobs')
+          .values({
+            tenant_id: env.tenantId,
+            company_id: run.company_id,
+            pool_id: run.worker_pool_id,
+            run_id: env.runId,
+            seq: input.seq,
+            kind: input.kind,
+            input: body,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        return row.id;
+      });
+      let open = true;
+      let queuedSince = Date.now();
+      let cancelledAt: number | null = null;
+      try {
+        for (;;) {
+          activity.heartbeat();
+          const job = await withRunTx(db, env, async (trx) => {
+            // A lease that ran out: leased again by the pool, or expired after the third lease.
+            await sql`UPDATE pool_jobs SET status = 'expired', lease_expires_at = NULL,
+                        finished_at = now(), error_type = 'PoolJobExpired',
+                        error_message = 'the private worker pool leased the job 3 times without returning a result'
+                      WHERE id = ${jobId} AND status = 'leased' AND lease_expires_at <= now()
+                        AND attempts >= 3`.execute(trx);
+            await sql`UPDATE pool_jobs SET status = 'queued', lease_expires_at = NULL
+                      WHERE id = ${jobId} AND status = 'leased' AND lease_expires_at <= now()
+                        AND attempts < 3`.execute(trx);
+            const row = await trx
+              .selectFrom('pool_jobs')
+              .select(['status', 'result', 'error_type', 'error_message', 'retryable'])
+              .where('id', '=', jobId)
+              .executeTakeFirstOrThrow();
+            // Revocation takes effect while waiting, too. An answer that already arrived is
+            // returned: the record activity re-checks the pool and refuses it visibly.
+            if (row.status === 'queued' || row.status === 'leased')
+              await poolOf(trx, deps, await runRow(trx, env));
+            return row;
+          });
+          if (job.status === 'completed') {
+            open = false;
+            return job.result;
+          }
+          if (job.status === 'failed' || job.status === 'expired') {
+            open = false;
+            const reported = job.error_type ?? '';
+            const type =
+              job.status === 'expired'
+                ? 'PoolJobExpired'
+                : (POOL_JOB_ERROR_TYPES as readonly string[]).includes(reported)
+                  ? reported
+                  : 'PoolJobFailed';
+            throw ApplicationFailure.create({
+              type,
+              message: `${job.status === 'expired' ? '' : 'the private worker reported: '}${job.error_message ?? 'failed'}`,
+              // Only a failure the pool itself called transient is dispatched again.
+              nonRetryable: job.status === 'expired' || job.retryable !== true,
+            });
+          }
+          if (job.status === 'cancelled') {
+            open = false;
+            // Cancelled with its run: Temporal's cancellation follows; wait for it (bounded).
+            cancelledAt ??= Date.now();
+            if (Date.now() - cancelledAt > 30_000)
+              throw ApplicationFailure.nonRetryable(
+                'the pool job was cancelled',
+                'PoolJobCancelled',
+              );
+          }
+          if (job.status !== 'queued') queuedSince = Date.now();
+          else if (Date.now() - queuedSince > pickupSeconds * 1000)
+            throw ApplicationFailure.nonRetryable(
+              `pool_offline: no private worker of the pool leased the work within ${pickupSeconds} seconds`,
+              'PoolOffline',
+            );
+          // Rejects with CancelledFailure when the workflow is cancelled (delivered by heartbeat).
+          await activity.sleep(500);
+        }
+      } finally {
+        if (open)
+          await withRunTx(db, env, cancelOpen).catch((e: unknown) =>
+            deps.log.warn({ err: e, runId: env.runId }, 'open pool job not cancelled'),
+          );
+      }
+    },
+
+    /**
+     * Pool runs, before a model call on the pool: re-checks the pool, resolves the route the
+     * step uses and its endpoint coordinates (credential by reference only) and records
+     * MODEL_REQUESTED. The call itself is a pool job (poolJob, kind model_step).
+     */
+    async poolStepPlan(input: {
+      token: string;
+      seq: number;
+      attempt: number;
+      routeIndex: number;
+      messages: number;
+    }): Promise<{
+      tenantId: string;
+      runId: string;
+      route: string;
+      routeIndex: number;
+      endpoint: PoolEndpoint;
+    }> {
+      const env = envelope(input.token, envelopeKey);
+      const seqs = modelStepSeqs(input.seq, input.attempt);
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const pool = await poolOf(trx, deps, run);
+        const routes = routesOf(run);
+        const index = routes[input.routeIndex] ? input.routeIndex : 0;
+        const route = routes[index] ?? '';
+        const endpoint = await poolEndpoint(trx, run.company_id, route);
+        await emit(trx, env, run.company_id, seqs.requested, 'MODEL_REQUESTED', {
+          route,
+          workerPool: pool?.task_queue,
+          messages: input.messages,
+        });
+        return { tenantId: env.tenantId, runId: env.runId, route, routeIndex: index, endpoint };
+      });
+    },
+
+    /**
+     * Pool runs, after a model call on the pool: re-validates the returned data (shape, tool
+     * calls, token counts), meters it at the platform's price (the endpoint's for an
+     * `openai-compatible` route; local inference otherwise), records statistics and
+     * MODEL_COMPLETED, or decides a fallback/retry exactly as modelStep does. An invalid result
+     * fails the run with MODEL_FAILED; nothing from it is persisted.
+     */
+    async poolStepRecord(input: {
+      token: string;
+      seq: number;
+      attempt: number;
+      /** 1 = the step's route, 2 = its fallback. */
+      call: 1 | 2;
+      route: string;
+      routeIndex: number;
+      outcome: unknown;
+      usage: RunUsage;
+    }): Promise<PoolStepNext> {
+      const env = envelope(input.token, envelopeKey);
+      const seqs = modelStepSeqs(input.seq, input.attempt);
+      const slot = input.call === 1 ? seqs.first : seqs.second;
+      const parsed = PoolModelOutcome.safeParse(input.outcome);
+      const decided = await withRunTx(db, env, async (trx): Promise<Decided> => {
+        const run = await runRow(trx, env);
+        const routes = routesOf(run);
+        if (routes[input.routeIndex] !== input.route)
+          throw ApplicationFailure.nonRetryable('route is not one of the run', 'RunNotFound');
+        const failed = async (error: string, extra: Record<string, unknown> = {}) => {
+          await emit(trx, env, run.company_id, slot, 'MODEL_FAILED', {
+            route: input.route,
+            error,
+            ...extra,
+          });
+        };
+        // Re-checked at record time too: a result from a pool revoked meanwhile is not persisted.
+        try {
+          await poolOf(trx, deps, run);
+        } catch (e) {
+          await failed((e as Error).message);
+          return { companyId: run.company_id, fail: e as ApplicationFailure };
+        }
+        if (!parsed.success) {
+          const error = `the private worker returned an invalid model result (${firstIssue(parsed.error)})`;
+          await failed(error);
+          return { companyId: run.company_id, fail: poolFailure(error) };
+        }
+        const out = parsed.data;
+        const endpoint = await poolEndpoint(trx, run.company_id, input.route);
+        const pricing = endpoint?.pricing ?? { promptPer1kMicros: 0, completionPer1kMicros: 0 };
+        if (!out.ok) {
+          if (!out.transient) {
+            await failed(out.error);
+            return {
+              companyId: run.company_id,
+              fail: ApplicationFailure.nonRetryable(out.error, 'PermanentModelError'),
+              stat: { ok: false, error: out.error },
+            };
+          }
+          if (input.call === 2) {
+            await failed(out.error);
+            return {
+              companyId: run.company_id,
+              next: { retry: out.error },
+              stat: { ok: false, error: out.error },
+            };
+          }
+          const policy = await trx
+            .selectFrom('execution_policies')
+            .select('allowed_model_routes')
+            .where('company_id', '=', run.company_id)
+            .executeTakeFirst();
+          const decision = nextFallback(
+            routes,
+            input.routeIndex,
+            policy?.allowed_model_routes ?? DEFAULT_ALLOWED_MODEL_ROUTES,
+          );
+          if (!decision.fallback) {
+            await failed(out.error, { fallback: decision.reason });
+            return {
+              companyId: run.company_id,
+              next: { retry: out.error },
+              stat: { ok: false, error: out.error },
+            };
+          }
+          let target: PoolEndpoint;
+          try {
+            target = await poolEndpoint(trx, run.company_id, decision.route);
+          } catch (e) {
+            const message = (e as Error).message;
+            await failed(out.error, {
+              fallback: `the next route ${decision.route} cannot be used: ${message}`,
+            });
+            return {
+              companyId: run.company_id,
+              fail: e as ApplicationFailure,
+              stat: { ok: false, error: out.error },
+            };
+          }
+          await emit(trx, env, run.company_id, seqs.first, 'MODEL_FALLBACK', {
+            from: input.route,
+            to: decision.route,
+            reason: out.error,
+          });
+          return {
+            companyId: run.company_id,
+            next: {
+              fallback: { route: decision.route, routeIndex: decision.index, endpoint: target },
+            },
+            stat: { ok: false, error: out.error },
+          };
+        }
+        const res = out.response;
+        const priced = pricing.promptPer1kMicros > 0 || pricing.completionPer1kMicros > 0;
+        if (priced && res.usageReported === false) {
+          const error =
+            'model endpoint reported no token usage, so a priced route cannot be metered';
+          await failed(error);
+          return {
+            companyId: run.company_id,
+            fail: ApplicationFailure.nonRetryable(error, 'PermanentModelError'),
+            stat: { ok: false, error },
+          };
+        }
+        const costMicros = callCostMicros(res, pricing);
+        await emit(trx, env, run.company_id, seqs.completed, 'MODEL_COMPLETED', {
+          route: input.route,
+          adapter: out.adapter.id,
+          workerPool: true,
+          promptTokens: res.promptTokens,
+          completionTokens: res.completionTokens,
+          costMicros,
+          ...(res.usageReported === false ? { usageReported: false } : {}),
+          durationMs: res.durationMs,
+          toolCalls: res.toolCalls.map((c) => c.name.slice(0, 64)),
+          contentPreview: preview(res.content),
+        });
+        const usage: RunUsage = {
+          ...input.usage,
+          steps: input.usage.steps + 1,
+          promptTokens: input.usage.promptTokens + res.promptTokens,
+          completionTokens: input.usage.completionTokens + res.completionTokens,
+          costMicros: input.usage.costMicros + costMicros,
+        };
+        await trx
+          .updateTable('agent_runs')
+          .set({ usage: JSON.stringify(usage), adapter_id: out.adapter.id })
+          .where('id', '=', env.runId)
+          .where('state', '=', 'running')
+          .execute();
+        const step: StepResult = {
+          content: res.content,
+          toolCalls: res.toolCalls,
+          promptTokens: res.promptTokens,
+          completionTokens: res.completionTokens,
+          durationMs: res.durationMs,
+          ...(res.usageReported === undefined ? {} : { usageReported: res.usageReported }),
+          routeIndex: input.routeIndex,
+          costMicros,
+        };
+        return { companyId: run.company_id, next: { done: step }, stat: { ok: true, costMicros } };
+      });
+      if (parsed.success && decided.stat)
+        await recordCall(env, decided.companyId, input.route, {
+          latencyMs: parsed.data.latencyMs,
+          costMicros: 0,
+          ...decided.stat,
+        });
+      if (decided.fail) throw decided.fail;
+      if (!decided.next) throw poolFailure('no decision');
+      return decided.next;
+    },
+
+    /** Pool runs: the repository coordinate (no token) and, for a rebuild, the recorded writes. */
+    async poolWorkspacePlan(input: { token: string }): Promise<PoolPrepareInput> {
+      const env = envelope(input.token, envelopeKey);
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        await poolOf(trx, deps, run);
+        const task = await trx
+          .selectFrom('tasks')
+          .select('repository_id')
+          .where('id', '=', run.task_id)
+          .executeTakeFirstOrThrow();
+        const target = await codingTarget(trx, task.repository_id, run, {
+          db: deps.db,
+          keyring: deps.secretKeyring ?? null,
+          log: deps.log,
+        });
+        if (!target)
+          throw ApplicationFailure.nonRetryable(
+            'this task has no repository',
+            'RepositoryNotReady',
+          );
+        const prior = await trx
+          .selectFrom('run_events')
+          .select('payload')
+          .where('run_id', '=', env.runId)
+          .where('type', '=', 'WORKSPACE_PREPARED')
+          .executeTakeFirst();
+        return {
+          repo: poolRepo(env, target),
+          baseSha: prior ? (prior.payload as { baseSha: string }).baseSha : null,
+          writes: prior ? await recordedWrites(trx, env) : [],
+        };
+      });
+    },
+
+    /** Pool runs: records WORKSPACE_PREPARED once, from the re-validated pool result. */
+    async poolWorkspacePrepared(input: {
+      token: string;
+      seq: number;
+      result: unknown;
+    }): Promise<{ baseSha: string }> {
+      const env = envelope(input.token, envelopeKey);
+      const r = PoolPrepared.safeParse(input.result);
+      if (!r.success)
+        throw poolFailure(
+          `the private worker returned an invalid workspace result (${firstIssue(r.error)})`,
+        );
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const prior = await trx
+          .selectFrom('run_events')
+          .select('payload')
+          .where('run_id', '=', env.runId)
+          .where('type', '=', 'WORKSPACE_PREPARED')
+          .executeTakeFirst();
+        if (prior) return { baseSha: (prior.payload as { baseSha: string }).baseSha };
+        await emit(trx, env, run.company_id, input.seq, 'WORKSPACE_PREPARED', {
+          ...r.data,
+          workerPool: true,
+        });
+        return { baseSha: r.data.baseSha };
+      });
+    },
+
+    /**
+     * Pool runs: records a workspace tool result from the pool (TOOL_SUCCEEDED/TOOL_FAILED), after
+     * re-validating it. Written content is stored from the model's own call arguments; test logs
+     * are stored as artifacts like on the platform.
+     */
+    async poolToolRecord(input: {
+      token: string;
+      seq: number;
+      name: string;
+      arguments: Record<string, unknown>;
+      result: unknown;
+    }): Promise<{ content: string }> {
+      const env = envelope(input.token, envelopeKey);
+      const name = input.name.slice(0, 64);
+      const parsed = PoolWorkspaceToolResult.safeParse(input.result);
+      const outcome = await withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const invalid = async (why: string) => {
+          const error = `the private worker returned an invalid ${name} result (${why})`;
+          await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_FAILED', { tool: name, error });
+          return { fail: poolFailure(error) };
+        };
+        try {
+          await poolOf(trx, deps, run);
+        } catch (e) {
+          await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_FAILED', {
+            tool: name,
+            error: (e as Error).message,
+          });
+          return { fail: e as ApplicationFailure };
+        }
+        if (!parsed.success) return invalid(firstIssue(parsed.error));
+        const r = parsed.data;
+        if (r.status === 'lost') return invalid('the working copy was lost');
+        if (r.status === 'error') {
+          await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_FAILED', {
+            tool: name,
+            error: r.message,
+          });
+          return { content: toolError(r.message) };
+        }
+        let data: unknown;
+        let extra: Record<string, unknown>;
+        if (name === 'workspace_list' && r.status === 'listed') {
+          data = { files: r.files };
+          extra = { count: r.files.length };
+        } else if (name === 'workspace_read' && r.status === 'read') {
+          if (r.path !== input.arguments.path) return invalid('a different file was read');
+          data = { path: r.path, content: r.content };
+          extra = { path: r.path, bytes: Buffer.byteLength(r.content) };
+        } else if (name === 'workspace_write' && r.status === 'written') {
+          const content = input.arguments.content;
+          const asked = typeof input.arguments.path === 'string' ? input.arguments.path : '';
+          if (typeof content !== 'string' || r.path !== path.posix.normalize(asked))
+            return invalid('a different file was written');
+          const art = await storeArtifact(
+            trx,
+            env,
+            run.company_id,
+            'file_content',
+            'text/plain; charset=utf-8',
+            content,
+          );
+          data = { written: r.path, sha256: art.sha256 };
+          extra = { path: r.path, artifactId: art.id, sha256: art.sha256 };
+        } else if (name === 'run_tests' && r.status === 'tested') {
+          const log = testLog(r.sandbox);
+          const art = await storeArtifact(
+            trx,
+            env,
+            run.company_id,
+            'test_log',
+            'text/plain; charset=utf-8',
+            log,
+          );
+          data = {
+            exitCode: r.sandbox.exitCode,
+            timedOut: r.sandbox.timedOut,
+            outputTail: log.slice(-4000),
+          };
+          extra = { exitCode: r.sandbox.exitCode, artifactId: art.id, workerPool: true };
+        } else {
+          return invalid(`unexpected ${r.status} result for this tool`);
+        }
+        await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_SUCCEEDED', {
+          tool: name,
+          ...extra,
+          resultPreview: preview(JSON.stringify(data)),
+        });
+        return { content: untrusted(name, data) };
+      });
+      if ('fail' in outcome) throw outcome.fail;
+      return outcome;
+    },
+
+    /** Pool runs: what to publish (the recorded files), or the PR already opened, or nothing. */
+    async poolPublishPlan(input: {
+      token: string;
+      taskTitle: string;
+    }): Promise<
+      | { existing: { url: string; number: number } }
+      | { nothing: true }
+      | { publish: PoolPublishInput }
+    > {
+      const env = envelope(input.token, envelopeKey);
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const existing = await trx
+          .selectFrom('pull_requests')
+          .select(['url', 'number'])
+          .where('run_id', '=', env.runId)
+          .executeTakeFirst();
+        if (existing) return { existing };
+        await poolOf(trx, deps, run);
+        const task = await trx
+          .selectFrom('tasks')
+          .select('repository_id')
+          .where('id', '=', run.task_id)
+          .executeTakeFirstOrThrow();
+        const target = await codingTarget(trx, task.repository_id, run, {
+          db: deps.db,
+          keyring: deps.secretKeyring ?? null,
+          log: deps.log,
+        });
+        const prepared = await trx
+          .selectFrom('run_events')
+          .select('payload')
+          .where('run_id', '=', env.runId)
+          .where('type', '=', 'WORKSPACE_PREPARED')
+          .executeTakeFirst();
+        if (!target || !prepared) return { nothing: true as const };
+        const writes = await recordedWrites(trx, env);
+        if (writes.length === 0) return { nothing: true as const };
+        const p = prepared.payload as { baseSha: string; defaultBranch: string };
+        return {
+          publish: {
+            repo: poolRepo(env, target),
+            baseSha: p.baseSha,
+            defaultBranch: p.defaultBranch,
+            branch: `aicos/run-${env.runId.slice(0, 8)}`,
+            paths: [...new Set(writes.map((w) => w.path))],
+            taskTitle: input.taskTitle.slice(0, 300),
+          },
+        };
+      });
+    },
+
+    /**
+     * Pool runs: records the pool's publication after re-validating it (the pull request must be
+     * in the run's repository): test log artifact, SANDBOX_EXECUTED, the PR row, evidence, PR_OPENED.
+     */
+    async poolPublishRecord(input: {
+      token: string;
+      seq: number;
+      plan: PoolPublishInput;
+      result: unknown;
+    }): Promise<{ url: string; number: number; testsPassed: boolean | null }> {
+      const env = envelope(input.token, envelopeKey);
+      const r = PoolPublished.safeParse(input.result);
+      if (!r.success || r.data.status !== 'published')
+        throw poolFailure(
+          `the private worker returned an invalid publication result (${r.success ? 'the working copy was lost' : firstIssue(r.error)})`,
+        );
+      const pub = r.data;
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const existing = await trx
+          .selectFrom('pull_requests')
+          .select(['url', 'number'])
+          .where('run_id', '=', env.runId)
+          .executeTakeFirst();
+        if (existing) return { url: existing.url, number: existing.number, testsPassed: null };
+        const task = await trx
+          .selectFrom('tasks')
+          .select('repository_id')
+          .where('id', '=', run.task_id)
+          .executeTakeFirstOrThrow();
+        const target = await codingTarget(trx, task.repository_id, run, {
+          db: deps.db,
+          keyring: deps.secretKeyring ?? null,
+          log: deps.log,
+        });
+        if (!target) throw poolFailure('the task has no repository');
+        const problem = publicationProblem(pub.pr, target);
+        if (problem)
+          throw poolFailure(`the private worker returned an invalid publication: ${problem}`);
+        // Re-checked at record time (as for steps and tools): a revoked pool's publication is refused.
+        await poolOf(trx, deps, run);
+        const log = testLog(pub.sandbox);
+        const passed = pub.sandbox.exitCode === 0 && !pub.sandbox.timedOut;
+        const art = await storeArtifact(
+          trx,
+          env,
+          run.company_id,
+          'test_log',
+          'text/plain; charset=utf-8',
+          log,
+        );
+        await emit(trx, env, run.company_id, input.seq, 'SANDBOX_EXECUTED', {
+          purpose: 'pre-publish verification',
+          exitCode: pub.sandbox.exitCode,
+          timedOut: pub.sandbox.timedOut,
+          artifactId: art.id,
+          workerPool: true,
+        });
+        const plan = input.plan;
+        const prRow = await trx
+          .insertInto('pull_requests')
+          .values({
+            tenant_id: env.tenantId,
+            company_id: run.company_id,
+            repository_id: target.repositoryId,
+            task_id: run.task_id,
+            run_id: env.runId,
+            number: pub.pr.number,
+            url: pub.pr.url,
+            head_branch: plan.branch,
+            head_sha: pub.commitSha,
+            base_branch: plan.defaultBranch,
+            base_sha: plan.baseSha,
+            state: pub.pr.state,
+            observed_at: new Date(),
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        await trx
+          .insertInto('evidence_records')
+          .values([
+            {
+              tenant_id: env.tenantId,
+              company_id: run.company_id,
+              subject_type: 'pull_request',
+              subject_id: prRow.id,
+              evidence_type: 'pull_request',
+              origin: 'github',
+              artifact_uri: pub.pr.url,
+              summary: JSON.stringify({
+                number: pub.pr.number,
+                headSha: pub.commitSha,
+                baseSha: plan.baseSha,
+                branch: plan.branch,
+                files: plan.paths,
+                workerPool: true,
+              }),
+              verifier_id: run.agent_id,
+            },
+            {
+              tenant_id: env.tenantId,
+              company_id: run.company_id,
+              subject_type: 'pull_request',
+              subject_id: prRow.id,
+              evidence_type: 'provider_test',
+              origin: 'sandbox:node --test (private worker pool)',
+              artifact_uri: `artifact:${art.id}`,
+              content_sha256: art.sha256,
+              summary: JSON.stringify({
+                passed,
+                exitCode: pub.sandbox.exitCode,
+                timedOut: pub.sandbox.timedOut,
+              }),
+              verifier_id: run.agent_id,
+            },
+          ])
+          .execute();
+        await emit(trx, env, run.company_id, input.seq + 1, 'PR_OPENED', {
+          url: pub.pr.url,
+          number: pub.pr.number,
+          headSha: pub.commitSha,
+          branch: plan.branch,
+          testsPassed: passed,
+          workerPool: true,
+          correlationId: correlationOf(run),
+        });
+        return { url: pub.pr.url, number: pub.pr.number, testsPassed: passed };
+      });
+    },
+
+    /** Records the outcome exactly once and moves the task (never to accepted, WORK-005). */
+    async finishRun(input: {
+      token: string;
+      seq: number;
+      outcome: Outcome;
+      usage: RunUsage;
+      output?: string;
+      reason?: string;
+    }): Promise<void> {
+      const env = envelope(input.token, envelopeKey);
+      await withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        if (run.state !== 'queued' && run.state !== 'running') return; // already finished (retry)
+        const state =
+          input.outcome === 'completed_unverified'
+            ? 'succeeded'
+            : input.outcome === 'cancelled'
+              ? 'cancelled'
+              : 'failed';
+        const nextTask =
+          input.outcome === 'completed_unverified'
+            ? 'in_review'
+            : input.outcome === 'cancelled'
+              ? 'ready'
+              : 'failed';
+        await trx
+          .updateTable('agent_runs')
+          .set({
+            state,
+            outcome: input.outcome,
+            usage: JSON.stringify(input.usage),
+            output: input.output ? input.output.slice(0, 20_000) : null,
+            failure_reason: input.reason ? input.reason.slice(0, 2000) : null,
+            ended_at: new Date(),
+          })
+          .where('id', '=', run.id)
+          .execute();
+        const eventType: RunEventType =
+          input.outcome === 'completed_unverified'
+            ? 'RUN_COMPLETED'
+            : input.outcome === 'cancelled'
+              ? 'RUN_CANCELLED'
+              : input.outcome === 'budget_exhausted'
+                ? 'BUDGET_EXHAUSTED'
+                : 'RUN_FAILED';
+        await emit(trx, env, run.company_id, input.seq, eventType, {
+          outcome: input.outcome,
+          ...(input.reason ? { reason: input.reason.slice(0, 500) } : {}),
+          ...(input.output ? { outputPreview: preview(input.output) } : {}),
+          usage: input.usage,
+        });
+        const task = await trx
+          .selectFrom('tasks')
+          .select(['state'])
+          .where('id', '=', run.task_id)
+          .executeTakeFirstOrThrow();
+        if (task.state === 'running') {
+          await trx
+            .updateTable('tasks')
+            .set({ state: nextTask })
+            .where('id', '=', run.task_id)
+            .execute();
+          await trx
+            .insertInto('task_transitions')
+            .values({
+              tenant_id: env.tenantId,
+              company_id: run.company_id,
+              task_id: run.task_id,
+              from_state: 'running',
+              to_state: nextTask,
+              actor_type: 'agent',
+              actor_id: run.agent_id,
+              reason: `run ${input.outcome.replace('_', ' ')}`,
+              run_id: run.id,
+              correlation_id: correlationOf(run),
+            })
+            .execute();
+        }
+        const correlation = correlationOf(run);
+        await trx
+          .insertInto('audit_events')
+          .values({
+            tenant_id: env.tenantId,
+            actor_type: 'agent',
+            actor_id: run.agent_id,
+            action: 'agent_run.finished',
+            resource_type: 'agent_run',
+            resource_id: run.id,
+            correlation_id: correlation,
+            event_metadata: JSON.stringify({
+              outcome: input.outcome,
+              usage: input.usage,
+              taskId: run.task_id,
+            }),
+          })
+          .execute();
+        await trx
+          .insertInto('outbox_events')
+          .values({
+            tenant_id: env.tenantId,
+            event_type: 'AgentRunFinished',
+            aggregate_type: 'agent_run',
+            aggregate_id: run.id,
+            aggregate_version: 1,
+            payload: JSON.stringify({
+              runId: run.id,
+              taskId: run.task_id,
+              outcome: input.outcome,
+              correlationId: correlation,
+            }),
+          })
+          .execute();
+      });
+      deps.log.info({ runId: env.runId, outcome: input.outcome }, 'run finished');
+    },
+
+    /** Coding runs: downloads the repository at its default-branch head into the run workspace. */
+    async prepareWorkspace(input: { token: string; seq: number }): Promise<{ baseSha: string }> {
+      const env = envelope(input.token, envelopeKey);
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const task = await trx
+          .selectFrom('tasks')
+          .select('repository_id')
+          .where('id', '=', run.task_id)
+          .executeTakeFirstOrThrow();
+        const target = await codingTarget(trx, task.repository_id, run, {
+          db: deps.db,
+          keyring: deps.secretKeyring ?? null,
+          log: deps.log,
+        });
+        if (!target)
+          throw ApplicationFailure.nonRetryable(
+            'this task has no repository',
+            'RepositoryNotReady',
+          );
+        const r = await prepareWorkspace(trx, env, target, input.seq, (seq, type, payload) =>
+          emit(trx, env, run.company_id, seq, type, payload),
+        );
+        return { baseSha: r.baseSha };
+      });
+    },
+
+    /** Coding runs: verifies in the sandbox, commits on a run branch and opens the pull request. */
+    async publishChanges(input: {
+      token: string;
+      seq: number;
+      taskTitle: string;
+    }): Promise<{ url: string; number: number; testsPassed: boolean | null } | null> {
+      const env = envelope(input.token, envelopeKey);
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        const task = await trx
+          .selectFrom('tasks')
+          .select('repository_id')
+          .where('id', '=', run.task_id)
+          .executeTakeFirstOrThrow();
+        const target = await codingTarget(trx, task.repository_id, run, {
+          db: deps.db,
+          keyring: deps.secretKeyring ?? null,
+          log: deps.log,
+        });
+        if (!target) return null;
+        const r = await publishChanges(
+          trx,
+          env,
+          run,
+          target,
+          input.taskTitle,
+          input.seq,
+          (seq, type, payload) => emit(trx, env, run.company_id, seq, type, payload),
+        );
+        return r ? { url: r.url, number: r.number, testsPassed: r.testsPassed } : null;
+      });
+    },
+  };
+}
+
+export type Activities = ReturnType<typeof createActivities>;
+
+function optionalEnum<T extends string>(
+  v: unknown,
+  allowed: readonly T[],
+  name: string,
+): T | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  if (typeof v !== 'string' || !(allowed as readonly string[]).includes(v))
+    throw new ToolInputError(`${name} must be one of ${allowed.join(', ')}`);
+  return v as T;
+}
+
+async function executeTool(
+  trx: Transaction<DB>,
+  companyId: string,
+  taskId: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  switch (name) {
+    case 'catalog_search': {
+      const q = typeof args.query === 'string' ? args.query.trim() : '';
+      if (q.length < 2 || q.length > 100)
+        throw new ToolInputError('query must be 2-100 characters');
+      const r = await searchCatalog(trx, companyId, q, 20);
+      return { coverage: 'registered_only', truncated: r.truncated, matches: r.items };
+    }
+    case 'knowledge_search': {
+      const q = typeof args.query === 'string' ? args.query.trim() : '';
+      if (q.length < 2 || q.length > 200)
+        throw new ToolInputError('query must be 2-200 characters');
+      const kind = optionalEnum(args.kind, KNOWLEDGE_KINDS, 'kind');
+      const scopeType = optionalEnum(args.scopeType, KNOWLEDGE_SCOPE_TYPES, 'scopeType');
+      // The run-bound role already hides other companies and restricted items; say so here too.
+      const r = await searchKnowledge(trx, companyId, {
+        q,
+        kind,
+        scopeType,
+        statuses: ['current', 'stale'],
+        includeRestricted: false,
+        limit: 10,
+      });
+      const now = new Date();
+      return {
+        coverage: 'recorded_knowledge_only',
+        truncated: r.truncated,
+        items: r.items.map((h) => ({
+          id: h.id,
+          kind: h.kind,
+          title: h.title,
+          body: h.body.length > 2000 ? `${h.body.slice(0, 2000)}…` : h.body,
+          scope: { type: h.scope_type, id: h.scope_id },
+          classification: h.classification,
+          ...knowledgeProvenance(h, now),
+        })),
+      };
+    }
+    case 'task_details': {
+      const t = await trx
+        .selectFrom('tasks')
+        .select(['title', 'description', 'acceptance_criteria', 'state'])
+        .where('id', '=', taskId)
+        .executeTakeFirstOrThrow();
+      // Pull requests earlier runs opened for this task, as last observed (not live).
+      const prs = await trx
+        .selectFrom('pull_requests')
+        .select(['number', 'url', 'state', 'head_sha', 'checks_status', 'observed_at'])
+        .where('task_id', '=', taskId)
+        .orderBy('created_at')
+        .execute();
+      return {
+        title: t.title,
+        description: t.description,
+        acceptanceCriteria: t.acceptance_criteria,
+        state: t.state,
+        pullRequests: prs.map((p) => ({
+          number: p.number,
+          url: p.url,
+          state: p.state,
+          headSha: p.head_sha,
+          checks: p.checks_status,
+          observedAt: p.observed_at.toISOString(),
+        })),
+      };
+    }
+    default:
+      throw new ToolInputError(`tool ${name} is not implemented`);
+  }
+}

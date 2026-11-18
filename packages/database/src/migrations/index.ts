@@ -1,0 +1,87 @@
+import type { Migration } from 'kysely/migration';
+import * as m0001 from './0001_core.js';
+import * as m0002 from './0002_rls.js';
+import * as m0003 from './0003_catalog.js';
+import * as m0004 from './0004_runtime.js';
+import * as m0005 from './0005_engineering.js';
+import * as m0006 from './0006_invitations.js';
+import * as m0007 from './0007_reuse.js';
+import * as m0008 from './0008_operations.js';
+import * as m0009 from './0009_work.js';
+import * as m0010 from './0010_traceability.js';
+import * as m0011 from './0011_knowledge.js';
+import * as m0012 from './0012_asset_relations.js';
+import * as m0013 from './0013_approvals.js';
+import * as m0014 from './0014_approval_hardening.js';
+import * as m0015 from './0015_model_routing.js';
+import * as m0016 from './0016_worker_pools.js';
+import * as m0017 from './0017_integrations.js';
+import * as m0018 from './0018_reconciliation.js';
+import * as m0019 from './0019_releases.js';
+import * as m0020 from './0020_portfolio.js';
+import * as m0021 from './0021_portfolio_hardening.js';
+import * as m0022 from './0022_design_systems.js';
+import * as m0023 from './0023_design_acceptance_gate.js';
+import * as m0024 from './0024_signals.js';
+import * as m0025 from './0025_signal_fixes.js';
+import * as m0026 from './0026_blueprints_trackers.js';
+import * as m0027 from './0027_observability.js';
+import * as m0028 from './0028_interface_protocols.js';
+import * as m0029 from './0029_final_review_hardening.js';
+import * as m0030 from './0030_pool_jobs.js';
+import * as m0031 from './0031_tenant_secrets.js';
+import * as m0032 from './0032_secret_rotation_owner_only.js';
+import * as m0033 from './0033_service_credential_self.js';
+import * as m0034 from './0034_model_quality.js';
+import * as m0035 from './0035_tracker_sync_schedule.js';
+import * as m0036 from './0036_signal_recurrence.js';
+import * as m0037 from './0037_restricted_count_any_actor.js';
+import * as m0038 from './0038_pool_hardening.js';
+import * as m0039 from './0039_review_fixes.js';
+import * as m0040 from './0040_event_redelivery.js';
+import * as m0041 from './0041_pool_jobs_member_cancel_only.js';
+
+/** Ordered, static registry so migrations ship inside the built package. */
+export const migrations: Record<string, Migration> = {
+  '0001_core': m0001,
+  '0002_rls': m0002,
+  '0003_catalog': m0003,
+  '0004_runtime': m0004,
+  '0005_engineering': m0005,
+  '0006_invitations': m0006,
+  '0007_reuse': m0007,
+  '0008_operations': m0008,
+  '0009_work': m0009,
+  '0010_traceability': m0010,
+  '0011_knowledge': m0011,
+  '0012_asset_relations': m0012,
+  '0013_approvals': m0013,
+  '0014_approval_hardening': m0014,
+  '0015_model_routing': m0015,
+  '0016_worker_pools': m0016,
+  '0017_integrations': m0017,
+  '0018_reconciliation': m0018,
+  '0019_releases': m0019,
+  '0020_portfolio': m0020,
+  '0021_portfolio_hardening': m0021,
+  '0022_design_systems': m0022,
+  '0023_design_acceptance_gate': m0023,
+  '0024_signals': m0024,
+  '0025_signal_fixes': m0025,
+  '0026_blueprints_trackers': m0026,
+  '0027_observability': m0027,
+  '0028_interface_protocols': m0028,
+  '0029_final_review_hardening': m0029,
+  '0030_pool_jobs': m0030,
+  '0031_tenant_secrets': m0031,
+  '0032_secret_rotation_owner_only': m0032,
+  '0033_service_credential_self': m0033,
+  '0034_model_quality': m0034,
+  '0035_tracker_sync_schedule': m0035,
+  '0036_signal_recurrence': m0036,
+  '0037_restricted_count_any_actor': m0037,
+  '0038_pool_hardening': m0038,
+  '0039_review_fixes': m0039,
+  '0040_event_redelivery': m0040,
+  '0041_pool_jobs_member_cancel_only': m0041,
+};

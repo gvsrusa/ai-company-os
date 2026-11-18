@@ -1,7 +1,7 @@
 # AI Company OS — Software Architecture Document
 
 **SAD version:** 0.2 (cross-team capability evolution architecture)  
-**Source PRD:** [AI Company OS PRD v0.3](https://chatgpt.com/library?file_id=libfile_c71c86dd1bd08191a0e889f90ace52fd&account_id=personal)  
+**Source PRD:** [AI Company OS PRD v0.3](../product/PRD.md)  
 **Date:** 15 November 2026  
 **Status:** Proposed; no component described here is claimed to have been implemented or verified.  
 **Primary audience:** Founder, product, design, platform engineering, security, QA, and future maintainers.
@@ -1269,3 +1269,55 @@ After SAD review, create the new Git repository, add the monorepo skeleton, Comp
 ### 25.4 Document status and non-claims
 
 This SAD makes proposed architecture decisions and describes expected interfaces, schemas and tests. **No repository, running Compose stack, migration, QA evidence, security audit, or integrated beta is claimed to exist as a result of this document.** Any item labeled M1–M6 becomes complete only after implementation and independent verification. Review this document when PRD requirements, security constraints, provider contracts or deployment assumptions materially change.
+
+## 26. Implementation record (added 2026-11-17)
+
+This section records decisions made during Milestone 1 implementation. Sections 1–25 above are
+unchanged; where they conflict with this section, this section reflects the implemented and
+approved design.
+
+| Topic | SAD baseline | Implemented decision | Record |
+|---|---|---|---|
+| Web session | §5.1: PKCE, no long-lived tokens in browser storage | Next.js BFF holds tokens in sealed httpOnly cookies; browser never sees tokens | ADR-0016 (user-approved) |
+| Tenant context on `/v1/companies/:id`, `/v1/projects/:id` | §8.1 routes carry no tenant | Required `X-Tenant-Id` header, verified against active membership before any query | ADR-0017 (user-approved) |
+| Data access | unspecified | Kysely + reviewed SQL migrations, forward-fix only | ADR-0018 (user-approved) |
+| RLS policy predicate | §5.3: `tenant_id = app.tenant_id` | Also requires active membership of `app.user_id` (`auth.is_active_member()`) | ADR-0020 amendment (security review) |
+| Tenant bootstrap | §8.1 POST /v1/tenants | `auth.create_tenant()` SECURITY DEFINER; runtime has no INSERT on tenants/memberships | ADR-0020 |
+| Idempotency storage | §8.3, no table in §7 | `idempotency_keys` per user, same transaction as the effect | ADR-0019 |
+| Readiness | §8.1 `/health/ready` internal | Separate management port (4001), bound to localhost | threat model |
+| Packages | §17 lists ten | Only packages with code exist (domain, contracts, database, authz) | ADR-0021 |
+| Versions | NestJS/Next unspecified | NestJS 12 (ESM), Next.js 16.4.5, TypeScript 6.0, PostgreSQL 17.12, Keycloak 26.8.1 | `package.json`, compose |
+| Contract storage | §13 object store for contracts | Contract snapshots and evidence artifacts in PostgreSQL, content-addressed | ADR-0022, ADR-0024 |
+| Worker identity | §11 worker principal | `aicos_worker` role confined by RLS to the run in an HMAC-signed envelope | ADR-0023 |
+| Unauthenticated intake (webhooks, invitations) | §12.3 inbox | Flag-gated SECURITY DEFINER functions; owner policies apply only while the flag is set | ADR-0025 |
+| Grant table name | §7.1 `integration_grants` | `access_grants` (PRD §14.1 name); operation-, environment- and expiry-scoped | ADR-0026 |
+| Service-to-service auth | §15 integration grants | Per-application service credential → 5-minute ES256 token, scope = requested ∩ granted operations; JWKS at `/.well-known/aicos-service-jwks.json` | ADR-0026 |
+| Release gate | §13.3 human approval for breaking changes | Breaking/unknown diffs (rules `aicos-openapi-diff@1`) need an approved proposal whose digest matches the published contract; proposer ≠ approver | ADR-0026 |
+| Approvals | §8.1 `/v1/approvals/:id/decisions`, generic table | Approval center is a read model over the owning records; generic approvals deferred until a deployment-type action exists | ADR-0027 |
+| Audit API | §8.1 `/v1/audit-events` | Owners, admins, auditors; enforced by API action and RLS role predicate | ADR-0027 |
+| Reconciliation | §12.3 periodic job | On-demand per company (`POST /v1/companies/:id/reconciliation`); scheduled job needs a service principal (deferred) | ADR-0027 |
+| Secret references | §15 credential indirection | Tenant-chosen refs limited to `env:T_<tenant>_…` or operator-shared refs | ADR-0028 |
+| Organization and work structure | §7, §9.1 | Department hierarchy, agent reporting lines, objectives, task reviewer/source/provenance and dependency gates enforced by triggers and checked again by the API; migrations relax FORCE RLS only inside their own transaction | ADR-0029 |
+| Member directory and requirements | §5.3, §9.1 | Other members' names only through the flag-gated definer `auth.tenant_members()`; requirement keys assigned by the database; requirement verification derived on read, never stored | ADR-0030 |
+| Knowledge store | §4 knowledge service | One PostgreSQL table, one row per version; authority rules (fact, decision, summary, inference) as CHECK constraints; restricted visibility in the row policy; full-text search, freshness computed on read | ADR-0031 |
+| Asset graph and ingestion | §6.4 graph store | `asset_relations` rows traversed by recursive CTE (no graph database); ingestion inside the triggering request behind a savepoint; rule-based invalidation | ADR-0032 |
+| Approvals | §9.2, §10, §12; ADR-0027 deferred generic approvals | Generic approval policies and requests for a code registry of high-risk actions; the policy snapshot and expiry are derived in the database; execution re-checks everything immediately before the effect | ADR-0033 (amends ADR-0027) |
+| Model routing and budgets | §10.4 no fallback | Ordered routes with fallback only on provider unavailability and only within policy; `observed` routing on measured stats; integer micro-dollar cost budgets; OpenAI-compatible endpoints; authorization context fixed on the run; `observed` routing ranks by human review outcomes | ADR-0034 (amended in completion phase 2) |
+| Customer-hosted workers | §11 platform worker only | Private outbound-only pools lease their own jobs over HTTPS with the pool token (no Temporal, no database); results re-validated; `WORKER_POOLS_ENABLED` operator switch | ADR-0035, ADR-0046 |
+| Integration hub | §12 integration adapters | Per-tenant service principal; GitHub, HTTP, MCP and PostgreSQL connections; SSRF guard on one DNS resolution; read-only DB connector; signed outbox relay; no inbound inbox | ADR-0036 |
+| Reconciliation | §12.3 periodic job; ADR-0027 on demand | Scheduled reconciliation as the service principal (claim and lease), drift findings that never rewrite source data, local git adapter as the second repository adapter | ADR-0037 (amends ADR-0027) |
+| Releases | §13.3 release gate | Builds, artifacts and deployments with a DB state machine; production promotion gated by approval; outcomes of GitHub deployments only from GitHub; deployed-revision trace with explicit unknown links; applications report their own builds and non-production deployments with build tokens | ADR-0038 (amended in completion phase 2) |
+| Capability portfolio | §13.2A cross-team requests | `pg_trgm` duplicate detection, consolidation that keeps grants separate, append-only scheduling decisions, reuse proposals, multi-stage deprecation and consumer migration plans | ADR-0039 |
+| Design systems and implementation review | §16.3 design review pipeline | Designer roles in `member_roles`; versioned design systems with a strict token grammar; implemented-UI review with PNG deviation scores bound to the PR head; acceptance gate in the database | ADR-0040 |
+| Operational signals | §18 operations | Signals from members, signed webhooks and Dependabot; change records with rollback and verification plans; on-call ownership; immutable policy attestations; an alert reappearing after its signal closed is a new linked signal | ADR-0041 (amended in completion phase 2) |
+| Blueprints and trackers | §9 company templates; §12 adapters | Versioned company blueprints keyed by template slug that never weaken policies silently; GitHub Issues sync with explicit conflict policies; neutral interfaces for INT-008 systems (blocked externally) | ADR-0042 |
+| Tenant secret store | §15 credential indirection; ADR-0028 `env:` refs | Optional encrypted store: `vault:<NAME>` references resolved at use, AES-256-GCM envelope with row-bound AAD, feature off without a master key, master-key rotation by operator CLI only; not available to private pools | ADR-0047 (extends ADR-0028) |
+| Event redelivery | §12 outbox relay; ADR-0036 | Dead-lettered events are redelivered in numbered rounds: immutable requests, guard trigger, definer re-queue, owner/admin only | ADR-0048 (amends ADR-0036) |
+| Observability | §18.1, §18.2, §18.4 | Prometheus metrics on the management port only, DB heartbeats for platform loops, SLO with burn-rate alerts (`docs/runbooks/slo.md`); correlation id carried from the request through run, approval and execution | ADR-0043 |
+| Contract protocols and change simulation | §13 OpenAPI contracts; §13.3 impact | Interfaces are OpenAPI, AsyncAPI (2.0–2.6/3.0 JSON) or JSON Schema 2020-12 events, fixed per interface; event diff rules `aicos-event-diff@1`; environment-filtered asset graph; read-only change simulation with affected grants and capability requests | ADR-0044 |
+| CLI harness adapters | §10.3 adapters | Not shipped: no third-party harness available to verify; extension points are `ModelAdapter` and the sandboxed workspace-tool harness (BLOCKED-EXTERNAL) | ADR-0045 |
+
+PRD requirement status: see `docs/product/traceability.md`. PRD completion delivery record:
+`docs/milestones/PRD-completion-report.md`.
+
+Milestone status: see `docs/milestones/M1-report.md` … `M6-report.md`.

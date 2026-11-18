@@ -1,0 +1,312 @@
+import { sql, type Selectable, type Transaction } from 'kysely';
+import type { z } from 'zod';
+import type { Deployment } from '@aicos/contracts';
+import { DEFAULT_GATED_ENVIRONMENTS, DomainError, type DeploymentEnvironment } from '@aicos/domain';
+import { ProviderError, redact } from '@aicos/integrations';
+import type { DB as Schema, DeploymentsTable, TenantScope } from '@aicos/database';
+import { recordChange } from '../audit/record.js';
+import { github, type GitHubClientFactory } from '../engineering/engineering.service.js';
+import type { SecretStore } from '../secrets/secret-store.js';
+
+type Trx = Transaction<Schema>;
+type In<T extends z.ZodType> = z.infer<T>;
+export type DeploymentRow = Selectable<DeploymentsTable>;
+
+export interface ReleaseCtx {
+  scope: TenantScope;
+  correlationId: string;
+  /**
+   * Set when a deployed application acts with its own build token (ADR-0038 decision 4): the
+   * scope is then the tenant's service principal, and audits name the application and credential.
+   */
+  service?: { applicationId: string; credentialId: string; clientId: string };
+}
+
+const iso = (d: Date | null) => (d ? d.toISOString() : null);
+
+/** Environments whose promotion needs an approved `deployment.promote` (OPS-003; ADR-0038). */
+export async function gatedEnvironments(
+  trx: Trx,
+  companyId: string,
+): Promise<readonly DeploymentEnvironment[]> {
+  const row = await trx
+    .selectFrom('approval_policies')
+    .select('gated_environments')
+    .where('company_id', '=', companyId)
+    .where('action', '=', 'deployment.promote')
+    .executeTakeFirst();
+  return row?.gated_environments ?? DEFAULT_GATED_ENVIRONMENTS;
+}
+
+export function toDeployment(d: DeploymentRow, gated: readonly string[]): In<typeof Deployment> {
+  return {
+    id: d.id,
+    companyId: d.company_id,
+    applicationId: d.application_id,
+    environment: d.environment,
+    repositoryId: d.repository_id,
+    buildId: d.build_id,
+    artifactId: d.artifact_id,
+    revision: d.revision,
+    artifactDigest: d.artifact_digest,
+    status: d.status,
+    requiresApproval: gated.includes(d.environment),
+    approvalRequestId: d.approval_request_id,
+    provider: d.provider,
+    externalId: d.external_id,
+    externalUrl: d.external_url,
+    environmentUrl: d.environment_url,
+    logUrl: d.log_url,
+    statusDetail: d.status_detail,
+    rollsBackDeploymentId: d.rolls_back_deployment_id,
+    requestedBy: d.requested_by,
+    promotedBy: d.promoted_by,
+    startedAt: iso(d.started_at),
+    finishedAt: iso(d.finished_at),
+    version: d.version,
+    createdAt: d.created_at.toISOString(),
+    updatedAt: d.updated_at.toISOString(),
+  };
+}
+
+/**
+ * Names where a deployment outcome comes from, for the database guard (transaction-local):
+ * `github` (read from GitHub), `refused` (GitHub refused at promotion), `abandon` (a person
+ * ended a stuck promotion). A GitHub deployment's outcome is refused from any other path.
+ */
+export async function setOutcomeSource(
+  trx: Trx,
+  source: '' | 'github' | 'refused' | 'abandon',
+): Promise<void> {
+  await sql`SELECT set_config('app.deployment_outcome', ${source}, true)`.execute(trx);
+}
+
+/** Locks a deployment for one state change; a concurrent change answers 409, not a wait. */
+export async function lockDeployment(trx: Trx, id: string): Promise<DeploymentRow | undefined> {
+  return trx
+    .selectFrom('deployments')
+    .selectAll()
+    .where('id', '=', id)
+    .forUpdate()
+    .noWait()
+    .executeTakeFirst()
+    .catch((e: unknown) => {
+      if ((e as { code?: string }).code === '55P03')
+        throw new DomainError(
+          'conflict',
+          'Another change to this deployment is in progress. Try again shortly.',
+        );
+      throw e;
+    });
+}
+
+export type PromotionOutcome =
+  | { kind: 'in_progress'; deployment: DeploymentRow }
+  | { kind: 'failed'; deployment: DeploymentRow; error: string };
+
+/**
+ * Promotes a requested deployment (locked by the caller): requested → approved → in_progress,
+ * recorded as a GitHub Deployment of exactly the revision, or, for a local git repository,
+ * recorded in the platform only (`provider: none`, no external effect). A permanent provider
+ * refusal ends the deployment `failed`; a transient one or a missing connection throws, so the
+ * caller's transaction rolls back and nothing changes. The caller has already checked the
+ * approval (if the environment is gated) and passes its id.
+ */
+export async function promoteDeployment(
+  trx: Trx,
+  ctx: ReleaseCtx,
+  client: GitHubClientFactory,
+  secrets: SecretStore,
+  d: DeploymentRow,
+  approvalRequestId: string | null,
+): Promise<PromotionOutcome> {
+  if (d.status !== 'requested')
+    throw new DomainError(
+      'conflict',
+      `This deployment is ${d.status}; only a requested deployment can be promoted.`,
+    );
+  const active = await trx
+    .selectFrom('deployments')
+    .select('id')
+    .where('application_id', '=', d.application_id)
+    .where('environment', '=', d.environment)
+    .where('status', 'in', ['approved', 'in_progress'])
+    .executeTakeFirst();
+  if (active)
+    throw new DomainError(
+      'conflict',
+      `Another deployment of this application to ${d.environment} is in progress (${active.id}). Report its outcome first.`,
+    );
+  const repo = await trx
+    .selectFrom('repositories as r')
+    .leftJoin('connections as c', 'c.id', 'r.connection_id')
+    .select([
+      'r.provider',
+      'r.owner_name',
+      'r.repo_name',
+      'c.credential_ref',
+      'c.status as connection_status',
+      'c.provider as connection_provider',
+    ])
+    .where('r.id', '=', d.repository_id)
+    .executeTakeFirstOrThrow();
+  // Configuration problems change nothing: fix the connection and promote again.
+  let gh: Awaited<ReturnType<typeof github>> | null = null;
+  if (repo.provider === 'github') {
+    if (
+      !repo.credential_ref ||
+      repo.connection_status !== 'active' ||
+      repo.connection_provider !== 'github'
+    )
+      throw new DomainError(
+        'conflict',
+        'The repository has no active GitHub connection, so the deployment cannot be recorded on GitHub.',
+      );
+    gh = await github(
+      secrets,
+      repo.credential_ref,
+      { tenantId: ctx.scope.tenantId, companyId: d.company_id, at: trx },
+      client,
+    );
+  }
+  const me = ctx.scope.userId;
+  await trx
+    .updateTable('deployments')
+    .set({
+      status: 'approved',
+      approval_request_id: approvalRequestId,
+      promoted_by: me,
+      provider: gh ? 'github' : 'none',
+      started_at: new Date(),
+    })
+    .where('id', '=', d.id)
+    .execute();
+  // KNW-004: the artifact is now fixed; record that it was deployed as this deployment.
+  await trx
+    .insertInto('asset_relations')
+    .values({
+      tenant_id: ctx.scope.tenantId,
+      company_id: d.company_id,
+      from_type: 'artifact',
+      from_id: d.artifact_id,
+      relation: 'deployed_as',
+      to_type: 'deployment',
+      to_id: d.id,
+      origin: 'catalog',
+      created_by: me,
+    })
+    .execute();
+
+  let outcome: PromotionOutcome;
+  if (!gh) {
+    const row = await trx
+      .updateTable('deployments')
+      .set({
+        status: 'in_progress',
+        status_detail:
+          'Recorded in the platform only: the repository is a local git repository, so no external deployment record was created. Report the outcome when the deployment finishes.',
+      })
+      .where('id', '=', d.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    outcome = { kind: 'in_progress', deployment: row };
+  } else {
+    try {
+      // Idempotent on retry: an earlier attempt whose response was lost may already have created
+      // the GitHub deployment for this record (matched by its payload); reuse it.
+      let found;
+      try {
+        found = await gh.gh.findDeployments(
+          repo.owner_name,
+          repo.repo_name,
+          d.revision,
+          d.environment,
+        );
+      } catch (e) {
+        // Without the lookup a retry could create a second GitHub deployment, and a failed
+        // lookup says nothing about the deployment itself: leave it requested and retry later.
+        if (!(e instanceof ProviderError)) throw e;
+        throw new DomainError(
+          'not_ready',
+          'GitHub could not list existing deployments right now. Try again shortly.',
+        );
+      }
+      const existing = found.find((x) => x.payload.aicosDeploymentId === d.id);
+      const created =
+        existing ??
+        (await gh.gh.createDeployment(repo.owner_name, repo.repo_name, {
+          sha: d.revision,
+          environment: d.environment,
+          description: `AI Company OS deployment ${d.id.slice(0, 8)} of ${d.artifact_digest.slice(0, 19)}`,
+          payload: { aicosDeploymentId: d.id, artifactDigest: d.artifact_digest },
+          productionEnvironment: d.environment === 'production',
+        }));
+      const row = await trx
+        .updateTable('deployments')
+        .set({
+          status: 'in_progress',
+          external_id: created.id,
+          external_url: /^https?:\/\//.test(created.url) ? created.url.slice(0, 500) : null,
+          status_detail: `GitHub deployment ${created.id} ${existing ? 'found (created by an earlier attempt)' : 'created'} for ${created.sha.slice(0, 12)}; awaiting a status from the deploying pipeline.`,
+        })
+        .where('id', '=', d.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      outcome = { kind: 'in_progress', deployment: row };
+    } catch (e) {
+      if (!(e instanceof ProviderError)) throw e;
+      if (e.transient)
+        throw new DomainError('not_ready', 'GitHub is unavailable right now. Try again shortly.');
+      const error = redact(`GitHub refused the deployment: ${e.message}`, [gh.token]).slice(
+        0,
+        2000,
+      );
+      await trx
+        .updateTable('deployments')
+        .set({ status: 'in_progress' })
+        .where('id', '=', d.id)
+        .execute();
+      await setOutcomeSource(trx, 'refused');
+      const row = await trx
+        .updateTable('deployments')
+        .set({ status: 'failed', finished_at: new Date(), status_detail: error })
+        .where('id', '=', d.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await setOutcomeSource(trx, '');
+      outcome = { kind: 'failed', deployment: row, error };
+    }
+  }
+  const r = outcome.deployment;
+  await recordChange(trx, {
+    tenantId: ctx.scope.tenantId,
+    actorId: me,
+    correlationId: ctx.correlationId,
+    action: outcome.kind === 'failed' ? 'deployment.failed' : 'deployment.promoted',
+    resourceType: 'deployment',
+    resourceId: r.id,
+    metadata: {
+      applicationId: r.application_id,
+      environment: r.environment,
+      revision: r.revision,
+      artifactDigest: r.artifact_digest,
+      provider: r.provider,
+      externalId: r.external_id,
+      approvalRequestId,
+      status: r.status,
+      ...(outcome.kind === 'failed' ? { error: outcome.error } : {}),
+    },
+    event: {
+      type: outcome.kind === 'failed' ? 'DeploymentFailed' : 'DeploymentPromoted',
+      version: r.version,
+      payload: {
+        id: r.id,
+        applicationId: r.application_id,
+        environment: r.environment,
+        revision: r.revision,
+        status: r.status,
+      },
+    },
+  });
+  return outcome;
+}

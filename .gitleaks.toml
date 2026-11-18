@@ -1,0 +1,13 @@
+# Secret scanning (M1-18). Default rules plus a narrow allowlist for values that are
+# deliberately public DEV-ONLY/TEST-ONLY local-stack credentials (never valid elsewhere).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Local development and test credentials, labelled dev-only/test-only"
+# Exact test-fixture literals (not credentials): an idempotency key and a fake webhook secret used
+# by integration tests, and the DEV-ONLY secret store master key in .env.example (the base64 of
+# "dev-only-secret-store-key-012345"). Listed by exact value so the default rules stay strict for
+# everything else.
+regexes = ['''dev-only-[A-Za-z0-9!-]+''', '''test-only-[A-Za-z0-9-]+''', '''publish-acme-1\.0\.0''', '''whsec-test-0123456789abcdef''', '''ZGV2LW9ubHktc2VjcmV0LXN0b3JlLWtleS0wMTIzNDU=''']
+paths = ['''pnpm-lock\.yaml''', '''docs/design/m1-screens/.*\.png''']

@@ -1,0 +1,165 @@
+import { readFileSync } from 'node:fs';
+import { expect, test, type Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+
+const run = Date.now().toString(36);
+const contract = readFileSync('tests/fixtures/commerce-orders.v1.openapi.json', 'utf8');
+const shots = 'docs/design/m2-screens';
+
+async function a11y(page: Page, where: string) {
+  const r = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(
+    r.violations
+      .filter((v) => v.impact === 'critical' || v.impact === 'serious')
+      .map((v) => `${where}: ${v.id} ${v.help}`),
+  ).toEqual([]);
+}
+
+async function fill(page: Page, scope: string, values: Record<string, string>) {
+  const section = page.getByRole('region', { name: scope });
+  for (const [label, value] of Object.entries(values))
+    await section.getByLabel(label, { exact: true }).fill(value);
+  return section;
+}
+
+test('M2: register two products, publish a contract, record a consumer, discover it', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.fill('#username', 'alice@alpha.test');
+  await page.fill('#password', 'dev-only-Password1!');
+  await page.click('#kc-login');
+  await expect(page).toHaveURL(/localhost:3000\//);
+
+  // Organization → company → two owning projects.
+  const more = page.getByText('Create another organization');
+  if (await more.isVisible()) await more.click();
+  await page.getByLabel('Organization name').fill(`Catalog ${run}`);
+  await page.getByLabel('URL name').fill(`catalog-${run}`);
+  await page.getByRole('button', { name: 'Create organization' }).click();
+  await page.getByLabel('Company name').fill('Acme');
+  await page.getByLabel('URL name').fill('acme');
+  await page.getByRole('button', { name: 'Create company' }).click();
+  await expect(page).toHaveURL(/\/c\/[0-9a-f-]{36}$/);
+  for (const [name, slug] of [
+    ['Commerce', 'commerce'],
+    ['Analytics', 'analytics'],
+  ]) {
+    await page.getByLabel('Project name').fill(name!);
+    await page.locator('#project-slug').fill(slug!);
+    await page.getByRole('button', { name: 'Create project' }).click();
+    await expect(page).toHaveURL(/\/p\/[0-9a-f-]{36}$/);
+    await page.goBack();
+    await page.reload();
+  }
+
+  // Portfolio: products and applications.
+  await page
+    .getByRole('navigation', { name: 'Company sections' })
+    .getByRole('link', { name: 'Portfolio' })
+    .click();
+  await expect(page.getByText('No applications registered yet.')).toBeVisible();
+  await a11y(page, 'portfolio (empty)');
+  for (const [name, slug] of [
+    ['Commerce', 'commerce'],
+    ['Customer Insights', 'insights'],
+  ]) {
+    await fill(page, 'New product', { 'Product name': name!, 'URL name': slug! });
+    await page.getByRole('button', { name: 'Add product' }).click();
+    await expect(page.getByRole('region', { name: 'Products' })).toContainText(name!);
+  }
+  const register = async (name: string, slug: string, product: string, project: string) => {
+    const s = await fill(page, 'Register an application', {
+      'Application name': name,
+      'URL name': slug,
+    });
+    await s.getByLabel('Product').selectOption({ label: product });
+    await s.getByLabel('Owning project').selectOption({ label: project });
+    await page.getByRole('button', { name: 'Register application' }).click();
+    await expect(page).toHaveURL(/\/a\/[0-9a-f-]{36}$/);
+    return page.url();
+  };
+  const analyticsUrl = await register(
+    'Analytics Service',
+    'analytics',
+    'Customer Insights',
+    'Analytics',
+  );
+  await page.goBack();
+  await page.reload();
+  const commerceUrl = await register('Commerce API', 'commerce-api', 'Commerce', 'Commerce');
+
+  // Repository registration is honest about verification.
+  await fill(page, 'Repositories', {
+    'GitHub repository URL': 'https://github.com/acme-demo/commerce-api',
+  });
+  await page.getByRole('button', { name: 'Register repository' }).click();
+  await expect(
+    page.getByText('Unverified: registered by hand, not yet checked against GitHub'),
+  ).toBeVisible();
+
+  // Interface + contract publication.
+  await fill(page, 'New interface', { 'Interface name': 'Orders API', 'URL name': 'orders' });
+  await page.getByRole('button', { name: 'Create interface' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Orders API' })).toBeVisible();
+  const pub = await fill(page, 'Publish a version', {
+    Version: '1.0.0',
+    'Required scopes': 'orders.read',
+  });
+  await pub.getByLabel('OpenAPI document (JSON)').fill('{ not json');
+  await page.getByRole('button', { name: 'Publish version' }).click();
+  await expect(pub.getByRole('alert')).toContainText('not valid JSON');
+  await pub.getByLabel('OpenAPI document (JSON)').fill(contract);
+  await page.getByRole('button', { name: 'Publish version' }).click();
+  await expect(pub.getByRole('status')).toContainText('Published version 1.0.0 (sha256:');
+  await page.reload();
+  await expect(page.getByRole('region', { name: 'Operations in 1.0.0' })).toContainText(
+    '/orders/{orderId}',
+  );
+  await a11y(page, 'interface');
+  await page.screenshot({ path: `${shots}/interface-desktop.png`, fullPage: true });
+
+  // Record the analytics service as a declared consumer.
+  const rec = page.getByRole('region', { name: 'Record a consumer' });
+  await rec.getByLabel('Consuming application').selectOption({ label: 'Analytics Service' });
+  await page.getByRole('button', { name: 'Record consumer' }).click();
+  await expect(rec.getByRole('status')).toContainText(
+    'Recorded Analytics Service as a declared consumer of 1.0.0',
+  );
+
+  // Discovery from the consumer side.
+  await page.goto(analyticsUrl);
+  await expect(page.getByRole('region', { name: 'Depends on' })).toContainText(
+    'Commerce API: Orders API 1.0.0 in staging',
+  );
+  await page.goto(commerceUrl);
+  await expect(page.getByRole('region', { name: 'Known consumers' })).toContainText(
+    'Analytics Service uses Orders API 1.0.0 in staging',
+  );
+  // Releases (LIF-009): honest empty states until builds and deployments are recorded.
+  const releases = page.getByRole('region', { name: 'Releases' });
+  await expect(releases).toContainText('No deployments recorded.');
+  await expect(releases).toContainText('No builds recorded.');
+  await expect(page.getByRole('region', { name: 'Known consumers' })).toContainText(
+    'Declared by a person',
+  );
+  await a11y(page, 'application');
+  await page.screenshot({ path: `${shots}/application-desktop.png`, fullPage: true });
+
+  await page.getByRole('link', { name: 'Portfolio' }).first().click();
+  await page
+    .getByRole('navigation', { name: 'Company sections' })
+    .getByRole('link', { name: 'Find an API' })
+    .click();
+  await page.getByLabel('Find an application, API operation or data asset').fill('getOrder');
+  await page.getByRole('button', { name: 'Search' }).click();
+  const results = page.getByRole('region', { name: /result/ });
+  await expect(results).toContainText('GET /orders/{orderId}');
+  await expect(results).toContainText('Commerce API');
+  await expect(results).toContainText('No match does not prove');
+  await a11y(page, 'search');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: `${shots}/search-narrow.png`, fullPage: true });
+});

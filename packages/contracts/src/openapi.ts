@@ -1,0 +1,1800 @@
+import { z } from 'zod';
+import { createDocument, type ZodOpenApiOperationObject } from 'zod-openapi';
+
+export type OpenApiDocument = ReturnType<typeof createDocument>;
+import { ListQuery, Problem, Uuid } from './common.js';
+import {
+  ChangeRecord,
+  ChangeRecordCreate,
+  ChangeRecordList,
+  ChangeRecordRollback,
+  ChangeRecordVerify,
+  OnCallUpdate,
+  OperationsSettings,
+  OperationsSettingsUpdate,
+  PolicyAttestation,
+  PolicyAttestationCreate,
+  PolicyAttestationList,
+  SecurityAlertSyncResult,
+  ServiceOwner,
+  ServiceOwnershipList,
+  Signal,
+  SignalClose,
+  SignalCreate,
+  SignalDetail,
+  SignalIntake,
+  SignalList,
+  SignalQuery,
+  SignalSource,
+  SignalSourceCreate,
+  SignalSourceList,
+  SignalTriage,
+  SignalWebhookBody,
+} from './signals.js';
+import {
+  BlueprintApply,
+  BlueprintCapture,
+  BlueprintCreate,
+  Blueprint,
+  BlueprintDetail,
+  BlueprintList,
+  BlueprintPlan,
+  BlueprintVersion,
+  BlueprintVersionSummary,
+} from './blueprints.js';
+import {
+  TrackerConflict,
+  TrackerConflictList,
+  TrackerConflictResolve,
+  TrackerLink,
+  TrackerLinkCreate,
+  TrackerLinkUpdate,
+  TrackerSyncResult,
+} from './trackers.js';
+import {
+  Invitation,
+  InvitationCreate,
+  InvitationCreated,
+  InvitationList,
+  InvitationRedeem,
+  InvitationRedeemed,
+  Me,
+  Member,
+  MemberList,
+} from './identity.js';
+import { Tenant, TenantCreate } from './tenants.js';
+import { TenantSecret, TenantSecretList, TenantSecretName, TenantSecretPut } from './secrets.js';
+import {
+  DesignImplReview,
+  DesignImplReviewCreate,
+  DesignImplReviewDecision,
+  DesignSystem,
+  DesignSystemCreate,
+  DesignSystemDetail,
+  DesignSystemList,
+  DesignSystemVersion,
+  DesignSystemVersionCreate,
+  MemberDesignRolesUpdate,
+  ProjectDesignSystem,
+  ProjectDesignSystemUpdate,
+} from './design-system.js';
+import {
+  KnowledgeCreate,
+  KnowledgeIngestFailureList,
+  KnowledgeIngestFailureQuery,
+  KnowledgeInvalidate,
+  KnowledgeItem,
+  KnowledgeSearchQuery,
+  KnowledgeSearchResult,
+  KnowledgeUpdate,
+} from './knowledge.js';
+import {
+  AssetGraph,
+  AssetGraphQuery,
+  AssetRelation,
+  AssetRelationCreate,
+  AssetType,
+} from './assets.js';
+import {
+  AccessGrant,
+  AccessGrantDecision,
+  AccessGrantList,
+  AccessGrantRequest,
+  CapabilityAction,
+  CapabilityConsolidate,
+  CapabilityQueue,
+  CapabilityRequest,
+  CapabilityRequestCreate,
+  CapabilityRequestList,
+  CapabilitySchedule,
+  ConsumerMigrationUpdate,
+  InterfaceVersionDeprecate,
+  InterfaceVersionRetire,
+  MigrationPlan,
+  MigrationPlanApprove,
+  ReuseCandidateList,
+  ReuseProposal,
+  ReuseProposalCreate,
+  ReuseProposalList,
+  VersionDeprecation,
+  ChangeProposal,
+  ChangeProposalCreate,
+  ChangeProposalDecision,
+  ChangeProposalList,
+  ChangeSimulation,
+  ChangeSimulationRequest,
+  ConsumerVerification,
+  Escalation,
+  ProviderDelivery,
+  ServiceCredential,
+  ServiceCredentialCreate,
+  ServiceCredentialIssued,
+  ServiceCredentialList,
+  ServiceToken,
+  ServiceTokenRequest,
+} from './reuse.js';
+import {
+  ApprovalDecisionCreate,
+  ApprovalPolicy,
+  ApprovalPolicyList,
+  ApprovalPolicyUpdate,
+  ApprovalRequest,
+  ApprovalRequestCreate,
+  ApprovalRequestList,
+  ApprovalRequestQuery,
+} from './approvals.js';
+import {
+  ApprovalList,
+  AuditEventPage,
+  DriftFinding,
+  DriftFindingList,
+  DriftFindingQuery,
+  DriftFindingResolve,
+  OperationsSummary,
+  ReconciliationResult,
+  ReconciliationRunList,
+  ReconciliationSchedule,
+  ReconciliationScheduleUpdate,
+} from './operations.js';
+import { Company, CompanyCreate, CompanyPage, CompanyUpdate } from './companies.js';
+import { Project, ProjectCreate, ProjectPage, ProjectUpdate } from './projects.js';
+import {
+  Objective,
+  ObjectiveCreate,
+  ObjectiveDetail,
+  ObjectiveList,
+  ObjectiveUpdate,
+  ProjectDashboard,
+  Requirement,
+  RequirementCreate,
+  RequirementLink,
+  RequirementLinkCreate,
+  RequirementList,
+  RequirementTrace,
+  RequirementUpdate,
+  TaskDependency,
+  TaskDependencyCreate,
+  TimelinePage,
+} from './work.js';
+import {
+  Connection,
+  ConnectionCreate,
+  ConnectionList,
+  ConnectionQuery,
+  ConnectionQueryResult,
+  ConnectionToolPolicy,
+  DataExportRequest,
+  EventDeliveryList,
+  EventRedelivery,
+  EventRedeliveryCreate,
+  EventSubscription,
+  EventSubscriptionCreate,
+  EventSubscriptionList,
+  DesignBrief,
+  DesignBriefCreate,
+  DesignBriefDetail,
+  DesignBriefList,
+  DesignConcept,
+  DesignConceptSubmit,
+  DesignReview,
+  DesignReviewCreate,
+  PullRequest,
+  RepositoryVerify,
+  TaskEvidence,
+} from './engineering.js';
+import {
+  Agent,
+  AgentCreate,
+  AgentList,
+  AgentRun,
+  AgentUpdate,
+  ExecutionPolicy,
+  ExecutionPolicyUpdate,
+  RunEventList,
+  RunStart,
+  Task,
+  TaskCreate,
+  TaskDetail,
+  TaskPage,
+  TaskTransitionRequest,
+  TaskTransitionResult,
+  TaskUpdate,
+} from './runtime.js';
+import {
+  ModelEndpoint,
+  ModelEndpointCreate,
+  ModelEndpointList,
+  ModelEndpointUpdate,
+} from './models.js';
+import {
+  WorkerPool,
+  WorkerPoolCreate,
+  WorkerPoolHeartbeat,
+  WorkerPoolHeartbeatResult,
+  WorkerPoolIssued,
+  WorkerPoolJob,
+  WorkerPoolJobFailure,
+  WorkerPoolJobRenew,
+  WorkerPoolJobRenewed,
+  WorkerPoolJobResult,
+  WorkerPoolLease,
+  WorkerPoolList,
+} from './pools.js';
+import {
+  ApplicationCreate,
+  ApplicationDetail,
+  ApplicationPage,
+  ApplicationUpdate,
+  CatalogSearchResult,
+  DataAsset,
+  DataAssetCreate,
+  Department,
+  DepartmentCreate,
+  DepartmentList,
+  DepartmentUpdate,
+  DependencyDeclare,
+  DependencyEdge,
+  Interface,
+  InterfaceCreate,
+  InterfaceDetail,
+  InterfaceSourceUpdate,
+  InterfaceVersion,
+  InterfaceVersionDetail,
+  InterfaceVersionPublish,
+  Application,
+  Product,
+  ProductCreate,
+  ProductPage,
+  Repository,
+  RepositoryRegister,
+} from './catalog.js';
+import {
+  Build,
+  BuildCreate,
+  BuildList,
+  BuildSyncResult,
+  Deployment,
+  DeploymentAbandon,
+  DeploymentCreate,
+  DeploymentList,
+  DeploymentQuery,
+  DeploymentReport,
+  DeploymentTrace,
+  DeploymentUpdate,
+} from './releases.js';
+
+const json = <T extends z.ZodType>(schema: T) => ({ content: { 'application/json': { schema } } });
+const problem = (description: string) => ({
+  description,
+  content: { 'application/problem+json': { schema: Problem } },
+});
+const errors = {
+  '400': problem('Validation failed'),
+  '401': problem('Unauthenticated'),
+  '403': problem('Forbidden'),
+  '404': problem('Not found or not disclosed'),
+};
+const tenantHeader = z.object({
+  'x-tenant-id': Uuid.meta({ description: 'Selected tenant; verified against active membership' }),
+});
+const idempotencyHeader = z.object({
+  'idempotency-key': z.string().min(8).max(128).optional(),
+});
+const etag = {
+  ETag: { schema: { type: 'string' as const }, description: 'Quoted record version' },
+};
+
+/** Single source of truth for the public M1 route surface (express-style paths). */
+export const API_ROUTES = [
+  ['get', '/v1/me'],
+  ['post', '/v1/tenants'],
+  ['get', '/v1/tenants/:tenantId'],
+  ['post', '/v1/tenants/:tenantId/companies'],
+  ['get', '/v1/tenants/:tenantId/companies'],
+  ['get', '/v1/companies/:companyId'],
+  ['patch', '/v1/companies/:companyId'],
+  ['post', '/v1/companies/:companyId/projects'],
+  ['get', '/v1/companies/:companyId/projects'],
+  ['get', '/v1/projects/:projectId'],
+  ['get', '/health/live'],
+  ['post', '/v1/companies/:companyId/departments'],
+  ['get', '/v1/companies/:companyId/departments'],
+  ['post', '/v1/companies/:companyId/products'],
+  ['get', '/v1/companies/:companyId/products'],
+  ['get', '/v1/products/:productId'],
+  ['post', '/v1/companies/:companyId/applications'],
+  ['get', '/v1/companies/:companyId/applications'],
+  ['get', '/v1/applications/:applicationId'],
+  ['post', '/v1/applications/:applicationId/repositories'],
+  ['post', '/v1/applications/:applicationId/interfaces'],
+  ['post', '/v1/applications/:applicationId/data-assets'],
+  ['post', '/v1/applications/:applicationId/dependencies'],
+  ['get', '/v1/interfaces/:interfaceId'],
+  ['post', '/v1/interfaces/:interfaceId/versions'],
+  ['get', '/v1/interface-versions/:versionId'],
+  ['get', '/v1/companies/:companyId/catalog/search'],
+  ['post', '/v1/companies/:companyId/agents'],
+  ['get', '/v1/companies/:companyId/agents'],
+  ['get', '/v1/agents/:agentId'],
+  ['get', '/v1/companies/:companyId/execution-policy'],
+  ['put', '/v1/companies/:companyId/execution-policy'],
+  ['post', '/v1/companies/:companyId/model-endpoints'],
+  ['get', '/v1/companies/:companyId/model-endpoints'],
+  ['get', '/v1/model-endpoints/:endpointId'],
+  ['patch', '/v1/model-endpoints/:endpointId'],
+  ['post', '/v1/companies/:companyId/worker-pools'],
+  ['get', '/v1/companies/:companyId/worker-pools'],
+  ['get', '/v1/worker-pools/:poolId'],
+  ['post', '/v1/worker-pools/:poolId/revoke'],
+  ['post', '/v1/worker-pools/heartbeat'],
+  ['post', '/v1/worker-pools/jobs/lease'],
+  ['post', '/v1/worker-pools/jobs/:jobId/renew'],
+  ['post', '/v1/worker-pools/jobs/:jobId/result'],
+  ['post', '/v1/worker-pools/jobs/:jobId/fail'],
+  ['post', '/v1/projects/:projectId/tasks'],
+  ['get', '/v1/projects/:projectId/tasks'],
+  ['get', '/v1/tasks/:taskId'],
+  ['post', '/v1/tasks/:taskId/transitions'],
+  ['post', '/v1/tasks/:taskId/runs'],
+  ['get', '/v1/agent-runs/:runId'],
+  ['get', '/v1/agent-runs/:runId/events'],
+  ['post', '/v1/agent-runs/:runId/cancel'],
+  ['post', '/v1/companies/:companyId/connections'],
+  ['get', '/v1/companies/:companyId/connections'],
+  ['post', '/v1/connections/:connectionId/verify'],
+  ['post', '/v1/connections/:connectionId/revoke'],
+  ['put', '/v1/connections/:connectionId/tool-policy'],
+  ['post', '/v1/connections/:connectionId/query'],
+  ['post', '/v1/connections/:connectionId/exports'],
+  ['post', '/v1/companies/:companyId/event-subscriptions'],
+  ['get', '/v1/companies/:companyId/event-subscriptions'],
+  ['post', '/v1/event-subscriptions/:subscriptionId/revoke'],
+  ['get', '/v1/event-subscriptions/:subscriptionId/deliveries'],
+  ['post', '/v1/event-subscriptions/:subscriptionId/redeliveries'],
+  ['post', '/v1/repositories/:repositoryId/verify'],
+  ['post', '/v1/pull-requests/:pullRequestId/refresh'],
+  ['get', '/v1/tasks/:taskId/evidence'],
+  ['get', '/v1/artifacts/:artifactId'],
+  ['post', '/v1/projects/:projectId/design-briefs'],
+  ['get', '/v1/projects/:projectId/design-briefs'],
+  ['get', '/v1/design-briefs/:briefId'],
+  ['post', '/v1/design-briefs/:briefId/concepts'],
+  ['post', '/v1/design-concepts/:conceptId/render'],
+  ['post', '/v1/design-briefs/:briefId/reviews'],
+  ['post', '/v1/companies/:companyId/design-systems'],
+  ['get', '/v1/companies/:companyId/design-systems'],
+  ['get', '/v1/design-systems/:designSystemId'],
+  ['post', '/v1/design-systems/:designSystemId/versions'],
+  ['get', '/v1/projects/:projectId/design-system'],
+  ['put', '/v1/projects/:projectId/design-system'],
+  ['post', '/v1/design-briefs/:briefId/implementation-reviews'],
+  ['get', '/v1/design-implementation-reviews/:reviewId'],
+  ['post', '/v1/design-implementation-reviews/:reviewId/decision'],
+  ['put', '/v1/tenants/:tenantId/members/:userId/design-roles'],
+  ['post', '/webhooks/github/:connectionId'],
+  ['post', '/v1/tenants/:tenantId/invitations'],
+  ['get', '/v1/tenants/:tenantId/invitations'],
+  ['post', '/v1/tenants/:tenantId/invitations/:invitationId/revoke'],
+  ['post', '/v1/invitations/redeem'],
+  ['post', '/v1/access-grants'],
+  ['get', '/v1/applications/:applicationId/access-grants'],
+  ['post', '/v1/access-grants/:grantId/decision'],
+  ['post', '/v1/access-grants/:grantId/revoke'],
+  ['post', '/v1/applications/:applicationId/service-credentials'],
+  ['post', '/v1/service-tokens'],
+  ['get', '/v1/applications/:applicationId/service-credentials'],
+  ['post', '/v1/service-credentials/:credentialId/revoke'],
+  ['post', '/v1/interfaces/:interfaceId/change-proposals'],
+  ['get', '/v1/interfaces/:interfaceId/change-proposals'],
+  ['get', '/v1/change-proposals/:proposalId'],
+  ['post', '/v1/interfaces/:interfaceId/change-simulations'],
+  ['post', '/v1/change-proposals/:proposalId/decision'],
+  ['post', '/v1/companies/:companyId/capability-requests'],
+  ['get', '/v1/companies/:companyId/capability-requests'],
+  ['get', '/v1/capability-requests/:requestId'],
+  ['post', '/v1/capability-requests/:requestId/actions'],
+  ['post', '/v1/capability-requests/:requestId/delivery'],
+  ['post', '/v1/capability-requests/:requestId/verification'],
+  ['post', '/v1/capability-requests/:requestId/escalation'],
+  ['post', '/v1/capability-requests/:requestId/consolidate'],
+  ['post', '/v1/capability-requests/:requestId/schedule'],
+  ['get', '/v1/projects/:projectId/capability-queue'],
+  ['get', '/v1/companies/:companyId/reuse-candidates'],
+  ['post', '/v1/companies/:companyId/reuse-proposals'],
+  ['get', '/v1/companies/:companyId/reuse-proposals'],
+  ['get', '/v1/interface-versions/:versionId/migrations'],
+  ['post', '/v1/interface-versions/:versionId/deprecate'],
+  ['post', '/v1/interface-versions/:versionId/retire'],
+  ['post', '/v1/consumer-migrations/:migrationId/status'],
+  ['get', '/v1/change-proposals/:proposalId/migration-plan'],
+  ['post', '/v1/change-proposals/:proposalId/approve-plan'],
+  ['get', '/.well-known/aicos-service-jwks.json'],
+  ['get', '/v1/tenants/:tenantId/approvals'],
+  ['get', '/v1/tenants/:tenantId/audit-events'],
+  ['get', '/v1/tenants/:tenantId/operations'],
+  ['post', '/v1/companies/:companyId/reconciliation'],
+  ['patch', '/v1/departments/:departmentId'],
+  ['patch', '/v1/agents/:agentId'],
+  ['post', '/v1/companies/:companyId/objectives'],
+  ['get', '/v1/companies/:companyId/objectives'],
+  ['get', '/v1/objectives/:objectiveId'],
+  ['patch', '/v1/objectives/:objectiveId'],
+  ['patch', '/v1/projects/:projectId'],
+  ['patch', '/v1/tasks/:taskId'],
+  ['post', '/v1/tasks/:taskId/dependencies'],
+  ['delete', '/v1/tasks/:taskId/dependencies/:dependsOnTaskId'],
+  ['get', '/v1/projects/:projectId/dashboard'],
+  ['get', '/v1/projects/:projectId/timeline'],
+  ['post', '/v1/projects/:projectId/requirements'],
+  ['get', '/v1/projects/:projectId/requirements'],
+  ['patch', '/v1/requirements/:requirementId'],
+  ['post', '/v1/requirements/:requirementId/links'],
+  ['delete', '/v1/requirements/:requirementId/links/:linkId'],
+  ['get', '/v1/requirements/:requirementId/trace'],
+  ['get', '/v1/tenants/:tenantId/members'],
+  ['post', '/v1/companies/:companyId/knowledge'],
+  ['get', '/v1/companies/:companyId/knowledge/search'],
+  ['get', '/v1/knowledge/:knowledgeId'],
+  ['patch', '/v1/knowledge/:knowledgeId'],
+  ['post', '/v1/knowledge/:knowledgeId/invalidate'],
+  ['get', '/v1/companies/:companyId/knowledge/ingest-failures'],
+  ['post', '/v1/companies/:companyId/asset-relations'],
+  ['get', '/v1/assets/:assetType/:assetId/graph'],
+  ['get', '/v1/companies/:companyId/approval-policies'],
+  ['put', '/v1/companies/:companyId/approval-policies/:action'],
+  ['post', '/v1/companies/:companyId/approval-requests'],
+  ['get', '/v1/companies/:companyId/approval-requests'],
+  ['get', '/v1/approval-requests/:requestId'],
+  ['post', '/v1/approval-requests/:requestId/decisions'],
+  ['post', '/v1/approval-requests/:requestId/execute'],
+  ['get', '/v1/companies/:companyId/reconciliation-schedule'],
+  ['put', '/v1/companies/:companyId/reconciliation-schedule'],
+  ['get', '/v1/companies/:companyId/reconciliation-runs'],
+  ['get', '/v1/companies/:companyId/drift-findings'],
+  ['post', '/v1/drift-findings/:findingId/resolve'],
+  ['patch', '/v1/interfaces/:interfaceId'],
+  ['patch', '/v1/applications/:applicationId'],
+  ['post', '/v1/applications/:applicationId/builds'],
+  ['get', '/v1/applications/:applicationId/builds'],
+  ['post', '/v1/repositories/:repositoryId/sync-builds'],
+  ['post', '/v1/applications/:applicationId/deployments'],
+  ['get', '/v1/applications/:applicationId/deployments'],
+  ['get', '/v1/deployments/:deploymentId'],
+  ['patch', '/v1/deployments/:deploymentId'],
+  ['post', '/v1/deployments/:deploymentId/promote'],
+  ['post', '/v1/deployments/:deploymentId/report'],
+  ['post', '/v1/deployments/:deploymentId/refresh'],
+  ['post', '/v1/deployments/:deploymentId/abandon'],
+  ['get', '/v1/deployments/:deploymentId/trace'],
+  ['post', '/v1/companies/:companyId/signals'],
+  ['get', '/v1/companies/:companyId/signals'],
+  ['get', '/v1/signals/:signalId'],
+  ['patch', '/v1/signals/:signalId'],
+  ['post', '/v1/signals/:signalId/close'],
+  ['post', '/v1/companies/:companyId/signal-sources'],
+  ['get', '/v1/companies/:companyId/signal-sources'],
+  ['post', '/v1/signal-sources/:sourceId/disable'],
+  ['post', '/v1/repositories/:repositoryId/sync-security-alerts'],
+  ['get', '/v1/companies/:companyId/operations-settings'],
+  ['put', '/v1/companies/:companyId/operations-settings'],
+  ['get', '/v1/companies/:companyId/service-ownership'],
+  ['put', '/v1/applications/:applicationId/on-call'],
+  ['post', '/v1/companies/:companyId/policy-attestations'],
+  ['get', '/v1/companies/:companyId/policy-attestations'],
+  ['post', '/v1/tasks/:taskId/change-records'],
+  ['get', '/v1/tasks/:taskId/change-records'],
+  ['get', '/v1/change-records/:changeRecordId'],
+  ['post', '/v1/change-records/:changeRecordId/approve'],
+  ['post', '/v1/change-records/:changeRecordId/implement'],
+  ['post', '/v1/change-records/:changeRecordId/verify'],
+  ['post', '/v1/change-records/:changeRecordId/rollback'],
+  ['post', '/webhooks/signals/:sourceId'],
+  ['post', '/v1/companies/:companyId/blueprints'],
+  ['get', '/v1/blueprints'],
+  ['get', '/v1/blueprints/:blueprintId'],
+  ['post', '/v1/companies/:companyId/blueprints/:blueprintId/versions'],
+  ['get', '/v1/blueprint-versions/:versionId'],
+  ['post', '/v1/companies/:companyId/apply-blueprint'],
+  ['post', '/v1/tasks/:taskId/tracker-link'],
+  ['get', '/v1/tasks/:taskId/tracker-link'],
+  ['patch', '/v1/tracker-links/:linkId'],
+  ['post', '/v1/tracker-links/:linkId/sync'],
+  ['get', '/v1/tracker-links/:linkId/conflicts'],
+  ['post', '/v1/tracker-conflicts/:conflictId/resolve'],
+  ['put', '/v1/companies/:companyId/secrets/:name'],
+  ['get', '/v1/companies/:companyId/secrets'],
+  ['delete', '/v1/companies/:companyId/secrets/:name'],
+] as const;
+
+const tenantPost = (
+  path: Record<string, z.ZodType>,
+  body: z.ZodType | null,
+  schema: z.ZodType,
+  status: '200' | '201' = '200',
+) =>
+  op({
+    requestParams: { path: z.object(path), header: tenantHeader },
+    ...(body ? { requestBody: json(body) } : {}),
+    responses: {
+      [status]: { description: 'OK', ...json(schema) },
+      ...errors,
+      '409': problem('Conflict'),
+    },
+  });
+/** Catalog operations share one shape: X-Tenant-Id, optional idempotency, standard errors. */
+const tenantGet = (path: Record<string, z.ZodType>, schema: z.ZodType, query?: z.ZodObject) =>
+  op({
+    requestParams: { path: z.object(path), header: tenantHeader, ...(query ? { query } : {}) },
+    responses: { '200': { description: 'OK', ...json(schema) }, ...errors },
+  });
+const tenantCreate = (path: Record<string, z.ZodType>, body: z.ZodType, schema: z.ZodType) =>
+  op({
+    requestParams: { path: z.object(path), header: tenantHeader.extend(idempotencyHeader.shape) },
+    requestBody: json(body),
+    responses: {
+      '201': { description: 'Created', ...json(schema) },
+      ...errors,
+      '409': problem('Conflicts with an existing record'),
+      '422': problem('Idempotency key reused with different body'),
+    },
+  });
+
+/** Optimistic update of a versioned record: If-Match required (428), stale version 412. */
+const tenantPatch = (path: Record<string, z.ZodType>, body: z.ZodType, schema: z.ZodType) =>
+  op({
+    requestParams: {
+      path: z.object(path),
+      header: tenantHeader.extend({ 'if-match': z.string() }),
+    },
+    requestBody: json(body),
+    responses: {
+      '200': { description: 'Updated', headers: etag, ...json(schema) },
+      ...errors,
+      '409': problem('Conflict (cycle, terminal state or illegal transition)'),
+      '412': problem('Stale version'),
+      '428': problem('If-Match required'),
+    },
+  });
+
+/** A versioned state change with no body fields beyond the optional body: If-Match required. */
+const tenantIfMatch = (
+  path: Record<string, z.ZodType>,
+  body: z.ZodType | null,
+  schema: z.ZodType,
+) =>
+  op({
+    requestParams: {
+      path: z.object(path),
+      header: tenantHeader.extend({ 'if-match': z.string() }),
+    },
+    ...(body ? { requestBody: json(body) } : {}),
+    responses: {
+      '200': { description: 'Updated', headers: etag, ...json(schema) },
+      ...errors,
+      '409': problem('Conflict (terminal state or wrong kind)'),
+      '412': problem('Stale version'),
+      '428': problem('If-Match required'),
+    },
+  });
+
+const op = (o: ZodOpenApiOperationObject) => ({ security: [{ bearer: [] }], ...o });
+
+export function buildOpenApi(): OpenApiDocument {
+  return createDocument({
+    openapi: '3.1.0',
+    info: { title: 'AI Company OS Control Plane', version: '1.0.0' },
+    components: {
+      securitySchemes: { bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
+    },
+    paths: {
+      '/v1/me': {
+        get: op({
+          responses: { '200': { description: 'Caller', ...json(Me) }, '401': errors['401'] },
+        }),
+      },
+      '/v1/tenants': {
+        post: op({
+          requestParams: { header: idempotencyHeader },
+          requestBody: json(TenantCreate),
+          responses: {
+            '201': { description: 'Created', ...json(Tenant) },
+            ...errors,
+            '409': problem('Slug already used'),
+            '422': problem('Idempotency key reused with different body'),
+            '429': problem('Rate limited'),
+          },
+        }),
+      },
+      '/v1/tenants/{tenantId}': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }) },
+          responses: { '200': { description: 'Tenant', ...json(Tenant) }, ...errors },
+        }),
+      },
+      '/v1/tenants/{tenantId}/companies': {
+        post: op({
+          requestParams: { path: z.object({ tenantId: Uuid }), header: idempotencyHeader },
+          requestBody: json(CompanyCreate),
+          responses: {
+            '201': { description: 'Created', headers: etag, ...json(Company) },
+            ...errors,
+            '409': problem('Slug already used in tenant'),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }), query: ListQuery },
+          responses: { '200': { description: 'Page', ...json(CompanyPage) }, ...errors },
+        }),
+      },
+      '/v1/companies/{companyId}': {
+        get: op({
+          requestParams: { path: z.object({ companyId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'Company', headers: etag, ...json(Company) },
+            ...errors,
+          },
+        }),
+        patch: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(CompanyUpdate),
+          responses: {
+            '200': { description: 'Updated', headers: etag, ...json(Company) },
+            ...errors,
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/projects': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(ProjectCreate),
+          responses: {
+            '201': { description: 'Created', headers: etag, ...json(Project) },
+            ...errors,
+            '409': problem('Slug already used in company'),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+        get: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader,
+            query: ListQuery,
+          },
+          responses: { '200': { description: 'Page', ...json(ProjectPage) }, ...errors },
+        }),
+      },
+      '/v1/projects/{projectId}': {
+        get: op({
+          requestParams: { path: z.object({ projectId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'Project', headers: etag, ...json(Project) },
+            ...errors,
+          },
+        }),
+        patch: tenantPatch({ projectId: Uuid }, ProjectUpdate, Project),
+      },
+      '/v1/companies/{companyId}/objectives': {
+        post: tenantCreate({ companyId: Uuid }, ObjectiveCreate, Objective),
+        get: tenantGet({ companyId: Uuid }, ObjectiveList),
+      },
+      '/v1/objectives/{objectiveId}': {
+        get: tenantGet({ objectiveId: Uuid }, ObjectiveDetail),
+        patch: tenantPatch({ objectiveId: Uuid }, ObjectiveUpdate, Objective),
+      },
+      '/v1/projects/{projectId}/dashboard': {
+        get: tenantGet({ projectId: Uuid }, ProjectDashboard),
+      },
+      '/v1/projects/{projectId}/timeline': {
+        get: tenantGet({ projectId: Uuid }, TimelinePage, ListQuery),
+      },
+      '/v1/projects/{projectId}/requirements': {
+        post: tenantCreate({ projectId: Uuid }, RequirementCreate, Requirement),
+        get: tenantGet({ projectId: Uuid }, RequirementList),
+      },
+      '/v1/requirements/{requirementId}': {
+        patch: tenantPatch({ requirementId: Uuid }, RequirementUpdate, Requirement),
+      },
+      '/v1/requirements/{requirementId}/links': {
+        post: tenantCreate({ requirementId: Uuid }, RequirementLinkCreate, RequirementLink),
+      },
+      '/v1/requirements/{requirementId}/links/{linkId}': {
+        delete: op({
+          requestParams: {
+            path: z.object({ requirementId: Uuid, linkId: Uuid }),
+            header: tenantHeader,
+          },
+          responses: { '204': { description: 'Removed' }, ...errors },
+        }),
+      },
+      '/v1/requirements/{requirementId}/trace': {
+        get: tenantGet({ requirementId: Uuid }, RequirementTrace),
+      },
+      '/v1/companies/{companyId}/knowledge': {
+        post: tenantCreate({ companyId: Uuid }, KnowledgeCreate, KnowledgeItem),
+      },
+      '/v1/companies/{companyId}/knowledge/search': {
+        get: tenantGet({ companyId: Uuid }, KnowledgeSearchResult, KnowledgeSearchQuery),
+      },
+      '/v1/knowledge/{knowledgeId}': {
+        get: op({
+          requestParams: { path: z.object({ knowledgeId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'Knowledge item', headers: etag, ...json(KnowledgeItem) },
+            ...errors,
+          },
+        }),
+        patch: tenantPatch({ knowledgeId: Uuid }, KnowledgeUpdate, KnowledgeItem),
+      },
+      '/v1/knowledge/{knowledgeId}/invalidate': {
+        post: op({
+          requestParams: {
+            path: z.object({ knowledgeId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(KnowledgeInvalidate),
+          responses: {
+            '200': { description: 'Invalidated', headers: etag, ...json(KnowledgeItem) },
+            ...errors,
+            '409': problem('Already invalidated or superseded'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/knowledge/ingest-failures': {
+        get: tenantGet(
+          { companyId: Uuid },
+          KnowledgeIngestFailureList,
+          KnowledgeIngestFailureQuery,
+        ),
+      },
+      '/v1/companies/{companyId}/asset-relations': {
+        post: tenantCreate({ companyId: Uuid }, AssetRelationCreate, AssetRelation),
+      },
+      '/v1/assets/{assetType}/{assetId}/graph': {
+        get: tenantGet({ assetType: AssetType, assetId: Uuid }, AssetGraph, AssetGraphQuery),
+      },
+      '/v1/departments/{departmentId}': {
+        patch: tenantPatch({ departmentId: Uuid }, DepartmentUpdate, Department),
+      },
+      '/v1/companies/{companyId}/departments': {
+        post: tenantCreate({ companyId: Uuid }, DepartmentCreate, Department),
+        get: tenantGet({ companyId: Uuid }, DepartmentList),
+      },
+      '/v1/companies/{companyId}/products': {
+        post: tenantCreate({ companyId: Uuid }, ProductCreate, Product),
+        get: tenantGet({ companyId: Uuid }, ProductPage, ListQuery),
+      },
+      '/v1/products/{productId}': { get: tenantGet({ productId: Uuid }, Product) },
+      '/v1/companies/{companyId}/applications': {
+        post: tenantCreate({ companyId: Uuid }, ApplicationCreate, Application),
+        get: tenantGet({ companyId: Uuid }, ApplicationPage, ListQuery),
+      },
+      '/v1/applications/{applicationId}': {
+        get: tenantGet({ applicationId: Uuid }, ApplicationDetail),
+        patch: tenantPatch({ applicationId: Uuid }, ApplicationUpdate, Application),
+      },
+      '/v1/applications/{applicationId}/repositories': {
+        post: tenantCreate({ applicationId: Uuid }, RepositoryRegister, Repository),
+      },
+      '/v1/applications/{applicationId}/interfaces': {
+        post: tenantCreate({ applicationId: Uuid }, InterfaceCreate, Interface),
+      },
+      '/v1/applications/{applicationId}/data-assets': {
+        post: tenantCreate({ applicationId: Uuid }, DataAssetCreate, DataAsset),
+      },
+      '/v1/applications/{applicationId}/dependencies': {
+        post: tenantCreate({ applicationId: Uuid }, DependencyDeclare, DependencyEdge),
+      },
+      '/v1/interfaces/{interfaceId}': {
+        get: tenantGet({ interfaceId: Uuid }, InterfaceDetail),
+        // Interfaces are not versioned rows: no If-Match. Only the source location changes.
+        patch: op({
+          requestParams: { path: z.object({ interfaceId: Uuid }), header: tenantHeader },
+          requestBody: json(InterfaceSourceUpdate),
+          responses: { '200': { description: 'Updated', ...json(Interface) }, ...errors },
+        }),
+      },
+      '/v1/interfaces/{interfaceId}/versions': {
+        post: tenantCreate({ interfaceId: Uuid }, InterfaceVersionPublish, InterfaceVersion),
+      },
+      '/v1/interface-versions/{versionId}': {
+        get: tenantGet({ versionId: Uuid }, InterfaceVersionDetail),
+      },
+      '/v1/companies/{companyId}/catalog/search': {
+        get: tenantGet(
+          { companyId: Uuid },
+          CatalogSearchResult,
+          z.object({ q: z.string().min(2).max(100) }),
+        ),
+      },
+      '/v1/companies/{companyId}/agents': {
+        post: tenantCreate({ companyId: Uuid }, AgentCreate, Agent),
+        get: tenantGet({ companyId: Uuid }, AgentList),
+      },
+      '/v1/agents/{agentId}': {
+        get: tenantGet({ agentId: Uuid }, Agent),
+        patch: tenantPatch({ agentId: Uuid }, AgentUpdate, Agent),
+      },
+      '/v1/companies/{companyId}/model-endpoints': {
+        post: tenantCreate({ companyId: Uuid }, ModelEndpointCreate, ModelEndpoint),
+        get: tenantGet({ companyId: Uuid }, ModelEndpointList),
+      },
+      '/v1/model-endpoints/{endpointId}': {
+        get: tenantGet({ endpointId: Uuid }, ModelEndpoint),
+        patch: tenantPatch({ endpointId: Uuid }, ModelEndpointUpdate, ModelEndpoint),
+      },
+      '/v1/companies/{companyId}/worker-pools': {
+        post: tenantCreate({ companyId: Uuid }, WorkerPoolCreate, WorkerPoolIssued),
+        get: tenantGet({ companyId: Uuid }, WorkerPoolList),
+      },
+      '/v1/worker-pools/{poolId}': { get: tenantGet({ poolId: Uuid }, WorkerPool) },
+      '/v1/worker-pools/{poolId}/revoke': {
+        post: tenantPost({ poolId: Uuid }, null, WorkerPool),
+      },
+      '/v1/worker-pools/heartbeat': {
+        post: {
+          // Authenticated only by the pool token (Authorization: Bearer <pool token>).
+          security: [{ bearer: [] }],
+          requestBody: json(WorkerPoolHeartbeat),
+          responses: {
+            '200': { description: 'Recorded', ...json(WorkerPoolHeartbeatResult) },
+            '400': errors['400'],
+            '401': errors['401'],
+          },
+        },
+      },
+      '/v1/worker-pools/jobs/lease': {
+        post: {
+          // Pool token only. Long-polls up to waitSeconds (default 20) for the pool's next job.
+          security: [{ bearer: [] }],
+          requestBody: json(WorkerPoolLease),
+          responses: {
+            '200': {
+              description: 'A job leased for 60 seconds (renewable)',
+              ...json(WorkerPoolJob),
+            },
+            '204': { description: 'No job for this pool within the wait' },
+            '400': errors['400'],
+            '401': errors['401'],
+            '409': problem('Worker pools are disabled on this deployment'),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/worker-pools/jobs/{jobId}/renew': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ jobId: Uuid }) },
+          requestBody: json(WorkerPoolJobRenew),
+          responses: {
+            '200': { description: 'Lease extended', ...json(WorkerPoolJobRenewed) },
+            '400': errors['400'],
+            '401': errors['401'],
+            '404': errors['404'],
+            '409': problem('Cancelled, already answered, or the lease was lost or expired'),
+            '413': problem('Result larger than 1 MB'),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/worker-pools/jobs/{jobId}/result': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ jobId: Uuid }) },
+          requestBody: json(WorkerPoolJobResult),
+          responses: {
+            '204': { description: 'Result accepted (re-validated by the platform)' },
+            '400': errors['400'],
+            '401': errors['401'],
+            '404': errors['404'],
+            '409': problem('Cancelled, already answered, or the lease was lost or expired'),
+            '413': problem('Result larger than 1 MB'),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/worker-pools/jobs/{jobId}/fail': {
+        post: {
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ jobId: Uuid }) },
+          requestBody: json(WorkerPoolJobFailure),
+          responses: {
+            '204': { description: 'Failure recorded' },
+            '400': errors['400'],
+            '401': errors['401'],
+            '404': errors['404'],
+            '409': problem('Cancelled, already answered, or the lease was lost or expired'),
+            '413': problem('Result larger than 1 MB'),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
+      '/v1/companies/{companyId}/execution-policy': {
+        get: tenantGet({ companyId: Uuid }, ExecutionPolicy),
+        put: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(ExecutionPolicyUpdate),
+          responses: {
+            '200': { description: 'Saved', ...json(ExecutionPolicy) },
+            ...errors,
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/projects/{projectId}/tasks': {
+        post: tenantCreate({ projectId: Uuid }, TaskCreate, Task),
+        get: tenantGet({ projectId: Uuid }, TaskPage, ListQuery),
+      },
+      '/v1/tasks/{taskId}': {
+        get: tenantGet({ taskId: Uuid }, TaskDetail),
+        patch: tenantPatch({ taskId: Uuid }, TaskUpdate, Task),
+      },
+      '/v1/tasks/{taskId}/dependencies': {
+        post: tenantCreate({ taskId: Uuid }, TaskDependencyCreate, TaskDependency),
+      },
+      '/v1/tasks/{taskId}/dependencies/{dependsOnTaskId}': {
+        delete: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid, dependsOnTaskId: Uuid }),
+            header: tenantHeader,
+          },
+          responses: { '204': { description: 'Removed' }, ...errors },
+        }),
+      },
+      '/v1/tasks/{taskId}/transitions': {
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(TaskTransitionRequest),
+          responses: {
+            '200': { description: 'Transitioned', ...json(TaskTransitionResult) },
+            ...errors,
+            '409': problem('Transition not allowed or blocked by an unaccepted dependency'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/tasks/{taskId}/runs': {
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(RunStart),
+          responses: {
+            '202': { description: 'Run queued and dispatched', ...json(AgentRun) },
+            ...errors,
+            '409': problem('Task not ready, run in progress, agent inactive or route not allowed'),
+            '503': problem('Execution service unavailable; run not started'),
+          },
+        }),
+      },
+      '/v1/agent-runs/{runId}': { get: tenantGet({ runId: Uuid }, AgentRun) },
+      '/v1/agent-runs/{runId}/events': {
+        get: tenantGet(
+          { runId: Uuid },
+          RunEventList,
+          z.object({ after: z.number().int().optional() }),
+        ),
+      },
+      '/v1/agent-runs/{runId}/cancel': {
+        post: op({
+          requestParams: { path: z.object({ runId: Uuid }), header: tenantHeader },
+          responses: {
+            '202': { description: 'Cancellation requested', ...json(AgentRun) },
+            ...errors,
+            '409': problem('Run already ended'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/connections': {
+        post: tenantCreate({ companyId: Uuid }, ConnectionCreate, Connection),
+        get: tenantGet({ companyId: Uuid }, ConnectionList),
+      },
+      '/v1/connections/{connectionId}/verify': {
+        post: tenantPost({ connectionId: Uuid }, null, Connection),
+      },
+      '/v1/companies/{companyId}/secrets': {
+        get: tenantGet({ companyId: Uuid }, TenantSecretList),
+      },
+      '/v1/companies/{companyId}/secrets/{name}': {
+        // Write-only (ADR-0047): sets or replaces the value; no response carries it. Creating
+        // takes no If-Match; replacing (or setting a revoked name again) requires it.
+        put: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid, name: TenantSecretName }),
+            header: tenantHeader.extend({ 'if-match': z.string().optional() }),
+          },
+          requestBody: json(TenantSecretPut),
+          responses: {
+            '200': { description: 'Replaced', headers: etag, ...json(TenantSecret) },
+            '201': { description: 'Created', headers: etag, ...json(TenantSecret) },
+            ...errors,
+            '409': problem('Conflict (created concurrently)'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required to replace an existing secret'),
+            '503': problem('The secret store is not configured on this deployment'),
+          },
+        }),
+        // Revokes: the value is destroyed, the name stays as a tombstone and references fail.
+        delete: tenantIfMatch({ companyId: Uuid, name: TenantSecretName }, null, TenantSecret),
+      },
+      '/v1/connections/{connectionId}/revoke': {
+        post: tenantIfMatch({ connectionId: Uuid }, null, Connection),
+      },
+      '/v1/connections/{connectionId}/tool-policy': {
+        put: tenantIfMatch({ connectionId: Uuid }, ConnectionToolPolicy, Connection),
+      },
+      '/v1/connections/{connectionId}/query': {
+        post: tenantPost({ connectionId: Uuid }, ConnectionQuery, ConnectionQueryResult),
+      },
+      '/v1/connections/{connectionId}/exports': {
+        post: tenantCreate({ connectionId: Uuid }, DataExportRequest, ApprovalRequest),
+      },
+      '/v1/companies/{companyId}/event-subscriptions': {
+        post: tenantCreate({ companyId: Uuid }, EventSubscriptionCreate, EventSubscription),
+        get: tenantGet({ companyId: Uuid }, EventSubscriptionList),
+      },
+      '/v1/event-subscriptions/{subscriptionId}/revoke': {
+        post: tenantIfMatch({ subscriptionId: Uuid }, null, EventSubscription),
+      },
+      '/v1/event-subscriptions/{subscriptionId}/deliveries': {
+        get: tenantGet({ subscriptionId: Uuid }, EventDeliveryList),
+      },
+      '/v1/event-subscriptions/{subscriptionId}/redeliveries': {
+        // Owner/admin. 409 unless the event's latest round to this subscription dead-lettered.
+        post: tenantCreate({ subscriptionId: Uuid }, EventRedeliveryCreate, EventRedelivery),
+      },
+      '/v1/repositories/{repositoryId}/verify': {
+        post: tenantPost({ repositoryId: Uuid }, RepositoryVerify, Repository),
+      },
+      '/v1/pull-requests/{pullRequestId}/refresh': {
+        post: tenantPost({ pullRequestId: Uuid }, null, PullRequest),
+      },
+      '/v1/tasks/{taskId}/evidence': { get: tenantGet({ taskId: Uuid }, TaskEvidence) },
+      '/v1/artifacts/{artifactId}': {
+        get: op({
+          requestParams: { path: z.object({ artifactId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': {
+              description: 'Artifact bytes (image/png or text/plain; HTML is served as text)',
+              content: {
+                'image/png': { schema: { type: 'string', format: 'binary' } },
+                'text/plain': { schema: { type: 'string' } },
+              },
+            },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/projects/{projectId}/design-briefs': {
+        post: tenantCreate({ projectId: Uuid }, DesignBriefCreate, DesignBrief),
+        get: tenantGet({ projectId: Uuid }, DesignBriefList),
+      },
+      '/v1/design-briefs/{briefId}': { get: tenantGet({ briefId: Uuid }, DesignBriefDetail) },
+      '/v1/design-briefs/{briefId}/concepts': {
+        post: tenantPost({ briefId: Uuid }, DesignConceptSubmit, DesignConcept, '201'),
+      },
+      '/v1/design-concepts/{conceptId}/render': {
+        post: tenantPost({ conceptId: Uuid }, null, DesignConcept),
+      },
+      '/v1/design-briefs/{briefId}/reviews': {
+        post: op({
+          requestParams: {
+            path: z.object({ briefId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(DesignReviewCreate),
+          responses: {
+            '201': { description: 'Review recorded', ...json(DesignReview) },
+            ...errors,
+            '409': problem('Approval rules not met (DES-004/007)'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/design-systems': {
+        post: tenantCreate({ companyId: Uuid }, DesignSystemCreate, DesignSystem),
+        get: tenantGet({ companyId: Uuid }, DesignSystemList),
+      },
+      '/v1/design-systems/{designSystemId}': {
+        get: tenantGet({ designSystemId: Uuid }, DesignSystemDetail),
+      },
+      '/v1/design-systems/{designSystemId}/versions': {
+        post: tenantCreate(
+          { designSystemId: Uuid },
+          DesignSystemVersionCreate,
+          DesignSystemVersion,
+        ),
+      },
+      '/v1/projects/{projectId}/design-system': {
+        get: tenantGet({ projectId: Uuid }, ProjectDesignSystem),
+        put: op({
+          requestParams: {
+            path: z.object({ projectId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(ProjectDesignSystemUpdate),
+          responses: {
+            '200': { description: 'Adopted version', headers: etag, ...json(ProjectDesignSystem) },
+            ...errors,
+            '412': problem('Stale version ("0" while no design system is adopted)'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/design-briefs/{briefId}/implementation-reviews': {
+        post: tenantCreate({ briefId: Uuid }, DesignImplReviewCreate, DesignImplReview),
+      },
+      '/v1/design-implementation-reviews/{reviewId}': {
+        get: tenantGet({ reviewId: Uuid }, DesignImplReview),
+      },
+      '/v1/design-implementation-reviews/{reviewId}/decision': {
+        post: tenantIfMatch({ reviewId: Uuid }, DesignImplReviewDecision, DesignImplReview),
+      },
+      '/v1/tenants/{tenantId}/members/{userId}/design-roles': {
+        put: op({
+          requestParams: { path: z.object({ tenantId: Uuid, userId: Uuid }) },
+          requestBody: json(MemberDesignRolesUpdate),
+          responses: {
+            '200': { description: 'The member with their design roles', ...json(Member) },
+            ...errors,
+          },
+        }),
+      },
+      '/webhooks/github/{connectionId}': {
+        post: {
+          security: [],
+          description:
+            'GitHub webhook intake. Authenticated by X-Hub-Signature-256 over the raw body.',
+          requestParams: {
+            path: z.object({ connectionId: Uuid }),
+            header: z.object({
+              'x-hub-signature-256': z.string(),
+              'x-github-delivery': z.string(),
+              'x-github-event': z.string(),
+            }),
+          },
+          responses: {
+            '202': {
+              description: 'Recorded or duplicate',
+              ...json(z.object({ status: z.enum(['recorded', 'duplicate']) })),
+            },
+            '401': problem('Invalid signature or unknown connection'),
+          },
+        },
+      },
+      '/v1/tenants/{tenantId}/members': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }) },
+          responses: { '200': { description: 'Members', ...json(MemberList) }, ...errors },
+        }),
+      },
+      '/v1/tenants/{tenantId}/invitations': {
+        post: op({
+          requestParams: { path: z.object({ tenantId: Uuid }) },
+          requestBody: json(InvitationCreate),
+          responses: {
+            '201': {
+              description: 'Created; the code is shown only now',
+              ...json(InvitationCreated),
+            },
+            ...errors,
+          },
+        }),
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }) },
+          responses: { '200': { description: 'Invitations', ...json(InvitationList) }, ...errors },
+        }),
+      },
+      '/v1/tenants/{tenantId}/invitations/{invitationId}/revoke': {
+        post: op({
+          requestParams: { path: z.object({ tenantId: Uuid, invitationId: Uuid }) },
+          responses: { '200': { description: 'Revoked', ...json(Invitation) }, ...errors },
+        }),
+      },
+      '/v1/invitations/redeem': {
+        post: op({
+          requestBody: json(InvitationRedeem),
+          responses: {
+            '200': { description: 'Joined', ...json(InvitationRedeemed) },
+            ...errors,
+            '429': problem('Too many attempts'),
+          },
+        }),
+      },
+      '/v1/access-grants': { post: tenantCreate({}, AccessGrantRequest, AccessGrant) },
+      '/v1/applications/{applicationId}/access-grants': {
+        get: tenantGet({ applicationId: Uuid }, AccessGrantList),
+      },
+      '/v1/access-grants/{grantId}/decision': {
+        post: tenantPost({ grantId: Uuid }, AccessGrantDecision, AccessGrant),
+      },
+      '/v1/access-grants/{grantId}/revoke': {
+        post: tenantPost({ grantId: Uuid }, Escalation, AccessGrant),
+      },
+      '/v1/applications/{applicationId}/service-credentials': {
+        post: tenantPost(
+          { applicationId: Uuid },
+          ServiceCredentialCreate,
+          ServiceCredentialIssued,
+          '201',
+        ),
+        get: tenantGet({ applicationId: Uuid }, ServiceCredentialList),
+      },
+      '/v1/service-credentials/{credentialId}/revoke': {
+        post: tenantPost({ credentialId: Uuid }, null, ServiceCredential),
+      },
+      '/v1/service-tokens': {
+        post: {
+          security: [],
+          requestBody: json(ServiceTokenRequest),
+          responses: {
+            '200': { description: 'Token', ...json(ServiceToken) },
+            '400': errors['400'],
+            '401': errors['401'],
+            '403': errors['403'],
+          },
+        },
+      },
+      '/v1/interfaces/{interfaceId}/change-proposals': {
+        post: tenantCreate({ interfaceId: Uuid }, ChangeProposalCreate, ChangeProposal),
+        get: tenantGet({ interfaceId: Uuid }, ChangeProposalList),
+      },
+      '/v1/change-proposals/{proposalId}': { get: tenantGet({ proposalId: Uuid }, ChangeProposal) },
+      // Read-only: computes the impact report of a candidate and records nothing (LIF-011).
+      '/v1/interfaces/{interfaceId}/change-simulations': {
+        post: tenantPost({ interfaceId: Uuid }, ChangeSimulationRequest, ChangeSimulation),
+      },
+      '/v1/change-proposals/{proposalId}/decision': {
+        post: tenantPost({ proposalId: Uuid }, ChangeProposalDecision, ChangeProposal),
+      },
+      '/v1/companies/{companyId}/capability-requests': {
+        post: tenantCreate({ companyId: Uuid }, CapabilityRequestCreate, CapabilityRequest),
+        get: tenantGet({ companyId: Uuid }, CapabilityRequestList),
+      },
+      '/v1/capability-requests/{requestId}': {
+        get: tenantGet({ requestId: Uuid }, CapabilityRequest),
+      },
+      '/v1/capability-requests/{requestId}/actions': {
+        post: tenantPost({ requestId: Uuid }, CapabilityAction, CapabilityRequest),
+      },
+      '/v1/capability-requests/{requestId}/delivery': {
+        post: tenantPost({ requestId: Uuid }, ProviderDelivery, CapabilityRequest),
+      },
+      '/v1/capability-requests/{requestId}/verification': {
+        post: tenantPost({ requestId: Uuid }, ConsumerVerification, CapabilityRequest),
+      },
+      '/v1/capability-requests/{requestId}/escalation': {
+        post: tenantPost({ requestId: Uuid }, Escalation, CapabilityRequest),
+      },
+      '/v1/capability-requests/{requestId}/consolidate': {
+        post: tenantIfMatch({ requestId: Uuid }, CapabilityConsolidate, CapabilityRequest),
+      },
+      '/v1/capability-requests/{requestId}/schedule': {
+        post: tenantIfMatch({ requestId: Uuid }, CapabilitySchedule, CapabilityRequest),
+      },
+      '/v1/projects/{projectId}/capability-queue': {
+        get: tenantGet({ projectId: Uuid }, CapabilityQueue),
+      },
+      '/v1/companies/{companyId}/reuse-candidates': {
+        get: tenantGet({ companyId: Uuid }, ReuseCandidateList),
+      },
+      '/v1/companies/{companyId}/reuse-proposals': {
+        post: tenantCreate({ companyId: Uuid }, ReuseProposalCreate, ReuseProposal),
+        get: tenantGet({ companyId: Uuid }, ReuseProposalList),
+      },
+      '/v1/interface-versions/{versionId}/migrations': {
+        get: tenantGet({ versionId: Uuid }, VersionDeprecation),
+      },
+      '/v1/interface-versions/{versionId}/deprecate': {
+        post: tenantIfMatch({ versionId: Uuid }, InterfaceVersionDeprecate, VersionDeprecation),
+      },
+      '/v1/interface-versions/{versionId}/retire': {
+        post: tenantIfMatch({ versionId: Uuid }, InterfaceVersionRetire, VersionDeprecation),
+      },
+      '/v1/consumer-migrations/{migrationId}/status': {
+        post: tenantIfMatch({ migrationId: Uuid }, ConsumerMigrationUpdate, VersionDeprecation),
+      },
+      '/v1/change-proposals/{proposalId}/migration-plan': {
+        get: tenantGet({ proposalId: Uuid }, MigrationPlan),
+      },
+      '/v1/change-proposals/{proposalId}/approve-plan': {
+        post: tenantIfMatch({ proposalId: Uuid }, MigrationPlanApprove, MigrationPlan),
+      },
+      '/.well-known/aicos-service-jwks.json': {
+        get: {
+          security: [],
+          responses: {
+            '200': {
+              description: 'Service token verification keys',
+              ...json(z.object({ keys: z.array(z.record(z.string(), z.unknown())) })),
+            },
+          },
+        },
+      },
+      '/v1/tenants/{tenantId}/approvals': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }) },
+          responses: {
+            '200': { description: 'Pending decisions', ...json(ApprovalList) },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tenants/{tenantId}/audit-events': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }), query: ListQuery },
+          responses: {
+            '200': { description: 'Audit trail, newest first', ...json(AuditEventPage) },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tenants/{tenantId}/operations': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }) },
+          responses: {
+            '200': { description: 'Operations summary', ...json(OperationsSummary) },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/approval-policies': {
+        get: tenantGet({ companyId: Uuid }, ApprovalPolicyList),
+      },
+      '/v1/companies/{companyId}/approval-policies/{action}': {
+        put: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid, action: z.string() }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(ApprovalPolicyUpdate),
+          responses: {
+            '200': { description: 'Stored policy', headers: etag, ...json(ApprovalPolicy) },
+            ...errors,
+            '412': problem('Stale version ("0" while the default applies)'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/approval-requests': {
+        post: tenantCreate({ companyId: Uuid }, ApprovalRequestCreate, ApprovalRequest),
+        get: tenantGet({ companyId: Uuid }, ApprovalRequestList, ApprovalRequestQuery),
+      },
+      '/v1/approval-requests/{requestId}': {
+        get: tenantGet({ requestId: Uuid }, ApprovalRequest),
+      },
+      '/v1/approval-requests/{requestId}/decisions': {
+        post: op({
+          requestParams: {
+            path: z.object({ requestId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(ApprovalDecisionCreate),
+          responses: {
+            '200': { description: 'Decision recorded', headers: etag, ...json(ApprovalRequest) },
+            ...errors,
+            '409': problem('Not pending, expired, or already decided by you'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/approval-requests/{requestId}/execute': {
+        post: op({
+          requestParams: {
+            path: z.object({ requestId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          responses: {
+            '200': {
+              description: 'Executed (or already executed)',
+              headers: etag,
+              ...json(ApprovalRequest),
+            },
+            ...errors,
+            '409': problem(
+              'Not approved, expired, policy changed, target changed or provider refused',
+            ),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/reconciliation': {
+        post: tenantPost({ companyId: Uuid }, null, ReconciliationResult),
+      },
+      '/v1/companies/{companyId}/reconciliation-schedule': {
+        get: tenantGet({ companyId: Uuid }, ReconciliationSchedule),
+        put: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(ReconciliationScheduleUpdate),
+          responses: {
+            '200': {
+              description: 'Stored schedule',
+              headers: etag,
+              ...json(ReconciliationSchedule),
+            },
+            ...errors,
+            '412': problem('Stale version ("0" while no schedule is stored)'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/reconciliation-runs': {
+        get: tenantGet({ companyId: Uuid }, ReconciliationRunList),
+      },
+      '/v1/companies/{companyId}/drift-findings': {
+        get: tenantGet({ companyId: Uuid }, DriftFindingList, DriftFindingQuery),
+      },
+      '/v1/drift-findings/{findingId}/resolve': {
+        post: tenantIfMatch({ findingId: Uuid }, DriftFindingResolve, DriftFinding),
+      },
+      '/v1/applications/{applicationId}/builds': {
+        post: {
+          ...tenantCreate({ applicationId: Uuid }, BuildCreate, Build),
+          description:
+            'A member with catalog.write, or the application itself with a build token ' +
+            '(service token, audience builds:<applicationId>, scope builds.write).',
+        },
+        get: tenantGet({ applicationId: Uuid }, BuildList),
+      },
+      '/v1/repositories/{repositoryId}/sync-builds': {
+        post: op({
+          requestParams: { path: z.object({ repositoryId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': {
+              description: 'Workflow runs GitHub reported for recent pull request heads',
+              ...json(BuildSyncResult),
+            },
+            ...errors,
+            '409': problem('Local git repository or no active GitHub connection'),
+            '503': problem('GitHub unavailable'),
+          },
+        }),
+      },
+      '/v1/applications/{applicationId}/deployments': {
+        post: tenantCreate({ applicationId: Uuid }, DeploymentCreate, Deployment),
+        get: tenantGet({ applicationId: Uuid }, DeploymentList, DeploymentQuery),
+      },
+      '/v1/deployments/{deploymentId}': {
+        get: op({
+          requestParams: { path: z.object({ deploymentId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'OK', headers: etag, ...json(Deployment) },
+            ...errors,
+          },
+        }),
+        patch: tenantPatch({ deploymentId: Uuid }, DeploymentUpdate, Deployment),
+      },
+      '/v1/deployments/{deploymentId}/promote': {
+        post: op({
+          requestParams: {
+            path: z.object({ deploymentId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          responses: {
+            '200': {
+              description: 'Promoted (in progress or failed)',
+              headers: etag,
+              ...json(Deployment),
+            },
+            ...errors,
+            '409': problem(
+              'Not requested, no approved deployment.promote for a gated environment, approval no longer matches, or provider refused',
+            ),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+            '503': problem('Provider unavailable'),
+          },
+        }),
+      },
+      '/v1/deployments/{deploymentId}/report': {
+        post: {
+          ...tenantIfMatch({ deploymentId: Uuid }, DeploymentReport, Deployment),
+          description:
+            'A member with catalog.write, or the deployed application itself with a build token ' +
+            '(scope deployments.report): provider none, non-production, its own environment only.',
+        },
+      },
+      '/v1/deployments/{deploymentId}/abandon': {
+        post: tenantIfMatch({ deploymentId: Uuid }, DeploymentAbandon, Deployment),
+      },
+      '/v1/deployments/{deploymentId}/refresh': {
+        post: tenantPost({ deploymentId: Uuid }, null, Deployment),
+      },
+      '/v1/deployments/{deploymentId}/trace': {
+        get: tenantGet({ deploymentId: Uuid }, DeploymentTrace),
+      },
+      '/v1/companies/{companyId}/signals': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(SignalCreate),
+          responses: {
+            '201': {
+              description: 'Recorded (task created when at or above the threshold)',
+              ...json(SignalIntake),
+            },
+            '200': {
+              description: 'Duplicate of an earlier signal with this externalId',
+              ...json(SignalIntake),
+            },
+            ...errors,
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+        get: tenantGet({ companyId: Uuid }, SignalList, SignalQuery),
+      },
+      '/v1/signals/{signalId}': {
+        get: op({
+          requestParams: { path: z.object({ signalId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'OK', headers: etag, ...json(SignalDetail) },
+            ...errors,
+          },
+        }),
+        patch: tenantPatch({ signalId: Uuid }, SignalTriage, Signal),
+      },
+      '/v1/signals/{signalId}/close': {
+        post: tenantIfMatch({ signalId: Uuid }, SignalClose, Signal),
+      },
+      '/v1/companies/{companyId}/signal-sources': {
+        post: tenantCreate({ companyId: Uuid }, SignalSourceCreate, SignalSource),
+        get: tenantGet({ companyId: Uuid }, SignalSourceList),
+      },
+      '/v1/signal-sources/{sourceId}/disable': {
+        post: tenantIfMatch({ sourceId: Uuid }, null, SignalSource),
+      },
+      '/v1/repositories/{repositoryId}/sync-security-alerts': {
+        post: op({
+          requestParams: { path: z.object({ repositoryId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': {
+              description:
+                'Recorded read: synced, partial (pagination cut short; nothing closed), not enabled (GitHub 403/404) or failed',
+              ...json(SecurityAlertSyncResult),
+            },
+            ...errors,
+            '409': problem('Not a GitHub repository or no active GitHub connection'),
+            '503': problem('GitHub unavailable (the failure is recorded)'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/operations-settings': {
+        get: op({
+          requestParams: { path: z.object({ companyId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'OK', headers: etag, ...json(OperationsSettings) },
+            ...errors,
+          },
+        }),
+        put: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(OperationsSettingsUpdate),
+          responses: {
+            '200': { description: 'Stored settings', headers: etag, ...json(OperationsSettings) },
+            ...errors,
+            '412': problem('Stale version ("0" while the default applies)'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/service-ownership': {
+        get: tenantGet({ companyId: Uuid }, ServiceOwnershipList),
+      },
+      '/v1/applications/{applicationId}/on-call': {
+        put: op({
+          requestParams: {
+            path: z.object({ applicationId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(OnCallUpdate),
+          responses: {
+            '200': { description: 'Updated', headers: etag, ...json(ServiceOwner) },
+            ...errors,
+            '412': problem('Stale application version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/companies/{companyId}/policy-attestations': {
+        post: tenantCreate({ companyId: Uuid }, PolicyAttestationCreate, PolicyAttestation),
+        get: tenantGet({ companyId: Uuid }, PolicyAttestationList),
+      },
+      '/v1/tasks/{taskId}/change-records': {
+        post: tenantCreate({ taskId: Uuid }, ChangeRecordCreate, ChangeRecord),
+        get: tenantGet({ taskId: Uuid }, ChangeRecordList),
+      },
+      '/v1/change-records/{changeRecordId}': {
+        get: op({
+          requestParams: { path: z.object({ changeRecordId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'OK', headers: etag, ...json(ChangeRecord) },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/change-records/{changeRecordId}/approve': {
+        post: tenantIfMatch({ changeRecordId: Uuid }, null, ChangeRecord),
+      },
+      '/v1/change-records/{changeRecordId}/implement': {
+        post: tenantIfMatch({ changeRecordId: Uuid }, null, ChangeRecord),
+      },
+      '/v1/change-records/{changeRecordId}/verify': {
+        post: tenantIfMatch({ changeRecordId: Uuid }, ChangeRecordVerify, ChangeRecord),
+      },
+      '/v1/change-records/{changeRecordId}/rollback': {
+        post: tenantIfMatch({ changeRecordId: Uuid }, ChangeRecordRollback, ChangeRecord),
+      },
+      '/webhooks/signals/{sourceId}': {
+        post: {
+          security: [],
+          description:
+            'Signed signal intake. X-AICOS-Signature: sha256=<hex HMAC-SHA256(secret, "<X-AICOS-Timestamp>.<raw body>")>; the timestamp must be within 5 minutes. Deduplicated on externalId per source.',
+          requestParams: {
+            path: z.object({ sourceId: Uuid }),
+            header: z.object({ 'x-aicos-signature': z.string(), 'x-aicos-timestamp': z.string() }),
+          },
+          requestBody: json(SignalWebhookBody),
+          responses: {
+            '202': {
+              description: 'Recorded or duplicate',
+              ...json(
+                z.object({
+                  status: z.enum(['recorded', 'duplicate']),
+                  signalId: Uuid,
+                  taskId: Uuid.nullable(),
+                }),
+              ),
+            },
+            '400': problem('Signed body does not match SignalWebhookBody'),
+            '401': problem('Unknown or disabled source, invalid signature or stale timestamp'),
+            '429': problem('Too many deliveries from this client IP'),
+          },
+        },
+      },
+      '/v1/companies/{companyId}/blueprints': {
+        post: tenantCreate({ companyId: Uuid }, BlueprintCreate, Blueprint),
+      },
+      '/v1/blueprints': { get: tenantGet({}, BlueprintList) },
+      '/v1/blueprints/{blueprintId}': { get: tenantGet({ blueprintId: Uuid }, BlueprintDetail) },
+      '/v1/companies/{companyId}/blueprints/{blueprintId}/versions': {
+        post: tenantCreate(
+          { companyId: Uuid, blueprintId: Uuid },
+          BlueprintCapture,
+          BlueprintVersionSummary,
+        ),
+      },
+      '/v1/blueprint-versions/{versionId}': {
+        get: tenantGet({ versionId: Uuid }, BlueprintVersion),
+      },
+      '/v1/companies/{companyId}/apply-blueprint': {
+        post: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(BlueprintApply),
+          responses: {
+            '200': {
+              description:
+                'The plan (dry run, or nothing left to create), or the applied plan: created, already present, kept policies',
+              ...json(BlueprintPlan),
+            },
+            '201': {
+              description: 'Applied; at least one object was created',
+              ...json(BlueprintPlan),
+            },
+            ...errors,
+            '409': problem(
+              'The plan has conflicts (a slug held by another object); nothing applied',
+            ),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
+      },
+      '/v1/tasks/{taskId}/tracker-link': {
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(TrackerLinkCreate),
+          responses: {
+            '201': {
+              description: 'Linked (and the issue created when asked)',
+              ...json(TrackerLink),
+            },
+            ...errors,
+            '409': problem(
+              'Already linked, not a GitHub repository, or no active GitHub connection',
+            ),
+            '422': problem('Idempotency key reused with different body'),
+            '503': problem('GitHub unavailable'),
+          },
+        }),
+        get: tenantGet({ taskId: Uuid }, TrackerLink),
+      },
+      '/v1/tracker-links/{linkId}': {
+        patch: tenantPatch({ linkId: Uuid }, TrackerLinkUpdate, TrackerLink),
+      },
+      '/v1/tracker-links/{linkId}/sync': {
+        post: op({
+          requestParams: { path: z.object({ linkId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': {
+              description:
+                'Recorded sync: in sync, pushed, pulled, conflict (nothing changed) or failed (recorded)',
+              ...json(TrackerSyncResult),
+            },
+            ...errors,
+            '409': problem('The task changed during the sync; retry'),
+            '503': problem('GitHub unavailable (the failure is recorded)'),
+          },
+        }),
+      },
+      '/v1/tracker-links/{linkId}/conflicts': {
+        get: tenantGet({ linkId: Uuid }, TrackerConflictList),
+      },
+      '/v1/tracker-conflicts/{conflictId}/resolve': {
+        post: tenantIfMatch({ conflictId: Uuid }, TrackerConflictResolve, TrackerConflict),
+      },
+      '/health/live': {
+        get: {
+          security: [],
+          responses: {
+            '200': { description: 'Process alive', ...json(z.object({ status: z.literal('ok') })) },
+          },
+        },
+      },
+    },
+  });
+}

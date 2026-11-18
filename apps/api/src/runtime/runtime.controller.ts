@@ -1,0 +1,356 @@
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Inject,
+  Param,
+  Patch,
+  Post,
+  Put,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import type { Kysely, Transaction } from 'kysely';
+import type { z } from 'zod';
+import {
+  AgentCreate,
+  AgentUpdate,
+  ExecutionPolicyUpdate,
+  ListQuery,
+  ModelEndpointCreate,
+  ModelEndpointUpdate,
+  RunEventsQuery,
+  RunStart,
+  TaskCreate,
+  TaskTransitionRequest,
+  TaskUpdate,
+} from '@aicos/contracts';
+import { withTenantTx, type DB as Schema } from '@aicos/database';
+import { CURSORS, DB } from '../tokens.js';
+import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
+import { parse, uuidParam } from '../common/validation.js';
+import { runIdempotent } from '../common/idempotency.js';
+import { etagFor, expectedVersion, send } from '../common/http.js';
+import { RequireAction } from '../tenancy/tenant.guard.js';
+import type { CursorCodec } from '../common/cursor.js';
+import { RuntimeService, type Ctx } from './runtime.service.js';
+import { DomainError } from '@aicos/domain';
+
+/** If-Match parser that also accepts "0" (create-from-defaults for policies). */
+function ifMatch(header: string | undefined): number {
+  if (!header)
+    throw new DomainError(
+      'precondition_required',
+      'If-Match with the current version ETag is required.',
+    );
+  const m = /^"(0|[1-9][0-9]{0,9})"$/.exec(header.trim());
+  if (!m?.[1])
+    throw new DomainError('precondition_failed', 'If-Match does not match the current version.');
+  return Number(m[1]);
+}
+
+/** Agent runtime (M3, SAD §8.2): agents, execution policy, tasks, runs and run events. */
+@Controller('v1')
+export class RuntimeController {
+  constructor(
+    @Inject(DB) private readonly db: Kysely<Schema>,
+    @Inject(CURSORS) private readonly cursors: CursorCodec,
+    @Inject(RuntimeService) private readonly runtime: RuntimeService,
+  ) {}
+
+  private scope(req: AppRequest) {
+    return { userId: requireActor(req).userId, tenantId: requireTenant(req).tenantId };
+  }
+  private ctx(req: AppRequest): Ctx {
+    return { scope: this.scope(req), correlationId: req.correlationId };
+  }
+
+  private async create<S extends z.ZodType, R extends object>(
+    req: AppRequest,
+    raw: unknown,
+    schema: S,
+    status: number,
+    run: (trx: Transaction<Schema>, ctx: Ctx, input: z.infer<S>) => Promise<R>,
+  ) {
+    const ctx = this.ctx(req);
+    const input = parse(schema, raw);
+    return runIdempotent(
+      this.db,
+      (fn) => withTenantTx(this.db, ctx.scope, fn),
+      {
+        userId: ctx.scope.userId,
+        key: req.header('idempotency-key'),
+        method: 'POST',
+        path: req.path,
+        tenantId: ctx.scope.tenantId,
+        body: input,
+      },
+      async (trx) => ({ status, body: (await run(trx, ctx, input)) as Record<string, unknown> }),
+    );
+  }
+
+  @Post('companies/:companyId/agents')
+  @HttpCode(201)
+  @RequireAction('agent.manage')
+  async createAgent(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('companyId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const companyId = uuidParam('companyId', id);
+    return send(
+      res,
+      await this.create(req, raw, AgentCreate, 201, (trx, ctx, input) =>
+        this.runtime.createAgent(trx, ctx, companyId, input),
+      ),
+    );
+  }
+
+  @Get('companies/:companyId/agents')
+  @RequireAction('run.read')
+  listAgents(@Req() req: AppRequest, @Param('companyId') id: string) {
+    return this.runtime.listAgents(this.scope(req), uuidParam('companyId', id));
+  }
+
+  @Get('agents/:agentId')
+  @RequireAction('run.read')
+  getAgent(@Req() req: AppRequest, @Param('agentId') id: string) {
+    return this.runtime.getAgent(this.scope(req), uuidParam('agentId', id));
+  }
+
+  @Patch('agents/:agentId')
+  @RequireAction('agent.manage')
+  async updateAgent(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('agentId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const agentId = uuidParam('agentId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(AgentUpdate, raw);
+    return send(res, {
+      status: 200,
+      body: await this.runtime.updateAgent(this.ctx(req), agentId, expected, input),
+    });
+  }
+
+  @Post('companies/:companyId/model-endpoints')
+  @HttpCode(201)
+  @RequireAction('policy.manage')
+  async createEndpoint(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('companyId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const companyId = uuidParam('companyId', id);
+    return send(
+      res,
+      await this.create(req, raw, ModelEndpointCreate, 201, (trx, ctx, input) =>
+        this.runtime.createEndpoint(trx, ctx, companyId, input),
+      ),
+    );
+  }
+
+  @Get('companies/:companyId/model-endpoints')
+  @RequireAction('run.read')
+  listEndpoints(@Req() req: AppRequest, @Param('companyId') id: string) {
+    return this.runtime.listEndpoints(this.scope(req), uuidParam('companyId', id));
+  }
+
+  @Get('model-endpoints/:endpointId')
+  @RequireAction('run.read')
+  async getEndpoint(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('endpointId') id: string,
+  ) {
+    const e = await this.runtime.getEndpoint(this.scope(req), uuidParam('endpointId', id));
+    res.setHeader('ETag', etagFor(e.version));
+    return e;
+  }
+
+  @Patch('model-endpoints/:endpointId')
+  @RequireAction('policy.manage')
+  async updateEndpoint(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('endpointId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const endpointId = uuidParam('endpointId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(ModelEndpointUpdate, raw);
+    return send(res, {
+      status: 200,
+      body: await this.runtime.updateEndpoint(this.ctx(req), endpointId, expected, input),
+    });
+  }
+
+  @Get('companies/:companyId/execution-policy')
+  @RequireAction('run.read')
+  async getPolicy(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('companyId') id: string,
+  ) {
+    const p = await this.runtime.getPolicy(this.scope(req), uuidParam('companyId', id));
+    res.setHeader('ETag', etagFor(p.version));
+    return p;
+  }
+
+  @Put('companies/:companyId/execution-policy')
+  @RequireAction('policy.manage')
+  async putPolicy(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('companyId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const companyId = uuidParam('companyId', id);
+    const expected = ifMatch(req.header('if-match'));
+    const p = await this.runtime.putPolicy(
+      this.ctx(req),
+      companyId,
+      expected,
+      parse(ExecutionPolicyUpdate, raw),
+    );
+    res.setHeader('ETag', etagFor(p.version));
+    return p;
+  }
+
+  @Post('projects/:projectId/tasks')
+  @HttpCode(201)
+  @RequireAction('task.write')
+  async createTask(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('projectId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const projectId = uuidParam('projectId', id);
+    return send(
+      res,
+      await this.create(req, raw, TaskCreate, 201, (trx, ctx, input) =>
+        this.runtime.createTask(trx, ctx, requireTenant(req).role, projectId, input),
+      ),
+    );
+  }
+
+  @Get('projects/:projectId/tasks')
+  @RequireAction('project.read')
+  listTasks(@Req() req: AppRequest, @Param('projectId') id: string, @Query() raw: unknown) {
+    const q = parse(ListQuery, raw);
+    return this.runtime.listTasks(
+      this.scope(req),
+      uuidParam('projectId', id),
+      this.cursors,
+      q.limit,
+      q.cursor,
+    );
+  }
+
+  @Get('tasks/:taskId')
+  @RequireAction('project.read')
+  async getTask(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('taskId') id: string,
+  ) {
+    const t = await this.runtime.getTask(this.scope(req), uuidParam('taskId', id));
+    res.setHeader('ETag', etagFor(t.task.version));
+    return t;
+  }
+
+  @Patch('tasks/:taskId')
+  @RequireAction('task.write')
+  async updateTask(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('taskId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const taskId = uuidParam('taskId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(TaskUpdate, raw);
+    return send(res, {
+      status: 200,
+      body: await this.runtime.updateTask(
+        this.ctx(req),
+        requireTenant(req).role,
+        taskId,
+        expected,
+        input,
+      ),
+    });
+  }
+
+  @Post('tasks/:taskId/transitions')
+  @HttpCode(200)
+  @RequireAction('task.review')
+  async transition(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('taskId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const taskId = uuidParam('taskId', id);
+    const expected = ifMatch(req.header('if-match'));
+    const input = parse(TaskTransitionRequest, raw);
+    return send(res, {
+      status: 200,
+      body: await this.runtime.transitionTask(
+        this.ctx(req),
+        taskId,
+        expected,
+        input.to,
+        input.reason,
+      ),
+    });
+  }
+
+  @Post('tasks/:taskId/runs')
+  @HttpCode(202)
+  @RequireAction('run.start')
+  async startRun(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('taskId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const taskId = uuidParam('taskId', id);
+    const result = await this.create(req, raw, RunStart, 202, (trx, ctx, input) =>
+      this.runtime.createRun(trx, ctx, taskId, input.agentId),
+    );
+    await this.runtime.dispatch(this.scope(req), result.body as never);
+    return send(res, result);
+  }
+
+  @Get('agent-runs/:runId')
+  @RequireAction('run.read')
+  getRun(@Req() req: AppRequest, @Param('runId') id: string) {
+    return this.runtime.getRun(this.scope(req), uuidParam('runId', id));
+  }
+
+  @Get('agent-runs/:runId/events')
+  @RequireAction('run.read')
+  events(@Req() req: AppRequest, @Param('runId') id: string, @Query() raw: unknown) {
+    return this.runtime.runEvents(
+      this.scope(req),
+      uuidParam('runId', id),
+      parse(RunEventsQuery, raw).after,
+    );
+  }
+
+  @Post('agent-runs/:runId/cancel')
+  @HttpCode(202)
+  @RequireAction('run.start')
+  cancel(@Req() req: AppRequest, @Param('runId') id: string) {
+    return this.runtime.cancelRun(this.ctx(req), uuidParam('runId', id));
+  }
+}

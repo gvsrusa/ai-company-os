@@ -1,0 +1,179 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Inject,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import type { Kysely, Transaction } from 'kysely';
+import type { z } from 'zod';
+import {
+  ListQuery,
+  RequirementCreate,
+  RequirementLinkCreate,
+  RequirementUpdate,
+} from '@aicos/contracts';
+import { withTenantTx, type DB as Schema } from '@aicos/database';
+import { CURSORS, DB } from '../tokens.js';
+import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
+import { parse, uuidParam } from '../common/validation.js';
+import { runIdempotent } from '../common/idempotency.js';
+import { etagFor, expectedVersion, send } from '../common/http.js';
+import type { CursorCodec } from '../common/cursor.js';
+import { RequireAction } from '../tenancy/tenant.guard.js';
+import { InsightsService } from './insights.service.js';
+import { RequirementsService, type Ctx } from './requirements.service.js';
+
+/** Project dashboard, timeline and requirements traceability (WORK-001, WORK-004). */
+@Controller('v1')
+export class InsightsController {
+  constructor(
+    @Inject(DB) private readonly db: Kysely<Schema>,
+    @Inject(CURSORS) private readonly cursors: CursorCodec,
+    @Inject(InsightsService) private readonly insights: InsightsService,
+    @Inject(RequirementsService) private readonly requirements: RequirementsService,
+  ) {}
+
+  private ctx(req: AppRequest): Ctx {
+    return {
+      scope: { userId: requireActor(req).userId, tenantId: requireTenant(req).tenantId },
+      correlationId: req.correlationId,
+    };
+  }
+
+  /** Shared create flow: strict validation, idempotency, one transaction, audit inside. */
+  private async create<S extends z.ZodType>(
+    req: AppRequest,
+    res: Response,
+    raw: unknown,
+    schema: S,
+    run: (trx: Transaction<Schema>, ctx: Ctx, input: z.infer<S>) => Promise<object>,
+  ) {
+    const ctx = this.ctx(req);
+    const input = parse(schema, raw);
+    const result = await runIdempotent(
+      this.db,
+      (fn) => withTenantTx(this.db, ctx.scope, fn),
+      {
+        userId: ctx.scope.userId,
+        key: req.header('idempotency-key'),
+        method: 'POST',
+        path: req.path,
+        tenantId: ctx.scope.tenantId,
+        body: input,
+      },
+      async (trx) => ({
+        status: 201,
+        body: (await run(trx, ctx, input)) as Record<string, unknown>,
+      }),
+    );
+    return send(res, result);
+  }
+
+  @Get('projects/:projectId/dashboard')
+  @RequireAction('project.read')
+  dashboard(@Req() req: AppRequest, @Param('projectId') id: string) {
+    return this.insights.dashboard(this.ctx(req).scope, uuidParam('projectId', id));
+  }
+
+  @Get('projects/:projectId/timeline')
+  @RequireAction('project.read')
+  timeline(@Req() req: AppRequest, @Param('projectId') id: string, @Query() raw: unknown) {
+    const q = parse(ListQuery, raw);
+    return this.insights.timeline(
+      this.ctx(req).scope,
+      uuidParam('projectId', id),
+      this.cursors,
+      q.limit,
+      q.cursor,
+    );
+  }
+
+  @Post('projects/:projectId/requirements')
+  @HttpCode(201)
+  @RequireAction('requirement.write')
+  createRequirement(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('projectId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const projectId = uuidParam('projectId', id);
+    return this.create(req, res, raw, RequirementCreate, (trx, ctx, input) =>
+      this.requirements.create(trx, ctx, projectId, input),
+    );
+  }
+
+  @Get('projects/:projectId/requirements')
+  @RequireAction('project.read')
+  listRequirements(@Req() req: AppRequest, @Param('projectId') id: string) {
+    return this.requirements.list(this.ctx(req).scope, uuidParam('projectId', id));
+  }
+
+  @Patch('requirements/:requirementId')
+  @RequireAction('requirement.write')
+  async updateRequirement(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('requirementId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const requirementId = uuidParam('requirementId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(RequirementUpdate, raw);
+    return send(res, {
+      status: 200,
+      body: await this.requirements.update(this.ctx(req), requirementId, expected, input),
+    });
+  }
+
+  @Post('requirements/:requirementId/links')
+  @HttpCode(201)
+  @RequireAction('requirement.write')
+  addLink(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('requirementId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const requirementId = uuidParam('requirementId', id);
+    return this.create(req, res, raw, RequirementLinkCreate, (trx, ctx, input) =>
+      this.requirements.addLink(trx, ctx, requirementId, input),
+    );
+  }
+
+  @Delete('requirements/:requirementId/links/:linkId')
+  @HttpCode(204)
+  @RequireAction('requirement.write')
+  async removeLink(
+    @Req() req: AppRequest,
+    @Param('requirementId') id: string,
+    @Param('linkId') link: string,
+  ) {
+    await this.requirements.removeLink(
+      this.ctx(req),
+      uuidParam('requirementId', id),
+      uuidParam('linkId', link),
+    );
+  }
+
+  @Get('requirements/:requirementId/trace')
+  @RequireAction('project.read')
+  async trace(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('requirementId') id: string,
+  ) {
+    const t = await this.requirements.trace(this.ctx(req).scope, uuidParam('requirementId', id));
+    res.setHeader('ETag', etagFor(t.requirement.version));
+    return t;
+  }
+}

@@ -1,0 +1,163 @@
+import {
+  ModelError,
+  type ChatMessage,
+  type ModelAdapter,
+  type ModelPricing,
+  type ModelRequest,
+  type ModelResponse,
+  type ToolCall,
+} from './model.js';
+import { stripReasoning } from './ollama.js';
+
+interface ChatCompletionResponse {
+  choices?: {
+    message?: {
+      content?: string | null;
+      tool_calls?: { id?: string; function?: { name?: string; arguments?: unknown } }[];
+    };
+  }[];
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
+}
+
+const toOpenAI = (m: ChatMessage) => {
+  switch (m.role) {
+    case 'tool':
+      return { role: 'tool', tool_call_id: m.toolCallId, content: m.content };
+    case 'assistant':
+      return {
+        role: 'assistant',
+        content: m.content,
+        ...(m.toolCalls?.length
+          ? {
+              tool_calls: m.toolCalls.map((c) => ({
+                id: c.id,
+                type: 'function',
+                function: { name: c.name, arguments: JSON.stringify(c.arguments) },
+              })),
+            }
+          : {}),
+      };
+    default:
+      return { role: m.role, content: m.content };
+  }
+};
+
+/**
+ * Function arguments arrive as a JSON string. Anything that is not a JSON object is reported, not
+ * coerced: the gateway refuses the call with the reason so it never runs on made-up arguments.
+ */
+function parseArguments(raw: unknown): { args: Record<string, unknown>; invalid?: string } {
+  let v = raw;
+  if (raw === undefined || raw === null || raw === '') return { args: {} };
+  if (typeof raw === 'string') {
+    try {
+      v = JSON.parse(raw);
+    } catch {
+      return { args: {}, invalid: 'the tool-call arguments are not valid JSON' };
+    }
+  }
+  return v && typeof v === 'object' && !Array.isArray(v)
+    ? { args: v as Record<string, unknown> }
+    : { args: {}, invalid: 'the tool-call arguments are not a JSON object' };
+}
+
+const isCount = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
+
+/**
+ * Chat completions against any OpenAI-compatible endpoint (RUN-007): open-weight servers (Ollama,
+ * vLLM, llama.cpp) and commercial providers that speak the same protocol. The endpoint, its
+ * credential and its prices come from a company's model_endpoints row; the API key, when there is
+ * one, is sent only as a bearer token and never appears in errors. Deterministic sampling.
+ */
+export class OpenAICompatibleAdapter implements ModelAdapter {
+  readonly id = 'openai-compatible-chat@1';
+  readonly provider = 'openai-compatible';
+
+  constructor(
+    readonly model: string,
+    private readonly baseUrl: string,
+    readonly pricing: ModelPricing,
+    private readonly apiKey?: string,
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {}
+
+  async chat(req: ModelRequest): Promise<ModelResponse> {
+    const url = new URL(
+      'chat/completions',
+      this.baseUrl.endsWith('/') ? this.baseUrl : `${this.baseUrl}/`,
+    );
+    const started = Date.now();
+    let res: Response;
+    try {
+      res = await this.fetchImpl(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}),
+        },
+        body: JSON.stringify({
+          model: this.model,
+          stream: false,
+          temperature: 0,
+          seed: 7,
+          messages: req.messages.map(toOpenAI),
+          ...(req.tools.length
+            ? { tools: req.tools.map((t) => ({ type: 'function', function: t })) }
+            : {}),
+        }),
+        // Never follow a redirect: the configured URL is the only host the key and prompt may
+        // reach (SSRF). A 3xx is a permanent misconfiguration, not an outage.
+        redirect: 'manual',
+        signal: req.signal
+          ? AbortSignal.any([AbortSignal.timeout(req.timeoutMs), req.signal])
+          : AbortSignal.timeout(req.timeoutMs),
+      });
+    } catch (e) {
+      throw new ModelError(`model endpoint unreachable: ${(e as Error).name}`, true);
+    }
+    if (res.status >= 300 && res.status < 400)
+      throw new ModelError(
+        `model endpoint redirected (${res.status}); redirects are not followed`,
+        false,
+      );
+    if (!res.ok) {
+      const transient = res.status >= 500 || res.status === 429;
+      throw new ModelError(`model endpoint returned ${res.status}`, transient);
+    }
+    let body: ChatCompletionResponse;
+    try {
+      body = (await res.json()) as ChatCompletionResponse;
+    } catch {
+      throw new ModelError('model endpoint returned a malformed response', false);
+    }
+    const message = body.choices?.[0]?.message;
+    if (!message) throw new ModelError('model endpoint returned no choice', false);
+    const calls: ToolCall[] = (message.tool_calls ?? []).map((c, i) => {
+      const parsed = parseArguments(c.function?.arguments);
+      return {
+        id: typeof c.id === 'string' && c.id ? c.id : `call_${i}`,
+        name: typeof c.function?.name === 'string' ? c.function.name : '',
+        arguments: parsed.args,
+        ...(parsed.invalid ? { invalid: parsed.invalid } : {}),
+      };
+    });
+    const prompt = body.usage?.prompt_tokens;
+    const completion = body.usage?.completion_tokens;
+    const reported = isCount(prompt) && isCount(completion);
+    const priced = this.pricing.promptPer1kMicros > 0 || this.pricing.completionPer1kMicros > 0;
+    // A priced route that does not report usage cannot be metered: refuse rather than charge 0.
+    if (!reported && priced)
+      throw new ModelError(
+        'model endpoint reported no token usage, so a priced route cannot be metered',
+        false,
+      );
+    return {
+      content: stripReasoning(message.content ?? ''),
+      toolCalls: calls,
+      promptTokens: reported ? prompt : 0,
+      completionTokens: reported ? completion : 0,
+      durationMs: Date.now() - started,
+      usageReported: reported,
+    };
+  }
+}

@@ -1,0 +1,698 @@
+import { randomUUID } from 'node:crypto';
+import {
+  AgentList,
+  ApprovalPolicyList,
+  Company,
+  DepartmentList,
+  ExecutionPolicy,
+  ModelEndpointList,
+} from '@aicos/contracts';
+import { label, usd } from '@/components/chrome';
+import { CompanyNav } from '@/components/catalog-bits';
+import { ActionForm } from '@/components/action-form';
+import { SLUG_HELP, SLUG_PATTERN } from '@/components/fields';
+import { createAgentAction, createEndpointAction } from '@/app/runtime-actions';
+import {
+  saveApprovalPolicyAction,
+  saveExecutionPolicyAction,
+  updateAgentAction,
+  updateEndpointAction,
+} from '@/app/admin-actions';
+import { api } from '@/server/api';
+import { canManageCompanies, loadTenant, must } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'AI employees' };
+
+export const dynamic = 'force-dynamic';
+
+const TOOLS = [
+  { value: 'catalog_search', label: 'Search the catalog (read-only)' },
+  {
+    value: 'knowledge_search',
+    label: 'Search company knowledge (read-only, never restricted items)',
+  },
+  { value: 'task_details', label: 'Read its task (read-only)' },
+  { value: 'workspace_list', label: 'List repository files (sandboxed copy)' },
+  { value: 'workspace_read', label: 'Read repository files (sandboxed copy)' },
+  {
+    value: 'workspace_write',
+    label: 'Edit repository files (sandboxed copy, published as a pull request)',
+  },
+  { value: 'run_tests', label: 'Run tests in the isolated sandbox' },
+  { value: 'submit_design_concept', label: 'Submit design concepts for review' },
+  {
+    value: 'request_pull_request_merge',
+    label: 'Ask people to approve a pull request merge (never merges itself)',
+  },
+];
+
+const DESIGN_ROLES = [
+  { value: 'none', label: 'None' },
+  { value: 'product_designer', label: 'Product designer: may submit design concepts' },
+  { value: 'creative_director', label: 'Creative director: may submit design concepts' },
+];
+const APPROVAL_ACTION: Record<string, string> = {
+  'pull_request.merge': 'Merge a pull request',
+  'http.write': 'Write through a REST connection',
+  'mcp.call': 'Call an MCP tool',
+  'data.export': 'Export data',
+  'deployment.promote': 'Promote a deployment',
+  'architecture.reuse': 'Reuse decision across teams',
+  'contract.retire_exception': 'Retire an interface version early',
+  'change.implement': 'Implement a high-risk change',
+};
+const APPROVER: Record<string, string> = {
+  owner: 'Owners',
+  admin: 'Owners and admins',
+  member: 'Any member',
+};
+const ENDPOINT_URL_HELP =
+  'https, or http on this machine (127.0.0.1, localhost), e.g. http://127.0.0.1:11434/v1.';
+const CREDENTIAL_HELP =
+  'Optional. vault:NAME for a secret stored on the Secrets page, or env:NAME in this organization’s namespace; never the key itself.';
+
+export default async function Agents({
+  params,
+}: {
+  params: Promise<{ tenantId: string; companyId: string }>;
+}) {
+  const { tenantId, companyId } = await params;
+  const t = { tenantId };
+  const [tenant, company, agents, policy, endpoints, departments, approvalPolicies] =
+    await Promise.all([
+      loadTenant(tenantId),
+      api(Company, `/v1/companies/${encodeURIComponent(companyId)}`, t).then(must),
+      api(AgentList, `/v1/companies/${encodeURIComponent(companyId)}/agents`, t).then(must),
+      api(
+        ExecutionPolicy,
+        `/v1/companies/${encodeURIComponent(companyId)}/execution-policy`,
+        t,
+      ).then(must),
+      api(
+        ModelEndpointList,
+        `/v1/companies/${encodeURIComponent(companyId)}/model-endpoints`,
+        t,
+      ).then(must),
+      api(DepartmentList, `/v1/companies/${encodeURIComponent(companyId)}/departments`, t).then(
+        must,
+      ),
+      api(
+        ApprovalPolicyList,
+        `/v1/companies/${encodeURIComponent(companyId)}/approval-policies`,
+        t,
+      ).then(must),
+    ]);
+  const manage = canManageCompanies(tenant.role);
+  const toolLabel = new Map(TOOLS.map((x) => [x.value, x.label]));
+  return (
+    <>
+      <h1>{company.name}</h1>
+      <CompanyNav tenantId={tenantId} companyId={companyId} current="agents" />
+      <p className="hint">
+        AI employees are configurations, not processes. Each run is bounded by the execution policy
+        below, and a tool works only if the employee is granted it and the policy allows it. A job
+        title grants nothing.
+      </p>
+
+      <section className="section" aria-labelledby="agents-h">
+        <h2 id="agents-h">AI employees</h2>
+        {agents.items.length === 0 ? (
+          <p className="empty">No AI employees yet.{manage ? ' Add one below.' : ''}</p>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Name</th>
+                  <th scope="col">Role</th>
+                  <th scope="col">Design role</th>
+                  <th scope="col">Granted tools</th>
+                  <th scope="col">Model</th>
+                  <th scope="col">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {agents.items.map((a) => (
+                  <tr key={a.id}>
+                    <td>{a.name}</td>
+                    <td>{a.roleTitle}</td>
+                    <td>
+                      {a.designRole === 'none' ? 'None' : label(a.designRole.replace('_', ' '))}
+                    </td>
+                    <td>
+                      {a.allowedTools.length
+                        ? a.allowedTools.map((x) => toolLabel.get(x) ?? x).join('; ')
+                        : 'None'}
+                    </td>
+                    <td>
+                      <ol style={{ margin: 0, paddingLeft: '1.2rem' }}>
+                        {a.modelRoutes.map((r, i) => (
+                          <li key={r}>
+                            <code>{r}</code>
+                            {i > 0 ? ' (fallback)' : ''}
+                            {policy.allowedModelRoutes.includes(r)
+                              ? ''
+                              : ' (not allowed by policy)'}
+                          </li>
+                        ))}
+                      </ol>
+                    </td>
+                    <td>{label(a.status)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {manage && agents.items.some((a) => a.status !== 'retired') && (
+          <div className="stack" style={{ marginTop: '1rem' }}>
+            <h3>Change an AI employee</h3>
+            <p className="help">
+              Each change makes a new version; runs already started keep the version they began
+              with. Retiring is permanent.
+            </p>
+            {agents.items
+              .filter((a) => a.status !== 'retired')
+              .map((a) => (
+                <details key={a.id}>
+                  <summary>Edit {a.name}</summary>
+                  <div style={{ marginTop: '1rem' }}>
+                    <ActionForm
+                      id={`agent-${a.id}`}
+                      action={updateAgentAction.bind(null, tenantId, companyId, a.id, a.version)}
+                      submit={`Save ${a.name}`}
+                      confirmSubmit={`Confirm: retire ${a.name}`}
+                      pending="Saving…"
+                      fields={[
+                        {
+                          kind: 'select',
+                          name: 'status',
+                          label: 'Status',
+                          defaultValue: a.status,
+                          options: [
+                            { value: 'active', label: 'Active: can be given runs' },
+                            { value: 'paused', label: 'Paused: no new runs' },
+                            { value: 'retired', label: 'Retired: permanently out of service' },
+                          ],
+                        },
+                        {
+                          kind: 'text',
+                          name: 'modelRoutes',
+                          label: 'Models, preferred first',
+                          help: 'Routes separated by spaces; later ones are fallbacks used only when the one before is unavailable and the policy allows them.',
+                          required: true,
+                          maxLength: 600,
+                          defaultValue: a.modelRoutes.join(' '),
+                        },
+                        {
+                          kind: 'select',
+                          name: 'departmentId',
+                          label: 'Department',
+                          defaultValue: a.departmentId ?? '',
+                          options: [
+                            { value: '', label: 'No department' },
+                            ...departments.items.map((d) => ({ value: d.id, label: d.name })),
+                          ],
+                        },
+                        {
+                          kind: 'select',
+                          name: 'reportsToAgentId',
+                          label: 'Reports to',
+                          defaultValue: a.reportsToAgentId ?? '',
+                          options: [
+                            { value: '', label: 'Nobody (reports to people only)' },
+                            // Retired agents are not offered as new managers, but a current
+                            // retired manager stays selectable so an unchanged save keeps it.
+                            ...agents.items
+                              .filter(
+                                (x) =>
+                                  x.id !== a.id &&
+                                  (x.status !== 'retired' || x.id === a.reportsToAgentId),
+                              )
+                              .map((x) => ({
+                                value: x.id,
+                                label: `${x.name}, ${x.roleTitle}${x.status === 'retired' ? ' (retired)' : ''}`,
+                              })),
+                          ],
+                        },
+                        {
+                          kind: 'select',
+                          name: 'designRole',
+                          label: 'Design role',
+                          defaultValue: a.designRole,
+                          options: DESIGN_ROLES,
+                        },
+                      ]}
+                    />
+                  </div>
+                </details>
+              ))}
+          </div>
+        )}
+      </section>
+
+      <section className="section" aria-labelledby="policy-h">
+        <h2 id="policy-h">Execution policy</h2>
+        <p className="hint">
+          {policy.isDefault
+            ? 'No policy saved yet; these conservative defaults apply.'
+            : `Version ${policy.version}.`}{' '}
+          Runs stop at the first limit they reach.
+        </p>
+        <dl className="kv">
+          <dt>Allowed tools</dt>
+          <dd>{policy.allowedTools.map((x) => toolLabel.get(x) ?? x).join('; ') || 'None'}</dd>
+          <dt>Allowed models</dt>
+          <dd>{policy.allowedModelRoutes.join(', ')}</dd>
+          <dt>Model routing</dt>
+          <dd>
+            {policy.routing === 'observed'
+              ? 'Observed: allowed routes ranked by measured success, latency and cost (last 50 calls of this company; routes with fewer than 5 keep their order)'
+              : 'Ordered: preferred route first'}
+            . A run falls back to the next route only when the provider is unavailable and the route
+            is allowed here; every fallback is shown on the run.
+          </dd>
+          <dt>Limits per run</dt>
+          <dd>
+            {policy.maxSteps} model steps, {policy.maxToolCalls} tool calls,{' '}
+            {policy.maxTotalTokens.toLocaleString('en')} tokens, {policy.maxDurationSeconds}{' '}
+            seconds, {usd(policy.maxCostMicros)} model cost
+          </dd>
+          <dt>Sandbox network</dt>
+          <dd>
+            {policy.sandboxNetwork === 'none'
+              ? 'None: sandboxed tests run without network'
+              : policy.sandboxNetwork}
+          </dd>
+        </dl>
+        {manage && (
+          <details style={{ marginTop: '1rem' }}>
+            <summary>Change policy</summary>
+            <div style={{ marginTop: '1rem' }}>
+              <ActionForm
+                id="policy"
+                action={saveExecutionPolicyAction.bind(null, tenantId, companyId, policy.version)}
+                submit="Save policy"
+                pending="Saving…"
+                fields={[
+                  {
+                    kind: 'checkboxes',
+                    name: 'allowedTools',
+                    label: 'Allowed tools',
+                    options: TOOLS,
+                    defaultValues: policy.allowedTools,
+                  },
+                  {
+                    kind: 'text',
+                    name: 'allowedModelRoutes',
+                    label: 'Allowed models',
+                    help: 'provider:model, separated by spaces: ollama:<model> for local Ollama, or openai-compatible:<endpoint alias>:<model> for an endpoint below.',
+                    defaultValue: policy.allowedModelRoutes.join(' '),
+                    maxLength: 500,
+                  },
+                  {
+                    kind: 'number',
+                    name: 'maxSteps',
+                    label: 'Model steps per run',
+                    min: 1,
+                    max: 50,
+                    defaultValue: policy.maxSteps,
+                  },
+                  {
+                    kind: 'number',
+                    name: 'maxToolCalls',
+                    label: 'Tool calls per run',
+                    min: 0,
+                    max: 100,
+                    defaultValue: policy.maxToolCalls,
+                  },
+                  {
+                    kind: 'number',
+                    name: 'maxTotalTokens',
+                    label: 'Tokens per run',
+                    min: 1000,
+                    max: 2000000,
+                    defaultValue: policy.maxTotalTokens,
+                  },
+                  {
+                    kind: 'number',
+                    name: 'maxDurationSeconds',
+                    label: 'Seconds per run',
+                    min: 10,
+                    max: 7200,
+                    defaultValue: policy.maxDurationSeconds,
+                  },
+                  {
+                    kind: 'text',
+                    name: 'maxCostUsd',
+                    label: 'Cost per run (US dollars)',
+                    help: 'For example 0.50. Up to 6 decimals; the budget is kept in micro-dollars. At 0 a run stops after its first paid step.',
+                    required: true,
+                    pattern: '\\$?\\d{1,7}(\\.\\d{1,6})?',
+                    maxLength: 15,
+                    defaultValue: (policy.maxCostMicros / 1e6).toFixed(6).replace(/\.?0+$/, ''),
+                  },
+                  {
+                    kind: 'select',
+                    name: 'routing',
+                    label: 'Routing',
+                    options: [
+                      { value: 'ordered', label: 'Ordered: preferred route first' },
+                      {
+                        value: 'observed',
+                        label: 'Observed: rank by measured success, latency, cost',
+                      },
+                    ],
+                    defaultValue: policy.routing,
+                  },
+                ]}
+              />
+            </div>
+          </details>
+        )}
+      </section>
+
+      <section className="section" aria-labelledby="approval-h">
+        <h2 id="approval-h">Approval policies</h2>
+        <p className="hint">
+          High-risk actions wait for people to approve them. A requester never approves their own
+          request, whatever the policy says.
+        </p>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Action</th>
+                <th scope="col">Approvals needed</th>
+                <th scope="col">Who approves</th>
+                <th scope="col">Expires after</th>
+                <th scope="col">Source</th>
+              </tr>
+            </thead>
+            <tbody>
+              {approvalPolicies.items.map((p) => (
+                <tr key={p.action}>
+                  <td>
+                    {APPROVAL_ACTION[p.action] ?? p.action}
+                    {p.gatedEnvironments ? ` (${p.gatedEnvironments.join(', ')})` : ''}
+                  </td>
+                  <td>{p.requiredApprovals}</td>
+                  <td>{APPROVER[p.approverRole] ?? p.approverRole}</td>
+                  <td>{p.expiresAfterHours} hours</td>
+                  <td>{p.isDefault ? 'Default' : `Version ${p.version}`}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {manage &&
+          approvalPolicies.items.map((p) => (
+            <details key={p.action} style={{ marginTop: '0.75rem' }}>
+              <summary>Change: {APPROVAL_ACTION[p.action] ?? p.action}</summary>
+              <div style={{ marginTop: '1rem' }}>
+                <ActionForm
+                  id={`approval-${p.action.replace(/[^a-z]/g, '-')}`}
+                  action={saveApprovalPolicyAction.bind(
+                    null,
+                    tenantId,
+                    companyId,
+                    p.action,
+                    p.version,
+                  )}
+                  submit="Save approval policy"
+                  pending="Saving…"
+                  fields={[
+                    {
+                      kind: 'number',
+                      name: 'requiredApprovals',
+                      label: 'Approvals needed',
+                      min: 1,
+                      max: 3,
+                      defaultValue: p.requiredApprovals,
+                    },
+                    {
+                      kind: 'select',
+                      name: 'approverRole',
+                      label: 'Who may approve',
+                      defaultValue: p.approverRole,
+                      options: Object.entries(APPROVER).map(([value, l]) => ({ value, label: l })),
+                    },
+                    {
+                      kind: 'number',
+                      name: 'expiresAfterHours',
+                      label: 'Request expires after (hours)',
+                      help: '1 to 720 hours. An expired request must be asked again.',
+                      min: 1,
+                      max: 720,
+                      defaultValue: p.expiresAfterHours,
+                    },
+                    ...(p.action === 'deployment.promote'
+                      ? [
+                          {
+                            kind: 'checkboxes' as const,
+                            name: 'gatedEnvironments',
+                            label: 'Also gate promotion to (production is always gated)',
+                            options: [
+                              { value: 'development', label: 'Development' },
+                              { value: 'staging', label: 'Staging' },
+                            ],
+                            defaultValues: p.gatedEnvironments ?? [],
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
+              </div>
+            </details>
+          ))}
+      </section>
+
+      <section className="section" aria-labelledby="endpoints-h">
+        <h2 id="endpoints-h">Model endpoints</h2>
+        <p className="hint">
+          OpenAI-compatible servers this company may route to, open-weight or commercial. Use them
+          as <code>openai-compatible:&lt;alias&gt;:&lt;model&gt;</code> and allow the route in the
+          policy. Prices are what runs are charged against their cost limit.
+        </p>
+        {endpoints.items.length === 0 ? (
+          <p className="empty">No endpoints. Runs use local Ollama models only.</p>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Alias</th>
+                  <th scope="col">Base URL</th>
+                  <th scope="col">Credential</th>
+                  <th scope="col">Price per 1k tokens (prompt / completion)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {endpoints.items.map((e) => (
+                  <tr key={e.id}>
+                    <td>
+                      <code>{e.alias}</code>
+                    </td>
+                    <td>
+                      <code>{e.baseUrl}</code>
+                    </td>
+                    <td>{e.credentialRef ? <code>{e.credentialRef}</code> : 'None'}</td>
+                    <td>
+                      {usd(e.pricePer1kPromptMicros)} / {usd(e.pricePer1kCompletionMicros)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {manage &&
+          endpoints.items.map((e) => (
+            <details key={e.id} style={{ marginTop: '0.75rem' }}>
+              <summary>Edit endpoint {e.alias}</summary>
+              <div style={{ marginTop: '1rem' }}>
+                <ActionForm
+                  id={`endpoint-${e.id}`}
+                  action={updateEndpointAction.bind(null, tenantId, companyId, e.id, e.version)}
+                  submit={`Save ${e.alias}`}
+                  pending="Saving…"
+                  fields={[
+                    {
+                      kind: 'text',
+                      name: 'baseUrl',
+                      label: 'Base URL',
+                      help: ENDPOINT_URL_HELP,
+                      required: true,
+                      maxLength: 500,
+                      defaultValue: e.baseUrl,
+                    },
+                    {
+                      kind: 'text',
+                      name: 'credentialRef',
+                      label: 'API key reference',
+                      help: CREDENTIAL_HELP,
+                      maxLength: 70,
+                      defaultValue: e.credentialRef ?? '',
+                    },
+                    {
+                      kind: 'number',
+                      name: 'pricePer1kPromptMicros',
+                      label: 'Prompt price per 1k tokens (micro-dollars)',
+                      help: `Now ${usd(e.pricePer1kPromptMicros)}. 1,000,000 = $1.`,
+                      min: 0,
+                      max: 1_000_000_000,
+                      defaultValue: e.pricePer1kPromptMicros,
+                    },
+                    {
+                      kind: 'number',
+                      name: 'pricePer1kCompletionMicros',
+                      label: 'Completion price per 1k tokens (micro-dollars)',
+                      help: `Now ${usd(e.pricePer1kCompletionMicros)}. 1,000,000 = $1.`,
+                      min: 0,
+                      max: 1_000_000_000,
+                      defaultValue: e.pricePer1kCompletionMicros,
+                    },
+                  ]}
+                />
+              </div>
+            </details>
+          ))}
+        {manage && (
+          <details style={{ marginTop: '1rem' }}>
+            <summary>Add endpoint</summary>
+            <div style={{ marginTop: '1rem' }}>
+              <ActionForm
+                id="endpoint"
+                action={createEndpointAction.bind(null, tenantId, companyId)}
+                idempotencyKey={randomUUID()}
+                submit="Add endpoint"
+                pending="Adding…"
+                fields={[
+                  {
+                    kind: 'text',
+                    name: 'alias',
+                    label: 'Alias',
+                    help: 'Lowercase letters, digits and dashes.',
+                    required: true,
+                    pattern: '[a-z0-9][a-z0-9\\-]{1,39}',
+                    maxLength: 40,
+                  },
+                  {
+                    kind: 'text',
+                    name: 'baseUrl',
+                    label: 'Base URL',
+                    help: ENDPOINT_URL_HELP,
+                    required: true,
+                    maxLength: 500,
+                  },
+                  {
+                    kind: 'text',
+                    name: 'credentialRef',
+                    label: 'API key reference',
+                    help: CREDENTIAL_HELP,
+                    maxLength: 70,
+                  },
+                  {
+                    kind: 'number',
+                    name: 'pricePer1kPromptMicros',
+                    label: 'Prompt price per 1k tokens (micro-dollars)',
+                    min: 0,
+                    max: 1_000_000_000,
+                    defaultValue: 0,
+                  },
+                  {
+                    kind: 'number',
+                    name: 'pricePer1kCompletionMicros',
+                    label: 'Completion price per 1k tokens (micro-dollars)',
+                    min: 0,
+                    max: 1_000_000_000,
+                    defaultValue: 0,
+                  },
+                ]}
+              />
+            </div>
+          </details>
+        )}
+      </section>
+
+      {manage && (
+        <section className="section" aria-labelledby="new-agent-h">
+          <h2 id="new-agent-h">New AI employee</h2>
+          <ActionForm
+            id="agent"
+            action={createAgentAction.bind(null, tenantId, companyId)}
+            idempotencyKey={randomUUID()}
+            submit="Add AI employee"
+            pending="Adding…"
+            fields={[
+              { kind: 'text', name: 'name', label: 'Name', required: true, maxLength: 200 },
+              {
+                kind: 'text',
+                name: 'slug',
+                label: 'URL name',
+                help: SLUG_HELP,
+                required: true,
+                pattern: SLUG_PATTERN,
+                maxLength: 63,
+              },
+              {
+                kind: 'text',
+                name: 'roleTitle',
+                label: 'Role',
+                help: 'For people reading the org chart. It grants no permissions.',
+                required: true,
+                maxLength: 200,
+              },
+              {
+                kind: 'select',
+                name: 'designRole',
+                label: 'Design role',
+                defaultValue: 'none',
+                options: [
+                  { value: 'none', label: 'None' },
+                  {
+                    value: 'product_designer',
+                    label: 'Product designer: may submit design concepts',
+                  },
+                  {
+                    value: 'creative_director',
+                    label: 'Creative director: may submit design concepts',
+                  },
+                ],
+              },
+              {
+                kind: 'textarea',
+                name: 'instructions',
+                label: 'Instructions',
+                help: 'How this employee should approach its work.',
+                maxLength: 20000,
+              },
+              {
+                kind: 'checkboxes',
+                name: 'allowedTools',
+                label: 'Granted tools',
+                options: TOOLS,
+                defaultValues: [],
+              },
+              {
+                kind: 'select',
+                name: 'modelRoute',
+                label: 'Model',
+                options: policy.allowedModelRoutes.map((r) => ({ value: r, label: r })),
+              },
+              {
+                kind: 'text',
+                name: 'fallbackRoutes',
+                label: 'Fallback routes',
+                help: 'Optional, in order, separated by spaces. Used only when the provider before is unavailable and the policy allows the route.',
+                maxLength: 500,
+              },
+            ]}
+          />
+        </section>
+      )}
+    </>
+  );
+}

@@ -1,0 +1,156 @@
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Inject,
+  Param,
+  Post,
+  Put,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import {
+  DriftFindingQuery,
+  DriftFindingResolve,
+  ListQuery,
+  ReconciliationScheduleUpdate,
+} from '@aicos/contracts';
+import { DomainError } from '@aicos/domain';
+import { etagFor, expectedVersion, send } from '../common/http.js';
+import { CURSORS } from '../tokens.js';
+import type { CursorCodec } from '../common/cursor.js';
+import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
+import { parse, uuidParam } from '../common/validation.js';
+import { RequireAction } from '../tenancy/tenant.guard.js';
+import { OperationsService } from './operations.service.js';
+import { ReconciliationService } from './reconciliation.service.js';
+
+/** If-Match for a record that may not exist yet: "0" means "create it". */
+function versionOrZero(header: string | undefined): number {
+  if (header === undefined || header.trim() === '')
+    throw new DomainError(
+      'precondition_required',
+      'If-Match with the current version ETag is required.',
+    );
+  const m = /^"(0|[1-9][0-9]{0,9})"$/.exec(header.trim());
+  if (!m?.[1])
+    throw new DomainError('precondition_failed', 'If-Match does not match the current version.');
+  return Number(m[1]);
+}
+
+const scope = (req: AppRequest) => ({
+  userId: requireActor(req).userId,
+  tenantId: requireTenant(req).tenantId,
+});
+
+/** Approval center, audit trail, operations summary and reconciliation (M6). */
+@Controller('v1')
+export class OperationsController {
+  constructor(
+    @Inject(OperationsService) private readonly ops: OperationsService,
+    @Inject(ReconciliationService) private readonly recon: ReconciliationService,
+    @Inject(CURSORS) private readonly cursors: CursorCodec,
+  ) {}
+
+  @Get('tenants/:tenantId/approvals')
+  @RequireAction('tenant.read')
+  async approvals(@Req() req: AppRequest) {
+    return { items: await this.ops.approvals(scope(req), requireTenant(req).role) };
+  }
+
+  @Get('tenants/:tenantId/audit-events')
+  @RequireAction('audit.read')
+  audit(@Req() req: AppRequest, @Query() raw: unknown) {
+    const q = parse(ListQuery, raw);
+    return this.ops.audit(scope(req), this.cursors, q.limit, q.cursor);
+  }
+
+  @Get('tenants/:tenantId/operations')
+  @RequireAction('run.read')
+  summary(@Req() req: AppRequest) {
+    return this.ops.summary(scope(req), requireTenant(req).role);
+  }
+
+  @Post('companies/:companyId/reconciliation')
+  @HttpCode(200)
+  @RequireAction('integration.manage')
+  reconcile(@Req() req: AppRequest, @Param('companyId') id: string) {
+    return this.recon.run(
+      { scope: scope(req), correlationId: req.correlationId },
+      uuidParam('companyId', id),
+      { trigger: 'manual' },
+    );
+  }
+
+  @Get('companies/:companyId/reconciliation-schedule')
+  @RequireAction('run.read')
+  async getSchedule(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('companyId') id: string,
+  ) {
+    const s = await this.recon.schedule(scope(req), uuidParam('companyId', id));
+    res.setHeader('ETag', etagFor(s.version));
+    return s;
+  }
+
+  @Put('companies/:companyId/reconciliation-schedule')
+  @RequireAction('integration.manage')
+  async putSchedule(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('companyId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const companyId = uuidParam('companyId', id);
+    const expected = versionOrZero(req.header('if-match'));
+    const input = parse(ReconciliationScheduleUpdate, raw);
+    const s = await this.recon.putSchedule(
+      { scope: scope(req), correlationId: req.correlationId },
+      companyId,
+      expected,
+      input,
+    );
+    res.setHeader('ETag', etagFor(s.version));
+    return s;
+  }
+
+  @Get('companies/:companyId/reconciliation-runs')
+  @RequireAction('run.read')
+  runs(@Req() req: AppRequest, @Param('companyId') id: string) {
+    return this.recon.runs(scope(req), uuidParam('companyId', id));
+  }
+
+  @Get('companies/:companyId/drift-findings')
+  @RequireAction('catalog.read')
+  findings(@Req() req: AppRequest, @Param('companyId') id: string, @Query() raw: unknown) {
+    return this.recon.findings(
+      scope(req),
+      uuidParam('companyId', id),
+      parse(DriftFindingQuery, raw),
+    );
+  }
+
+  @Post('drift-findings/:findingId/resolve')
+  @RequireAction('catalog.write')
+  async resolve(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('findingId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const findingId = uuidParam('findingId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(DriftFindingResolve, raw);
+    const f = await this.recon.resolve(
+      { scope: scope(req), correlationId: req.correlationId },
+      findingId,
+      expected,
+      input.reason,
+    );
+    return send(res, { status: 200, body: f });
+  }
+}

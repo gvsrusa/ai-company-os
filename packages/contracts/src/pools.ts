@@ -1,0 +1,114 @@
+import { z } from 'zod';
+import {
+  POOL_JOB_ERROR_TYPES,
+  POOL_JOB_KINDS,
+  POOL_LEASE_MAX_WAIT_SECONDS,
+  POOL_TOKEN_PATTERN,
+} from '@aicos/domain';
+import { Timestamp, Uuid } from './common.js';
+
+/** Private outbound-only worker pools (RUN-012, ADR-0035; HTTPS job transport ADR-0046). */
+export const WorkerPoolCreate = z
+  .object({ name: z.string().trim().min(1).max(100) })
+  .strict()
+  .meta({ id: 'WorkerPoolCreate' });
+export const WorkerPool = z
+  .object({
+    id: Uuid,
+    companyId: Uuid,
+    name: z.string(),
+    /** The pool's generated queue name (`pool-<uuid>`); an identifier only (ADR-0046). */
+    taskQueue: z.string(),
+    status: z.enum(['active', 'revoked']),
+    /** Seen by a heartbeat within the last 120 seconds. */
+    online: z.boolean(),
+    lastSeenAt: Timestamp.nullable(),
+    /** Version string the private worker reported in its last heartbeat. */
+    lastVersion: z.string().nullable(),
+    createdAt: Timestamp,
+    revokedAt: Timestamp.nullable(),
+  })
+  .strict()
+  .meta({ id: 'WorkerPool' });
+/**
+ * The pool token is returned once and stored only as its SHA-256 digest; an idempotent replay
+ * of the create answers with `token: null`.
+ */
+export const WorkerPoolIssued = WorkerPool.extend({ token: z.string().nullable() })
+  .strict()
+  .meta({ id: 'WorkerPoolIssued' });
+export const WorkerPoolList = z
+  .object({ items: z.array(WorkerPool) })
+  .strict()
+  .meta({ id: 'WorkerPoolList' });
+/** Sent by a private worker with `Authorization: Bearer <pool token>`. */
+export const WorkerPoolHeartbeat = z
+  .object({
+    version: z
+      .string()
+      .regex(/^[A-Za-z0-9._@/+-]{1,100}$/, 'letters, digits and . _ @ / + - (1-100)'),
+  })
+  .strict()
+  .meta({ id: 'WorkerPoolHeartbeat' });
+export const WorkerPoolHeartbeatResult = z
+  .object({
+    poolId: Uuid,
+    /** The organization the pool serves; a private worker refuses work for any other. */
+    tenantId: Uuid,
+    taskQueue: z.string(),
+    offlineAfterSeconds: z.number().int(),
+  })
+  .strict()
+  .meta({ id: 'WorkerPoolHeartbeatResult' });
+export const PoolToken = z.string().regex(POOL_TOKEN_PATTERN);
+
+const PoolVersion = z
+  .string()
+  .regex(/^[A-Za-z0-9._@/+-]{1,100}$/, 'letters, digits and . _ @ / + - (1-100)');
+const JsonObject = z.record(z.string(), z.unknown());
+
+/** Lease request (Authorization: Bearer <pool token>); long-polls up to `waitSeconds`. */
+export const WorkerPoolLease = z
+  .object({
+    version: PoolVersion,
+    waitSeconds: z.number().int().min(0).max(POOL_LEASE_MAX_WAIT_SECONDS).optional(),
+  })
+  .strict()
+  .meta({ id: 'WorkerPoolLease' });
+/** One leased job: its input is exactly what one pool activity needs (pool-contract). */
+export const WorkerPoolJob = z
+  .object({
+    jobId: Uuid,
+    /** Required on renew, result and fail: a stale lease holder cannot answer. */
+    leaseId: Uuid,
+    kind: z.enum(POOL_JOB_KINDS),
+    input: JsonObject,
+    /** 1 to 3: the job is leased again when a lease runs out, at most three times. */
+    attempt: z.number().int().min(1).max(3),
+    leaseExpiresAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'WorkerPoolJob' });
+export const WorkerPoolJobRenew = z
+  .object({ leaseId: Uuid })
+  .strict()
+  .meta({ id: 'WorkerPoolJobRenew' });
+export const WorkerPoolJobRenewed = z
+  .object({ leaseExpiresAt: Timestamp })
+  .strict()
+  .meta({ id: 'WorkerPoolJobRenewed' });
+/** The result is untrusted data: the platform re-validates it before anything is persisted. */
+export const WorkerPoolJobResult = z
+  .object({ leaseId: Uuid, result: JsonObject })
+  .strict()
+  .meta({ id: 'WorkerPoolJobResult' });
+export const WorkerPoolJobFailure = z
+  .object({
+    leaseId: Uuid,
+    errorType: z.enum(POOL_JOB_ERROR_TYPES),
+    message: z.string().min(1).max(1000),
+    /** A transient failure (e.g. a provider outage) may be retried by the platform. */
+    retryable: z.boolean(),
+  })
+  .strict()
+  .meta({ id: 'WorkerPoolJobFailure' });
