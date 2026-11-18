@@ -90,6 +90,7 @@ import { BlueprintsController } from './blueprints/blueprints.controller.js';
 import { BlueprintsService } from './blueprints/blueprints.service.js';
 import { TrackersController } from './trackers/trackers.controller.js';
 import { TrackersService } from './trackers/trackers.service.js';
+import { TrackerSyncScheduler } from './trackers/tracker-sync.scheduler.js';
 import { SecretsController } from './secrets/secrets.controller.js';
 import { SecretsService } from './secrets/secrets.service.js';
 import { SecretStore } from './secrets/secret-store.js';
@@ -236,6 +237,7 @@ function appModule(deps: AppDeps) {
       ChangeRecordsService,
       BlueprintsService,
       TrackersService,
+      TrackerSyncScheduler,
       SecretsService,
       { provide: SECRET_STORE, useValue: new SecretStore(deps.db, deps.env.SECRET_STORE_KEYRING) },
       { provide: TEMPORAL, useValue: deps.temporal },

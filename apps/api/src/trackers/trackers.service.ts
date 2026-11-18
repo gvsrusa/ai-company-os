@@ -39,6 +39,7 @@ import {
   type TrackerConflictsTable,
   type TrackerLinksTable,
 } from '@aicos/database';
+import { can } from '@aicos/authz';
 import { DB, GITHUB_CLIENT, SECRET_STORE } from '../tokens.js';
 import { atFor, type SecretStore } from '../secrets/secret-store.js';
 import { recordChange } from '../audit/record.js';
@@ -685,6 +686,8 @@ export class TrackersService {
    * records a conflict. A failed read or write is recorded on the link and answered.
    */
   async sync(ctx: ActorCtx, linkId: string): Promise<In<typeof TrackerSyncResult>> {
+    if (ctx.actorType === 'service' && !can('service', 'tracker.sync'))
+      throw new DomainError('forbidden', 'tracker.sync is not granted to the service.');
     const { p, open } = await actorTx(this.db, ctx, async (trx) => ({
       p: await this.prepare(trx, linkId),
       open: await this.openConflict(trx, linkId),

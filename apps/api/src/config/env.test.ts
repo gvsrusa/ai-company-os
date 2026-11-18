@@ -124,4 +124,11 @@ describe('loadEnv (M1-05)', () => {
       }),
     ).toThrow(/runtime role/);
   });
+  it('treats an unset NODE_ENV as production for the migration-role guard', () => {
+    const owner = { ...valid, DATABASE_URL: 'postgres://aicos_owner:x@db/aicos' };
+    expect(() => loadEnv(owner)).toThrow(/runtime role/);
+    expect(() => loadEnv({ ...owner, NODE_ENV: '' })).toThrow();
+    expect(loadEnv({ ...owner, NODE_ENV: 'development' }).DATABASE_URL).toContain('aicos_owner');
+    expect(loadEnv({ ...owner, NODE_ENV: 'test' }).DATABASE_URL).toContain('aicos_owner');
+  });
 });

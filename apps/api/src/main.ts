@@ -2,6 +2,7 @@ import { loadEnv } from './config/env.js';
 import { createApp, defaultDeps } from './app.js';
 import { createMgmtServer } from './health/mgmt-server.js';
 import { ReconciliationScheduler } from './operations/reconciliation.scheduler.js';
+import { TrackerSyncScheduler } from './trackers/tracker-sync.scheduler.js';
 
 const env = loadEnv();
 const deps = defaultDeps(env);
@@ -20,6 +21,12 @@ const scheduler =
     ? app.get(ReconciliationScheduler).start(env.RECONCILIATION_POLL_MS)
     : null;
 if (!scheduler) deps.log.warn('reconciliation scheduler disabled (RECONCILIATION_SCHEDULER=false)');
+// Scheduled tracker sync (ADR-0042): leased claims, safe in every API process.
+const trackerSync =
+  env.TRACKER_SYNC_SCHEDULER === 'true'
+    ? app.get(TrackerSyncScheduler).start(env.TRACKER_SYNC_POLL_MS)
+    : null;
+if (!trackerSync) deps.log.warn('tracker sync scheduler disabled (TRACKER_SYNC_SCHEDULER=false)');
 
 let stopping = false;
 async function shutdown(signal: string): Promise<void> {
@@ -28,6 +35,7 @@ async function shutdown(signal: string): Promise<void> {
   deps.log.info({ signal }, 'shutting down');
   mgmt.close();
   await scheduler?.stop();
+  await trackerSync?.stop();
   await app.close();
   await deps.db.destroy();
   process.exit(0);

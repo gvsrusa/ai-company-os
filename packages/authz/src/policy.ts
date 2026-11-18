@@ -66,6 +66,8 @@ export const ACTIONS = [
    * caller holding that application's build token (LIF-009; ADR-0038 decision 4).
    */
   'releases.ingest',
+  /** Sync tracker links an `issues` webhook flagged, on a schedule (WORK-003; ADR-0042). */
+  'tracker.sync',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -76,6 +78,7 @@ export const SERVICE_ACTIONS = [
   'knowledge.ingest',
   'signals.ingest',
   'releases.ingest',
+  'tracker.sync',
 ] as const;
 const PEOPLE_ACTIONS = ACTIONS.filter((a) => !(SERVICE_ACTIONS as readonly string[]).includes(a));
 

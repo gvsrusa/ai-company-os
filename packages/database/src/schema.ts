@@ -1669,6 +1669,9 @@ export interface TrackerLinksTable {
   last_sync_status: 'in_sync' | 'pushed' | 'pulled' | 'conflict' | 'failed' | null;
   last_sync_error: string | null;
   tracker_text_at: Date | null;
+  /** The tracker-sync scheduler's lease (0035); bookkeeping, not a new version. */
+  sync_claim_token: string | null;
+  sync_claimed_until: Date | null;
   created_by: string;
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;

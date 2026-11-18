@@ -334,6 +334,9 @@ describe('tracker links and conflicts', () => {
     expect(policies.rows).toEqual([
       { policyname: 'tracker_links_definer_flag', cmd: 'UPDATE' },
       { policyname: 'tracker_links_definer_read', cmd: 'SELECT' },
+      // The scheduled-sync claim (0035): read and lease only, in its own definer context.
+      { policyname: 'tracker_links_sync_claim', cmd: 'UPDATE' },
+      { policyname: 'tracker_links_sync_claim_read', cmd: 'SELECT' },
     ]);
     const owner = new pg.Client({ connectionString: db.ownerUrl });
     await owner.connect();
@@ -363,5 +366,68 @@ describe('tracker links and conflicts', () => {
     }
     const still = await db.su.query(`SELECT 1 FROM tracker_links WHERE id = $1`, [l.id]);
     expect(still.rowCount).toBe(1);
+  });
+});
+
+describe('scheduled tracker sync claim (0035)', () => {
+  const claim = async (limit: number, lease: number) => {
+    const c = new pg.Client({ connectionString: db.runtimeUrl });
+    await c.connect();
+    try {
+      return (await c.query(`SELECT * FROM auth.claim_tracker_syncs($1, $2)`, [limit, lease])).rows;
+    } finally {
+      await c.end();
+    }
+  };
+
+  it('leases flagged links across tenants once; never a link waiting on a conflict', async () => {
+    expect(await state(claim(0, 300))).toBe('22023');
+    expect(await state(claim(5, 10))).toBe('22023');
+    // Earlier tests may have flagged links: clear them so the claim below is exact.
+    await db.su.query(`UPDATE tracker_links SET needs_sync = false`);
+    const flagged = await link({ needs_sync: true });
+    await link({ needs_sync: true, last_sync_status: 'conflict', last_synced_at: new Date() });
+    await link();
+    const v0 = (await db.su.query(`SELECT version FROM tracker_links WHERE id = $1`, [flagged.id]))
+      .rows[0].version;
+    const rows = await claim(10, 300);
+    expect(rows).toEqual([
+      {
+        tenant_id: a.tenantId,
+        company_id: a.companyId,
+        link_id: flagged.id,
+        claim_token: expect.any(String),
+      },
+    ]);
+    expect(await claim(10, 300)).toEqual([]);
+    // The lease alone is bookkeeping: the link's version (If-Match) does not move.
+    const after = (
+      await db.su.query(
+        `SELECT version, sync_claim_token, sync_claimed_until FROM tracker_links WHERE id = $1`,
+        [flagged.id],
+      )
+    ).rows[0];
+    expect(after.version).toBe(v0);
+    expect(after.sync_claim_token).toBe(rows[0].claim_token);
+    // A token without an expiry (or the reverse) is refused.
+    expect(
+      await state(
+        db.su.query(`UPDATE tracker_links SET sync_claimed_until = NULL WHERE id = $1`, [
+          flagged.id,
+        ]),
+      ),
+    ).toBe('23514');
+    // Another tenant's person never sees the claimed link.
+    await as(b.userId, b.tenantId, async (c) => {
+      expect(
+        (await c.query(`SELECT id FROM tracker_links WHERE id = $1`, [flagged.id])).rows,
+      ).toEqual([]);
+    });
+    // A real change still bumps the version.
+    await db.su.query(`UPDATE tracker_links SET needs_sync = false WHERE id = $1`, [flagged.id]);
+    expect(
+      (await db.su.query(`SELECT version FROM tracker_links WHERE id = $1`, [flagged.id])).rows[0]
+        .version,
+    ).toBe(v0 + 1);
   });
 });

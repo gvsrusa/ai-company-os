@@ -94,6 +94,12 @@ const EnvSchema = z.object({
    */
   RECONCILIATION_SCHEDULER: z.enum(['true', 'false']).default('true'),
   RECONCILIATION_POLL_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
+  /**
+   * Scheduled tracker sync in this API process (ADR-0042 amendment). Unset: on. Each pass claims
+   * flagged links with a lease, so several API processes never sync one link twice at once.
+   */
+  TRACKER_SYNC_SCHEDULER: z.enum(['true', 'false']).default('true'),
+  TRACKER_SYNC_POLL_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   /** Origins allowed to call the API from a browser. Empty = none (BFF calls server-to-server). */
   CORS_ORIGINS: z
@@ -130,7 +136,9 @@ export type Env = z.infer<typeof EnvSchema> & {
 export function loadEnv(source: Record<string, string | undefined> = process.env): Env {
   const r = EnvSchema.safeParse(source);
   if (r.success) {
-    if (r.data.NODE_ENV === 'production' && r.data.DATABASE_URL.includes('aicos_owner')) {
+    // Decided from the RAW NODE_ENV: unset (schema default 'development') counts as production.
+    const rawDevOrTest = source.NODE_ENV === 'development' || source.NODE_ENV === 'test';
+    if (!rawDevOrTest && r.data.DATABASE_URL.includes('aicos_owner')) {
       throw new Error(
         'Invalid configuration: DATABASE_URL must use the runtime role, not aicos_owner',
       );

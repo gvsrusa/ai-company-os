@@ -45,6 +45,7 @@ const expected: Record<PrincipalRole, Action[]> = {
     'knowledge.ingest',
     'signals.ingest',
     'releases.ingest',
+    'tracker.sync',
   ],
 };
 

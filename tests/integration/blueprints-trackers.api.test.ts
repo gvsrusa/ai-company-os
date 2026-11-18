@@ -22,6 +22,7 @@ import {
   tenantSecretPrefix,
 } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
+import { TrackerSyncScheduler } from '../../apps/api/src/trackers/tracker-sync.scheduler.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
@@ -953,6 +954,86 @@ describe('tracker sync (WORK-003, INT-006)', () => {
     cur = r.link;
     expect(cur.lastSyncStatus).toBe('failed');
     expect(String(cur.lastSyncError)).not.toContain('test-only-token');
+  });
+
+  it('flagged links are synced on a schedule by the service principal (claim/lease)', async () => {
+    const scheduler = api.app.get(TrackerSyncScheduler);
+    const linkRow = (id: string) =>
+      db.su
+        .query(
+          `SELECT needs_sync, last_sync_status, sync_claim_token, sync_claimed_until, version FROM tracker_links WHERE id = $1`,
+          [id],
+        )
+        .then((r) => r.rows[0]);
+    // Drain anything earlier tests left flagged, then flag one link through the webhook.
+    await scheduler.runOnce();
+    const t = await newTask('Scheduled');
+    const l = TrackerLink.parse(await link(t.id, { repositoryId: ids.repo, createIssue: true }));
+    touch(l.issueNumber, { title: 'Scheduled (edited on GitHub)' });
+    await deliverIssue(l.issueNumber).expect(202);
+    const before = await linkRow(l.id);
+    expect(before.needs_sync).toBe(true);
+    const pass = await scheduler.runOnce();
+    expect(pass).toMatchObject({ claimed: 1, synced: 1, failed: 0 });
+    const after = await linkRow(l.id);
+    expect(after).toMatchObject({
+      needs_sync: false,
+      last_sync_status: 'pulled',
+      sync_claim_token: null,
+      sync_claimed_until: null,
+    });
+    expect((await task(t.id)).title).toBe('Scheduled (edited on GitHub)');
+    const sp = await db.su.query(
+      `SELECT id AS user_id FROM users WHERE service_tenant_id = $1 AND kind = 'service'`,
+      [h['X-Tenant-Id']],
+    );
+    const audits = await db.su.query(
+      `SELECT actor_type, actor_id FROM audit_events WHERE action = 'tracker_link.synced' AND event_metadata->>'linkId' = $1`,
+      [l.id],
+    );
+    expect(audits.rows).toEqual([{ actor_type: 'service', actor_id: sp.rows[0].user_id }]);
+    // Nothing flagged: nothing claimed.
+    expect((await scheduler.runOnce()).claimed).toBe(0);
+
+    // A failed sync is recorded and keeps its lease as the back-off: not retried every pass.
+    touch(l.issueNumber, { title: 'Again' });
+    await deliverIssue(l.issueNumber).expect(202);
+    gh.fail = 503;
+    try {
+      expect(await scheduler.runOnce()).toMatchObject({ claimed: 1, synced: 0, failed: 1 });
+    } finally {
+      gh.fail = 0;
+    }
+    const failed = await linkRow(l.id);
+    expect(failed).toMatchObject({ needs_sync: true, last_sync_status: 'failed' });
+    expect(failed.sync_claim_token).not.toBeNull();
+    expect(new Date(failed.sync_claimed_until).getTime()).toBeGreaterThan(Date.now() + 600_000);
+    // The lease alone never moves the link's version (a person's If-Match stays valid).
+    expect(failed.version).toBe((await linkRow(l.id)).version);
+    expect((await scheduler.runOnce()).claimed).toBe(0);
+    // Once the back-off lapses it is claimed and synced again.
+    await db.su.query(
+      `UPDATE tracker_links SET sync_claimed_until = now() - interval '1 second' WHERE id = $1`,
+      [l.id],
+    );
+    expect(await scheduler.runOnce()).toMatchObject({ claimed: 1, synced: 1 });
+    expect(await linkRow(l.id)).toMatchObject({ needs_sync: false, sync_claim_token: null });
+
+    // A link with a conflict waiting for a person is never claimed.
+    const t2 = await newTask('Contested');
+    const l2 = TrackerLink.parse(await link(t2.id, { repositoryId: ids.repo, createIssue: true }));
+    const cur = await task(t2.id);
+    await dave
+      .patch(`/v1/tasks/${t2.id}`, { title: 'Platform side' }, ifm(cur.version))
+      .expect(200);
+    touch(l2.issueNumber, { title: 'Tracker side' });
+    await deliverIssue(l2.issueNumber).expect(202);
+    expect(await scheduler.runOnce()).toMatchObject({ claimed: 1, synced: 1 });
+    expect((await linkRow(l2.id)).last_sync_status).toBe('conflict');
+    touch(l2.issueNumber, { title: 'Tracker side 2' });
+    await deliverIssue(l2.issueNumber).expect(202);
+    expect((await linkRow(l2.id)).needs_sync).toBe(true);
+    expect((await scheduler.runOnce()).claimed).toBe(0);
   });
 
   it('another tenant gets 404 on every link and conflict route; wrong repositories are refused', async () => {

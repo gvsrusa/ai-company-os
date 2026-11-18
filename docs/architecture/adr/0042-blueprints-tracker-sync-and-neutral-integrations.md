@@ -104,6 +104,16 @@ are requested, but no such system or credential is available to build and verify
     11c. A link whose issue was opened but whose row was not stored (e.g. a concurrent link of the
     task, or an issue URL outside github.com, answered 409) is recorded as
     `tracker_link.orphaned_issue` with the issue number and closed as not planned (best effort).
+    11d. **Scheduled sync (amendment, migration 0035).** Flagged links are also synced in the
+    background by the tenant's service principal (`tracker.sync`, a service-only action), with the
+    ADR-0037 claim/lease loop: `auth.claim_tracker_syncs` (definer, the only cross-tenant read)
+    leases `needs_sync` links with `FOR UPDATE SKIP LOCKED` and a claim token
+    (`sync_claim_token`, `sync_claimed_until`); each link is then synced through the same
+    `TrackersService.sync` under RLS, re-checking the token, and audited as `service`. The lease
+    alone never bumps the link's version, so a person's If-Match stays valid. A link whose last
+    sync recorded a conflict is not claimed (it waits for an owner/admin). A failed sync keeps
+    its lease for 15 minutes as the retry back-off. `TRACKER_SYNC_SCHEDULER=false` turns the
+    loop off in a process; `TRACKER_SYNC_POLL_MS` sets the pass interval (default 60 s).
 12. **Failures** (unreachable, 5xx, 404, refused) are recorded on the link
     (`last_sync_status='failed'`, redacted error) and audited; transient ones answer 503 after
     recording. Reads and writes to GitHub run outside database transactions; what they change is
@@ -131,5 +141,5 @@ are requested, but no such system or credential is available to build and verify
 - Trackers and the platform stay consistent without either silently losing an edit; concurrent
   edits are either resolved by an explicit policy or wait for a person.
 - Issue text reaches agents only as data.
-- Flagged links are synced on demand; scheduled background sync by the service principal is a
-  follow-up (it would act as `service` under ADR-0036/0037).
+- Flagged links are synced on demand by a member, or on a schedule by the service principal
+  (decision 11d).
