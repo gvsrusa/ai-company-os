@@ -136,7 +136,11 @@ describe('loadEnv (M1-05)', () => {
   it('treats an unset NODE_ENV as production for the migration-role guard', () => {
     const owner = { ...valid, DATABASE_URL: 'postgres://aicos_owner:x@db/aicos' };
     expect(() => loadEnv(owner)).toThrow(/runtime role/);
-    expect(() => loadEnv({ ...owner, NODE_ENV: '' })).toThrow();
+    // An empty NODE_ENV is not a valid value at all (refused before the role check).
+    expect(() => loadEnv({ ...owner, NODE_ENV: '' })).toThrow(
+      /Invalid configuration:\n {2}NODE_ENV:/,
+    );
+    expect(() => loadEnv({ ...owner, NODE_ENV: 'production' })).toThrow(/runtime role/);
     expect(loadEnv({ ...owner, NODE_ENV: 'development' }).DATABASE_URL).toContain('aicos_owner');
     expect(loadEnv({ ...owner, NODE_ENV: 'test' }).DATABASE_URL).toContain('aicos_owner');
   });

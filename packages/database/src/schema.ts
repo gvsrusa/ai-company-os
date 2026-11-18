@@ -1558,6 +1558,8 @@ export interface SignalsTable {
   closing_change_record_id: Upd<string | null>;
   /** The closed signal this one is a recurrence of (0036); set at insert, immutable. */
   previous_signal_id: ColumnType<string | null, string | null | undefined, never>;
+  /** A Dependabot signal closed by a complete upstream read (0039); only such a signal recurs. */
+  closed_upstream: Generated<boolean>;
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
@@ -1674,6 +1676,8 @@ export interface TrackerLinksTable {
   /** The tracker-sync scheduler's lease (0035); bookkeeping, not a new version. */
   sync_claim_token: string | null;
   sync_claimed_until: Date | null;
+  /** Consecutive failed scheduled syncs (0039), for the growing back-off; bookkeeping. */
+  sync_failures: Generated<number>;
   created_by: string;
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;

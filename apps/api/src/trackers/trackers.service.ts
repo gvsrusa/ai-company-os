@@ -57,6 +57,8 @@ type TaskRow = Selectable<TasksTable>;
 type ConflictRow = Selectable<TrackerConflictsTable>;
 
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
+/** A transient tracker failure that sync() already recorded on the link (answered 503). */
+export class TrackerFailureRecorded extends DomainError {}
 const stale = () =>
   new DomainError('precondition_failed', 'If-Match does not match the current version.');
 /** Mirrors tracker_links.issue_url's CHECK, so a mismatch is a clear 409 rather than a 500. */
@@ -497,7 +499,7 @@ export class TrackersService {
       return this.view(trx, row);
     });
     if (e.transient)
-      throw new DomainError(
+      throw new TrackerFailureRecorded(
         'not_ready',
         'GitHub is unavailable right now; the failure was recorded.',
       );
@@ -811,6 +813,36 @@ export class TrackersService {
         changed,
         error: null,
       };
+    });
+  }
+
+  /**
+   * Records on the link a scheduled sync that failed before reaching the tracker (no active
+   * connection, an unavailable secret, …), so the failure is visible and audited, never silent.
+   * `error` is a problem detail or a generic text, never a provider body or a secret.
+   */
+  async recordScheduledFailure(ctx: ActorCtx, linkId: string, error: string): Promise<void> {
+    await actorTx(this.db, ctx, async (trx) => {
+      const row = await trx
+        .updateTable('tracker_links')
+        .set({
+          last_synced_at: new Date(),
+          last_sync_status: 'failed',
+          last_sync_error: error.slice(0, 1000) || 'scheduled sync failed',
+        })
+        .where('id', '=', linkId)
+        .returning(['id', 'task_id'])
+        .executeTakeFirst();
+      if (!row) return;
+      await this.audit(
+        trx,
+        ctx,
+        'tracker_link.sync_failed',
+        'task',
+        row.task_id,
+        { linkId, error: error.slice(0, 1000), scheduled: true },
+        'TrackerSyncFailed',
+      );
     });
   }
 

@@ -240,6 +240,35 @@ describe('signal recurrence (0036)', () => {
   });
 });
 
+describe('Dependabot recurrence needs an upstream close (0039)', () => {
+  it('only a signal closed upstream can recur; closed_upstream is Dependabot-and-closed only', async () => {
+    const dep = (extra: Record<string, unknown> = {}) =>
+      signal('vulnerability', {
+        origin: 'github_dependabot',
+        repository_id: repo,
+        external_id: 'dep-1',
+        ...extra,
+      });
+    const close = (id: string, upstream: boolean) =>
+      db.su.query(
+        `BEGIN; SELECT set_config('app.user_id', '${a.userId}', true);
+         UPDATE signals SET status = 'closed', closed_at = now(), closed_by = '${a.userId}',
+                resolution = 'x', closed_upstream = ${upstream} WHERE id = '${id}'; COMMIT;`,
+      );
+    const byPerson = await dep();
+    await close(byPerson, false);
+    expect(await state(dep({ previous_signal_id: byPerson }))).toBe('23514');
+    // A signal of another origin cannot be marked closed upstream; an open one neither.
+    const api = await signal('alert', { external_id: 'dep-api' });
+    expect(
+      await state(db.su.query(`UPDATE signals SET closed_upstream = true WHERE id = $1`, [api])),
+    ).toBe('23514');
+    const other = await dep({ external_id: 'dep-2' });
+    await close(other, true);
+    expect(await state(dep({ external_id: 'dep-2', previous_signal_id: other }))).toBeUndefined();
+  });
+});
+
 describe('change records', () => {
   it('start as drafts and keep their plans', async () => {
     expect(

@@ -101,7 +101,8 @@ and PostgreSQL row-level security.
     larger ones without buffering them.
 15. **Graceful stop.** SIGTERM/SIGINT stop leasing at once; in-flight jobs get 5 s
     (`POOL_DRAIN_MS`) to finish and answer, then they are abandoned (their leases expire and the
-    jobs are leased again). A rejected token still stops everything at once.
+    jobs are leased again). A loop waiting in its error back-off wakes at once. A second signal
+    abandons in-flight jobs and exits immediately. A rejected token still stops everything at once.
 16. **Execution is at least once.** A job may run more than once on a pool: a lease that expires
     while a slow worker still works is leased again; a `retryable` failure, and an activity
     retried after a platform worker restart, dispatch the step again as a new job. A publication

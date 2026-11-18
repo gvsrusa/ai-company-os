@@ -104,4 +104,28 @@ describe('pool client stop (SIGTERM drain)', () => {
     const { answers } = await scenario(1500, 100);
     expect(answers).toEqual([]);
   });
+
+  it('stopping wakes a loop sleeping in its error back-off at once', async () => {
+    let calls = 0;
+    const url = await serve((_req, res) => {
+      calls += 1;
+      res.writeHead(500).end();
+    });
+    const client = createPoolClient({
+      apiUrl: url,
+      token: 'pool-token',
+      version: 'test/1',
+      activities: {} as PoolActivities,
+      log: pino({ level: 'silent' }),
+      concurrency: 1,
+      waitSeconds: 1,
+    });
+    const running = client.run();
+    while (calls === 0) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 50)); // now in the 1 s back-off
+    const t = Date.now();
+    client.stop(5000);
+    expect(await running).toBe('stopped');
+    expect(Date.now() - t).toBeLessThan(500);
+  });
 });

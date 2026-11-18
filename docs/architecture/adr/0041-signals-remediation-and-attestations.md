@@ -93,9 +93,19 @@ change_records.task_id`): an untriaged signal is triaged first, and a signal clo
   and closed no later than the new one's `received_at`; the link is immutable.
 - Signed webhooks compare the delivery's signed `X-AICOS-Timestamp` with the prior signal's
   `closed_at`: a delivery stamped before the close (a retry or a replay inside the 5-minute
-  window) is a duplicate of the closed signal, not a recurrence.
-- Dependabot: an alert closed upstream (its signal closed by a complete read) that is open again
-  in a later read is recorded as a recurrence.
+  window) is a duplicate of the closed signal, not a recurrence. **Resolution caveat:** the
+  timestamp has one-second resolution and comes from the sender's clock. A genuine reappearance
+  stamped in the same second as the close (or by a sender whose clock lags ours) is treated as a
+  duplicate; the sender's next delivery records it. We accept this rather than let a replay
+  inside the window create a signal.
+- Dependabot (fix round 1, migration 0039): a signal recurs only if it was closed **upstream**,
+  i.e. by a complete read in which its alert was no longer open (`signals.closed_upstream`,
+  checked by `signal_recurrence_guard` too). A signal a person closed while the alert stays open
+  on GitHub is not the alert reappearing: later reads are duplicates of it (no new signal, no
+  task). An alert that closed upstream and is open again in a later read is a recurrence.
+- One external id names one alert of one kind: a delivery with the same sender and external id
+  but another kind is refused with 409 (open or closed prior), never a 500; a recurrence refused
+  by the guard (the prior changed meanwhile) is also a 409 to retry.
 
 ## Alternatives considered
 

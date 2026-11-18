@@ -85,9 +85,21 @@ log.info(
   },
   'private worker started',
 );
-// Graceful stop: lease nothing new; in-flight jobs get a few seconds to answer.
-process.on('SIGTERM', () => client.stop(POOL_DRAIN_MS));
-process.on('SIGINT', () => client.stop(POOL_DRAIN_MS));
+// Graceful stop: lease nothing new; in-flight jobs get a few seconds to answer. A second signal
+// abandons them and exits at once.
+let signals = 0;
+const onSignal = (signal: string) => {
+  signals += 1;
+  if (signals > 1) {
+    log.warn({ signal }, 'second stop signal; abandoning in-flight jobs');
+    client.stop();
+    process.exit(1);
+  }
+  log.info({ signal, drainMs: POOL_DRAIN_MS }, 'stopping; draining in-flight jobs');
+  client.stop(POOL_DRAIN_MS);
+};
+process.on('SIGTERM', () => onSignal('SIGTERM'));
+process.on('SIGINT', () => onSignal('SIGINT'));
 const ended = await client.run();
 if (ended === 'rejected') log.error('pool token rejected; stopping');
 clearInterval(beat);

@@ -423,11 +423,24 @@ describe('scheduled tracker sync claim (0035)', () => {
         (await c.query(`SELECT id FROM tracker_links WHERE id = $1`, [flagged.id])).rows,
       ).toEqual([]);
     });
-    // A real change still bumps the version.
-    await db.su.query(`UPDATE tracker_links SET needs_sync = false WHERE id = $1`, [flagged.id]);
-    expect(
+    const ver = async () =>
       (await db.su.query(`SELECT version FROM tracker_links WHERE id = $1`, [flagged.id])).rows[0]
-        .version,
-    ).toBe(v0 + 1);
+        .version as number;
+    // The failure count (0039) is bookkeeping too.
+    await db.su.query(`UPDATE tracker_links SET sync_failures = 3 WHERE id = $1`, [flagged.id]);
+    expect(await ver()).toBe(v0);
+    expect(
+      await state(
+        db.su.query(`UPDATE tracker_links SET sync_failures = -1 WHERE id = $1`, [flagged.id]),
+      ),
+    ).toBe('23514');
+    // A real change bumps the version, and so does a no-op write (e.g. a PATCH with the same
+    // policy): every person's write gets a new ETag.
+    await db.su.query(`UPDATE tracker_links SET needs_sync = false WHERE id = $1`, [flagged.id]);
+    expect(await ver()).toBe(v0 + 1);
+    await db.su.query(`UPDATE tracker_links SET conflict_policy = conflict_policy WHERE id = $1`, [
+      flagged.id,
+    ]);
+    expect(await ver()).toBe(v0 + 2);
   });
 });

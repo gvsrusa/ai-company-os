@@ -188,7 +188,16 @@ export function createPoolClient(opts: PoolClientOptions) {
         }
         if (leasing.signal.aborted) return;
         opts.log.warn({ err: (e as Error).message }, 'job loop error; retrying');
-        await new Promise((res) => setTimeout(res, backoff));
+        // Stopping wakes the back-off at once instead of waiting it out.
+        await new Promise<void>((res) => {
+          const t = setTimeout(done, backoff);
+          function done() {
+            clearTimeout(t);
+            leasing.signal.removeEventListener('abort', done);
+            res();
+          }
+          leasing.signal.addEventListener('abort', done, { once: true });
+        });
         backoff = Math.min(backoff * 2, 30_000);
       }
     }

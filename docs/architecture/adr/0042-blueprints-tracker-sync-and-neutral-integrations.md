@@ -110,9 +110,13 @@ are requested, but no such system or credential is available to build and verify
     leases `needs_sync` links with `FOR UPDATE SKIP LOCKED` and a claim token
     (`sync_claim_token`, `sync_claimed_until`); each link is then synced through the same
     `TrackersService.sync` under RLS, re-checking the token, and audited as `service`. The lease
-    alone never bumps the link's version, so a person's If-Match stays valid. A link whose last
-    sync recorded a conflict is not claimed (it waits for an owner/admin). A failed sync keeps
-    its lease for 15 minutes as the retry back-off. `TRACKER_SYNC_SCHEDULER=false` turns the
+    alone (and the failure count, `sync_failures`, migration 0039) never bumps the link's version,
+    so a person's If-Match stays valid; any other write, a no-op PATCH included, does. A link
+    whose last sync recorded a conflict is not claimed (it waits for an owner/admin). Every failed
+    scheduled sync is recorded on the link (`last_sync_status = 'failed'`, `last_sync_error`) and
+    audited — a provider failure by the sync itself, a failure before reaching the tracker (no
+    active connection, unavailable secret) by the scheduler — and keeps its lease as a growing
+    back-off: 15 minutes, doubling per consecutive failure, at most 24 hours; a success resets it. `TRACKER_SYNC_SCHEDULER=false` turns the
     loop off in a process; `TRACKER_SYNC_POLL_MS` sets the pass interval (default 60 s).
 12. **Failures** (unreachable, 5xx, 404, refused) are recorded on the link
     (`last_sync_status='failed'`, redacted error) and audited; transient ones answer 503 after

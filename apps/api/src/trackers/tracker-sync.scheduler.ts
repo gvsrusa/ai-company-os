@@ -3,9 +3,10 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
 import type { Logger } from 'pino';
 import { can } from '@aicos/authz';
+import { DomainError } from '@aicos/domain';
 import { withServiceTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB, LOGGER } from '../tokens.js';
-import { TrackersService } from './trackers.service.js';
+import { TrackerFailureRecorded, TrackersService } from './trackers.service.js';
 
 export interface TrackerSyncPass {
   claimed: number;
@@ -18,8 +19,14 @@ export interface TrackerSyncPass {
 const BATCH = 20;
 /** How long a claim protects a link from other runners while it syncs. */
 const LEASE_SECONDS = 300;
-/** A failed sync keeps its claim this long: the retry back-off (never a tight loop). */
+/**
+ * A failed sync keeps its claim as the retry back-off: 15 minutes after the first failure,
+ * doubling with each consecutive failure, at most a day. A success resets it.
+ */
 const RETRY_AFTER_SECONDS = 900;
+const MAX_RETRY_AFTER_SECONDS = 86_400;
+export const retryAfterSeconds = (failures: number): number =>
+  Math.min(RETRY_AFTER_SECONDS * 2 ** Math.max(0, failures - 1), MAX_RETRY_AFTER_SECONDS);
 
 /**
  * Scheduled tracker sync (WORK-003, INT-006; ADR-0042 amendment). The ADR-0037 claim/lease loop:
@@ -27,8 +34,9 @@ const RETRY_AFTER_SECONDS = 900;
  * with FOR UPDATE SKIP LOCKED and a claim token, so concurrent API processes never sync one link
  * twice at once; each link is then synced by its tenant's service principal (withServiceTx),
  * under RLS, audited as `service`, through the same TrackersService.sync a person uses. Links
- * with a conflict waiting for a person are never claimed. A sync that failed keeps its lease for
- * RETRY_AFTER_SECONDS, so it is retried later rather than every pass.
+ * with a conflict waiting for a person are never claimed. A sync that failed is recorded on the
+ * link and keeps its lease as a growing back-off (retryAfterSeconds), so it is retried later
+ * rather than every pass.
  */
 @Injectable()
 export class TrackerSyncScheduler {
@@ -53,6 +61,7 @@ export class TrackerSyncScheduler {
     for (const c of claims.rows) {
       pass.claimed += 1;
       let ok = false;
+      let ctx: { scope: TenantScope; correlationId: string; actorType: 'service' } | null = null;
       try {
         // Still ours and still flagged? (Re-checked under RLS as the tenant's principal.)
         const scope: TenantScope | null = await withServiceTx(
@@ -74,7 +83,7 @@ export class TrackerSyncScheduler {
           ok = true;
           continue;
         }
-        const ctx = { scope, correlationId: randomUUID(), actorType: 'service' as const };
+        ctx = { scope, correlationId: randomUUID(), actorType: 'service' as const };
         const r = await this.trackers.sync(ctx, c.link_id);
         // A failed read or write is already recorded on the link and audited by sync().
         ok = r.outcome !== 'failed';
@@ -86,6 +95,18 @@ export class TrackerSyncScheduler {
           { err: e, tenantId: c.tenant_id, linkId: c.link_id },
           'scheduled tracker sync failed',
         );
+        // Not reaching the tracker (or an unexpected error) is recorded on the link too; a
+        // provider failure sync() recorded itself.
+        if (ctx && !(e instanceof TrackerFailureRecorded))
+          await this.trackers
+            .recordScheduledFailure(
+              ctx,
+              c.link_id,
+              e instanceof DomainError ? e.detail : 'The scheduled sync failed unexpectedly.',
+            )
+            .catch((err: unknown) =>
+              this.log.error({ err, linkId: c.link_id }, 'tracker sync failure not recorded'),
+            );
       } finally {
         await this.release(c.tenant_id, c.link_id, c.claim_token, ok).catch((e: unknown) =>
           // The lease lapses and the link is claimed again later; nothing is lost.
@@ -96,22 +117,39 @@ export class TrackerSyncScheduler {
     return pass;
   }
 
-  /** Clears the claim, or after a failure keeps it as the retry back-off. */
+  /**
+   * Clears the claim and the failure count, or after a failure keeps the claim as the retry
+   * back-off, growing with each consecutive failure.
+   */
   private release(tenantId: string, linkId: string, token: string, ok: boolean) {
-    return withServiceTx(this.db, tenantId, (trx) =>
-      trx
-        .updateTable('tracker_links')
-        .set(
-          ok
-            ? { sync_claim_token: null, sync_claimed_until: null }
-            : {
-                sync_claimed_until: sql<Date>`now() + make_interval(secs => ${RETRY_AFTER_SECONDS}::integer)`,
-              },
-        )
+    return withServiceTx(this.db, tenantId, async (trx) => {
+      if (ok) {
+        await trx
+          .updateTable('tracker_links')
+          .set({ sync_claim_token: null, sync_claimed_until: null, sync_failures: 0 })
+          .where('id', '=', linkId)
+          .where('sync_claim_token', '=', token)
+          .execute();
+        return;
+      }
+      const cur = await trx
+        .selectFrom('tracker_links')
+        .select('sync_failures')
         .where('id', '=', linkId)
         .where('sync_claim_token', '=', token)
-        .execute(),
-    );
+        .executeTakeFirst();
+      if (!cur) return;
+      const failures = cur.sync_failures + 1;
+      await trx
+        .updateTable('tracker_links')
+        .set({
+          sync_failures: failures,
+          sync_claimed_until: sql<Date>`now() + make_interval(secs => ${retryAfterSeconds(failures)}::integer)`,
+        })
+        .where('id', '=', linkId)
+        .where('sync_claim_token', '=', token)
+        .execute();
+    });
   }
 
   /** Runs passes until stopped. */

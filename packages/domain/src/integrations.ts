@@ -113,22 +113,22 @@ export function pathAllowed(path: string, globs: readonly string[]): boolean {
   });
 }
 
-/**
- * Conservative statement allow-list for the read-only connector: one statement whose first
- * keyword is SELECT or WITH, no semicolons. This is a usability guard; the READ ONLY
- * transaction and a read-only database role are the real protection.
- */
-/** A refused path as it may be echoed in errors: control characters replaced, at most 200 chars. */
 /** A refused HTTP method as it may be echoed in errors: letters only, at most 10 chars. */
 export const methodForMessage = (method: unknown): string =>
   String(method)
     .replace(/[^A-Za-z]/g, '?')
     .slice(0, 10);
 
+/** A refused path as it may be echoed in errors: control characters replaced, at most 200 chars. */
 export const pathForMessage = (path: string): string =>
   // eslint-disable-next-line no-control-regex
   path.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').slice(0, 200);
 
+/**
+ * Conservative statement allow-list for the read-only connector: one statement whose first
+ * keyword is SELECT or WITH, no semicolons. This is a usability guard; the READ ONLY
+ * transaction and a read-only database role are the real protection.
+ */
 export function readOnlyStatementProblem(sql: string): string | null {
   const s = sql.trim();
   if (s.length === 0) return 'the query is empty';

@@ -1047,4 +1047,77 @@ describe('recurring signals (ADR-0041 amendment)', () => {
       previousSignalId: d.signal.id,
     });
   });
+
+  it('another kind under the same external id is a 409, open or closed; never a 500', async () => {
+    const post = (kind: string, status: number) =>
+      dave
+        .post(
+          `/v1/companies/${p.company}/signals`,
+          { kind, severity: 'medium', title: 'Mixed', externalId: 'kind-1' },
+          h,
+        )
+        .expect(status);
+    const first = SignalIntake.parse((await post('alert', 201)).body).signal;
+    expect((await post('test_failure', 409)).body.code).toBe('conflict');
+    await dave
+      .post(`/v1/signals/${first.id}/close`, { resolution: 'ok' }, ifm(first.version))
+      .expect(200);
+    const r = await post('test_failure', 409);
+    expect(r.body.detail).toMatch(/already names a alert signal/);
+    // The same kind still recurs.
+    expect(SignalIntake.parse((await post('alert', 201)).body).signal.previousSignalId).toBe(
+      first.id,
+    );
+  });
+
+  it('Dependabot: a signal a person closed while the alert is still open upstream does not recur', async () => {
+    github.pages = null;
+    github.failPage = -1;
+    github.foreignNext = false;
+    github.status = 0;
+    github.alerts = [alert(500, 'critical', 'Still open upstream')];
+    const sync = async () =>
+      SecurityAlertSyncResult.parse(
+        (await alice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
+          .body,
+      );
+    expect(await sync()).toMatchObject({ outcome: 'synced', recorded: 1 });
+    const rows = () =>
+      db.su
+        .query<{ id: string; status: string; task_id: string | null; closed_upstream: boolean }>(
+          `SELECT id, status, task_id, closed_upstream FROM signals WHERE repository_id = $1 AND external_id = '500' ORDER BY received_at`,
+          [ids.repo],
+        )
+        .then((q) => q.rows);
+    const [mine] = await rows();
+    const d = await signal(mine!.id);
+    await dave
+      .post(`/v1/signals/${mine!.id}/close`, { resolution: 'Accepted risk' }, ifm(d.signal.version))
+      .expect(200);
+    const tasks = await db.su.query(`SELECT count(*)::int AS n FROM tasks`);
+    // The alert is still open on GitHub: the next reads are duplicates of the closed signal.
+    expect(await sync()).toMatchObject({ outcome: 'synced', recorded: 0, closed: 0 });
+    expect(await sync()).toMatchObject({ recorded: 0 });
+    expect((await rows()).map((x) => [x.status, x.closed_upstream])).toEqual([['closed', false]]);
+    expect((await db.su.query(`SELECT count(*)::int AS n FROM tasks`)).rows[0].n).toBe(
+      tasks.rows[0].n,
+    );
+    // Closed upstream, then open again: that is a recurrence.
+    github.alerts = [];
+    await sync();
+    github.alerts = [alert(501, 'low', 'Comes and goes')];
+    await sync();
+    github.alerts = [];
+    expect(await sync()).toMatchObject({ closed: 1 });
+    github.alerts = [alert(501, 'low', 'Comes and goes')];
+    expect(await sync()).toMatchObject({ recorded: 1 });
+    const again = await db.su.query(
+      `SELECT status, closed_upstream, previous_signal_id IS NOT NULL AS linked FROM signals WHERE repository_id = $1 AND external_id = '501' ORDER BY received_at`,
+      [ids.repo],
+    );
+    expect(again.rows).toEqual([
+      { status: 'closed', closed_upstream: true, linked: false },
+      { status: 'open', closed_upstream: false, linked: true },
+    ]);
+  });
 });

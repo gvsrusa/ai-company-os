@@ -961,7 +961,7 @@ describe('tracker sync (WORK-003, INT-006)', () => {
     const linkRow = (id: string) =>
       db.su
         .query(
-          `SELECT needs_sync, last_sync_status, sync_claim_token, sync_claimed_until, version FROM tracker_links WHERE id = $1`,
+          `SELECT needs_sync, last_sync_status, last_sync_error, sync_claim_token, sync_claimed_until, sync_failures, version FROM tracker_links WHERE id = $1`,
           [id],
         )
         .then((r) => r.rows[0]);
@@ -1005,19 +1005,54 @@ describe('tracker sync (WORK-003, INT-006)', () => {
       gh.fail = 0;
     }
     const failed = await linkRow(l.id);
-    expect(failed).toMatchObject({ needs_sync: true, last_sync_status: 'failed' });
+    expect(failed).toMatchObject({
+      needs_sync: true,
+      last_sync_status: 'failed',
+      sync_failures: 1,
+    });
     expect(failed.sync_claim_token).not.toBeNull();
-    expect(new Date(failed.sync_claimed_until).getTime()).toBeGreaterThan(Date.now() + 600_000);
-    // The lease alone never moves the link's version (a person's If-Match stays valid).
-    expect(failed.version).toBe((await linkRow(l.id)).version);
+    const backoff = (r: { sync_claimed_until: string }) =>
+      new Date(r.sync_claimed_until).getTime() - Date.now();
+    expect(backoff(failed)).toBeGreaterThan(14 * 60_000);
+    expect(backoff(failed)).toBeLessThan(16 * 60_000);
     expect((await scheduler.runOnce()).claimed).toBe(0);
-    // Once the back-off lapses it is claimed and synced again.
-    await db.su.query(
-      `UPDATE tracker_links SET sync_claimed_until = now() - interval '1 second' WHERE id = $1`,
+    // Lapsing the back-off changes only bookkeeping: the link's version (a person's If-Match)
+    // does not move.
+    const lapse = () =>
+      db.su.query(
+        `UPDATE tracker_links SET sync_claimed_until = now() - interval '1 second' WHERE id = $1`,
+        [l.id],
+      );
+    await lapse();
+    expect((await linkRow(l.id)).version).toBe(failed.version);
+    // A failure before reaching GitHub (the connection is failing) is recorded on the link
+    // too, and the back-off doubles.
+    await db.su.query(`UPDATE connections SET status = 'failed' WHERE id = $1`, [ids.connection]);
+    try {
+      expect(await scheduler.runOnce()).toMatchObject({ claimed: 1, failed: 1 });
+    } finally {
+      await db.su.query(`UPDATE connections SET status = 'active' WHERE id = $1`, [ids.connection]);
+    }
+    const second = await linkRow(l.id);
+    expect(second).toMatchObject({
+      last_sync_status: 'failed',
+      last_sync_error: expect.stringMatching(/no active GitHub connection/),
+      sync_failures: 2,
+    });
+    expect(backoff(second)).toBeGreaterThan(29 * 60_000);
+    const audited = await db.su.query(
+      `SELECT actor_type FROM audit_events WHERE action = 'tracker_link.sync_failed' AND event_metadata->>'linkId' = $1 AND (event_metadata->>'scheduled')::boolean`,
       [l.id],
     );
+    expect(audited.rows).toEqual([{ actor_type: 'service' }]);
+    // Once the back-off lapses it is claimed and synced again; success resets the count.
+    await lapse();
     expect(await scheduler.runOnce()).toMatchObject({ claimed: 1, synced: 1 });
-    expect(await linkRow(l.id)).toMatchObject({ needs_sync: false, sync_claim_token: null });
+    expect(await linkRow(l.id)).toMatchObject({
+      needs_sync: false,
+      sync_claim_token: null,
+      sync_failures: 0,
+    });
 
     // A link with a conflict waiting for a person is never claimed.
     const t2 = await newTask('Contested');

@@ -39,6 +39,7 @@ import {
   type DependabotAlertRead,
 } from '@aicos/integrations';
 import {
+  isCheckViolation,
   isForeignKeyViolation,
   withServiceTx,
   withTenantTx,
@@ -179,16 +180,27 @@ export class SignalsService {
     const existing = input.externalId
       ? await this.findDuplicate(trx, companyId, origin, input.externalId, refs)
       : undefined;
+    // One external id names one alert, of one kind: another kind under it is refused (409).
+    if (existing && existing.kind !== input.kind)
+      throw new DomainError(
+        'conflict',
+        `External id ${input.externalId} already names a ${existing.kind} signal from this sender; a ${input.kind} needs its own id.`,
+      );
     // The same alert while its signal is open is a duplicate. Once that signal was closed, the
     // alert reappearing open is a new signal linked to the prior one: a closed signal never
-    // reopens silently (ADR-0041 amendment).
-    // A signed delivery stamped before the signal closed is a retry or replay of what was already
-    // recorded, not the alert reappearing.
-    if (
-      existing &&
-      (existing.status === 'open' ||
-        (refs.sentAt && existing.closed_at && refs.sentAt <= existing.closed_at))
-    )
+    // reopens silently (ADR-0041 amendment). It reappears only if (mirroring
+    // signal_recurrence_guard): it closed before now; for Dependabot, it closed because the alert
+    // closed upstream (a person closing it while the alert stays open on GitHub is not the alert
+    // reappearing); for a signed webhook, the delivery was stamped after the close (an earlier
+    // stamp is a retry or replay of what was already recorded).
+    const recurs =
+      existing !== undefined &&
+      existing.status === 'closed' &&
+      existing.closed_at !== null &&
+      existing.closed_at.getTime() <= Date.now() &&
+      (origin !== 'github_dependabot' || existing.closed_upstream) &&
+      !(refs.sentAt && refs.sentAt <= existing.closed_at);
+    if (existing && !recurs)
       return { status: 'duplicate', signal: toSignal(existing), taskSkipped: 'duplicate' };
     const inserted = await trx
       .insertInto('signals')
@@ -210,7 +222,14 @@ export class SignalsService {
       })
       .onConflict((oc) => oc.doNothing())
       .returningAll()
-      .executeTakeFirst();
+      .executeTakeFirst()
+      .catch((e: unknown) => {
+        // signal_recurrence_guard refused the link (the prior signal changed meanwhile): a
+        // conflict to retry, never a 500.
+        if (isCheckViolation(e))
+          throw new DomainError('conflict', 'The signal could not be recorded; retry.');
+        throw e;
+      });
     if (!inserted) {
       // A concurrent delivery of the same external id won the insert.
       const dup = await this.findDuplicate(trx, companyId, origin, input.externalId ?? '', refs);
@@ -751,6 +770,7 @@ export class SignalsService {
             closed_at: new Date(),
             closed_by: ctx.scope.userId,
             resolution: 'No longer open on GitHub (fixed or dismissed upstream).',
+            closed_upstream: true,
           })
           .where('id', '=', s.id)
           .execute();
