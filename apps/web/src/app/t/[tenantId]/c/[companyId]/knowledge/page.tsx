@@ -1,7 +1,10 @@
+import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import {
   ApplicationPage,
   Company,
+  KnowledgeIngestFailureList,
+  KnowledgeItem,
   KnowledgeSearchResult,
   ProjectPage,
   type KnowledgeHit,
@@ -11,6 +14,7 @@ import { label, when } from '@/components/chrome';
 import { CompanyNav } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import { createKnowledgeAction } from '@/app/knowledge-actions';
+import { editKnowledgeAction, invalidateKnowledgeAction } from '@/app/admin-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -81,7 +85,7 @@ export default async function Knowledge({
   searchParams,
 }: {
   params: Promise<{ tenantId: string; companyId: string }>;
-  searchParams: Promise<{ q?: string; kind?: string; status?: string }>;
+  searchParams: Promise<{ q?: string; kind?: string; status?: string; edit?: string }>;
 }) {
   const { tenantId, companyId } = await params;
   const sp = await searchParams;
@@ -94,13 +98,21 @@ export default async function Knowledge({
   if (q.length >= 2) query.set('q', q);
   if (kind) query.set('kind', kind);
   if (status) query.set('status', status);
-  const [tenant, company, result, projects, apps] = await Promise.all([
+  const editId =
+    sp.edit && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(sp.edit)
+      ? sp.edit
+      : null;
+  const [tenant, company, result, projects, apps, failures, editing] = await Promise.all([
     loadTenant(tenantId),
     api(Company, `/v1/companies/${c}`, t).then(must),
     api(KnowledgeSearchResult, `/v1/companies/${c}/knowledge/search?${query}`, t).then(must),
     api(ProjectPage, `/v1/companies/${c}/projects?limit=100`, t).then(must),
     api(ApplicationPage, `/v1/companies/${c}/applications?limit=100`, t).then(must),
+    api(KnowledgeIngestFailureList, `/v1/companies/${c}/knowledge/ingest-failures?limit=20`, t),
+    editId ? api(KnowledgeItem, `/v1/knowledge/${encodeURIComponent(editId)}`, t) : null,
   ]);
+  const write = canCreateProjects(tenant.role);
+  const item = editing?.ok && editing.data.companyId === companyId ? editing.data : null;
   const scopeName = new Map<string, string>([
     [companyId, 'Whole company'],
     ...projects.items.map((p) => [p.id, `Project ${p.name}`] as const),
@@ -149,6 +161,108 @@ export default async function Knowledge({
         <button type="submit">Search</button>
       </form>
       {q.length === 1 && <p className="notice error">Enter at least 2 characters.</p>}
+
+      {editId && !item && (
+        <p className="notice error" role="alert">
+          That knowledge entry was not found in this company.
+        </p>
+      )}
+      {item && (
+        <section className="section" aria-labelledby="edit-h">
+          <h2 id="edit-h">Edit “{item.title}”</h2>
+          {item.freshness.status === 'superseded' || item.freshness.status === 'invalidated' ? (
+            <p className="empty">
+              This entry is {STATUS[item.freshness.status]?.toLowerCase()} and can no longer be
+              changed.
+              {item.supersededBy && (
+                <>
+                  {' '}
+                  <Link href={`?edit=${item.supersededBy}#edit-h`}>Open the newer version</Link>.
+                </>
+              )}
+              {item.invalidation && ` Reason: ${item.invalidation.reason}`}
+            </p>
+          ) : write ? (
+            <>
+              <p className="hint">
+                Saving records a new version that supersedes this one (version {item.version}); the
+                old text stays in the history. Invalidate an entry that is wrong and should not be
+                replaced.
+              </p>
+              <ActionForm
+                id="knowledge-edit"
+                action={editKnowledgeAction.bind(null, tenantId, companyId, item.id, item.version)}
+                submit="Save new version"
+                pending="Saving…"
+                fields={[
+                  {
+                    kind: 'text',
+                    name: 'title',
+                    label: 'Title',
+                    required: true,
+                    maxLength: 300,
+                    defaultValue: item.title,
+                  },
+                  {
+                    kind: 'textarea',
+                    name: 'body',
+                    label: 'Content',
+                    help: 'Up to 50 KB.',
+                    defaultValue: item.body,
+                  },
+                  {
+                    kind: 'text',
+                    name: 'sourceUri',
+                    label: 'Source link',
+                    maxLength: 2000,
+                    defaultValue: item.provenance.sourceUri ?? '',
+                  },
+                  {
+                    kind: 'text',
+                    name: 'sourceRevision',
+                    label: 'Source revision',
+                    maxLength: 200,
+                    defaultValue: item.provenance.sourceRevision ?? '',
+                  },
+                  {
+                    kind: 'text',
+                    name: 'validUntil',
+                    label: 'Valid until',
+                    help: 'Optional date (YYYY-MM-DD); empty means no end date.',
+                    pattern: '\\d{4}-\\d{2}-\\d{2}',
+                    maxLength: 10,
+                    defaultValue: item.freshness.validUntil?.slice(0, 10) ?? '',
+                  },
+                ]}
+              />
+              <h3>Invalidate</h3>
+              <ActionForm
+                id="knowledge-invalidate"
+                action={invalidateKnowledgeAction.bind(
+                  null,
+                  tenantId,
+                  companyId,
+                  item.id,
+                  item.version,
+                )}
+                submit="Invalidate entry"
+                pending="Invalidating…"
+                fields={[
+                  {
+                    kind: 'textarea',
+                    name: 'reason',
+                    label: 'Why it is wrong',
+                    help: 'Required. Shown to everyone who finds this entry.',
+                    maxLength: 1000,
+                  },
+                ]}
+              />
+            </>
+          ) : (
+            <p className="empty">Auditors can read knowledge but not change it.</p>
+          )}
+        </section>
+      )}
 
       <section className="section" aria-labelledby="results-h" style={{ marginTop: '1.25rem' }}>
         <h2 id="results-h">
@@ -226,12 +340,71 @@ export default async function Knowledge({
                     <dd>{AUTHOR[h.authorType]}</dd>
                   </div>
                 </dl>
+                {write && (h.freshness.status === 'current' || h.freshness.status === 'stale') && (
+                  <p>
+                    <Link href={`?edit=${h.id}#edit-h`}>
+                      Edit or invalidate<span className="sr-only"> “{h.title}”</span>
+                    </Link>
+                  </p>
+                )}
               </li>
             ))}
           </ul>
         )}
         {result.truncated && (
           <p className="coverage">Showing the first 50 entries. Refine the search to see more.</p>
+        )}
+      </section>
+
+      <section className="section" aria-labelledby="failures-h">
+        <h2 id="failures-h">Automatic recording failures</h2>
+        <p className="coverage">
+          Accepted tasks, published interface versions and merged pull requests are recorded as
+          knowledge automatically. When that fails, the original action still succeeds and the
+          failure is listed here.
+        </p>
+        {!failures.ok ? (
+          <p className="notice error">{failures.problem.detail}</p>
+        ) : failures.data.items.length === 0 ? (
+          <p className="empty">No failures.</p>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">When</th>
+                  <th scope="col">From</th>
+                  <th scope="col">Error</th>
+                </tr>
+              </thead>
+              <tbody>
+                {failures.data.items.map((f) => (
+                  <tr key={f.id}>
+                    <td>{when(f.at)}</td>
+                    <td>
+                      {f.subjectType === 'task' ? (
+                        <Link href={`/t/${tenantId}/task/${f.subjectId}`}>Task</Link>
+                      ) : (
+                        label(f.subjectType.replace('_', ' '))
+                      )}
+                    </td>
+                    <td>
+                      {f.error}
+                      {f.errorCode ? (
+                        <>
+                          {' '}
+                          (<code>{f.errorCode}</code>)
+                        </>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {failures.ok && failures.data.truncated && (
+          <p className="coverage">Showing the 20 most recent failures.</p>
         )}
       </section>
 

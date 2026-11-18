@@ -36,6 +36,9 @@ export type FieldSpec =
     }
   | { kind: 'select'; name: string; label: string; options: Option[]; defaultValue?: string }
   | { kind: 'checkboxes'; name: string; label: string; options: Option[]; defaultValues?: string[] }
+  | { kind: 'checkbox'; name: string; label: string; help?: string; defaultChecked?: boolean }
+  /** Write-only value (a secret): never pre-filled, never echoed back after an error. */
+  | { kind: 'password'; name: string; label: string; help?: string; maxLength?: number }
   | { kind: 'hidden'; name: string; value: string };
 
 /**
@@ -49,6 +52,7 @@ export function ActionForm({
   submit,
   pending,
   idempotencyKey,
+  confirmSubmit,
 }: {
   id: string;
   action: (prev: FormState, fd: FormData) => Promise<FormState>;
@@ -56,6 +60,8 @@ export function ActionForm({
   submit: string;
   pending: string;
   idempotencyKey?: string;
+  /** Label of the second submit that confirms a destructive action the server asked about. */
+  confirmSubmit?: string;
 }) {
   const [state, formAction] = useActionState(action, {} as FormState);
   const v = state.values ?? {};
@@ -64,7 +70,44 @@ export function ActionForm({
       <FormError message={state.error} />
       <div role="status" aria-live="polite">
         {state.done ? <p className="notice ok">{state.done}</p> : null}
+        {state.confirm ? <p className="notice error">{state.confirm}</p> : null}
       </div>
+      {state.once && (
+        <div className="notice ok once">
+          <label htmlFor={`${id}-once`}>
+            <strong>{state.once.label}</strong>
+          </label>
+          <input
+            id={`${id}-once`}
+            type="text"
+            readOnly
+            value={state.once.value}
+            aria-describedby={`${id}-once-help`}
+            autoComplete="off"
+            spellCheck={false}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+          <span className="help" id={`${id}-once-help`}>
+            {state.once.help}
+          </span>
+        </div>
+      )}
+      {state.current && (
+        <div className="notice">
+          <p>
+            {state.current.title} now (version {state.current.version}):
+          </p>
+          <dl>
+            {state.current.fields.map((f) => (
+              <div key={f.label} style={{ display: 'contents' }}>
+                <dt>{f.label}</dt>
+                <dd>{f.value}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      )}
+      {state.confirm && <input type="hidden" name="confirmed" value="yes" />}
       {idempotencyKey && (
         <input type="hidden" name="idempotencyKey" value={state.nextKey ?? idempotencyKey} />
       )}
@@ -147,6 +190,55 @@ export function ActionForm({
                 error={err}
               />
             );
+          case 'checkbox':
+            return (
+              <div key={f.name} className="field check">
+                <label>
+                  <input
+                    type="checkbox"
+                    name={f.name}
+                    value="true"
+                    defaultChecked={v[f.name] ? v[f.name] === 'true' : f.defaultChecked}
+                    aria-describedby={f.help ? `${fid}-help` : undefined}
+                  />{' '}
+                  {f.label}
+                </label>
+                {f.help && (
+                  <span className="help" id={`${fid}-help`}>
+                    {f.help}
+                  </span>
+                )}
+              </div>
+            );
+          case 'password':
+            return (
+              <div key={f.name} className="field">
+                <label htmlFor={fid}>{f.label}</label>
+                <input
+                  id={fid}
+                  name={f.name}
+                  type="password"
+                  autoComplete="off"
+                  maxLength={f.maxLength}
+                  aria-invalid={err ? true : undefined}
+                  aria-describedby={
+                    [f.help ? `${fid}-help` : '', err ? `${fid}-error` : '']
+                      .filter(Boolean)
+                      .join(' ') || undefined
+                  }
+                />
+                {f.help && (
+                  <span className="help" id={`${fid}-help`}>
+                    {f.help}
+                  </span>
+                )}
+                {err && (
+                  <span className="error" id={`${fid}-error`}>
+                    {err}
+                  </span>
+                )}
+              </div>
+            );
           case 'checkboxes':
             return (
               <fieldset
@@ -175,7 +267,7 @@ export function ActionForm({
             );
         }
       })}
-      <Submit pending={pending}>{submit}</Submit>
+      <Submit pending={pending}>{state.confirm && confirmSubmit ? confirmSubmit : submit}</Submit>
     </form>
   );
 }

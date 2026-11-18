@@ -682,3 +682,51 @@ pre.code {
 .scroll-x {
   overflow-x: auto;
 }
+
+/* Completion phase 2: admin pages */
+.field.check label {
+  display: inline-flex;
+  gap: 0.4rem;
+  align-items: flex-start;
+}
+.field.check input {
+  width: auto;
+  margin-top: 0.3rem;
+}
+.once {
+  display: grid;
+  gap: 0.35rem;
+}
+.once input {
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  font-size: 0.85rem;
+}
+.inline-forms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: flex-start;
+}
+.inline-forms > * {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.plan-action {
+  font-weight: 600;
+}
+ul.tree,
+ul.tree ul {
+  list-style: none;
+  margin: 0;
+  padding-left: 1.1rem;
+}
+ul.tree {
+  padding-left: 0;
+}
+ul.tree li {
+  margin: 0.2rem 0;
+}
+ul.tree ul {
+  border-left: 1px solid var(--line);
+  margin-left: 0.35rem;
+}

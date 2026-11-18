@@ -277,7 +277,7 @@ export async function updateRequirementAction(
 export async function linkRequirementAction(
   tenantId: string,
   requirementId: string,
-  subjectType: 'task' | 'design_brief',
+  subjectType: 'task' | 'design_brief' | 'pull_request' | 'evidence' | 'interface_version',
   _p: FormState,
   fd: FormData,
 ): Promise<FormState> {

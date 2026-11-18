@@ -46,6 +46,18 @@ Pages added or changed by the PRD-completion tasks 1–14, plus the shared shell
 Every page: `lang="en"`, one banner (top bar), one `main`, exactly one h1, no skipped heading
 level, every navigation landmark named, every form field programmatically labelled.
 
+### Administration pages (completion phase 2, task 6)
+
+`tests/e2e/admin-ui.spec.ts` runs axe (WCAG 2.2 AA tags, 0 serious or critical), the title
+check and a 320 px reflow check on: Worker pools `/c/:id/worker-pools` (empty and with the
+one-time token shown), Secrets `/c/:id/secrets` (including the stale-version conflict state),
+Blueprints `/c/:id/blueprints` (empty, versions, dry-run plan), AI employees and policies
+(agent edit open, after policy and endpoint edits), Knowledge (list and edit), Integrations
+(delivery log open), Incidents (triage queue and sources), Task (issue tracker), Application
+(asset graph tree) and Requirement (link forms). Destructive actions confirm through a second
+explicit submission announced in a live region; the pool token appears once in a labelled
+read-only field.
+
 ## Checklist and results
 
 | #   | Check (WCAG)                                                    | Result | Notes                                                                                                                                                                                                             |

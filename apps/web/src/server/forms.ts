@@ -11,7 +11,22 @@ export interface FormState {
   values?: Record<string, string>;
   /** Success message for forms that stay on the page. */
   done?: string;
+  /**
+   * After a 412: the record as it is now on the server, so the person compares before retrying
+   * (the page re-renders with the new version bound to the form).
+   */
+  current?: { title: string; version: number; fields: { label: string; value: string }[] };
+  /** A destructive action waits for a second, explicit submission with this explanation. */
+  confirm?: string;
+  /** A value the server returns exactly once (a token); shown now and never again. */
+  once?: { label: string; value: string; help: string };
 }
+
+export const STALE =
+  'This record changed since you opened it. Its current values are shown below and the form now edits that version; review them and submit again.';
+
+/** True when the second, explicit confirmation submission is present. */
+export const confirmed = (fd: FormData) => fd.get('confirmed') === 'yes';
 
 export const text = (fd: FormData, k: string) => {
   const v = fd.get(k);

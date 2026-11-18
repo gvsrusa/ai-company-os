@@ -17,7 +17,10 @@ export function CompanyNav({
     | 'integrations'
     | 'requests'
     | 'design'
-    | 'incidents';
+    | 'incidents'
+    | 'workers'
+    | 'secrets'
+    | 'blueprints';
 }) {
   const items = [
     ['record', `/t/${tenantId}/c/${companyId}`, 'Company'],
@@ -29,6 +32,9 @@ export function CompanyNav({
     ['requests', `/t/${tenantId}/c/${companyId}/requests`, 'Cross-team requests'],
     ['design', `/t/${tenantId}/c/${companyId}/design-systems`, 'Design systems'],
     ['incidents', `/t/${tenantId}/c/${companyId}/incidents`, 'Incidents'],
+    ['workers', `/t/${tenantId}/c/${companyId}/worker-pools`, 'Worker pools'],
+    ['secrets', `/t/${tenantId}/c/${companyId}/secrets`, 'Secrets'],
+    ['blueprints', `/t/${tenantId}/c/${companyId}/blueprints`, 'Blueprints'],
   ] as const;
   return (
     <nav className="subnav" aria-label="Company sections">

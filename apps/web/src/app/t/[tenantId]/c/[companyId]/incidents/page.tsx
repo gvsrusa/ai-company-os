@@ -12,6 +12,7 @@ import {
 } from '@aicos/contracts';
 import { label as cap, when } from '@/components/chrome';
 import { ActionForm } from '@/components/action-form';
+import { assignSignalAction, disableSignalSourceAction } from '@/app/admin-actions';
 import { CompanyNav } from '@/components/catalog-bits';
 import { personFields, personLabel } from '@/components/person';
 import {
@@ -121,11 +122,29 @@ export default async function Incidents({
         {untriaged.length === 0 ? (
           <p className="empty">Every open signal names its application.</p>
         ) : (
-          <ul>
+          <ul className="stack">
             {untriaged.map((s) => (
               <li key={s.id}>
                 <Link href={`/t/${tenantId}/s/${s.id}`}>{s.title}</Link> ({label(s.kind)},{' '}
-                {s.severity})
+                {s.severity}, received {when(s.receivedAt)})
+                {write && apps.length > 0 && (
+                  <div role="group" aria-label={`Assign “${s.title}”`}>
+                    <ActionForm
+                      id={`assign-${s.id}`}
+                      action={assignSignalAction.bind(null, tenantId, companyId, s.id, s.version)}
+                      submit="Assign to application"
+                      pending="Assigning…"
+                      fields={[
+                        {
+                          kind: 'select',
+                          name: 'applicationId',
+                          label: `Application for “${s.title}”`,
+                          options: apps,
+                        },
+                      ]}
+                    />
+                  </div>
+                )}
               </li>
             ))}
           </ul>
@@ -306,11 +325,28 @@ export default async function Incidents({
           {sources.length === 0 ? (
             <p className="empty">No sources.</p>
           ) : (
-            <ul>
+            <ul className="stack">
               {sources.map((s) => (
                 <li key={s.id}>
                   {s.name} ({s.status}): <code>{s.webhookPath}</code>, secret{' '}
                   <code>{s.secretRef}</code>
+                  {s.status === 'active' && (
+                    <ActionForm
+                      id={`disable-source-${s.id}`}
+                      action={disableSignalSourceAction.bind(
+                        null,
+                        tenantId,
+                        companyId,
+                        s.id,
+                        s.name,
+                        s.version,
+                      )}
+                      submit={`Disable ${s.name}`}
+                      confirmSubmit={`Confirm: disable ${s.name}`}
+                      pending="Disabling…"
+                      fields={[]}
+                    />
+                  )}
                 </li>
               ))}
             </ul>
@@ -327,7 +363,7 @@ export default async function Incidents({
                 kind: 'text',
                 name: 'secretRef',
                 label: 'Secret reference',
-                help: 'env:NAME in this organization’s namespace; the value never enters the database.',
+                help: 'vault:NAME for a secret on the Secrets page, or env:NAME in this organization’s namespace. The signing secret itself is never typed here.',
                 required: true,
                 maxLength: 70,
               },

@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
-import { Agent, AgentRun, ExecutionPolicy, ModelEndpoint, Task } from '@aicos/contracts';
+import { Agent, AgentRun, ModelEndpoint, Task } from '@aicos/contracts';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
 
@@ -48,38 +48,6 @@ export async function createAgentAction(
   if (!r.ok) return fromProblem(r.problem, values(fd));
   revalidatePath(`/t/${tenantId}/c/${companyId}/agents`);
   return { nextKey: randomUUID(), done: `Added ${r.data.name}.` };
-}
-
-export async function savePolicyAction(
-  tenantId: string,
-  companyId: string,
-  version: number,
-  _p: FormState,
-  fd: FormData,
-): Promise<FormState> {
-  const body = {
-    allowedTools: strings(fd, 'allowedTools'),
-    allowedModelRoutes: text(fd, 'allowedModelRoutes')
-      .split(/[\s,]+/)
-      .filter(Boolean),
-    maxSteps: int(fd, 'maxSteps'),
-    maxToolCalls: int(fd, 'maxToolCalls'),
-    maxTotalTokens: int(fd, 'maxTotalTokens'),
-    maxDurationSeconds: int(fd, 'maxDurationSeconds'),
-    maxCostMicros: int(fd, 'maxCostMicros'),
-    routing: text(fd, 'routing'),
-    sandboxNetwork: 'none',
-  };
-  const r = await api(
-    ExecutionPolicy,
-    `/v1/companies/${encodeURIComponent(companyId)}/execution-policy`,
-    { method: 'PUT', body, tenantId, ifMatch: version, canWriteCookies: true },
-  );
-  if (!r.ok) return fromProblem(r.problem, values(fd));
-  revalidatePath(`/t/${tenantId}/c/${companyId}/agents`);
-  return {
-    done: `Policy saved (version ${r.data.version}). New runs use it; running ones keep their limits.`,
-  };
 }
 
 export async function createEndpointAction(

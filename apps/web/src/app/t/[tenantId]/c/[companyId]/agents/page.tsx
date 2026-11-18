@@ -1,10 +1,23 @@
 import { randomUUID } from 'node:crypto';
-import { AgentList, Company, ExecutionPolicy, ModelEndpointList } from '@aicos/contracts';
+import {
+  AgentList,
+  ApprovalPolicyList,
+  Company,
+  DepartmentList,
+  ExecutionPolicy,
+  ModelEndpointList,
+} from '@aicos/contracts';
 import { label, usd } from '@/components/chrome';
 import { CompanyNav } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import { SLUG_HELP, SLUG_PATTERN } from '@/components/fields';
-import { createAgentAction, createEndpointAction, savePolicyAction } from '@/app/runtime-actions';
+import { createAgentAction, createEndpointAction } from '@/app/runtime-actions';
+import {
+  saveApprovalPolicyAction,
+  saveExecutionPolicyAction,
+  updateAgentAction,
+  updateEndpointAction,
+} from '@/app/admin-actions';
 import { api } from '@/server/api';
 import { canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -35,6 +48,31 @@ const TOOLS = [
   },
 ];
 
+const DESIGN_ROLES = [
+  { value: 'none', label: 'None' },
+  { value: 'product_designer', label: 'Product designer: may submit design concepts' },
+  { value: 'creative_director', label: 'Creative director: may submit design concepts' },
+];
+const APPROVAL_ACTION: Record<string, string> = {
+  'pull_request.merge': 'Merge a pull request',
+  'http.write': 'Write through a REST connection',
+  'mcp.call': 'Call an MCP tool',
+  'data.export': 'Export data',
+  'deployment.promote': 'Promote a deployment',
+  'architecture.reuse': 'Reuse decision across teams',
+  'contract.retire_exception': 'Retire an interface version early',
+  'change.implement': 'Implement a high-risk change',
+};
+const APPROVER: Record<string, string> = {
+  owner: 'Owners',
+  admin: 'Owners and admins',
+  member: 'Any member',
+};
+const ENDPOINT_URL_HELP =
+  'https, or http on this machine (127.0.0.1, localhost), e.g. http://127.0.0.1:11434/v1.';
+const CREDENTIAL_HELP =
+  'Optional. vault:NAME for a secret stored on the Secrets page, or env:NAME in this organization’s namespace; never the key itself.';
+
 export default async function Agents({
   params,
 }: {
@@ -42,19 +80,30 @@ export default async function Agents({
 }) {
   const { tenantId, companyId } = await params;
   const t = { tenantId };
-  const [tenant, company, agents, policy, endpoints] = await Promise.all([
-    loadTenant(tenantId),
-    api(Company, `/v1/companies/${encodeURIComponent(companyId)}`, t).then(must),
-    api(AgentList, `/v1/companies/${encodeURIComponent(companyId)}/agents`, t).then(must),
-    api(ExecutionPolicy, `/v1/companies/${encodeURIComponent(companyId)}/execution-policy`, t).then(
-      must,
-    ),
-    api(
-      ModelEndpointList,
-      `/v1/companies/${encodeURIComponent(companyId)}/model-endpoints`,
-      t,
-    ).then(must),
-  ]);
+  const [tenant, company, agents, policy, endpoints, departments, approvalPolicies] =
+    await Promise.all([
+      loadTenant(tenantId),
+      api(Company, `/v1/companies/${encodeURIComponent(companyId)}`, t).then(must),
+      api(AgentList, `/v1/companies/${encodeURIComponent(companyId)}/agents`, t).then(must),
+      api(
+        ExecutionPolicy,
+        `/v1/companies/${encodeURIComponent(companyId)}/execution-policy`,
+        t,
+      ).then(must),
+      api(
+        ModelEndpointList,
+        `/v1/companies/${encodeURIComponent(companyId)}/model-endpoints`,
+        t,
+      ).then(must),
+      api(DepartmentList, `/v1/companies/${encodeURIComponent(companyId)}/departments`, t).then(
+        must,
+      ),
+      api(
+        ApprovalPolicyList,
+        `/v1/companies/${encodeURIComponent(companyId)}/approval-policies`,
+        t,
+      ).then(must),
+    ]);
   const manage = canManageCompanies(tenant.role);
   const toolLabel = new Map(TOOLS.map((x) => [x.value, x.label]));
   return (
@@ -117,6 +166,81 @@ export default async function Agents({
             </table>
           </div>
         )}
+        {manage && agents.items.some((a) => a.status !== 'retired') && (
+          <div className="stack" style={{ marginTop: '1rem' }}>
+            <h3>Change an AI employee</h3>
+            <p className="help">
+              Each change makes a new version; runs already started keep the version they began
+              with. Retiring is permanent.
+            </p>
+            {agents.items
+              .filter((a) => a.status !== 'retired')
+              .map((a) => (
+                <details key={a.id}>
+                  <summary>Edit {a.name}</summary>
+                  <div style={{ marginTop: '1rem' }}>
+                    <ActionForm
+                      id={`agent-${a.id}`}
+                      action={updateAgentAction.bind(null, tenantId, companyId, a.id, a.version)}
+                      submit={`Save ${a.name}`}
+                      pending="Saving…"
+                      fields={[
+                        {
+                          kind: 'select',
+                          name: 'status',
+                          label: 'Status',
+                          defaultValue: a.status,
+                          options: [
+                            { value: 'active', label: 'Active: can be given runs' },
+                            { value: 'paused', label: 'Paused: no new runs' },
+                            { value: 'retired', label: 'Retired: permanently out of service' },
+                          ],
+                        },
+                        {
+                          kind: 'text',
+                          name: 'modelRoutes',
+                          label: 'Models, preferred first',
+                          help: 'Routes separated by spaces; later ones are fallbacks used only when the one before is unavailable and the policy allows them.',
+                          required: true,
+                          maxLength: 600,
+                          defaultValue: a.modelRoutes.join(' '),
+                        },
+                        {
+                          kind: 'select',
+                          name: 'departmentId',
+                          label: 'Department',
+                          defaultValue: a.departmentId ?? '',
+                          options: [
+                            { value: '', label: 'No department' },
+                            ...departments.items.map((d) => ({ value: d.id, label: d.name })),
+                          ],
+                        },
+                        {
+                          kind: 'select',
+                          name: 'reportsToAgentId',
+                          label: 'Reports to',
+                          defaultValue: a.reportsToAgentId ?? '',
+                          options: [
+                            { value: '', label: 'Nobody (reports to people only)' },
+                            ...agents.items
+                              .filter((x) => x.id !== a.id && x.status !== 'retired')
+                              .map((x) => ({ value: x.id, label: `${x.name}, ${x.roleTitle}` })),
+                          ],
+                        },
+                        {
+                          kind: 'select',
+                          name: 'designRole',
+                          label: 'Design role',
+                          defaultValue: a.designRole,
+                          options: DESIGN_ROLES,
+                        },
+                      ]}
+                    />
+                  </div>
+                </details>
+              ))}
+          </div>
+        )}
       </section>
 
       <section className="section" aria-labelledby="policy-h">
@@ -159,7 +283,7 @@ export default async function Agents({
             <div style={{ marginTop: '1rem' }}>
               <ActionForm
                 id="policy"
-                action={savePolicyAction.bind(null, tenantId, companyId, policy.version)}
+                action={saveExecutionPolicyAction.bind(null, tenantId, companyId, policy.version)}
                 submit="Save policy"
                 pending="Saving…"
                 fields={[
@@ -211,13 +335,14 @@ export default async function Agents({
                     defaultValue: policy.maxDurationSeconds,
                   },
                   {
-                    kind: 'number',
-                    name: 'maxCostMicros',
-                    label: 'Cost per run (micro-dollars)',
-                    help: '1,000,000 = $1. At 0 a run stops after its first paid step.',
-                    min: 0,
-                    max: 1_000_000_000_000,
-                    defaultValue: policy.maxCostMicros,
+                    kind: 'text',
+                    name: 'maxCostUsd',
+                    label: 'Cost per run (US dollars)',
+                    help: 'For example 0.50. Up to 6 decimals; the budget is kept in micro-dollars. At 0 a run stops after its first paid step.',
+                    required: true,
+                    pattern: '\\$?\\d{1,7}(\\.\\d{1,6})?',
+                    maxLength: 15,
+                    defaultValue: (policy.maxCostMicros / 1e6).toFixed(6).replace(/\.?0+$/, ''),
                   },
                   {
                     kind: 'select',
@@ -237,6 +362,101 @@ export default async function Agents({
             </div>
           </details>
         )}
+      </section>
+
+      <section className="section" aria-labelledby="approval-h">
+        <h2 id="approval-h">Approval policies</h2>
+        <p className="hint">
+          High-risk actions wait for people to approve them. A requester never approves their own
+          request, whatever the policy says.
+        </p>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Action</th>
+                <th scope="col">Approvals needed</th>
+                <th scope="col">Who approves</th>
+                <th scope="col">Expires after</th>
+                <th scope="col">Source</th>
+              </tr>
+            </thead>
+            <tbody>
+              {approvalPolicies.items.map((p) => (
+                <tr key={p.action}>
+                  <td>
+                    {APPROVAL_ACTION[p.action] ?? p.action}
+                    {p.gatedEnvironments ? ` (${p.gatedEnvironments.join(', ')})` : ''}
+                  </td>
+                  <td>{p.requiredApprovals}</td>
+                  <td>{APPROVER[p.approverRole] ?? p.approverRole}</td>
+                  <td>{p.expiresAfterHours} hours</td>
+                  <td>{p.isDefault ? 'Default' : `Version ${p.version}`}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {manage &&
+          approvalPolicies.items.map((p) => (
+            <details key={p.action} style={{ marginTop: '0.75rem' }}>
+              <summary>Change: {APPROVAL_ACTION[p.action] ?? p.action}</summary>
+              <div style={{ marginTop: '1rem' }}>
+                <ActionForm
+                  id={`approval-${p.action.replace(/[^a-z]/g, '-')}`}
+                  action={saveApprovalPolicyAction.bind(
+                    null,
+                    tenantId,
+                    companyId,
+                    p.action,
+                    p.version,
+                  )}
+                  submit="Save approval policy"
+                  pending="Saving…"
+                  fields={[
+                    {
+                      kind: 'number',
+                      name: 'requiredApprovals',
+                      label: 'Approvals needed',
+                      min: 1,
+                      max: 3,
+                      defaultValue: p.requiredApprovals,
+                    },
+                    {
+                      kind: 'select',
+                      name: 'approverRole',
+                      label: 'Who may approve',
+                      defaultValue: p.approverRole,
+                      options: Object.entries(APPROVER).map(([value, l]) => ({ value, label: l })),
+                    },
+                    {
+                      kind: 'number',
+                      name: 'expiresAfterHours',
+                      label: 'Request expires after (hours)',
+                      help: '1 to 720 hours. An expired request must be asked again.',
+                      min: 1,
+                      max: 720,
+                      defaultValue: p.expiresAfterHours,
+                    },
+                    ...(p.action === 'deployment.promote'
+                      ? [
+                          {
+                            kind: 'checkboxes' as const,
+                            name: 'gatedEnvironments',
+                            label: 'Also gate promotion to (production is always gated)',
+                            options: [
+                              { value: 'development', label: 'Development' },
+                              { value: 'staging', label: 'Staging' },
+                            ],
+                            defaultValues: p.gatedEnvironments ?? [],
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
+              </div>
+            </details>
+          ))}
       </section>
 
       <section className="section" aria-labelledby="endpoints-h">
@@ -278,6 +498,57 @@ export default async function Agents({
             </table>
           </div>
         )}
+        {manage &&
+          endpoints.items.map((e) => (
+            <details key={e.id} style={{ marginTop: '0.75rem' }}>
+              <summary>Edit endpoint {e.alias}</summary>
+              <div style={{ marginTop: '1rem' }}>
+                <ActionForm
+                  id={`endpoint-${e.id}`}
+                  action={updateEndpointAction.bind(null, tenantId, companyId, e.id, e.version)}
+                  submit={`Save ${e.alias}`}
+                  pending="Saving…"
+                  fields={[
+                    {
+                      kind: 'text',
+                      name: 'baseUrl',
+                      label: 'Base URL',
+                      help: ENDPOINT_URL_HELP,
+                      required: true,
+                      maxLength: 500,
+                      defaultValue: e.baseUrl,
+                    },
+                    {
+                      kind: 'text',
+                      name: 'credentialRef',
+                      label: 'API key reference',
+                      help: CREDENTIAL_HELP,
+                      maxLength: 70,
+                      defaultValue: e.credentialRef ?? '',
+                    },
+                    {
+                      kind: 'number',
+                      name: 'pricePer1kPromptMicros',
+                      label: 'Prompt price per 1k tokens (micro-dollars)',
+                      help: `Now ${usd(e.pricePer1kPromptMicros)}. 1,000,000 = $1.`,
+                      min: 0,
+                      max: 1_000_000_000,
+                      defaultValue: e.pricePer1kPromptMicros,
+                    },
+                    {
+                      kind: 'number',
+                      name: 'pricePer1kCompletionMicros',
+                      label: 'Completion price per 1k tokens (micro-dollars)',
+                      help: `Now ${usd(e.pricePer1kCompletionMicros)}. 1,000,000 = $1.`,
+                      min: 0,
+                      max: 1_000_000_000,
+                      defaultValue: e.pricePer1kCompletionMicros,
+                    },
+                  ]}
+                />
+              </div>
+            </details>
+          ))}
         {manage && (
           <details style={{ marginTop: '1rem' }}>
             <summary>Add endpoint</summary>
@@ -302,7 +573,7 @@ export default async function Agents({
                     kind: 'text',
                     name: 'baseUrl',
                     label: 'Base URL',
-                    help: 'https, or http on this machine (127.0.0.1, localhost), e.g. http://127.0.0.1:11434/v1.',
+                    help: ENDPOINT_URL_HELP,
                     required: true,
                     maxLength: 500,
                   },
@@ -310,7 +581,7 @@ export default async function Agents({
                     kind: 'text',
                     name: 'credentialRef',
                     label: 'API key reference',
-                    help: 'Optional. A secret reference in this organization’s namespace, never the key itself.',
+                    help: CREDENTIAL_HELP,
                     maxLength: 70,
                   },
                   {

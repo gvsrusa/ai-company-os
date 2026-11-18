@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
-import { ApplicationDetail, ConnectionList } from '@aicos/contracts';
+import { ApplicationDetail, AssetGraph, ConnectionList } from '@aicos/contracts';
+import { AssetGraphView } from '@/components/asset-graph';
 import { VersionStamp, label, when } from '@/components/chrome';
 import { ProvenanceTag, VerificationTag, shortDigest } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
@@ -30,10 +31,19 @@ const classifications = ['public', 'internal', 'confidential', 'restricted'].map
 
 export default async function ApplicationRecord({
   params,
+  searchParams,
 }: {
   params: Promise<{ tenantId: string; applicationId: string }>;
+  searchParams: Promise<{ depth?: string; direction?: string; environment?: string }>;
 }) {
   const { tenantId, applicationId } = await params;
+  const sp = await searchParams;
+  const depth = ['1', '2', '3', '4'].includes(sp.depth ?? '') ? Number(sp.depth) : 2;
+  const direction = sp.direction === 'up' ? 'up' : 'down';
+  const environment =
+    ['development', 'staging', 'production'].find((e) => e === sp.environment) ?? '';
+  const graphQuery = new URLSearchParams({ depth: String(depth), direction });
+  if (environment) graphQuery.set('environment', environment);
   const [tenant, d] = await Promise.all([
     loadTenant(tenantId),
     api(ApplicationDetail, `/v1/applications/${encodeURIComponent(applicationId)}`, {
@@ -47,6 +57,11 @@ export default async function ApplicationRecord({
     }),
   ).items.filter((c) => c.status === 'active');
   const write = canCreateProjects(tenant.role);
+  const graph = await api(
+    AssetGraph,
+    `/v1/assets/application/${encodeURIComponent(applicationId)}/graph?${graphQuery}`,
+    { tenantId },
+  );
   return (
     <>
       <p>
@@ -227,6 +242,14 @@ export default async function ApplicationRecord({
         write={write}
         promote={write}
         manage={canManageCompanies(tenant.role)}
+      />
+
+      <AssetGraphView
+        graph={graph.ok ? graph.data : null}
+        error={graph.ok ? null : graph.problem.detail}
+        depth={depth}
+        direction={direction}
+        environment={environment}
       />
 
       <section className="section" aria-labelledby="data-h">

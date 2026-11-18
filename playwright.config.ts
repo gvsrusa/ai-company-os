@@ -1,4 +1,18 @@
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { defineConfig, devices } from '@playwright/test';
+
+/** Keys set (uncommented) in the local .env, which the servers load themselves. */
+const dotenv = existsSync('.env')
+  ? new Set(
+      readFileSync('.env', 'utf8')
+        .split('\n')
+        .map((l) => /^([A-Z0-9_]+)=/.exec(l)?.[1])
+        .filter((k): k is string => Boolean(k)),
+    )
+  : new Set<string>();
+const unlessConfigured = (vars: Record<string, string>) =>
+  Object.keys(vars).some((k) => dotenv.has(k) || process.env[k] !== undefined) ? {} : vars;
 
 /**
  * Browser acceptance (SAD §19.3). Runs against the real local stack: Keycloak + Postgres
@@ -24,6 +38,17 @@ export default defineConfig({
       url: 'http://127.0.0.1:4000/health/live',
       reuseExistingServer: true,
       timeout: 120_000,
+      // The admin pages' journeys create worker pools and store secrets: switch both operator
+      // features on for this local API unless the environment or .env already configures them.
+      // The master key is fresh random bytes for this run (the published dev key is refused
+      // when NODE_ENV is not development or test); secrets stored by e2e runs are throwaway.
+      env: {
+        ...unlessConfigured({ WORKER_POOLS_ENABLED: 'true' }),
+        ...unlessConfigured({
+          SECRET_STORE_MASTER_KEY_REF: 'env:E2E_SECRET_STORE_MASTER_KEY',
+          E2E_SECRET_STORE_MASTER_KEY: randomBytes(32).toString('base64'),
+        }),
+      },
     },
     {
       command: 'pnpm --filter @aicos/worker start',

@@ -1,6 +1,13 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
-import { DesignBriefList, Project, RequirementTrace, TaskPage } from '@aicos/contracts';
+import {
+  ApplicationDetail,
+  ApplicationPage,
+  DesignBriefList,
+  Project,
+  RequirementTrace,
+  TaskPage,
+} from '@aicos/contracts';
 import { VersionStamp, label, when } from '@/components/chrome';
 import { ActionForm } from '@/components/action-form';
 import {
@@ -48,6 +55,41 @@ export default async function RequirementRecord({
     api(TaskPage, `/v1/projects/${p}/tasks?limit=100`, t).then(must),
     api(DesignBriefList, `/v1/projects/${p}/design-briefs`, t).then(must),
   ]);
+  // Interface versions of the project's applications, for linking a requirement to a contract.
+  const projectApps = must(
+    await api(
+      ApplicationPage,
+      `/v1/companies/${encodeURIComponent(project.companyId)}/applications?limit=100`,
+      t,
+    ),
+  ).items.filter((a) => a.owningProjectId === project.id);
+  const linkedVersions = new Set(tr.interfaceVersions.map((v) => v.id));
+  const versionOptions = (
+    await Promise.all(
+      projectApps.slice(0, 20).map(async (a) =>
+        must(
+          await api(ApplicationDetail, `/v1/applications/${encodeURIComponent(a.id)}`, t),
+        ).interfaces.flatMap((i) =>
+          i.versions.map((v) => ({
+            value: v.id,
+            label: `${a.name}: ${i.name} ${v.semanticVersion}`,
+          })),
+        ),
+      ),
+    )
+  )
+    .flat()
+    .filter((o) => !linkedVersions.has(o.value));
+  // Pull requests and evidence reached only through a linked task can be linked directly.
+  const prOptions = tr.pullRequests
+    .filter((x) => x.linkId === null)
+    .map((x) => ({ value: x.id, label: `#${x.number} (${x.state})` }));
+  const evidenceOptions = tr.evidence
+    .filter((e) => e.linkId === null)
+    .map((e) => ({
+      value: e.id,
+      label: `${e.evidenceType.replace(/_/g, ' ')} from ${e.origin}, ${when(e.observedAt)}`,
+    }));
   const open = r.status !== 'superseded';
   const write = canCreateProjects(tenant.role) && open;
   const unlink = (linkId: string | null) =>
@@ -180,16 +222,32 @@ export default async function RequirementRecord({
                 <a href={x.url} rel="noreferrer">
                   #{x.number}
                 </a>{' '}
-                ({x.state}, checks {x.checksStatus}){unlink(x.linkId)}
+                ({x.state}, checks {x.checksStatus})
+                {x.linkId ? ' linked directly' : ' through a linked task'}
+                {unlink(x.linkId)}
               </li>
             ))}
           </ul>
         )}
+        {write && prOptions.length > 0 && (
+          <ActionForm
+            id="link-pr"
+            action={linkRequirementAction.bind(null, tenantId, requirementId, 'pull_request')}
+            idempotencyKey={randomUUID()}
+            submit="Link pull request directly"
+            pending="Linking…"
+            fields={[
+              { kind: 'select', name: 'subjectId', label: 'Pull request', options: prOptions },
+            ]}
+          />
+        )}
       </section>
 
-      {tr.interfaceVersions.length > 0 && (
-        <section className="section" aria-labelledby="trace-iv-h">
-          <h2 id="trace-iv-h">Interface versions</h2>
+      <section className="section" aria-labelledby="trace-iv-h">
+        <h2 id="trace-iv-h">Interface versions</h2>
+        {tr.interfaceVersions.length === 0 ? (
+          <p className="empty">No linked interface versions.</p>
+        ) : (
           <ul>
             {tr.interfaceVersions.map((v) => (
               <li key={v.linkId}>
@@ -198,8 +256,25 @@ export default async function RequirementRecord({
               </li>
             ))}
           </ul>
-        </section>
-      )}
+        )}
+        {write && versionOptions.length > 0 && (
+          <ActionForm
+            id="link-iv"
+            action={linkRequirementAction.bind(null, tenantId, requirementId, 'interface_version')}
+            idempotencyKey={randomUUID()}
+            submit="Link interface version"
+            pending="Linking…"
+            fields={[
+              {
+                kind: 'select',
+                name: 'subjectId',
+                label: 'Interface version',
+                options: versionOptions,
+              },
+            ]}
+          />
+        )}
+      </section>
 
       <section className="section" aria-labelledby="trace-ev-h">
         <h2 id="trace-ev-h">Evidence and tests</h2>
@@ -218,6 +293,23 @@ export default async function RequirementRecord({
               </li>
             ))}
           </ul>
+        )}
+        {write && evidenceOptions.length > 0 && (
+          <ActionForm
+            id="link-evidence"
+            action={linkRequirementAction.bind(null, tenantId, requirementId, 'evidence')}
+            idempotencyKey={randomUUID()}
+            submit="Link evidence directly"
+            pending="Linking…"
+            fields={[
+              {
+                kind: 'select',
+                name: 'subjectId',
+                label: 'Evidence record',
+                options: evidenceOptions,
+              },
+            ]}
+          />
         )}
       </section>
 

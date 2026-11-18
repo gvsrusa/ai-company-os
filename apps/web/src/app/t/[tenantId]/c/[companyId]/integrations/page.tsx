@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { Company, ConnectionList, EventSubscriptionList } from '@aicos/contracts';
+import {
+  Company,
+  ConnectionList,
+  EventDeliveryList,
+  EventSubscriptionList,
+} from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
 import { CompanyNav } from '@/components/catalog-bits';
+import { DeliveryLog } from '@/components/deliveries';
 import { ActionForm } from '@/components/action-form';
 import {
   createConnectionAction,
@@ -44,6 +50,21 @@ export default async function Integrations({
   ]);
   const manage = canManageCompanies(tenant.role);
   const owner = tenant.role === 'owner';
+  const logs = new Map(
+    await Promise.all(
+      subs.items.map(
+        async (s) =>
+          [
+            s.id,
+            await api(
+              EventDeliveryList,
+              `/v1/event-subscriptions/${encodeURIComponent(s.id)}/deliveries`,
+              t,
+            ),
+          ] as const,
+      ),
+    ),
+  );
   const github = conns.items.filter((c) => c.provider === 'github');
   const others = conns.items.filter((c) => c.provider !== 'github');
   const kind = {
@@ -251,7 +272,8 @@ export default async function Integrations({
         <p className="hint">
           Events of this company are sent as signed HTTPS POSTs (header{' '}
           <code>X-AICOS-Signature</code>: HMAC-SHA256 over the timestamp and body). Failed
-          deliveries are retried up to 8 times, then dead-lettered.
+          deliveries are retried up to 8 times, then dead-lettered. Owners and admins can retry a
+          dead-lettered event from its delivery log once the receiver is fixed.
         </p>
         {subs.items.length === 0 ? (
           <p className="empty">No event subscriptions.</p>
@@ -278,6 +300,28 @@ export default async function Integrations({
                   {s.deliveries.deadLettered} dead-lettered
                 </dd>
               </dl>
+              <details>
+                <summary>Delivery log for {s.name}</summary>
+                {(() => {
+                  const log = logs.get(s.id);
+                  if (!log || !log.ok)
+                    return (
+                      <p className="notice error">
+                        {log && !log.ok ? log.problem.detail : 'The delivery log is unavailable.'}
+                      </p>
+                    );
+                  return (
+                    <DeliveryLog
+                      tenantId={tenantId}
+                      companyId={companyId}
+                      subscriptionId={s.id}
+                      name={s.name}
+                      items={log.data.items}
+                      canRetry={manage && s.status === 'active'}
+                    />
+                  );
+                })()}
+              </details>
               {manage && s.status === 'active' && (
                 <ActionForm
                   id={`revoke-sub-${s.id}`}
@@ -443,7 +487,7 @@ export default async function Integrations({
                 kind: 'text',
                 name: 'secretRef',
                 label: 'Signing secret reference',
-                help: 'env:NAME in this organization’s namespace.',
+                help: 'vault:NAME for a secret on the Secrets page, or env:NAME in this organization’s namespace.',
                 required: true,
                 maxLength: 70,
               },

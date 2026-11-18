@@ -1,6 +1,17 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
-import { AgentList, Project, TaskDetail, TaskEvidence, TaskPage } from '@aicos/contracts';
+import {
+  AgentList,
+  ApplicationDetail,
+  ApplicationPage,
+  Project,
+  TaskDetail,
+  TaskEvidence,
+  TaskPage,
+  TrackerConflictList,
+  TrackerLink,
+} from '@aicos/contracts';
+import { TrackerSection } from '@/components/tracker';
 import { VersionStamp, label, when } from '@/components/chrome';
 import { ActionForm } from '@/components/action-form';
 import { personFields, personLabel } from '@/components/person';
@@ -14,7 +25,14 @@ import {
 import { refreshPullRequestAction } from '@/app/engineering-actions';
 import { requestMergeAction } from '@/app/approval-actions';
 import { api } from '@/server/api';
-import { canCreateProjects, canSelfReview, loadPeople, loadTenant, must } from '@/server/data';
+import {
+  canCreateProjects,
+  canManageCompanies,
+  canSelfReview,
+  loadPeople,
+  loadTenant,
+  must,
+} from '@/server/data';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
@@ -90,6 +108,40 @@ export default async function TaskRecord({
     await api(TaskEvidence, `/v1/tasks/${encodeURIComponent(taskId)}/evidence`, t),
   );
   const write = canCreateProjects(tenant.role);
+  // Issue tracker link (404 = not linked) and its conflicts; GitHub repositories of the
+  // project's applications are the ones a new link may use.
+  const linkRes = await api(TrackerLink, `/v1/tasks/${encodeURIComponent(taskId)}/tracker-link`, t);
+  if (!linkRes.ok && linkRes.status !== 404) must(linkRes);
+  const link = linkRes.ok ? linkRes.data : null;
+  const conflicts = link
+    ? must(
+        await api(
+          TrackerConflictList,
+          `/v1/tracker-links/${encodeURIComponent(link.id)}/conflicts`,
+          t,
+        ),
+      ).items
+    : [];
+  const repositories = link
+    ? []
+    : (
+        await Promise.all(
+          must(
+            await api(
+              ApplicationPage,
+              `/v1/companies/${encodeURIComponent(d.task.companyId)}/applications?limit=100`,
+              t,
+            ),
+          )
+            .items.filter((a) => a.owningProjectId === d.task.projectId)
+            .slice(0, 20)
+            .map(async (a) =>
+              must(
+                await api(ApplicationDetail, `/v1/applications/${encodeURIComponent(a.id)}`, t),
+              ).repositories.filter((r) => r.provider === 'github'),
+            ),
+        )
+      ).flat();
   const moves = HUMAN_MOVES[d.task.state] ?? [];
   const live = d.runs.find((r) => r.state === 'queued' || r.state === 'running');
   return (
@@ -346,6 +398,16 @@ export default async function TaskRecord({
           />
         </section>
       )}
+
+      <TrackerSection
+        tenantId={tenantId}
+        taskId={taskId}
+        link={link}
+        conflicts={conflicts}
+        repositories={repositories}
+        write={write}
+        resolve={canManageCompanies(tenant.role)}
+      />
 
       <section className="section" aria-labelledby="evidence-h">
         <h2 id="evidence-h">Evidence</h2>
