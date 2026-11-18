@@ -64,9 +64,12 @@ export class ReleasesController {
     @Param('applicationId') id: string,
     @Body() raw: unknown,
   ) {
+    const svc = req.build;
+    // The tenant guard resolved the tenant's service principal; never act without one.
+    if (svc && !svc.principalId)
+      throw new DomainError('unauthenticated', 'The build token could not be resolved.');
     const applicationId = uuidParam('applicationId', id);
     const input = parse(BuildCreate, raw);
-    const svc = req.build;
     if (svc && svc.applicationId !== applicationId)
       throw new DomainError(
         'forbidden',
@@ -226,10 +229,12 @@ export class ReleasesController {
     @Param('deploymentId') id: string,
     @Body() raw: unknown,
   ) {
+    const svc = req.build;
+    if (svc && !svc.principalId)
+      throw new DomainError('unauthenticated', 'The build token could not be resolved.');
     const deploymentId = uuidParam('deploymentId', id);
     const expected = expectedVersion(req.header('if-match'));
     const input = parse(DeploymentReport, raw);
-    const svc = req.build;
     const d = svc
       ? await this.releases.reportAsService(
           svc,

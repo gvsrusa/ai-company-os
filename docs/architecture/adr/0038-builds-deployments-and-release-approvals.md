@@ -132,16 +132,40 @@ credential (ADR-0026). The earlier deferral named four obstacles; each is resolv
 Rules enforced in code for a build-token caller (ADR-0036's boundary: the principal is broad at
 the database level, the API narrows it):
 
-- Builds: the path application must equal the token's application (403), source must be `api`
-  (400), and the repository must belong to that application (409, as for people).
+- Builds: the path application must equal the token's application (403, decided from the token
+  before any lookup), source must be `api` (400), and the repository must belong to that
+  application — another application's repository is 404 for a build token, the same as a
+  repository that does not exist (a person still gets 409 naming where it belongs).
   `Idempotency-Key` is supported; keys are scoped per application, so applications sharing the
   principal neither replay nor block each other's keys.
-- Reports (`If-Match` as for people): the deployment must belong to the token's application (403),
-  must not be production (403, any outcome; production outcomes stay with an owner or admin on the
+- Reports (`If-Match` as for people): the deployment must belong to the token's application
+  (another application's deployment is 404, the same as one that does not exist, so a token
+  cannot probe other applications' deployment ids), must not be production (403, any outcome; production outcomes stay with an owner or admin on the
   human path), and must be in the environment the credential was issued for (403). GitHub
   deployments are still refused (409: their outcome is read from GitHub). Another tenant's
   deployment is 404 under RLS.
 - Human callers of both routes are unchanged.
+- Both handlers refuse (401) a build-token caller for whom the tenant guard resolved no service
+  principal, before parsing anything: they never act with an empty actor.
+
+Operational notes (follow-up review):
+
+- **`SERVICE_TOKEN_ISSUER` must differ from `OIDC_ISSUER`** (startup refuses otherwise): the
+  `AuthGuard` routes a bearer by its issuer, so equal issuers would send people's tokens to the
+  build-token verifier and vice versa.
+- **No `jti` replay protection (accepted).** A build token lives 5 minutes; every request re-checks
+  the credential in the database, so revoking the credential stops a token at its next use; build
+  creates are idempotent (`Idempotency-Key`, scoped per application, and the `(repository,
+source, external id)` uniqueness of builds), and a replayed report fails on `If-Match` once the version
+  moved. A replay within the 5 minutes can only repeat what the application itself may do.
+- **The `If-Match` version for a report.** A pipeline reads the deployment's current version from
+  the `ETag` of the response that created or promoted the deployment (a member's call, or
+  `GET /v1/deployments/:id` with a member token), and sends it as `If-Match`; a 412 means the
+  deployment moved (re-read it). The build token itself cannot read deployments.
+- **Key rotation.** Tokens are signed with the single service-token key and verified against it;
+  the JWKS publishes that key with its `kid`. Rotation will publish the next key alongside the
+  current one, verify by `kid`, and sign with the new key once every verifier has it; until then a
+  key change invalidates outstanding tokens (at most 5 minutes of reissue).
 
 ### 5. GitHub Actions workflow runs (INT-003)
 

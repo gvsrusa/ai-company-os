@@ -124,6 +124,15 @@ describe('loadEnv (M1-05)', () => {
       }),
     ).toThrow(/runtime role/);
   });
+  it('refuses a service token issuer equal to the OIDC issuer (ADR-0038)', () => {
+    expect(() => loadEnv({ ...valid, SERVICE_TOKEN_ISSUER: valid.OIDC_ISSUER })).toThrow(
+      /SERVICE_TOKEN_ISSUER: must differ from OIDC_ISSUER/,
+    );
+    expect(() => loadEnv({ ...valid, SERVICE_TOKEN_ISSUER: `${valid.OIDC_ISSUER}/` })).toThrow(
+      /SERVICE_TOKEN_ISSUER/,
+    );
+    expect(loadEnv(valid).SERVICE_TOKEN_ISSUER).toBe('aicos');
+  });
   it('treats an unset NODE_ENV as production for the migration-role guard', () => {
     const owner = { ...valid, DATABASE_URL: 'postgres://aicos_owner:x@db/aicos' };
     expect(() => loadEnv(owner)).toThrow(/runtime role/);

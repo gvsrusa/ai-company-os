@@ -176,6 +176,9 @@ export class ReleasesService {
       .where('id', '=', input.repositoryId)
       .executeTakeFirst();
     if (!repo) throw notFound();
+    // An application's build token sees only its own application's repositories: another
+    // application's is not found (no existence oracle); a person is told where it belongs.
+    if (repo.application_id !== app.id && ctx.service) throw notFound();
     if (repo.application_id !== app.id)
       throw new DomainError(
         'conflict',
@@ -918,11 +921,8 @@ export class ReleasesService {
     const d = await lockDeployment(trx, id);
     if (!d) throw notFound();
     if (ctx.service) {
-      if (d.application_id !== ctx.service.applicationId)
-        throw new DomainError(
-          'forbidden',
-          'A build token reports only deployments of its own application.',
-        );
+      // Another application's deployment is not found for a build token (no existence oracle).
+      if (d.application_id !== ctx.service.applicationId) throw notFound();
       if (d.environment === 'production')
         throw new DomainError(
           'forbidden',

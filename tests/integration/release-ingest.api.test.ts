@@ -267,14 +267,23 @@ describe('builds reported by the application itself', () => {
         bearer(token),
       )
       .expect(403);
-    // Its own application, but a repository of another application: refused by the service.
-    await api.anon
+    // Its own application, but a repository of another application: not found for the token
+    // (no existence oracle), the same as a repository that does not exist.
+    const foreignRepo = await api.anon
       .post(
         `/v1/applications/${p.commerceApp}/builds`,
         buildBody(ids.analyticsRepo!, sha('c')),
         bearer(token),
       )
-      .expect(409);
+      .expect(404);
+    const missingRepo = await api.anon
+      .post(
+        `/v1/applications/${p.commerceApp}/builds`,
+        buildBody(randomUUID(), sha('c')),
+        bearer(token),
+      )
+      .expect(404);
+    expect(foreignRepo.body.code).toBe(missingRepo.body.code);
     // Reported as a person would be ('manual') is refused for an application.
     await api.anon
       .post(
@@ -483,10 +492,11 @@ describe('deployment outcomes reported by the application itself', () => {
       ).body,
     );
     await report(token, dev.id, devPromoted.version).expect(403);
-    // Another application's token, same tenant.
+    // Another application's token, same tenant: not found, like a deployment that does not exist.
     await report(await tokenFor('analytics', p.analyticsApp), dev.id, devPromoted.version).expect(
-      403,
+      404,
     );
+    await report(await tokenFor('analytics', p.analyticsApp), randomUUID(), 1).expect(404);
     // A token without the deployments.report scope.
     await report(
       await tokenFor('commerce', p.commerceApp, 'builds.write'),

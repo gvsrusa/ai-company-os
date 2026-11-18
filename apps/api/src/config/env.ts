@@ -143,6 +143,12 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
         'Invalid configuration: DATABASE_URL must use the runtime role, not aicos_owner',
       );
     }
+    // Service tokens (ADR-0038) must never be mistaken for, or accepted as, people's OIDC tokens.
+    const norm = (u: string) => u.replace(/\/+$/, '');
+    if (norm(r.data.SERVICE_TOKEN_ISSUER) === norm(r.data.OIDC_ISSUER))
+      throw new Error(
+        'Invalid configuration:\n  SERVICE_TOKEN_ISSUER: must differ from OIDC_ISSUER',
+      );
     try {
       temporalTlsFromEnv(r.data);
       return {
