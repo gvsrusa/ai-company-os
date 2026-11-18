@@ -45,6 +45,12 @@ itself, encrypted at rest.
      replaces (`If-Match` with the current version, 200; 428 without, 412 stale). Setting a
      revoked name again replaces its tombstone. No `Idempotency-Key` is used: a PUT is idempotent
      by its precondition, and the idempotency store would otherwise keep a digest of the value.
+     This is a deliberate exception to the "Idempotency-Key on creates" rule: a client that
+     retries a create whose first response was lost gets 428 (the name now exists). It must then
+     list the secrets, and if the name shows version 1 created at about its own request time,
+     treat the create as done; replacing the value needs `If-Match` with that version. The
+     platform cannot tell a retry from a second writer without comparing the value, which it
+     refuses to keep in any form outside the ciphertext.
    - `GET /v1/companies/:companyId/secrets` lists name, reference, status, version, created,
      updated, last used and revoked times. No response carries a value or ciphertext.
    - `DELETE /v1/companies/:companyId/secrets/:name` (`If-Match`) revokes: the ciphertext is
@@ -57,6 +63,12 @@ itself, encrypted at rest.
    is recorded in its own short transaction with the caller's RLS context and
    `FOR UPDATE SKIP LOCKED`, never in the caller's transaction: that transaction usually goes on
    to an outbound call, and a row lock held across it would block other uses and revocation.
+   `touchTenantSecret` (`packages/database/src/tenant-secrets.ts`) is the one sanctioned place
+   that sets RLS settings outside `withTenantTx`/`withUserTx`/`withRunTx`: it copies
+   `app.user_id`, `app.tenant_id` and `app.run_id` from the caller's transaction (UUID-checked,
+   transaction-local, never from request input) into its own transaction. If a context helper
+   later adds a setting the policy needs, the copy must add it too; until then the write matches
+   no row and only the use time is lost (it fails closed).
 7. **Resolution just in time, through the caller's RLS context.** `resolveTenantSecret(ref,
 tenantId, {companyId, vault})` in `packages/integrations` reads the ciphertext through a
    `VaultAccess` bound to one transaction, checks tenant, company and name, and decrypts in the

@@ -489,3 +489,76 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
   await expect(iv.getByRole('link', { name: '1.0.0' })).toBeVisible();
   await context.close();
 });
+
+test('admin pages as a member: no write controls, and the API refuses the writes', async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  // ---- Arrange through the API: an owner's company with a secret, a pool and a blueprint.
+  const alice = await token('alice@alpha.test');
+  const dave = await token('dave@alpha.test');
+  const tenant = (
+    await caller(alice)('/v1/tenants', { slug: `admin-m-${run}`, name: `Admin member ${run}` })
+  ).id;
+  const a = caller(alice, tenant);
+  const inv = await caller(alice)(`/v1/tenants/${tenant}/invitations`, { role: 'member' });
+  await caller(dave)('/v1/invitations/redeem', { code: inv.code });
+  const company = (
+    await caller(alice)(`/v1/tenants/${tenant}/companies`, { slug: 'acme', name: 'Acme' })
+  ).id;
+  await a(
+    `/v1/companies/${company}/secrets/HOOK_SECRET`,
+    { value: 'hook-signing-secret-0123456789' },
+    { method: 'PUT' },
+  );
+  const pool = (await a(`/v1/companies/${company}/worker-pools`, { name: 'Build servers' })).id;
+  await a(`/v1/companies/${company}/blueprints`, { name: 'Starter' });
+
+  // ---- The member's views: readable, accessible, and without any write form.
+  const { context, page } = await login(browser, 'dave@alpha.test');
+  const c = `/t/${tenant}/c/${company}`;
+
+  await page.goto(`${c}/secrets`);
+  await expect(
+    page.getByText('Only owners and admins can see or change the company’s secrets.'),
+  ).toBeVisible();
+  await expect(page.getByText('vault:HOOK_SECRET')).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Add a secret' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Replace or revoke' })).toHaveCount(0);
+  await a11y(page, 'secrets (member)');
+
+  await page.goto(`${c}/worker-pools`);
+  await expect(page.getByRole('cell', { name: 'Build servers' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'New worker pool' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Revoke a pool' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Revoke|Create/ })).toHaveCount(0);
+  await a11y(page, 'worker pools (member)');
+
+  await page.goto(`${c}/blueprints`);
+  await expect(page.getByRole('group', { name: /Starter/ })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'New blueprint' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: /^Apply to/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Capture new version/ })).toHaveCount(0);
+  await a11y(page, 'blueprints (member)');
+  await context.close();
+
+  // ---- Hiding is not the control: the API refuses the same writes for the member (403).
+  const asDave = async (path: string, method: string, body?: unknown) =>
+    (
+      await fetch(`${API}${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${dave}`,
+          'content-type': 'application/json',
+          'x-tenant-id': tenant,
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      })
+    ).status;
+  expect(
+    await asDave(`/v1/companies/${company}/secrets/OTHER`, 'PUT', { value: 'member-value-0123' }),
+  ).toBe(403);
+  expect(await asDave(`/v1/companies/${company}/worker-pools`, 'POST', { name: 'Mine' })).toBe(403);
+  expect(await asDave(`/v1/worker-pools/${pool}/revoke`, 'POST', {})).toBe(403);
+  expect(await asDave(`/v1/companies/${company}/blueprints`, 'POST', { name: 'Mine' })).toBe(403);
+});

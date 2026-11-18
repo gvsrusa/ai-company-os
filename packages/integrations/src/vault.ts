@@ -63,7 +63,8 @@ const BASE64 = /^[A-Za-z0-9+/]{43}=$/;
  *
  * - `env:NAME` — a single master key, version 1;
  * - `1=env:OLD,2=env:NEW` — versioned keys; the highest version is current, older ones stay
- *   readable until `POST /v1/admin/secret-store/rotate` has re-wrapped every data key.
+ *   readable until the operator CLI `pnpm secrets:rotate` (run as aicos_owner; ADR-0047
+ *   decision 9) has re-wrapped every data key. There is no rotation API endpoint.
  *
  * Each referenced variable holds exactly 32 random bytes, base64-encoded. Errors name the
  * variable and version but never echo a value.

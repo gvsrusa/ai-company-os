@@ -61,6 +61,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * in its own short transaction with the caller's RLS context (user, tenant and run settings of
  * `trx`), skips a row that is locked (for example by a revocation in progress), and is not
  * awaited; a failure is only reported to `onError`.
+ *
+ * This is the one sanctioned place that sets RLS settings outside `withTenantTx`/`withUserTx`
+ * (ADR-0047 decision 6): it copies only UUID-checked, transaction-local settings from `trx`,
+ * never request input. A setting added to the context helpers must be added to the list below,
+ * or the update matches no row (fails closed; only the use time is lost).
  */
 export async function touchTenantSecret(
   db: Kysely<DB>,

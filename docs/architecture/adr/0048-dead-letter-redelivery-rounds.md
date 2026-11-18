@@ -43,5 +43,11 @@ event-redelivery`) clears `published_at` of exactly the event named by the new r
 - A receiver may see the same event id again in a later round; receivers already deduplicate on
   the event id and the signature covers the same body.
 - Delivery history stays append-only and shows each round separately in the UI.
+- `outbox_events.published_at` is not write-once: a redelivery sets it back to NULL on an event
+  that was already published, and the relay sets it again when the new round ends. The relay is
+  the only consumer that decides on it and handles this (per-subscription rounds). Anything else
+  must not treat `published_at` as a permanent "published" fact; the outbox backlog metric
+  (`outbox_unpublished`, `outbox_oldest_unpublished_at`) counts a redelivered event as unpublished
+  again until its round ends, so an old event can briefly raise the oldest-unpublished age.
 - The outbox keeps a single writer path per role: the service principal for normal relay
   bookkeeping, the definer trigger for the one transition back to "due".
