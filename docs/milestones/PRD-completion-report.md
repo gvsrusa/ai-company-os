@@ -328,4 +328,18 @@ get the final migrations.
 
 ## Verification (clean clone)
 
-Recorded after the final clean-clone `pnpm verify` run.
+Fresh `git clone` of commit `18c5a23` with `docker compose down -v`, so Postgres, Keycloak and Temporal started empty. `GITHUB_TOKEN` and `AICOS_DEMO_REPO=gvsrusa/aicos-demo-orders` were set, so the live GitHub, live coding-loop and real-model suites ran. `pnpm verify` exited 0.
+
+| Step                                                                                          | Result                                           |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| Install (frozen lockfile), format, lint, package boundaries, build, typecheck                 | pass                                             |
+| Unit tests                                                                                    | 42 files, 846 passed                             |
+| Migrations, security, integration and contract tests (real PostgreSQL and Keycloak)           | 63 files, 679 passed, 6 skipped                  |
+| Browser acceptance with axe, production builds, real worker, real local model, real GitHub PR | 11 passed (M4 journey 7.7 min)                   |
+| Persistence across a Postgres restart                                                         | pass                                             |
+| Database failure drill: API degrades to 503, then recovers without a restart                  | pass                                             |
+| Backup and restore into a disposable database                                                 | pass (backup 0.7 s, restore 1.1 s, verify 0.3 s) |
+| Dependency audit: production strict; full audit with one documented dev-only exception        | no known vulnerabilities                         |
+| Secret scan (packed mirror, all history)                                                      | 75 commits, no leaks, no scan errors             |
+
+The 6 skipped tests are the "service unreachable" variants. They run only when Ollama or GitHub is absent; their live counterparts ran.
