@@ -155,7 +155,10 @@ versions, dependencies, repositories' recorded identity are untouched):
   items (visible to owners/admins only, ADR-0031) are not marked stale by a scheduled run; a
   manual run by an owner/admin marks them. The run reports how many stayed current
   (`drift.restrictedKnowledgeNotMarked`, via `auth.restricted_api_spec_knowledge`, a definer that
-  returns a count to the service principal only).
+  returns a count, never content). Amended by migration 0037: the count is reported for every
+  actor that cannot read restricted items — the service principal and any person who is not an
+  owner/admin (should a non-admin role ever run reconciliation) — and is 0 for owners/admins,
+  whose runs mark those items.
 - **Aged ≠ stale by itself.** A repository whose old observation can be renewed is re-verified
   and is not reported; only one that cannot be re-observed (unreachable, missing credential) is.
 - A run reads at most 50 pull requests, 50 repositories and 500 interfaces per company; larger

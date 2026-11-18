@@ -405,7 +405,7 @@ describe('fix round 1 constraints', () => {
     ).toBeUndefined();
   });
 
-  it('counts restricted API-spec knowledge for the service principal only', async () => {
+  it('counts restricted API-spec knowledge for anyone who cannot read it (0037)', async () => {
     const s = await committed(
       async (c) =>
         (await c.query<{ id: string }>(`SELECT auth.service_principal($1) AS id`, [a.tenantId]))
@@ -419,6 +419,39 @@ describe('fix round 1 constraints', () => {
           (await c.query(`SELECT auth.restricted_api_spec_knowledge($1) AS n`, [iface])).rows[0].n,
       );
     expect(await count(s)).toBe(0);
-    expect(await count(a.userId)).toBeNull();
+    const v = (
+      await db.su.query<{ id: string }>(
+        `INSERT INTO interface_versions (tenant_id, company_id, application_id, interface_id, semantic_version, contract_digest, contract, operations, environments, published_by)
+         VALUES ($1,$2,$3,$4,'9.0.0',$5,'{}','[]',ARRAY['production'],$6) RETURNING id`,
+        [a.tenantId, a.companyId, app, iface, `sha256:${'9'.repeat(64)}`, a.userId],
+      )
+    ).rows[0]!.id;
+    await db.su.query(
+      `INSERT INTO knowledge_items (tenant_id, company_id, scope_type, scope_id, kind, title, body, source_type, classification, origin_interface_version_id, author_type, author_id)
+       VALUES ($1,$2,'company',$2,'fact','Orders internals','restricted notes','api_spec','restricted',$3,'human',$4)`,
+      [a.tenantId, a.companyId, v, a.userId],
+    );
+    const member = (
+      await db.su.query<{ id: string }>(
+        `INSERT INTO users (oidc_issuer, oidc_subject, display_name) VALUES ('http://localhost:8080/realms/aicos','recon-member','M') RETURNING id`,
+      )
+    ).rows[0]!.id;
+    await db.su.query(
+      `INSERT INTO memberships (tenant_id, user_id, role, state) VALUES ($1,$2,'member','active')`,
+      [a.tenantId, member],
+    );
+    // The service principal and a member cannot read it: counted. The owner reads (and marks)
+    // it: 0. Someone of another tenant (not a member here): nothing.
+    expect(await count(s)).toBe(1);
+    expect(await count(member)).toBe(1);
+    expect(await count(a.userId)).toBe(0);
+    expect(
+      await asRuntime(
+        db.runtimeUrl,
+        { userId: b.userId, tenantId: a.tenantId },
+        async (c) =>
+          (await c.query(`SELECT auth.restricted_api_spec_knowledge($1) AS n`, [iface])).rows[0].n,
+      ),
+    ).toBeNull();
   });
 });

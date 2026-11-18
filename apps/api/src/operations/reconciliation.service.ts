@@ -62,7 +62,7 @@ interface DriftCounts {
   stillOpen: number;
   noLongerDetected: number;
   knowledgeMarkedStale: number;
-  /** Current restricted API-spec items a service run could not see, so did not mark stale. */
+  /** Current restricted API-spec items the run's actor could not see, so did not mark stale. */
   restrictedKnowledgeNotMarked: number;
   /** More interfaces have a registered source than one run compares (INTERFACE_LIMIT). */
   interfacesTruncated: boolean;
@@ -801,13 +801,13 @@ export class ReconciliationService {
           { findingId: row.id, reason: d.details.reason },
         );
         counts.knowledgeMarkedStale += marked.length;
-        if (ctx.actorType === 'service') {
-          // Restricted items are invisible to the service role: report how many stay current.
-          const r = await sql<{
-            n: number | null;
-          }>`SELECT auth.restricted_api_spec_knowledge(${d.iface.id}::uuid) AS n`.execute(trx);
-          counts.restrictedKnowledgeNotMarked += r.rows[0]?.n ?? 0;
-        }
+        // Restricted items are invisible to the service principal and to people other than
+        // owners/admins, so they were not marked: report how many stay current (0 for owners
+        // and admins, who see and mark them).
+        const r = await sql<{
+          n: number | null;
+        }>`SELECT auth.restricted_api_spec_knowledge(${d.iface.id}::uuid) AS n`.execute(trx);
+        counts.restrictedKnowledgeNotMarked += r.rows[0]?.n ?? 0;
       }
     }
   }
