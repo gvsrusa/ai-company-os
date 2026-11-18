@@ -96,7 +96,12 @@ export const ServiceTokenRequest = z
     grant_type: z.literal('client_credentials'),
     client_id: z.string().regex(/^svc_[A-Za-z0-9_-]{16,64}$/),
     client_secret: z.string().min(20).max(200),
-    audience: z.string().regex(/^interface:[0-9a-f-]{36}$/),
+    /**
+     * `interface:<id>`: granted operations of another application's interface (ADR-0026).
+     * `builds:<applicationId>`: the credential's own application reports its builds and
+     * deployment outcomes (ADR-0038 decision 4); no access grant is involved.
+     */
+    audience: z.string().regex(/^(interface|builds):[0-9a-f-]{36}$/),
     scope: z.string().max(4000).optional(),
   })
   .strict()

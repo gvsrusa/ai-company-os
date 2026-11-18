@@ -25,6 +25,7 @@ import {
 import { ProviderError, redact, type WorkflowRunInfo } from '@aicos/integrations';
 import {
   isUniqueViolation,
+  withServiceTx,
   withTenantTx,
   type ArtifactsBuiltTable,
   type BuildsTable,
@@ -117,15 +118,26 @@ export class ReleasesService {
     event: string,
     version = 1,
   ) {
+    // A deployed application acts as the service principal; the audit names which one and with
+    // which credential (never the secret).
+    const meta = ctx.service
+      ? {
+          ...metadata,
+          viaApplicationId: ctx.service.applicationId,
+          viaCredentialId: ctx.service.credentialId,
+          viaClientId: ctx.service.clientId,
+        }
+      : metadata;
     return recordChange(trx, {
       tenantId: ctx.scope.tenantId,
       actorId: ctx.scope.userId,
+      actorType: ctx.service ? 'service' : 'human',
       correlationId: ctx.correlationId,
       action,
       resourceType: type,
       resourceId: id,
-      metadata,
-      event: { type: event, version, payload: { id, ...metadata } },
+      metadata: meta,
+      event: { type: event, version, payload: { id, ...meta } },
     });
   }
 
@@ -858,47 +870,107 @@ export class ReleasesService {
     expected: number,
     input: In<typeof DeploymentReport>,
   ): Promise<In<typeof Deployment>> {
-    return withTenantTx(this.db, ctx.scope, async (trx) => {
-      const d = await lockDeployment(trx, id);
-      if (!d) throw notFound();
-      if (d.version !== expected) throw stale();
-      if (d.provider === 'github')
+    return withTenantTx(this.db, ctx.scope, (trx) => this.reportIn(trx, ctx, id, expected, input));
+  }
+
+  /**
+   * A deployed application reports its own deployment's outcome with its build token
+   * (ADR-0038 decision 4): only a `provider: none` deployment of its own application, in a
+   * non-production environment, and only the environment its credential was issued for.
+   * Production outcomes stay with owners and admins.
+   */
+  async reportAsService(
+    caller: { tenantId: string; applicationId: string; credentialId: string; clientId: string },
+    environment: string,
+    correlationId: string,
+    id: string,
+    expected: number,
+    input: In<typeof DeploymentReport>,
+  ): Promise<In<typeof Deployment>> {
+    return withServiceTx(this.db, caller.tenantId, (trx, scope) =>
+      this.reportIn(
+        trx,
+        {
+          scope,
+          correlationId,
+          service: {
+            applicationId: caller.applicationId,
+            credentialId: caller.credentialId,
+            clientId: caller.clientId,
+          },
+        },
+        id,
+        expected,
+        input,
+        environment,
+      ),
+    );
+  }
+
+  private async reportIn(
+    trx: Trx,
+    ctx: ReleaseCtx & { role?: Role },
+    id: string,
+    expected: number,
+    input: In<typeof DeploymentReport>,
+    serviceEnvironment?: string,
+  ): Promise<In<typeof Deployment>> {
+    const d = await lockDeployment(trx, id);
+    if (!d) throw notFound();
+    if (ctx.service) {
+      if (d.application_id !== ctx.service.applicationId)
         throw new DomainError(
-          'conflict',
-          'This deployment is recorded on GitHub; its outcome is read from GitHub (refresh), not reported.',
+          'forbidden',
+          'A build token reports only deployments of its own application.',
         );
-      if (d.status !== 'in_progress')
+      if (d.environment === 'production')
         throw new DomainError(
-          'conflict',
-          `This deployment is ${d.status}; only an in-progress deployment has an outcome to report.`,
+          'forbidden',
+          'A production deployment outcome is reported by an owner or admin, not by the application.',
         );
-      if (d.environment === 'production' && input.outcome === 'succeeded') {
-        if (!roleMeets(ctx.role, 'admin'))
-          throw new DomainError(
-            'forbidden',
-            'Only an owner or admin can report a production deployment succeeded.',
-          );
-        const req = d.approval_request_id
-          ? await trx
-              .selectFrom('approval_requests')
-              .select(['requested_by_type', 'requested_by_id'])
-              .where('id', '=', d.approval_request_id)
-              .executeTakeFirst()
-          : undefined;
-        if (req?.requested_by_type === 'human' && req.requested_by_id === ctx.scope.userId)
-          throw new DomainError(
-            'forbidden',
-            'You asked for this promotion; someone else must report it succeeded.',
-          );
-      }
-      const row = await this.finish(trx, ctx, d, input.outcome, {
-        detail: input.detail ?? null,
-        environmentUrl: input.environmentUrl ?? null,
-        logUrl: input.logUrl ?? null,
-        source: 'report',
-      });
-      return toDeployment(row, await gatedEnvironments(trx, row.company_id));
+      if (d.environment !== serviceEnvironment)
+        throw new DomainError(
+          'forbidden',
+          `This credential was issued for ${serviceEnvironment}; it does not report ${d.environment} deployments.`,
+        );
+    }
+    if (d.version !== expected) throw stale();
+    if (d.provider === 'github')
+      throw new DomainError(
+        'conflict',
+        'This deployment is recorded on GitHub; its outcome is read from GitHub (refresh), not reported.',
+      );
+    if (d.status !== 'in_progress')
+      throw new DomainError(
+        'conflict',
+        `This deployment is ${d.status}; only an in-progress deployment has an outcome to report.`,
+      );
+    if (d.environment === 'production' && input.outcome === 'succeeded') {
+      if (!ctx.role || !roleMeets(ctx.role, 'admin'))
+        throw new DomainError(
+          'forbidden',
+          'Only an owner or admin can report a production deployment succeeded.',
+        );
+      const req = d.approval_request_id
+        ? await trx
+            .selectFrom('approval_requests')
+            .select(['requested_by_type', 'requested_by_id'])
+            .where('id', '=', d.approval_request_id)
+            .executeTakeFirst()
+        : undefined;
+      if (req?.requested_by_type === 'human' && req.requested_by_id === ctx.scope.userId)
+        throw new DomainError(
+          'forbidden',
+          'You asked for this promotion; someone else must report it succeeded.',
+        );
+    }
+    const row = await this.finish(trx, ctx, d, input.outcome, {
+      detail: input.detail ?? null,
+      environmentUrl: input.environmentUrl ?? null,
+      logUrl: input.logUrl ?? null,
+      source: 'report',
     });
+    return toDeployment(row, await gatedEnvironments(trx, row.company_id));
   }
 
   /** Ends an in-progress deployment; a succeeded rollback marks what it rolled back. */

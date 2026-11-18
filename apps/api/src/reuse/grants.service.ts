@@ -7,7 +7,7 @@ import {
 } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
-import { exportJWK, SignJWT, type JWK } from 'jose';
+import { errors as joseErrors, exportJWK, jwtVerify, SignJWT, type JWK } from 'jose';
 import type { z } from 'zod';
 import type { AccessGrant, AccessGrantDecision, AccessGrantRequest } from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
@@ -31,6 +31,23 @@ export interface Ctx {
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 const sha = (s: string) => `sha256:${createHash('sha256').update(s).digest('hex')}`;
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** What a build token (audience `builds:<applicationId>`) may do (ADR-0038 decision 4). */
+export const BUILD_SCOPES = ['builds.write', 'deployments.report'] as const;
+export type BuildScope = (typeof BUILD_SCOPES)[number];
+
+/** A deployed application authenticated by its own build token, re-checked at use time. */
+export interface BuildCaller {
+  tenantId: string;
+  applicationId: string;
+  credentialId: string;
+  clientId: string;
+  environment: 'development' | 'staging' | 'production';
+  scopes: BuildScope[];
+}
+
+const unauthenticated = () =>
+  new DomainError('unauthenticated', 'A valid bearer token is required.');
 
 export const toGrant = (g: Selectable<AccessGrantsTable>): In<typeof AccessGrant> => ({
   id: g.id,
@@ -414,6 +431,8 @@ export class GrantsService {
    * scope is the intersection of requested and granted operations for one interface.
    */
   async token(clientId: string, clientSecret: string, audience: string, scope?: string) {
+    if (audience.startsWith('builds:'))
+      return this.buildToken(clientId, clientSecret, audience, scope);
     const interfaceId = audience.slice('interface:'.length);
     const rows = await sql<{
       tenant_id: string;
@@ -456,6 +475,118 @@ export class GrantsService {
       token_type: 'Bearer' as const,
       expires_in: 300,
       scope: ops.map((o) => o.replace(' ', '+')).join(' '),
+    };
+  }
+
+  /**
+   * Build token exchange (LIF-009; ADR-0038 decision 4): audience `builds:<applicationId>` is
+   * issued only to a live credential of exactly that application, with no access grant. The token
+   * names the credential (`cid`) so every use re-checks that it is still active.
+   */
+  private async buildToken(
+    clientId: string,
+    clientSecret: string,
+    audience: string,
+    scope?: string,
+  ) {
+    const applicationId = audience.slice('builds:'.length);
+    const rows = await sql<{
+      credential_id: string;
+      tenant_id: string;
+      application_id: string;
+      environment: string;
+    }>`SELECT * FROM auth.service_credential(${clientId}, ${sha(clientSecret)})`.execute(this.db);
+    const cred = rows.rows[0];
+    if (!cred || cred.application_id !== applicationId)
+      throw new DomainError(
+        'unauthenticated',
+        "Invalid client credentials, or the audience is not the credential's own application.",
+      );
+    const requested = scope ? scope.split(' ').filter(Boolean) : [...BUILD_SCOPES];
+    const scopes = BUILD_SCOPES.filter((s) => requested.includes(s));
+    if (
+      scopes.length === 0 ||
+      requested.some((s) => !(BUILD_SCOPES as readonly string[]).includes(s))
+    )
+      throw new DomainError(
+        'forbidden',
+        `A build token carries only these scopes: ${BUILD_SCOPES.join(' ')}.`,
+      );
+    const { key, kid } = await this.key();
+    const token = await new SignJWT({
+      scope: scopes.join(' '),
+      env: cred.environment,
+      tenant: cred.tenant_id,
+      cid: cred.credential_id,
+    })
+      .setProtectedHeader({ alg: 'ES256', kid, typ: 'at+jwt' })
+      .setIssuer(this.env.SERVICE_TOKEN_ISSUER)
+      .setSubject(`application:${cred.application_id}`)
+      .setAudience(audience)
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .setJti(randomBytes(12).toString('base64url'))
+      .sign(key);
+    return {
+      access_token: token,
+      token_type: 'Bearer' as const,
+      expires_in: 300,
+      scope: scopes.join(' '),
+    };
+  }
+
+  /**
+   * Verifies a build token: our own ES256 key, exact issuer, `at+jwt`, not expired, a single
+   * `builds:<applicationId>` audience whose application is the subject, and a credential that is
+   * still active for that tenant and application (checked in the database on every use). Any
+   * failure is 401; the caller still has to match the route's application (403).
+   */
+  async verifyBuildToken(token: string): Promise<BuildCaller> {
+    const { key } = await this.key();
+    let payload;
+    try {
+      ({ payload } = await jwtVerify(token, createPublicKey(key), {
+        issuer: this.env.SERVICE_TOKEN_ISSUER,
+        algorithms: ['ES256'],
+        typ: 'at+jwt',
+        requiredClaims: ['sub', 'aud', 'exp', 'iat'],
+      }));
+    } catch (e) {
+      if (e instanceof joseErrors.JOSEError) throw unauthenticated();
+      throw e;
+    }
+    const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+    const applicationId = typeof aud[0] === 'string' ? aud[0].slice('builds:'.length) : '';
+    const { tenant, cid, scope, env } = payload as Record<string, unknown>;
+    if (
+      aud.length !== 1 ||
+      aud[0] !== `builds:${applicationId}` ||
+      !UUID.test(applicationId) ||
+      payload.sub !== `application:${applicationId}` ||
+      typeof tenant !== 'string' ||
+      !UUID.test(tenant) ||
+      typeof cid !== 'string' ||
+      !UUID.test(cid) ||
+      typeof scope !== 'string' ||
+      typeof env !== 'string'
+    )
+      throw unauthenticated();
+    const live = await sql<{
+      tenant_id: string;
+      application_id: string;
+      environment: 'development' | 'staging' | 'production';
+      client_id: string;
+    }>`SELECT * FROM auth.service_credential_active(${cid}::uuid)`.execute(this.db);
+    const c = live.rows[0];
+    if (!c || c.tenant_id !== tenant || c.application_id !== applicationId || c.environment !== env)
+      throw unauthenticated();
+    return {
+      tenantId: tenant,
+      applicationId,
+      credentialId: cid,
+      clientId: c.client_id,
+      environment: c.environment,
+      scopes: BUILD_SCOPES.filter((s) => scope.split(' ').includes(s)),
     };
   }
 }

@@ -21,14 +21,17 @@ import {
   DeploymentReport,
   DeploymentUpdate,
 } from '@aicos/contracts';
-import { withTenantTx, type DB as Schema } from '@aicos/database';
+import { DomainError } from '@aicos/domain';
+import { withServiceTx, withTenantTx, type DB as Schema } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { runIdempotent } from '../common/idempotency.js';
 import { etagFor, expectedVersion, send } from '../common/http.js';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
+import { AcceptBuildToken } from '../identity/auth.guard.js';
 import { ReleasesService } from './releases.service.js';
+import type { ReleaseCtx } from './promotion.js';
 
 const scope = (req: AppRequest) => ({
   userId: requireActor(req).userId,
@@ -47,9 +50,14 @@ export class ReleasesController {
     @Inject(ReleasesService) private readonly releases: ReleasesService,
   ) {}
 
+  /**
+   * A member with catalog.write, or the application itself with its build token (scope
+   * builds.write; ADR-0038 decision 4), which records builds of its own application only.
+   */
   @Post('applications/:applicationId/builds')
   @HttpCode(201)
   @RequireAction('catalog.write')
+  @AcceptBuildToken('builds.write')
   async recordBuild(
     @Req() req: AppRequest,
     @Res({ passthrough: true }) res: Response,
@@ -58,10 +66,32 @@ export class ReleasesController {
   ) {
     const applicationId = uuidParam('applicationId', id);
     const input = parse(BuildCreate, raw);
-    const ctx = ctxOf(req);
+    const svc = req.build;
+    if (svc && svc.applicationId !== applicationId)
+      throw new DomainError(
+        'forbidden',
+        'A build token records builds of its own application only.',
+      );
+    if (svc && input.source !== 'api')
+      throw new DomainError('validation_failed', 'An application reports builds as source api.', {
+        errors: [{ path: 'source', message: 'must be api for a build token' }],
+      });
+    const ctx: ReleaseCtx = svc
+      ? {
+          scope: { userId: svc.principalId, tenantId: svc.tenantId },
+          correlationId: req.correlationId,
+          service: {
+            applicationId: svc.applicationId,
+            credentialId: svc.credentialId,
+            clientId: svc.clientId,
+          },
+        }
+      : ctxOf(req);
     const result = await runIdempotent(
       this.db,
-      (fn) => withTenantTx(this.db, ctx.scope, fn),
+      svc
+        ? (fn) => withServiceTx(this.db, svc.tenantId, (trx) => fn(trx))
+        : (fn) => withTenantTx(this.db, ctx.scope, fn),
       {
         userId: ctx.scope.userId,
         key: req.header('idempotency-key'),
@@ -69,6 +99,7 @@ export class ReleasesController {
         path: req.path,
         tenantId: ctx.scope.tenantId,
         body: input,
+        ...(svc && { keyScope: `application:${svc.applicationId}` }),
       },
       async (trx) => ({
         status: 201,
@@ -181,9 +212,14 @@ export class ReleasesController {
     return send(res, { status: 200, body: d });
   }
 
+  /**
+   * A member with catalog.write, or the deployed application itself with its build token (scope
+   * deployments.report): its own `provider: none`, non-production deployments only.
+   */
   @Post('deployments/:deploymentId/report')
   @HttpCode(200)
   @RequireAction('catalog.write')
+  @AcceptBuildToken('deployments.report')
   async report(
     @Req() req: AppRequest,
     @Res({ passthrough: true }) res: Response,
@@ -193,12 +229,22 @@ export class ReleasesController {
     const deploymentId = uuidParam('deploymentId', id);
     const expected = expectedVersion(req.header('if-match'));
     const input = parse(DeploymentReport, raw);
-    const d = await this.releases.report(
-      { ...ctxOf(req), role: requireTenant(req).role },
-      deploymentId,
-      expected,
-      input,
-    );
+    const svc = req.build;
+    const d = svc
+      ? await this.releases.reportAsService(
+          svc,
+          svc.environment,
+          req.correlationId,
+          deploymentId,
+          expected,
+          input,
+        )
+      : await this.releases.report(
+          { ...ctxOf(req), role: requireTenant(req).role },
+          deploymentId,
+          expected,
+          input,
+        );
     return send(res, { status: 200, body: d });
   }
 

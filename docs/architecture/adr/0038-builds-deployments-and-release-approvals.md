@@ -1,6 +1,7 @@
 # ADR-0038: Builds, artifacts and deployments; production promotion gated by approval; the deployed-revision trace
 
-- **Status:** Accepted (amends ADR-0032 decision 2 and ADR-0033 decision 1)
+- **Status:** Accepted (amends ADR-0032 decision 2 and ADR-0033 decision 1); decision 4 amended
+  2026-11-17 (application build tokens)
 - **Date:** 2026-11-17
 - **Owner:** platform
 - **Requirements:** PRD LIF-009 (build/artifact/deployment metadata, trace a deployed revision
@@ -92,16 +93,55 @@ the `built_from` / `deployed_as` relations and the `deployment` asset type until
 - The platform does not perform rollouts itself: it records and gates them, and GitHub
   Deployments signals the company's own deploying pipeline.
 
-### 4. Build ingestion: members only (ruling on service credentials)
+### 4. Build ingestion: members, or the application itself with a build token (amended, LIF-009)
 
 `POST /v1/applications/:id/builds` accepts builds from **members with `catalog.write`** (people,
-or a pipeline using a member's token through the API). Accepting a deployed application's
-service credential (ADR-0026) was considered: it would need a credential lookup without an
-access grant (the existing definer joins grants), a second token audience (`builds:<id>`), a
-route that bypasses the OIDC guard, and acting as the tenant service principal with a new
-service-only action. That is a new authentication path into a write route; it is deferred to its
-own ADR rather than added here. Builds record `recorded_by` (the person) and are audited as
-`human`.
+or a pipeline using a member's token), audited as `human` with `recorded_by` the person.
+
+_Amendment (completion phase 2, Task 3)._ A deployed application may also report **its own**
+builds and the outcome of **its own** platform-only, non-production deployments with its service
+credential (ADR-0026). The earlier deferral named four obstacles; each is resolved as follows:
+
+- **Credential lookup without an access grant.** Migration 0033 adds two narrow definers under the
+  existing `service-token` definer policy: `auth.service_credential(client_id, secret_sha256)`
+  (credential id, tenant, application, environment of a non-revoked credential; no grant join)
+  and `auth.service_credential_active(credential_id)` (the same, re-checked at use time). Both are
+  executable by `app_runtime` only and never return the secret hash.
+- **A second token audience.** `POST /v1/service-tokens` accepts `audience: builds:<applicationId>`
+  and issues a token only when the credential's own application is `<applicationId>` (otherwise
+  401). Scope is `builds.write deployments.report` (or a requested subset; anything else 403).
+  Claims: `sub = application:<id>`, `tenant`, `env` (the credential's environment), `cid` (the
+  credential id), ES256 with the JWKS key, `typ at+jwt`, 5-minute expiry. Interface tokens are
+  unchanged and still need an approved grant.
+- **A route that bypasses the OIDC guard.** No route bypasses it. `@AcceptBuildToken(scope)` marks
+  exactly the two routes; on them only, the `AuthGuard` sends a bearer whose (unverified) issuer is
+  our own `SERVICE_TOKEN_ISSUER` to `GrantsService.verifyBuildToken`, which verifies our key, the
+  exact issuer, ES256, `at+jwt`, expiry, a single `builds:<id>` audience equal to the subject's
+  application, and then **re-checks the credential in the database on every request** (active,
+  same tenant, application and environment). Any failure is 401; a missing scope is 403. On every
+  other route such a token goes to the OIDC verifier and is rejected (401).
+- **Acting as the tenant service principal with a new service-only action.** The `TenantGuard`
+  requires `X-Tenant-Id` to equal the token's tenant (otherwise 404, as for any non-member) and
+  `can('service', 'releases.ingest')` (a new `SERVICE_ACTIONS` entry no person holds). The handler
+  runs in `withServiceTx` (ADR-0036): `recorded_by` / audit `actor_id` are the tenant's service
+  principal, `actor_type = 'service'`, and the audit metadata and event name the application and
+  credential (`viaApplicationId`, `viaCredentialId`, `viaClientId`; never the secret or token).
+  The principal is the actor because the database already requires inserts to name the user in
+  context and audits to match `auth.current_user_kind()`; the credential is not a user.
+
+Rules enforced in code for a build-token caller (ADR-0036's boundary: the principal is broad at
+the database level, the API narrows it):
+
+- Builds: the path application must equal the token's application (403), source must be `api`
+  (400), and the repository must belong to that application (409, as for people).
+  `Idempotency-Key` is supported; keys are scoped per application, so applications sharing the
+  principal neither replay nor block each other's keys.
+- Reports (`If-Match` as for people): the deployment must belong to the token's application (403),
+  must not be production (403, any outcome; production outcomes stay with an owner or admin on the
+  human path), and must be in the environment the credential was issued for (403). GitHub
+  deployments are still refused (409: their outcome is read from GitHub). Another tenant's
+  deployment is 404 under RLS.
+- Human callers of both routes are unchanged.
 
 ### 5. GitHub Actions workflow runs (INT-003)
 
@@ -195,4 +235,9 @@ request through later commits is not computed, so an unknown link means "not est
   record-only, rollback, policy-gated staging, the full trace for a seeded flow, unknown links,
   cross-tenant 404 on every id-bearing route.
 - `tests/integration/releases.live.test.ts` (guarded by `GITHUB_TOKEN`, `AICOS_DEMO_REPO`).
+- `tests/integration/release-ingest.api.test.ts` (decision 4 amendment): build-token exchange
+  (own application only, scopes), builds and reports as the service principal with audit,
+  another application 403, expired/revoked/forged-audience/foreign-key tokens 401, missing scope
+  403, production and other-environment reports 403, other tenant 404, human path unchanged.
+- `tests/migrations/service-credential-self.test.ts`: the 0033 definers.
 - `packages/integrations/src/integrations.test.ts`: workflow runs, deployments, statuses.

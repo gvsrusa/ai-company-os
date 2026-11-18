@@ -61,6 +61,11 @@ export const ACTIONS = [
   'knowledge.ingest',
   /** Record signals delivered to a signed signal webhook (OPS-004, Task 13). */
   'signals.ingest',
+  /**
+   * Record a deployed application's own builds and non-production deployment outcomes, for a
+   * caller holding that application's build token (LIF-009; ADR-0038 decision 4).
+   */
+  'releases.ingest',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -70,6 +75,7 @@ export const SERVICE_ACTIONS = [
   'integration.reconcile',
   'knowledge.ingest',
   'signals.ingest',
+  'releases.ingest',
 ] as const;
 const PEOPLE_ACTIONS = ACTIONS.filter((a) => !(SERVICE_ACTIONS as readonly string[]).includes(a));
 

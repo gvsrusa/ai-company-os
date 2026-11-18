@@ -21,6 +21,12 @@ export interface IdempotencyInput {
    * stored (e.g. a pool token): a replay then answers with the redacted body.
    */
   stored?: (body: Record<string, unknown>) => Record<string, unknown>;
+  /**
+   * Narrows the key space below the user: callers sharing one principal (deployed applications
+   * acting as the tenant's service principal) each get their own keys, so one application can
+   * neither replay nor block another's.
+   */
+  keyScope?: string;
 }
 
 const KEY_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/;
@@ -76,9 +82,9 @@ export async function runIdempotent(
   input: IdempotencyInput,
   exec: (trx: Transaction<DB>) => Promise<StoredResponse>,
 ): Promise<StoredResponse> {
-  const { key, userId } = input;
-  if (key === undefined) return tx(exec);
-  if (!KEY_PATTERN.test(key)) {
+  const { key: raw, userId } = input;
+  if (raw === undefined) return tx(exec);
+  if (!KEY_PATTERN.test(raw)) {
     throw new DomainError(
       'validation_failed',
       'Idempotency-Key must be 8-128 characters of [A-Za-z0-9._:-].',
@@ -87,6 +93,9 @@ export async function runIdempotent(
       },
     );
   }
+  const key = input.keyScope
+    ? `svc.${createHash('sha256').update(`${input.keyScope}\n${raw}`).digest('base64url')}`
+    : raw;
   // Paths contain only fixed segments and UUIDs, so lowercasing is a canonical form.
   const hash = requestHash(
     input.method,

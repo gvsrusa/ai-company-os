@@ -15,6 +15,11 @@ export type DeploymentRow = Selectable<DeploymentsTable>;
 export interface ReleaseCtx {
   scope: TenantScope;
   correlationId: string;
+  /**
+   * Set when a deployed application acts with its own build token (ADR-0038 decision 4): the
+   * scope is then the tenant's service principal, and audits name the application and credential.
+   */
+  service?: { applicationId: string; credentialId: string; clientId: string };
 }
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);

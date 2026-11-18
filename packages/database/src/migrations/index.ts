@@ -31,6 +31,7 @@ import * as m0029 from './0029_final_review_hardening.js';
 import * as m0030 from './0030_pool_jobs.js';
 import * as m0031 from './0031_tenant_secrets.js';
 import * as m0032 from './0032_secret_rotation_owner_only.js';
+import * as m0033 from './0033_service_credential_self.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -66,4 +67,5 @@ export const migrations: Record<string, Migration> = {
   '0030_pool_jobs': m0030,
   '0031_tenant_secrets': m0031,
   '0032_secret_rotation_owner_only': m0032,
+  '0033_service_credential_self': m0033,
 };

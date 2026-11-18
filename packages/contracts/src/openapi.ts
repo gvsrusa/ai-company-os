@@ -1466,7 +1466,12 @@ export function buildOpenApi(): OpenApiDocument {
         post: tenantIfMatch({ findingId: Uuid }, DriftFindingResolve, DriftFinding),
       },
       '/v1/applications/{applicationId}/builds': {
-        post: tenantCreate({ applicationId: Uuid }, BuildCreate, Build),
+        post: {
+          ...tenantCreate({ applicationId: Uuid }, BuildCreate, Build),
+          description:
+            'A member with catalog.write, or the application itself with a build token ' +
+            '(service token, audience builds:<applicationId>, scope builds.write).',
+        },
         get: tenantGet({ applicationId: Uuid }, BuildList),
       },
       '/v1/repositories/{repositoryId}/sync-builds': {
@@ -1520,7 +1525,12 @@ export function buildOpenApi(): OpenApiDocument {
         }),
       },
       '/v1/deployments/{deploymentId}/report': {
-        post: tenantIfMatch({ deploymentId: Uuid }, DeploymentReport, Deployment),
+        post: {
+          ...tenantIfMatch({ deploymentId: Uuid }, DeploymentReport, Deployment),
+          description:
+            'A member with catalog.write, or the deployed application itself with a build token ' +
+            '(scope deployments.report): provider none, non-production, its own environment only.',
+        },
       },
       '/v1/deployments/{deploymentId}/abandon': {
         post: tenantIfMatch({ deploymentId: Uuid }, DeploymentAbandon, Deployment),

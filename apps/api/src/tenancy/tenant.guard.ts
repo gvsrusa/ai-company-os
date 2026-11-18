@@ -9,7 +9,7 @@ import { Reflector } from '@nestjs/core';
 import type { Kysely } from 'kysely';
 import { can, type Action } from '@aicos/authz';
 import { DomainError, isRole } from '@aicos/domain';
-import { membershipRole, withUserTx, type DB as Schema } from '@aicos/database';
+import { membershipRole, withServiceTx, withUserTx, type DB as Schema } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { requireActor, type AppRequest } from '../common/request-context.js';
 import { uuidParam } from '../common/validation.js';
@@ -44,8 +44,6 @@ export class TenantGuard implements CanActivate {
       );
     }
     const req = ctx.switchToHttp().getRequest<AppRequest>();
-    const actor = requireActor(req);
-
     const fromPath = typeof req.params.tenantId === 'string' ? req.params.tenantId : undefined;
     const fromHeader = req.header('x-tenant-id');
     if (!fromPath && !fromHeader) {
@@ -55,6 +53,18 @@ export class TenantGuard implements CanActivate {
       );
     }
     const tenantId = uuidParam(fromPath ? 'tenantId' : 'X-Tenant-Id', fromPath ?? fromHeader);
+
+    // A deployed application's build token (AuthGuard verified it for this route): it acts in
+    // its credential's tenant only, as that tenant's service principal (ADR-0038 decision 4).
+    if (req.build) {
+      if (req.build.tenantId !== tenantId)
+        throw new DomainError('not_found', 'The requested resource was not found.');
+      if (!can('service', 'releases.ingest'))
+        throw new DomainError('forbidden', 'Your role does not permit this action.');
+      req.build.principalId = await withServiceTx(this.db, tenantId, async (_t, s) => s.userId);
+      return true;
+    }
+    const actor = requireActor(req);
 
     const role = await withUserTx(this.db, actor.userId, (trx) => membershipRole(trx, tenantId));
     if (!role || !isRole(role))
