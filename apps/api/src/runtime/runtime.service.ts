@@ -81,6 +81,12 @@ export interface Ctx {
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 /** Dependency states that no longer hold a dependent back: done, or withdrawn. */
 export const NON_BLOCKING_STATES: TaskState[] = ['accepted', 'cancelled'];
+/** Capability requests whose delivery released (or held for another reason) their consumer tasks. */
+const DELIVERED_CAPABILITY_STATES = [
+  'published',
+  'consumer_integration',
+  'verified_closed',
+] as const;
 
 /**
  * Separation of duties (WORK-002): a person may not name themselves reviewer of work, since the
@@ -972,6 +978,9 @@ export class RuntimeService {
       // fails the acceptance.
       if (to === 'accepted') await this.ingest.taskAccepted(trx, ctx, row, reason);
       // Dependents whose dependencies are now all accepted. Listed, never moved: a person decides.
+      // A delivered capability request's provider task no longer holds the consumer tasks it
+      // links (as the delivery's releaseBlocked decided), so a task that delivery held only for
+      // another dependency is listed once that dependency is accepted.
       const unblockedDependents =
         to === 'accepted'
           ? await trx
@@ -987,7 +996,19 @@ export class RuntimeService {
                       .innerJoin('tasks as u', 'u.id', 'd2.depends_on_task_id')
                       .select('u.id')
                       .whereRef('d2.task_id', '=', 'w.id')
-                      .where('u.state', 'not in', NON_BLOCKING_STATES),
+                      .where('u.state', 'not in', NON_BLOCKING_STATES)
+                      .where(({ not: none, exists: some, selectFrom: from }) =>
+                        none(
+                          some(
+                            from('capability_request_links as cl')
+                              .innerJoin('capability_requests as cr', 'cr.id', 'cl.request_id')
+                              .select('cr.id')
+                              .whereRef('cl.blocked_task_id', '=', 'w.id')
+                              .whereRef('cr.provider_task_id', '=', 'u.id')
+                              .where('cr.state', 'in', DELIVERED_CAPABILITY_STATES),
+                          ),
+                        ),
+                      ),
                   ),
                 ),
               )

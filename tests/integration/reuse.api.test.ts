@@ -7,6 +7,7 @@ import {
   ChangeProposal,
   InvitationCreated,
   ServiceCredentialIssued,
+  TaskTransitionResult,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
@@ -707,6 +708,24 @@ describe('capability requests (CAP-001..011)', () => {
       [c.id],
     );
     expect(audit.rowCount).toBe(1);
+    // Accepting the prerequisite lists the held task as unblocked: the delivered request's
+    // provider task no longer holds it (as releaseBlocked decided). Nothing moves by itself.
+    for (const s of ['ready', 'running', 'in_review'])
+      await db.su.query(`UPDATE tasks SET state = $2 WHERE id = $1 AND state <> $2`, [prereq, s]);
+    const pre = (await dave.get(`/v1/tasks/${prereq}`, h).expect(200)).body.task;
+    const accepted = TaskTransitionResult.parse(
+      (
+        await alice
+          .post(
+            `/v1/tasks/${prereq}/transitions`,
+            { to: 'accepted', reason: 'schema ready' },
+            ifm(pre.version),
+          )
+          .expect(200)
+      ).body,
+    );
+    expect(accepted.unblockedDependents.map((x) => x.taskId)).toEqual([t]);
+    expect(await taskState(t)).toBe('blocked');
   });
 
   it('other tenants cannot read or act on requests', async () => {
