@@ -207,7 +207,7 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   const ag = page.getByRole('region', { name: 'New AI employee' });
   await ag.getByLabel('Name', { exact: true }).fill('Devi');
   await ag.getByLabel('URL name').fill('devi');
-  await ag.getByLabel('Role').fill('Software engineer');
+  await ag.getByLabel('Role', { exact: true }).fill('Software engineer');
   await ag
     .getByLabel('Instructions')
     .fill(
@@ -267,8 +267,11 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   if (/Opened a pull request/.test(output)) {
     await expect(ev.getByRole('link', { name: /Pull request #\d+/ })).toBeVisible();
     await expect(ev).toContainText('provider test');
-    await ev.getByRole('button', { name: 'Refresh from GitHub' }).click();
-    await expect(ev.getByRole('status')).toContainText('Read from GitHub');
+    const refresh = ev.locator('form', {
+      has: page.getByRole('button', { name: 'Refresh from GitHub' }),
+    });
+    await refresh.getByRole('button', { name: 'Refresh from GitHub' }).click();
+    await expect(refresh.getByRole('status')).toContainText('Read from GitHub');
   } else {
     test.info().annotations.push({
       type: 'outcome',
