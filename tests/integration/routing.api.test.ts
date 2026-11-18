@@ -776,4 +776,18 @@ describe('review outcomes steer observed routing (RUN-009, ADR-0034 amendment)',
     await finished(again.id);
     await putPolicy({ routing: 'ordered' });
   });
+
+  it('only the first verdict on a run counts: a later review of the same run is ignored', async () => {
+    model = new ScriptedModel(() => ({ content: 'Fine.' }));
+    const r = await reviewed([ROUTES.scripted], 'ready');
+    // Back in review without a new run (the same run's work is looked at again), then accepted.
+    for (const s of ['running', 'in_review'])
+      await db.su.query(`UPDATE tasks SET state = $2 WHERE id = $1`, [r.taskId, s]);
+    await review(r.taskId, 'accepted');
+    const rows = await db.su.query<{ outcome: string }>(
+      `SELECT outcome FROM model_quality_stats WHERE run_id = $1`,
+      [r.id],
+    );
+    expect(rows.rows).toEqual([{ outcome: 'rework' }]);
+  });
 });

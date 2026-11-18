@@ -117,6 +117,10 @@ and no silent fallback (NFR-010).
     route in the `MODEL_COMPLETED` event with the highest sequence number of the task's latest
     `succeeded` run, i.e. the route that actually served the final model step, after any fallback.
     No completed run or no such event means no signal. Cancelling or failing a task records none.
+    Only a person's transition records a verdict: a system-driven acceptance (a capability
+    delivery auto-accepting its provider task, ADR-0039) records no quality signal. A verdict on a
+    route that has fewer than 5 call samples is stored but has no effect on ordering (decision
+    13: such routes keep their configured position), so it only counts once the route has calls.
 13. **Ordering.** For `observed`, among routes with at least 5 call samples (decision 7), the
     sort key is: review acceptance rate (accepted / reviewed over the last 50 reviews of the route,
     same company), then call success rate, then p50 latency, then mean cost; ties keep the

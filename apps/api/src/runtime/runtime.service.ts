@@ -1039,7 +1039,9 @@ export class RuntimeService {
    * Route candidates for a run (RUN-008/009). `ordered`: the agent's list as configured; its
    * preferred route must be allowed, and a later route is used only if the policy allows it when
    * the worker would fall back. `observed`: the agent's allowed routes, ranked by the company's
-   * own recent calls (routes with fewer than 5 samples keep their position).
+   * own human review outcomes (acceptance rate; fewer than 5 reviewed runs count as a neutral
+   * 0.5), then its own recent calls (success rate, p50 latency, cost). Routes with fewer than 5
+   * call samples keep their configured position, whatever their reviews (ADR-0034 decision 13).
    */
   private async runRoutes(
     trx: Trx,
