@@ -7,12 +7,13 @@ const dotenv = existsSync('.env')
   ? new Set(
       readFileSync('.env', 'utf8')
         .split('\n')
-        .map((l) => /^([A-Z0-9_]+)=/.exec(l)?.[1])
+        // `KEY=value` or `export KEY=value`; an empty value does not configure anything.
+        .map((l) => /^\s*(?:export\s+)?([A-Z0-9_]+)=\s*\S/.exec(l)?.[1])
         .filter((k): k is string => Boolean(k)),
     )
   : new Set<string>();
 const unlessConfigured = (vars: Record<string, string>) =>
-  Object.keys(vars).some((k) => dotenv.has(k) || process.env[k] !== undefined) ? {} : vars;
+  Object.keys(vars).some((k) => dotenv.has(k) || Boolean(process.env[k])) ? {} : vars;
 
 /**
  * Browser acceptance (SAD §19.3). Runs against the real local stack: Keycloak + Postgres

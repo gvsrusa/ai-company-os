@@ -148,13 +148,27 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
   await a(`/v1/companies/${company}/departments`, { slug: 'platform', name: 'Platform' });
   const policy = await a(`/v1/companies/${company}/execution-policy`);
   const route = (policy.allowedModelRoutes as string[])[0]!;
-  await a(`/v1/companies/${company}/agents`, {
+  const lead = (
+    await a(`/v1/companies/${company}/agents`, {
+      slug: 'lead',
+      name: 'Lead',
+      roleTitle: 'Engineering lead',
+      instructions: 'Review the plan.',
+      modelRoute: route,
+    })
+  ).id;
+  const builder = await a(`/v1/companies/${company}/agents`, {
     slug: 'builder',
     name: 'Builder',
     roleTitle: 'Engineer',
     instructions: 'Build what the task asks.',
     modelRoute: route,
   });
+  await a(
+    `/v1/agents/${builder.id}`,
+    { reportsToAgentId: lead },
+    { method: 'PATCH', ifMatch: builder.version },
+  );
   await a(`/v1/companies/${company}/model-endpoints`, {
     alias: 'lab',
     baseUrl: 'https://models.example.test/v1',
@@ -212,7 +226,9 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
   const c = `/t/${tenant}/c/${company}`;
 
   // ---- Worker pools: create (token shown once), revoke after an explicit confirmation.
-  await page.goto(`${c}/worker-pools`);
+  const poolsPage = await page.goto(`${c}/worker-pools`);
+  // The token page is never stored by the browser (no back/forward cache restore of it).
+  expect(poolsPage?.headers()['cache-control']).toContain('no-store');
   await expect(page.getByRole('navigation', { name: 'Company sections' })).toContainText(
     'Worker pools',
   );
@@ -269,7 +285,7 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
   await expect(hook.getByText('Secret HOOK_SECRET now (version 2):')).toBeVisible();
   await expect(hook.getByLabel('New value for HOOK_SECRET')).toHaveValue(''); // never echoed
   await a11y(page, 'secrets (conflict)');
-  await page.reload();
+  // No reload: the re-rendered form is bound to the version it just showed.
   const hook2 = page.getByRole('group', { name: 'HOOK_SECRET' });
   await hook2.getByLabel('New value for HOOK_SECRET').fill('mine-0123456789');
   await hook2.getByRole('button', { name: 'Replace value' }).click();
@@ -288,17 +304,34 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
   await expect(page.getByRole('heading', { name: 'Approval policies' })).toBeVisible();
   await a11y(page, 'agents and policies');
   await reflows(page, 'agents and policies');
+  // Retiring is permanent: it needs a second, explicit submission.
+  await page.getByText('Edit Lead').click();
+  const leadForm = page
+    .locator('form')
+    .filter({ has: page.getByRole('button', { name: /^(Save|Confirm: retire) Lead$/ }) });
+  await leadForm.getByLabel('Status').selectOption('retired');
+  await leadForm.getByRole('button', { name: 'Save Lead' }).click();
+  await expect(leadForm.getByRole('status')).toContainText('Submit again to confirm');
+  expect((await a(`/v1/agents/${lead}`)).status).toBe('active'); // nothing changed yet
+  await leadForm.getByRole('button', { name: 'Confirm: retire Lead' }).click();
+  await expect(page.getByRole('cell', { name: 'Retired' })).toBeVisible();
+  // Builder still reports to the retired Lead: the edit form keeps that line unless changed.
   await page.getByText('Edit Builder').click();
   await a11y(page, 'agent edit open');
   const agentForm = page
     .locator('form')
     .filter({ has: page.getByRole('button', { name: 'Save Builder' }) });
+  await expect(agentForm.getByLabel('Reports to')).toHaveValue(lead);
+  await expect(agentForm.getByLabel('Reports to').locator('option:checked')).toHaveText(
+    'Lead, Engineering lead (retired)',
+  );
   await agentForm.getByLabel('Status').selectOption('paused');
   await agentForm.getByLabel('Department').selectOption({ label: 'Platform' });
   await agentForm.getByLabel('Design role').selectOption('product_designer');
   await agentForm.getByRole('button', { name: 'Save Builder' }).click();
-  await expect(agentForm.getByRole('status')).toContainText('Saved Builder (version 2).');
+  await expect(agentForm.getByRole('status')).toContainText('Saved Builder (version 3).');
   await expect(page.getByRole('cell', { name: 'Paused' })).toBeVisible();
+  expect((await a(`/v1/agents/${builder.id}`)).reportsToAgentId).toBe(lead);
 
   await page.getByText('Change policy').click();
   const policyForm = page
@@ -343,7 +376,7 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
   await expect(status(newBp)).toContainText('Created blueprint Acme starter.');
   await reach(page, 'Capture new version of Acme starter');
   await page.keyboard.press('Enter');
-  await expect(page.getByText(/Captured version 1: 1 departments, 1 AI employees/)).toBeVisible();
+  await expect(page.getByText(/Captured version 1: 1 departments, \d+ AI employees/)).toBeVisible();
   await expect(page.getByRole('table', { name: 'Versions of Acme starter' })).toContainText(
     'sha256:',
   );

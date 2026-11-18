@@ -183,6 +183,7 @@ export default async function Agents({
                       id={`agent-${a.id}`}
                       action={updateAgentAction.bind(null, tenantId, companyId, a.id, a.version)}
                       submit={`Save ${a.name}`}
+                      confirmSubmit={`Confirm: retire ${a.name}`}
                       pending="Saving…"
                       fields={[
                         {
@@ -222,9 +223,18 @@ export default async function Agents({
                           defaultValue: a.reportsToAgentId ?? '',
                           options: [
                             { value: '', label: 'Nobody (reports to people only)' },
+                            // Retired agents are not offered as new managers, but a current
+                            // retired manager stays selectable so an unchanged save keeps it.
                             ...agents.items
-                              .filter((x) => x.id !== a.id && x.status !== 'retired')
-                              .map((x) => ({ value: x.id, label: `${x.name}, ${x.roleTitle}` })),
+                              .filter(
+                                (x) =>
+                                  x.id !== a.id &&
+                                  (x.status !== 'retired' || x.id === a.reportsToAgentId),
+                              )
+                              .map((x) => ({
+                                value: x.id,
+                                label: `${x.name}, ${x.roleTitle}${x.status === 'retired' ? ' (retired)' : ''}`,
+                              })),
                           ],
                         },
                         {

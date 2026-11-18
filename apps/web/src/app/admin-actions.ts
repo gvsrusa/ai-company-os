@@ -416,6 +416,13 @@ export async function updateAgentAction(
   fd: FormData,
 ): Promise<FormState> {
   const v = values(fd);
+  // Retiring is permanent (the API refuses every later change): confirm it explicitly.
+  if (text(fd, 'status') === 'retired' && !confirmed(fd))
+    return {
+      confirm:
+        'Retire this AI employee? It can never run or be changed again. Submit again to confirm.',
+      values: v,
+    };
   const opt = (k: string) => text(fd, k) || null;
   const body = {
     status: text(fd, 'status'),
