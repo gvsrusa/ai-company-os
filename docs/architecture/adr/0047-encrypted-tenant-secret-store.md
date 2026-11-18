@@ -1,0 +1,112 @@
+# ADR-0047: Encrypted tenant secret store with `vault:` references
+
+- **Status:** Accepted
+- **Date:** 2026-11-18
+- **Owner:** platform
+- **Requirements:** PRD INT-001, SEC-001, SEC-003; builds on ADR-0028 (tenant-namespaced
+  references), ADR-0023 (run-bound worker), ADR-0025 (flag-gated definer functions), ADR-0036
+  (service principal); constrained by ADR-0046 (private pools)
+
+## Context
+
+Records store a secret _reference_, never a value (SEC-003). Until now the only provider was
+`env:NAME`, a variable of the resolving process, namespaced per tenant (ADR-0028). An operator
+had to provision every tenant credential into the API's and worker's environments, and a tenant
+could not set or rotate its own credentials. INT-001 asks for credentials a tenant manages
+itself, encrypted at rest.
+
+## Decision
+
+1. **A `vault:NAME` reference** names a secret of the _same company_ as the record that holds it
+   (connection credential and webhook secret, model endpoint key, signal source secret, event
+   subscription signing secret). `env:` references keep working unchanged. Names match
+   `^[A-Z][A-Z0-9_]{2,63}$` and are unique per company; values are 1 byte to 16 KB of UTF-8.
+2. **Storage: `tenant_secrets` (migration 0031)** holds ciphertext only, under ENABLE+FORCE RLS
+   (`auth.current_tenant_id()` AND `auth.is_active_member()`), with the composite company FK.
+   Rows are never deleted.
+3. **Envelope encryption, `node:crypto` only.** Each value is encrypted with its own random
+   256-bit data key (AES-256-GCM, random 96-bit IV, 128-bit tag); the data key is wrapped with a
+   platform master key (AES-256-GCM). Both encryptions authenticate additional data binding the
+   ciphertext to `tenant | company | name | version` (and the wrapped key also to the master-key
+   version), so a ciphertext copied to another row, company, tenant, name or version does not
+   decrypt. Any authentication failure fails closed with a value-free error. Stored layout:
+   `iv || tag || ciphertext`.
+4. **Master keys: `SECRET_STORE_MASTER_KEY_REF`**, a platform-level reference read at startup by
+   the API and the platform worker: `env:NAME` (version 1) or a versioned list
+   `1=env:OLD,2=env:NEW` whose highest version is current. Each variable holds 32 random bytes in
+   base64. **Unset means the store is off**: setting a value answers `503 not_ready`, storing a
+   `vault:` reference answers `503 not_ready`, and resolving one fails with "the secret store is
+   not configured". There is no plaintext fallback. Configuration errors name the variable, never
+   a value.
+5. **Write-only API** (`integration.manage`: owner and admin; members get 403; another tenant or
+   company 404):
+   - `PUT /v1/companies/:companyId/secrets/:name {value}` creates (no `If-Match`, 201) or
+     replaces (`If-Match` with the current version, 200; 428 without, 412 stale). Setting a
+     revoked name again replaces its tombstone. No `Idempotency-Key` is used: a PUT is idempotent
+     by its precondition, and the idempotency store would otherwise keep a digest of the value.
+   - `GET /v1/companies/:companyId/secrets` lists name, reference, status, version, created,
+     updated, last used and revoked times. No response carries a value or ciphertext.
+   - `DELETE /v1/companies/:companyId/secrets/:name` (`If-Match`) revokes: the ciphertext is
+     destroyed, the row stays as a tombstone, and every reference then fails with
+     "secret NAME was revoked".
+   - Each change writes audit and outbox events naming company, name and version only.
+6. **Versions** advance by exactly one with a new value or a revocation; the application seals the
+   value under the version it will have, and a trigger rejects any other step. Recording a use
+   (`last_used_at`, throttled to once a minute) and re-wrapping never change the version.
+7. **Resolution just in time, through the caller's RLS context.** `resolveTenantSecret(ref,
+tenantId, {companyId, vault})` in `packages/integrations` reads the ciphertext through a
+   `VaultAccess` bound to one transaction, checks tenant, company and name, and decrypts in the
+   process that needs the value:
+   - the API as the requesting member (connection, repository, release, tracker and security-alert
+     calls; approved executions), or as the tenant's service principal for unauthenticated
+     webhooks (GitHub, signal sources);
+   - the outbox relay as the tenant's service principal (event signing);
+   - the platform worker inside its run transaction: the `aicos_worker` policy shows only secrets
+     of the run's company, and the worker may only update `last_used_at`.
+     References are validated when stored: `vault:` needs the store on and an active secret of that
+     name in the record's company (`validation_failed` otherwise).
+8. **Private pools never receive `vault:` material.** A private pool resolves credentials from its
+   own environment (ADR-0046); the platform worker fails a pool run whose model endpoint or
+   repository credential is a `vault:` reference with a clear `SecretUnavailable`, and the pool
+   contract accepts only `env:` references.
+9. **Master-key rotation is an operator action on the management port only:**
+   `POST /v1/admin/secret-store/rotate` on the API's `MGMT_PORT` listener (bound to 127.0.0.1,
+   never the public API). The operator adds the new key (`1=env:OLD,2=env:NEW`) to the API and the
+   worker, restarts them, and calls the endpoint: every active secret's data key is unwrapped and
+   re-wrapped with the current key; value ciphertext is never read or changed. Two flag-gated
+   definer functions (`secret-store-rotate`) do the cross-tenant work: one lists ids, versions and
+   wrapped data keys only; the other stores a re-wrapped key only for the same secret version still
+   wrapped with the old key and only to a newer key version. The run is idempotent; a secret
+   replaced meanwhile is skipped. When it reports `failed: 0`, the old key can be removed.
+
+## Alternatives considered
+
+- **An external KMS or vault product:** stronger key custody, but a new runtime dependency and
+  network hop on every resolution; the `VaultAccess` seam allows one later.
+- **One master-key encryption per value (no data keys):** rotation would re-encrypt every value
+  and need the value ciphertext in the rotation path.
+- **PostgreSQL `pgcrypto`:** keys would travel to the database in SQL parameters and statement
+  logs.
+
+## Trade-offs and costs
+
+- The API and platform worker hold the master keys in memory; a compromise of either process
+  exposes the store, as it already exposed `env:` credentials.
+- The rotation definers are executable by `app_runtime`; they reveal only wrapped data keys and
+  can only move a key forward. A caller with `app_runtime` SQL access could write a garbage wrapped
+  key (denial of service for that secret), not read a value.
+- Rotation happens in the API process that receives the call; a very large store is rotated in
+  one request, in batches of 200.
+
+## Verification
+
+- `packages/integrations/src/vault.test.ts`: keyring parsing without echoing keys; round trip;
+  tampering, row, company, tenant, name and version swaps and wrong keys fail closed; rotation.
+- `tests/migrations/tenant-secrets.test.ts`: RLS for members, suspended members and other
+  tenants; run-bound worker decrypts only its run company's secrets and can only record use;
+  version, delete and re-wrap guards; definer outputs; `vault:` reference constraints.
+- `tests/integration/secrets.api.test.ts`: write-only API with 403/404/412/428; `vault:` accepted
+  only for active secrets of the same company; just-in-time use by connection verify, signal
+  webhook, outbox relay and a real worker run; tampering; revocation; rotation on the management
+  port; store off; and a scan proving no value appears in any response, problem, log line, event
+  delivery or stored column of any table.

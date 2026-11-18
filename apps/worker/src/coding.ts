@@ -6,10 +6,11 @@ import {
   GitHubRepositoryService,
   ProviderError,
   redact,
-  resolveTenantSecret,
   SecretUnavailable,
+  type MasterKeyring,
   type RepositoryService,
 } from '@aicos/integrations';
+import { resolveInTx } from './vault.js';
 import type { WorkEnvelope } from '@aicos/agent-runtime';
 import type { DB, RunEventType } from '@aicos/database';
 import { runInSandbox } from './sandbox.js';
@@ -32,6 +33,9 @@ export interface CodingTarget {
   name: string;
   credentialRef: string;
   tenantId: string;
+  companyId: string;
+  /** The secret store's keyring, for a vault: credential (ADR-0047); null: refused. */
+  keyring: MasterKeyring | null;
 }
 
 /** Resolves the run's repository; it must be verified against GitHub through an active connection. */
@@ -39,6 +43,7 @@ export async function codingTarget(
   trx: Trx,
   repositoryId: string | null,
   run: { authz_ctx: { connectionIds?: string[] } },
+  keyring: MasterKeyring | null = null,
 ): Promise<CodingTarget | null> {
   if (!repositoryId) return null;
   const r = await trx
@@ -53,6 +58,7 @@ export async function codingTarget(
       'c.credential_ref',
       'c.status as connection_status',
       'r.tenant_id',
+      'r.company_id',
     ])
     .where('r.id', '=', repositoryId)
     .executeTakeFirst();
@@ -79,6 +85,8 @@ export async function codingTarget(
     name: r.repo_name,
     credentialRef: r.credential_ref,
     tenantId: r.tenant_id,
+    companyId: r.company_id,
+    keyring,
   };
 }
 
@@ -90,9 +98,18 @@ export async function codingTarget(
 export const correlationOf = (run: { correlation_id: string | null }): string =>
   run.correlation_id ?? randomUUID();
 
-export function repoService(target: CodingTarget): { gh: RepositoryService; token: string } {
+export async function repoService(
+  trx: Trx,
+  target: CodingTarget,
+): Promise<{ gh: RepositoryService; token: string }> {
   try {
-    const token = resolveTenantSecret(target.credentialRef, target.tenantId);
+    const token = await resolveInTx(
+      trx,
+      target.keyring,
+      target.credentialRef,
+      target.tenantId,
+      target.companyId,
+    );
     return { gh: new GitHubRepositoryService(token), token };
   } catch (e) {
     if (e instanceof SecretUnavailable)
@@ -157,7 +174,7 @@ export async function prepareWorkspace(
     await ensureWorkspace(trx, env, target, p.baseSha);
     return p;
   }
-  const { gh } = repoService(target);
+  const { gh } = await repoService(trx, target);
   const repo = await gh.getRepository(target.owner, target.name).catch(providerFailure);
   const tar = await gh
     .downloadTarball(target.owner, target.name, repo.headSha)
@@ -189,7 +206,7 @@ export async function ensureWorkspace(
     () => false,
   );
   if (exists) return;
-  const { gh } = repoService(target);
+  const { gh } = await repoService(trx, target);
   await extractTarball(
     dir,
     await gh.downloadTarball(target.owner, target.name, baseSha).catch(providerFailure),
@@ -394,7 +411,7 @@ export async function publishChanges(
     artifactId: tests.artifactId,
   });
 
-  const { gh, token } = repoService(target);
+  const { gh, token } = await repoService(trx, target);
   const branch = `aicos/run-${env.runId.slice(0, 8)}`;
   const text = pullRequestText({
     runId: env.runId,

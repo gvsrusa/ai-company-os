@@ -18,6 +18,7 @@ import {
   TEMPORAL,
   TENANT_CREATE_LIMITER,
   POOL_HEARTBEAT_LIMITER,
+  SECRET_STORE,
   SIGNAL_WEBHOOK_LIMITER,
   VERIFIER,
 } from './tokens.js';
@@ -89,6 +90,9 @@ import { BlueprintsController } from './blueprints/blueprints.controller.js';
 import { BlueprintsService } from './blueprints/blueprints.service.js';
 import { TrackersController } from './trackers/trackers.controller.js';
 import { TrackersService } from './trackers/trackers.service.js';
+import { SecretsController } from './secrets/secrets.controller.js';
+import { SecretsService } from './secrets/secrets.service.js';
+import { SecretStore } from './secrets/secret-store.js';
 import { Client, Connection } from '@temporalio/client';
 
 export interface AppDeps {
@@ -179,6 +183,7 @@ function appModule(deps: AppDeps) {
       BlueprintsController,
       TrackersController,
       SignalWebhookController,
+      SecretsController,
     ],
     providers: [
       { provide: ENV, useValue: deps.env },
@@ -231,6 +236,8 @@ function appModule(deps: AppDeps) {
       ChangeRecordsService,
       BlueprintsService,
       TrackersService,
+      SecretsService,
+      { provide: SECRET_STORE, useValue: new SecretStore(deps.db, deps.env.SECRET_STORE_KEYRING) },
       { provide: TEMPORAL, useValue: deps.temporal },
       { provide: GITHUB_CLIENT, useValue: deps.github ?? defaultGitHubClient },
       // Order matters: authenticate, then resolve tenant + authorize.

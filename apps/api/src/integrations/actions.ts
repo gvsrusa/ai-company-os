@@ -117,7 +117,7 @@ export const httpWrite: ApprovalActionDef = {
     const t = raw as z.infer<typeof HttpWriteTarget>;
     return `${t.method} ${t.path} on ${t.alias}`;
   },
-  async execute({ trx, ctx, companyId, loopbackIntegrations }, raw): Promise<ExecutionOutcome> {
+  async execute({ trx, companyId, loopbackIntegrations, secrets }, raw): Promise<ExecutionOutcome> {
     const t = HttpWriteTarget.parse(raw);
     const c = await liveConnection(trx, companyId, t.connectionId, 'http').catch(() => null);
     if (!c || c.alias !== t.alias)
@@ -129,7 +129,7 @@ export const httpWrite: ApprovalActionDef = {
     try {
       if (scopedUrl(config, t) !== t.url)
         return { kind: 'failed', error: 'The approved URL no longer matches the connection.' };
-      token = credentialFor(c.credential_ref, ctx.scope.tenantId);
+      token = await credentialFor(secrets, c, trx);
       const r = await scopedHttpRequest({
         config,
         call: t,
@@ -200,7 +200,7 @@ export const mcpCall: ApprovalActionDef = {
     const t = raw as z.infer<typeof McpCallTarget>;
     return `Call ${t.tool} on ${t.alias}`;
   },
-  async execute({ trx, ctx, companyId, loopbackIntegrations }, raw): Promise<ExecutionOutcome> {
+  async execute({ trx, companyId, loopbackIntegrations, secrets }, raw): Promise<ExecutionOutcome> {
     const t = McpCallTarget.parse(raw);
     const c = await liveConnection(trx, companyId, t.connectionId, 'mcp').catch(() => null);
     if (!c || c.alias !== t.alias)
@@ -211,7 +211,7 @@ export const mcpCall: ApprovalActionDef = {
       return { kind: 'failed', error: `The MCP server no longer offers ${t.tool}.` };
     let token: string | null = null;
     try {
-      token = credentialFor(c.credential_ref, ctx.scope.tenantId);
+      token = await credentialFor(secrets, c, trx);
       const client = new McpClient(
         String(c.config.endpointUrl),
         token,
@@ -275,7 +275,10 @@ export const dataExport: ApprovalActionDef = {
     const t = raw as z.infer<typeof DataExportTarget>;
     return `Export query ${t.queryDigest.slice(7, 19)} from ${t.alias} as CSV`;
   },
-  async execute({ trx, ctx, companyId, loopbackIntegrations }, raw): Promise<ExecutionOutcome> {
+  async execute(
+    { trx, ctx, companyId, loopbackIntegrations, secrets },
+    raw,
+  ): Promise<ExecutionOutcome> {
     const t = DataExportTarget.parse(raw);
     if (sha(t.query) !== t.queryDigest)
       return { kind: 'failed', error: 'The approved query does not match its digest.' };
@@ -286,7 +289,7 @@ export const dataExport: ApprovalActionDef = {
       return { kind: 'failed', error: `The connection is ${c.status}; nothing was exported.` };
     let token: string | null = null;
     try {
-      token = credentialFor(c.credential_ref, ctx.scope.tenantId);
+      token = await credentialFor(secrets, c, trx);
       if (!token) return { kind: 'failed', error: 'The connection has no credential.' };
       const r = await runReadOnlyQuery({
         connectionString: token,

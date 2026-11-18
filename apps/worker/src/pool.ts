@@ -8,7 +8,7 @@ import {
   GitHubRepositoryService,
   ProviderError,
   redact,
-  resolveTenantSecret,
+  resolveTenantEnvSecret,
   SecretUnavailable,
   type RepositoryService,
 } from '@aicos/integrations';
@@ -102,7 +102,7 @@ export function createPoolActivities(deps: PoolDeps) {
     ownTenant(r.tenantId);
     try {
       // The repository token is the customer's own, held in this pool's environment.
-      const token = resolveTenantSecret(r.credentialRef, r.tenantId);
+      const token = resolveTenantEnvSecret(r.credentialRef, r.tenantId);
       return {
         gh: deps.repoFor ? deps.repoFor(token) : new GitHubRepositoryService(token),
         token,

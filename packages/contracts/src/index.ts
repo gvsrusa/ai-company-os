@@ -20,3 +20,4 @@ export * from './design-system.js';
 export * from './signals.js';
 export * from './blueprints.js';
 export * from './trackers.js';
+export * from './secrets.js';

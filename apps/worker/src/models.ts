@@ -7,7 +7,7 @@ import {
   type ModelPricing,
 } from '@aicos/agent-runtime';
 import { allowLoopbackModelEndpoints, isLoopbackEndpointUrl } from '@aicos/domain';
-import { resolveTenantSecret } from '@aicos/integrations';
+import { resolveTenantEnvSecret } from '@aicos/integrations';
 
 /** A company's OpenAI-compatible endpoint, as the run-bound worker reads it (RUN-007). */
 export interface ModelEndpointConfig {
@@ -22,6 +22,12 @@ export interface RouteContext {
   tenantId: string;
   /** The endpoint an `openai-compatible:<alias>:<model>` route names; null for other routes. */
   endpoint: ModelEndpointConfig | null;
+  /**
+   * The endpoint's credential, already resolved by the caller (the platform worker resolves
+   * env: and vault: references in the run's scope). Absent: the registry resolves an env:
+   * reference from this process's environment (private pools; vault: is refused there).
+   */
+  credential?: string | null;
 }
 
 export type ModelRegistry = (route: string, ctx: RouteContext) => ModelAdapter;
@@ -49,9 +55,12 @@ export function modelRegistry(
       if (!opts.allowLoopbackEndpoints && isLoopbackEndpointUrl(ctx.endpoint.baseUrl))
         throw new Error('loopback model endpoints are disabled on this deployment');
       // Resolved per use, never cached: the key belongs to the tenant (ADR-0028).
-      const key = ctx.endpoint.credentialRef
-        ? resolveTenantSecret(ctx.endpoint.credentialRef, ctx.tenantId)
-        : undefined;
+      const key =
+        ctx.credential !== undefined
+          ? (ctx.credential ?? undefined)
+          : ctx.endpoint.credentialRef
+            ? resolveTenantEnvSecret(ctx.endpoint.credentialRef, ctx.tenantId)
+            : undefined;
       return new OpenAICompatibleAdapter(
         compatible.model,
         ctx.endpoint.baseUrl,

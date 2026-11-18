@@ -4,7 +4,12 @@ import {
   allowLoopbackModelEndpoints,
   workerPoolsEnabled,
 } from '@aicos/domain';
-import { temporalTlsFromEnv, type TemporalTls } from '@aicos/integrations';
+import {
+  masterKeyringFromEnv,
+  temporalTlsFromEnv,
+  type MasterKeyring,
+  type TemporalTls,
+} from '@aicos/integrations';
 
 const Schema = z.object({
   /** aicos_worker role: may only act on the run in a verified envelope (ADR-0023). */
@@ -22,6 +27,8 @@ const Schema = z.object({
   OLLAMA_URL: z.url().default('http://127.0.0.1:11434'),
   WORKER_HEALTH_PORT: z.coerce.number().int().min(1).max(65535).default(4002),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  /** Secret store master keys (ADR-0047), the same setting as the API's. Unset: vault: refused. */
+  SECRET_STORE_MASTER_KEY_REF: z.string().optional(),
 });
 export type WorkerEnv = z.infer<typeof Schema> & {
   /** ALLOW_LOOPBACK_MODEL_ENDPOINTS; default on only in development/test, unset = production (ADR-0034). */
@@ -32,6 +39,8 @@ export type WorkerEnv = z.infer<typeof Schema> & {
   ALLOW_LOOPBACK_INTEGRATION_TARGETS: boolean;
   /** TEMPORAL_TLS* (ADR-0035); null = plain connection. */
   TEMPORAL_TLS: TemporalTls | null;
+  /** SECRET_STORE_MASTER_KEY_REF resolved at startup; null = vault: references are refused. */
+  SECRET_STORE_KEYRING: MasterKeyring | null;
 };
 
 export function loadWorkerEnv(source: Record<string, string | undefined> = process.env): WorkerEnv {
@@ -70,6 +79,7 @@ export function loadWorkerEnv(source: Record<string, string | undefined> = proce
       ALLOW_LOOPBACK_MODEL_ENDPOINTS: allowLoopbackModelEndpoints(source),
       WORKER_POOLS_ENABLED: workerPoolsEnabled(source),
       TEMPORAL_TLS: temporalTlsFromEnv(source),
+      SECRET_STORE_KEYRING: masterKeyringFromEnv(source),
     };
   } catch (e) {
     throw new Error(`Invalid worker configuration:\n  ${(e as Error).message}`, { cause: e });

@@ -10,3 +10,5 @@ export const TEMPORAL = Symbol('TEMPORAL');
 /** Builds the GitHub adapter for a resolved token (the provider seam; ADR-0032 fix round 1). */
 export const GITHUB_CLIENT = Symbol('GITHUB_CLIENT');
 export const SIGNAL_WEBHOOK_LIMITER = Symbol('SIGNAL_WEBHOOK_LIMITER');
+/** The tenant secret store (ADR-0047): resolves env:/vault: references; keyring null = off. */
+export const SECRET_STORE = Symbol('SECRET_STORE');

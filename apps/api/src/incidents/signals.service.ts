@@ -34,9 +34,7 @@ import {
 import {
   ProviderError,
   redact,
-  resolveTenantSecret,
-  tenantMayUse,
-  tenantSecretPrefix,
+  SecretUnavailable,
   verifyEventSignature,
   type DependabotAlertRead,
 } from '@aicos/integrations';
@@ -49,7 +47,8 @@ import {
   type TenantScope,
 } from '@aicos/database';
 import type { Selectable } from 'kysely';
-import { DB, GITHUB_CLIENT } from '../tokens.js';
+import { DB, GITHUB_CLIENT, SECRET_STORE } from '../tokens.js';
+import { atFor, type SecretStore } from '../secrets/secret-store.js';
 import { recordChange } from '../audit/record.js';
 import { assertActiveMember } from '../common/members.js';
 import type { ActorCtx } from '../common/actor-tx.js';
@@ -99,6 +98,7 @@ export class SignalsService {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(GITHUB_CLIENT) private readonly githubClient: GitHubClientFactory,
+    @Inject(SECRET_STORE) private readonly secrets: SecretStore,
   ) {
     // The authz matrix is static: checked once at startup rather than on every delivery.
     if (!can('service', 'signals.ingest'))
@@ -322,8 +322,14 @@ export class SignalsService {
     if (!t || t.status !== 'active') return 'rejected';
     let secret: string;
     try {
-      secret = resolveTenantSecret(t.secret_ref, t.tenant_id);
-    } catch {
+      // A vault: secret of the source's company, read as the tenant's service principal.
+      secret = await this.secrets.resolve(t.secret_ref, {
+        tenantId: t.tenant_id,
+        companyId: t.company_id,
+        at: { serviceTenantId: t.tenant_id },
+      });
+    } catch (e) {
+      if (!(e instanceof SecretUnavailable)) throw e;
       return 'rejected';
     }
     if (!verifyEventSignature(raw, headers, secret)) return 'rejected';
@@ -492,14 +498,10 @@ export class SignalsService {
     input: In<typeof SignalSourceCreate>,
   ) {
     await this.company(trx, companyId);
-    if (!tenantMayUse(input.secretRef, ctx.scope.tenantId))
-      throw new DomainError(
-        'validation_failed',
-        `Secret references must be in this organization's namespace (env:${tenantSecretPrefix(ctx.scope.tenantId)}…) or shared by the operator.`,
-        {
-          errors: [{ path: 'secretRef', message: 'reference not permitted for this organization' }],
-        },
-      );
+    // Its own env namespace, operator-shared refs, or an active vault: secret of this company.
+    await this.secrets.assertUsable(trx, ctx.scope.tenantId, companyId, [
+      ['secretRef', input.secretRef],
+    ]);
     const row = await trx
       .insertInto('signal_sources')
       .values({
@@ -598,7 +600,12 @@ export class SignalsService {
         throw new DomainError('conflict', 'The repository has no active GitHub connection.');
       return { repo, credentialRef: conn.credential_ref };
     });
-    const { gh, token } = github(credentialRef, ctx.scope.tenantId, this.githubClient);
+    const { gh, token } = await github(
+      this.secrets,
+      credentialRef,
+      { tenantId: ctx.scope.tenantId, companyId: repo.company_id, at: atFor(ctx) },
+      this.githubClient,
+    );
     const record = (
       outcome: 'synced' | 'partial' | 'not_enabled' | 'failed',
       detail: string | null,

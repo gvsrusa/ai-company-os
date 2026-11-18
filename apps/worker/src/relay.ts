@@ -7,11 +7,12 @@ import {
   guardedRequest,
   NetworkRefused,
   OutboundError,
-  resolveTenantSecret,
   SecretUnavailable,
   signEvent,
   subscriptionNetPolicy,
+  type MasterKeyring,
 } from '@aicos/integrations';
+import { resolveInTx } from './vault.js';
 import { heartbeat, withServiceTx, type DB, type TenantScope } from '@aicos/database';
 
 /**
@@ -32,8 +33,10 @@ export interface RelayOptions {
   log: Logger;
   /** ALLOW_LOOPBACK_INTEGRATION_TARGETS. */
   loopbackTargets: boolean;
-  /** Where signing secrets are resolved (default: this process's environment). */
+  /** Where env: signing secrets are resolved (default: this process's environment). */
   secrets?: Record<string, string | undefined>;
+  /** The secret store's keyring for vault: signing secrets (ADR-0047); null: refused. */
+  keyring?: MasterKeyring | null;
   batchSize?: number;
   leaseSeconds?: number;
   backoffMs?: (failedAttempts: number) => number;
@@ -167,16 +170,27 @@ export function createOutboxRelay(opts: RelayOptions) {
       const attempt = attempts.length + 1;
       let result: Attempt;
       let secret: string | null = null;
+      let unavailable = 'the signing secret is not available to the relay';
       try {
-        secret = resolveTenantSecret(sub.secret_ref, scope.tenantId, opts.secrets ?? process.env);
+        secret = await resolveInTx(
+          trx,
+          opts.keyring ?? null,
+          sub.secret_ref,
+          scope.tenantId,
+          sub.company_id,
+          opts.secrets ?? process.env,
+        );
       } catch (e) {
         if (!(e instanceof SecretUnavailable)) throw e;
+        // Value-free reasons only (missing, revoked, store off, undecryptable).
+        if (sub.secret_ref.startsWith('vault:'))
+          unavailable = `the signing secret is not available: ${e.message}`.slice(0, 500);
       }
       if (!secret) {
         result = {
           ok: false,
           status: null,
-          error: 'the signing secret is not available to the relay',
+          error: unavailable,
           durationMs: 0,
         };
       } else {

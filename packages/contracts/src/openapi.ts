@@ -63,6 +63,7 @@ import {
   MemberList,
 } from './identity.js';
 import { Tenant, TenantCreate } from './tenants.js';
+import { TenantSecret, TenantSecretList, TenantSecretName, TenantSecretPut } from './secrets.js';
 import {
   DesignImplReview,
   DesignImplReviewCreate,
@@ -517,6 +518,9 @@ export const API_ROUTES = [
   ['post', '/v1/tracker-links/:linkId/sync'],
   ['get', '/v1/tracker-links/:linkId/conflicts'],
   ['post', '/v1/tracker-conflicts/:conflictId/resolve'],
+  ['put', '/v1/companies/:companyId/secrets/:name'],
+  ['get', '/v1/companies/:companyId/secrets'],
+  ['delete', '/v1/companies/:companyId/secrets/:name'],
 ] as const;
 
 const tenantPost = (
@@ -1023,6 +1027,31 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/connections/{connectionId}/verify': {
         post: tenantPost({ connectionId: Uuid }, null, Connection),
+      },
+      '/v1/companies/{companyId}/secrets': {
+        get: tenantGet({ companyId: Uuid }, TenantSecretList),
+      },
+      '/v1/companies/{companyId}/secrets/{name}': {
+        // Write-only (ADR-0047): sets or replaces the value; no response carries it. Creating
+        // takes no If-Match; replacing (or setting a revoked name again) requires it.
+        put: op({
+          requestParams: {
+            path: z.object({ companyId: Uuid, name: TenantSecretName }),
+            header: tenantHeader.extend({ 'if-match': z.string().optional() }),
+          },
+          requestBody: json(TenantSecretPut),
+          responses: {
+            '200': { description: 'Replaced', headers: etag, ...json(TenantSecret) },
+            '201': { description: 'Created', headers: etag, ...json(TenantSecret) },
+            ...errors,
+            '409': problem('Conflict (created concurrently)'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required to replace an existing secret'),
+            '503': problem('The secret store is not configured on this deployment'),
+          },
+        }),
+        // Revokes: the value is destroyed, the name stays as a tombstone and references fail.
+        delete: tenantIfMatch({ companyId: Uuid, name: TenantSecretName }, null, TenantSecret),
       },
       '/v1/connections/{connectionId}/revoke': {
         post: tenantIfMatch({ connectionId: Uuid }, null, Connection),

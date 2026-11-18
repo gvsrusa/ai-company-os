@@ -1,6 +1,9 @@
 import { createServer, type Server } from 'node:http';
 import { sql, type Kysely } from 'kysely';
+import type { Logger } from 'pino';
 import { poolStats, type DB } from '@aicos/database';
+import type { MasterKeyring } from '@aicos/integrations';
+import { rotateMasterKey } from '../secrets/secret-store.js';
 import { renderGauges, type HttpMetrics, type OperationalSample } from './metrics.js';
 
 export interface MgmtOptions {
@@ -8,6 +11,11 @@ export interface MgmtOptions {
   timeoutMs?: number;
   /** The API's request metrics; without it `/metrics` is not served. */
   metrics?: HttpMetrics;
+  /**
+   * The secret store's keyring (ADR-0047): enables `POST /v1/admin/secret-store/rotate`, the
+   * operator's master-key rotation. Reachable only on this port, never on the public API.
+   */
+  secretStore?: { keyring: MasterKeyring | null; log: Logger };
 }
 
 /**
@@ -17,7 +25,12 @@ export interface MgmtOptions {
  * Metrics are never served on the public API port.
  */
 export function createMgmtServer(db: Kysely<DB>, opts: MgmtOptions | number = {}): Server {
-  const { timeoutMs = 2000, metrics } = typeof opts === 'number' ? { timeoutMs: opts } : opts;
+  const {
+    timeoutMs = 2000,
+    metrics,
+    secretStore,
+  } = typeof opts === 'number' ? { timeoutMs: opts } : opts;
+  let rotating = false;
   const withTimeout = <T>(p: Promise<T>) =>
     Promise.race([
       p,
@@ -30,6 +43,28 @@ export function createMgmtServer(db: Kysely<DB>, opts: MgmtOptions | number = {}
       res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify(body));
     };
+    if (req.method === 'POST' && req.url === '/v1/admin/secret-store/rotate' && secretStore) {
+      const keyring = secretStore.keyring;
+      if (!keyring)
+        return reply(503, {
+          status: 'not_ready',
+          detail: 'The secret store is not configured (SECRET_STORE_MASTER_KEY_REF).',
+        });
+      if (rotating) return reply(409, { status: 'rotation_in_progress' });
+      rotating = true;
+      rotateMasterKey(db, keyring, secretStore.log)
+        .then(
+          (r) => reply(200, { status: 'rotated', ...r }),
+          (e: unknown) => {
+            secretStore.log.error({ err: e }, 'secret store rotation failed');
+            reply(500, { status: 'failed' });
+          },
+        )
+        .finally(() => {
+          rotating = false;
+        });
+      return;
+    }
     if (req.method !== 'GET') return reply(405, { status: 'method_not_allowed' });
     if (req.url === '/health/live') return reply(200, { status: 'ok' });
     if (req.url === '/metrics' && metrics) {

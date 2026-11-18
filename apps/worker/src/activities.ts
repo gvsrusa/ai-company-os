@@ -51,7 +51,9 @@ import {
   POOL_JOB_PICKUP_SECONDS,
   type PoolJobKind,
 } from '@aicos/domain';
+import { vaultSecretName, type MasterKeyring } from '@aicos/integrations';
 import type { ModelRegistry } from './models.js';
+import { resolveInTx } from './vault.js';
 import {
   codingTarget,
   correlationOf,
@@ -128,6 +130,8 @@ export interface Deps {
   poolsEnabled?: boolean;
   /** ALLOW_LOOPBACK_INTEGRATION_TARGETS (ADR-0036); default off. */
   loopbackIntegrations?: boolean;
+  /** SECRET_STORE_MASTER_KEY_REF (ADR-0047); absent/null: vault: references are refused. */
+  secretKeyring?: MasterKeyring | null;
 }
 
 const PREVIEW = 500;
@@ -241,7 +245,7 @@ async function poolEndpoint(
   return {
     alias: e.alias,
     baseUrl: e.base_url,
-    credentialRef: e.credential_ref,
+    credentialRef: e.credential_ref === null ? null : poolCredential(e.credential_ref),
     pricing: {
       promptPer1kMicros: e.price_per_1k_prompt_micros,
       completionPer1kMicros: e.price_per_1k_completion_micros,
@@ -249,12 +253,25 @@ async function poolEndpoint(
   };
 }
 
+/**
+ * Private pools resolve credentials from their own environment (ADR-0046) and are never sent
+ * secret store material: a `vault:` credential fails the run clearly instead (ADR-0047).
+ */
+function poolCredential(ref: string): string {
+  if (vaultSecretName(ref) !== null)
+    throw ApplicationFailure.nonRetryable(
+      `the credential ${ref} is in the secret store, which private worker pools cannot use; give the pool an env: reference it resolves itself`,
+      'SecretUnavailable',
+    );
+  return ref;
+}
+
 const poolRepo = (env: WorkEnvelope, t: CodingTarget): PoolRepo => ({
   tenantId: env.tenantId,
   runId: env.runId,
   owner: t.owner,
   name: t.name,
-  credentialRef: t.credentialRef,
+  credentialRef: poolCredential(t.credentialRef),
 });
 
 const routesOf = (run: { model_routes: string[]; model_provider: string; model_id: string }) =>
@@ -293,7 +310,17 @@ async function adapterFor(
           },
         }
       : null;
-    const adapter = deps.modelFor(route, { tenantId: env.tenantId, endpoint });
+    // Resolved per use in the run's scope, never cached (ADR-0028, ADR-0047).
+    const credential = e?.credential_ref
+      ? await resolveInTx(
+          trx,
+          deps.secretKeyring ?? null,
+          e.credential_ref,
+          env.tenantId,
+          companyId,
+        )
+      : null;
+    const adapter = deps.modelFor(route, { tenantId: env.tenantId, endpoint, credential });
     return { adapter, pricing: endpoint?.pricing ?? adapter.pricing };
   } catch (e) {
     throw ApplicationFailure.nonRetryable(
@@ -368,7 +395,7 @@ export function createActivities(deps: Deps) {
         const coding =
           run.effective_tools.some((t) => WORKSPACE_TOOLS.includes(t)) &&
           task.repository_id !== null;
-        if (coding) await codingTarget(trx, task.repository_id, run); // fails the run early if not verified
+        if (coding) await codingTarget(trx, task.repository_id, run, deps.secretKeyring ?? null); // fails the run early if not verified
         const pool = await poolOf(trx, deps, run);
         // On a pool the adapter is the pool's; it is recorded when its first step completes.
         const adapterId = pool
@@ -668,7 +695,12 @@ export function createActivities(deps: Deps) {
               .select('repository_id')
               .where('id', '=', run.task_id)
               .executeTakeFirstOrThrow();
-            const target = await codingTarget(trx, task.repository_id, run);
+            const target = await codingTarget(
+              trx,
+              task.repository_id,
+              run,
+              deps.secretKeyring ?? null,
+            );
             if (!target) throw new ToolInputError('this task has no repository');
             return {
               allowed: true,
@@ -681,7 +713,12 @@ export function createActivities(deps: Deps) {
               .select('repository_id')
               .where('id', '=', run.task_id)
               .executeTakeFirstOrThrow();
-            const target = await codingTarget(trx, task.repository_id, run);
+            const target = await codingTarget(
+              trx,
+              task.repository_id,
+              run,
+              deps.secretKeyring ?? null,
+            );
             if (!target) throw new ToolInputError('this task has no repository');
             ({ data, event: extra } = await workspaceTool(
               trx,
@@ -708,6 +745,7 @@ export function createActivities(deps: Deps) {
               integTool,
               input.call.arguments,
               deps.loopbackIntegrations ?? false,
+              deps.secretKeyring ?? null,
             ));
           } else if (DESIGN_TOOLS.includes(name)) {
             ({ data, event: extra } = await submitDesignConcept(
@@ -1086,7 +1124,7 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id, run);
+        const target = await codingTarget(trx, task.repository_id, run, deps.secretKeyring ?? null);
         if (!target)
           throw ApplicationFailure.nonRetryable(
             'this task has no repository',
@@ -1254,7 +1292,7 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id, run);
+        const target = await codingTarget(trx, task.repository_id, run, deps.secretKeyring ?? null);
         const prepared = await trx
           .selectFrom('run_events')
           .select('payload')
@@ -1308,7 +1346,7 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id, run);
+        const target = await codingTarget(trx, task.repository_id, run, deps.secretKeyring ?? null);
         if (!target) throw poolFailure('the task has no repository');
         const problem = publicationProblem(pub.pr, target);
         if (problem)
@@ -1530,7 +1568,7 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id, run);
+        const target = await codingTarget(trx, task.repository_id, run, deps.secretKeyring ?? null);
         if (!target)
           throw ApplicationFailure.nonRetryable(
             'this task has no repository',
@@ -1557,7 +1595,7 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id, run);
+        const target = await codingTarget(trx, task.repository_id, run, deps.secretKeyring ?? null);
         if (!target) return null;
         const r = await publishChanges(
           trx,

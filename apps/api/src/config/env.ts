@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { temporalTlsFromEnv } from '@aicos/integrations';
+import { masterKeyringFromEnv, temporalTlsFromEnv, type MasterKeyring } from '@aicos/integrations';
 import {
   allowLocalGitRepositories,
   allowLoopbackIntegrationTargets,
@@ -62,6 +62,12 @@ const EnvSchema = z.object({
     .default('env:SERVICE_TOKEN_SIGNING_KEY'),
   SERVICE_TOKEN_ISSUER: z.string().min(1).default('aicos'),
   /**
+   * Tenant secret store master keys (ADR-0047): `env:NAME` (version 1) or `1=env:OLD,2=env:NEW`
+   * (highest = current); each variable holds 32 random bytes in base64. Unset: the store is
+   * off and `vault:` references are refused (503 not_ready); there is no plaintext fallback.
+   */
+  SECRET_STORE_MASTER_KEY_REF: z.string().optional(),
+  /**
    * Whether tenants may register loopback model endpoints (ADR-0034). Unset: on only when the
    * raw NODE_ENV is development or test (see LOOPBACK_MODELS), off otherwise, including unset.
    */
@@ -113,6 +119,8 @@ export type Env = z.infer<typeof EnvSchema> & {
   LOCAL_GIT_ALLOWED: boolean;
   /** ALLOW_LOOPBACK_MODEL_ENDPOINTS decided from the raw environment (ADR-0034). */
   LOOPBACK_MODELS: boolean;
+  /** SECRET_STORE_MASTER_KEY_REF resolved at startup; null = the secret store is off. */
+  SECRET_STORE_KEYRING: MasterKeyring | null;
 };
 
 /**
@@ -135,6 +143,7 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
         LOOPBACK_INTEGRATIONS: allowLoopbackIntegrationTargets(source),
         LOCAL_GIT_ALLOWED: allowLocalGitRepositories(source),
         LOOPBACK_MODELS: allowLoopbackModelEndpoints(source),
+        SECRET_STORE_KEYRING: masterKeyringFromEnv(source),
       };
     } catch (e) {
       throw new Error(`Invalid configuration:\n  ${(e as Error).message}`, { cause: e });

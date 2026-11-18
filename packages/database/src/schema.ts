@@ -512,6 +512,27 @@ export interface EventSubscriptionsTable {
   revoked_by: string | null;
 }
 
+/** Tenant secret store (ADR-0047): ciphertext only; never a value. */
+export interface TenantSecretsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  name: string;
+  status: Generated<'active' | 'revoked'>;
+  /** Set explicitly to the next version with a new value or revocation (bound into the AAD). */
+  version: Generated<number>;
+  value_ct: Buffer | null;
+  data_key_ct: Buffer | null;
+  key_version: number | null;
+  created_by: string;
+  created_at: CreatedAt;
+  updated_by: string;
+  updated_at: ColumnType<Date, never, never>;
+  revoked_at: Date | null;
+  revoked_by: string | null;
+  last_used_at: Date | null;
+}
+
 export interface EventDeliveriesTable {
   id: Generated<string>;
   tenant_id: string;
@@ -1319,6 +1340,7 @@ export interface DB {
   worker_pools: WorkerPoolsTable;
   pool_jobs: PoolJobsTable;
   event_subscriptions: EventSubscriptionsTable;
+  tenant_secrets: TenantSecretsTable;
   event_deliveries: EventDeliveriesTable;
   reconciliation_schedules: ReconciliationSchedulesTable;
   reconciliation_runs: ReconciliationRunsTable;

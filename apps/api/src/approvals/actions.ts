@@ -18,6 +18,7 @@ import { parseTarget } from './targets.js';
 import { architectureReuse, contractRetireException } from '../reuse/portfolio-actions.js';
 import { dataExport, httpWrite, mcpCall } from '../integrations/actions.js';
 import { github, type GitHubClientFactory } from '../engineering/engineering.service.js';
+import type { SecretStore } from '../secrets/secret-store.js';
 import { changeImplement } from '../incidents/change-actions.js';
 import { gatedEnvironments, lockDeployment, promoteDeployment } from '../releases/promotion.js';
 
@@ -46,6 +47,8 @@ export interface ExecutionDeps {
   /** The approval request being executed (locked by the caller). */
   requestId: string;
   github: GitHubClientFactory;
+  /** Resolves env:/vault: credentials in the executing transaction (ADR-0047). */
+  secrets: SecretStore;
   /** ALLOW_LOOPBACK_INTEGRATION_TARGETS (ADR-0036). */
   loopbackIntegrations: boolean;
 }
@@ -119,7 +122,7 @@ const pullRequestMerge: ApprovalActionDef = {
     return `Merge ${t.owner}/${t.repo}#${t.number} at ${t.headSha.slice(0, 12)} into ${t.baseBranch}`;
   },
 
-  async execute({ trx, ctx, companyId, github: client }, raw) {
+  async execute({ trx, ctx, companyId, github: client, secrets }, raw) {
     const t = PullRequestMergeTarget.parse(raw);
     const row = await trx
       .selectFrom('pull_requests as p')
@@ -152,7 +155,12 @@ const pullRequestMerge: ApprovalActionDef = {
     // Configuration problems leave the request approved: fix the connection and execute again.
     if (!row.credential_ref || row.connection_status !== 'active')
       throw new DomainError('conflict', 'The repository has no active GitHub connection.');
-    const { gh, token } = github(row.credential_ref, ctx.scope.tenantId, client);
+    const { gh, token } = await github(
+      secrets,
+      row.credential_ref,
+      { tenantId: ctx.scope.tenantId, companyId, at: trx },
+      client,
+    );
     const permanent = (e: unknown): ExecutionOutcome => {
       if (e instanceof ProviderError && e.transient)
         throw new DomainError('not_ready', 'GitHub is unavailable right now. Try again shortly.');
@@ -273,7 +281,7 @@ const deploymentPromote: ApprovalActionDef = {
     return `Promote ${t.revision.slice(0, 12)} (${t.artifactDigest.slice(7, 19)}) to ${t.environment}`;
   },
 
-  async execute({ trx, ctx, companyId, requestId, github: client }, raw) {
+  async execute({ trx, ctx, companyId, requestId, github: client, secrets }, raw) {
     const t = DeploymentPromoteTarget.parse(raw);
     const d = await lockDeployment(trx, t.deploymentId);
     if (
@@ -293,7 +301,7 @@ const deploymentPromote: ApprovalActionDef = {
         kind: 'failed',
         error: `The deployment is ${d.status}; only a requested deployment can be promoted.`,
       };
-    const out = await promoteDeployment(trx, ctx, client, d, requestId);
+    const out = await promoteDeployment(trx, ctx, client, secrets, d, requestId);
     if (out.kind === 'failed') return { kind: 'failed', error: out.error };
     const r = out.deployment;
     const result = {

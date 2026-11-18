@@ -11,6 +11,29 @@ const valid = {
 };
 
 describe('loadEnv (M1-05)', () => {
+  it('loads the secret store keyring at startup, off when unset (ADR-0047)', () => {
+    expect(loadEnv(valid).SECRET_STORE_KEYRING).toBeNull();
+    const key = Buffer.alloc(32, 7).toString('base64');
+    const ring = loadEnv({
+      ...valid,
+      SECRET_STORE_MASTER_KEY_REF: '1=env:MK_OLD,2=env:MK_NEW',
+      MK_OLD: key,
+      MK_NEW: key,
+    }).SECRET_STORE_KEYRING;
+    expect(ring?.current).toBe(2);
+    // A configured but unusable key stops startup without echoing the value.
+    let msg = '';
+    try {
+      loadEnv({ ...valid, SECRET_STORE_MASTER_KEY_REF: 'env:MK_SHORT', MK_SHORT: 'c2hvcnQta2V5' });
+    } catch (e) {
+      msg = (e as Error).message;
+    }
+    expect(msg).toMatch(/Invalid configuration[\s\S]*MK_SHORT/);
+    expect(msg).not.toContain('c2hvcnQta2V5');
+    expect(() => loadEnv({ ...valid, SECRET_STORE_MASTER_KEY_REF: 'env:MK_MISSING' })).toThrow(
+      /MK_MISSING \(version 1\) is not set/,
+    );
+  });
   it('accepts a complete configuration and applies defaults', () => {
     const env = loadEnv(valid);
     expect(env.API_PORT).toBe(4000);

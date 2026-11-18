@@ -12,15 +12,13 @@ import {
   probeHttpConnection,
   QueryRefused,
   redact,
-  resolveTenantSecret,
   ScopeRefused,
-  SecretUnavailable,
-  tenantMayUse,
   verifyPostgres,
   type HttpConnectionConfig,
   type NetPolicy,
 } from '@aicos/integrations';
 import type { ConnectionsTable, DiscoveredTool } from '@aicos/database';
+import { credentialProblem, type SecretAt, type SecretStore } from '../secrets/secret-store.js';
 
 type ConnRow = Selectable<ConnectionsTable>;
 const iso = (d: Date) => d.toISOString();
@@ -53,20 +51,21 @@ export const toConnection = (c: ConnRow): z.infer<typeof Connection> => ({
 export const netPolicyFor = (c: ConnRow, loopbackFlag: boolean): NetPolicy =>
   connectionNetPolicy(c.allow_private_network, loopbackFlag);
 
-/** Resolves a connection credential in this process; a stable, secret-free error otherwise. */
-export function credentialFor(ref: string | null, tenantId: string): string | null {
+/**
+ * Resolves a connection credential (`env:` or `vault:` of the connection's company) in this
+ * process; a stable, secret-free error otherwise.
+ */
+export async function credentialFor(
+  store: SecretStore,
+  c: Pick<ConnRow, 'credential_ref' | 'company_id' | 'tenant_id'>,
+  at: SecretAt,
+): Promise<string | null> {
+  const ref = c.credential_ref;
   if (!ref) return null;
   try {
-    return resolveTenantSecret(ref, tenantId);
+    return await store.resolve(ref, { tenantId: c.tenant_id, companyId: c.company_id, at });
   } catch (e) {
-    if (e instanceof SecretUnavailable)
-      throw new DomainError(
-        'conflict',
-        tenantMayUse(ref, tenantId)
-          ? `The connection's credential (${ref}) is not available to this service.`
-          : `The connection's credential (${ref}) is not permitted for this organization.`,
-      );
-    throw e;
+    throw credentialProblem(e, ref, c.tenant_id, 'this service');
   }
 }
 
@@ -102,13 +101,14 @@ export type VerifyUpdate = Partial<{
  * including a timeout, is recorded as `failed` with its reason (never a silent success).
  */
 export async function verifyIntegration(
+  store: SecretStore,
   c: ConnRow,
-  tenantId: string,
+  at: SecretAt,
   loopbackFlag: boolean,
 ): Promise<VerifyUpdate> {
   let token: string | null = null;
   try {
-    token = credentialFor(c.credential_ref, tenantId);
+    token = await credentialFor(store, c, at);
     const policy = netPolicyFor(c, loopbackFlag);
     const ok = { status: 'active' as const, last_verified_at: new Date(), last_error: null };
     if (c.provider === 'http') {

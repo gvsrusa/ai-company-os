@@ -13,3 +13,4 @@ export * from './releases.js';
 export * from './signals.js';
 export * from './trackers.js';
 export * from './blueprints.js';
+export * from './secrets.js';

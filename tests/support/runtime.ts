@@ -9,6 +9,7 @@ import type {
   ModelResponse,
   ToolCall,
 } from '@aicos/agent-runtime';
+import type { MasterKeyring } from '@aicos/integrations';
 import { createWorker } from '../../apps/worker/src/worker.js';
 import type { ModelRegistry } from '../../apps/worker/src/models.js';
 import { pgUrl } from './env.js';
@@ -62,7 +63,7 @@ export async function startTestWorker(
   db: TestDatabase,
   taskQueue: string,
   modelFor: ModelRegistry,
-  opts: { loopbackIntegrations?: boolean } = {},
+  opts: { loopbackIntegrations?: boolean; secretKeyring?: MasterKeyring | null } = {},
 ): Promise<TestWorker> {
   const wdb = createDb(pgUrl('aicos_worker', db.name), { max: 4 });
   const { worker, connection } = await createWorker({
@@ -75,6 +76,7 @@ export async function startTestWorker(
       modelFor,
       log: pino({ level: 'silent' }),
       loopbackIntegrations: opts.loopbackIntegrations ?? true,
+      secretKeyring: opts.secretKeyring ?? null,
     },
   });
   const running = worker.run();

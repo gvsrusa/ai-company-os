@@ -39,7 +39,8 @@ import {
   type TrackerConflictsTable,
   type TrackerLinksTable,
 } from '@aicos/database';
-import { DB, GITHUB_CLIENT } from '../tokens.js';
+import { DB, GITHUB_CLIENT, SECRET_STORE } from '../tokens.js';
+import { atFor, type SecretStore } from '../secrets/secret-store.js';
 import { recordChange } from '../audit/record.js';
 import { actorTx, type ActorCtx } from '../common/actor-tx.js';
 import {
@@ -130,6 +131,7 @@ interface Prepared {
   task: TaskRow;
   where: TrackerContainer;
   credentialRef: string;
+  companyId: string;
 }
 
 /**
@@ -144,6 +146,7 @@ export class TrackersService {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(GITHUB_CLIENT) private readonly githubClient: GitHubClientFactory,
+    @Inject(SECRET_STORE) private readonly secrets: SecretStore,
   ) {}
 
   private audit(
@@ -168,11 +171,16 @@ export class TrackersService {
     });
   }
 
-  private tracker(
-    credentialRef: string,
-    tenantId: string,
-  ): { tracker: TrackerService; token: string } {
-    const { gh, token } = github(credentialRef, tenantId, this.githubClient);
+  private async tracker(
+    ctx: ActorCtx,
+    r: { credentialRef: string; companyId: string },
+  ): Promise<{ tracker: TrackerService; token: string }> {
+    const { gh, token } = await github(
+      this.secrets,
+      r.credentialRef,
+      { tenantId: ctx.scope.tenantId, companyId: r.companyId, at: atFor(ctx) },
+      this.githubClient,
+    );
     return { tracker: new GitHubIssuesTracker(gh), token };
   }
 
@@ -198,6 +206,7 @@ export class TrackersService {
     return {
       where: { owner: repo.owner_name, name: repo.repo_name },
       credentialRef: conn.credential_ref,
+      companyId: repo.company_id,
     };
   }
 
@@ -238,7 +247,7 @@ export class TrackersService {
         throw new DomainError('conflict', 'The task is already linked to an issue.');
       return { task, ...(await this.repository(trx, input.repositoryId, task.company_id)) };
     });
-    const { tracker, token } = this.tracker(pre.credentialRef, ctx.scope.tenantId);
+    const { tracker, token } = await this.tracker(ctx, pre);
     try {
       if (input.createIssue) {
         const issue = await tracker.createItem(pre.where, {
@@ -348,7 +357,7 @@ export class TrackersService {
           .executeTakeFirstOrThrow();
         return this.repository(trx, input.repositoryId, task.company_id);
       });
-      const { tracker } = this.tracker(r.credentialRef, ctx.scope.tenantId);
+      const { tracker } = await this.tracker(ctx, r);
       await tracker.updateItem(r.where, issue.number, {
         title: issue.title,
         body: issue.body,
@@ -688,7 +697,7 @@ export class TrackersService {
         changed: [],
         error: null,
       };
-    const { tracker, token } = this.tracker(p.credentialRef, ctx.scope.tenantId);
+    const { tracker, token } = await this.tracker(ctx, p);
     let issue: TrackerItem;
     try {
       issue = await tracker.getItem(p.where, p.link.issue_number);
@@ -826,7 +835,7 @@ export class TrackersService {
         throw new DomainError('conflict', 'The conflict is already resolved.');
       return { p: await this.prepare(trx, c.link_id), conflict: c };
     });
-    const { tracker, token } = this.tracker(p.credentialRef, ctx.scope.tenantId);
+    const { tracker, token } = await this.tracker(ctx, p);
     let issue: TrackerItem;
     try {
       issue = await tracker.getItem(p.where, p.link.issue_number);

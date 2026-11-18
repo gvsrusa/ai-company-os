@@ -31,6 +31,7 @@ Platform-level references are not tenant-chosen and continue to use plain `resol
 - Multi-tenant installs leave `SHARED_SECRET_REFS` empty, and each tenant's credentials are provisioned under its own prefix.
 - `.env.example` shares `env:GITHUB_TOKEN` for local development and labels it dev-only.
 - A vault provider later replaces the `env:` prefix check with per-tenant paths. The API stays the same.
+  (Done in ADR-0047: `vault:NAME` references to a company's encrypted secrets, alongside `env:`.)
 
 ## Verification
 

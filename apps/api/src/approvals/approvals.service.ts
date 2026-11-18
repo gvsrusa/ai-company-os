@@ -27,7 +27,8 @@ import {
   type DB as Schema,
   type TenantScope,
 } from '@aicos/database';
-import { DB, ENV, GITHUB_CLIENT } from '../tokens.js';
+import { DB, ENV, GITHUB_CLIENT, SECRET_STORE } from '../tokens.js';
+import type { SecretStore } from '../secrets/secret-store.js';
 import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
 import type { GitHubClientFactory } from '../engineering/engineering.service.js';
@@ -89,6 +90,7 @@ export class ApprovalsService {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(GITHUB_CLIENT) private readonly githubClient: GitHubClientFactory,
+    @Inject(SECRET_STORE) private readonly secrets: SecretStore,
     @Inject(ENV) private readonly env: Env,
   ) {}
 
@@ -746,6 +748,7 @@ export class ApprovalsService {
                   companyId: r.company_id,
                   requestId: r.id,
                   github: this.githubClient,
+                  secrets: this.secrets,
                   loopbackIntegrations: this.env.LOOPBACK_INTEGRATIONS,
                 },
                 r.target,

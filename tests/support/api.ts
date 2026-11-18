@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import type { Server } from 'node:http';
+import type { Logger } from 'pino';
 import { createApp, createLogger, defaultDeps, type AppDeps } from '../../apps/api/src/app.js';
 import { loadEnv } from '../../apps/api/src/config/env.js';
 import type { GitHubClientFactory } from '../../apps/api/src/engineering/engineering.service.js';
@@ -77,6 +78,8 @@ export async function startApi(
     github?: GitHubClientFactory;
     /** Extra configuration, e.g. deployment flags under test. */
     env?: Record<string, string>;
+    /** Logger to use instead of the configured one (e.g. one that captures output). */
+    log?: Logger;
   } = {},
 ): Promise<TestApi> {
   const env = loadEnv({
@@ -95,7 +98,7 @@ export async function startApi(
   });
   const deps = {
     ...defaultDeps(env),
-    log: createLogger(env),
+    log: opts.log ?? createLogger(env),
     ...(opts.github ? { github: opts.github } : {}),
   };
   const app = await createApp(deps);

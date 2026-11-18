@@ -26,6 +26,7 @@ const { worker, connection } = await createWorker({
     log,
     poolsEnabled: env.WORKER_POOLS_ENABLED,
     loopbackIntegrations: env.ALLOW_LOOPBACK_INTEGRATION_TARGETS,
+    secretKeyring: env.SECRET_STORE_KEYRING,
   },
 });
 
@@ -42,6 +43,7 @@ const relay = relayDb
       log,
       loopbackTargets: env.ALLOW_LOOPBACK_INTEGRATION_TARGETS,
       intervalMs: env.RELAY_INTERVAL_MS,
+      keyring: env.SECRET_STORE_KEYRING,
     }).start()
   : null;
 if (!relay)

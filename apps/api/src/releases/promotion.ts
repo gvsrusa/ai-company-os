@@ -6,6 +6,7 @@ import { ProviderError, redact } from '@aicos/integrations';
 import type { DB as Schema, DeploymentsTable, TenantScope } from '@aicos/database';
 import { recordChange } from '../audit/record.js';
 import { github, type GitHubClientFactory } from '../engineering/engineering.service.js';
+import type { SecretStore } from '../secrets/secret-store.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -110,6 +111,7 @@ export async function promoteDeployment(
   trx: Trx,
   ctx: ReleaseCtx,
   client: GitHubClientFactory,
+  secrets: SecretStore,
   d: DeploymentRow,
   approvalRequestId: string | null,
 ): Promise<PromotionOutcome> {
@@ -144,7 +146,7 @@ export async function promoteDeployment(
     .where('r.id', '=', d.repository_id)
     .executeTakeFirstOrThrow();
   // Configuration problems change nothing: fix the connection and promote again.
-  let gh: ReturnType<typeof github> | null = null;
+  let gh: Awaited<ReturnType<typeof github>> | null = null;
   if (repo.provider === 'github') {
     if (
       !repo.credential_ref ||
@@ -155,7 +157,12 @@ export async function promoteDeployment(
         'conflict',
         'The repository has no active GitHub connection, so the deployment cannot be recorded on GitHub.',
       );
-    gh = github(repo.credential_ref, ctx.scope.tenantId, client);
+    gh = await github(
+      secrets,
+      repo.credential_ref,
+      { tenantId: ctx.scope.tenantId, companyId: d.company_id, at: trx },
+      client,
+    );
   }
   const me = ctx.scope.userId;
   await trx

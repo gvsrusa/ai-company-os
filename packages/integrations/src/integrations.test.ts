@@ -5,7 +5,7 @@ import {
   ProviderError,
   redact,
   resolveSecret,
-  resolveTenantSecret,
+  resolveTenantEnvSecret,
   tenantMayUse,
   tenantSecretPrefix,
   SecretUnavailable,
@@ -33,11 +33,15 @@ describe('secret references', () => {
       SHARED_SECRET_REFS: 'env:SHARED_GH',
       SHARED_GH: 'tok-shared',
     };
-    expect(resolveTenantSecret(own, t, env)).toBe('tok-own');
-    expect(resolveTenantSecret('env:SHARED_GH', t, env)).toBe('tok-shared');
-    expect(() => resolveTenantSecret('env:GITHUB_TOKEN', t, env)).toThrow(/not permitted/);
-    expect(() => resolveTenantSecret(own, other, env)).toThrow(/not permitted/);
+    expect(resolveTenantEnvSecret(own, t, env)).toBe('tok-own');
+    expect(resolveTenantEnvSecret('env:SHARED_GH', t, env)).toBe('tok-shared');
+    expect(() => resolveTenantEnvSecret('env:GITHUB_TOKEN', t, env)).toThrow(/not permitted/);
+    expect(() => resolveTenantEnvSecret(own, other, env)).toThrow(/not permitted/);
     expect(tenantMayUse('env:SHARED_GH_EXTRA', t, env)).toBe(false);
+    // Vault references are company-scoped by construction, but never resolved from the env.
+    expect(tenantMayUse('vault:GITHUB_TOKEN', t, env)).toBe(true);
+    expect(tenantMayUse('vault:lower', t, env)).toBe(false);
+    expect(() => resolveTenantEnvSecret('vault:GITHUB_TOKEN', t, env)).toThrow(SecretUnavailable);
   });
   it('redacts secret values from text', () => {
     expect(redact('token ghp_abcdef123456 leaked', ['ghp_abcdef123456'])).toBe(

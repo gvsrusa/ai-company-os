@@ -7,11 +7,13 @@ const env = loadEnv();
 const deps = defaultDeps(env);
 const app = await createApp(deps);
 await app.listen(env.API_PORT, '127.0.0.1');
-const mgmt = createMgmtServer(deps.db, deps.metrics ? { metrics: deps.metrics } : {}).listen(
-  env.MGMT_PORT,
-  '127.0.0.1',
-);
+const mgmt = createMgmtServer(deps.db, {
+  ...(deps.metrics ? { metrics: deps.metrics } : {}),
+  secretStore: { keyring: env.SECRET_STORE_KEYRING, log: deps.log },
+}).listen(env.MGMT_PORT, '127.0.0.1');
 deps.log.info({ port: env.API_PORT, mgmtPort: env.MGMT_PORT }, 'api listening');
+if (!env.SECRET_STORE_KEYRING)
+  deps.log.warn('secret store disabled (SECRET_STORE_MASTER_KEY_REF is not set): vault: refused');
 // Scheduled reconciliation (ADR-0037): leased claims, so running it in every API process is safe.
 const scheduler =
   env.RECONCILIATION_SCHEDULER === 'true'

@@ -7,16 +7,23 @@ import {
   EVENT_TYPE_NAME,
   MCP_TOOL_NAME,
   PATH_GLOB,
+  SECRET_REFERENCE,
 } from '@aicos/domain';
 import { DisplayName, Timestamp, Uuid, Version } from './common.js';
 import { Repository } from './catalog.js';
 import { AgentRun, Task } from './runtime.js';
 import { DesignImplReview } from './design-system.js';
 
-/** `env:NAME` secret reference; the value never enters the database or API responses (SEC-003). */
+/**
+ * `env:NAME` or `vault:NAME` secret reference (ADR-0028, ADR-0047); the value never enters API
+ * responses, and only the secret store's ciphertext enters the database (SEC-003).
+ */
 export const SecretRef = z
   .string()
-  .regex(/^env:[A-Z][A-Z0-9_]{2,63}$/, 'must be a secret reference like env:GITHUB_TOKEN');
+  .regex(
+    SECRET_REFERENCE,
+    'must be a secret reference like env:GITHUB_TOKEN or vault:GITHUB_TOKEN',
+  );
 
 /** Kind-specific connection configuration, validated per provider (INT-001). */
 export const GithubConnectionConfig = z.object({}).strict().meta({ id: 'GithubConnectionConfig' });

@@ -31,7 +31,8 @@ import {
   type DB as Schema,
   type TenantScope,
 } from '@aicos/database';
-import { DB, GITHUB_CLIENT } from '../tokens.js';
+import { DB, GITHUB_CLIENT, SECRET_STORE } from '../tokens.js';
+import type { SecretStore } from '../secrets/secret-store.js';
 import { recordChange } from '../audit/record.js';
 import { github, type GitHubClientFactory } from '../engineering/engineering.service.js';
 import { ApprovalsService } from '../approvals/approvals.service.js';
@@ -103,6 +104,7 @@ export class ReleasesService {
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(GITHUB_CLIENT) private readonly githubClient: GitHubClientFactory,
     @Inject(ApprovalsService) private readonly approvals: ApprovalsService,
+    @Inject(SECRET_STORE) private readonly secrets: SecretStore,
   ) {}
 
   private audit(
@@ -325,7 +327,12 @@ export class ReleasesService {
         return { repo, credentialRef: conn.credential_ref, revisions };
       },
     );
-    const { gh, token } = github(credentialRef, ctx.scope.tenantId, this.githubClient);
+    const { gh, token } = await github(
+      this.secrets,
+      credentialRef,
+      { tenantId: ctx.scope.tenantId, companyId: repo.company_id, at: { scope: ctx.scope } },
+      this.githubClient,
+    );
     const runs = new Map<string, WorkflowRunInfo[]>();
     for (const sha of revisions.keys()) {
       try {
@@ -696,7 +703,7 @@ export class ReleasesService {
           'conflict',
           `Promotion to ${d.environment} needs an approved deployment.promote request.`,
         );
-      return promoteDeployment(trx, ctx, this.githubClient, d, null);
+      return promoteDeployment(trx, ctx, this.githubClient, this.secrets, d, null);
     });
     // A provider refusal is committed (the deployment is failed) and answered 409, as on the
     // approval path.
@@ -787,7 +794,12 @@ export class ReleasesService {
         throw new DomainError('conflict', 'The repository has no active GitHub connection.');
       return { d, repo, credentialRef: repo.credential_ref };
     });
-    const { gh, token } = github(credentialRef, ctx.scope.tenantId, this.githubClient);
+    const { gh, token } = await github(
+      this.secrets,
+      credentialRef,
+      { tenantId: ctx.scope.tenantId, companyId: d.company_id, at: { scope: ctx.scope } },
+      this.githubClient,
+    );
     let latest;
     try {
       latest = (

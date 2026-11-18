@@ -10,14 +10,15 @@ import type {
   EventSubscriptionCreate,
 } from '@aicos/contracts';
 import { DB_QUERY_ROW_CAP, DomainError, readOnlyStatementProblem, type Role } from '@aicos/domain';
-import { runReadOnlyQuery, tenantMayUse, tenantSecretPrefix } from '@aicos/integrations';
+import { runReadOnlyQuery } from '@aicos/integrations';
 import {
   withTenantTx,
   type DB as Schema,
   type EventSubscriptionsTable,
   type TenantScope,
 } from '@aicos/database';
-import { DB, ENV } from '../tokens.js';
+import { DB, ENV, SECRET_STORE } from '../tokens.js';
+import type { SecretStore } from '../secrets/secret-store.js';
 import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
 import { ApprovalsService } from '../approvals/approvals.service.js';
@@ -62,6 +63,7 @@ export class IntegrationsService {
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(ENV) private readonly env: Env,
     @Inject(ApprovalsService) private readonly approvals: ApprovalsService,
+    @Inject(SECRET_STORE) private readonly secrets: SecretStore,
   ) {}
 
   private audit(
@@ -188,7 +190,7 @@ export class IntegrationsService {
         'conflict',
         `The connection is ${c.status}; verify an active connection first.`,
       );
-    const token = credentialFor(c.credential_ref, ctx.scope.tenantId);
+    const token = await credentialFor(this.secrets, c, { scope: ctx.scope });
     if (!token) throw new DomainError('conflict', 'The connection has no credential.');
     let r;
     try {
@@ -265,14 +267,10 @@ export class IntegrationsService {
         .executeTakeFirst())
     )
       throw notFound();
-    if (!tenantMayUse(input.secretRef, ctx.scope.tenantId))
-      throw new DomainError(
-        'validation_failed',
-        `Secret references must be in this organization's namespace (env:${tenantSecretPrefix(ctx.scope.tenantId)}…) or shared by the operator.`,
-        {
-          errors: [{ path: 'secretRef', message: 'reference not permitted for this organization' }],
-        },
-      );
+    // Its own env namespace, operator-shared refs, or an active vault: secret of this company.
+    await this.secrets.assertUsable(trx, ctx.scope.tenantId, companyId, [
+      ['secretRef', input.secretRef],
+    ]);
     const u = new URL(input.targetUrl);
     const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname);
     if (u.protocol !== 'https:' && !loopback)

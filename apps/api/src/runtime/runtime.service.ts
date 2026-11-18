@@ -62,14 +62,14 @@ import {
   type TasksTable,
   type TenantScope,
 } from '@aicos/database';
-import { DB, ENV, LOGGER, TEMPORAL } from '../tokens.js';
+import { DB, ENV, LOGGER, SECRET_STORE, TEMPORAL } from '../tokens.js';
+import type { SecretStore } from '../secrets/secret-store.js';
 import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { assertActiveMember, cycle } from '../common/members.js';
 import { KnowledgeIngestService } from '../knowledge/knowledge-ingest.service.js';
 import { assertDesignAcceptance } from '../design/impl-review.service.js';
-import { tenantMayUse, tenantSecretPrefix } from '@aicos/integrations';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -242,20 +242,6 @@ const endpointRejected = (message: string) =>
     errors: [{ path: 'baseUrl', message }],
   });
 
-/** Secret references are chosen by the tenant: only its own namespace or operator-shared refs. */
-function assertTenantRef(ref: string | null | undefined, tenantId: string) {
-  if (typeof ref === 'string' && !tenantMayUse(ref, tenantId))
-    throw new DomainError(
-      'validation_failed',
-      `Secret references must be in this organization's namespace (env:${tenantSecretPrefix(tenantId)}…) or shared by the operator.`,
-      {
-        errors: [
-          { path: 'credentialRef', message: 'reference not permitted for this organization' },
-        ],
-      },
-    );
-}
-
 /** The agent's pool must be an active pool of the agent's company (RUN-012). */
 async function assertUsablePool(
   trx: Trx,
@@ -290,6 +276,7 @@ export class RuntimeService {
     @Inject(ENV) private readonly env: Env,
     @Inject(LOGGER) private readonly log: Logger,
     @Inject(KnowledgeIngestService) private readonly ingest: KnowledgeIngestService,
+    @Inject(SECRET_STORE) private readonly secrets: SecretStore,
   ) {}
 
   private poolsEnabled(): boolean {
@@ -1456,7 +1443,10 @@ export class RuntimeService {
     input: In<typeof ModelEndpointCreate>,
   ) {
     await this.company(trx, companyId);
-    assertTenantRef(input.credentialRef, ctx.scope.tenantId);
+    // Its own env namespace, operator-shared refs, or an active vault: secret of this company.
+    await this.secrets.assertUsable(trx, ctx.scope.tenantId, companyId, [
+      ['credentialRef', input.credentialRef],
+    ]);
     this.assertEndpointUrl(input.baseUrl);
     let row: Selectable<ModelEndpointsTable>;
     try {
@@ -1530,12 +1520,14 @@ export class RuntimeService {
     return withTenantTx(this.db, ctx.scope, async (trx) => {
       const cur = await trx
         .selectFrom('model_endpoints')
-        .select(['id', 'version'])
+        .select(['id', 'version', 'company_id'])
         .where('id', '=', id)
         .executeTakeFirst();
       if (!cur) throw notFound();
       if (cur.version !== expected) throw stale('model endpoint', cur.version);
-      assertTenantRef(input.credentialRef, ctx.scope.tenantId);
+      await this.secrets.assertUsable(trx, ctx.scope.tenantId, cur.company_id, [
+        ['credentialRef', input.credentialRef],
+      ]);
       if (input.baseUrl !== undefined) this.assertEndpointUrl(input.baseUrl);
       const changes: Partial<{
         base_url: string;
