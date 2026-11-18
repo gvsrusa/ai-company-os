@@ -16,6 +16,7 @@ import {
   ConnectionQuery,
   ConnectionToolPolicy,
   DataExportRequest,
+  EventRedeliveryCreate,
   EventSubscriptionCreate,
 } from '@aicos/contracts';
 import { withTenantTx, type DB as Schema } from '@aicos/database';
@@ -156,6 +157,38 @@ export class IntegrationsController {
   @RequireAction('catalog.read')
   listSubscriptions(@Req() req: AppRequest, @Param('companyId') id: string) {
     return this.svc.listSubscriptions(this.ctx(req).scope, uuidParam('companyId', id));
+  }
+
+  /** Owner/admin: deliver a dead-lettered event again (a new round; idempotent by key). */
+  @Post('event-subscriptions/:subscriptionId/redeliveries')
+  @HttpCode(201)
+  @RequireAction('integration.manage')
+  async redeliver(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('subscriptionId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const subscriptionId = uuidParam('subscriptionId', id);
+    const ctx = this.ctx(req);
+    const input = parse(EventRedeliveryCreate, raw);
+    const r = await runIdempotent(
+      this.db,
+      (fn) => withTenantTx(this.db, ctx.scope, fn),
+      {
+        userId: ctx.scope.userId,
+        key: req.header('idempotency-key'),
+        method: 'POST',
+        path: req.path,
+        tenantId: ctx.scope.tenantId,
+        body: input,
+      },
+      async (trx) => ({
+        status: 201,
+        body: await this.svc.redeliver(trx, ctx, subscriptionId, input.eventId),
+      }),
+    );
+    return send(res, r);
   }
 
   @Post('event-subscriptions/:subscriptionId/revoke')

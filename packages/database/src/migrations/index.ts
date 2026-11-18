@@ -38,6 +38,7 @@ import * as m0036 from './0036_signal_recurrence.js';
 import * as m0037 from './0037_restricted_count_any_actor.js';
 import * as m0038 from './0038_pool_hardening.js';
 import * as m0039 from './0039_review_fixes.js';
+import * as m0040 from './0040_event_redelivery.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -80,4 +81,5 @@ export const migrations: Record<string, Migration> = {
   '0037_restricted_count_any_actor': m0037,
   '0038_pool_hardening': m0038,
   '0039_review_fixes': m0039,
+  '0040_event_redelivery': m0040,
 };

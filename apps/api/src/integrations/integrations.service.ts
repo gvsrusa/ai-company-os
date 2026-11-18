@@ -6,6 +6,7 @@ import type {
   ConnectionToolPolicy,
   DataExportRequest,
   EventDelivery,
+  EventRedelivery,
   EventSubscription,
   EventSubscriptionCreate,
 } from '@aicos/contracts';
@@ -394,6 +395,7 @@ export class IntegrationsService {
           id: d.id,
           eventId: d.event_id,
           eventType: d.event_type,
+          round: d.round,
           attempt: d.attempt,
           outcome: d.outcome,
           responseStatus: d.response_status,
@@ -403,5 +405,85 @@ export class IntegrationsService {
         })),
       };
     });
+  }
+
+  /**
+   * Starts a new delivery round for a dead-lettered event (INT-012, ADR-0048). The database
+   * checks the same rules (guard trigger) and queues the event for the relay again.
+   */
+  async redeliver(
+    trx: Trx,
+    ctx: Ctx,
+    subscriptionId: string,
+    eventId: string,
+  ): Promise<In<typeof EventRedelivery>> {
+    const s = await trx
+      .selectFrom('event_subscriptions')
+      .selectAll()
+      .where('id', '=', subscriptionId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!s) throw notFound();
+    if (s.status !== 'active')
+      throw new DomainError('conflict', 'A revoked subscription receives no more deliveries.');
+    const latest = await trx
+      .selectFrom('event_deliveries')
+      .select(['round', 'outcome'])
+      .where('subscription_id', '=', subscriptionId)
+      .where('event_id', '=', eventId)
+      .orderBy('round', 'desc')
+      .orderBy('attempt', 'desc')
+      .executeTakeFirst();
+    if (!latest) throw notFound();
+    const queued = await trx
+      .selectFrom('event_redeliveries')
+      .select('round')
+      .where('subscription_id', '=', subscriptionId)
+      .where('event_id', '=', eventId)
+      .where('round', '>', latest.round)
+      .executeTakeFirst();
+    if (queued)
+      throw new DomainError(
+        'conflict',
+        'A redelivery of this event is already waiting for the relay.',
+      );
+    if (latest.outcome !== 'dead_lettered')
+      throw new DomainError(
+        'conflict',
+        latest.outcome === 'delivered'
+          ? 'This event was delivered; there is nothing to retry.'
+          : 'This event is still being retried automatically.',
+      );
+    if (latest.round >= 20)
+      throw new DomainError('conflict', 'This event was already redelivered the maximum 19 times.');
+    const row = await trx
+      .insertInto('event_redeliveries')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: s.company_id,
+        subscription_id: subscriptionId,
+        event_id: eventId,
+        round: latest.round + 1,
+        requested_by: ctx.scope.userId,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    await this.audit(
+      trx,
+      ctx,
+      'event_delivery.redelivery_requested',
+      'event_subscription',
+      subscriptionId,
+      { eventId, round: row.round },
+      'EventRedeliveryRequested',
+    );
+    return {
+      id: row.id,
+      subscriptionId,
+      eventId,
+      round: row.round,
+      requestedBy: row.requested_by,
+      requestedAt: iso(row.requested_at),
+    };
   }
 }

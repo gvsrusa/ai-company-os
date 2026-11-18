@@ -25,7 +25,8 @@ import { heartbeat, withServiceTx, type DB, type TenantScope } from '@aicos/data
  *    subscriptions for the event type get a signed HTTPS POST; every attempt is recorded in
  *    event_deliveries; failures retry with exponential backoff up to 8 attempts, the last one
  *    dead-letters (audited as the service). published_at is set once every subscription has
- *    either succeeded or been dead-lettered.
+ *    either succeeded or been dead-lettered. A person may start a new round of attempts for a
+ *    dead-lettered (event, subscription) (ADR-0048); the event is then queued again.
  */
 export interface RelayOptions {
   /** app_runtime connection: the relay acts only through the service principal and RLS. */
@@ -151,11 +152,20 @@ export function createOutboxRelay(opts: RelayOptions) {
     const now = Date.now();
     const pending: number[] = [];
     for (const sub of subs) {
+      // The current round: 1, or the latest redelivery a person requested (ADR-0048).
+      const requested = await trx
+        .selectFrom('event_redeliveries')
+        .select((eb) => eb.fn.max('round').as('round'))
+        .where('event_id', '=', ev.id)
+        .where('subscription_id', '=', sub.id)
+        .executeTakeFirst();
+      const round = requested?.round ?? 1;
       const attempts = await trx
         .selectFrom('event_deliveries')
         .select(['attempt', 'outcome', 'attempted_at'])
         .where('event_id', '=', ev.id)
         .where('subscription_id', '=', sub.id)
+        .where('round', '=', round)
         .orderBy('attempt')
         .execute();
       if (attempts.some((a) => a.outcome !== 'failed')) continue;
@@ -201,6 +211,7 @@ export function createOutboxRelay(opts: RelayOptions) {
           'x-aicos-timestamp': String(ts),
           'x-aicos-signature': signEvent(body, ts, secret),
           'x-aicos-delivery-attempt': String(attempt),
+          'x-aicos-delivery-round': String(round),
         });
       }
       const outcome = result.ok
@@ -216,6 +227,7 @@ export function createOutboxRelay(opts: RelayOptions) {
           subscription_id: sub.id,
           event_id: ev.id,
           event_type: ev.event_type,
+          round,
           attempt,
           outcome,
           response_status: result.status,
@@ -243,6 +255,7 @@ export function createOutboxRelay(opts: RelayOptions) {
             event_metadata: JSON.stringify({
               eventId: ev.id,
               eventType: ev.event_type,
+              round,
               attempts: attempt,
               lastError: result.error,
             }),

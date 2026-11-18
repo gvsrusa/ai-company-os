@@ -246,6 +246,8 @@ export const EventDelivery = z
     id: Uuid,
     eventId: Uuid,
     eventType: z.string(),
+    /** 1 for the original delivery; each redelivery a person requests starts the next round. */
+    round: z.number().int().positive(),
     attempt: z.number().int(),
     outcome: z.enum(['delivered', 'failed', 'dead_lettered']),
     responseStatus: z.number().int().nullable(),
@@ -259,6 +261,22 @@ export const EventDeliveryList = z
   .object({ items: z.array(EventDelivery) })
   .strict()
   .meta({ id: 'EventDeliveryList' });
+/** Deliver a dead-lettered event to this subscription again: a new round of up to 8 attempts. */
+export const EventRedeliveryCreate = z
+  .object({ eventId: Uuid })
+  .strict()
+  .meta({ id: 'EventRedeliveryCreate' });
+export const EventRedelivery = z
+  .object({
+    id: Uuid,
+    subscriptionId: Uuid,
+    eventId: Uuid,
+    round: z.number().int().min(2),
+    requestedBy: Uuid,
+    requestedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'EventRedelivery' });
 export const ConnectionList = z
   .object({ items: z.array(Connection) })
   .strict()

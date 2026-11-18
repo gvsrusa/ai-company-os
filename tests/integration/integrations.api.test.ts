@@ -10,6 +10,7 @@ import {
   Connection,
   ConnectionQueryResult,
   EventDeliveryList,
+  EventRedelivery,
   EventSubscription,
   EventSubscriptionList,
   InvitationCreated,
@@ -78,8 +79,17 @@ const rest = {
 const hook = {
   server: undefined as Server | undefined,
   url: '',
-  got: [] as { path: string; id: string; type: string; valid: boolean; attempt: string }[],
+  got: [] as {
+    path: string;
+    id: string;
+    type: string;
+    valid: boolean;
+    attempt: string;
+    round: string;
+  }[],
   secret: 'whsec-test-0123456789abcdef',
+  /** /fail answers 500 while true (the receiver "recovers" when it is switched off). */
+  failing: true,
 };
 const listen = (s: Server) =>
   new Promise<string>((r) =>
@@ -140,6 +150,7 @@ beforeAll(async () => {
         id,
         type: String(req.headers['x-aicos-event-type']),
         attempt: String(req.headers['x-aicos-delivery-attempt']),
+        round: String(req.headers['x-aicos-delivery-round']),
         valid:
           verifyEventSignature(
             b,
@@ -150,7 +161,7 @@ beforeAll(async () => {
             hook.secret,
           ) && JSON.parse(b).id === id,
       });
-      res.writeHead(req.url === '/fail' ? 500 : 204).end();
+      res.writeHead(req.url === '/fail' && hook.failing ? 500 : 204).end();
     });
   });
   hook.url = await listen(hook.server);
@@ -955,6 +966,56 @@ describe('event subscriptions and the outbox relay (INT-012)', () => {
     });
   });
 
+  it('owners and admins redeliver a dead-lettered event as a new round (idempotent, audited)', async () => {
+    const eventId = hook.got.find((g) => g.path === '/fail')!.id;
+    const path = `/v1/event-subscriptions/${ids.subFail}/redeliveries`;
+    const key = (k: string, headers = h) => ({ ...headers, 'Idempotency-Key': k });
+    await dave.post(path, { eventId }, key(randomUUID())).expect(403);
+    await carol.post(path, { eventId, extra: 1 }, key(randomUUID())).expect(400);
+    await carol.post(path, { eventId: randomUUID() }, key(randomUUID())).expect(404);
+    // Another tenant's admin cannot see the subscription.
+    await bob.post(path, { eventId }, key(randomUUID(), bh)).expect(404);
+    const k = randomUUID();
+    const first = EventRedelivery.parse(
+      (await carol.post(path, { eventId }, key(k)).expect(201)).body,
+    );
+    expect(first).toMatchObject({ subscriptionId: ids.subFail, eventId, round: 2 });
+    // Replaying the key answers the same request; a second request for the round is refused.
+    const again = EventRedelivery.parse(
+      (await carol.post(path, { eventId }, key(k)).expect(201)).body,
+    );
+    expect(again.id).toBe(first.id);
+    const dup = await alice.post(path, { eventId }, key(randomUUID())).expect(409);
+    expect(dup.body.code).toBe('conflict');
+    // The receiver recovered: the relay delivers round 2, attempt 1, exactly once.
+    hook.failing = false;
+    hook.got.length = 0;
+    await drain(relay(() => 0));
+    expect(hook.got).toEqual([
+      expect.objectContaining({
+        id: eventId,
+        path: '/fail',
+        attempt: '1',
+        round: '2',
+        valid: true,
+      }),
+    ]);
+    const d = EventDeliveryList.parse(
+      (await alice.get(`/v1/event-subscriptions/${ids.subFail}/deliveries`, h).expect(200)).body,
+    );
+    expect(d.items[0]).toMatchObject({ round: 2, attempt: 1, outcome: 'delivered' });
+    // Delivered: nothing left to retry.
+    await alice.post(path, { eventId }, key(randomUUID())).expect(409);
+    const audit = await db.su.query(
+      `SELECT actor_id, event_metadata FROM audit_events WHERE action = 'event_delivery.redelivery_requested' AND resource_id = $1`,
+      [ids.subFail],
+    );
+    expect(audit.rows).toEqual([
+      { actor_id: await me(carol), event_metadata: { eventId, round: 2 } },
+    ]);
+    hook.failing = true;
+  });
+
   it('two relays in parallel deliver every event exactly once (SKIP LOCKED + lease)', async () => {
     hook.got.length = 0;
     for (let i = 0; i < 6; i += 1)
@@ -1014,6 +1075,7 @@ describe('tenant isolation on every new route', () => {
       ['post', `/v1/connections/${ids.pg}/exports`, { query: 'SELECT 1', reason: 'steal' }],
       ['post', `/v1/event-subscriptions/${ids.subFail}/revoke`, {}],
       ['get', `/v1/event-subscriptions/${ids.subFail}/deliveries`, undefined],
+      ['post', `/v1/event-subscriptions/${ids.subFail}/redeliveries`, { eventId: randomUUID() }],
       ['get', `/v1/companies/${p.company}/event-subscriptions`, undefined],
       [
         'post',

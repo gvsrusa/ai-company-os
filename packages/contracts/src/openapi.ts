@@ -185,6 +185,8 @@ import {
   ConnectionToolPolicy,
   DataExportRequest,
   EventDeliveryList,
+  EventRedelivery,
+  EventRedeliveryCreate,
   EventSubscription,
   EventSubscriptionCreate,
   EventSubscriptionList,
@@ -368,6 +370,7 @@ export const API_ROUTES = [
   ['get', '/v1/companies/:companyId/event-subscriptions'],
   ['post', '/v1/event-subscriptions/:subscriptionId/revoke'],
   ['get', '/v1/event-subscriptions/:subscriptionId/deliveries'],
+  ['post', '/v1/event-subscriptions/:subscriptionId/redeliveries'],
   ['post', '/v1/repositories/:repositoryId/verify'],
   ['post', '/v1/pull-requests/:pullRequestId/refresh'],
   ['get', '/v1/tasks/:taskId/evidence'],
@@ -1074,6 +1077,10 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/event-subscriptions/{subscriptionId}/deliveries': {
         get: tenantGet({ subscriptionId: Uuid }, EventDeliveryList),
+      },
+      '/v1/event-subscriptions/{subscriptionId}/redeliveries': {
+        // Owner/admin. 409 unless the event's latest round to this subscription dead-lettered.
+        post: tenantCreate({ subscriptionId: Uuid }, EventRedeliveryCreate, EventRedelivery),
       },
       '/v1/repositories/{repositoryId}/verify': {
         post: tenantPost({ repositoryId: Uuid }, RepositoryVerify, Repository),

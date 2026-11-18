@@ -42,6 +42,7 @@
 | [0045](0045-cli-harness-adapters-blocked-external.md)                    | Third-party CLI harness adapters blocked by unavailable harnesses (RUN-007)                                            | Accepted (BLOCKED-EXTERNAL)                  |
 | [0046](0046-private-pools-over-https-job-leases.md)                      | Private pools lease their own jobs over HTTPS (pool token, definer functions); no Temporal for pools                   | Accepted (supersedes 0035 transport)         |
 | [0047](0047-encrypted-tenant-secret-store.md)                            | Encrypted tenant secret store: `vault:` references, envelope encryption, operator-CLI master-key rotation              | Accepted                                     |
+| [0048](0048-dead-letter-redelivery-rounds.md)                            | Redelivering dead-lettered events in rounds: immutable requests, guard trigger, definer re-queue                       | Accepted                                     |
 
 Numbers 0007–0012 and 0015 (adapters, object store, graph, product communication, sandboxes,
 Paperclip spike, capability requests) are proposals recorded only in SAD §21. No separate file

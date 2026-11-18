@@ -541,11 +541,25 @@ export interface EventDeliveriesTable {
   event_id: string;
   event_type: string;
   attempt: number;
+  /** 1 for the original delivery; each requested redelivery starts the next round. */
+  round: Generated<number>;
   outcome: 'delivered' | 'failed' | 'dead_lettered';
   response_status: number | null;
   error: string | null;
   duration_ms: number;
   attempted_at: ColumnType<Date, Date | undefined, never>;
+}
+
+/** A person's request to deliver a dead-lettered event again (one row per round). */
+export interface EventRedeliveriesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  subscription_id: string;
+  event_id: string;
+  round: number;
+  requested_by: string;
+  requested_at: ColumnType<Date, never, never>;
 }
 
 export interface ModelEndpointsTable {
@@ -1354,6 +1368,7 @@ export interface DB {
   event_subscriptions: EventSubscriptionsTable;
   tenant_secrets: TenantSecretsTable;
   event_deliveries: EventDeliveriesTable;
+  event_redeliveries: EventRedeliveriesTable;
   reconciliation_schedules: ReconciliationSchedulesTable;
   reconciliation_runs: ReconciliationRunsTable;
   drift_findings: DriftFindingsTable;
