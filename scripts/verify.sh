@@ -42,7 +42,13 @@ bash tests/ops/failure-drill.sh
 bash scripts/restore-test.sh
 
 step 'Dependency audit (fails on high/critical)'
-pnpm audit --audit-level=high
+# Shipped dependencies: strict, no exceptions.
+pnpm audit --prod --audit-level=high
+# All dependencies, including dev tooling. Each exception is a specific advisory with no patched
+# release that is reachable only through dev tooling; re-check and remove when a fix ships.
+#   GHSA-fc5q-39xc-vjpf (picomatch <=4.0.7 ReDoS, no patched version as of 2026-11-18) via
+#   eslint / typescript-eslint glob dependencies only.
+pnpm audit --audit-level=high --ignore GHSA-fc5q-39xc-vjpf
 
 step 'Secret scan (git history)'
 # Scan a packed mirror: Docker Desktop bind mounts can refuse loose git objects, and gitleaks

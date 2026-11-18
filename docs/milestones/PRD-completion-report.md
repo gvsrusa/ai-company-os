@@ -322,6 +322,10 @@ database that applied an early draft of 0010, 0015, 0018 or 0019 must be reset**
 during development; those were hand-patched in the controller's dev database. Fresh databases
 get the final migrations.
 
+## Dependency audit exception
+
+`GHSA-fc5q-39xc-vjpf` (picomatch ≤ 4.0.7, ReDoS, high) was published during the final verification run and has no patched release. It is reachable only through dev tooling (`@next/eslint-plugin-next`, `typescript-eslint`). `pnpm audit --prod` is clean. `scripts/verify.sh` now runs a strict production audit and a full audit that ignores only this advisory ID, with a dated note. Remove the exception when a fixed picomatch is released.
+
 ## Verification (clean clone)
 
 Recorded after the final clean-clone `pnpm verify` run.
