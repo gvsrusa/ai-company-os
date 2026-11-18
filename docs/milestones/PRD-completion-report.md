@@ -9,7 +9,7 @@
 LIF-011/RUN-007 follow-up) are complete, and each passed an independent review with every Critical
 and Important finding fixed. A final whole-branch review found 3 Important and 4 Minor issues and
 one stale report; all were fixed in one wave (see
-[Final whole-branch review](#final-whole-branch-review)). Of the 99 PRD requirement rows, 85 are DONE, 12 are
+[Final whole-branch review](#final-whole-branch-review)). Of the 99 PRD requirement rows, 86 are DONE, 11 are
 DONE-WITH-LIMITS and 2 are BLOCKED-EXTERNAL: RUN-007 (proprietary model APIs, CLI harnesses) and
 INT-008. (Updated 2026-11-18: RUN-012 moved to DONE-WITH-LIMITS when private pools moved to the
 HTTPS job protocol, ADR-0046; its former release blocker is resolved.) The per-row evidence is in
@@ -225,7 +225,9 @@ Each item stays open until it is resolved outside this branch:
      `docs/design/a11y-audit.md`).
 4. **VM sandbox for hostile code:** Docker is not a hostile multi-tenant boundary. Shared
    untrusted execution needs microVMs (threat model, accepted risks M3–M4).
-5. **Platforms:** only macOS arm64 has been verified. Linux and Windows hosts are unverified.
+5. **Platforms:** macOS arm64 is verified on the host; Linux arm64 and amd64 (emulated) are
+   verified in containers for the unit, db and e2e suites (completion phase 2, Task 7). Windows
+   is unverified.
 
 ## Known limits and parked minors
 
@@ -248,15 +250,10 @@ Each item stays open until it is resolved outside this branch:
   - The reconciliation scheduler runs in the API process.
   - Metrics are per process and in memory.
   - Any `app_runtime` session can record a loop heartbeat (ADR-0043).
-- **Missing UIs:** there is no web UI for:
-  - worker pools;
-  - blueprints and tracker links;
-  - approval-policy editing;
-  - knowledge item edit and invalidate;
-  - the delivery log;
-  - ingest failures.
-
-  The API covers each of these.
+- **Missing UIs (resolved in completion phase 2, Task 6):** worker pools, secrets, blueprints,
+  tracker links, approval-policy editing, knowledge edit and invalidate, the delivery log and
+  ingest failures now have web pages. Remaining UI limits are listed in
+  [Completion phase 2](#completion-phase-2).
 
 - **Ingestion and source limits:**
   - Build ingestion is member-only; there is no service credential (ADR-0038 §4).
@@ -346,3 +343,85 @@ Fresh `git clone` of commit `18c5a23` with `docker compose down -v`, so Postgres
 | Secret scan (packed mirror, all history)                                                      | 75 commits, no leaks, no scan errors             |
 
 The 6 skipped tests are the "service unreachable" variants. They run only when Ollama or GitHub is absent; their live counterparts ran.
+
+## Completion phase 2
+
+**Date:** 2026-11-18. **Branch:** `feat/m1-foundation`, commits `e588ada..HEAD`.
+**Plan:** `docs/superpowers/plans/2026-11-18-completion-phase-2.md`.
+
+Eight tasks. Tasks 1 to 7 were built by an implementer and independently reviewed; each review
+finding that was Critical or Important was fixed in a fix round. Task 8 is this documentation
+pass, the whole-branch review and the clean-clone verification. Totals after phase 2: 86 DONE,
+11 DONE-WITH-LIMITS, 2 BLOCKED-EXTERNAL (before: 85, 11, 3).
+
+| Task | Delivered                                                                                                                                                                                                                              | Commits                                                                                                                                | Migrations                   | ADR                                              |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | ------------------------------------------------ |
+| 1    | Private worker pools lease and answer jobs over HTTPS with the pool token; no Temporal, no database on the pool (RUN-012, DONE-WITH-LIMITS)                                                                                            | `803c8ec`                                                                                                                              | 0030                         | 0046 (supersedes 0035 transport)                 |
+| 2    | Encrypted tenant secret store, `vault:` references, AES-256-GCM envelope, operator-CLI master-key rotation (INT-001, now DONE)                                                                                                         | `54ee260`, fix `59a244a`                                                                                                               | 0031, 0032                   | 0047                                             |
+| 3    | Applications report their own builds and non-production deployments with build tokens (LIF-009)                                                                                                                                        | `edccb6c`                                                                                                                              | 0033                         | 0038 amended                                     |
+| 4    | Review-aware routing: human accept / rework verdicts rank `observed` routes (RUN-009)                                                                                                                                                  | `c76c78f`                                                                                                                              | 0034                         | 0034 amended                                     |
+| 5    | Parked follow-ups: scheduled tracker sync, recurring signals, owner-role guard, held dependents, path and truncation fixes, restricted-knowledge count, pool hardening and the carry-overs from Tasks 1 to 4                           | `541f7f0`, `024ed39`, `7566340`, `fca3a13`, `83ec6e7`, `4cb0844`, `dada0c1`, `f33cb5b`, `682c116`, `f154e22`, `eaad0da`, fix `0b8a0e3` | 0035, 0036, 0037, 0038, 0039 | 0034, 0037, 0038, 0041, 0042, 0046, 0047 amended |
+| 6    | Administration pages for API-only features (pools, secrets, blueprints, agent and policy edit, knowledge edit, delivery log with dead-letter retry, triage, tracker, asset graph, requirement links); dead-letter redelivery in rounds | `55e44eb`, `af45264`, fix `5ac438e`                                                                                                    | 0040                         | 0048                                             |
+| 7    | Linux verification script (container suites, pinned images, Docker-gated suites run); found and fixed a pool-contract RangeError on deeply nested tool arguments                                                                       | `c60b3e1`, `68c06ad`, fix `62383d0`                                                                                                    | —                            | —                                                |
+| 8    | Traceability, this report, SAD §26, ADR index, ADR-0041 note, "an alert" message fix                                                                                                                                                   | this commit                                                                                                                            | —                            | —                                                |
+
+### Test results as reported by the tasks
+
+- Unit: 47 files, 918 passed.
+- Database (migrations, security, integration, contract): 70 files, 737 passed, 16 skipped on the
+  host (live GitHub and Ollama guards).
+- End to end: 10 passed, 2 skipped (M3 and M4 journeys need Ollama, `GITHUB_TOKEN` and
+  `AICOS_DEMO_REPO`).
+- `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm build`: clean at Task 6.
+
+### Linux verification (Task 7)
+
+`scripts/verify-linux.sh --platform linux/arm64|linux/amd64 --suites unit,db|e2e` runs the suites
+in containers on images pinned by digest, after a fresh frozen-lockfile install of a copy of git
+HEAD.
+
+| Suite | Linux arm64            | Linux amd64 (emulated) |
+| ----- | ---------------------- | ---------------------- |
+| unit  | 918 passed             | 918 passed             |
+| db    | 737 passed, 16 skipped | 737 passed, 16 skipped |
+| e2e   | 10 passed, 2 skipped   | 10 passed, 2 skipped   |
+
+The per-test db skip list is identical on the host, arm64 and amd64. The script mounts the host
+Docker socket so the nine Docker-gated tests run; it fails if any of them is skipped. The e2e skip
+list was not diffed against the host. Lint, format, typecheck, the ops drills, the audit and the
+secret scan run on the host only. **Windows is unverified.** Details:
+`docs/runbooks/local-setup.md`, "Linux verification".
+
+### Remaining release blockers and blocked-external items
+
+- The former blocker "private pools need a Temporal authorizer and per-pool mTLS" was removed by
+  ADR-0046. `WORKER_POOLS_ENABLED` stays an operator switch, off by default in production.
+- Still open, outside this branch:
+  - GitHub Actions billing on the demo repository (CI evidence and real deployments);
+  - human design and security sign-off, and a human screen-reader session;
+  - a VM sandbox (microVMs) for hostile code;
+  - proprietary non-OpenAI-compatible model APIs and third-party CLI harnesses (RUN-007);
+  - trackers other than GitHub Issues and the other INT-008 systems;
+  - Windows verification;
+  - the dev-only audit exception `GHSA-fc5q-39xc-vjpf` (see above).
+
+### Limits recorded in phase 2
+
+- Pools: at-least-once job execution; no audit or idempotency record on the job endpoints; the
+  2-minute pickup and 60 s lease expiry are simulated in tests, not run in real time; no Docker
+  socket in the compose pool profile (ADR-0046).
+- Secrets: the store is off without a master key; rotation is an operator CLI run as
+  `aicos_owner`, so it needs shell access to the database; secrets are not available to private
+  pools (ADR-0047).
+- Build tokens: a pipeline needs the deployment id and version (If-Match) from the step that
+  promoted it; production outcomes stay with owners and admins (ADR-0038).
+- Routing: fewer than 5 reviewed runs count as neutral; system-driven acceptance records no
+  verdict (ADR-0034 decisions 12 to 14).
+- Signals: a Dependabot signal that a person closed and that later closes and reopens upstream is
+  not re-raised (ADR-0041).
+- Web UI: model endpoint prices are entered in micro-dollars; the agent edit form has no worker
+  pool assignment; requirement-link pickers cover pull requests and evidence reached through
+  linked tasks and interface versions from the first 20 applications; tracker sync, conflict
+  policy and resolve UI are not exercised end to end because e2e has no GitHub connection; the
+  dead-letter retry e2e seeds its eight-attempt history with one SQL insert (real backoff takes
+  hours). Parked review minors M-2, M-4, M-7 and M-8 are in the Task 6 report.

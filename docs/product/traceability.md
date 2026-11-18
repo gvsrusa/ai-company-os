@@ -3,7 +3,12 @@
 Status as of 2026-11-17 (branch `feat/m1-foundation`, after the PRD completion plan, Tasks 1–15).
 Updated 2026-11-18: RUN-012 moved from BLOCKED-EXTERNAL to DONE-WITH-LIMITS (completion phase 2,
 Task 1: private pools over HTTPS, ADR-0046). INT-001 moved from DONE-WITH-LIMITS to DONE
-(Task 2: encrypted tenant secret store, ADR-0047).
+(Task 2: encrypted tenant secret store, ADR-0047). Phase 2 also touched LIF-009 (Task 3, build
+tokens), RUN-009 (Task 4, review-aware routing) and WORK-003/OPS-004 (Task 5, scheduled tracker sync,
+recurring signals); Task 6 added administration pages and Task 7 Linux verification. Totals before
+phase 2: 85 DONE, 11 DONE-WITH-LIMITS, 3 BLOCKED-EXTERNAL; after: 86, 11, 2 (RUN-012 left
+BLOCKED-EXTERNAL for DONE-WITH-LIMITS; INT-001 left DONE-WITH-LIMITS for DONE; the earlier
+"85 / 12 / 2" line in this file and the completion report was a miscount).
 Each row covers one requirement row of `docs/product/PRD.md`. Every implementation and test file
 named here was located in the repository when this table was written; nothing is copied from a
 report without checking that the file exists.
@@ -30,10 +35,27 @@ report without checking that the file exists.
 
 | Status           | Rows   |
 | ---------------- | ------ |
-| DONE             | 85     |
-| DONE-WITH-LIMITS | 12     |
+| DONE             | 86     |
+| DONE-WITH-LIMITS | 11     |
 | BLOCKED-EXTERNAL | 2      |
 | **Total**        | **99** |
+
+## Phase 2 limits recorded without a status change
+
+- **Administration pages (Task 6):** model endpoint prices are entered in micro-dollars (the
+  dollar value is shown in help and the list; only the execution-policy cost budget is entered in
+  dollars). The agent edit form does not offer worker-pool assignment (`workerPoolId`; use the
+  API). Requirement-link pickers are limited: pull requests and evidence are those reached
+  through linked tasks; interface versions come from the project's first 20 applications; there
+  is no free-text id entry. Tracker sync, conflict policy and conflict resolution UI render only
+  for an existing link and are not exercised end to end (no GitHub connection in e2e; the link
+  attempt is a real API refusal). Evidence: `tests/e2e/admin-ui.spec.ts`,
+  `tests/e2e/a11y-keyboard.spec.ts`.
+- **Dead-letter redelivery (Task 6, ADR-0048):** owner/admin retry of a dead-lettered event;
+  `tests/migrations/event-redelivery.test.ts`, `tests/integration/integrations.api.test.ts`.
+- **Linux (Task 7):** unit, db and e2e suites pass on Linux arm64 and amd64 (emulated) through
+  `scripts/verify-linux.sh`; lint, format, typecheck, ops drills, audit and secret scan ran on the
+  host only. Windows is unverified. See `docs/runbooks/local-setup.md`.
 
 ## Organization and work (ORG, WORK)
 

@@ -1063,7 +1063,7 @@ describe('recurring signals (ADR-0041 amendment)', () => {
       .post(`/v1/signals/${first.id}/close`, { resolution: 'ok' }, ifm(first.version))
       .expect(200);
     const r = await post('test_failure', 409);
-    expect(r.body.detail).toMatch(/already names a alert signal/);
+    expect(r.body.detail).toMatch(/already names an alert signal/);
     // The same kind still recurs.
     expect(SignalIntake.parse((await post('alert', 201)).body).signal.previousSignalId).toBe(
       first.id,

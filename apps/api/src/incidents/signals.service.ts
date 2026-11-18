@@ -184,7 +184,7 @@ export class SignalsService {
     if (existing && existing.kind !== input.kind)
       throw new DomainError(
         'conflict',
-        `External id ${input.externalId} already names a ${existing.kind} signal from this sender; a ${input.kind} needs its own id.`,
+        `External id ${input.externalId} already names ${article(existing.kind)} ${existing.kind} signal from this sender; ${article(input.kind)} ${input.kind} needs its own id.`,
       );
     // The same alert while its signal is open is a duplicate. Once that signal was closed, the
     // alert reappearing open is a new signal linked to the prior one: a closed signal never
@@ -1028,3 +1028,8 @@ const toAttestation = (r: {
   attestedAt: r.attested_at.toISOString(),
   expiresAt: r.expires_at.toISOString(),
 });
+
+/** Indefinite article for a signal kind (incident, alert, vulnerability, test_failure). */
+function article(kind: string): string {
+  return /^[aeiou]/.test(kind) ? 'an' : 'a';
+}

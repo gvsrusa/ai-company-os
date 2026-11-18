@@ -106,6 +106,10 @@ change_records.task_id`): an untriaged signal is triaged first, and a signal clo
 - One external id names one alert of one kind: a delivery with the same sender and external id
   but another kind is refused with 409 (open or closed prior), never a 500; a recurrence refused
   by the guard (the prior changed meanwhile) is also a 409 to retry.
+- Accepted limitation (completion phase 2): a Dependabot signal that a person closed while the
+  alert stayed open, and that is later closed and reopened upstream, is not re-raised. The signal
+  never had `closed_upstream`, so the reopened alert stays a duplicate of it. Cost: one missed
+  recurrence until a person reopens the signal (or the alert is dismissed and raised again).
 
 ## Alternatives considered
 
