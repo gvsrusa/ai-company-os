@@ -424,4 +424,30 @@ secret scan run on the host only. **Windows is unverified.** Details:
   linked tasks and interface versions from the first 20 applications; tracker sync, conflict
   policy and resolve UI are not exercised end to end because e2e has no GitHub connection; the
   dead-letter retry e2e seeds its eight-attempt history with one SQL insert (real backoff takes
-  hours). Parked review minors M-2, M-4, M-7 and M-8 are in the Task 6 report.
+  hours). Parked Task 6 review minors: a second "Retry" click while a redelivery round is queued
+  gets a harmless 409 (the deliveries API does not expose queued rounds); blueprint apply is not
+  bound to the previewed plan digest (the API recomputes the plan and refuses conflicts); event
+  redelivery `requested_by` has no foreign key (RLS pins it to the current user).
+
+### Verification (clean clone, phase 2)
+
+Fresh `git clone` of commit `258614e` with `docker compose down -v`, so Postgres, Keycloak and
+Temporal started empty. `GITHUB_TOKEN`, `AICOS_DEMO_REPO=gvsrusa/aicos-demo-orders` and a local
+Ollama (`qwen3:4b`) were available, so the live GitHub, coding-loop and real-model suites ran.
+`pnpm verify` exited 0.
+
+| Step                                                                                   | Result                                           |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| Install (frozen lockfile), format, lint, package boundaries, build, typecheck          | pass                                             |
+| Unit tests                                                                             | 47 files, 919 passed                             |
+| Migrations, security, integration and contract tests (real PostgreSQL and Keycloak)    | 70 files, 748 passed, 6 skipped                  |
+| Browser acceptance with axe, incl. M3 and M4 real-model journeys and admin pages       | 13 passed (M4 journey 1.6 min)                   |
+| Persistence across a Postgres restart                                                  | pass                                             |
+| Database failure drill: API degrades to 503, then recovers without a restart           | pass                                             |
+| Backup and restore into a disposable database                                          | pass (backup 0.3 s, restore 0.9 s, verify 0.3 s) |
+| Dependency audit: production strict; full audit with one documented dev-only exception | no known vulnerabilities                         |
+| Secret scan (packed mirror, all history)                                               | 104 commits, no leaks                            |
+
+The 6 skipped tests are the "service unreachable" variants that run only when Ollama or GitHub is
+absent; their live counterparts ran. An earlier run at the same commit without Ollama running
+passed with 9 db and 2 e2e tests skipped; it is not counted as the verification.
