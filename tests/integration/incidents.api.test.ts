@@ -846,10 +846,21 @@ describe('Dependabot pagination (fix round 1)', () => {
       `SELECT external_id FROM signals WHERE repository_id = $1 AND status = 'open'`,
       [ids.repo],
     );
-    // Every alert on either page is open, including #1 (seen before) and #101 (page 2).
+    // Every alert on either page is open, including #1 (seen before), #101 (page 2) and #2,
+    // which was closed upstream earlier and reappeared: a new signal linked to the closed one.
     expect(open.rows.map((x) => Number(x.external_id)).sort((a, b) => a - b)).toEqual(
-      Array.from({ length: 101 }, (_, i) => i + 1).filter((n) => n !== 2),
+      Array.from({ length: 101 }, (_, i) => i + 1),
     );
+    const two = await db.su.query<{
+      status: string;
+      id: string;
+      previous_signal_id: string | null;
+    }>(
+      `SELECT id, status, previous_signal_id FROM signals WHERE repository_id = $1 AND external_id = '2' ORDER BY received_at`,
+      [ids.repo],
+    );
+    expect(two.rows.map((x) => x.status)).toEqual(['closed', 'open']);
+    expect(two.rows[1]!.previous_signal_id).toBe(two.rows[0]!.id);
   });
 
   it('a failed second page is recorded as partial and closes nothing', async () => {
@@ -972,5 +983,68 @@ describe('webhook rate limit per client IP (fix round 1)', () => {
     } finally {
       await limited.close();
     }
+  });
+});
+
+describe('recurring signals (ADR-0041 amendment)', () => {
+  it('an alert reappearing after its signal closed is a new signal linked to the prior one', async () => {
+    const post = (status: number) =>
+      dave
+        .post(
+          `/v1/companies/${p.company}/signals`,
+          { kind: 'alert', severity: 'medium', title: 'Queue lag', externalId: 'recur-1' },
+          h,
+        )
+        .expect(status);
+    const first = SignalIntake.parse((await post(201)).body).signal;
+    // While it is open, the same alert is a duplicate.
+    expect((await post(200)).body).toMatchObject({ status: 'duplicate', signal: { id: first.id } });
+    await dave
+      .post(`/v1/signals/${first.id}/close`, { resolution: 'Consumers scaled' }, ifm(first.version))
+      .expect(200);
+    const again = SignalIntake.parse((await post(201)).body);
+    expect(again.status).toBe('recorded');
+    expect(again.signal).toMatchObject({ status: 'open', previousSignalId: first.id });
+    expect(again.signal.id).not.toBe(first.id);
+    // The prior signal stays closed; the recurrence now deduplicates further deliveries.
+    expect((await signal(first.id)).signal).toMatchObject({
+      status: 'closed',
+      previousSignalId: null,
+    });
+    expect((await post(200)).body).toMatchObject({
+      status: 'duplicate',
+      signal: { id: again.signal.id },
+    });
+    const audit = await db.su.query(
+      `SELECT event_metadata->>'previousSignalId' AS prev FROM audit_events WHERE action = 'signal.recorded' AND resource_id = $1`,
+      [again.signal.id],
+    );
+    expect(audit.rows).toEqual([{ prev: first.id }]);
+    // Another tenant cannot see either.
+    await bob.get(`/v1/signals/${again.signal.id}`, bh).expect(404);
+  });
+
+  it('a signed delivery stamped before the close is a replay, not a recurrence', async () => {
+    const body = { kind: 'alert', severity: 'low', title: 'Cert expiring', externalId: 'wh-recur' };
+    const sentAt = Math.floor(Date.now() / 1000) - 2;
+    const first = await deliver(ids.source!, body, { ts: sentAt }).expect(202);
+    expect(first.body.status).toBe('recorded');
+    const d = await signal(first.body.signalId);
+    await dave
+      .post(`/v1/signals/${d.signal.id}/close`, { resolution: 'Renewed' }, ifm(d.signal.version))
+      .expect(200);
+    // The same delivery replayed inside the timestamp window: still the closed signal.
+    const replay = await deliver(ids.source!, body, { ts: sentAt }).expect(202);
+    expect(replay.body).toMatchObject({ status: 'duplicate', signalId: d.signal.id });
+    // A fresh delivery after the close: a new signal linked to the closed one.
+    const fresh = await deliver(ids.source!, body, {
+      ts: Math.floor(Date.now() / 1000) + 1,
+    }).expect(202);
+    expect(fresh.body.status).toBe('recorded');
+    expect((await signal(fresh.body.signalId)).signal).toMatchObject({
+      status: 'open',
+      origin: 'webhook',
+      previousSignalId: d.signal.id,
+    });
   });
 });

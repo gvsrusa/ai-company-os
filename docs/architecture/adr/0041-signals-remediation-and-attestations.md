@@ -79,6 +79,24 @@ change_records.task_id`): an untriaged signal is triaged first, and a signal clo
 - `/webhooks/signals` is rate limited per client IP (`SIGNAL_WEBHOOK_IP_LIMIT_PER_MIN`, default 600) before any lookup, like pool heartbeats (ADR-0035).
 - The service principal's `signals.ingest` grant is asserted once at startup.
 
+## Amendment: recurring signals (migration 0036)
+
+- A closed signal stays closed. When its alert reappears open — the same origin, webhook
+  source / repository / company, kind and external id, received after the prior signal was
+  closed — the delivery is recorded as a **new** signal whose `previous_signal_id` names the
+  prior one (`Signal.previousSignalId`, audited in `signal.recorded`). It is never silently
+  reopened, and it follows the normal threshold/task rules.
+- Deduplication compares against the latest occurrence of the alert: an open one is a duplicate.
+  The dedupe indexes cover first occurrences; `UNIQUE (tenant_id, previous_signal_id)` makes a
+  signal recur at most once, so concurrent deliveries record a recurrence once.
+- `signal_recurrence_guard` (insert trigger) checks the prior signal is closed, the same alert,
+  and closed no later than the new one's `received_at`; the link is immutable.
+- Signed webhooks compare the delivery's signed `X-AICOS-Timestamp` with the prior signal's
+  `closed_at`: a delivery stamped before the close (a retry or a replay inside the 5-minute
+  window) is a duplicate of the closed signal, not a recurrence.
+- Dependabot: an alert closed upstream (its signal closed by a complete read) that is open again
+  in a later read is recorded as a recurrence.
+
 ## Alternatives considered
 
 - Recording webhook signals inside a definer (like GitHub deliveries): rejected; it would also
@@ -97,7 +115,7 @@ change_records.task_id`): an untriaged signal is triaged first, and a signal clo
 
 ## Consequences
 
-- Closed signals never reopen; an alert reopened upstream after closing is not re-recorded under
-  the same external id.
+- Closed signals never reopen; an alert reopened upstream after closing is recorded as a new
+  signal linked to the closed one (amendment above).
 - The service principal can create tasks in any project of its tenant at the database level;
   the boundary is the code path (ADR-0036).

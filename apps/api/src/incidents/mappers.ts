@@ -36,6 +36,7 @@ export const toSignal = (s: SignalRow): In<typeof Signal> => ({
   closedBy: s.closed_by,
   resolution: s.resolution,
   closingChangeRecordId: s.closing_change_record_id,
+  previousSignalId: s.previous_signal_id,
   version: s.version,
 });
 

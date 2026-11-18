@@ -1556,6 +1556,8 @@ export interface SignalsTable {
   closed_by: Upd<string | null>;
   resolution: Upd<string | null>;
   closing_change_record_id: Upd<string | null>;
+  /** The closed signal this one is a recurrence of (0036); set at insert, immutable. */
+  previous_signal_id: ColumnType<string | null, string | null | undefined, never>;
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;

@@ -161,7 +161,7 @@ export class SignalsService {
     companyId: string,
     input: In<typeof SignalCreate>,
     origin: SignalOrigin,
-    refs: { sourceId?: string; repositoryId?: string } = {},
+    refs: { sourceId?: string; repositoryId?: string; sentAt?: Date } = {},
   ): Promise<In<typeof SignalIntake>> {
     await this.company(trx, companyId);
     if (input.applicationId) {
@@ -179,7 +179,16 @@ export class SignalsService {
     const existing = input.externalId
       ? await this.findDuplicate(trx, companyId, origin, input.externalId, refs)
       : undefined;
-    if (existing)
+    // The same alert while its signal is open is a duplicate. Once that signal was closed, the
+    // alert reappearing open is a new signal linked to the prior one: a closed signal never
+    // reopens silently (ADR-0041 amendment).
+    // A signed delivery stamped before the signal closed is a retry or replay of what was already
+    // recorded, not the alert reappearing.
+    if (
+      existing &&
+      (existing.status === 'open' ||
+        (refs.sentAt && existing.closed_at && refs.sentAt <= existing.closed_at))
+    )
       return { status: 'duplicate', signal: toSignal(existing), taskSkipped: 'duplicate' };
     const inserted = await trx
       .insertInto('signals')
@@ -197,6 +206,7 @@ export class SignalsService {
         details: input.details,
         url: input.url ?? null,
         reported_by: ctx.scope.userId,
+        previous_signal_id: existing?.id ?? null,
       })
       .onConflict((oc) => oc.doNothing())
       .returningAll()
@@ -220,6 +230,7 @@ export class SignalsService {
         origin,
         applicationId: inserted.application_id,
         externalId: inserted.external_id,
+        previousSignalId: inserted.previous_signal_id,
       },
       'SignalRecorded',
     );
@@ -243,7 +254,12 @@ export class SignalsService {
     else if (origin === 'github_dependabot')
       q = q.where('repository_id', '=', refs.repositoryId ?? '');
     else q = q.where('company_id', '=', companyId);
-    return q.executeTakeFirst();
+    // The latest occurrence of the alert (recurrences form a chain).
+    return q
+      .orderBy('received_at', 'desc')
+      .orderBy('created_at', 'desc')
+      .limit(1)
+      .executeTakeFirst();
   }
 
   /** Creates and links the remediation task when the signal qualifies. */
@@ -351,9 +367,8 @@ export class SignalsService {
         t.company_id,
         parsed.data,
         'webhook',
-        {
-          sourceId,
-        },
+        // The signed X-AICOS-Timestamp (verified above, within the tolerance).
+        { sourceId, sentAt: new Date(Number(headers.timestamp) * 1000) },
       ),
     );
   }

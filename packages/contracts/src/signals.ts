@@ -140,6 +140,8 @@ export const Signal = z
     closedBy: Uuid.nullable(),
     resolution: z.string().nullable(),
     closingChangeRecordId: Uuid.nullable(),
+    /** The closed signal this one is a recurrence of: the same alert reappeared open. */
+    previousSignalId: Uuid.nullable(),
     version: Version,
   })
   .strict()

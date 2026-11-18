@@ -189,6 +189,57 @@ describe('signals', () => {
   });
 });
 
+describe('signal recurrence (0036)', () => {
+  it('a recurrence names a closed signal of the same alert, once; it is set once', async () => {
+    const prior = await signal('alert', { external_id: 'rec-1' });
+    // While the prior signal is open, neither a recurrence nor a second first occurrence.
+    expect(await state(signal('alert', { external_id: 'rec-1', previous_signal_id: prior }))).toBe(
+      '23514',
+    );
+    expect(await state(signal('alert', { external_id: 'rec-1' }))).toBe('23505');
+    // Closed (and committed) by the person in context.
+    await db.su.query(
+      `BEGIN; SELECT set_config('app.user_id', '${a.userId}', true);
+       UPDATE signals SET status = 'closed', closed_at = now(), closed_by = '${a.userId}', resolution = 'ok'
+        WHERE id = '${prior}'; COMMIT;`,
+    );
+    // Another alert, kind or origin cannot claim it.
+    expect(await state(signal('alert', { external_id: 'rec-2', previous_signal_id: prior }))).toBe(
+      '23514',
+    );
+    expect(
+      await state(signal('test_failure', { external_id: 'rec-1', previous_signal_id: prior })),
+    ).toBe('23514');
+    const next = await signal('alert', { external_id: 'rec-1', previous_signal_id: prior });
+    // One recurrence per signal (concurrent deliveries record it once).
+    expect(await state(signal('alert', { external_id: 'rec-1', previous_signal_id: prior }))).toBe(
+      '23505',
+    );
+    // Set once: a signal keeps whom it recurs from.
+    expect(
+      await state(
+        as(a.userId, (c) =>
+          c.query(`UPDATE signals SET previous_signal_id = NULL WHERE id = $1`, [next]),
+        ),
+      ),
+    ).toBe('42501');
+    expect(
+      await state(
+        db.su.query(`UPDATE signals SET previous_signal_id = NULL WHERE id = $1`, [next]),
+      ),
+    ).toBe('23514');
+    // A signal that is not this company's (or does not exist) cannot be named.
+    expect(
+      await state(
+        signal('alert', {
+          external_id: 'rec-1',
+          previous_signal_id: '00000000-0000-4000-8000-000000000000',
+        }),
+      ),
+    ).toBe('23514');
+  });
+});
+
 describe('change records', () => {
   it('start as drafts and keep their plans', async () => {
     expect(
