@@ -174,7 +174,7 @@ export function createOutboxRelay(opts: RelayOptions) {
       try {
         secret = await resolveInTx(
           trx,
-          opts.keyring ?? null,
+          { db: opts.db, keyring: opts.keyring ?? null },
           sub.secret_ref,
           scope.tenantId,
           sub.company_id,

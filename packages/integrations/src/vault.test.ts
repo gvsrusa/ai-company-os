@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  DEV_ONLY_MASTER_KEY,
   masterKeyringFromEnv,
   openSecret,
   resolveTenantSecret,
@@ -29,6 +30,15 @@ describe('master keyring', () => {
     const r = ring('1=env:MK_ONE,3=env:MK_THREE', { MK_ONE: key(), MK_THREE: key() });
     expect(r.current).toBe(3);
     expect([...r.keys.keys()].sort()).toEqual([1, 3]);
+  });
+  it('refuses the published dev key unless NODE_ENV is development or test', () => {
+    const env = { SECRET_STORE_MASTER_KEY_REF: 'env:MK_DEV', MK_DEV: DEV_ONLY_MASTER_KEY };
+    for (const NODE_ENV of [undefined, '', 'production', 'staging'])
+      expect(() =>
+        masterKeyringFromEnv({ ...env, ...(NODE_ENV === undefined ? {} : { NODE_ENV }) }),
+      ).toThrow(/published DEV-ONLY key/);
+    for (const NODE_ENV of ['development', 'test'])
+      expect(masterKeyringFromEnv({ ...env, NODE_ENV })?.current).toBe(1);
   });
   it('rejects malformed configuration without echoing key material', () => {
     const v = key();

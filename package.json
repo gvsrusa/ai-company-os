@@ -16,6 +16,7 @@
     "test:db": "vitest run --project db",
     "test:e2e": "playwright test",
     "db:migrate": "tsx packages/database/bin/migrate.ts",
+    "secrets:rotate": "tsx apps/api/src/secrets/rotate-cli.ts",
     "infra:up": "docker compose -f infrastructure/compose/dev.yml up -d --wait",
     "infra:down": "docker compose -f infrastructure/compose/dev.yml down",
     "verify": "bash scripts/verify.sh"

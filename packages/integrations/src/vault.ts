@@ -51,6 +51,9 @@ export class SecretStoreNotConfigured extends SecretUnavailable {
   }
 }
 
+/** The DEV-ONLY master key published in .env.example; refused outside development and test. */
+export const DEV_ONLY_MASTER_KEY = 'ZGV2LW9ubHktc2VjcmV0LXN0b3JlLWtleS0wMTIzNDU=';
+
 const ENTRY = /^(?:([1-9][0-9]{0,5})=)?(env:[A-Z][A-Z0-9_]{2,63})$/;
 const BASE64 = /^[A-Za-z0-9+/]{43}=$/;
 
@@ -95,6 +98,12 @@ export function masterKeyringFromEnv(
     if (key?.length !== KEY_BYTES)
       throw new Error(
         `SECRET_STORE_MASTER_KEY_REF: ${m[2]} (version ${version}) must be 32 random bytes in base64`,
+      );
+    // An unset NODE_ENV counts as production: the published dev key must never protect real data.
+    const devOrTest = src.NODE_ENV === 'development' || src.NODE_ENV === 'test';
+    if (raw === DEV_ONLY_MASTER_KEY && !devOrTest)
+      throw new Error(
+        `SECRET_STORE_MASTER_KEY_REF: ${m[2]} (version ${version}) is the published DEV-ONLY key; generate a real key (openssl rand -base64 32)`,
       );
     keys.set(version, key);
   }

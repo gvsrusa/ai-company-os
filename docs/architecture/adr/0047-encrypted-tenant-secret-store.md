@@ -37,7 +37,8 @@ itself, encrypted at rest.
    base64. **Unset means the store is off**: setting a value answers `503 not_ready`, storing a
    `vault:` reference answers `503 not_ready`, and resolving one fails with "the secret store is
    not configured". There is no plaintext fallback. Configuration errors name the variable, never
-   a value.
+   a value. The DEV-ONLY key published in `.env.example` is refused unless `NODE_ENV` is
+   `development` or `test` (an unset `NODE_ENV` counts as production).
 5. **Write-only API** (`integration.manage`: owner and admin; members get 403; another tenant or
    company 404):
    - `PUT /v1/companies/:companyId/secrets/:name {value}` creates (no `If-Match`, 201) or
@@ -52,7 +53,10 @@ itself, encrypted at rest.
    - Each change writes audit and outbox events naming company, name and version only.
 6. **Versions** advance by exactly one with a new value or a revocation; the application seals the
    value under the version it will have, and a trigger rejects any other step. Recording a use
-   (`last_used_at`, throttled to once a minute) and re-wrapping never change the version.
+   (`last_used_at`, throttled to once a minute) and re-wrapping never change the version. The use
+   is recorded in its own short transaction with the caller's RLS context and
+   `FOR UPDATE SKIP LOCKED`, never in the caller's transaction: that transaction usually goes on
+   to an outbound call, and a row lock held across it would block other uses and revocation.
 7. **Resolution just in time, through the caller's RLS context.** `resolveTenantSecret(ref,
 tenantId, {companyId, vault})` in `packages/integrations` reads the ciphertext through a
    `VaultAccess` bound to one transaction, checks tenant, company and name, and decrypts in the
@@ -69,15 +73,23 @@ tenantId, {companyId, vault})` in `packages/integrations` reads the ciphertext t
    own environment (ADR-0046); the platform worker fails a pool run whose model endpoint or
    repository credential is a `vault:` reference with a clear `SecretUnavailable`, and the pool
    contract accepts only `env:` references.
-9. **Master-key rotation is an operator action on the management port only:**
-   `POST /v1/admin/secret-store/rotate` on the API's `MGMT_PORT` listener (bound to 127.0.0.1,
-   never the public API). The operator adds the new key (`1=env:OLD,2=env:NEW`) to the API and the
-   worker, restarts them, and calls the endpoint: every active secret's data key is unwrapped and
-   re-wrapped with the current key; value ciphertext is never read or changed. Two flag-gated
-   definer functions (`secret-store-rotate`) do the cross-tenant work: one lists ids, versions and
-   wrapped data keys only; the other stores a re-wrapped key only for the same secret version still
-   wrapped with the old key and only to a newer key version. The run is idempotent; a secret
-   replaced meanwhile is skipped. When it reports `failed: 0`, the old key can be removed.
+9. **Master-key rotation is an operator CLI only: `pnpm secrets:rotate`**
+   (`apps/api/src/secrets/rotate-cli.ts`). It connects with `DATABASE_OWNER_URL` as `aicos_owner`,
+   the trust level of migrations, and never runs through the API or its management port
+   (corrected in review: a first version exposed it on the management port with definers
+   executable by `app_runtime`, which gave every tenant's API process a cross-tenant read of
+   wrapped keys and an irreversible overwrite; migration 0032 revokes that).
+   - Procedure: add the next key version (`1=env:OLD,2=env:NEW`; versions advance by one) to the
+     API's and the worker's environment and restart them, so new values are wrapped with the new
+     key; run the CLI with the same setting; re-run it until it reports `remaining 0`; only then
+     remove the old key from the configuration.
+   - Every active secret wrapped with the previous key is unwrapped and re-wrapped with the
+     current one; value ciphertext is never read or changed. Owner-only definer functions
+     (`secret-store-rotate`) do the cross-tenant work: one lists ids, versions and wrapped data
+     keys only; one stores a re-wrapped key only for the same secret version still wrapped with
+     `p_from` and only to `p_from + 1`; one counts the secrets still below the current version.
+   - The run is idempotent; a secret replaced meanwhile is skipped; a key it cannot open is
+     reported as failed (exit code 2) and left unchanged.
 
 ## Alternatives considered
 
@@ -92,21 +104,22 @@ tenantId, {companyId, vault})` in `packages/integrations` reads the ciphertext t
 
 - The API and platform worker hold the master keys in memory; a compromise of either process
   exposes the store, as it already exposed `env:` credentials.
-- The rotation definers are executable by `app_runtime`; they reveal only wrapped data keys and
-  can only move a key forward. A caller with `app_runtime` SQL access could write a garbage wrapped
-  key (denial of service for that secret), not read a value.
-- Rotation happens in the API process that receives the call; a very large store is rotated in
-  one request, in batches of 200.
+- Rotation needs the owner connection and both keys in one operator shell; it is not audited per
+  tenant (it changes no tenant-visible state) and prints only counts and secret ids.
+- `last_used_at` is approximate: throttled to once a minute and skipped while the row is locked.
 
 ## Verification
 
 - `packages/integrations/src/vault.test.ts`: keyring parsing without echoing keys; round trip;
-  tampering, row, company, tenant, name and version swaps and wrong keys fail closed; rotation.
+  tampering, row, company, tenant, name and version swaps and wrong keys fail closed; rotation;
+  the published dev key refused outside development and test.
 - `tests/migrations/tenant-secrets.test.ts`: RLS for members, suspended members and other
   tenants; run-bound worker decrypts only its run company's secrets and can only record use;
-  version, delete and re-wrap guards; definer outputs; `vault:` reference constraints.
+  version, delete and re-wrap guards; definers owner-only (42501 for `app_runtime`), their
+  outputs and one-step bound; `vault:` reference constraints.
 - `tests/integration/secrets.api.test.ts`: write-only API with 403/404/412/428; `vault:` accepted
   only for active secrets of the same company; just-in-time use by connection verify, signal
-  webhook, outbox relay and a real worker run; tampering; revocation; rotation on the management
-  port; store off; and a scan proving no value appears in any response, problem, log line, event
+  webhook, outbox relay and a real worker run; tampering; revocation; a revocation and a second
+  use not blocked by an in-flight use; rotation by the CLI (refusals, idempotent re-run,
+  `remaining 0`) and not on the API or management port; store off; and a scan proving no value appears in any response, problem, log line, event
   delivery or stored column of any table.

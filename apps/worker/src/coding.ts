@@ -7,10 +7,9 @@ import {
   ProviderError,
   redact,
   SecretUnavailable,
-  type MasterKeyring,
   type RepositoryService,
 } from '@aicos/integrations';
-import { resolveInTx } from './vault.js';
+import { resolveInTx, type WorkerSecrets } from './vault.js';
 import type { WorkEnvelope } from '@aicos/agent-runtime';
 import type { DB, RunEventType } from '@aicos/database';
 import { runInSandbox } from './sandbox.js';
@@ -34,8 +33,8 @@ export interface CodingTarget {
   credentialRef: string;
   tenantId: string;
   companyId: string;
-  /** The secret store's keyring, for a vault: credential (ADR-0047); null: refused. */
-  keyring: MasterKeyring | null;
+  /** The secret store, for a vault: credential (ADR-0047); a null keyring refuses it. */
+  secrets: WorkerSecrets;
 }
 
 /** Resolves the run's repository; it must be verified against GitHub through an active connection. */
@@ -43,7 +42,7 @@ export async function codingTarget(
   trx: Trx,
   repositoryId: string | null,
   run: { authz_ctx: { connectionIds?: string[] } },
-  keyring: MasterKeyring | null = null,
+  secrets: WorkerSecrets,
 ): Promise<CodingTarget | null> {
   if (!repositoryId) return null;
   const r = await trx
@@ -86,7 +85,7 @@ export async function codingTarget(
     credentialRef: r.credential_ref,
     tenantId: r.tenant_id,
     companyId: r.company_id,
-    keyring,
+    secrets,
   };
 }
 
@@ -105,7 +104,7 @@ export async function repoService(
   try {
     const token = await resolveInTx(
       trx,
-      target.keyring,
+      target.secrets,
       target.credentialRef,
       target.tenantId,
       target.companyId,

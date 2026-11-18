@@ -1,11 +1,8 @@
 import type { Kysely, Transaction } from 'kysely';
-import type { Logger } from 'pino';
-import { sql } from 'kysely';
 import { DomainError } from '@aicos/domain';
 import {
   resolveTenantSecret,
   SecretStoreNotConfigured,
-  rewrapSecret,
   SecretUnavailable,
   tenantMayUse,
   tenantSecretPrefix,
@@ -41,11 +38,18 @@ export interface SecretUse {
   at: SecretAt;
 }
 
-/** Vault access through one transaction's RLS context (ADR-0047). */
-export const vaultAccess = (trx: Trx, keyring: MasterKeyring | null): VaultAccess => ({
+/**
+ * Vault access through one transaction's RLS context (ADR-0047). The use is recorded in a
+ * separate short transaction, so no secret row lock is held across the caller's outbound call.
+ */
+export const vaultAccess = (
+  db: Kysely<DB>,
+  trx: Trx,
+  keyring: MasterKeyring | null,
+): VaultAccess => ({
   keyring,
   read: (companyId, name) => readTenantSecret(trx, companyId, name),
-  touched: (rec) => touchTenantSecret(trx, rec.companyId, rec.name),
+  touched: (rec) => touchTenantSecret(db, trx, rec.companyId, rec.name),
 });
 
 /**
@@ -65,7 +69,7 @@ export class SecretStore {
     const run = (trx: Trx) =>
       resolveTenantSecret(ref, use.tenantId, {
         companyId: use.companyId,
-        vault: vaultAccess(trx, this.keyring),
+        vault: vaultAccess(this.db, trx, this.keyring),
       });
     const at = use.at;
     if ('scope' in at) return withTenantTx(this.db, at.scope, run);
@@ -150,77 +154,4 @@ export function credentialProblem(
       ? `The connection's credential (${ref}) is not available to ${where}.`
       : `The connection's credential (${ref}) is not permitted for this organization.`,
   );
-}
-
-/**
- * Master-key rotation (operator, management port only): re-wraps every active secret's data
- * key that is wrapped with an older master key to the current one. Value ciphertext is never
- * read or changed. Safe to re-run: a secret replaced meanwhile is already current (skipped);
- * a data key this process cannot open is counted as failed and left as it is.
- */
-export async function rotateMasterKey(
-  db: Kysely<DB>,
-  keyring: MasterKeyring,
-  log: Logger,
-): Promise<{ keyVersion: number; rewrapped: number; skipped: number; failed: number }> {
-  let rewrapped = 0;
-  let skipped = 0;
-  let failed = 0;
-  let after: string | null = null;
-  for (;;) {
-    const batch: { rows: RewrapRow[] } = await sql<RewrapRow>`
-      SELECT * FROM auth.secret_store_rewrap_batch(${keyring.current}::integer, ${after}::uuid, 200)`.execute(
-      db,
-    );
-    if (!batch.rows.length) break;
-    for (const r of batch.rows) {
-      after = r.id;
-      const binding = {
-        tenantId: r.tenant_id,
-        companyId: r.company_id,
-        name: r.name,
-        version: r.version,
-      };
-      let w: ReturnType<typeof rewrapSecret>;
-      try {
-        // Only the data key is opened; the value ciphertext is not needed to re-wrap it.
-        w = rewrapSecret(keyring, binding, {
-          valueCt: Buffer.alloc(0),
-          dataKeyCt: r.data_key_ct,
-          keyVersion: r.key_version,
-        });
-      } catch (e) {
-        if (!(e instanceof SecretUnavailable)) throw e;
-        failed++;
-        log.error(
-          { secretId: r.id, keyVersion: r.key_version, reason: e.message },
-          'secret data key could not be re-wrapped',
-        );
-        continue;
-      }
-      if (!w) continue;
-      const done = await sql<{ ok: boolean }>`
-        SELECT auth.secret_store_rewrap(${r.id}::uuid, ${r.version}::integer,
-          ${r.key_version}::integer, ${w.keyVersion}::integer, ${w.dataKeyCt}::bytea) AS ok`.execute(
-        db,
-      );
-      if (done.rows[0]?.ok) rewrapped++;
-      else skipped++;
-    }
-  }
-  log.info(
-    { keyVersion: keyring.current, rewrapped, skipped, failed },
-    'secret store master key rotation finished',
-  );
-  return { keyVersion: keyring.current, rewrapped, skipped, failed };
-}
-
-interface RewrapRow {
-  id: string;
-  tenant_id: string;
-  company_id: string;
-  name: string;
-  version: number;
-  data_key_ct: Buffer;
-  key_version: number;
 }

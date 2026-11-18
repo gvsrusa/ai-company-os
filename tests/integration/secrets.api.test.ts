@@ -1,4 +1,7 @@
+import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
+import pg from 'pg';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Writable } from 'node:stream';
@@ -19,7 +22,7 @@ import {
   verifyEventSignature,
   type MasterKeyring,
 } from '@aicos/integrations';
-import { createDb, type DB } from '@aicos/database';
+import { createDb, withTenantTx, type DB } from '@aicos/database';
 import { createOutboxRelay } from '../../apps/worker/src/relay.js';
 import { createMgmtServer } from '../../apps/api/src/health/mgmt-server.js';
 import { SecretStore } from '../../apps/api/src/secrets/secret-store.js';
@@ -32,8 +35,8 @@ import { ScriptedModel, startTestWorker, waitForRun, type TestWorker } from '../
  * INT-001 (ADR-0047): the encrypted tenant secret store. Write-only API with owner/admin
  * authorization and tenant/company isolation; vault: references resolved just in time by the
  * API (connection verify, signal webhook), the outbox relay (event signing) and the run-bound
- * worker (model endpoint key); revocation tombstones; tampering fails closed; master-key
- * rotation on the management port only; a switched-off store refuses vault: clearly; and the
+ * worker (model endpoint key); revocation tombstones; tampering fails closed; an in-flight use
+ * holds no lock; master-key rotation by the operator CLI only; a switched-off store refuses vault: clearly; and the
  * plaintext never reaches a response, problem, log line, audit or outbox event, or any stored
  * column of any table.
  *
@@ -59,7 +62,6 @@ const ring = (spec: string) =>
     TEST_VAULT_K2: K2,
   }) as MasterKeyring;
 const RING_V1 = ring('env:TEST_VAULT_K1');
-const RING_V1_V2 = ring('1=env:TEST_VAULT_K1,2=env:TEST_VAULT_K2');
 const ONLY_V2 = ring('2=env:TEST_VAULT_K2');
 
 let db: TestDatabase;
@@ -80,6 +82,7 @@ let bh: Record<string, string>;
 let aliceId: string;
 const ids: Record<string, string> = {};
 const taskQueue = `secrets-${randomUUID()}`;
+const execFileP = promisify(execFile);
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 
 /** Everything the API, management port and loggers ever answered or wrote. */
@@ -441,7 +444,8 @@ describe('vault: references', () => {
     const c = await verify(ids.connection!);
     expect(c.status).toBe('active');
     expect(rest.auth.slice(before)).toContain(`Bearer ${PLAIN.rest}`);
-    expect((await secretRow('REST_TOKEN')).last_used_at).not.toBeNull();
+    // Recorded in its own short transaction right after the read.
+    await expect.poll(async () => (await secretRow('REST_TOKEN')).last_used_at).not.toBeNull();
     const l = await list();
     expect(l.items.find((s) => s.name === 'REST_TOKEN')!.lastUsedAt).not.toBeNull();
     // Signal webhook: the HMAC is checked with the decrypted secret.
@@ -593,38 +597,93 @@ describe('integrity', () => {
     expect(rest.auth.slice(before)).toContain(`Bearer ${PLAIN.restV2}`);
   });
 
-  it('re-wraps data keys to a new master key on the management port only', async () => {
-    // Not on the public API.
+  it('an in-flight use holds no lock: revocation and other uses proceed', async () => {
+    expect((await put(alice, 'INFLIGHT_ONE', PLAIN.probe)).status).toBe(201);
+    const use = { tenantId: p.tenant, companyId: p.company };
+    const store = new SecretStore(api.deps.db, RING_V1);
+    await withTenantTx(api.deps.db, { userId: aliceId, tenantId: p.tenant }, async (trx) => {
+      // Resolved in a transaction that stays open, as it does across an outbound call.
+      expect(await store.resolve('vault:INFLIGHT_ONE', { ...use, at: trx })).toBe(PLAIN.probe);
+      // A second use and a revocation do not wait for it.
+      expect(
+        await store.resolve('vault:INFLIGHT_ONE', {
+          ...use,
+          at: { scope: { userId: aliceId, tenantId: p.tenant } },
+        }),
+      ).toBe(PLAIN.probe);
+      const r = await rec(alice.delete(`${secretsPath()}/INFLIGHT_ONE`, ifm(1)).timeout(5000));
+      expect(r.status).toBe(200);
+      expect(r.body.status).toBe('revoked');
+    });
+    await expect.poll(async () => (await secretRow('INFLIGHT_ONE')).last_used_at).not.toBeNull();
+  });
+
+  it('re-wraps data keys with the operator CLI only (aicos_owner), idempotently', async () => {
+    // Neither the public API nor the management port rotates.
     expect((await rec(alice.post('/v1/admin/secret-store/rotate', {}, h))).status).toBe(404);
-    const mgmt = async (keyring: MasterKeyring | null, method = 'POST') => {
-      const s = createMgmtServer(api.deps.db, { secretStore: { keyring, log: capture() } });
-      const url = await listen(s);
+    const s = createMgmtServer(api.deps.db);
+    const url = await listen(s);
+    try {
+      const r = await fetch(`${url}/v1/admin/secret-store/rotate`, { method: 'POST' });
+      expect(r.status).toBe(405);
+    } finally {
+      await new Promise((r) => s.close(r));
+    }
+    // The API role cannot reach the rotation functions.
+    const asApi = new pg.Client({ connectionString: db.runtimeUrl });
+    await asApi.connect();
+    try {
+      await expect(
+        asApi.query(`SELECT * FROM auth.secret_store_rewrap_batch(2, NULL, 10)`),
+      ).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await asApi.end();
+    }
+    const cli = async (env: Record<string, string>) => {
       try {
-        const r = await fetch(`${url}/v1/admin/secret-store/rotate`, { method });
-        const text = await r.text();
-        sinks.responses.push(text);
-        return { status: r.status, body: text ? JSON.parse(text) : null };
-      } finally {
-        await new Promise((r) => s.close(r));
+        const r = await execFileP('node_modules/.bin/tsx', ['apps/api/src/secrets/rotate-cli.ts'], {
+          env: { PATH: process.env.PATH ?? '', NODE_ENV: 'test', ...env },
+        });
+        sinks.logs.push(r.stdout, r.stderr);
+        return { code: 0, out: r.stdout + r.stderr };
+      } catch (e) {
+        const x = e as { code?: number; stdout?: string; stderr?: string };
+        sinks.logs.push(x.stdout ?? '', x.stderr ?? '');
+        return { code: x.code ?? -1, out: `${x.stdout ?? ''}${x.stderr ?? ''}` };
       }
     };
-    expect((await mgmt(null)).status).toBe(503);
-    expect((await mgmt(RING_V1_V2, 'GET')).status).toBe(404);
+    const keys = { TEST_VAULT_K1: K1, TEST_VAULT_K2: K2 };
+    const both = '1=env:TEST_VAULT_K1,2=env:TEST_VAULT_K2';
+    // Refuses to run without the owner connection or without the previous key.
+    expect((await cli({ SECRET_STORE_MASTER_KEY_REF: both, ...keys })).out).toMatch(
+      /DATABASE_OWNER_URL is required/,
+    );
+    expect(
+      (
+        await cli({
+          DATABASE_OWNER_URL: db.ownerUrl,
+          SECRET_STORE_MASTER_KEY_REF: '2=env:TEST_VAULT_K2',
+          ...keys,
+        })
+      ).out,
+    ).toMatch(/must also list the previous key/);
     const active = await db.su.query(
       `SELECT count(*)::int AS n FROM tenant_secrets WHERE status = 'active'`,
     );
-    const first = await mgmt(RING_V1_V2);
-    expect(first).toMatchObject({
-      status: 200,
-      body: { status: 'rotated', keyVersion: 2, failed: 0 },
-    });
-    expect(first.body.rewrapped).toBe(active.rows[0].n);
+    const env = { DATABASE_OWNER_URL: db.ownerUrl, SECRET_STORE_MASTER_KEY_REF: both, ...keys };
+    const first = await cli(env);
+    expect(first.code).toBe(0);
+    expect(first.out).toContain(
+      `rotated to master key 2: rewrapped ${active.rows[0].n}, skipped 0, failed 0, remaining 0`,
+    );
     const versions = await db.su.query(
       `SELECT DISTINCT key_version FROM tenant_secrets WHERE status = 'active'`,
     );
     expect(versions.rows).toEqual([{ key_version: 2 }]);
     // Idempotent: nothing left to re-wrap.
-    expect((await mgmt(RING_V1_V2)).body).toMatchObject({ rewrapped: 0, skipped: 0 });
+    expect((await cli(env)).out).toContain(
+      'rotated to master key 2: rewrapped 0, skipped 0, failed 0, remaining 0',
+    );
     // Only the new key is needed now; the old one alone no longer opens anything.
     const use = {
       tenantId: p.tenant,

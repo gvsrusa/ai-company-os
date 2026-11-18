@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import type pg from 'pg';
+import pg from 'pg';
 import { sql, type Kysely } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, withRunTx, type DB } from '@aicos/database';
@@ -23,8 +23,8 @@ import {
  * 0031_tenant_secrets (INT-001, ADR-0047): ciphertext-only rows under ENABLE+FORCE RLS; members
  * see their tenant's secrets only; the run-bound worker reads (and decrypts) only secrets of its
  * run's company and may only record their use; versions advance exactly with a new value or a
- * revocation; rows are never deleted; the rotation definers expose only wrapped data keys and
- * only move a secret to a newer master key; secret reference columns accept vault: references.
+ * revocation; rows are never deleted; the rotation definers are owner-only, expose only wrapped
+ * data keys and move a secret exactly one master key forward; secret reference columns accept vault: references.
  */
 let db: TestDatabase;
 let wdb: Kysely<DB>;
@@ -172,30 +172,38 @@ describe('tenant_secrets RLS', () => {
       withRunTx(wdb, { tenantId: s.tenantId, runId }, fn);
     await expect(
       asRun(a, runs.a1!, (trx) =>
-        resolveInTx(trx, ring, 'vault:GITHUB_TOKEN', a.tenantId, a.companyId),
+        resolveInTx(trx, { db: wdb, keyring: ring }, 'vault:GITHUB_TOKEN', a.tenantId, a.companyId),
       ),
     ).resolves.toBe('value-a1');
     // Another company of the same tenant and another tenant's company are invisible.
     await expect(
-      asRun(a, runs.a1!, (trx) => resolveInTx(trx, ring, 'vault:GITHUB_TOKEN', a.tenantId, a2)),
+      asRun(a, runs.a1!, (trx) =>
+        resolveInTx(trx, { db: wdb, keyring: ring }, 'vault:GITHUB_TOKEN', a.tenantId, a2),
+      ),
     ).rejects.toThrow(/does not exist in this company/);
     await expect(
       asRun(a, runs.a1!, (trx) =>
-        resolveInTx(trx, ring, 'vault:GITHUB_TOKEN', b.tenantId, b.companyId),
+        resolveInTx(trx, { db: wdb, keyring: ring }, 'vault:GITHUB_TOKEN', b.tenantId, b.companyId),
       ),
     ).rejects.toThrow(/does not exist in this company/);
     // A run of tenant b claiming tenant a's context sees nothing.
     await expect(
       asRun(a, runs.b!, (trx) =>
-        resolveInTx(trx, ring, 'vault:GITHUB_TOKEN', a.tenantId, a.companyId),
+        resolveInTx(trx, { db: wdb, keyring: ring }, 'vault:GITHUB_TOKEN', a.tenantId, a.companyId),
       ),
     ).rejects.toThrow(/does not exist/);
     // The use was recorded; the worker may change nothing else.
-    const used = await db.su.query(
-      `SELECT last_used_at FROM tenant_secrets WHERE company_id = $1`,
-      [a.companyId],
-    );
-    expect(used.rows[0].last_used_at).not.toBeNull();
+    // (recorded in its own short transaction, after the read)
+    await expect
+      .poll(
+        async () =>
+          (
+            await db.su.query(`SELECT last_used_at FROM tenant_secrets WHERE company_id = $1`, [
+              a.companyId,
+            ])
+          ).rows[0].last_used_at,
+      )
+      .not.toBeNull();
     const asWorker = (text: string) =>
       asRun(a, runs.a1!, async (trx) => {
         await sql.raw(text).execute(trx);
@@ -222,7 +230,7 @@ describe('tenant_secrets RLS', () => {
     );
     await expect(
       withRunTx(wdb, { tenantId: a.tenantId, runId: runs.a1! }, (trx) =>
-        resolveInTx(trx, ring, 'vault:REVOKED_ONE', a.tenantId, a.companyId),
+        resolveInTx(trx, { db: wdb, keyring: ring }, 'vault:REVOKED_ONE', a.tenantId, a.companyId),
       ),
     ).rejects.toBeInstanceOf(SecretRevoked);
   });
@@ -300,43 +308,46 @@ describe('tenant_secrets constraints', () => {
     ).toBe('23503');
   });
 
-  it('rotation definers expose only wrapped data keys and only move upwards', async () => {
-    const rows = await asRuntime(
-      db.runtimeUrl,
-      {},
-      async (c) =>
-        (await c.query(`SELECT * FROM auth.secret_store_rewrap_batch(2, NULL, 500)`)).rows,
-    );
-    expect(rows.length).toBeGreaterThanOrEqual(4);
-    expect(Object.keys(rows[0]!).sort()).toEqual(
-      ['company_id', 'data_key_ct', 'id', 'key_version', 'name', 'tenant_id', 'version'].sort(),
-    );
-    // Nothing at or above the current version.
-    expect(
-      await asRuntime(
-        db.runtimeUrl,
-        {},
-        async (c) =>
-          (await c.query(`SELECT * FROM auth.secret_store_rewrap_batch(1, NULL, 500)`)).rows,
-      ),
-    ).toEqual([]);
-    const r = rows[0] as { id: string; version: number; key_version: number; data_key_ct: Buffer };
-    const call = (from: number, to: number, version = r.version) =>
-      asRuntime(
-        db.runtimeUrl,
-        {},
-        async (c) =>
-          (
-            await c.query<{ ok: boolean }>(
-              `SELECT auth.secret_store_rewrap($1, $2, $3, $4, $5) AS ok`,
-              [r.id, version, from, to, randomBytes(60)],
-            )
-          ).rows[0]!.ok,
+  it('rotation definers are owner-only, expose only wrapped data keys and move one version up', async () => {
+    // The API role cannot call them at all (rotation is the operator CLI, as aicos_owner).
+    for (const q of [
+      `SELECT * FROM auth.secret_store_rewrap_batch(2, NULL, 500)`,
+      `SELECT auth.secret_store_rewrap(gen_random_uuid(), 1, 1, 2, '\\x00')`,
+      `SELECT auth.secret_store_pending(2)`,
+    ])
+      expect(await asRuntime(db.runtimeUrl, {}, (c) => sqlState(c.query(q)))).toBe('42501');
+    const owner = new pg.Client({ connectionString: db.ownerUrl });
+    await owner.connect();
+    try {
+      const rows = (await owner.query(`SELECT * FROM auth.secret_store_rewrap_batch(2, NULL, 500)`))
+        .rows;
+      expect(rows.length).toBeGreaterThanOrEqual(4);
+      expect(Object.keys(rows[0]!).sort()).toEqual(
+        ['company_id', 'data_key_ct', 'id', 'key_version', 'name', 'tenant_id', 'version'].sort(),
       );
-    expect(await call(1, 1)).toBe(false);
-    expect(await call(2, 1)).toBe(false);
-    expect(await call(1, 2, r.version + 5)).toBe(false); // the secret changed meanwhile
-    expect(await call(3, 4)).toBe(false); // not wrapped with that key
+      // Nothing at or above the current version.
+      expect(
+        (await owner.query(`SELECT * FROM auth.secret_store_rewrap_batch(1, NULL, 500)`)).rows,
+      ).toEqual([]);
+      const pending = async () =>
+        Number((await owner.query(`SELECT auth.secret_store_pending(2) AS n`)).rows[0].n);
+      expect(await pending()).toBe(rows.length);
+      const r = rows[0] as { id: string; version: number; key_version: number };
+      const call = async (from: number, to: number, version = r.version) =>
+        (
+          await owner.query<{ ok: boolean }>(
+            `SELECT auth.secret_store_rewrap($1, $2, $3, $4, $5) AS ok`,
+            [r.id, version, from, to, randomBytes(60)],
+          )
+        ).rows[0]!.ok;
+      expect(await call(1, 1)).toBe(false);
+      expect(await call(2, 1)).toBe(false);
+      expect(await call(1, 3)).toBe(false); // only one version forward
+      expect(await call(1, 2, r.version + 5)).toBe(false); // the secret changed meanwhile
+      expect(await call(3, 4)).toBe(false); // not wrapped with that key
+    } finally {
+      await owner.end();
+    }
   });
 
   it('secret reference columns accept vault: and env: references only', async () => {

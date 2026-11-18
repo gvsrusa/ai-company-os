@@ -17,9 +17,8 @@ import {
   SecretUnavailable,
   type HttpConnectionConfig,
   type HttpMethod,
-  type MasterKeyring,
 } from '@aicos/integrations';
-import { resolveInTx } from './vault.js';
+import { resolveInTx, type WorkerSecrets } from './vault.js';
 import { ToolInputError } from './coding.js';
 import { recordApprovalRequest } from './approvals.js';
 
@@ -119,11 +118,11 @@ async function secretFor(
   trx: Trx,
   c: Conn,
   tenantId: string,
-  keyring: MasterKeyring | null,
+  secrets: WorkerSecrets,
 ): Promise<string | null> {
   if (!c.credential_ref) return null;
   try {
-    return await resolveInTx(trx, keyring, c.credential_ref, tenantId, c.company_id);
+    return await resolveInTx(trx, secrets, c.credential_ref, tenantId, c.company_id);
   } catch (e) {
     if (e instanceof SecretUnavailable)
       throw new ToolInputError(`the connection credential is not available: ${e.message}`);
@@ -155,8 +154,8 @@ export async function runIntegrationTool(
   tool: IntegrationTool,
   args: Record<string, unknown>,
   loopbackFlag: boolean,
-  /** The secret store's keyring (ADR-0047); null: vault: credentials are refused. */
-  keyring: MasterKeyring | null,
+  /** The secret store (ADR-0047); a null keyring refuses vault: credentials. */
+  secrets: WorkerSecrets,
 ): Promise<{ data: unknown; event: Record<string, unknown> }> {
   const c = tool.connection;
   if (c.status !== 'active') throw new ToolInputError(`the connection ${c.alias} is ${c.status}`);
@@ -217,7 +216,7 @@ export async function runIntegrationTool(
         event: { approvalRequestId: row.id, targetDigest: row.digest, connectionId: c.id },
       };
     }
-    const token = await secretFor(trx, c, env.tenantId, keyring);
+    const token = await secretFor(trx, c, env.tenantId, secrets);
     try {
       const r = await scopedHttpRequest({ config, call, token, policy });
       return {
@@ -262,7 +261,7 @@ export async function runIntegrationTool(
       event: { approvalRequestId: row.id, targetDigest: row.digest, connectionId: c.id },
     };
   }
-  const token = await secretFor(trx, c, env.tenantId, keyring);
+  const token = await secretFor(trx, c, env.tenantId, secrets);
   try {
     const client = new McpClient(String(c.config.endpointUrl), token, policy);
     await client.connect();

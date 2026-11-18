@@ -314,7 +314,7 @@ async function adapterFor(
     const credential = e?.credential_ref
       ? await resolveInTx(
           trx,
-          deps.secretKeyring ?? null,
+          { db: deps.db, keyring: deps.secretKeyring ?? null },
           e.credential_ref,
           env.tenantId,
           companyId,
@@ -395,7 +395,11 @@ export function createActivities(deps: Deps) {
         const coding =
           run.effective_tools.some((t) => WORKSPACE_TOOLS.includes(t)) &&
           task.repository_id !== null;
-        if (coding) await codingTarget(trx, task.repository_id, run, deps.secretKeyring ?? null); // fails the run early if not verified
+        if (coding)
+          await codingTarget(trx, task.repository_id, run, {
+            db: deps.db,
+            keyring: deps.secretKeyring ?? null,
+          }); // fails the run early if not verified
         const pool = await poolOf(trx, deps, run);
         // On a pool the adapter is the pool's; it is recorded when its first step completes.
         const adapterId = pool
@@ -695,12 +699,10 @@ export function createActivities(deps: Deps) {
               .select('repository_id')
               .where('id', '=', run.task_id)
               .executeTakeFirstOrThrow();
-            const target = await codingTarget(
-              trx,
-              task.repository_id,
-              run,
-              deps.secretKeyring ?? null,
-            );
+            const target = await codingTarget(trx, task.repository_id, run, {
+              db: deps.db,
+              keyring: deps.secretKeyring ?? null,
+            });
             if (!target) throw new ToolInputError('this task has no repository');
             return {
               allowed: true,
@@ -713,12 +715,10 @@ export function createActivities(deps: Deps) {
               .select('repository_id')
               .where('id', '=', run.task_id)
               .executeTakeFirstOrThrow();
-            const target = await codingTarget(
-              trx,
-              task.repository_id,
-              run,
-              deps.secretKeyring ?? null,
-            );
+            const target = await codingTarget(trx, task.repository_id, run, {
+              db: deps.db,
+              keyring: deps.secretKeyring ?? null,
+            });
             if (!target) throw new ToolInputError('this task has no repository');
             ({ data, event: extra } = await workspaceTool(
               trx,
@@ -745,7 +745,7 @@ export function createActivities(deps: Deps) {
               integTool,
               input.call.arguments,
               deps.loopbackIntegrations ?? false,
-              deps.secretKeyring ?? null,
+              { db: deps.db, keyring: deps.secretKeyring ?? null },
             ));
           } else if (DESIGN_TOOLS.includes(name)) {
             ({ data, event: extra } = await submitDesignConcept(
@@ -1124,7 +1124,10 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id, run, deps.secretKeyring ?? null);
+        const target = await codingTarget(trx, task.repository_id, run, {
+          db: deps.db,
+          keyring: deps.secretKeyring ?? null,
+        });
         if (!target)
           throw ApplicationFailure.nonRetryable(
             'this task has no repository',
@@ -1292,7 +1295,10 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id, run, deps.secretKeyring ?? null);
+        const target = await codingTarget(trx, task.repository_id, run, {
+          db: deps.db,
+          keyring: deps.secretKeyring ?? null,
+        });
         const prepared = await trx
           .selectFrom('run_events')
           .select('payload')
@@ -1346,7 +1352,10 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id, run, deps.secretKeyring ?? null);
+        const target = await codingTarget(trx, task.repository_id, run, {
+          db: deps.db,
+          keyring: deps.secretKeyring ?? null,
+        });
         if (!target) throw poolFailure('the task has no repository');
         const problem = publicationProblem(pub.pr, target);
         if (problem)
@@ -1568,7 +1577,10 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id, run, deps.secretKeyring ?? null);
+        const target = await codingTarget(trx, task.repository_id, run, {
+          db: deps.db,
+          keyring: deps.secretKeyring ?? null,
+        });
         if (!target)
           throw ApplicationFailure.nonRetryable(
             'this task has no repository',
@@ -1595,7 +1607,10 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id, run, deps.secretKeyring ?? null);
+        const target = await codingTarget(trx, task.repository_id, run, {
+          db: deps.db,
+          keyring: deps.secretKeyring ?? null,
+        });
         if (!target) return null;
         const r = await publishChanges(
           trx,

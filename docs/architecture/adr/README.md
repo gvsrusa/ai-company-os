@@ -41,7 +41,7 @@
 | [0044](0044-event-protocols-environment-graphs-and-change-simulation.md) | AsyncAPI and JSON Schema event contracts, aicos-event-diff@1, environment-filtered graphs, read-only change simulation | Accepted                                     |
 | [0045](0045-cli-harness-adapters-blocked-external.md)                    | Third-party CLI harness adapters blocked by unavailable harnesses (RUN-007)                                            | Accepted (BLOCKED-EXTERNAL)                  |
 | [0046](0046-private-pools-over-https-job-leases.md)                      | Private pools lease their own jobs over HTTPS (pool token, definer functions); no Temporal for pools                   | Accepted (supersedes 0035 transport)         |
-| [0047](0047-encrypted-tenant-secret-store.md)                            | Encrypted tenant secret store: `vault:` references, envelope encryption, rotation on the management port               | Accepted                                     |
+| [0047](0047-encrypted-tenant-secret-store.md)                            | Encrypted tenant secret store: `vault:` references, envelope encryption, operator-CLI master-key rotation              | Accepted                                     |
 
 Numbers 0007–0012 and 0015 (adapters, object store, graph, product communication, sandboxes,
 Paperclip spike, capability requests) are proposals recorded only in SAD §21. No separate file

@@ -1,4 +1,4 @@
-import { sql, type Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import type { DB } from './schema.js';
 
 /** A stored secret as a resolver reads it: ciphertext and its binding, never a value (ADR-0047). */
@@ -52,22 +52,44 @@ export async function readTenantSecret(
     : null;
 }
 
-/** Records a use of a secret (`last_used_at`), at most once a minute per secret. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Records a use of a secret (`last_used_at`, at most once a minute) without ever holding or
+ * waiting for its row lock in the caller's transaction: the caller usually goes on to make an
+ * outbound call, and a lock held across it would block other uses and revocation. The write runs
+ * in its own short transaction with the caller's RLS context (user, tenant and run settings of
+ * `trx`), skips a row that is locked (for example by a revocation in progress), and is not
+ * awaited; a failure is only reported to `onError`.
+ */
 export async function touchTenantSecret(
+  db: Kysely<DB>,
   trx: Transaction<DB>,
   companyId: string,
   name: string,
+  onError: (e: unknown) => void = () => undefined,
 ): Promise<void> {
-  await trx
-    .updateTable('tenant_secrets')
-    .set({ last_used_at: sql<Date>`now()` })
-    .where('company_id', '=', companyId)
-    .where('name', '=', name)
-    .where((eb) =>
-      eb.or([
-        eb('last_used_at', 'is', null),
-        eb('last_used_at', '<', sql<Date>`now() - interval '1 minute'`),
-      ]),
-    )
-    .execute();
+  const ctx = await sql<{ u: string | null; t: string | null; r: string | null }>`
+    SELECT current_setting('app.user_id', true) AS u, current_setting('app.tenant_id', true) AS t,
+           current_setting('app.run_id', true) AS r`.execute(trx);
+  const c = ctx.rows[0];
+  const settings: [string, string][] = [];
+  for (const [k, v] of [
+    ['app.user_id', c?.u],
+    ['app.tenant_id', c?.t],
+    ['app.run_id', c?.r],
+  ] as const)
+    if (typeof v === 'string' && UUID.test(v)) settings.push([k, v]);
+  void db
+    .transaction()
+    .execute(async (t) => {
+      for (const [k, v] of settings) await sql`SELECT set_config(${k}, ${v}, true)`.execute(t);
+      await sql`
+        UPDATE tenant_secrets SET last_used_at = now()
+         WHERE id IN (SELECT s.id FROM tenant_secrets s
+                       WHERE s.company_id = ${companyId} AND s.name = ${name}
+                         AND (s.last_used_at IS NULL OR s.last_used_at < now() - interval '1 minute')
+                       FOR UPDATE SKIP LOCKED)`.execute(t);
+    })
+    .catch(onError);
 }
