@@ -39,6 +39,10 @@ const ToolArguments = z
   .record(z.string(), z.unknown())
   .refine((a) => depth(a, MAX_TOOL_ARGUMENT_DEPTH) <= MAX_TOOL_ARGUMENT_DEPTH, {
     message: `arguments nest deeper than ${MAX_TOOL_ARGUMENT_DEPTH} levels`,
+    // Zod runs every refinement unless one aborts. The size check serializes the value, and
+    // JSON.stringify of a pathologically deep object throws RangeError (stack overflow) on some
+    // platforms (observed on linux/arm64, Node 24) instead of yielding a validation failure.
+    abort: true,
   })
   .refine((a) => Buffer.byteLength(JSON.stringify(a)) <= MAX_TOOL_ARGUMENT_BYTES, {
     message: `arguments exceed ${MAX_TOOL_ARGUMENT_BYTES} bytes`,

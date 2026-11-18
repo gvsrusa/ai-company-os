@@ -189,6 +189,11 @@ describe('pool result re-validation', () => {
     expect(PoolModelOutcome.safeParse(outcome(nest(7))).success).toBe(true);
     expect(PoolModelOutcome.safeParse(outcome(nest(8))).success).toBe(false);
     expect(PoolModelOutcome.safeParse(outcome(nest(5000))).success).toBe(false);
+    // Far deeper than any stack could serialize: must be rejected by the depth check without
+    // the size check ever running JSON.stringify (a RangeError would escape safeParse).
+    let deep: Record<string, unknown> = {};
+    for (let i = 0; i < 200_000; i++) deep = { a: deep };
+    expect(PoolModelOutcome.safeParse(outcome(deep)).success).toBe(false);
   });
   it('accepts a publication only for an open PR in the run repository on github.com', () => {
     const repo = { owner: 'acme', name: 'orders' };
