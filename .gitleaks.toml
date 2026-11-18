@@ -5,5 +5,7 @@ useDefault = true
 
 [allowlist]
 description = "Local development and test credentials, labelled dev-only/test-only"
-regexes = ['''dev-only-[A-Za-z0-9!-]+''', '''test-only-[A-Za-z0-9-]+''']
+# Exact test-fixture literals (not credentials): an idempotency key and a fake webhook secret used
+# by integration tests. Listed by exact value so the default rules stay strict for everything else.
+regexes = ['''dev-only-[A-Za-z0-9!-]+''', '''test-only-[A-Za-z0-9-]+''', '''publish-acme-1\.0\.0''', '''whsec-test-0123456789abcdef''']
 paths = ['''pnpm-lock\.yaml''', '''docs/design/m1-screens/.*\.png''']
