@@ -688,3 +688,92 @@ describe.skipIf(!ollamaUp)("live: Ollama's OpenAI-compatible endpoint", () => {
     expect(ev.find((e) => e.type === 'MODEL_COMPLETED')?.payload.route).toBe(ROUTES.local);
   });
 });
+
+describe('review outcomes steer observed routing (RUN-009, ADR-0034 amendment)', () => {
+  async function review(taskId: string, to: 'accepted' | 'ready') {
+    const t = await alice.get(`/v1/tasks/${taskId}`, h).expect(200);
+    expect(t.body.task.state).toBe('in_review');
+    await alice
+      .post(
+        `/v1/tasks/${taskId}/transitions`,
+        { to, reason: to === 'accepted' ? 'good' : 'needs more work' },
+        { ...h, 'If-Match': `"${t.body.task.version}"` },
+      )
+      .expect(200);
+  }
+  async function reviewed(routes: string[], to: 'accepted' | 'ready') {
+    const r = await run(await agent(`rv-${randomUUID().slice(0, 8)}`, routes));
+    await finished(r.id);
+    await review(r.taskId, to);
+    return r;
+  }
+  const outcomes = (company: string) =>
+    db.su
+      .query<{ route: string; outcome: string }>(
+        `SELECT route, outcome FROM model_quality_stats WHERE company_id = $1 ORDER BY created_at`,
+        [company],
+      )
+      .then((q) => q.rows);
+
+  it('records accepted and rework against the route that served the run, fallback included', async () => {
+    model = new ScriptedModel(() => ({ content: 'Fine.' }));
+    await reviewed([ROUTES.down, ROUTES.scripted], 'accepted');
+    await reviewed([ROUTES.scripted], 'ready');
+    const rows = await outcomes(p.company);
+    expect(rows.slice(-2)).toEqual([
+      { route: ROUTES.scripted, outcome: 'accepted' },
+      { route: ROUTES.scripted, outcome: 'rework' },
+    ]);
+    expect(rows.some((x) => x.route === ROUTES.down)).toBe(false);
+  });
+
+  it('reorders the next run after enough reviews, and ignores another company', async () => {
+    await putPolicy({ routing: 'observed' });
+    model = new ScriptedModel(() => ({ content: 'Fine.' }));
+    const both = await agent('reviewed-pair', [ROUTES.priced, ROUTES.scripted]);
+    // Call statistics favour nothing in particular yet: priced is the configured first route.
+    expect((await run(both)).modelRoutes).toEqual([ROUTES.priced, ROUTES.scripted]);
+    // Five reviewed runs each: priced is sent back, scripted accepted (one scripted rework
+    // and one acceptance were already recorded above).
+    for (let i = 0; i < 5; i++) await reviewed([ROUTES.priced], 'ready');
+    for (let i = 0; i < 4; i++) await reviewed([ROUTES.scripted], 'accepted');
+    const next = await run(both);
+    expect(next.modelRoutes).toEqual([ROUTES.scripted, ROUTES.priced]);
+    await finished(next.id);
+
+    // Another company of the same tenant loves the route this company dislikes: not counted.
+    const other = await seedPortfolio(alice, h['X-Tenant-Id']!, 'third');
+    for (let i = 0; i < 10; i++) {
+      const rid = (
+        await db.su.query<{ id: string }>(
+          `WITH ag AS (
+             INSERT INTO agents (tenant_id, company_id, slug, name, role_title, instructions, instructions_digest, model_routes, created_by)
+             VALUES ($1,$2,$5,'S','E','x',$3,ARRAY['test:scripted'],gen_random_uuid()) RETURNING id),
+           tk AS (
+             INSERT INTO tasks (tenant_id, company_id, project_id, title, created_by)
+             VALUES ($1,$2,$4,'T',gen_random_uuid()) RETURNING id)
+           INSERT INTO agent_runs (tenant_id, company_id, project_id, task_id, agent_id, agent_version, instructions_digest, model_provider, model_id, adapter_id, workflow_id, limits, effective_tools, initiated_by, state, outcome, ended_at)
+           SELECT $1,$2,$4,tk.id,ag.id,1,$3,'test','scripted','x',$6,'{}','{}',gen_random_uuid(),'succeeded','completed_unverified',now() FROM ag, tk
+           RETURNING id`,
+          [
+            h['X-Tenant-Id'],
+            other.company,
+            `sha256:${'a'.repeat(64)}`,
+            other.analyticsProject,
+            `qa-${i}-${randomUUID().slice(0, 6)}`,
+            `wf-${randomUUID()}`,
+          ],
+        )
+      ).rows[0]!.id;
+      await db.su.query(
+        `INSERT INTO model_quality_stats (tenant_id, company_id, run_id, route, outcome, reviewed_by)
+         VALUES ($1,$2,$3,$4,'accepted',gen_random_uuid())`,
+        [h['X-Tenant-Id'], other.company, rid, ROUTES.priced],
+      );
+    }
+    const again = await run(both);
+    expect(again.modelRoutes).toEqual([ROUTES.scripted, ROUTES.priced]);
+    await finished(again.id);
+    await putPolicy({ routing: 'ordered' });
+  });
+});

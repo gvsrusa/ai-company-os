@@ -108,6 +108,27 @@ and no silent fallback (NFR-010).
     that offer an OpenAI-compatible endpoint work through decision 5. This is **blocked by
     unavailable credentials**, not deferred by design.
 
+## Amendment: review outcomes steer `observed` routing (RUN-009, migration 0034)
+
+12. **Human review is a quality signal.** `model_quality_stats` (company-scoped, ENABLE+FORCE RLS,
+    insert-only for `app_runtime`, immutable, one row per run) records a person's verdict on a
+    reviewed task: `accepted` (positive) or `rework` (`in_review -> ready`, negative). The API
+    writes it in the transition's own transaction (no worker write). It is attributed to the
+    route in the `MODEL_COMPLETED` event with the highest sequence number of the task's latest
+    `succeeded` run, i.e. the route that actually served the final model step, after any fallback.
+    No completed run or no such event means no signal. Cancelling or failing a task records none.
+13. **Ordering.** For `observed`, among routes with at least 5 call samples (decision 7), the
+    sort key is: review acceptance rate (accepted / reviewed over the last 50 reviews of the route,
+    same company), then call success rate, then p50 latency, then mean cost; ties keep the
+    configured order. A route with fewer than 5 reviewed runs counts as a neutral 0.5 on the
+    review key, so it is neither rewarded nor punished and is ranked by the remaining signals; a
+    neutral key keeps the comparison transitive (a rule that skipped the key when either side
+    lacked reviews would not be a valid ordering). Routes with fewer than 5 call samples keep their
+    configured position as before. Other companies' reviews are never read.
+14. Limits: the signal is a coarse human verdict per run, not an evaluation of the output; a
+    verdict is attributed once (the first one per run), and a route's reviews roll in a window of
+    50, so old verdicts age out.
+
 ## Alternatives considered
 
 - **Fallback in the workflow via Temporal retries:** each failed attempt would first exhaust the
@@ -164,6 +185,8 @@ and no silent fallback (NFR-010).
 - `tests/migrations/routing.test.ts`: route list CHECK, policy fields, endpoints (URL CHECK,
   immutable alias, tenant isolation, column grants), run-bound worker endpoint read and statistics
   insert, worker column grants, `MODEL_FALLBACK`.
+- `tests/migrations/model-quality.test.ts`, review-aware ordering in `routing.test.ts`, and
+  review-outcome routing in `tests/integration/routing.api.test.ts` (amendment, decisions 12-14).
 - `tests/integration/routing.api.test.ts`: endpoint CRUD with 428/412, non-https remote URL and
   foreign secret reference rejected, cross-tenant 404, member 403, cost budget stop at the
   endpoint price with cost in the operations summary, fallback on a closed port, no fallback to a

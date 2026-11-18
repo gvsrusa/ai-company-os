@@ -895,6 +895,32 @@ export class RuntimeService {
     });
   }
 
+  /**
+   * RUN-009: a person's verdict on a reviewed task is a quality signal for the route that served
+   * the task's latest completed run's final model step (the route actually used, after any
+   * fallback). Same transaction as the transition; once per run; no run or route, no signal.
+   */
+  private async recordReviewOutcome(
+    trx: Trx,
+    ctx: Ctx,
+    companyId: string,
+    taskId: string,
+    accepted: boolean,
+  ): Promise<void> {
+    await sql`
+      INSERT INTO model_quality_stats (tenant_id, company_id, run_id, route, outcome, reviewed_by)
+      SELECT r.tenant_id, r.company_id, r.id, e.payload->>'route',
+             ${accepted ? 'accepted' : 'rework'}, ${ctx.scope.userId}
+      FROM (SELECT * FROM agent_runs
+            WHERE task_id = ${taskId} AND company_id = ${companyId} AND state = 'succeeded'
+            ORDER BY ended_at DESC NULLS LAST, id DESC LIMIT 1) r
+      JOIN LATERAL (SELECT payload FROM run_events
+                    WHERE run_id = r.id AND type = 'MODEL_COMPLETED'
+                    ORDER BY seq DESC LIMIT 1) e ON true
+      WHERE e.payload->>'route' ~ '^[a-z0-9-]+:[A-Za-z0-9._:/-]{1,100}$'
+      ON CONFLICT (tenant_id, company_id, run_id) DO NOTHING`.execute(trx);
+  }
+
   /** Human transitions only (accept, rework, retry, cancel...). Agents can never accept (WORK-005). */
   async transitionTask(
     ctx: Ctx,
@@ -925,6 +951,8 @@ export class RuntimeService {
         .returningAll()
         .executeTakeFirst();
       if (!row) throw stale('task');
+      if (t.state === 'in_review' && (to === 'accepted' || to === 'ready'))
+        await this.recordReviewOutcome(trx, ctx, t.company_id, id, to === 'accepted');
       await trx
         .insertInto('task_transitions')
         .values({
@@ -1029,6 +1057,16 @@ export class RuntimeService {
             WHERE company_id = ${companyId} AND route = ANY(${allowed}::text[])) recent
       WHERE n <= ${STATS_WINDOW}
       GROUP BY route`.execute(trx);
+    // Human review outcomes of the same company (the last STATS_WINDOW per route).
+    const reviewRows = await sql<{ route: string; n: number; rate: number }>`
+      SELECT route, count(*)::int AS n, avg((outcome = 'accepted')::int)::float8 AS rate
+      FROM (SELECT route, outcome,
+                   row_number() OVER (PARTITION BY route ORDER BY created_at DESC, id) AS k
+            FROM model_quality_stats
+            WHERE company_id = ${companyId} AND route = ANY(${allowed}::text[])) recent
+      WHERE k <= ${STATS_WINDOW}
+      GROUP BY route`.execute(trx);
+    const reviews = new Map(reviewRows.rows.map((r) => [r.route, r]));
     return orderRoutes(
       allowed,
       'observed',
@@ -1038,6 +1076,8 @@ export class RuntimeService {
         successRate: r.success_rate,
         p50LatencyMs: r.p50,
         meanCostMicros: r.mean_cost,
+        reviewSamples: reviews.get(r.route)?.n ?? 0,
+        reviewAcceptRate: reviews.get(r.route)?.rate ?? 0,
       })),
     );
   }

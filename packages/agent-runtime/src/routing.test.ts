@@ -77,6 +77,55 @@ describe('route ordering (RUN-009)', () => {
   });
 });
 
+describe('review-aware ordering (RUN-009)', () => {
+  const routes = ['a:m', 'b:m', 'c:m'];
+  it('ranks by review acceptance rate before success rate once 5 reviews exist', () => {
+    expect(
+      orderRoutes(routes, 'observed', [
+        stat('a:m', { successRate: 1, reviewSamples: 5, reviewAcceptRate: 0.2 }),
+        stat('b:m', { successRate: 0.7, reviewSamples: 5, reviewAcceptRate: 1 }),
+        stat('c:m', { successRate: 0.9, reviewSamples: 8, reviewAcceptRate: 0.6 }),
+      ]),
+    ).toEqual(['b:m', 'c:m', 'a:m']);
+  });
+  it('ignores a review rate backed by fewer than 5 reviews', () => {
+    expect(
+      orderRoutes(routes, 'observed', [
+        stat('a:m', { successRate: 0.8, reviewSamples: 4, reviewAcceptRate: 1 }),
+        stat('b:m', { successRate: 1, reviewSamples: 4, reviewAcceptRate: 0 }),
+        stat('c:m', { successRate: 0.9 }),
+      ]),
+    ).toEqual(['b:m', 'c:m', 'a:m']);
+  });
+  it('treats unreviewed routes as neutral against reviewed ones, transitively', () => {
+    expect(
+      orderRoutes(routes, 'observed', [
+        stat('a:m', { successRate: 0.1, reviewSamples: 5, reviewAcceptRate: 0.9 }),
+        stat('b:m', { successRate: 1 }),
+        stat('c:m', { successRate: 1, reviewSamples: 5, reviewAcceptRate: 0.1 }),
+      ]),
+    ).toEqual(['a:m', 'b:m', 'c:m']);
+  });
+  it('falls through to success rate, latency and cost on equal review rates, then keeps order', () => {
+    const same = { reviewSamples: 5, reviewAcceptRate: 0.8 };
+    expect(
+      orderRoutes(routes, 'observed', [
+        stat('a:m', { ...same, p50LatencyMs: 300 }),
+        stat('b:m', { ...same, p50LatencyMs: 100 }),
+        stat('c:m', { ...same, p50LatencyMs: 100 }),
+      ]),
+    ).toEqual(['b:m', 'c:m', 'a:m']);
+  });
+  it('never reorders in ordered mode and never ranks a route under 5 call samples', () => {
+    expect(
+      orderRoutes(routes, 'observed', [
+        stat('a:m', { samples: 4, reviewSamples: 9, reviewAcceptRate: 0 }),
+        stat('b:m', { reviewSamples: 9, reviewAcceptRate: 1 }),
+      ]),
+    ).toEqual(['a:m', 'b:m', 'c:m']);
+  });
+});
+
 describe('fallback (RUN-008, NFR-010)', () => {
   it('moves only to the next route, and only when the policy allows it', () => {
     expect(nextFallback(['a:m', 'b:m'], 0, ['a:m', 'b:m'])).toEqual({

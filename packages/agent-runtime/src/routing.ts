@@ -2,8 +2,9 @@
  * Model routing (PRD RUN-008, RUN-009, NFR-010; ADR-0034).
  *
  * `ordered` keeps the agent's configured order (preferred first). `observed` orders routes by
- * measured success rate, then median latency, then cost, from the last calls of the same company;
- * a route with fewer than MIN_SAMPLES observations keeps its configured position.
+ * the human review acceptance rate (once a route has MIN_SAMPLES reviewed runs), then measured
+ * success rate, then median latency, then cost, from the last calls of the same company; a route
+ * with fewer than MIN_SAMPLES call observations keeps its configured position.
  */
 export type RoutingMode = 'ordered' | 'observed';
 
@@ -19,9 +20,25 @@ export interface RouteStats {
   p50LatencyMs: number | null;
   /** Mean cost per call in micro-dollars. */
   meanCostMicros: number;
+  /** Reviewed runs of this route (accepted or sent back), last STATS_WINDOW; absent = none. */
+  reviewSamples?: number;
+  /** Accepted / reviewed, 0..1. */
+  reviewAcceptRate?: number;
+}
+
+/** Without enough reviews a route is neither rewarded nor punished: a neutral 0.5. */
+export const NEUTRAL_REVIEW_RATE = 0.5;
+
+export function effectiveReviewRate(s: RouteStats): number {
+  return (s.reviewSamples ?? 0) >= MIN_SAMPLES
+    ? (s.reviewAcceptRate ?? NEUTRAL_REVIEW_RATE)
+    : NEUTRAL_REVIEW_RATE;
 }
 
 function compare(a: RouteStats, b: RouteStats): number {
+  const ra = effectiveReviewRate(a);
+  const rb = effectiveReviewRate(b);
+  if (ra !== rb) return rb - ra;
   if (a.successRate !== b.successRate) return b.successRate - a.successRate;
   const la = a.p50LatencyMs ?? Number.POSITIVE_INFINITY;
   const lb = b.p50LatencyMs ?? Number.POSITIVE_INFINITY;

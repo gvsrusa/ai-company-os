@@ -625,6 +625,17 @@ export interface ModelCallStatsTable {
   created_at: CreatedAt;
 }
 
+export interface ModelQualityStatsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  run_id: string;
+  route: string;
+  outcome: 'accepted' | 'rework';
+  reviewed_by: string;
+  created_at: CreatedAt;
+}
+
 export interface ArtifactsTable {
   id: Generated<string>;
   tenant_id: string;
@@ -1337,6 +1348,7 @@ export interface DB {
   approval_decisions: ApprovalDecisionsTable;
   model_endpoints: ModelEndpointsTable;
   model_call_stats: ModelCallStatsTable;
+  model_quality_stats: ModelQualityStatsTable;
   worker_pools: WorkerPoolsTable;
   pool_jobs: PoolJobsTable;
   event_subscriptions: EventSubscriptionsTable;
