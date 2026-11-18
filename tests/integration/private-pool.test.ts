@@ -939,6 +939,67 @@ describe('pool job protocol over HTTPS (ADR-0046)', () => {
   }, 60_000);
 });
 
+describe('a pool that goes offline mid-run (pool_offline after the pickup timeout)', () => {
+  // A platform worker with a 3-second pickup timeout, on its own task queue and API.
+  const queue = `test-pool-pickup-${randomUUID()}`;
+  let api2: TestApi;
+  let worker2: TestWorker;
+  let alice2: ApiClient;
+  beforeAll(async () => {
+    api2 = await startApi(db, { taskQueue: queue });
+    worker2 = await startTestWorker(db, queue, modelRegistry(OLLAMA), { poolPickupSeconds: 3 });
+    alice2 = await api2.as('alice@alpha.test');
+  });
+  afterAll(async () => {
+    await worker2?.stop();
+    await api2?.close();
+  });
+
+  it('a run whose pool stops leasing after a step fails visibly; its open job is cancelled', async () => {
+    const pool = await createPool('Goes offline');
+    await heartbeat(pool.token!).expect(200);
+    const agentId = await agent('offline-mid-run', ['test:scripted'], pool.id);
+    const taskId = await readyTask('Offline mid-run task');
+    const run = AgentRun.parse(
+      (await alice2.post(`/v1/tasks/${taskId}/runs`, { agentId }, h).expect(202)).body,
+    );
+    // The pool serves the first model step (asking for a tool), then never leases again.
+    const first = await leaseNext(pool.token!);
+    expect(first.kind).toBe('model_step');
+    await answer(pool.token!, first.jobId, {
+      leaseId: first.leaseId,
+      result: {
+        ...scriptedOutcome(''),
+        response: {
+          content: '',
+          toolCalls: [call('task_details')],
+          promptTokens: 3,
+          completionTokens: 2,
+          durationMs: 1,
+        },
+      },
+    }).expect(204);
+    const failed = await finished(run.id);
+    expect(failed).toMatchObject({ state: 'failed', workerPoolId: pool.id, output: null });
+    expect(failed.failureReason).toMatch(
+      /pool_offline: no private worker of the pool leased the work within 3 seconds/,
+    );
+    const ev = (await events(alice, h['X-Tenant-Id']!, run.id)).map((e) => e.type);
+    expect(ev).toContain('TOOL_SUCCEEDED');
+    expect(ev.at(-1)).toBe('RUN_FAILED');
+    // The step the pool never picked up is cancelled: no pool works on it later.
+    const jobs = await db.su.query(
+      `SELECT kind, status FROM pool_jobs WHERE run_id = $1 ORDER BY seq`,
+      [run.id],
+    );
+    expect(jobs.rows).toEqual([
+      { kind: 'model_step', status: 'completed' },
+      { kind: 'model_step', status: 'cancelled' },
+    ]);
+    await lease(pool.token!).expect(204);
+  }, 60_000);
+});
+
 describe('WORKER_POOLS_ENABLED=false (operator switch; the production default)', () => {
   let off: TestApi;
   let offAlice: ApiClient;

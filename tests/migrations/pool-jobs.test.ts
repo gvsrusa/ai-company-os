@@ -311,3 +311,49 @@ describe('lease and report definer functions', () => {
     expect(await report('token-b', job, l.lease_id, 'complete')).toEqual([]);
   });
 });
+
+describe('pool hardening (0038)', () => {
+  it('the run-bound worker cannot set a lease id or a retry verdict', async () => {
+    for (const set of [`lease_id = gen_random_uuid()`, `retryable = true`])
+      expect(
+        await sqlState(
+          asWorker(ids.run3!, a.tenantId, (c) => c.query(`UPDATE pool_jobs SET ${set}`)),
+        ),
+        set,
+      ).toBe('42501');
+    // What it still needs (re-queue, expire, cancel) remains.
+    expect(
+      await sqlState(
+        asWorker(ids.run3!, a.tenantId, (c) =>
+          c.query(`UPDATE pool_jobs SET status = status, error_type = error_type`),
+        ),
+      ),
+    ).toBeUndefined();
+  });
+
+  it('a lease records the pool as seen at most once per 5 seconds', async () => {
+    const seen = async () =>
+      (
+        await db.su.query<{ last_seen_at: Date; last_version: string }>(
+          `SELECT last_seen_at, last_version FROM worker_pools WHERE id = $1`,
+          [ids.pool2],
+        )
+      ).rows[0]!;
+    await db.su.query(
+      `UPDATE worker_pools SET last_seen_at = now() - interval '1 minute' WHERE id = $1`,
+      [ids.pool2],
+    );
+    await lease('token-a2');
+    const first = await seen();
+    expect(Date.now() - first.last_seen_at.getTime()).toBeLessThan(5_000);
+    await lease('token-a2');
+    await lease('token-a2');
+    expect((await seen()).last_seen_at).toEqual(first.last_seen_at);
+    // A new version is recorded at once.
+    await anon(`SELECT * FROM auth.worker_pool_lease($1, 'v2')`, [sha('token-a2')]);
+    expect((await seen()).last_version).toBe('v2');
+    // Malformed or unknown tokens still return nothing.
+    expect(await anon(`SELECT * FROM auth.worker_pool_lease('x', 'v1')`, [])).toEqual([]);
+    expect(await lease('no-such-token')).toEqual([]);
+  });
+});

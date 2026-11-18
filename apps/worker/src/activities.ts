@@ -132,6 +132,11 @@ export interface Deps {
   loopbackIntegrations?: boolean;
   /** SECRET_STORE_MASTER_KEY_REF (ADR-0047); absent/null: vault: references are refused. */
   secretKeyring?: MasterKeyring | null;
+  /**
+   * How long a pool job may wait for a pool worker to lease it before the step fails with
+   * pool_offline (ADR-0046). Default POOL_JOB_PICKUP_SECONDS; shorter only in tests.
+   */
+  poolPickupSeconds?: number;
 }
 
 const PREVIEW = 500;
@@ -332,6 +337,7 @@ async function adapterFor(
 
 export function createActivities(deps: Deps) {
   const { db, envelopeKey } = deps;
+  const pickupSeconds = deps.poolPickupSeconds ?? POOL_JOB_PICKUP_SECONDS;
 
   /** One row per model call for observed routing (RUN-009); never blocks the run. */
   async function recordCall(
@@ -782,8 +788,8 @@ export function createActivities(deps: Deps) {
      * heartbeating. The answer is returned as untrusted data: the record activities re-validate
      * it with the pool contract before anything is persisted. A lease that runs out is leased
      * again at most three times, then the step fails (PoolJobExpired); a job no worker of the
-     * pool leases within 2 minutes fails it with pool_offline; workflow cancellation, a revoked
-     * pool or any other exit cancels the open job, so no pool works on it any longer.
+     * pool leases within the pickup timeout fails it with pool_offline; workflow cancellation, a
+     * revoked pool or any other exit cancels the open job, so no pool works on it any longer.
      */
     async poolJob(input: {
       token: string;
@@ -889,9 +895,9 @@ export function createActivities(deps: Deps) {
               );
           }
           if (job.status !== 'queued') queuedSince = Date.now();
-          else if (Date.now() - queuedSince > POOL_JOB_PICKUP_SECONDS * 1000)
+          else if (Date.now() - queuedSince > pickupSeconds * 1000)
             throw ApplicationFailure.nonRetryable(
-              `pool_offline: no private worker of the pool leased the work within ${POOL_JOB_PICKUP_SECONDS / 60} minutes`,
+              `pool_offline: no private worker of the pool leased the work within ${pickupSeconds} seconds`,
               'PoolOffline',
             );
           // Rejects with CancelledFailure when the workflow is cancelled (delivered by heartbeat).

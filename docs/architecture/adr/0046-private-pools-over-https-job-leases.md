@@ -89,6 +89,38 @@ and PostgreSQL row-level security.
     answer 409 when it is off. It is no longer a release blocker: nothing about the pool's access
     depends on infrastructure outside this product.
 
+## Amendment: hardening (migration 0038)
+
+12. **Seen without a write per poll.** The lease endpoint records the pool as seen once per
+    request (`auth.worker_pool_heartbeat`); during the long-poll `auth.worker_pool_lease`
+    rewrites `last_seen_at` at most once per 5 s (or when the reported version changes).
+13. **Worker grants.** The run-bound worker no longer holds UPDATE on `pool_jobs.lease_id` and
+    `pool_jobs.retryable`: only the pool-token definers set a lease or the pool's retry verdict.
+14. **Client response cap.** The private worker reads control-plane answers up to 2 MB
+    (`POOL_MAX_RESPONSE_BYTES`; Content-Length checked first, then while streaming) and refuses
+    larger ones without buffering them.
+15. **Graceful stop.** SIGTERM/SIGINT stop leasing at once; in-flight jobs get 5 s
+    (`POOL_DRAIN_MS`) to finish and answer, then they are abandoned (their leases expire and the
+    jobs are leased again). A rejected token still stops everything at once.
+16. **Execution is at least once.** A job may run more than once on a pool: a lease that expires
+    while a slow worker still works is leased again; a `retryable` failure, and an activity
+    retried after a platform worker restart, dispatch the step again as a new job. A publication
+    may therefore be attempted twice; the publish path finds an existing pull request for the
+    branch rather than opening a second one. Reusing a completed job of the same
+    `(run_id, seq, kind)` was considered and rejected: the workflow deliberately re-dispatches the
+    same step after a completed-but-unusable answer (a lost working copy is rebuilt, then
+    published again), which reuse would turn into a loop.
+17. **No audit or Idempotency-Key on the job endpoints (deliberate).** Lease, renew, result and
+    fail are machine protocol calls bounded by the lease: a repeated answer is 409, never applied
+    twice, and the run's own events (written by the platform worker after re-validation) are the
+    record of what happened. Writing an audit event per poll would bury the audit trail.
+18. **Plain http to a loopback API is allowed in production**, so a private worker can sit behind
+    a local TLS-terminating sidecar or tunnel (the loopback hop never leaves the host); any other
+    http URL is refused outside development/test.
+19. **Pickup timeout** is a platform worker option (`poolPickupSeconds`, default 120 s); tests use
+    3 s to prove a run whose pool stops leasing mid-run fails with `pool_offline` and its open job
+    is cancelled.
+
 ## Why this is safe where the Temporal transport was not
 
 The pool's only credential is its token, and the token reaches only the definer functions, whose
@@ -119,8 +151,8 @@ before it is persisted.
 
 ## Known limitations
 
-- The 2-minute pickup timeout and a 60 s lease expiry are not exercised in real time by tests
-  (expiry is simulated by moving `lease_expires_at`; the pickup path is code-reviewed only).
+- The 60 s lease expiry is not exercised in real time by tests (it is simulated by moving
+  `lease_expires_at`); the pickup path runs in real time with a 3 s pickup timeout (decision 19).
 - In-flight runs across this deploy: the workflow's activity calls changed; drain the queue before
   deploying (as for ADR-0034/0035).
 - No web UI for pools yet; they are managed through the API.

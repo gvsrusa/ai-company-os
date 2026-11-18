@@ -4,7 +4,7 @@ import { WorkerPoolHeartbeatResult } from './pool-heartbeat.js';
 import { loadPrivateWorkerEnv, PRIVATE_WORKER_VERSION } from './private-env.js';
 import { modelRegistry } from './models.js';
 import { createPoolActivities } from './pool.js';
-import { createPoolClient, PoolTokenRejected } from './pool-client.js';
+import { createPoolClient, POOL_DRAIN_MS, PoolTokenRejected } from './pool-client.js';
 import { withTestModel } from './test-model.js';
 
 /**
@@ -85,8 +85,9 @@ log.info(
   },
   'private worker started',
 );
-process.on('SIGTERM', () => client.stop());
-process.on('SIGINT', () => client.stop());
+// Graceful stop: lease nothing new; in-flight jobs get a few seconds to answer.
+process.on('SIGTERM', () => client.stop(POOL_DRAIN_MS));
+process.on('SIGINT', () => client.stop(POOL_DRAIN_MS));
 const ended = await client.run();
 if (ended === 'rejected') log.error('pool token rejected; stopping');
 clearInterval(beat);

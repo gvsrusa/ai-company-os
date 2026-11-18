@@ -36,6 +36,7 @@ import * as m0034 from './0034_model_quality.js';
 import * as m0035 from './0035_tracker_sync_schedule.js';
 import * as m0036 from './0036_signal_recurrence.js';
 import * as m0037 from './0037_restricted_count_any_actor.js';
+import * as m0038 from './0038_pool_hardening.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -76,4 +77,5 @@ export const migrations: Record<string, Migration> = {
   '0035_tracker_sync_schedule': m0035,
   '0036_signal_recurrence': m0036,
   '0037_restricted_count_any_actor': m0037,
+  '0038_pool_hardening': m0038,
 };

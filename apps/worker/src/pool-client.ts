@@ -40,19 +40,54 @@ export interface PoolClientOptions {
 }
 
 const MAX_ERROR = 1000;
+/**
+ * Largest control-plane answer read (a lease carries at most 1 MB of job input, plus framing).
+ * Anything larger is refused without buffering it: Content-Length first, then while streaming.
+ */
+export const POOL_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+/** How long a stopping worker lets in-flight jobs finish before abandoning them (SIGTERM). */
+export const POOL_DRAIN_MS = 5000;
+
+/** Reads a response body up to `max` bytes; larger bodies are cancelled and refused. */
+export async function readCapped(res: Response, max = POOL_MAX_RESPONSE_BYTES): Promise<string> {
+  const declared = Number(res.headers.get('content-length') ?? NaN);
+  if (Number.isFinite(declared) && declared > max) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new Error(`the control plane answer exceeds ${max} bytes`);
+  }
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error(`the control plane answer exceeds ${max} bytes`);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
 
 export function createPoolClient(opts: PoolClientOptions) {
   const base = opts.apiUrl;
+  /** Aborted first when stopping: no new job is leased (open long-polls end). */
+  const leasing = new AbortController();
+  /** Aborted when in-flight jobs are abandoned (after the drain, or on revocation). */
   const stop = new AbortController();
+  stop.signal.addEventListener('abort', () => leasing.abort(), { once: true });
 
-  async function post(path: string, body: unknown, timeoutMs: number) {
+  async function post(path: string, body: unknown, timeoutMs: number, signal = stop.signal) {
     const res = await fetch(new URL(path, base), {
       method: 'POST',
       headers: { authorization: `Bearer ${opts.token}`, 'content-type': 'application/json' },
       body: JSON.stringify(body),
       // Never follow a redirect with the token.
       redirect: 'error',
-      signal: AbortSignal.any([stop.signal, AbortSignal.timeout(timeoutMs)]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
     });
     if (res.status === 401) throw new PoolTokenRejected('the pool token was rejected (revoked?)');
     return res;
@@ -64,10 +99,11 @@ export function createPoolClient(opts: PoolClientOptions) {
       '/v1/worker-pools/jobs/lease',
       { version: opts.version, waitSeconds: wait },
       (wait + 15) * 1000,
+      leasing.signal,
     );
     if (res.status === 204) return null;
     if (!res.ok) throw new Error(`lease failed with HTTP ${res.status}`);
-    return LeasedJob.parse(await res.json());
+    return LeasedJob.parse(JSON.parse(await readCapped(res)));
   }
 
   /** Sends the answer; a 409 means the platform no longer wants it (cancelled, lease lost). */
@@ -137,7 +173,7 @@ export function createPoolClient(opts: PoolClientOptions) {
 
   async function loop(): Promise<void> {
     let backoff = 1000;
-    while (!stop.signal.aborted) {
+    while (!leasing.signal.aborted) {
       try {
         const job = await lease();
         backoff = 1000;
@@ -150,7 +186,7 @@ export function createPoolClient(opts: PoolClientOptions) {
           stop.abort();
           throw e;
         }
-        if (stop.signal.aborted) return;
+        if (leasing.signal.aborted) return;
         opts.log.warn({ err: (e as Error).message }, 'job loop error; retrying');
         await new Promise((res) => setTimeout(res, backoff));
         backoff = Math.min(backoff * 2, 30_000);
@@ -169,11 +205,17 @@ export function createPoolClient(opts: PoolClientOptions) {
       stop.abort();
       return rejected ? 'rejected' : 'stopped';
     },
-    stop() {
-      stop.abort();
+    /**
+     * Stops leasing at once. In-flight jobs get `drainMs` to finish and answer (SIGTERM uses
+     * POOL_DRAIN_MS); after that they are abandoned and their leases expire on the platform.
+     */
+    stop(drainMs = 0) {
+      leasing.abort();
+      if (drainMs <= 0) stop.abort();
+      else setTimeout(() => stop.abort(), drainMs).unref();
     },
     get stopped() {
-      return stop.signal.aborted;
+      return leasing.signal.aborted;
     },
   };
 }

@@ -63,7 +63,11 @@ export async function startTestWorker(
   db: TestDatabase,
   taskQueue: string,
   modelFor: ModelRegistry,
-  opts: { loopbackIntegrations?: boolean; secretKeyring?: MasterKeyring | null } = {},
+  opts: {
+    loopbackIntegrations?: boolean;
+    secretKeyring?: MasterKeyring | null;
+    poolPickupSeconds?: number;
+  } = {},
 ): Promise<TestWorker> {
   const wdb = createDb(pgUrl('aicos_worker', db.name), { max: 4 });
   const { worker, connection } = await createWorker({
@@ -77,6 +81,7 @@ export async function startTestWorker(
       log: pino({ level: 'silent' }),
       loopbackIntegrations: opts.loopbackIntegrations ?? true,
       secretKeyring: opts.secretKeyring ?? null,
+      ...(opts.poolPickupSeconds ? { poolPickupSeconds: opts.poolPickupSeconds } : {}),
     },
   });
   const running = worker.run();
