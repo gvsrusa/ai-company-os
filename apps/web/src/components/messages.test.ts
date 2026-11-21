@@ -1,0 +1,31 @@
+import { describe, expect, it } from 'vitest';
+import { REQUIRED_MESSAGE, plainMessage, requiredMessage } from './messages';
+
+describe('plain-language field errors', () => {
+  it('turns raw schema wording into instructions', () => {
+    expect(plainMessage('Too small: expected string to have >=1 characters')).toBe(
+      REQUIRED_MESSAGE,
+    );
+    expect(plainMessage('Too big: expected string to have <=300 characters')).toBe(
+      'Use at most 300 characters.',
+    );
+    expect(
+      plainMessage(
+        'must be 3-63 chars: lowercase letters, digits, hyphen; not starting with hyphen',
+      ),
+    ).toBe('Use 3 to 63 lowercase letters, numbers or hyphens, not starting with a hyphen.');
+    expect(plainMessage('Invalid input: expected string, received number')).toBe(
+      'Enter a valid value.',
+    );
+  });
+
+  it('leaves messages it does not know unchanged', () => {
+    expect(plainMessage('not valid JSON')).toBe('not valid JSON');
+  });
+
+  it('names the missing field', () => {
+    expect(requiredMessage('Title')).toBe('Enter a title.');
+    expect(requiredMessage('Organization name')).toBe('Enter an organization name.');
+    expect(requiredMessage('URL name')).toBe('Enter a URL name.');
+  });
+});

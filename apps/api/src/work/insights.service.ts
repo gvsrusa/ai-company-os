@@ -310,7 +310,7 @@ export class InsightsService {
       // ---- pending human reviews: agent work in review, design briefs with concepts to judge
       const taskReviews = await trx
         .selectFrom('tasks')
-        .select(['id', 'title', 'reviewer_user_id', 'updated_at'])
+        .select(['id', 'title', 'reviewer_user_id', 'created_by', 'updated_at'])
         .where('project_id', '=', projectId)
         .where('state', '=', 'in_review')
         .orderBy('updated_at')
@@ -318,7 +318,7 @@ export class InsightsService {
       const briefReviews = await trx
         .selectFrom('design_briefs as b')
         .innerJoin('design_concepts as c', 'c.brief_id', 'b.id')
-        .select(['b.id', 'b.title', (eb) => eb.fn.max('c.created_at').as('since')])
+        .select(['b.id', 'b.title', 'b.created_by', (eb) => eb.fn.max('c.created_at').as('since')])
         .where('b.project_id', '=', projectId)
         .where('b.status', '=', 'exploring')
         // Only concepts nobody has reviewed yet are waiting for a decision.
@@ -331,7 +331,7 @@ export class InsightsService {
             ),
           ),
         )
-        .groupBy(['b.id', 'b.title'])
+        .groupBy(['b.id', 'b.title', 'b.created_by'])
         .execute();
       const pendingReviews = [
         ...taskReviews.map((x) => ({
@@ -339,6 +339,7 @@ export class InsightsService {
           id: x.id,
           title: x.title,
           reviewerUserId: x.reviewer_user_id,
+          createdBy: x.created_by,
           since: iso(x.updated_at),
         })),
         ...briefReviews.map((x) => ({
@@ -346,6 +347,7 @@ export class InsightsService {
           id: x.id,
           title: x.title,
           reviewerUserId: null,
+          createdBy: x.created_by,
           since: iso(new Date(x.since)),
         })),
       ].sort((a, b) => a.since.localeCompare(b.since));

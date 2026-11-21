@@ -131,6 +131,11 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
 
   // Design: brief and two rendered concepts; self-approval refused.
   await page.goto(projectUrl);
+  // Design briefs live in the collapsed "Design" group (docs/design/project-workspace.md §4).
+  await page
+    .locator('.more-group > details > summary')
+    .filter({ has: page.getByRole('heading', { name: 'Design', exact: true }) })
+    .click();
   await page.getByText('New design brief').click();
   await page.getByLabel('Brief title').fill('Order insights page');
   await page.getByLabel('Problem').fill('Analysts cannot see weekly order trends.');
@@ -227,7 +232,8 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
 
   // Coding task linked to the repository and the approved design.
   await page.goto(projectUrl);
-  const nt = page.getByRole('region', { name: 'New task' });
+  // A project without tasks opens the composer as "Create the first task" (spec §1).
+  const nt = page.getByRole('region', { name: /^(New task|Create the first task)$/ });
   await nt
     .getByLabel('Title', { exact: true })
     .fill('Add formatCents(cents) helper to src/money.js');

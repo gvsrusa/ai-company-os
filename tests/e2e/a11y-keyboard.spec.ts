@@ -380,6 +380,9 @@ test('NFR-006: keyboard only — skip link, visible focus, and the main flows', 
   await page.goto(`${t}/p/${project}`);
   await skipLinkWorks(page, 'project');
   await page.goto(`${t}/p/${project}`);
+  // Requirements live in the collapsed "Plan" group (docs/design/project-workspace.md §4).
+  const plan = await tabTo(page, (f) => f.tag === 'summary' && f.name.startsWith('Plan'));
+  await page.keyboard.press('Enter');
   const summary = await tabTo(page, (f) => f.tag === 'summary' && f.name === 'New requirement');
   await page.keyboard.press('Enter');
   await tabTo(page, (f) => f.name.startsWith('Requirement statement'));
@@ -391,7 +394,11 @@ test('NFR-006: keyboard only — skip link, visible focus, and the main flows', 
   await expect(
     page.getByRole('cell', { name: `Exports are keyboard friendly ${run}` }),
   ).toBeVisible();
-  kbd['add requirement'] = { summaryStops: summary.stops, submitStops: add.stops };
+  kbd['add requirement'] = {
+    planStops: plan.stops,
+    summaryStops: summary.stops,
+    submitStops: add.stops,
+  };
 
   await page.goto(`${t}/p/${project}`);
   const title = await tabTo(page, (f) => f.tag === 'input' && f.name.startsWith('Title'));

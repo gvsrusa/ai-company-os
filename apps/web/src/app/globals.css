@@ -125,41 +125,6 @@ a {
   border-right: 1px solid var(--line);
   padding: 1.25rem 1rem;
 }
-.rail h2 {
-  font-size: 1rem;
-  margin: 0 0 0.5rem;
-  color: var(--slate);
-  font-weight: 600;
-}
-.rail ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.rail li a {
-  display: block;
-  padding: 0.4rem 0.6rem;
-  border-radius: var(--radius-control);
-  color: var(--ink);
-  text-decoration: none;
-}
-.rail li a:hover {
-  background: var(--paper);
-}
-.rail li a[aria-current='page'] {
-  background: var(--paper);
-  box-shadow: inset 3px 0 0 var(--teal);
-  font-weight: 600;
-}
-.rail .more {
-  margin-top: 0.5rem;
-  font-size: 0.875rem;
-}
-.rail .new {
-  margin-top: 1rem;
-  display: inline-block;
-  font-weight: 600;
-}
 .main {
   padding: clamp(1rem, 3vw, 2.5rem);
   max-width: 56rem;
@@ -168,20 +133,135 @@ a {
   /* Unbreakable tokens (sha256 digests, revisions, URLs) wrap instead of overflowing. */
   overflow-wrap: anywhere;
 }
-@media (max-width: 760px) {
+
+/* Rail (docs/design/project-workspace.md §5): plain 44 px rows; the active item is marked for
+   both the current page (aria-current=page) and its parent (aria-current=location). */
+.rail-list {
+  list-style: none;
+  margin: 0 0 1.25rem;
+  padding: 0;
+}
+.rail-label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--slate);
+  margin: 0 0 0.25rem 0.6rem;
+}
+.rail li a {
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: var(--radius-control);
+  color: var(--ink);
+  text-decoration: none;
+}
+.rail li a:hover {
+  background: var(--paper);
+}
+.rail li a[aria-current] {
+  background: var(--paper);
+  box-shadow: inset 3px 0 0 var(--teal);
+  font-weight: 600;
+}
+.rail .here {
+  margin-left: auto;
+  padding-left: 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 400;
+  color: var(--slate);
+  text-align: right;
+}
+.rail-empty {
+  padding: 0.4rem 0.6rem;
+}
+/* ≥ 1024 px the rail is always open and has no toggle (MediaDetails sets `open`; this keeps the
+   content visible before hydration in browsers that support ::details-content). */
+.rail-toggle > summary {
+  display: none;
+}
+@media (min-width: 1024px) {
+  .rail-toggle::details-content {
+    content-visibility: visible;
+    display: contents;
+  }
+}
+@media (max-width: 1023px) {
   .workbench {
     grid-template-columns: minmax(0, 1fr);
+    /* The rail row hugs its one-line toggle; main takes the remaining height. */
+    grid-template-rows: auto 1fr;
   }
   .rail {
     border-right: 0;
     border-bottom: 1px solid var(--line);
+    padding: 0 clamp(1rem, 3vw, 2.5rem);
+  }
+  .rail-toggle > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    min-height: 2.75rem;
+    cursor: pointer;
+  }
+  .rail-toggle > summary::-webkit-details-marker {
+    display: none;
+  }
+  .rail-toggle .where {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  .rail-toggle .menu-label {
+    color: var(--teal);
+    font-weight: 600;
+  }
+  .rail-toggle .menu-label::after {
+    content: ' ▾' / '';
+  }
+  .rail-toggle[open] .menu-label::after {
+    content: ' ▴' / '';
+  }
+  .rail-body {
+    padding-bottom: 0.5rem;
+  }
+}
+/* Phones: the top bar stays one row. */
+@media (max-width: 760px) {
+  .topbar {
+    flex-wrap: nowrap;
+  }
+  .topbar .tenant {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .topbar .who,
+  .topbar .brand {
+    flex: none;
+    white-space: nowrap;
+  }
+  .topbar .who > span {
+    display: none;
   }
 }
 
-/* Record header with the version stamp — the one bold element */
+/* Record header */
+.crumbs {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+  color: var(--slate);
+}
 .record-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 1rem;
   margin-bottom: 1.5rem;
@@ -196,27 +276,54 @@ a {
   margin: 0;
   font-size: 0.95rem;
 }
-.stamp {
-  flex: none;
-  display: grid;
-  place-items: center;
-  text-align: center;
-  width: 4.25rem;
-  height: 4.25rem;
-  border-radius: 50%;
-  border: 2px solid var(--teal);
-  color: var(--teal);
-  box-shadow:
-    inset 0 0 0 4px var(--paper),
-    inset 0 0 0 5px var(--teal);
-  font-weight: 700;
-  line-height: 1.05;
-  transform: rotate(-8deg);
+.record-head .lede {
+  margin: 0.5rem 0 0;
+  max-width: 60ch;
+  white-space: pre-wrap;
 }
-.stamp small {
-  display: block;
-  font-weight: 400;
-  font-size: 0.7rem;
+.version-badge {
+  display: inline-block;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  padding: 0 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--slate);
+  white-space: nowrap;
+}
+.head-actions {
+  flex: none;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  font-weight: 600;
+  border-radius: var(--radius-control);
+  padding: 0.5rem 1.25rem;
+  border: 1px solid var(--teal);
+  background: var(--teal);
+  color: var(--teal-ink);
+  text-decoration: none;
+}
+.btn.secondary {
+  background: transparent;
+  color: var(--teal);
+  padding: 0.5rem 1rem;
+}
+.readonly-note {
+  color: var(--slate);
+  font-size: 0.9rem;
+  max-width: 18rem;
+  margin: 0;
+}
+@media (max-width: 760px) {
+  .record-head {
+    flex-wrap: wrap;
+  }
+  .head-actions {
+    width: 100%;
+  }
 }
 
 /* Sections and surfaces */
@@ -729,4 +836,249 @@ ul.tree li {
 ul.tree ul {
   border-left: 1px solid var(--line);
   margin-left: 0.35rem;
+}
+
+/* Project workspace (docs/design/project-workspace.md, Direction A) */
+.composer {
+  border-color: var(--teal);
+}
+/* Projects with tasks: the composer shows only when "New task" targets it (no JS). */
+.composer.on-demand:not(:target) {
+  display: none;
+}
+.composer .cancel {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  margin-top: 0.5rem;
+}
+
+.attention {
+  border-left: 4px solid var(--alert);
+}
+.attention h2 {
+  margin-bottom: 0.25rem;
+}
+.att-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.att-list li {
+  border-top: 1px solid var(--line);
+}
+.attention > .att-list > li:first-child {
+  border-top: 0;
+}
+.att-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 0;
+  color: var(--ink);
+  text-decoration: none;
+}
+.att-row:hover .kind-label,
+.att-row:focus-visible .kind-label {
+  text-decoration: underline;
+}
+.attention .what {
+  flex: 1 1 22rem;
+  min-width: 0;
+}
+.attention .kind-label {
+  font-weight: 700;
+}
+.attention .facts {
+  display: block;
+  color: var(--slate);
+  font-size: 0.95rem;
+}
+.att-more > summary {
+  display: none; /* ≥ 761 px: every item is shown */
+}
+@media (min-width: 761px) {
+  .att-more::details-content {
+    content-visibility: visible;
+    display: contents;
+  }
+}
+@media (max-width: 760px) {
+  .attention {
+    padding: 1rem;
+  }
+  .att-row {
+    display: block;
+    padding: 0.6rem 0;
+  }
+  .attention .facts {
+    display: inline;
+    font-size: 0.9rem;
+  }
+  .attention .facts::before {
+    content: '\A';
+    white-space: pre;
+  }
+  /* The action becomes the row's trailing link text instead of a separate button. */
+  .att-action.btn {
+    display: inline;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    font-size: 0.9rem;
+    margin-left: 0.35rem;
+    white-space: nowrap;
+  }
+  .att-action.btn::after {
+    content: ' ›' / '';
+  }
+  .att-more > summary {
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
+    border-top: 1px solid var(--line);
+    color: var(--teal);
+    font-weight: 600;
+    cursor: pointer;
+    list-style: none;
+  }
+  .att-more > summary::-webkit-details-marker {
+    display: none;
+  }
+  .att-more[open] > summary {
+    display: none;
+  }
+}
+
+.task-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.task-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.15rem 1rem;
+  padding: 0.7rem 0;
+  border-top: 1px solid var(--line);
+}
+.task-list li:first-child {
+  border-top: 0;
+}
+.task-list .tag {
+  align-self: start;
+  justify-self: end;
+  white-space: nowrap;
+}
+.task-list .meta {
+  grid-column: 1 / -1;
+  color: var(--slate);
+  font-size: 0.9rem;
+}
+/* Failed and blocked: sorted first, a left rule, a filled tag and an ink reason with a bold lead. */
+.task-list li.needs-action {
+  box-shadow: inset 3px 0 0 var(--alert);
+  padding-left: 0.85rem;
+}
+.task-list li.needs-action .meta {
+  color: var(--ink);
+}
+.task-list li.needs-action .meta strong,
+.alert-text {
+  color: var(--alert);
+}
+.tag.state-failed,
+.tag.state-blocked {
+  background: var(--alert-wash);
+  font-weight: 700;
+}
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem 1rem;
+}
+.section-head h2 {
+  margin-bottom: 0.25rem;
+}
+.task-summary {
+  margin: 0 0 0.5rem;
+  color: var(--slate);
+  font-size: 0.95rem;
+}
+.finished > summary {
+  min-height: 2.75rem;
+  display: flex;
+  align-items: center;
+  color: var(--teal);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.more-group {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-bottom: 1.25rem;
+}
+.more-group > details {
+  border-top: 1px solid var(--line);
+}
+.more-group > details:first-of-type {
+  border-top: 0;
+}
+.more-group > details > summary {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  padding: 0.85rem 1.25rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+.more-group > details > summary::-webkit-details-marker {
+  display: none;
+}
+.more-group > details > summary h2 {
+  display: inline;
+  font-size: 1.05rem;
+  margin: 0;
+}
+.more-group > details > summary h2::before {
+  content: '▸ ' / '';
+  color: var(--teal);
+}
+.more-group > details[open] > summary h2::before {
+  content: '▾ ' / '';
+}
+.more-group .sum {
+  color: var(--slate);
+  font-size: 0.95rem;
+}
+.more-group .body {
+  padding: 0 1.25rem 1.25rem;
+}
+.more-group h3 {
+  font-size: 1rem;
+  margin: 1rem 0 0.4rem;
+}
+.later {
+  color: var(--slate);
+  margin: 0 0 1.25rem;
+  font-size: 0.95rem;
+}
+
+/* Forced colours drop box-shadow: keep the current-place and needs-action markers as borders. */
+@media (forced-colors: active) {
+  .rail li a[aria-current] {
+    border-left: 3px solid CanvasText;
+  }
+  .task-list li.needs-action {
+    border-left: 3px solid CanvasText;
+  }
 }

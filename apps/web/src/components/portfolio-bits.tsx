@@ -19,18 +19,20 @@ const label = (s: string) => cap(s.replace(/_/g, ' '));
 export async function CapabilityQueueSection({
   tenantId,
   projectId,
+  bare = false,
 }: {
   tenantId: string;
   projectId: string;
+  /** Render only the queue (inside a disclosure that supplies its own heading). */
+  bare?: boolean;
 }) {
   const q = must(
     await api(CapabilityQueue, `/v1/projects/${encodeURIComponent(projectId)}/capability-queue`, {
       tenantId,
     }),
   );
-  return (
-    <section className="section" aria-labelledby="queue-h">
-      <h2 id="queue-h">Requests from other teams</h2>
+  const body = (
+    <>
       <p className="hint">
         Ordered by this team’s priority, then planned date, then age. Impact counts the consuming
         applications waiting on the work, including consolidated requests.
@@ -72,6 +74,14 @@ export async function CapabilityQueueSection({
           </table>
         </div>
       )}
+    </>
+  );
+  return bare ? (
+    body
+  ) : (
+    <section className="section" aria-labelledby="queue-h">
+      <h2 id="queue-h">Requests from other teams</h2>
+      {body}
     </section>
   );
 }

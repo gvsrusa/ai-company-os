@@ -63,7 +63,7 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
   const companyUrl = a.page.url();
   const companyId = companyUrl.split('/c/')[1]!;
   await expect(a.page.getByRole('heading', { level: 1, name: 'Company A' })).toBeVisible();
-  await expect(a.page.getByLabel('Version 1')).toBeVisible();
+  await expect(a.page.getByText('Version 1', { exact: true })).toBeVisible();
   await expect(
     a.page.getByRole('navigation', { name: 'Companies' }).getByRole('link', { name: 'Company A' }),
   ).toHaveAttribute('aria-current', 'page');
@@ -108,7 +108,10 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
       .getByRole('alert')
       .filter({ hasText: 'Someone else changed this company' }),
   ).toBeVisible();
-  await expect(tab2.getByText('Company A (renamed in tab 1)').first()).toBeVisible();
+  // Scoped to main: the collapsed-rail label also names the company (hidden on desktop).
+  await expect(
+    tab2.locator('main').getByText('Company A (renamed in tab 1)').first(),
+  ).toBeVisible();
   await tab2.screenshot({ path: `${shots}/conflict-desktop.png`, fullPage: true });
   await noSeriousA11yIssues(tab2, 'conflict');
   await a.page.reload();
