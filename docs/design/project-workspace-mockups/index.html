@@ -1,0 +1,307 @@
+<!doctype html>
+<!--
+  MOCKUP — Project workspace, Direction A "Attention first" (docs/design/project-workspace.md).
+  Not production code. Styles: the app's real globals.css + mockup.css (proposed additions).
+  Sample content is illustrative mockup copy, not product data.
+  Query: ?state=empty|populated  &role=owner|auditor  &form=error
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Billing API · AI Company OS (mockup)</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="../../../apps/web/src/app/globals.css" />
+    <link rel="stylesheet" href="mockup.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="topbar">
+      <a href="#" class="brand">AI Company OS</a>
+      <span class="tenant" id="tenant">Alpha Labs (Owner)</span>
+      <div class="who">
+        <span>Alice Alpha</span>
+        <form><button type="button">Sign out</button></form>
+      </div>
+    </header>
+
+    <div class="workbench">
+      <div class="rail">
+        <details class="rail-toggle" id="rail">
+          <summary>
+            <span class="where"><span class="sr-only">Current page: </span>Acme › Billing API</span>
+            <span class="menu-label">Menu</span>
+          </summary>
+          <div class="rail-body">
+            <nav aria-label="Workspace">
+              <ul class="rail-list">
+                <li><a href="#">Approvals</a></li>
+                <li><a href="#">Operations</a></li>
+              </ul>
+            </nav>
+            <nav aria-label="Companies">
+              <p class="rail-label" id="companies-label">Companies</p>
+              <ul class="rail-list" aria-labelledby="companies-label">
+                <li>
+                  <a href="#" aria-current="location">Acme <span class="here">Billing API</span></a>
+                </li>
+                <li data-populated><a href="#">Payments Co</a></li>
+                <li><a href="#">All companies</a></li>
+              </ul>
+            </nav>
+          </div>
+        </details>
+      </div>
+
+      <main id="main" class="main">
+        <nav aria-label="Breadcrumb" class="crumbs"><a href="#">Acme</a> › Projects</nav>
+
+        <div class="record-head">
+          <div>
+            <h1>Billing API</h1>
+            <p class="record-meta">
+              Active ·
+              <span
+                class="version-badge"
+                title="Record version. Edits must start from the latest version."
+                ><span data-populated>Version 3</span><span data-empty>Version 1</span></span
+              >
+              · <span data-populated>Objective <a href="#">Launch self-serve billing</a></span
+              ><span data-empty>No objective linked</span>
+            </p>
+            <p class="lede">Invoices and payment collection for Acme customers.</p>
+          </div>
+          <div class="head-actions">
+            <!-- Populated projects only: an empty project already shows the open "Create the first task" form. -->
+            <a class="btn" href="#new-task" data-write data-populated id="new-task-btn">New task</a>
+            <p class="readonly-note" data-readonly>
+              You have read-only access (Auditor). Owners, admins and members create tasks.
+            </p>
+          </div>
+        </div>
+
+        <!-- Rendered only when the signed-in person can act on at least one item. -->
+        <section class="section attention" aria-labelledby="att-h" data-populated data-write>
+          <h2 id="att-h">Needs your attention (3)</h2>
+          <!-- Each row is one link (the whole row is the target); the action label names the next step.
+           Below 760 px rows 3+ sit behind "Show N more" so Active tasks stays in the first screen. -->
+          <ol class="att-list">
+            <li>
+              <a class="att-row" href="#">
+                <span class="what"
+                  ><span class="kind-label">Review</span> · Add refund endpoint to invoices API
+                  <span class="facts"
+                    >Owner: you (named reviewer) · Status: in review for 2 hours</span
+                  ></span
+                >
+                <span class="btn secondary att-action">Review task</span></a
+              >
+            </li>
+            <li>
+              <a class="att-row" href="#">
+                <span class="what"
+                  ><span class="kind-label">Failed run</span> · Send dunning emails for overdue
+                  invoices
+                  <span class="facts"
+                    >Owner: this team · Status: failed 35 min ago · 3 of 41 tests failed</span
+                  ></span
+                >
+                <span class="btn secondary att-action">Open task</span></a
+              >
+            </li>
+          </ol>
+          <details class="att-more" id="att-more">
+            <summary>Show 1 more</summary>
+            <ol class="att-list" start="3">
+              <li>
+                <a class="att-row" href="#">
+                  <span class="what"
+                    ><span class="kind-label">Request from Payments Co</span> · Expose invoice
+                    status webhook
+                    <span class="facts"
+                      >Owner: this team · Status: submitted, needs a plan · 2 applications depend on
+                      it</span
+                    ></span
+                  >
+                  <span class="btn secondary att-action">Plan request</span></a
+                >
+              </li>
+            </ol>
+          </details>
+        </section>
+
+        <details class="section composer" id="new-task" data-write>
+          <summary>
+            <span data-empty>Create the first task</span><span data-populated>New task</span>
+          </summary>
+          <p class="hint" data-empty>
+            A task describes one piece of work for a person or an AI employee, and how a reviewer
+            will judge the result.
+          </p>
+          <div class="notice error" role="alert" data-error>
+            Check the highlighted field and try again.
+          </div>
+          <form class="stack">
+            <div class="field">
+              <label for="t-title">Title</label>
+              <input id="t-title" data-error-input aria-describedby="t-title-err" />
+              <span class="error" id="t-title-err" data-error>Give the task a title.</span>
+            </div>
+            <div class="field">
+              <label for="t-desc">Description</label><textarea id="t-desc"></textarea>
+            </div>
+            <div class="field">
+              <label for="t-ac">Acceptance criteria</label
+              ><textarea id="t-ac" aria-describedby="t-ac-help"></textarea>
+              <span class="help" id="t-ac-help"
+                >One per line. A reviewer checks the result against these before accepting.</span
+              >
+            </div>
+            <div class="field">
+              <label for="t-repo">Repository to change</label
+              ><select id="t-repo">
+                <option>None (no code changes)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="t-rev">Reviewer</label
+              ><select id="t-rev">
+                <option>No named reviewer</option>
+              </select>
+            </div>
+            <button type="button">Create task</button>
+          </form>
+        </details>
+
+        <section class="section" aria-labelledby="tasks-h" data-populated>
+          <div class="section-head">
+            <h2 id="tasks-h">Active tasks (5)</h2>
+            <a href="#">Show 12 finished tasks</a>
+          </div>
+          <p class="task-summary">
+            <strong class="alert-text">1 failed · 1 blocked</strong> · 1 in review · 1 running · 1
+            ready
+          </p>
+          <!-- Order: failed, blocked, then in review, running, ready, proposed; newest first within each. -->
+          <ul class="task-list">
+            <li class="needs-action">
+              <a href="#">Send dunning emails for overdue invoices</a
+              ><span class="tag state-failed">Failed</span>
+              <span class="meta"
+                ><strong>Run failed</strong> 35 minutes ago · 3 of 41 tests failed</span
+              >
+            </li>
+            <li class="needs-action">
+              <a href="#">Export invoices as CSV</a><span class="tag state-blocked">Blocked</span>
+              <span class="meta"
+                ><strong>Blocked by Payments Co:</strong> “Bulk ledger export” (in progress)</span
+              >
+            </li>
+            <li>
+              <a href="#">Add refund endpoint to invoices API</a><span class="tag">In review</span>
+              <span class="meta">Coder · result ready 2 hours ago</span>
+            </li>
+            <li>
+              <a href="#">Tax rate lookup by region</a><span class="tag">Running</span>
+              <span class="meta">Coder · started 4 minutes ago</span>
+            </li>
+            <li>
+              <a href="#">Invoice PDF layout</a><span class="tag">Ready</span>
+              <span class="meta">Designer · created yesterday</span>
+            </li>
+          </ul>
+        </section>
+
+        <div class="more-group">
+          <details id="plan">
+            <summary>
+              <h2>Plan</h2>
+              <span class="sum"
+                ><span data-populated>Objective linked · 4 requirements, 3 verified</span
+                ><span data-empty>No objective or requirements yet</span></span
+              >
+            </summary>
+            <div class="body">
+              <h3>Objective</h3>
+              <p data-populated><a href="#">Launch self-serve billing</a> · target 31 Mar 2027</p>
+              <p class="empty" data-empty>Not linked to a company objective.</p>
+              <h3>Requirements</h3>
+              <p class="empty">
+                A requirement is verified once a linked task is accepted with recorded evidence.
+              </p>
+              <p><a href="#">New requirement</a></p>
+            </div>
+          </details>
+          <details>
+            <summary>
+              <h2>Design</h2>
+              <span class="sum"
+                ><span data-populated>Acme UI 1.2 · 2 design briefs</span
+                ><span data-empty>No design system or briefs yet</span></span
+              >
+            </summary>
+            <div class="body"><p class="empty">Design system and design briefs.</p></div>
+          </details>
+          <details data-populated>
+            <summary>
+              <h2>Agent activity</h2>
+              <span class="sum">9 runs in 7 days · 2 failed</span>
+            </summary>
+            <div class="body"><p class="empty">Recent runs with token use and tool calls.</p></div>
+          </details>
+          <details data-populated>
+            <summary>
+              <h2>Requests to other teams</h2>
+              <span class="sum">1 open: Bulk ledger export</span>
+            </summary>
+            <div class="body"><p class="empty">Capability requests this team made.</p></div>
+          </details>
+          <details data-populated>
+            <summary>
+              <h2>Timeline</h2>
+              <span class="sum">Last change 4 minutes ago</span>
+            </summary>
+            <div class="body"><p class="empty">Everything that happened, newest first.</p></div>
+          </details>
+        </div>
+        <p class="later" data-empty>
+          Agent activity, requests to other teams and the timeline appear here once work starts.
+        </p>
+      </main>
+    </div>
+
+    <script>
+      const q = new URLSearchParams(location.search);
+      const state = q.get('state') || 'populated',
+        role = q.get('role') || 'owner',
+        err = q.get('form') === 'error';
+      const hide = (sel, on) =>
+        document.querySelectorAll(sel).forEach((e) => {
+          if (on) e.hidden = true;
+        });
+      hide('[data-populated]', state !== 'populated');
+      hide('[data-empty]', state !== 'empty');
+      hide('[data-write]', role === 'auditor');
+      hide('[data-readonly]', role !== 'auditor');
+      hide('[data-error]', !err);
+      if (role === 'auditor')
+        document.getElementById('tenant').textContent = 'Alpha Labs (Auditor)';
+      if (err) document.querySelector('[data-error-input]').setAttribute('aria-invalid', 'true');
+      // The app does not render an empty actions row; mirror that here.
+      const actions = document.querySelector('.head-actions');
+      if (![...actions.children].some((c) => !c.hidden)) actions.hidden = true;
+      const composer = document.getElementById('new-task');
+      composer.open = true;
+      if (state === 'populated' && !err) composer.classList.add('on-demand');
+      // Rail: always open at ≥ 1024 px; a closed disclosure below (same rule on every tenant page).
+      document.getElementById('rail').open = !matchMedia('(max-width: 1023px)').matches;
+      // Attention overflow: open (summary hidden) from 761 px; collapsed on phones.
+      const more = document.getElementById('att-more');
+      if (more) more.open = !matchMedia('(max-width: 760px)').matches;
+    </script>
+  </body>
+</html>
