@@ -1,8 +1,10 @@
 'use client';
 
 import { useFormStatus } from 'react-dom';
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
+import { Button } from '@/components/ui/button';
 import { REQUIRED_MESSAGE, requiredMessage } from './messages';
+import { useCloseOverlay } from './overlay';
 
 interface FieldProps {
   id: string;
@@ -114,12 +116,54 @@ export function SelectField({
   );
 }
 
-export function Submit({ children, pending }: { children: ReactNode; pending: string }) {
+/**
+ * After a rejected submission, moves focus to the first field to fix (WCAG 3.3.1). Returns the
+ * ref for the form; pass the form state so each new result is handled once.
+ */
+export function useFocusInvalid(state: { fieldErrors?: Record<string, string> }) {
+  const ref = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (state.fieldErrors && Object.keys(state.fieldErrors).length > 0)
+      ref.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [state]);
+  return ref;
+}
+
+export function Submit({
+  children,
+  pending,
+  destructive,
+  cancelLabel = 'Cancel',
+}: {
+  children: ReactNode;
+  pending: string;
+  destructive?: boolean | undefined;
+  /** Inside a dialog or drawer: the Cancel button's label, or false for none. */
+  cancelLabel?: string | false | undefined;
+}) {
   const { pending: isPending } = useFormStatus();
-  return (
-    <button type="submit" disabled={isPending} aria-disabled={isPending}>
+  const close = useCloseOverlay();
+  const submit = (
+    <Button
+      type="submit"
+      size="lg"
+      variant={destructive ? 'destructive' : 'default'}
+      className="justify-self-start"
+      disabled={isPending}
+      aria-disabled={isPending}
+    >
       {isPending ? pending : children}
-    </button>
+    </Button>
+  );
+  // In a dialog or drawer the actions sit together at the end, Cancel first.
+  if (!close || cancelLabel === false) return submit;
+  return (
+    <div className="flex flex-wrap justify-end gap-2 pt-1">
+      <Button type="button" size="lg" variant="outline" onClick={close}>
+        {cancelLabel}
+      </Button>
+      {submit}
+    </div>
   );
 }
 

@@ -90,6 +90,8 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   await page.getByRole('button', { name: 'Create company' }).click();
   await expect(page).toHaveURL(/\/c\/[0-9a-f-]{36}$/);
   const companyUrl = page.url();
+  // The project form opens in a dialog (docs/design/enterprise-ui.md).
+  await page.getByRole('button', { name: /^(Create the first project|New project)$/ }).click();
   await page.getByLabel('Project name').fill('Commerce');
   await page.locator('#project-slug').fill('commerce');
   await page.getByRole('button', { name: 'Create project' }).click();

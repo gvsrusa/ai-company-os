@@ -1,6 +1,7 @@
 'use client';
 
-import { useActionState } from 'react';
+import { useActionState, useEffect } from 'react';
+import { toast } from 'sonner';
 import {
   createCompanyAction,
   createProjectAction,
@@ -8,15 +9,25 @@ import {
   updateCompanyAction,
   type FormState,
 } from '@/app/actions';
-import { Field, FormError, SelectField, SLUG_HELP, SLUG_PATTERN, Submit } from './fields';
+import {
+  Field,
+  FormError,
+  SelectField,
+  SLUG_HELP,
+  SLUG_PATTERN,
+  Submit,
+  useFocusInvalid,
+} from './fields';
+import { useCloseOverlay } from './overlay';
 
 const COMPANY_STATUSES = ['draft', 'active', 'paused', 'archived'] as const;
 const initial: FormState = {};
 
 export function CreateTenantForm({ idempotencyKey }: { idempotencyKey: string }) {
   const [state, action] = useActionState(createTenantAction, initial);
+  const formRef = useFocusInvalid(state);
   return (
-    <form action={action} className="stack" noValidate>
+    <form ref={formRef} action={action} className="stack" noValidate>
       <FormError message={state.error} />
       <input type="hidden" name="idempotencyKey" value={state.nextKey ?? idempotencyKey} />
       <Field
@@ -53,8 +64,9 @@ export function CreateCompanyForm({
   idempotencyKey: string;
 }) {
   const [state, action] = useActionState(createCompanyAction.bind(null, tenantId), initial);
+  const formRef = useFocusInvalid(state);
   return (
-    <form action={action} className="stack" noValidate>
+    <form ref={formRef} action={action} className="stack" noValidate>
       <FormError message={state.error} />
       <input type="hidden" name="idempotencyKey" value={state.nextKey ?? idempotencyKey} />
       <Field
@@ -107,10 +119,18 @@ export function EditCompanyForm({
     updateCompanyAction.bind(null, tenantId, companyId),
     initial,
   );
+  const formRef = useFocusInvalid(state);
   const saved = !state.error && state.values?.version;
   const v = state.values ?? { name, status, version: String(version) };
+  const close = useCloseOverlay();
+  // Inside a dialog the form closes on save, so the confirmation is a toast; inline it stays.
+  useEffect(() => {
+    if (!saved || !close) return;
+    toast.success(`Saved as version ${saved}.`);
+    close();
+  }, [saved, close]);
   return (
-    <form action={action} className="stack" noValidate key={v.version}>
+    <form ref={formRef} action={action} className="stack" noValidate key={v.version}>
       <FormError message={state.error} />
       {state.conflict && (
         <div className="notice error">
@@ -124,7 +144,9 @@ export function EditCompanyForm({
         </div>
       )}
       <div role="status" aria-live="polite">
-        {saved ? <p className="notice ok">Saved as version {state.values?.version}.</p> : null}
+        {saved && !close ? (
+          <p className="notice ok">Saved as version {state.values?.version}.</p>
+        ) : null}
       </div>
       <input type="hidden" name="version" value={v.version} />
       <Field
@@ -162,8 +184,9 @@ export function CreateProjectForm({
     createProjectAction.bind(null, tenantId, companyId),
     initial,
   );
+  const formRef = useFocusInvalid(state);
   return (
-    <form action={action} className="stack" noValidate>
+    <form ref={formRef} action={action} className="stack" noValidate>
       <FormError message={state.error} />
       <input type="hidden" name="idempotencyKey" value={state.nextKey ?? idempotencyKey} />
       <Field

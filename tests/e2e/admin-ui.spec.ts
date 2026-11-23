@@ -60,13 +60,23 @@ async function login(browser: Browser, user: string) {
 }
 
 async function a11y(page: Page, where: string) {
+  // A toast fading in or out has semi-transparent text; scan once every toast is fully shown
+  // or gone, so the contrast check reads settled colours.
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll('[data-sonner-toast]')].every(
+      (t) => getComputedStyle(t).opacity === '1',
+    ),
+  );
   const r = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
   expect(
     r.violations
       .filter((v) => v.impact === 'critical' || v.impact === 'serious')
-      .map((v) => `${where}: ${v.id} (${v.nodes.length}) ${v.help}`),
+      .map(
+        (v) =>
+          `${where}: ${v.id} (${v.nodes.length}) ${v.help} [${v.nodes.map((n) => n.target.join(' ')).join(', ')}]`,
+      ),
   ).toEqual([]);
   expect(await page.title(), `${where}: page title`).toMatch(/^.+ · AI Company OS$/);
 }
@@ -250,9 +260,17 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
   expect(await page.content()).not.toContain(shown); // never shown again
   const revoke = page.getByRole('group', { name: 'Revoke Build servers' });
   await revoke.getByRole('button', { name: 'Revoke Build servers' }).click();
-  await expect(status(revoke)).toContainText('Submit again to confirm');
-  await expect(page.getByRole('cell', { name: 'Active' })).toBeVisible(); // nothing changed yet
-  await revoke.getByRole('button', { name: 'Confirm: revoke Build servers' }).click();
+  // Irreversible: a confirmation dialog asks first (docs/design/enterprise-ui.md).
+  const confirm = page.getByRole('alertdialog');
+  await expect(confirm).toContainText('Revoke Build servers?');
+  // Nothing changed yet. (By tag: the page behind an open dialog is hidden from roles.)
+  await expect(
+    page
+      .locator('td')
+      .filter({ hasText: /^Active/ })
+      .first(),
+  ).toBeVisible();
+  await confirm.getByRole('button', { name: 'Revoke Build servers' }).click();
   await expect(page.getByRole('cell', { name: /^Revoked/ })).toBeVisible();
 
   // ---- Secrets: names only; set, replace (with a stale-version conflict), revoke.
@@ -292,79 +310,85 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
   await expect(status(hook2)).toContainText('Replaced the value of HOOK_SECRET (version 3).');
   const key = page.getByRole('group', { name: 'OPENAI_API_KEY' });
   await key.getByRole('button', { name: 'Revoke OPENAI_API_KEY' }).click();
-  // The second form in the group (after "Replace value") is the revoke form.
-  await expect(key.getByRole('status').last()).toContainText('Submit again to confirm');
-  await key.getByRole('button', { name: 'Confirm: revoke OPENAI_API_KEY' }).click();
+  await expect(confirm).toContainText('Revoke OPENAI_API_KEY?');
+  await confirm.getByRole('button', { name: 'Revoke OPENAI_API_KEY' }).click();
   await expect(
     page.getByRole('row', { name: /OPENAI_API_KEY/ }).getByRole('cell', { name: 'Revoked' }),
   ).toBeVisible();
 
-  // ---- Agents page: agent edit, execution policy in dollars, approval policy, endpoint edit.
+  // ---- AI employees: tabs; agent edit in a drawer, execution policy in dollars, approval
+  // policy, endpoint edit. Saved forms close and confirm with a toast.
   await page.goto(`${c}/agents`);
-  await expect(page.getByRole('heading', { name: 'Approval policies' })).toBeVisible();
-  await a11y(page, 'agents and policies');
-  await reflows(page, 'agents and policies');
-  // Retiring is permanent: it needs a second, explicit submission.
-  await page.getByText('Edit Lead').click();
-  const leadForm = page
-    .locator('form')
-    .filter({ has: page.getByRole('button', { name: /^(Save|Confirm: retire) Lead$/ }) });
-  await leadForm.getByLabel('Status').selectOption('retired');
-  await leadForm.getByRole('button', { name: 'Save Lead' }).click();
-  await expect(leadForm.getByRole('status')).toContainText('Submit again to confirm');
+  await expect(page.getByRole('heading', { level: 1, name: 'AI employees' })).toBeVisible();
+  const sections = page.getByRole('navigation', { name: 'AI employee sections' });
+  await expect(sections.getByRole('link', { name: /Employees/ })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
+  await a11y(page, 'agents');
+  await reflows(page, 'agents');
+  const drawer = page.getByRole('dialog');
+  // Retiring is permanent: it is its own action and asks first.
+  await page.getByRole('button', { name: 'Edit Lead' }).click();
+  await drawer.getByRole('button', { name: /^Retire Lead/ }).click();
+  await expect(confirm).toContainText('Retire this AI employee?');
   expect((await a(`/v1/agents/${lead}`)).status).toBe('active'); // nothing changed yet
-  await leadForm.getByRole('button', { name: 'Confirm: retire Lead' }).click();
+  await confirm.getByRole('button', { name: 'Retire Lead' }).click();
   await expect(page.getByRole('cell', { name: 'Retired' })).toBeVisible();
-  // Builder still reports to the retired Lead: the edit form keeps that line unless changed.
-  await page.getByText('Edit Builder').click();
+  // A retired employee has no Edit; Builder still reports to it and keeps that line unless changed.
+  await expect(page.getByRole('button', { name: 'Edit Lead' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Edit Builder' }).click();
   await a11y(page, 'agent edit open');
-  const agentForm = page
-    .locator('form')
-    .filter({ has: page.getByRole('button', { name: 'Save Builder' }) });
-  await expect(agentForm.getByLabel('Reports to')).toHaveValue(lead);
-  await expect(agentForm.getByLabel('Reports to').locator('option:checked')).toHaveText(
+  await expect(drawer.getByLabel('Reports to')).toHaveValue(lead);
+  await expect(drawer.getByLabel('Reports to').locator('option:checked')).toHaveText(
     'Lead, Engineering lead (retired)',
   );
-  await agentForm.getByLabel('Status').selectOption('paused');
-  await agentForm.getByLabel('Department').selectOption({ label: 'Platform' });
-  await agentForm.getByLabel('Design role').selectOption('product_designer');
-  await agentForm.getByRole('button', { name: 'Save Builder' }).click();
-  await expect(agentForm.getByRole('status')).toContainText('Saved Builder (version 3).');
+  await drawer.getByLabel('Status').selectOption('paused');
+  await drawer.getByLabel('Department').selectOption({ label: 'Platform' });
+  await drawer.getByLabel('Design role').selectOption('product_designer');
+  await drawer.getByRole('button', { name: 'Save Builder' }).click();
+  await expect(page.getByText('Saved Builder (version 3).')).toBeVisible();
+  await expect(drawer).toHaveCount(0);
   await expect(page.getByRole('cell', { name: 'Paused' })).toBeVisible();
   expect((await a(`/v1/agents/${builder.id}`)).reportsToAgentId).toBe(lead);
 
-  await page.getByText('Change policy').click();
-  const policyForm = page
-    .locator('form')
-    .filter({ has: page.getByRole('button', { name: 'Save policy' }) });
-  await policyForm.getByLabel('Cost per run (US dollars)').fill('abc');
-  await policyForm.getByRole('button', { name: 'Save policy' }).click();
-  await expect(policyForm.getByText('Enter an amount in dollars')).toBeVisible();
-  await policyForm.getByLabel('Cost per run (US dollars)').fill('0.75');
-  await policyForm.getByRole('button', { name: 'Save policy' }).click();
-  await expect(policyForm.getByRole('status')).toContainText('Policy saved');
+  await sections.getByRole('link', { name: 'Execution policy' }).click();
+  await expect(page).toHaveURL(/tab=policy/);
+  await a11y(page, 'execution policy');
+  await page.getByRole('button', { name: 'Change policy' }).click();
+  await drawer.getByLabel('Cost per run (US dollars)').fill('abc');
+  await drawer.getByRole('button', { name: 'Save policy' }).click();
+  await expect(drawer.getByText('Enter an amount in dollars')).toBeVisible();
+  await drawer.getByLabel('Cost per run (US dollars)').fill('0.75');
+  await drawer.getByRole('button', { name: 'Save policy' }).click();
+  await expect(page.getByText(/Policy saved/)).toBeVisible();
   await expect(page.getByText(/\$0\.75 model cost/)).toBeVisible();
 
-  await page.getByText('Change: Merge a pull request').click();
-  const merge = page
-    .locator('form')
-    .filter({ has: page.locator('#approval-pull-request-merge-requiredApprovals') });
-  await merge.getByLabel('Approvals needed').fill('2');
-  await merge.getByRole('button', { name: 'Save approval policy' }).click();
-  await expect(merge.getByRole('status')).toContainText('Saved the pull_request.merge policy');
+  // A fading toast has semi-transparent text; let it leave before the contrast scan.
+  await expect(page.getByText(/Policy saved/)).toHaveCount(0);
+  await sections.getByRole('link', { name: 'Approval policies' }).click();
+  await expect(page).toHaveURL(/tab=approvals/);
+  await a11y(page, 'approval policies');
+  await reflows(page, 'approval policies');
+  await page.getByRole('button', { name: /^Change\s*: Merge a pull request$/ }).click();
+  await drawer.getByLabel('Approvals needed').fill('2');
+  await drawer.getByRole('button', { name: 'Save approval policy' }).click();
+  await expect(page.getByText(/Saved the pull_request\.merge policy/)).toBeVisible();
   await expect(
     page
       .getByRole('row', { name: /Merge a pull request/ })
       .getByRole('cell', { name: '2', exact: true }),
   ).toBeVisible();
 
-  await page.getByText('Edit endpoint lab').click();
-  const ep = page.locator('form').filter({ has: page.getByRole('button', { name: 'Save lab' }) });
-  await ep.getByLabel('API key reference').fill('vault:HOOK_SECRET');
-  await ep.getByRole('button', { name: 'Save lab' }).click();
-  await expect(ep.getByRole('status')).toContainText('Saved endpoint lab (version 2).');
+  await sections.getByRole('link', { name: /Model endpoints/ }).click();
+  await expect(page).toHaveURL(/tab=endpoints/);
+  await page.getByRole('button', { name: 'Edit endpoint lab' }).click();
+  await drawer.getByLabel('API key reference').fill('vault:HOOK_SECRET');
+  await drawer.getByRole('button', { name: 'Save lab' }).click();
+  await expect(page.getByText('Saved endpoint lab (version 2).')).toBeVisible();
   await expect(page.getByRole('cell', { name: 'vault:HOOK_SECRET' })).toBeVisible();
-  await a11y(page, 'agents and policies (after edits)');
+  await expect(page.getByText('Saved endpoint lab (version 2).')).toHaveCount(0); // toast gone
+  await a11y(page, 'model endpoints (after edits)');
 
   // ---- Blueprints: create, capture (versions with digest), dry-run plan in Beta, apply.
   await page.goto(`${c}/blueprints`);
@@ -420,6 +444,8 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
   const edit2 = page.getByRole('region', { name: 'Edit “Refunds within 45 days”' });
   await edit2.getByLabel('Why it is wrong').fill('The refund window is set by each market.');
   await edit2.getByRole('button', { name: 'Invalidate entry' }).click();
+  await expect(confirm).toContainText('Invalidate this entry?');
+  await confirm.getByRole('button', { name: 'Invalidate entry' }).click();
   await expect(edit2.getByText(/invalidated and can no longer be changed/i)).toBeVisible();
 
   // ---- Integrations: delivery log with rounds; retry a dead-lettered event.
@@ -448,12 +474,13 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
     .locator('form')
     .filter({ has: page.getByRole('button', { name: /disable Pager/i }) });
   await disable.getByRole('button', { name: 'Disable Pager' }).click();
-  await expect(disable.getByRole('status')).toContainText('Submit again to confirm');
-  await disable.getByRole('button', { name: 'Confirm: disable Pager' }).click();
+  await expect(confirm).toContainText('Disable Pager?');
+  await confirm.getByRole('button', { name: 'Disable Pager' }).click();
   await expect(page.getByText(/Pager \(disabled\)/)).toBeVisible();
 
   // ---- Task page: tracker link form (the repository has no GitHub connection: a real refusal).
-  await page.goto(`/t/${tenant}/task/${task}`);
+  // The tracker sits on the task's Evidence tab (docs/design/enterprise-ui.md).
+  await page.goto(`/t/${tenant}/task/${task}?tab=evidence`);
   const tracker = page.getByRole('region', { name: 'Issue tracker' });
   await expect(tracker.getByLabel('Repository')).toBeVisible();
   await a11y(page, 'task (tracker)');

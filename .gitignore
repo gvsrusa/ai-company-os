@@ -16,3 +16,8 @@ next-env.d.ts
 
 # Playwright MCP session output (accessibility snapshots, console logs, downloads)
 .playwright-mcp/
+
+# Enterprise UI screenshots are regenerated on demand (render.mjs, shoot.mjs, flows.mjs).
+docs/design/enterprise-ui-mockups/**/*.png
+docs/design/enterprise-ui-mockups/**/index.html
+docs/design/enterprise-ui-implemented/*.png

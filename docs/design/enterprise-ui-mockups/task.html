@@ -1,0 +1,244 @@
+<!doctype html>
+<!-- MOCKUP — Enterprise UI directions (docs/design/enterprise-ui.md). Not production code.
+     Sample content is illustrative mockup copy, not product data.
+     Query: ?dir=ledger|console|desk  &theme=dark  &show=toast|sheet|dialog -->
+<html lang="en" data-dir="ledger">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Summarise the refund policy for support · Task (mockup)</title>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=IBM+Plex+Mono&family=IBM+Plex+Sans:wght@400;500;600&family=Inter:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="mock.css" />
+    <script>
+      const q = new URLSearchParams(location.search);
+      const root = document.documentElement;
+      root.dataset.dir = q.get('dir') || 'ledger';
+      if (q.get('theme')) root.dataset.theme = q.get('theme');
+    </script>
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="org">
+          <span class="logo">AL</span>
+          <span class="txt">Alpha Labs <small>Owner</small></span>
+        </div>
+        <nav aria-label="Workspace">
+          <ul class="nav">
+            <li>
+              <a href="#"><i data-lucide="house"></i><span class="txt">Home</span></a>
+            </li>
+            <li>
+              <a href="#"
+                ><i data-lucide="circle-check"></i><span class="txt">Approvals</span
+                ><span class="count" aria-label="3 waiting for you">3</span></a
+              >
+            </li>
+            <li>
+              <a href="#"><i data-lucide="activity"></i><span class="txt">Operations</span></a>
+            </li>
+          </ul>
+        </nav>
+        <nav aria-label="Companies">
+          <p class="nav-label">Companies</p>
+          <ul class="nav">
+            <li>
+              <a href="#" aria-current="location"
+                ><i data-lucide="building-2"></i><span class="txt">Northwind</span></a
+              >
+              <ul class="nav sub">
+                <li><a href="#">Overview</a></li>
+                <li><a href="#">AI employees</a></li>
+                <li><a href="#">Knowledge</a></li>
+                <li><a href="#">Cross-team requests</a></li>
+                <li><a href="#">Incidents</a></li>
+              </ul>
+            </li>
+          </ul>
+        </nav>
+        <div class="account">
+          <span class="avatar">AA</span><span class="txt">Alice Alpha</span>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <button class="icon-btn" aria-label="Toggle sidebar">
+            <i data-lucide="panel-left"></i>
+          </button>
+          <nav class="crumbs" aria-label="Breadcrumb">
+            <a href="#">Northwind</a><i data-lucide="chevron-right"></i> <a href="#">Invoicing</a
+            ><i data-lucide="chevron-right"></i>
+            <span aria-current="page">Summarise the refund policy for support</span>
+          </nav>
+          <button class="search">
+            <i data-lucide="search"></i><span class="txt">Search or jump to…</span><kbd>⌘K</kbd>
+          </button>
+        </header>
+
+        <main class="page">
+          <div class="page-head">
+            <div class="title">
+              <nav class="crumbs inline" aria-label="Breadcrumb">
+                <a href="#">Northwind</a><i data-lucide="chevron-right"></i>
+                <a href="#">Invoicing</a><i data-lucide="chevron-right"></i>
+                <span>Tasks</span>
+              </nav>
+              <h1>Summarise the refund policy for support</h1>
+              <p class="meta">
+                <span class="badge warning"><i data-lucide="clock"></i>In review</span>
+                <span>Created by Dave Alpha</span>
+                <span>Changed <span class="mono">21 Nov 2026, 17:28 UTC</span></span>
+                <span class="mono">v4</span>
+              </p>
+            </div>
+            <button class="btn outline"><i data-lucide="play"></i>Start a run</button>
+          </div>
+
+          <section class="decision" aria-label="Review decision">
+            <div class="text">
+              <h3>This task is waiting for your review</h3>
+              <p class="muted">
+                Rae finished the work. It stays unverified until a person checks it against the
+                acceptance criteria.
+              </p>
+            </div>
+            <div class="actions">
+              <button class="btn"><i data-lucide="check"></i>Accept work</button>
+              <button class="btn outline">Request changes</button>
+              <button class="btn danger-outline">Cancel task</button>
+            </div>
+          </section>
+
+          <nav class="tabs" aria-label="Task sections">
+            <a href="#" aria-current="page">Overview</a>
+            <a href="#">Runs <span class="n">1</span></a>
+            <a href="#">Dependencies <span class="n">0</span></a>
+            <a href="#">Evidence</a>
+            <a href="#">History</a>
+          </nav>
+
+          <div class="grid">
+            <section class="panel">
+              <h2>What needs doing</h2>
+              <p>
+                Write a short summary of the refund policy that support agents can paste into a
+                reply.
+              </p>
+            </section>
+            <section class="panel">
+              <h2>Acceptance criteria</h2>
+              <ol>
+                <li>One sentence</li>
+                <li>Mentions the 30-day window</li>
+              </ol>
+            </section>
+            <section class="panel wide">
+              <h2>Latest run</h2>
+              <table>
+                <thead>
+                  <tr>
+                    <th>AI employee</th>
+                    <th>Started</th>
+                    <th>Result</th>
+                    <th>Verification</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><a href="#">Rae</a></td>
+                    <td class="mono">21 Nov 2026, 17:27 UTC</td>
+                    <td>
+                      <span class="badge success"><i data-lucide="check"></i>Succeeded</span>
+                    </td>
+                    <td><span class="badge">Unverified</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </section>
+          </div>
+        </main>
+      </div>
+    </div>
+
+    <div class="scrim" hidden></div>
+
+    <aside class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-t" hidden>
+      <header>
+        <div>
+          <h2 id="sheet-t">Run by Rae</h2>
+          <p class="muted">Summarise the refund policy for support</p>
+        </div>
+        <button class="icon-btn" aria-label="Close"><i data-lucide="x"></i></button>
+      </header>
+      <div class="body">
+        <dl>
+          <dt>Result</dt>
+          <dd>
+            <span class="badge success"><i data-lucide="check"></i>Succeeded</span>
+          </dd>
+          <dt>Verification</dt>
+          <dd><span class="badge">Unverified</span></dd>
+          <dt>Started</dt>
+          <dd class="mono">21 Nov 2026, 17:27 UTC</dd>
+          <dt>AI employee</dt>
+          <dd>Rae</dd>
+        </dl>
+        <h3>Output</h3>
+        <pre>Refunds are available within 30 days of purchase for unused items.</pre>
+      </div>
+      <footer>
+        <button class="btn outline">Close</button>
+        <button class="btn">Open full run</button>
+      </footer>
+    </aside>
+
+    <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dlg-t" hidden>
+      <div>
+        <h2 id="dlg-t">Cancel this task?</h2>
+        <p class="muted">
+          Work on “Summarise the refund policy for support” stops. This cannot be undone.
+        </p>
+      </div>
+      <div class="alert" role="alert">
+        <i data-lucide="circle-alert"></i>
+        <div>
+          <p><strong>This task changed while you had it open.</strong></p>
+          <p>Someone saved version 5. Reload to see the latest, then try again.</p>
+        </div>
+      </div>
+      <div class="field">
+        <label for="why">Reason</label>
+        <textarea id="why" aria-invalid="true" aria-describedby="why-e"></textarea>
+        <p class="err" id="why-e">
+          <i data-lucide="circle-alert"></i>Enter a reason so the team knows why.
+        </p>
+      </div>
+      <div class="foot">
+        <button class="btn outline">Keep task</button>
+        <button class="btn outline">Reload</button>
+        <button class="btn danger">Cancel task</button>
+      </div>
+    </div>
+
+    <div class="toast" role="status" hidden>
+      <i data-lucide="circle-check"></i>
+      <div>
+        <strong>Reviewer added</strong>
+        <p class="muted">Dave Alpha can now review this task.</p>
+      </div>
+      <button class="icon-btn" aria-label="Dismiss"><i data-lucide="x"></i></button>
+    </div>
+
+    <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+    <script>
+      const show = q.get('show');
+      if (show) document.querySelector('.' + show).hidden = false;
+      if (show === 'sheet' || show === 'dialog') document.querySelector('.scrim').hidden = false;
+      lucide.createIcons();
+    </script>
+  </body>
+</html>

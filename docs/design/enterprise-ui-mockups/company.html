@@ -1,0 +1,162 @@
+<!doctype html>
+<!-- MOCKUP — Enterprise UI, Ledger direction (docs/design/enterprise-ui.md). Not production
+     code. Sample content is illustrative mockup copy, not product data. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Northwind · Company (mockup)</title>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="mock.css" />
+    <script src="shell.js"></script>
+  </head>
+  <body>
+    <div class="app">
+      <script>
+        shell(['Northwind', 'Overview'], 'Overview');
+      </script>
+      <main class="page">
+        <div class="page-head">
+          <div class="title">
+            <h1>Northwind</h1>
+            <p class="meta">
+              <span class="badge success"><i data-lucide="check"></i>Active</span>
+              <span class="mono">v1</span>
+              <span class="ro-note"><i data-lucide="eye"></i>Read-only: your role is Auditor</span>
+            </p>
+          </div>
+          <div class="actions" data-write>
+            <button class="btn outline"><i data-lucide="pencil"></i>Edit company</button>
+            <button class="btn" data-when="full"><i data-lucide="plus"></i>New project</button>
+          </div>
+        </div>
+
+        <section class="panel flush attn" aria-labelledby="wait-h" data-write data-when="full">
+          <div class="panel-head"><h2 id="wait-h">Waiting for you (3)</h2></div>
+          <ul class="rows">
+            <li>
+              <span class="what"
+                ><strong>Work review</strong> · Summarise the refund policy for support</span
+              >
+              <span class="muted">waiting 1 day</span>
+              <a class="btn outline sm" href="#">Review</a>
+            </li>
+            <li>
+              <span class="what"
+                ><strong>Work review</strong> · Suggest a subject line for payment reminders</span
+              >
+              <span class="muted">waiting 1 day</span>
+              <a class="btn outline sm" href="#">Review</a>
+            </li>
+            <li>
+              <span class="what"><strong>Work review</strong> · Name three invoice statuses</span>
+              <span class="muted">waiting 1 day</span>
+              <a class="btn outline sm" href="#">Review</a>
+            </li>
+          </ul>
+        </section>
+
+        <section class="panel flush" aria-labelledby="proj-h">
+          <div class="panel-head">
+            <h2 id="proj-h">Projects <span class="muted" data-when="full">(1)</span></h2>
+          </div>
+          <table data-when="full">
+            <thead>
+              <tr>
+                <th>Project</th>
+                <th>Objective</th>
+                <th>Status</th>
+                <th>Changed</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  <a href="#"><strong>Invoicing</strong></a>
+                </td>
+                <td class="muted">No objective linked</td>
+                <td>
+                  <span class="badge success"><i data-lucide="check"></i>Active</span>
+                </td>
+                <td class="muted">1 day ago</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="empty" data-when="empty">
+            <i data-lucide="folder-open"></i>
+            <h3>No projects yet</h3>
+            <p class="muted">A project holds the tasks your AI employees work on.</p>
+            <button class="btn" data-write>
+              <i data-lucide="plus"></i>Create the first project
+            </button>
+          </div>
+        </section>
+
+        <div class="grid">
+          <section class="panel flush" aria-labelledby="obj-h">
+            <div class="panel-head">
+              <h2 id="obj-h">Objectives <span class="muted">(0)</span></h2>
+              <button class="btn outline sm" data-write>
+                <i data-lucide="plus"></i>New objective
+              </button>
+            </div>
+            <div class="empty small"><p class="muted">No objectives yet.</p></div>
+          </section>
+          <section class="panel flush" aria-labelledby="dep-h">
+            <div class="panel-head">
+              <h2 id="dep-h">Departments <span class="muted">(0)</span></h2>
+              <button class="btn outline sm" data-write>
+                <i data-lucide="plus"></i>New department
+              </button>
+            </div>
+            <div class="empty small"><p class="muted">No departments yet.</p></div>
+          </section>
+        </div>
+      </main>
+      <script>
+        document.write('</div>');
+      </script>
+    </div>
+
+    <div class="scrim" hidden></div>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-t" hidden>
+      <div>
+        <h2 id="dlg-t">New project</h2>
+        <p class="muted">Created in Northwind. You can link an objective later.</p>
+      </div>
+      <div>
+        <div class="field">
+          <label for="pn">Name</label>
+          <input id="pn" value="Collections" />
+        </div>
+        <div class="field">
+          <label for="po">Objective</label>
+          <select id="po">
+            <option>No objective</option>
+          </select>
+          <p class="hint">Northwind has no objectives yet.</p>
+        </div>
+      </div>
+      <div class="foot">
+        <button class="btn outline">Cancel</button>
+        <button class="btn">Create project</button>
+      </div>
+    </div>
+    <div class="toast" role="status" hidden>
+      <i data-lucide="circle-check"></i>
+      <div>
+        <strong>Project created</strong>
+        <p class="muted">Collections was added to Northwind.</p>
+      </div>
+      <button class="icon-btn" aria-label="Dismiss"><i data-lucide="x"></i></button>
+    </div>
+
+    <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+    <script>
+      finish();
+    </script>
+  </body>
+</html>

@@ -159,6 +159,12 @@ export default async function ApprovalRequestPage({
         ) : r.canExecute ? (
           <ActionForm
             id="execute"
+            confirm={{
+              title: 'Execute this approved action now?',
+              description:
+                'The target is checked again and the action runs once. It cannot be undone from here.',
+              action: 'Execute now',
+            }}
             action={executeApprovalAction.bind(null, tenantId, r.id, r.version)}
             submit="Execute now"
             pending="Re-checking the target and executing…"

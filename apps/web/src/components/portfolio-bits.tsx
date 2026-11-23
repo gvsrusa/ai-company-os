@@ -243,6 +243,12 @@ export async function VersionLifecycle({
             {manage && d.lifecycle === 'deprecated' && (
               <ActionForm
                 id={`retire-${d.interfaceVersionId}`}
+                confirm={{
+                  title: 'Retire this version?',
+                  description: 'A retired version can no longer be used. This cannot be undone.',
+                  action: 'Retire version',
+                }}
+                destructive
                 action={retireVersionAction.bind(
                   null,
                   tenantId,

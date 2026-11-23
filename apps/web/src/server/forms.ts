@@ -26,6 +26,19 @@ export interface FormState {
 export const STALE =
   'This record changed since you opened it. Its current values are shown below and the form now edits that version; review them and submit again.';
 
+/**
+ * Problems whose API detail is technical or absent get one plain sentence here, so every action
+ * reports them the same way. Other codes (conflict, forbidden…) keep the API's own explanation.
+ */
+const GENERAL: Record<string, string> = {
+  precondition_failed:
+    'This record changed since you opened it. Reload the page to see the latest version, then try again.',
+  precondition_required: 'Reload the page and try again: this form is out of date.',
+  rate_limited: 'Too many requests. Wait a moment, then try again.',
+  internal_error: 'Something went wrong on our side and nothing was saved. Try again.',
+  payload_too_large: 'That is too large to save. Shorten it and try again.',
+};
+
 /** True when the second, explicit confirmation submission is present. */
 export const confirmed = (fd: FormData) => fd.get('confirmed') === 'yes';
 
@@ -47,7 +60,9 @@ export function fromProblem(p: Problem, values: Record<string, string>): FormSta
     };
   }
   return {
-    error: Object.keys(fieldErrors).length ? 'Fix the highlighted fields and try again.' : p.detail,
+    error: Object.keys(fieldErrors).length
+      ? 'Fix the highlighted fields and try again.'
+      : (GENERAL[p.code] ?? p.detail),
     fieldErrors,
     nextKey: randomUUID(),
     values,

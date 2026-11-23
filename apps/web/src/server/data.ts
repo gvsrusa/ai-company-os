@@ -19,8 +19,15 @@ export function must<T>(r: ApiResult<T>): T {
 }
 
 export class ProblemError extends Error {
+  /**
+   * Next.js keeps an error's own `digest` when it sends the error to the client boundary (the
+   * message is stripped in production). The tenant error page reads it to tell "not allowed"
+   * from a failure; it carries the stable problem code and nothing else.
+   */
+  readonly digest: string;
   constructor(readonly problem: Problem) {
     super(problem.detail);
+    this.digest = `problem:${problem.code}`;
   }
 }
 

@@ -10,7 +10,26 @@ import {
   ObjectiveList,
   ProjectPage,
 } from '@aicos/contracts';
-import { VersionStamp, ago, label } from '@/components/chrome';
+import { FolderOpen, Pencil, Plus } from 'lucide-react';
+import { ago } from '@/components/chrome';
+import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
+import { FormOverlay } from '@/components/overlay';
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { Waiting } from '@/components/approvals';
 import { ActionForm } from '@/components/action-form';
 import { CreateProjectForm, EditCompanyForm } from '@/components/forms';
@@ -24,8 +43,18 @@ import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
-/** Page title (WCAG 2.4.2); the root layout appends the product name. */
-export const metadata: Metadata = { title: 'Company' };
+/** Page title (WCAG 2.4.2): the company's name; the root layout appends the product name. */
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ tenantId: string; companyId: string }>;
+}): Promise<Metadata> {
+  const { tenantId, companyId } = await params;
+  // ponytail: a second read of the company per request; share it with the page if it shows up
+  // in timings.
+  const r = await api(Company, `/v1/companies/${encodeURIComponent(companyId)}`, { tenantId });
+  return { title: r.ok ? r.data.name : 'Company' };
+}
 
 type Dept = z.infer<typeof Department>;
 
@@ -82,8 +111,16 @@ export default async function CompanyRecord({
               </span>
             </div>
             {write && (
-              <details className="dept-edit">
-                <summary>Edit {d.name}</summary>
+              <FormOverlay
+                trigger={
+                  <>
+                    Edit<span className="sr-only"> {d.name}</span>
+                  </>
+                }
+                variant="ghost"
+                size="sm"
+                title={`Edit ${d.name}`}
+              >
                 <ActionForm
                   id={`dept-${d.id}`}
                   action={updateDepartmentAction.bind(null, tenantId, companyId, d.id, d.version)}
@@ -110,7 +147,7 @@ export default async function CompanyRecord({
                     }),
                   ]}
                 />
-              </details>
+              </FormOverlay>
             )}
             {tree(d.id)}
           </li>
@@ -118,246 +155,264 @@ export default async function CompanyRecord({
       </ul>
     );
   };
+  const newProject = (text: string) => (
+    <FormOverlay
+      trigger={
+        <>
+          <Plus aria-hidden="true" />
+          {text}
+        </>
+      }
+      variant="default"
+      title={empty ? 'Create the first project' : 'New project'}
+      description={`Created in ${company.name}.`}
+    >
+      <CreateProjectForm tenantId={tenantId} companyId={companyId} idempotencyKey={randomUUID()} />
+    </FormOverlay>
+  );
   return (
     <>
       <nav aria-label="Breadcrumb" className="crumbs">
-        <Link href={`/t/${tenantId}`}>{tenant.name}</Link> › Companies
+        <Link href={`/t/${tenantId}`}>{tenant.name}</Link> › <span>{company.name}</span>
       </nav>
-      <div className="record-head">
-        <div>
-          <h1>{company.name}</h1>
-          <p className="record-meta">
-            {label(company.status)} · <VersionStamp version={company.version} /> ·{' '}
-            {manage ? (
-              <a id="open-edit-company" href="#edit-company">
-                Edit company
-              </a>
-            ) : (
-              `Changed ${ago(company.updatedAt)}`
-            )}
-          </p>
-        </div>
-        {write && !empty && (
-          <div className="head-actions">
-            {/* Plain anchor: the form below is revealed by :target, no script needed. */}
-            <a className="btn" id="open-new-project" href="#new-project">
-              New project
-            </a>
-          </div>
-        )}
-        {!write && (
-          <div className="head-actions">
-            <p className="readonly-note">
-              You have read-only access. Owners, admins and members make changes.
-            </p>
-          </div>
-        )}
-      </div>
+      <PageHead
+        title={company.name}
+        meta={
+          <>
+            <StatusBadge status={company.status} />
+            <span title="Record version. Edits must start from the latest version.">
+              <Mono>v{company.version}</Mono>
+            </span>
+            <span>Changed {ago(company.updatedAt)}</span>
+          </>
+        }
+        readOnly={write ? undefined : 'Read-only: owners, admins and members make changes.'}
+        actions={
+          write && (
+            <>
+              {manage && (
+                <FormOverlay
+                  trigger={
+                    <>
+                      <Pencil aria-hidden="true" />
+                      Edit company
+                    </>
+                  }
+                  title="Edit company"
+                  description={`You are editing version ${company.version}. If someone saves first, you will see their changes before anything is overwritten.`}
+                >
+                  <EditCompanyForm
+                    tenantId={tenantId}
+                    companyId={companyId}
+                    name={company.name}
+                    status={company.status}
+                    version={company.version}
+                  />
+                </FormOverlay>
+              )}
+              {!empty && newProject('New project')}
+            </>
+          )
+        }
+      />
 
       <Waiting tenantId={tenantId} items={yours} />
 
-      {write && (
-        <section
-          className={`band composer${empty ? '' : ' on-demand'}`}
-          id="new-project"
-          tabIndex={-1}
-          aria-labelledby="new-project-h"
+      <div className="grid gap-5">
+        <Section
+          id="projects-h"
+          title="Projects"
+          {...(empty ? {} : { count: projects.items.length })}
         >
-          <h2 id="new-project-h">{empty ? 'Create the first project' : 'New project'}</h2>
-          <CreateProjectForm
-            tenantId={tenantId}
-            companyId={companyId}
-            idempotencyKey={randomUUID()}
-          />
-          {!empty && (
-            <a className="cancel" href="#open-new-project">
-              Cancel
-            </a>
-          )}
-        </section>
-      )}
-
-      {(!empty || !write) && (
-        <section className="band" aria-labelledby="projects-h">
-          <h2 id="projects-h">Projects ({projects.items.length})</h2>
           {empty ? (
-            <p className="band-empty">
-              No projects in this company yet. An owner, admin or member can create one.
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <FolderOpen aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>No projects yet</EmptyTitle>
+                <EmptyDescription>
+                  {write
+                    ? 'A project holds the tasks your AI employees work on.'
+                    : 'An owner, admin or member can create one.'}
+                </EmptyDescription>
+              </EmptyHeader>
+              {write && <EmptyContent>{newProject('Create the first project')}</EmptyContent>}
+            </Empty>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-4">Project</TableHead>
+                  <TableHead>Objective</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead className="pr-4">Changed</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {projects.items.map((p) => (
+                  <TableRow key={p.id}>
+                    <TableCell className="pl-4 font-semibold">
+                      <Link className="text-foreground" href={`/t/${tenantId}/p/${p.id}`}>
+                        {p.name}
+                      </Link>
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {p.objectiveId && objectiveTitle.has(p.objectiveId)
+                        ? objectiveTitle.get(p.objectiveId)
+                        : 'No objective linked'}
+                    </TableCell>
+                    <TableCell>
+                      <StatusBadge status={p.status} />
+                    </TableCell>
+                    <TableCell className="pr-4 text-muted-foreground">{ago(p.updatedAt)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+          {projects.nextCursor && (
+            <p className="m-0 border-t px-4 py-2 text-muted-foreground">
+              Showing the first 100 projects.
             </p>
-          ) : (
-            <ul className="rows">
-              {projects.items.map((p) => (
-                <li key={p.id}>
-                  <Link href={`/t/${tenantId}/p/${p.id}`}>{p.name}</Link>
-                  <span className="meta facts">
-                    {p.objectiveId && objectiveTitle.has(p.objectiveId)
-                      ? `Objective: ${objectiveTitle.get(p.objectiveId)}`
-                      : 'No objective linked'}
-                  </span>
-                  <span>
-                    <span className="tag">{label(p.status)}</span>
-                  </span>
-                  <span className="meta r-time">Changed {ago(p.updatedAt)}</span>
-                </li>
-              ))}
-            </ul>
           )}
-          {projects.nextCursor && <p className="band-more hint">Showing the first 100 projects.</p>}
-        </section>
-      )}
+        </Section>
 
-      <div className="cols">
-        <section className="band" aria-labelledby="objectives-h">
-          <div className="band-head">
-            <h2 id="objectives-h">Objectives ({objectives.items.length})</h2>
-            {write && (
-              <a className="row-link" id="open-new-objective" href="#new-objective">
-                New objective
-              </a>
+        <div className="grid gap-5 md:grid-cols-2">
+          <Section
+            id="objectives-h"
+            title="Objectives"
+            count={objectives.items.length}
+            action={
+              write && (
+                <FormOverlay
+                  trigger={
+                    <>
+                      <Plus aria-hidden="true" />
+                      New objective
+                    </>
+                  }
+                  size="sm"
+                  title="New objective"
+                >
+                  <ActionForm
+                    id="objective"
+                    action={createObjectiveAction.bind(null, tenantId, companyId)}
+                    idempotencyKey={randomUUID()}
+                    submit="Create objective"
+                    pending="Creating…"
+                    fields={[
+                      {
+                        kind: 'text',
+                        name: 'title',
+                        label: 'Objective title',
+                        required: true,
+                        maxLength: 300,
+                      },
+                      {
+                        kind: 'textarea',
+                        name: 'description',
+                        label: 'What success looks like',
+                        maxLength: 5000,
+                      },
+                      {
+                        kind: 'text',
+                        name: 'targetDate',
+                        label: 'Objective target date',
+                        help: 'Optional, as YYYY-MM-DD.',
+                        pattern: '\\d{4}-\\d{2}-\\d{2}',
+                        maxLength: 10,
+                      },
+                    ]}
+                  />
+                </FormOverlay>
+              )
+            }
+          >
+            {objectives.items.length === 0 ? (
+              <p className="m-0 px-4 py-5 text-muted-foreground">No objectives yet.</p>
+            ) : (
+              <ul className="m-0 list-none divide-y p-0">
+                {objectives.items.map((o) => (
+                  <li
+                    key={o.id}
+                    className="flex min-h-10 flex-wrap items-center gap-x-3 px-4 py-1.5"
+                  >
+                    <Link
+                      className="min-w-40 flex-1 font-semibold"
+                      href={`/t/${tenantId}/o/${o.id}`}
+                    >
+                      {o.title}
+                    </Link>
+                    <span className="text-muted-foreground">{projectsFor(o.id)}</span>
+                    <StatusBadge status={o.status} />
+                  </li>
+                ))}
+              </ul>
             )}
-          </div>
-          {objectives.items.length === 0 ? (
-            <p className="band-empty">No objectives yet.</p>
-          ) : (
-            <ul className="rows two">
-              {objectives.items.map((o) => (
-                <li key={o.id}>
-                  <Link href={`/t/${tenantId}/o/${o.id}`}>{o.title}</Link>
-                  <span className="meta">
-                    {projectsFor(o.id)} · {label(o.status)}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-        <section className="band" aria-labelledby="org-h">
-          <div className="band-head">
-            <h2 id="org-h">Departments ({depts.length})</h2>
-            {write && (
-              <a className="row-link" id="open-new-department" href="#new-department">
-                New department
-              </a>
+          </Section>
+          <Section
+            id="org-h"
+            title="Departments"
+            count={depts.length}
+            action={
+              write && (
+                <FormOverlay
+                  trigger={
+                    <>
+                      <Plus aria-hidden="true" />
+                      New department
+                    </>
+                  }
+                  size="sm"
+                  title="New department"
+                >
+                  <ActionForm
+                    id="department"
+                    action={createDepartmentAction.bind(null, tenantId, companyId)}
+                    idempotencyKey={randomUUID()}
+                    submit="Add department"
+                    pending="Adding…"
+                    fields={[
+                      {
+                        kind: 'text',
+                        name: 'slug',
+                        label: 'Department URL name',
+                        required: true,
+                        pattern: '[a-z0-9][a-z0-9-]{2,62}',
+                        maxLength: 63,
+                      },
+                      {
+                        kind: 'text',
+                        name: 'name',
+                        label: 'Department name',
+                        required: true,
+                        maxLength: 200,
+                      },
+                      {
+                        kind: 'select',
+                        name: 'parentDepartmentId',
+                        label: 'Part of',
+                        defaultValue: '',
+                        options: parentOptions(),
+                      },
+                      ...personFields('managerUserId', 'Manager', people, null, {
+                        noneLabel: 'No manager',
+                      }),
+                    ]}
+                  />
+                </FormOverlay>
+              )
+            }
+          >
+            {depts.length === 0 ? (
+              <p className="m-0 px-4 py-5 text-muted-foreground">No departments yet.</p>
+            ) : (
+              <div className="px-4 py-2">{tree(null)}</div>
             )}
-          </div>
-          {depts.length === 0 ? <p className="band-empty">No departments yet.</p> : tree(null)}
-        </section>
+          </Section>
+        </div>
       </div>
-
-      {write && (
-        <section
-          className="band composer on-demand"
-          id="new-objective"
-          tabIndex={-1}
-          aria-labelledby="new-objective-h"
-        >
-          <h2 id="new-objective-h">New objective</h2>
-          <ActionForm
-            id="objective"
-            action={createObjectiveAction.bind(null, tenantId, companyId)}
-            idempotencyKey={randomUUID()}
-            submit="Create objective"
-            pending="Creating…"
-            fields={[
-              {
-                kind: 'text',
-                name: 'title',
-                label: 'Objective title',
-                required: true,
-                maxLength: 300,
-              },
-              {
-                kind: 'textarea',
-                name: 'description',
-                label: 'What success looks like',
-                maxLength: 5000,
-              },
-              {
-                kind: 'text',
-                name: 'targetDate',
-                label: 'Objective target date',
-                help: 'Optional, as YYYY-MM-DD.',
-                pattern: '\\d{4}-\\d{2}-\\d{2}',
-                maxLength: 10,
-              },
-            ]}
-          />
-          <a className="cancel" href="#open-new-objective">
-            Cancel
-          </a>
-        </section>
-      )}
-      {write && (
-        <section
-          className="band composer on-demand"
-          id="new-department"
-          tabIndex={-1}
-          aria-labelledby="new-department-h"
-        >
-          <h2 id="new-department-h">New department</h2>
-          <ActionForm
-            id="department"
-            action={createDepartmentAction.bind(null, tenantId, companyId)}
-            idempotencyKey={randomUUID()}
-            submit="Add department"
-            pending="Adding…"
-            fields={[
-              {
-                kind: 'text',
-                name: 'slug',
-                label: 'Department URL name',
-                required: true,
-                pattern: '[a-z0-9][a-z0-9-]{2,62}',
-                maxLength: 63,
-              },
-              {
-                kind: 'text',
-                name: 'name',
-                label: 'Department name',
-                required: true,
-                maxLength: 200,
-              },
-              {
-                kind: 'select',
-                name: 'parentDepartmentId',
-                label: 'Part of',
-                defaultValue: '',
-                options: parentOptions(),
-              },
-              ...personFields('managerUserId', 'Manager', people, null, {
-                noneLabel: 'No manager',
-              }),
-            ]}
-          />
-          <a className="cancel" href="#open-new-department">
-            Cancel
-          </a>
-        </section>
-      )}
-      {manage && (
-        <section
-          className="band composer on-demand"
-          id="edit-company"
-          tabIndex={-1}
-          aria-labelledby="edit-company-h"
-        >
-          <h2 id="edit-company-h">Edit company</h2>
-          <p className="hint">
-            You are editing version {company.version}. If someone saves first, you will see their
-            changes before anything is overwritten.
-          </p>
-          <EditCompanyForm
-            tenantId={tenantId}
-            companyId={companyId}
-            name={company.name}
-            status={company.status}
-            version={company.version}
-          />
-          <a className="cancel" href="#open-edit-company">
-            Close
-          </a>
-        </section>
-      )}
     </>
   );
 }

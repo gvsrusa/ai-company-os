@@ -63,7 +63,7 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
   const companyUrl = a.page.url();
   const companyId = companyUrl.split('/c/')[1]!;
   await expect(a.page.getByRole('heading', { level: 1, name: 'Company A' })).toBeVisible();
-  await expect(a.page.getByText('Version 1', { exact: true })).toBeVisible();
+  await expect(a.page.getByText('v1', { exact: true })).toBeVisible();
   await expect(
     a.page.getByRole('navigation', { name: 'Companies' }).getByRole('link', { name: 'Company A' }),
   ).toHaveAttribute('aria-current', 'location');
@@ -73,6 +73,8 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
     }),
   ).toHaveAttribute('aria-current', 'page');
 
+  // The project form opens in a dialog (docs/design/enterprise-ui.md).
+  await a.page.getByRole('button', { name: /^(Create the first project|New project)$/ }).click();
   await a.page.getByLabel('Project name').fill('Project A1');
   await a.page.locator('#project-slug').fill('project-a1');
   await a.page.getByLabel('Description').fill('Uses the approved Commerce API');
@@ -99,9 +101,9 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
   // 7. Stale edit: tab 2 saves after tab 1 → conflict shown, nothing silently overwritten.
   const tab2 = await a.context.newPage();
   await tab2.goto(companyUrl);
-  // The edit form is shown on demand (docs/design/visual-refresh.md).
-  await tab2.getByRole('link', { name: 'Edit company' }).click();
-  await a.page.getByRole('link', { name: 'Edit company' }).click();
+  // The edit form opens in a dialog (docs/design/enterprise-ui.md).
+  await tab2.getByRole('button', { name: 'Edit company' }).click();
+  await a.page.getByRole('button', { name: 'Edit company' }).click();
   await a.page
     .getByLabel('Company name', { exact: true })
     .last()
@@ -112,13 +114,13 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
   await tab2.getByRole('button', { name: 'Save changes' }).click();
   await expect(
     tab2
-      .locator('main')
+      .getByRole('dialog')
       .getByRole('alert')
       .filter({ hasText: 'Someone else changed this company' }),
   ).toBeVisible();
-  // Scoped to main: the collapsed-rail label also names the company (hidden on desktop).
+  // The dialog shows their version, so nothing is overwritten unseen.
   await expect(
-    tab2.locator('main').getByText('Company A (renamed in tab 1)').first(),
+    tab2.getByRole('dialog').getByText('Company A (renamed in tab 1)').first(),
   ).toBeVisible();
   await tab2.screenshot({ path: `${shots}/conflict-desktop.png`, fullPage: true });
   await noSeriousA11yIssues(tab2, 'conflict');

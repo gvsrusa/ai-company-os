@@ -121,7 +121,7 @@ export async function revokePoolAction(
 ): Promise<FormState> {
   if (!confirmed(fd))
     return {
-      confirm: `Revoke ${name}? Its token stops working at once and agents assigned to it can no longer run until moved to another pool. This cannot be undone. Submit again to confirm.`,
+      confirm: `Revoke ${name}? Its token stops working at once and agents assigned to it can no longer run until moved to another pool. This cannot be undone.`,
     };
   const r = await api(WorkerPool, `/v1/worker-pools/${enc(poolId)}/revoke`, {
     method: 'POST',
@@ -202,7 +202,7 @@ export async function revokeSecretAction(
 ): Promise<FormState> {
   if (!confirmed(fd))
     return {
-      confirm: `Revoke ${name}? Connections, endpoints and subscriptions that reference vault:${name} stop working until it is set again. Submit again to confirm.`,
+      confirm: `Revoke ${name}? Connections, endpoints and subscriptions that reference vault:${name} stop working until it is set again.`,
     };
   const r = await api(TenantSecret, `/v1/companies/${enc(companyId)}/secrets/${enc(name)}`, {
     method: 'DELETE',
@@ -419,8 +419,7 @@ export async function updateAgentAction(
   // Retiring is permanent (the API refuses every later change): confirm it explicitly.
   if (text(fd, 'status') === 'retired' && !confirmed(fd))
     return {
-      confirm:
-        'Retire this AI employee? It can never run or be changed again. Submit again to confirm.',
+      confirm: 'Retire this AI employee? It can never run or be changed again.',
       values: v,
     };
   const opt = (k: string) => text(fd, k) || null;
@@ -590,7 +589,7 @@ export async function disableSignalSourceAction(
 ): Promise<FormState> {
   if (!confirmed(fd))
     return {
-      confirm: `Disable ${name}? Signed deliveries to it are refused from now on. Submit again to confirm.`,
+      confirm: `Disable ${name}? Signed deliveries to it are refused from now on.`,
     };
   const r = await api(SignalSource, `/v1/signal-sources/${enc(sourceId)}/disable`, {
     method: 'POST',

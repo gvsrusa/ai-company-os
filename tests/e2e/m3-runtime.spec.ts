@@ -42,6 +42,8 @@ test('M3: an AI employee runs a bounded task with a real model; a person accepts
   await page.getByRole('button', { name: 'Create company' }).click();
   await expect(page).toHaveURL(/\/c\/[0-9a-f-]{36}$/);
   const companyUrl = page.url();
+  // The project form opens in a dialog (docs/design/enterprise-ui.md).
+  await page.getByRole('button', { name: /^(Create the first project|New project)$/ }).click();
   await page.getByLabel('Project name').fill('Analytics');
   await page.locator('#project-slug').fill('analytics');
   await page.getByRole('button', { name: 'Create project' }).click();
