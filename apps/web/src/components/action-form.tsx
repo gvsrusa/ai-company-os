@@ -1,8 +1,20 @@
 'use client';
 
-import { useActionState, useEffect, useRef } from 'react';
+import { useActionState, useCallback, useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import type { FormState } from '@/server/forms';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Field, FormError, SelectField, Submit } from './fields';
+import { useCloseOverlay } from './overlay';
 
 type Option = { value: string; label: string };
 export type FieldSpec =
@@ -43,7 +55,9 @@ export type FieldSpec =
 
 /**
  * Generic form for server actions: server-validated fields, per-field errors, idempotency key
- * rotation after each submission, and an announced success message.
+ * rotation after each submission, and success feedback (inline while the form stays, a toast
+ * once it is gone; a form in a dialog or drawer closes it). Irreversible actions ask first in an alert dialog: either always
+ * (`confirm`) or when the server answers with a question (`FormState.confirm`).
  */
 export function ActionForm({
   id,
@@ -53,6 +67,9 @@ export function ActionForm({
   pending,
   idempotencyKey,
   confirmSubmit,
+  confirm,
+  destructive,
+  cancelLabel,
 }: {
   id: string;
   action: (prev: FormState, fd: FormData) => Promise<FormState>;
@@ -60,24 +77,118 @@ export function ActionForm({
   submit: string;
   pending: string;
   idempotencyKey?: string;
-  /** Label of the second submit that confirms a destructive action the server asked about. */
+  /** Label of the confirming button when the server asks about a destructive action. */
   confirmSubmit?: string;
+  /** Always ask before submitting: an irreversible action with no server-side question. */
+  confirm?: { title: string; description: string; action: string };
+  /** Style the submit button as destructive. */
+  destructive?: boolean;
+  /** Inside a dialog or drawer: the Cancel button's label, or false for none. */
+  cancelLabel?: string | false;
 }) {
-  const [state, formAction] = useActionState(action, {} as FormState);
-  const v = state.values ?? {};
+  const close = useCloseOverlay();
   const ref = useRef<HTMLFormElement>(null);
+  // Success feedback. A form that stays on the page says so next to itself (the status region
+  // below). A form that goes away — its dialog closes, or the action removed its row or
+  // changed the page so the form no longer exists — cannot, so the message becomes a toast.
+  // It is raised from the action call, not from state: the form may be unmounted by the same
+  // response that carries the result.
+  const run = useCallback(
+    async (prev: FormState, fd: FormData) => {
+      const next = await action(prev, fd);
+      if (!next.done) return next;
+      const text = next.done;
+      const refocus = () => {
+        // If the control that had focus is gone, continue from the top of the content.
+        if (document.activeElement === document.body) document.getElementById('main')?.focus();
+      };
+      if (close && !next.once) {
+        // In a dialog or drawer (a one-time value keeps it open and shows inline instead).
+        toast.success(text);
+        setTimeout(refocus, 400);
+      } else
+        setTimeout(() => {
+          if (ref.current?.isConnected) return;
+          toast.success(text);
+          refocus();
+        }, 250);
+      return next;
+    },
+    [action, close],
+  );
+  const [state, formAction] = useActionState(run, {} as FormState);
+  const v = state.values ?? {};
   // After a rejected submission, move focus to the first field to fix (WCAG 3.3.1).
   useEffect(() => {
     if (state.fieldErrors && Object.keys(state.fieldErrors).length > 0)
       ref.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
   }, [state]);
+  useEffect(() => {
+    if (state.done && !state.once) close?.();
+  }, [state, close]);
+
+  // Confirmation: `asking` for the always-ask case, `state.confirm` when the server asked.
+  const [asking, setAsking] = useState(false);
+  const [dismissed, setDismissed] = useState<FormState | null>(null);
+  const confirmedOnce = useRef(false);
+  const serverAsks = Boolean(state.confirm) && dismissed !== state;
+  const [question, ...rest] = (state.confirm ?? '').split('? ');
+  const ask = serverAsks
+    ? {
+        title: rest.length ? `${question}?` : 'Are you sure?',
+        description: rest.length ? rest.join('? ') : (state.confirm ?? ''),
+        action: confirmSubmit ?? submit,
+      }
+    : confirm;
   return (
-    <form ref={ref} action={formAction} className="stack" noValidate key={state.done ?? 'form'}>
+    <form
+      ref={ref}
+      action={formAction}
+      className="stack"
+      noValidate
+      key={state.done ?? 'form'}
+      onSubmit={(e) => {
+        if (confirm && !confirmedOnce.current) {
+          e.preventDefault();
+          setAsking(true);
+        }
+        confirmedOnce.current = false;
+      }}
+    >
       <FormError message={state.error} />
       <div role="status" aria-live="polite">
-        {state.done ? <p className="notice ok">{state.done}</p> : null}
-        {state.confirm ? <p className="notice error">{state.confirm}</p> : null}
+        {state.done && (!close || state.once) ? <p className="notice ok">{state.done}</p> : null}
       </div>
+      {ask && (
+        <AlertDialog
+          open={asking || serverAsks}
+          onOpenChange={(open) => {
+            if (open) return;
+            setAsking(false);
+            setDismissed(state);
+          }}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{ask.title}</AlertDialogTitle>
+              <AlertDialogDescription>{ask.description}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                variant={destructive || serverAsks ? 'destructive' : 'default'}
+                onClick={() => {
+                  confirmedOnce.current = true;
+                  setAsking(false);
+                  ref.current?.requestSubmit();
+                }}
+              >
+                {ask.action}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
       {state.once && (
         <div className="notice ok once">
           <label htmlFor={`${id}-once`}>
@@ -113,7 +224,7 @@ export function ActionForm({
           </dl>
         </div>
       )}
-      {state.confirm && <input type="hidden" name="confirmed" value="yes" />}
+      {serverAsks && <input type="hidden" name="confirmed" value="yes" />}
       {idempotencyKey && (
         <input type="hidden" name="idempotencyKey" value={state.nextKey ?? idempotencyKey} />
       )}
@@ -273,7 +384,9 @@ export function ActionForm({
             );
         }
       })}
-      <Submit pending={pending}>{state.confirm && confirmSubmit ? confirmSubmit : submit}</Submit>
+      <Submit pending={pending} destructive={destructive} cancelLabel={cancelLabel}>
+        {submit}
+      </Submit>
     </form>
   );
 }

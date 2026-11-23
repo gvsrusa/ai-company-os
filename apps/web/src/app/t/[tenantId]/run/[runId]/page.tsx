@@ -208,6 +208,12 @@ export default async function RunInspector({
           {live && canCreateProjects(tenant.role) && !run.cancelRequestedAt && (
             <ActionForm
               id="cancel"
+              confirm={{
+                title: 'Cancel this run?',
+                description: 'The run is asked to stop and cannot be resumed.',
+                action: 'Cancel run',
+              }}
+              destructive
               action={cancelRunAction.bind(null, tenantId, runId)}
               submit="Cancel run"
               pending="Cancelling…"

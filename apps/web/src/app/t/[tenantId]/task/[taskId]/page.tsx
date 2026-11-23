@@ -12,7 +12,18 @@ import {
   TrackerLink,
 } from '@aicos/contracts';
 import { TrackerSection } from '@/components/tracker';
-import { VersionStamp, label, when } from '@/components/chrome';
+import { Play } from 'lucide-react';
+import { label, when } from '@/components/chrome';
+import { Mono, PageHead, Section, StatusBadge, TabNav } from '@/components/bits';
+import { FormOverlay } from '@/components/overlay';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { RailPlace } from '@/components/rail';
 import { personFields, personLabel } from '@/components/person';
@@ -36,8 +47,18 @@ import {
 } from '@/server/data';
 import type { Metadata } from 'next';
 
-/** Page title (WCAG 2.4.2); the root layout appends the product name. */
-export const metadata: Metadata = { title: 'Task' };
+/** Page title (WCAG 2.4.2): the task's title; the root layout appends the product name. */
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ tenantId: string; taskId: string }>;
+}): Promise<Metadata> {
+  const { tenantId, taskId } = await params;
+  // ponytail: a second read of the task per request; share it with the page if it shows up in
+  // timings.
+  const r = await api(TaskDetail, `/v1/tasks/${encodeURIComponent(taskId)}`, { tenantId });
+  return { title: r.ok ? r.data.task.title : 'Task' };
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -58,35 +79,40 @@ const OUTCOME_TEXT: Record<string, string> = {
 };
 
 /** Human transitions the UI offers per state (the API enforces the same rules). */
-const HUMAN_MOVES: Record<string, { to: string; label: string }[]> = {
+const HUMAN_MOVES: Record<string, { to: string; short: string; label: string }[]> = {
   proposed: [
-    { to: 'ready', label: 'Ready for work: scope and criteria are agreed' },
-    { to: 'cancelled', label: 'Cancel this task' },
+    { to: 'ready', short: 'Mark ready', label: 'Ready for work: scope and criteria are agreed' },
+    { to: 'cancelled', short: 'Cancel task', label: 'Cancel this task' },
   ],
   ready: [
-    { to: 'blocked', label: 'Mark blocked' },
-    { to: 'cancelled', label: 'Cancel this task' },
+    { to: 'blocked', short: 'Mark blocked', label: 'Mark blocked' },
+    { to: 'cancelled', short: 'Cancel task', label: 'Cancel this task' },
   ],
   blocked: [
-    { to: 'ready', label: 'Unblock: ready for work' },
-    { to: 'cancelled', label: 'Cancel this task' },
+    { to: 'ready', short: 'Unblock', label: 'Unblock: ready for work' },
+    { to: 'cancelled', short: 'Cancel task', label: 'Cancel this task' },
   ],
   in_review: [
-    { to: 'accepted', label: 'Accept: the result meets the criteria' },
-    { to: 'ready', label: 'Request rework' },
+    { to: 'accepted', short: 'Accept work', label: 'Accept: the result meets the criteria' },
+    { to: 'ready', short: 'Request rework', label: 'Request rework' },
   ],
   failed: [
-    { to: 'ready', label: 'Retry: ready for another run' },
-    { to: 'cancelled', label: 'Cancel this task' },
+    { to: 'ready', short: 'Retry', label: 'Retry: ready for another run' },
+    { to: 'cancelled', short: 'Cancel task', label: 'Cancel this task' },
   ],
 };
+const TABS = ['overview', 'runs', 'dependencies', 'evidence', 'history'] as const;
 
 export default async function TaskRecord({
   params,
+  searchParams,
 }: {
   params: Promise<{ tenantId: string; taskId: string }>;
+  searchParams: Promise<{ tab?: string }>;
 }) {
   const { tenantId, taskId } = await params;
+  const asked = (await searchParams).tab;
+  const tab = TABS.find((x) => x === asked) ?? 'overview';
   const t = { tenantId };
   const [tenant, d, people] = await Promise.all([
     loadTenant(tenantId),
@@ -145,189 +171,46 @@ export default async function TaskRecord({
       ).flat();
   const moves = HUMAN_MOVES[d.task.state] ?? [];
   const live = d.runs.find((r) => r.state === 'queued' || r.state === 'running');
+  const here = `/t/${tenantId}/task/${taskId}`;
+  const closed = ['accepted', 'cancelled'].includes(d.task.state);
+  const stateTag = (state: string) => <StatusBadge status={state} />;
   return (
     <>
       <RailPlace companyId={d.task.companyId} label={project.name} />
       <nav aria-label="Breadcrumb" className="crumbs">
-        <Link href={`/t/${tenantId}/p/${project.id}`}>{project.name}</Link> › Tasks
+        <Link href={`/t/${tenantId}/p/${project.id}`}>{project.name}</Link> ›{' '}
+        <span>{d.task.title}</span>
       </nav>
-      <div className="record-head">
-        <div>
-          <h1>{d.task.title}</h1>
-          <p className="record-meta">
-            State <strong>{label(d.task.state.replace('_', ' '))}</strong>, last changed{' '}
-            {when(d.task.updatedAt)}
-          </p>
-          <p className="record-meta">
-            Source <strong>{SOURCE_TEXT[d.task.source] ?? d.task.source}</strong>
-            {d.task.sourceRef ? (
-              <>
-                {' '}
-                (<span className="digest">{d.task.sourceRef}</span>)
-              </>
-            ) : null}
-            , created by {personLabel(d.task.createdBy, people)}, reviewer{' '}
-            <strong>
-              {d.task.reviewerUserId
-                ? personLabel(d.task.reviewerUserId, people)
-                : 'anyone who may review'}
-            </strong>
-          </p>
-        </div>
-        <VersionStamp version={d.task.version} />
-      </div>
-
-      {d.task.state === 'in_review' && (
-        <p className="notice ok">
-          An agent finished this task. Its output is unverified until a person checks it against the
-          acceptance criteria and accepts it.
-          {reviewerIsOther && ' Only the assigned reviewer can accept it.'}
-        </p>
-      )}
-      {waitingOn.length > 0 && !['accepted', 'cancelled'].includes(d.task.state) && (
-        <p className="notice">
-          Waiting on{' '}
-          {waitingOn.map((x) => `"${x.title}" (${x.state.replace('_', ' ')})`).join(', ')}. This
-          task cannot become ready or run until those are accepted.
-        </p>
-      )}
-
-      <section className="section" aria-labelledby="outcome-h">
-        <h2 id="outcome-h">Outcome</h2>
-        <p>
-          <strong>{OUTCOME_TEXT[d.outcome.status]}</strong>
-          {d.outcome.decidedAt && d.outcome.decidedBy && (
-            <>
-              {' '}
-              by{' '}
-              {d.outcome.decidedByType === 'agent'
-                ? 'an agent run'
-                : personLabel(d.outcome.decidedBy, people)}{' '}
-              on {when(d.outcome.decidedAt)}: “{d.outcome.reason}”
-            </>
-          )}
-          .{' '}
-          {d.outcome.evidenceCount === 0
-            ? 'No recorded evidence backs this task.'
-            : `${d.outcome.evidenceCount} evidence record${d.outcome.evidenceCount === 1 ? '' : 's'} recorded.`}
-        </p>
-      </section>
-
-      <section className="section" aria-labelledby="deps-h">
-        <h2 id="deps-h">Dependencies</h2>
-        <h3>Waits for</h3>
-        {d.dependsOn.length === 0 ? (
-          <p className="empty">Nothing. This task does not wait on other work.</p>
-        ) : (
-          <ul>
-            {d.dependsOn.map((x) => (
-              <li key={x.taskId}>
-                <Link href={`/t/${tenantId}/task/${x.taskId}`}>{x.title}</Link>:{' '}
-                <span className={`tag state-${x.state}`}>{label(x.state.replace('_', ' '))}</span>,
-                “{x.reason}”
-                {write && (
-                  <ActionForm
-                    id={`undep-${x.taskId}`}
-                    action={removeDependencyAction.bind(null, tenantId, taskId, x.taskId)}
-                    submit="Remove dependency"
-                    pending="Removing…"
-                    fields={[]}
-                  />
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-        <h3>Blocks</h3>
-        {d.blocks.length === 0 ? (
-          <p className="empty">No other task waits for this one.</p>
-        ) : (
-          <ul>
-            {d.blocks.map((x) => (
-              <li key={x.taskId}>
-                <Link href={`/t/${tenantId}/task/${x.taskId}`}>{x.title}</Link>:{' '}
-                <span className={`tag state-${x.state}`}>{label(x.state.replace('_', ' '))}</span>,
-                “{x.reason}”
-              </li>
-            ))}
-          </ul>
-        )}
-        {write && siblings.length > 0 && !['accepted', 'cancelled'].includes(d.task.state) && (
-          <details>
-            <summary>Add a dependency</summary>
-            <div style={{ marginTop: '1rem' }}>
-              <ActionForm
-                id="dep"
-                action={addDependencyAction.bind(null, tenantId, taskId)}
-                idempotencyKey={randomUUID()}
-                submit="Add dependency"
-                pending="Adding…"
-                fields={[
-                  {
-                    kind: 'select',
-                    name: 'dependsOnTaskId',
-                    label: 'Waits for',
-                    options: siblings.map((x) => ({
-                      value: x.id,
-                      label: `${x.title} (${x.state.replace('_', ' ')})`,
-                    })),
-                  },
-                  {
-                    kind: 'text',
-                    name: 'reason',
-                    label: 'Why',
-                    required: true,
-                    maxLength: 500,
-                  },
-                ]}
-              />
-            </div>
-          </details>
-        )}
-      </section>
-
-      <div className="grid-2">
-        <section className="section" aria-labelledby="desc-h">
-          <h2 id="desc-h">What needs doing</h2>
-          {d.task.description ? (
-            <p style={{ whiteSpace: 'pre-wrap' }}>{d.task.description}</p>
-          ) : (
-            <p className="empty">No description.</p>
-          )}
-          <h3>Acceptance criteria</h3>
-          {d.task.acceptanceCriteria.length ? (
-            <ol>
-              {d.task.acceptanceCriteria.map((c) => (
-                <li key={c}>{c}</li>
-              ))}
-            </ol>
-          ) : (
-            <p className="empty">None recorded.</p>
-          )}
-        </section>
-        <section className="section" aria-labelledby="runs-h">
-          <h2 id="runs-h">Agent runs</h2>
-          {d.runs.length === 0 ? (
-            <p className="empty">No runs yet.</p>
-          ) : (
-            <ul>
-              {d.runs.map((r) => (
-                <li key={r.id}>
-                  <Link href={`/t/${tenantId}/run/${r.id}`}>
-                    {r.agentName}, {when(r.createdAt)}
-                  </Link>
-                  : {label(r.state)}
-                  {r.outcome ? ` (${r.outcome.replace('_', ' ')})` : ''}
-                </li>
-              ))}
-            </ul>
-          )}
-          {write &&
-            d.task.state === 'ready' &&
-            !live &&
-            (agents.length === 0 ? (
-              <p className="empty">Add an AI employee to this company to run tasks.</p>
-            ) : (
+      <PageHead
+        title={d.task.title}
+        meta={
+          <>
+            {stateTag(d.task.state)}
+            <span>Created by {personLabel(d.task.createdBy, people)}</span>
+            <span>
+              Changed <Mono>{when(d.task.updatedAt)}</Mono>
+            </span>
+            <span title="Record version. Edits must start from the latest version.">
+              <Mono>v{d.task.version}</Mono>
+            </span>
+          </>
+        }
+        readOnly={write ? undefined : 'Read-only: owners, admins and members make changes.'}
+        actions={
+          write &&
+          d.task.state === 'ready' &&
+          !live &&
+          agents.length > 0 && (
+            <FormOverlay
+              trigger={
+                <>
+                  <Play aria-hidden="true" />
+                  Start a run
+                </>
+              }
+              title="Start a run"
+              description="The AI employee works within the company's execution policy. Its output stays unverified until a person reviews it."
+            >
               <ActionForm
                 id="run"
                 action={startRunAction.bind(null, tenantId, taskId)}
@@ -346,228 +229,516 @@ export default async function TaskRecord({
                   },
                 ]}
               />
-            ))}
-          {d.task.state === 'proposed' && (
-            <p className="coverage">Mark the task ready before an agent can work on it.</p>
-          )}
-        </section>
-      </div>
-
-      {write && moves.length > 0 && (
-        <section className="section" aria-labelledby="decide-h">
-          <h2 id="decide-h">{d.task.state === 'in_review' ? 'Review' : 'Change state'}</h2>
-          <ActionForm
-            id="move"
-            action={transitionTaskAction.bind(null, tenantId, taskId, d.task.version)}
-            submit={d.task.state === 'in_review' ? 'Record decision' : 'Change state'}
-            pending="Saving…"
-            fields={[
-              {
-                kind: 'select',
-                name: 'to',
-                label: 'Decision',
-                options: moves.map((m) => ({ value: m.to, label: m.label })),
-              },
-              {
-                kind: 'textarea',
-                name: 'reason',
-                label: 'Reason',
-                help: 'Recorded in the task history.',
-                maxLength: 2000,
-              },
-            ]}
-          />
-        </section>
-      )}
-
-      {write && !['accepted', 'cancelled'].includes(d.task.state) && (
-        <section className="section" aria-labelledby="reviewer-h">
-          <h2 id="reviewer-h">Reviewer</h2>
-          <p className="hint">
-            When a reviewer is named, only that person can accept the task. Once named, only the
-            reviewer or an owner/admin can hand the review to someone else. Members cannot name
-            themselves.
-          </p>
-          <ActionForm
-            id="reviewer"
-            action={setReviewerAction.bind(null, tenantId, taskId, d.task.version)}
-            submit="Save reviewer"
-            pending="Saving…"
-            fields={personFields('reviewerUserId', 'Reviewer', people, d.task.reviewerUserId, {
-              noneLabel: 'No named reviewer',
-              excludeSelf: !canSelfReview(tenant.role),
-            })}
-          />
-        </section>
-      )}
-
-      <TrackerSection
-        tenantId={tenantId}
-        taskId={taskId}
-        link={link}
-        conflicts={conflicts}
-        repositories={repositories}
-        write={write}
-        resolve={canManageCompanies(tenant.role)}
+            </FormOverlay>
+          )
+        }
       />
 
-      <section className="section" aria-labelledby="evidence-h">
-        <h2 id="evidence-h">Evidence</h2>
-        <p className="coverage">
-          Links to the real sources behind this task. Anything not listed here has not been
-          verified.
+      {waitingOn.length > 0 && !closed && (
+        <p className="notice">
+          Waiting on{' '}
+          {waitingOn.map((x) => `"${x.title}" (${x.state.replace('_', ' ')})`).join(', ')}. This
+          task cannot become ready or run until those are accepted.
         </p>
-        <dl className="kv">
-          <dt>Repository</dt>
-          <dd>
-            {evidence.repository ? (
-              <>
-                <a href={evidence.repository.sourceUri} rel="noreferrer noopener">
-                  {evidence.repository.ownerName}/{evidence.repository.repoName}
-                </a>{' '}
-                ({evidence.repository.verificationStatus})
-              </>
-            ) : (
-              'None'
-            )}
-          </dd>
-          <dt>Design</dt>
-          <dd>
-            {evidence.designBrief ? (
-              <>
-                <Link href={`/t/${tenantId}/design/${evidence.designBrief.id}`}>
-                  {evidence.designBrief.title}
-                </Link>
-                {evidence.approvedConcept
-                  ? `, approved concept "${evidence.approvedConcept.title}"`
-                  : ', no approved concept yet'}
-              </>
-            ) : (
-              'None'
-            )}
-          </dd>
-        </dl>
-        {evidence.pullRequests.map((pr) => (
-          <div key={pr.id} className="conn">
-            <h3>
-              <a href={pr.url} rel="noreferrer noopener">
-                Pull request #{pr.number}
-              </a>
-              : {pr.state}
-            </h3>
-            <dl className="kv">
-              <dt>Branch</dt>
-              <dd>
-                <code>{pr.headBranch}</code> into <code>{pr.baseBranch}</code> at{' '}
-                <span className="digest">{pr.headSha.slice(0, 12)}</span>
-              </dd>
-              <dt>Checks</dt>
-              <dd>
-                <span
-                  className={`tag ${pr.checksStatus === 'success' ? 'tag-verified' : pr.checksStatus === 'failure' ? 'tag-stale' : ''}`}
+      )}
+
+      {write && moves.length > 0 && (
+        <section
+          aria-labelledby="decide-h"
+          className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-l-[3px] border-l-warning p-4"
+        >
+          <div className="min-w-60 flex-1">
+            <h2 id="decide-h" className="m-0 text-sm font-semibold">
+              {d.task.state === 'in_review'
+                ? 'This task is waiting for review'
+                : `This task is ${label(d.task.state.replace('_', ' ')).toLowerCase()}`}
+            </h2>
+            <p className="m-0 text-muted-foreground">
+              {d.task.state === 'in_review'
+                ? `An agent finished the work. It stays unverified until a person checks it against the acceptance criteria.${reviewerIsOther ? ' Only the assigned reviewer can accept it.' : ''}`
+                : d.task.state === 'proposed'
+                  ? 'Mark it ready once scope and criteria are agreed; an agent can work on it then.'
+                  : 'Choose what happens next. The decision and its reason go into the history.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {moves.map((m, i) => (
+              <FormOverlay
+                key={m.to}
+                trigger={m.short}
+                variant={m.to === 'cancelled' ? 'destructive' : i === 0 ? 'default' : 'outline'}
+                title={m.short}
+                description={
+                  m.to === 'cancelled'
+                    ? `Work on “${d.task.title}” stops. A cancelled task cannot be reopened.`
+                    : m.label
+                }
+              >
+                <ActionForm
+                  id={`move-${m.to}`}
+                  action={transitionTaskAction.bind(null, tenantId, taskId, d.task.version)}
+                  submit={m.short}
+                  pending="Saving…"
+                  destructive={m.to === 'cancelled'}
+                  {...(m.to === 'cancelled' ? { cancelLabel: 'Keep task' } : {})}
+                  fields={[
+                    { kind: 'hidden', name: 'to', value: m.to },
+                    {
+                      kind: 'textarea',
+                      name: 'reason',
+                      label: 'Reason',
+                      help: 'Recorded in the task history.',
+                      maxLength: 2000,
+                    },
+                  ]}
+                />
+              </FormOverlay>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <TabNav
+        label="Task sections"
+        current={tab}
+        href={(k) => (k === 'overview' ? here : `${here}?tab=${k}`)}
+        tabs={[
+          { key: 'overview', text: 'Overview' },
+          { key: 'runs', text: 'Runs', count: d.runs.length },
+          {
+            key: 'dependencies',
+            text: 'Dependencies',
+            count: d.dependsOn.length + d.blocks.length,
+          },
+          { key: 'evidence', text: 'Evidence', count: d.outcome.evidenceCount },
+          { key: 'history', text: 'History' },
+        ]}
+      />
+
+      {tab === 'overview' && (
+        <div className="grid gap-5 md:grid-cols-2">
+          <Section id="desc-h" title="What needs doing">
+            <div className="px-4 py-3">
+              {d.task.description ? (
+                <p className="m-0 whitespace-pre-wrap">{d.task.description}</p>
+              ) : (
+                <p className="m-0 text-muted-foreground">No description.</p>
+              )}
+            </div>
+          </Section>
+          <Section id="criteria-h" title="Acceptance criteria">
+            <div className="px-4 py-3">
+              {d.task.acceptanceCriteria.length ? (
+                <ol className="m-0 list-decimal pl-5">
+                  {d.task.acceptanceCriteria.map((c) => (
+                    <li key={c}>{c}</li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="m-0 text-muted-foreground">None recorded.</p>
+              )}
+            </div>
+          </Section>
+          <Section
+            id="details-h"
+            title="Details"
+            className="md:col-span-2"
+            action={
+              write &&
+              !closed && (
+                <FormOverlay
+                  trigger="Change reviewer"
+                  size="sm"
+                  title="Reviewer"
+                  description="When a reviewer is named, only that person can accept the task. Once named, only the reviewer or an owner/admin can hand the review to someone else. Members cannot name themselves."
                 >
-                  {pr.checksStatus}
-                </span>
-                {pr.checks.length > 0 &&
-                  ` (${pr.checks.map((c) => `${c.name}: ${c.conclusion ?? c.status}`).join(', ')})`}
-              </dd>
-              <dt>Read from GitHub</dt>
+                  <ActionForm
+                    id="reviewer"
+                    action={setReviewerAction.bind(null, tenantId, taskId, d.task.version)}
+                    submit="Save reviewer"
+                    pending="Saving…"
+                    fields={personFields(
+                      'reviewerUserId',
+                      'Reviewer',
+                      people,
+                      d.task.reviewerUserId,
+                      {
+                        noneLabel: 'No named reviewer',
+                        excludeSelf: !canSelfReview(tenant.role),
+                      },
+                    )}
+                  />
+                </FormOverlay>
+              )
+            }
+          >
+            <dl className="kv px-4 py-3">
+              <dt>Outcome</dt>
               <dd>
-                {when(pr.observedAt)}
-                {pr.needsRefresh ? '. GitHub reported a change since then.' : ''}
+                <strong>{OUTCOME_TEXT[d.outcome.status]}</strong>
+                {d.outcome.decidedAt && d.outcome.decidedBy && (
+                  <>
+                    {' '}
+                    by{' '}
+                    {d.outcome.decidedByType === 'agent'
+                      ? 'an agent run'
+                      : personLabel(d.outcome.decidedBy, people)}{' '}
+                    on {when(d.outcome.decidedAt)}: “{d.outcome.reason}”
+                  </>
+                )}
+                .{' '}
+                {d.outcome.evidenceCount === 0
+                  ? 'No recorded evidence backs this task.'
+                  : `${d.outcome.evidenceCount} evidence record${d.outcome.evidenceCount === 1 ? '' : 's'} recorded.`}
+              </dd>
+              <dt>Reviewer</dt>
+              <dd>
+                {d.task.reviewerUserId
+                  ? personLabel(d.task.reviewerUserId, people)
+                  : 'Anyone who may review'}
+              </dd>
+              <dt>Source</dt>
+              <dd>
+                {label(SOURCE_TEXT[d.task.source] ?? d.task.source)}
+                {d.task.sourceRef ? (
+                  <>
+                    {' '}
+                    (<span className="digest">{d.task.sourceRef}</span>)
+                  </>
+                ) : null}
               </dd>
             </dl>
-            {write && (
-              <ActionForm
-                id={`pr-${pr.id}`}
-                action={refreshPullRequestAction.bind(null, tenantId, taskId, pr.id)}
-                submit="Refresh from GitHub"
-                pending="Reading GitHub…"
-                fields={[]}
-              />
-            )}
-            {write && pr.state === 'open' && (
-              <ActionForm
-                id={`merge-${pr.id}`}
-                action={requestMergeAction.bind(
-                  null,
-                  tenantId,
-                  d.task.companyId,
-                  pr.id,
-                  pr.headSha,
-                )}
-                submit="Ask for merge approval"
-                pending="Requesting…"
-                idempotencyKey={randomUUID()}
-                fields={[
-                  {
-                    kind: 'textarea',
-                    name: 'reason',
-                    label: `Why #${pr.number} is ready to merge at ${pr.headSha.slice(0, 12)}`,
-                    help: 'Merging needs the approvals the company policy requires; you cannot approve your own request.',
-                    maxLength: 2000,
-                  },
-                ]}
-              />
-            )}
-          </div>
-        ))}
-        {evidence.evidence.length > 0 && (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Evidence</th>
-                  <th scope="col">Source</th>
-                  <th scope="col">Digest</th>
-                  <th scope="col">Observed</th>
-                </tr>
-              </thead>
-              <tbody>
-                {evidence.evidence.map((e) => (
-                  <tr key={e.id}>
-                    <td>{e.evidenceType.replace('_', ' ')}</td>
-                    <td>
-                      {e.artifactUri?.startsWith('https://') ? (
-                        <a href={e.artifactUri} rel="noreferrer noopener">
-                          {e.origin}
-                        </a>
-                      ) : e.artifactUri?.startsWith('artifact:') ? (
-                        <a href={`/artifact/${tenantId}/${e.artifactUri.slice(9)}`}>
-                          {e.origin} log
-                        </a>
-                      ) : (
-                        e.origin
-                      )}
-                    </td>
-                    <td className="digest">
-                      {e.contentSha256 ? `${e.contentSha256.slice(0, 15)}…` : ''}
-                    </td>
-                    <td>{when(e.observedAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+          </Section>
+        </div>
+      )}
 
-      <section className="section" aria-labelledby="history-h">
-        <h2 id="history-h">History</h2>
-        {d.transitions.length === 0 ? (
-          <p className="empty">Created {when(d.task.createdAt)}. No changes yet.</p>
-        ) : (
-          <ol>
-            {d.transitions.map((x) => (
-              <li key={x.id}>
-                {when(x.createdAt)}: {label(x.fromState.replace('_', ' '))} to{' '}
-                {x.toState.replace('_', ' ')} by{' '}
-                {x.actorType === 'agent' ? 'an agent run' : 'a person'}, “{x.reason}”
-              </li>
-            ))}
-          </ol>
-        )}
-      </section>
+      {tab === 'runs' && (
+        <Section id="runs-h" title="Agent runs" count={d.runs.length}>
+          {d.runs.length === 0 ? (
+            <p className="m-0 px-4 py-5 text-muted-foreground">
+              No runs yet.{' '}
+              {d.task.state === 'proposed'
+                ? 'Mark the task ready before an agent can work on it.'
+                : write && d.task.state === 'ready' && agents.length === 0
+                  ? 'Add an AI employee to this company to run tasks.'
+                  : ''}
+            </p>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-4">AI employee</TableHead>
+                  <TableHead>Started</TableHead>
+                  <TableHead>Result</TableHead>
+                  <TableHead className="pr-4">Outcome</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {d.runs.map((r) => (
+                  <TableRow key={r.id}>
+                    <TableCell className="pl-4 font-semibold">
+                      <Link href={`/t/${tenantId}/run/${r.id}`}>
+                        {r.agentName}
+                        <span className="sr-only">, run of {when(r.createdAt)}</span>
+                      </Link>
+                    </TableCell>
+                    <TableCell>
+                      <Mono>{when(r.createdAt)}</Mono>
+                    </TableCell>
+                    <TableCell>{stateTag(r.state)}</TableCell>
+                    <TableCell className="pr-4 text-muted-foreground">
+                      {r.outcome ? label(r.outcome.replace('_', ' ')) : ''}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </Section>
+      )}
+
+      {tab === 'dependencies' && (
+        <div className="grid gap-5 md:grid-cols-2">
+          <Section
+            id="waits-h"
+            title="Waits for"
+            count={d.dependsOn.length}
+            action={
+              write &&
+              siblings.length > 0 &&
+              !closed && (
+                <FormOverlay trigger="Add a dependency" size="sm" title="Add a dependency">
+                  <ActionForm
+                    id="dep"
+                    action={addDependencyAction.bind(null, tenantId, taskId)}
+                    idempotencyKey={randomUUID()}
+                    submit="Add dependency"
+                    pending="Adding…"
+                    fields={[
+                      {
+                        kind: 'select',
+                        name: 'dependsOnTaskId',
+                        label: 'Waits for',
+                        options: siblings.map((x) => ({
+                          value: x.id,
+                          label: `${x.title} (${x.state.replace('_', ' ')})`,
+                        })),
+                      },
+                      {
+                        kind: 'text',
+                        name: 'reason',
+                        label: 'Why',
+                        required: true,
+                        maxLength: 500,
+                      },
+                    ]}
+                  />
+                </FormOverlay>
+              )
+            }
+          >
+            {d.dependsOn.length === 0 ? (
+              <p className="m-0 px-4 py-5 text-muted-foreground">
+                Nothing. This task does not wait on other work.
+              </p>
+            ) : (
+              <ul className="m-0 list-none divide-y p-0">
+                {d.dependsOn.map((x) => (
+                  <li
+                    key={x.taskId}
+                    className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2"
+                  >
+                    <span className="min-w-40 flex-1">
+                      <Link className="font-semibold" href={`/t/${tenantId}/task/${x.taskId}`}>
+                        {x.title}
+                      </Link>
+                      <span className="block text-muted-foreground">“{x.reason}”</span>
+                    </span>
+                    {stateTag(x.state)}
+                    {write && (
+                      <ActionForm
+                        id={`undep-${x.taskId}`}
+                        action={removeDependencyAction.bind(null, tenantId, taskId, x.taskId)}
+                        submit="Remove"
+                        pending="Removing…"
+                        destructive
+                        confirm={{
+                          title: 'Remove this dependency?',
+                          description: `This task will no longer wait for “${x.title}”.`,
+                          action: 'Remove dependency',
+                        }}
+                        fields={[]}
+                      />
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Section>
+          <Section id="blocks-h" title="Blocks" count={d.blocks.length}>
+            {d.blocks.length === 0 ? (
+              <p className="m-0 px-4 py-5 text-muted-foreground">
+                No other task waits for this one.
+              </p>
+            ) : (
+              <ul className="m-0 list-none divide-y p-0">
+                {d.blocks.map((x) => (
+                  <li
+                    key={x.taskId}
+                    className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2"
+                  >
+                    <span className="min-w-40 flex-1">
+                      <Link className="font-semibold" href={`/t/${tenantId}/task/${x.taskId}`}>
+                        {x.title}
+                      </Link>
+                      <span className="block text-muted-foreground">“{x.reason}”</span>
+                    </span>
+                    {stateTag(x.state)}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Section>
+        </div>
+      )}
+
+      {tab === 'evidence' && (
+        <>
+          <TrackerSection
+            tenantId={tenantId}
+            taskId={taskId}
+            link={link}
+            conflicts={conflicts}
+            repositories={repositories}
+            write={write}
+            resolve={canManageCompanies(tenant.role)}
+          />
+
+          <Section id="evidence-h" title="Evidence">
+            <div className="px-4 py-3">
+              <p className="coverage">
+                Links to the real sources behind this task. Anything not listed here has not been
+                verified.
+              </p>
+              <dl className="kv">
+                <dt>Repository</dt>
+                <dd>
+                  {evidence.repository ? (
+                    <>
+                      <a href={evidence.repository.sourceUri} rel="noreferrer noopener">
+                        {evidence.repository.ownerName}/{evidence.repository.repoName}
+                      </a>{' '}
+                      ({evidence.repository.verificationStatus})
+                    </>
+                  ) : (
+                    'None'
+                  )}
+                </dd>
+                <dt>Design</dt>
+                <dd>
+                  {evidence.designBrief ? (
+                    <>
+                      <Link href={`/t/${tenantId}/design/${evidence.designBrief.id}`}>
+                        {evidence.designBrief.title}
+                      </Link>
+                      {evidence.approvedConcept
+                        ? `, approved concept "${evidence.approvedConcept.title}"`
+                        : ', no approved concept yet'}
+                    </>
+                  ) : (
+                    'None'
+                  )}
+                </dd>
+              </dl>
+              {evidence.pullRequests.map((pr) => (
+                <div key={pr.id} className="conn">
+                  <h3>
+                    <a href={pr.url} rel="noreferrer noopener">
+                      Pull request #{pr.number}
+                    </a>
+                    : {pr.state}
+                  </h3>
+                  <dl className="kv">
+                    <dt>Branch</dt>
+                    <dd>
+                      <code>{pr.headBranch}</code> into <code>{pr.baseBranch}</code> at{' '}
+                      <span className="digest">{pr.headSha.slice(0, 12)}</span>
+                    </dd>
+                    <dt>Checks</dt>
+                    <dd>
+                      <span
+                        className={`tag ${pr.checksStatus === 'success' ? 'tag-verified' : pr.checksStatus === 'failure' ? 'tag-stale' : ''}`}
+                      >
+                        {pr.checksStatus}
+                      </span>
+                      {pr.checks.length > 0 &&
+                        ` (${pr.checks.map((c) => `${c.name}: ${c.conclusion ?? c.status}`).join(', ')})`}
+                    </dd>
+                    <dt>Read from GitHub</dt>
+                    <dd>
+                      {when(pr.observedAt)}
+                      {pr.needsRefresh ? '. GitHub reported a change since then.' : ''}
+                    </dd>
+                  </dl>
+                  {write && (
+                    <ActionForm
+                      id={`pr-${pr.id}`}
+                      action={refreshPullRequestAction.bind(null, tenantId, taskId, pr.id)}
+                      submit="Refresh from GitHub"
+                      pending="Reading GitHub…"
+                      fields={[]}
+                    />
+                  )}
+                  {write && pr.state === 'open' && (
+                    <ActionForm
+                      id={`merge-${pr.id}`}
+                      action={requestMergeAction.bind(
+                        null,
+                        tenantId,
+                        d.task.companyId,
+                        pr.id,
+                        pr.headSha,
+                      )}
+                      submit="Ask for merge approval"
+                      pending="Requesting…"
+                      idempotencyKey={randomUUID()}
+                      fields={[
+                        {
+                          kind: 'textarea',
+                          name: 'reason',
+                          label: `Why #${pr.number} is ready to merge at ${pr.headSha.slice(0, 12)}`,
+                          help: 'Merging needs the approvals the company policy requires; you cannot approve your own request.',
+                          maxLength: 2000,
+                        },
+                      ]}
+                    />
+                  )}
+                </div>
+              ))}
+              {evidence.evidence.length > 0 && (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col">Evidence</th>
+                        <th scope="col">Source</th>
+                        <th scope="col">Digest</th>
+                        <th scope="col">Observed</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {evidence.evidence.map((e) => (
+                        <tr key={e.id}>
+                          <td>{e.evidenceType.replace('_', ' ')}</td>
+                          <td>
+                            {e.artifactUri?.startsWith('https://') ? (
+                              <a href={e.artifactUri} rel="noreferrer noopener">
+                                {e.origin}
+                              </a>
+                            ) : e.artifactUri?.startsWith('artifact:') ? (
+                              <a href={`/artifact/${tenantId}/${e.artifactUri.slice(9)}`}>
+                                {e.origin} log
+                              </a>
+                            ) : (
+                              e.origin
+                            )}
+                          </td>
+                          <td className="digest">
+                            {e.contentSha256 ? `${e.contentSha256.slice(0, 15)}…` : ''}
+                          </td>
+                          <td>{when(e.observedAt)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </Section>
+        </>
+      )}
+
+      {tab === 'history' && (
+        <Section id="history-h" title="History">
+          <div className="px-4 py-3">
+            {d.transitions.length === 0 ? (
+              <p className="m-0 text-muted-foreground">
+                Created {when(d.task.createdAt)}. No changes yet.
+              </p>
+            ) : (
+              <ol className="m-0 list-decimal pl-5">
+                {d.transitions.map((x) => (
+                  <li key={x.id}>
+                    <Mono>{when(x.createdAt)}</Mono>: {label(x.fromState.replace('_', ' '))} to{' '}
+                    {x.toState.replace('_', ' ')} by{' '}
+                    {x.actorType === 'agent' ? 'an agent run' : 'a person'}, “{x.reason}”
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+        </Section>
+      )}
     </>
   );
 }

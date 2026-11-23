@@ -49,6 +49,9 @@ export default async function TenantPage({
   const waitingIn = (companyId: string) => yours.filter((a) => a.companyId === companyId).length;
   return (
     <>
+      <nav aria-label="Breadcrumb" className="crumbs">
+        <span aria-current="page">Home</span>
+      </nav>
       <div className="record-head">
         <div>
           <h1>{tenant.name}</h1>

@@ -100,6 +100,12 @@ export async function Releases({
                     {d.status === 'requested' && promote && !d.requiresApproval && (
                       <ActionForm
                         id={`promote-${d.id}`}
+                        confirm={{
+                          title: 'Promote this deployment?',
+                          description:
+                            'The promotion is recorded and the deployment moves forward. It cannot be taken back.',
+                          action: 'Promote',
+                        }}
                         action={promoteDeploymentAction.bind(
                           null,
                           tenantId,
@@ -133,6 +139,12 @@ export async function Releases({
                     {d.status === 'requested' && d.requiresApproval && promote && (
                       <ActionForm
                         id={`promote-${d.id}`}
+                        confirm={{
+                          title: 'Promote this deployment?',
+                          description:
+                            'The promotion is recorded and the deployment moves forward. It cannot be taken back.',
+                          action: 'Promote',
+                        }}
                         action={promoteDeploymentAction.bind(
                           null,
                           tenantId,
@@ -183,6 +195,12 @@ export async function Releases({
                     {(d.status === 'in_progress' || d.status === 'approved') && manage && (
                       <ActionForm
                         id={`abandon-${d.id}`}
+                        confirm={{
+                          title: 'Abandon this deployment?',
+                          description: 'The deployment ends here and cannot be resumed.',
+                          action: 'Abandon deployment',
+                        }}
+                        destructive
                         action={abandonDeploymentAction.bind(
                           null,
                           tenantId,

@@ -42,6 +42,9 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
   );
   return (
     <>
+      <nav aria-label="Breadcrumb" className="crumbs">
+        <span aria-current="page">Approvals</span>
+      </nav>
       <div className="page-intro">
         <h1>Approvals</h1>
         <p className="lede">

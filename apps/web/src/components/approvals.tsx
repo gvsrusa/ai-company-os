@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import type { z } from 'zod';
 import type { ApprovalList } from '@aicos/contracts';
+import { buttonVariants } from '@/components/ui/button';
+import { Section } from './bits';
 import { elapsed } from './time';
 
 export type Approval = z.infer<typeof ApprovalList>['items'][number];
@@ -49,20 +51,31 @@ export function Waiting({
 }) {
   if (items.length === 0) return null;
   return (
-    <section className="waiting" aria-labelledby="waiting-h">
-      <h2 id="waiting-h">Waiting for you ({items.length})</h2>
-      <ul>
+    <Section
+      id="waiting-h"
+      title="Waiting for you"
+      count={items.length}
+      className="mb-5 border-l-[3px] border-l-warning"
+    >
+      <ul className="m-0 list-none divide-y p-0">
         {items.map((a) => {
           const company = companyName?.(a.companyId);
           return (
-            <li key={`${a.kind}-${a.id}`}>
-              <span>
-                <strong>{approvalKind(a)}</strong> · {a.title}{' '}
-                <span className="meta">
-                  · {company ? `${company} · ` : ''}waiting {elapsed(a.requestedAt)}
-                </span>
+            <li
+              key={`${a.kind}-${a.id}`}
+              className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5"
+            >
+              <span className="min-w-52 flex-1">
+                <strong className="font-semibold">{approvalKind(a)}</strong> · {a.title}
               </span>
-              <Link className="row-link" href={approvalHref(tenantId, a)}>
+              <span className="text-muted-foreground">
+                {company ? `${company} · ` : ''}waiting {elapsed(a.requestedAt)}
+              </span>
+              <Link
+                data-slot="button"
+                className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                href={approvalHref(tenantId, a)}
+              >
                 {a.kind === 'task_review' ? 'Review task' : 'Open approval'}
                 <span className="sr-only">: {a.title}</span>
               </Link>
@@ -70,6 +83,6 @@ export function Waiting({
           );
         })}
       </ul>
-    </section>
+    </Section>
   );
 }

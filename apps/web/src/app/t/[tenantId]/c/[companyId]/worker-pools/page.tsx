@@ -105,7 +105,7 @@ export default async function WorkerPools({
                     id={`revoke-pool-${p.id}`}
                     action={revokePoolAction.bind(null, tenantId, companyId, p.id, p.name)}
                     submit={`Revoke ${p.name}`}
-                    confirmSubmit={`Confirm: revoke ${p.name}`}
+                    confirmSubmit={`Revoke ${p.name}`}
                     pending="Revoking…"
                     fields={[]}
                   />

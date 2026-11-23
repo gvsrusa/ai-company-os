@@ -47,9 +47,8 @@ test('M2: register two products, publish a contract, record a consumer, discover
     ['Commerce', 'commerce'],
     ['Analytics', 'analytics'],
   ]) {
-    // After the first project the form is shown on demand (docs/design/visual-refresh.md).
-    const newProject = page.getByRole('link', { name: 'New project' });
-    if (await newProject.isVisible()) await newProject.click();
+    // The project form opens in a dialog (docs/design/enterprise-ui.md).
+    await page.getByRole('button', { name: /^(Create the first project|New project)$/ }).click();
     await page.getByLabel('Project name').fill(name!);
     await page.locator('#project-slug').fill(slug!);
     await page.getByRole('button', { name: 'Create project' }).click();

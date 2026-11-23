@@ -96,6 +96,12 @@ export default async function RequirementRecord({
     write && linkId ? (
       <ActionForm
         id={`unlink-${linkId}`}
+        confirm={{
+          title: 'Remove this link?',
+          description: 'The requirement will no longer trace to this item.',
+          action: 'Remove link',
+        }}
+        destructive
         action={unlinkRequirementAction.bind(null, tenantId, requirementId, linkId)}
         submit="Remove link"
         pending="Removing…"

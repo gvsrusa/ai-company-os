@@ -131,7 +131,7 @@ export default async function Secrets({
                           s.version,
                         )}
                         submit={`Revoke ${s.name}`}
-                        confirmSubmit={`Confirm: revoke ${s.name}`}
+                        confirmSubmit={`Revoke ${s.name}`}
                         pending="Revoking…"
                         fields={[]}
                       />

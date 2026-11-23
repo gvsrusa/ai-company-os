@@ -230,8 +230,15 @@ export async function transitionTaskAction(
         .map((d) => `"${d.title}" (${d.state.replace('_', ' ')})`)
         .join(', ')}.`,
     };
-  redirect(`/t/${tenantId}/task/${taskId}`);
+  return { done: TRANSITION_DONE[body.to] ?? 'Task updated.' };
 }
+
+const TRANSITION_DONE: Record<string, string> = {
+  ready: 'The task is ready for work.',
+  blocked: 'The task is marked blocked.',
+  accepted: 'The work is accepted.',
+  cancelled: 'The task is cancelled.',
+};
 
 // ------------------------------------------------------------------ requirements (WORK-004)
 export async function createRequirementAction(

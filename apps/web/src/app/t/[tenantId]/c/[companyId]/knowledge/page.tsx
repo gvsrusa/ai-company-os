@@ -242,6 +242,13 @@ export default async function Knowledge({
               <h3>Invalidate</h3>
               <ActionForm
                 id="knowledge-invalidate"
+                confirm={{
+                  title: 'Invalidate this entry?',
+                  description:
+                    'It stops being offered as current knowledge. This cannot be undone.',
+                  action: 'Invalidate entry',
+                }}
+                destructive
                 action={invalidateKnowledgeAction.bind(
                   null,
                   tenantId,

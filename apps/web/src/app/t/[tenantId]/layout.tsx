@@ -34,7 +34,7 @@ export default async function TenantLayout({
             companies={companies.items}
           />
         </div>
-        <main id="main" className="main">
+        <main id="main" className="main" tabIndex={-1}>
           <div className="main-inner">{children}</div>
         </main>
       </div>

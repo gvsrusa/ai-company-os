@@ -1,11 +1,12 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
-import { Atkinson_Hyperlegible_Next } from 'next/font/google';
+import { Inter } from 'next/font/google';
+import { Toaster } from '@/components/ui/sonner';
 import './globals.css';
 
-const atkinson = Atkinson_Hyperlegible_Next({
+const inter = Inter({
   subsets: ['latin'],
-  variable: '--font-atkinson',
+  variable: '--font-inter',
   display: 'swap',
 });
 
@@ -16,12 +17,13 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className={atkinson.variable}>
+    <html lang="en" className={inter.variable}>
       <body>
         <a className="skip-link" href="#main">
           Skip to content
         </a>
         {children}
+        <Toaster position="bottom-right" closeButton />
       </body>
     </html>
   );

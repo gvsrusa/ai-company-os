@@ -52,6 +52,9 @@ export default async function Operations({
   const states = Object.entries(ops.runsByState);
   return (
     <>
+      <nav aria-label="Breadcrumb" className="crumbs">
+        <span aria-current="page">Operations</span>
+      </nav>
       <h1>Operations</h1>
       <p className="hint">
         Last {ops.windowDays} days, as recorded by the platform at {when(ops.generatedAt)}. Token

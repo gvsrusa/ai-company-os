@@ -43,6 +43,7 @@
 | [0046](0046-private-pools-over-https-job-leases.md)                      | Private pools lease their own jobs over HTTPS (pool token, definer functions); no Temporal for pools                   | Accepted (supersedes 0035 transport)         |
 | [0047](0047-encrypted-tenant-secret-store.md)                            | Encrypted tenant secret store: `vault:` references, envelope encryption, operator-CLI master-key rotation              | Accepted (extends 0028)                      |
 | [0048](0048-dead-letter-redelivery-rounds.md)                            | Redelivering dead-lettered events in rounds: immutable requests, guard trigger, definer re-queue                       | Accepted (amends 0036)                       |
+| [0049](0049-shadcn-ui-tailwind-web-foundation.md)                        | shadcn/ui on Base UI with Tailwind v4 for the web UI; Ledger theme; old stylesheet kept in a `legacy` cascade layer    | Accepted (supersedes 0014 visuals)           |
 
 Numbers 0007–0012 and 0015 (adapters, object store, graph, product communication, sandboxes,
 Paperclip spike, capability requests) are proposals recorded only in SAD §21. No separate file

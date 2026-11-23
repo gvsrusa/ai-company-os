@@ -281,6 +281,12 @@ export async function AccessGrants({
             {manage && g.status === 'approved' && (
               <ActionForm
                 id={`revoke-${g.id}`}
+                confirm={{
+                  title: 'Revoke this access?',
+                  description: 'The consumer loses access at once.',
+                  action: 'Revoke access',
+                }}
+                destructive
                 action={revokeGrantAction.bind(null, tenantId, applicationId, g.id)}
                 submit="Revoke access"
                 pending="Revoking…"

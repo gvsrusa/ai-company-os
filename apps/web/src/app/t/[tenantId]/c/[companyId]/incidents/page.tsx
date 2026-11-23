@@ -346,7 +346,7 @@ export default async function Incidents({
                         s.version,
                       )}
                       submit={`Disable ${s.name}`}
-                      confirmSubmit={`Confirm: disable ${s.name}`}
+                      confirmSubmit={`Disable ${s.name}`}
                       pending="Disabling…"
                       fields={[]}
                     />

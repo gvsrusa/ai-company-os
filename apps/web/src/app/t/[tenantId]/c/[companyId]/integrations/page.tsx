@@ -261,6 +261,13 @@ export default async function Integrations({
               {manage && c.status !== 'revoked' && (
                 <ActionForm
                   id={`revoke-${c.id}`}
+                  confirm={{
+                    title: 'Revoke this connection?',
+                    description:
+                      'Anything that uses it stops working at once. A revoked connection cannot be restored.',
+                    action: 'Revoke connection',
+                  }}
+                  destructive
                   action={revokeConnectionAction.bind(null, tenantId, companyId, c.id, c.version)}
                   submit="Revoke"
                   pending="Revoking…"
@@ -329,6 +336,13 @@ export default async function Integrations({
               {manage && s.status === 'active' && (
                 <ActionForm
                   id={`revoke-sub-${s.id}`}
+                  confirm={{
+                    title: 'Revoke this subscription?',
+                    description:
+                      'Events stop being delivered to it. A revoked subscription cannot be restored.',
+                    action: 'Revoke subscription',
+                  }}
+                  destructive
                   action={revokeSubscriptionAction.bind(null, tenantId, companyId, s.id, s.version)}
                   submit="Revoke subscription"
                   pending="Revoking…"

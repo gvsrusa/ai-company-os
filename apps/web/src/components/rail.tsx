@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Activity, Building2, CircleCheck, House } from 'lucide-react';
 
 /**
  * A <details> that is always open from `openFrom` px wide and a collapsed disclosure below it
@@ -77,6 +78,12 @@ export function RailPlace({ companyId, label }: { companyId: string; label: stri
   }, [companyId, label, setPlace]);
   return null;
 }
+
+/** "Alice Alpha" → "AA"; one word gives its first two letters. */
+const initials = (name: string) => {
+  const [first = '', second] = name.trim().split(/\s+/);
+  return (second ? first.charAt(0) + second.charAt(0) : first.slice(0, 2)).toUpperCase();
+};
 
 /** Company pages listed under the open company; the rest sit under "More sections". */
 const SECTIONS = [
@@ -173,6 +180,9 @@ export function RailNav({
     >
       <div className="rail-body">
         <Link href="/" className="org-box">
+          <span className="org-logo" aria-hidden="true">
+            {initials(tenantName)}
+          </span>
           <span className="org-name">{tenantName}</span>
           <small>
             {role}
@@ -184,20 +194,30 @@ export function RailNav({
           <ul className="rail-list">
             <li>
               <Link href={base} aria-current={page(base)}>
+                <House aria-hidden="true" />
                 Home
               </Link>
             </li>
             <li>
               <Link href={`${base}/approvals`} aria-current={under(`${base}/approvals`)}>
+                <CircleCheck aria-hidden="true" />
                 Approvals
                 <span className={waiting > 0 ? 'count due' : 'count'}>
                   <span className="sr-only">, </span>
-                  {waiting > 0 ? `${waiting} waiting for you` : 'None waiting'}
+                  {waiting > 0 ? (
+                    <>
+                      {waiting}
+                      <span className="sr-only"> waiting for you</span>
+                    </>
+                  ) : (
+                    'None waiting'
+                  )}
                 </span>
               </Link>
             </li>
             <li>
               <Link href={`${base}/operations`} aria-current={under(`${base}/operations`)}>
+                <Activity aria-hidden="true" />
                 Operations
               </Link>
             </li>
@@ -215,6 +235,7 @@ export function RailNav({
               return (
                 <li key={c.id}>
                   <Link href={href} aria-current={open ? 'location' : undefined}>
+                    <Building2 aria-hidden="true" />
                     {c.name}
                     {open && place?.companyId === c.id && (
                       <span className="here">
@@ -248,7 +269,10 @@ export function RailNav({
           </ul>
         </nav>
         <div className="rail-user">
-          <span>{userName}</span>
+          <span className="avatar" aria-hidden="true">
+            {initials(userName)}
+          </span>
+          <span className="user-name">{userName}</span>
           <form action="/auth/logout" method="post">
             <button type="submit">Sign out</button>
           </form>
