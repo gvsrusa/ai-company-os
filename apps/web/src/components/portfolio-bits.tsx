@@ -3,6 +3,16 @@ import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import { CapabilityQueue, VersionDeprecation, type InterfaceVersion } from '@aicos/contracts';
 import { label as cap, when } from '@/components/chrome';
+import { Mono, Section, StatusBadge } from '@/components/bits';
+import { FormOverlay } from '@/components/overlay';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import {
   deprecateVersionAction,
@@ -33,45 +43,55 @@ export async function CapabilityQueueSection({
   );
   const body = (
     <>
-      <p className="hint">
+      <p className="m-0 max-w-[80ch] px-4 py-3 text-muted-foreground">
         Ordered by this team’s priority, then planned date, then age. Impact counts the consuming
         applications waiting on the work, including consolidated requests.
       </p>
       {q.items.length === 0 ? (
-        <p className="empty">No open requests to this team.</p>
+        <p className="m-0 border-t px-4 py-5 text-muted-foreground">
+          No open requests to this team.
+        </p>
       ) : (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Request</th>
-                <th scope="col">Priority</th>
-                <th scope="col">Planned</th>
-                <th scope="col">Impact</th>
-                <th scope="col">State</th>
-                <th scope="col">Age</th>
-              </tr>
-            </thead>
-            <tbody>
+        <div className="border-t">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="pl-4">Request</TableHead>
+                <TableHead>Priority</TableHead>
+                <TableHead>Planned</TableHead>
+                <TableHead>Impact</TableHead>
+                <TableHead>State</TableHead>
+                <TableHead className="pr-4">Age</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {q.items.map((i) => (
-                <tr key={i.requestId}>
-                  <td>
+                <TableRow key={i.requestId}>
+                  <TableCell className="max-w-96 pl-4 font-semibold whitespace-normal">
                     <Link href={`/t/${tenantId}/cr/${i.requestId}`}>{i.title}</Link>
-                    {i.capacityNote && <span className="hint"> — {i.capacityNote}</span>}
-                  </td>
-                  <td>{i.providerPriority ?? 'Not set'}</td>
-                  <td>{i.scheduledFor ?? 'Not planned'}</td>
-                  <td>
+                    {i.capacityNote && (
+                      <span className="font-normal text-muted-foreground"> — {i.capacityNote}</span>
+                    )}
+                  </TableCell>
+                  <TableCell className={i.providerPriority == null ? 'text-muted-foreground' : ''}>
+                    {i.providerPriority ?? 'Not set'}
+                  </TableCell>
+                  <TableCell className={i.scheduledFor ? '' : 'text-muted-foreground'}>
+                    {i.scheduledFor ? <Mono>{i.scheduledFor}</Mono> : 'Not planned'}
+                  </TableCell>
+                  <TableCell>
                     {i.consumingApplications}{' '}
                     {i.consumingApplications === 1 ? 'application' : 'applications'}
                     {i.blockedTasks > 0 && `, ${i.blockedTasks} blocked task(s)`}
-                  </td>
-                  <td>{label(i.state)}</td>
-                  <td>{i.ageDays} d</td>
-                </tr>
+                  </TableCell>
+                  <TableCell>
+                    <StatusBadge status={i.state} text={label(i.state)} />
+                  </TableCell>
+                  <TableCell className="pr-4">{i.ageDays} d</TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </div>
       )}
     </>
@@ -79,10 +99,9 @@ export async function CapabilityQueueSection({
   return bare ? (
     body
   ) : (
-    <section className="section" aria-labelledby="queue-h">
-      <h2 id="queue-h">Requests from other teams</h2>
+    <Section id="queue-h" title="Requests from other teams">
       {body}
-    </section>
+    </Section>
   );
 }
 
@@ -103,6 +122,7 @@ export async function VersionLifecycle({
   manage: boolean;
 }) {
   const live = versions.filter((v) => v.lifecycle !== 'retired');
+  const active = live.filter((v) => v.lifecycle === 'active');
   const deprecations = await Promise.all(
     versions
       .filter((v) => v.lifecycle !== 'active')
@@ -118,195 +138,268 @@ export async function VersionLifecycle({
   );
   const semver = new Map(versions.map((v) => [v.id, v.semanticVersion]));
   return (
-    <section className="section" aria-labelledby="life-h">
-      <h2 id="life-h">Version lifecycle</h2>
-      <p className="hint">
+    <Section
+      id="life-h"
+      title="Version lifecycle"
+      action={
+        manage &&
+        active.length > 0 && (
+          <div className="flex flex-wrap justify-end gap-2">
+            {active.map((v) => (
+              <FormOverlay
+                key={v.id}
+                trigger={`Deprecate ${v.semanticVersion}`}
+                size="sm"
+                title={`Deprecate ${v.semanticVersion}`}
+                description="Deprecating a version creates a migration for every recorded consumer."
+              >
+                <ActionForm
+                  id={`deprecate-${v.id}`}
+                  action={deprecateVersionAction.bind(
+                    null,
+                    tenantId,
+                    interfaceId,
+                    v.id,
+                    v.lifecycleVersion,
+                  )}
+                  submit={`Deprecate ${v.semanticVersion}`}
+                  pending="Deprecating…"
+                  fields={[
+                    {
+                      kind: 'text',
+                      name: 'sunsetDate',
+                      label: 'Sunset date',
+                      help: 'YYYY-MM-DD, after today.',
+                      required: true,
+                      pattern: '\\d{4}-\\d{2}-\\d{2}',
+                      maxLength: 10,
+                    },
+                    {
+                      kind: 'select',
+                      name: 'replacementVersionId',
+                      label: 'Replacement',
+                      options: [
+                        { value: '', label: 'None' },
+                        ...active
+                          .filter((x) => x.id !== v.id)
+                          .map((x) => ({ value: x.id, label: x.semanticVersion })),
+                      ],
+                    },
+                    { kind: 'textarea', name: 'reason', label: 'Reason', maxLength: 2000 },
+                  ]}
+                />
+              </FormOverlay>
+            ))}
+          </div>
+        )
+      }
+    >
+      <p className="m-0 max-w-[80ch] px-4 py-3 text-muted-foreground">
         Deprecating a version creates a migration for every recorded consumer. A version retires
         only when every consumer migrated, or with an approved exception for exactly the consumers
         left behind. Retired versions take no new consumers or access grants.
       </p>
       {deprecations.length === 0 ? (
-        <p className="empty">No version is deprecated.</p>
+        <p className="m-0 border-t px-4 py-5 text-muted-foreground">No version is deprecated.</p>
       ) : (
-        deprecations.map((d) => (
-          <article
-            key={d.interfaceVersionId}
-            className="conn"
-            aria-labelledby={`dep-${d.interfaceVersionId}`}
-          >
-            <h3 id={`dep-${d.interfaceVersionId}`}>
-              {d.semanticVersion}: {label(d.lifecycle)}
-            </h3>
-            <dl className="kv">
-              <dt>Sunset</dt>
-              <dd>{d.sunsetDate}</dd>
-              <dt>Replacement</dt>
-              <dd>
-                {d.replacementVersionId
-                  ? (semver.get(d.replacementVersionId) ?? 'Unknown')
-                  : 'None'}
-              </dd>
-              {d.retiredAt && (
-                <>
-                  <dt>Retired</dt>
-                  <dd>{when(d.retiredAt)}</dd>
-                </>
-              )}
-            </dl>
-            {d.migrations.length === 0 ? (
-              <p className="empty">No recorded consumers when it was deprecated.</p>
-            ) : (
-              <ul>
-                {d.migrations.map((m) => (
-                  <li key={m.id}>
-                    <Link href={`/t/${tenantId}/a/${m.consumerApplicationId}`}>
-                      {m.consumerName}
-                    </Link>{' '}
-                    ({label(m.environment)}): <strong>{label(m.status)}</strong> —{' '}
-                    <Link href={`/t/${tenantId}/task/${m.migrationTaskId}`}>migration task</Link> (
-                    {label(m.migrationTaskState)})
-                    {m.exceptionApprovalId && (
+        deprecations.map((d) => {
+          const left = d.unmigratedConsumerApplicationIds.length;
+          return (
+            <article
+              key={d.interfaceVersionId}
+              className="border-t"
+              aria-labelledby={`dep-${d.interfaceVersionId}`}
+            >
+              <div className="flex flex-wrap items-start gap-x-4 gap-y-2 px-4 py-3">
+                <div className="min-w-60 flex-1">
+                  <h3 id={`dep-${d.interfaceVersionId}`} className="m-0 text-sm font-semibold">
+                    {d.semanticVersion}: {label(d.lifecycle)}
+                  </h3>
+                  <dl className="kv">
+                    <dt>Sunset</dt>
+                    <dd>{d.sunsetDate}</dd>
+                    <dt>Replacement</dt>
+                    <dd>
+                      {d.replacementVersionId
+                        ? (semver.get(d.replacementVersionId) ?? 'Unknown')
+                        : 'None'}
+                    </dd>
+                    {d.retiredAt && (
                       <>
-                        {' '}
-                        —{' '}
-                        <Link href={`/t/${tenantId}/approvals/${m.exceptionApprovalId}`}>
-                          exception
-                        </Link>
+                        <dt>Retired</dt>
+                        <dd>{when(d.retiredAt)}</dd>
                       </>
                     )}
-                    {write &&
-                      d.lifecycle === 'deprecated' &&
-                      (m.status === 'pending' || m.status === 'in_progress') && (
+                  </dl>
+                  {d.lifecycle === 'deprecated' && (
+                    <p className="mt-2 mb-0 text-muted-foreground">
+                      {left === 0
+                        ? 'Every consumer has migrated.'
+                        : `${left} consumer(s) have not migrated.`}
+                    </p>
+                  )}
+                </div>
+                {d.lifecycle === 'deprecated' && ((write && left > 0) || manage) && (
+                  <div className="flex flex-wrap gap-2">
+                    {write && left > 0 && (
+                      <FormOverlay
+                        trigger={
+                          <>
+                            Ask for a retirement exception
+                            <span className="sr-only"> for {d.semanticVersion}</span>
+                          </>
+                        }
+                        size="sm"
+                        title="Ask for a retirement exception"
+                        description={`${d.semanticVersion}: ${left} consumer(s) have not migrated.`}
+                      >
                         <ActionForm
-                          id={`mig-${m.id}`}
-                          action={migrationStatusAction.bind(
+                          id={`ex-${d.interfaceVersionId}`}
+                          action={requestRetireExceptionAction.bind(
+                            null,
+                            tenantId,
+                            companyId,
+                            d.interfaceVersionId,
+                          )}
+                          idempotencyKey={randomUUID()}
+                          submit="Ask for a retirement exception"
+                          pending="Asking…"
+                          fields={[
+                            {
+                              kind: 'textarea',
+                              name: 'reason',
+                              label: 'Why retire before these consumers migrate',
+                              help: 'Someone other than you decides it (contract.retire_exception).',
+                              maxLength: 2000,
+                            },
+                          ]}
+                        />
+                      </FormOverlay>
+                    )}
+                    {manage && (
+                      <FormOverlay
+                        trigger={
+                          <>
+                            Retire version<span className="sr-only"> {d.semanticVersion}</span>
+                          </>
+                        }
+                        variant="destructive"
+                        size="sm"
+                        title={`Retire version ${d.semanticVersion}`}
+                        description="A retired version can no longer be used. This cannot be undone."
+                      >
+                        <ActionForm
+                          id={`retire-${d.interfaceVersionId}`}
+                          confirm={{
+                            title: 'Retire this version?',
+                            description:
+                              'A retired version can no longer be used. This cannot be undone.',
+                            action: 'Retire version',
+                          }}
+                          destructive
+                          action={retireVersionAction.bind(
                             null,
                             tenantId,
                             interfaceId,
-                            m.id,
-                            m.version,
+                            d.interfaceVersionId,
+                            d.lifecycleVersion,
                           )}
-                          submit="Record progress"
-                          pending="Recording…"
+                          submit="Retire version"
+                          pending="Retiring…"
                           fields={[
-                            {
-                              kind: 'select',
-                              name: 'status',
-                              label: 'Status',
-                              options: [
-                                ...(m.status === 'pending'
-                                  ? [{ value: 'in_progress', label: 'In progress' }]
-                                  : []),
-                                { value: 'migrated', label: 'Migrated (task accepted)' },
-                              ],
-                            },
-                            { kind: 'textarea', name: 'reason', label: 'Notes', maxLength: 2000 },
+                            { kind: 'textarea', name: 'reason', label: 'Reason', maxLength: 2000 },
                           ]}
                         />
-                      )}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {d.lifecycle === 'deprecated' && (
-              <p className="hint">
-                {d.unmigratedConsumerApplicationIds.length === 0
-                  ? 'Every consumer has migrated.'
-                  : `${d.unmigratedConsumerApplicationIds.length} consumer(s) have not migrated.`}
-              </p>
-            )}
-            {write &&
-              d.lifecycle === 'deprecated' &&
-              d.unmigratedConsumerApplicationIds.length > 0 && (
-                <ActionForm
-                  id={`ex-${d.interfaceVersionId}`}
-                  action={requestRetireExceptionAction.bind(
-                    null,
-                    tenantId,
-                    companyId,
-                    d.interfaceVersionId,
-                  )}
-                  idempotencyKey={randomUUID()}
-                  submit="Ask for a retirement exception"
-                  pending="Asking…"
-                  fields={[
-                    {
-                      kind: 'textarea',
-                      name: 'reason',
-                      label: 'Why retire before these consumers migrate',
-                      help: 'Someone other than you decides it (contract.retire_exception).',
-                      maxLength: 2000,
-                    },
-                  ]}
-                />
+                      </FormOverlay>
+                    )}
+                  </div>
+                )}
+              </div>
+              {d.migrations.length === 0 ? (
+                <p className="m-0 border-t px-4 py-3 text-muted-foreground">
+                  No recorded consumers when it was deprecated.
+                </p>
+              ) : (
+                <ul className="m-0 list-none divide-y border-t p-0">
+                  {d.migrations.map((m) => (
+                    <li
+                      key={m.id}
+                      className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <Link href={`/t/${tenantId}/a/${m.consumerApplicationId}`}>
+                          {m.consumerName}
+                        </Link>{' '}
+                        ({label(m.environment)}): <strong>{label(m.status)}</strong> —{' '}
+                        <Link href={`/t/${tenantId}/task/${m.migrationTaskId}`}>
+                          migration task
+                        </Link>{' '}
+                        ({label(m.migrationTaskState)})
+                        {m.exceptionApprovalId && (
+                          <>
+                            {' '}
+                            —{' '}
+                            <Link href={`/t/${tenantId}/approvals/${m.exceptionApprovalId}`}>
+                              exception
+                            </Link>
+                          </>
+                        )}
+                      </div>
+                      {write &&
+                        d.lifecycle === 'deprecated' &&
+                        (m.status === 'pending' || m.status === 'in_progress') && (
+                          <FormOverlay
+                            trigger={
+                              <>
+                                Record progress
+                                <span className="sr-only"> for {m.consumerName}</span>
+                              </>
+                            }
+                            size="sm"
+                            title="Record progress"
+                            description={`${m.consumerName} (${label(m.environment)}), migrating from ${d.semanticVersion}.`}
+                          >
+                            <ActionForm
+                              id={`mig-${m.id}`}
+                              action={migrationStatusAction.bind(
+                                null,
+                                tenantId,
+                                interfaceId,
+                                m.id,
+                                m.version,
+                              )}
+                              submit="Record progress"
+                              pending="Recording…"
+                              fields={[
+                                {
+                                  kind: 'select',
+                                  name: 'status',
+                                  label: 'Status',
+                                  options: [
+                                    ...(m.status === 'pending'
+                                      ? [{ value: 'in_progress', label: 'In progress' }]
+                                      : []),
+                                    { value: 'migrated', label: 'Migrated (task accepted)' },
+                                  ],
+                                },
+                                {
+                                  kind: 'textarea',
+                                  name: 'reason',
+                                  label: 'Notes',
+                                  maxLength: 2000,
+                                },
+                              ]}
+                            />
+                          </FormOverlay>
+                        )}
+                    </li>
+                  ))}
+                </ul>
               )}
-            {manage && d.lifecycle === 'deprecated' && (
-              <ActionForm
-                id={`retire-${d.interfaceVersionId}`}
-                confirm={{
-                  title: 'Retire this version?',
-                  description: 'A retired version can no longer be used. This cannot be undone.',
-                  action: 'Retire version',
-                }}
-                destructive
-                action={retireVersionAction.bind(
-                  null,
-                  tenantId,
-                  interfaceId,
-                  d.interfaceVersionId,
-                  d.lifecycleVersion,
-                )}
-                submit="Retire version"
-                pending="Retiring…"
-                fields={[{ kind: 'textarea', name: 'reason', label: 'Reason', maxLength: 2000 }]}
-              />
-            )}
-          </article>
-        ))
+            </article>
+          );
+        })
       )}
-      {manage &&
-        live
-          .filter((v) => v.lifecycle === 'active')
-          .map((v) => (
-            <details key={v.id}>
-              <summary>Deprecate {v.semanticVersion}</summary>
-              <ActionForm
-                id={`deprecate-${v.id}`}
-                action={deprecateVersionAction.bind(
-                  null,
-                  tenantId,
-                  interfaceId,
-                  v.id,
-                  v.lifecycleVersion,
-                )}
-                submit={`Deprecate ${v.semanticVersion}`}
-                pending="Deprecating…"
-                fields={[
-                  {
-                    kind: 'text',
-                    name: 'sunsetDate',
-                    label: 'Sunset date',
-                    help: 'YYYY-MM-DD, after today.',
-                    required: true,
-                    pattern: '\\d{4}-\\d{2}-\\d{2}',
-                    maxLength: 10,
-                  },
-                  {
-                    kind: 'select',
-                    name: 'replacementVersionId',
-                    label: 'Replacement',
-                    options: [
-                      { value: '', label: 'None' },
-                      ...live
-                        .filter((x) => x.id !== v.id && x.lifecycle === 'active')
-                        .map((x) => ({ value: x.id, label: x.semanticVersion })),
-                    ],
-                  },
-                  { kind: 'textarea', name: 'reason', label: 'Reason', maxLength: 2000 },
-                ]}
-              />
-            </details>
-          ))}
-    </section>
+    </Section>
   );
 }

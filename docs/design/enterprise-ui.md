@@ -295,11 +295,11 @@ under any visual direction.
 
 ## Implementation status
 
-First slice built and verified on 2026-11-23: foundation, shell, company home, AI employees,
-task, confirmations, toasts, error pages. Evidence, the independent audit and the open
-deviations from the mockups are in `enterprise-ui-implemented/README.md`. Remaining: plan phases
-4–7 for the other screens, and the acceptance criteria below that say "every" (forms, pages,
-breadcrumbs), which are met only on the rebuilt screens.
+Built and verified on 2026-11-23 in two slices: the foundation, shell and three reference
+screens, then every remaining screen under `/t/<organization>/`. Evidence, both independent
+audits, the deviations from the mockups and what is still open are in
+`enterprise-ui-implemented/README.md`. Not built: sidebar collapse, the command palette and
+row-peek drawers (plan phases 6–7), so the acceptance criteria that depend on them are not met.
 
 ## Design approval
 

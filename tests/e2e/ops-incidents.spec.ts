@@ -27,6 +27,8 @@ test('OPS-004/006: report an untrusted signal, triage queue, reliability shows n
   await page.getByLabel('Organization name').fill(`Ops ${run}`);
   await page.getByLabel('URL name').fill(`ops-${run}`);
   await page.getByRole('button', { name: 'Create organization' }).click();
+  // The company form opens in a dialog (docs/design/enterprise-ui.md).
+  await page.getByRole('button', { name: /^(Create the first company|New company)$/ }).click();
   await page.getByLabel('Company name').fill('Acme');
   await page.getByLabel('URL name').fill('acme');
   await page.getByRole('button', { name: 'Create company' }).click();
@@ -46,12 +48,13 @@ test('OPS-004/006: report an untrusted signal, triage queue, reliability shows n
     await d.dismiss();
   });
   const title = `<img src=x onerror=alert(1)> Checkout down ${run}`;
-  const form = page.getByRole('region', { name: 'Report a signal' });
+  await page.getByRole('button', { name: 'Report a signal' }).click();
+  const form = page.getByRole('dialog', { name: 'Report a signal' });
   await form.getByLabel('Kind', { exact: true }).selectOption('incident');
   await form.getByLabel('Severity', { exact: true }).selectOption('critical');
   await form.getByLabel('Title', { exact: true }).fill(title);
   await form.getByLabel('Details', { exact: true }).fill('<script>alert(2)</script>');
-  await page.getByRole('button', { name: 'Report signal' }).click();
+  await form.getByRole('button', { name: 'Report signal' }).click();
   await expect(page).toHaveURL(/\/s\/[0-9a-f-]{36}$/);
   await expect(page.getByRole('heading', { level: 1 })).toContainText(title);
   await expect(page.getByText('<script>alert(2)</script>')).toBeVisible();
@@ -60,10 +63,18 @@ test('OPS-004/006: report an untrusted signal, triage queue, reliability shows n
   expect(dialog).toBe(false);
   await a11y(page, 'signal');
 
-  await page.getByRole('link', { name: 'Incidents' }).first().click();
+  await page
+    .getByRole('navigation', { name: 'Breadcrumb' })
+    .getByRole('link', { name: 'Incidents' })
+    .click();
+  await expect(page).toHaveURL(/\/incidents$/);
+  // In the table of open signals and in the triage queue.
   await expect(
-    page.getByRole('region', { name: 'Open signals' }).getByRole('link', { name: title }),
-  ).toHaveCount(2); // in the table and in the triage queue
+    page.getByRole('region', { name: /^Open signals/ }).getByRole('link', { name: title }),
+  ).toHaveCount(1);
+  await expect(
+    page.getByRole('region', { name: /^Waiting for triage/ }).getByRole('link', { name: title }),
+  ).toHaveCount(1);
 
   await page.goto(page.url().replace(/\/c\/.*$/, '/operations'));
   const rel = page.getByRole('region', { name: 'Reliability' });

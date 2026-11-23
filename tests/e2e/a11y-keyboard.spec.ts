@@ -106,7 +106,10 @@ async function audit(page: Page, where: string) {
     };
   });
   inventory[where] = {
-    url: new URL(page.url()).pathname.replace(/[0-9a-f-]{36}/g, ':id'),
+    url: (new URL(page.url()).pathname + new URL(page.url()).search).replace(
+      /[0-9a-f-]{36}/g,
+      ':id',
+    ),
     ...structure,
     violations: r.violations.map((v) => ({ id: v.id, impact: v.impact, nodes: v.nodes.length })),
   };
@@ -152,6 +155,10 @@ async function focused(page: Page) {
 async function tabTo(page: Page, match: (f: { tag: string; name: string }) => boolean, max = 250) {
   for (let i = 0; i < max; i++) {
     await page.keyboard.press('Tab');
+    // Focus is in flight while a dialog opens and while its focus trap wraps round.
+    await page.waitForFunction(
+      () => !document.activeElement?.hasAttribute('data-base-ui-focus-guard'),
+    );
     const f = await focused(page);
     if (!f) continue;
     expect(f.visibleFocus, `focus indicator on ${f.tag} "${f.name}"`).toBe(true);
@@ -288,6 +295,22 @@ test('NFR-006: pages added by the PRD-completion tasks pass axe and the structur
     ['operations', `${t}/operations`, /Operations/],
     ['application', `${t}/a/${app}`, 'Commerce API'],
     ['interface', `${t}/i/${iface}`, 'Orders API'],
+    // Content that used to sit on these pages now lives on their tabs (`?tab=`).
+    ['project dashboard (plan)', `${t}/p/${project}?tab=plan`, 'Commerce'],
+    ['project dashboard (design)', `${t}/p/${project}?tab=design`, 'Commerce'],
+    ['project dashboard (activity)', `${t}/p/${project}?tab=activity`, 'Commerce'],
+    ['incidents (ownership)', `${t}/c/${company}/incidents?tab=ownership`, /Incidents/],
+    ['incidents (attestations)', `${t}/c/${company}/incidents?tab=attestations`, /Incidents/],
+    ['incidents (settings)', `${t}/c/${company}/incidents?tab=settings`, /Incidents/],
+    ['operations (usage)', `${t}/operations?tab=usage`, /Operations/],
+    ['operations (audit)', `${t}/operations?tab=audit`, /Operations/],
+    ['application (dependencies)', `${t}/a/${app}?tab=dependencies`, 'Commerce API'],
+    ['application (repositories)', `${t}/a/${app}?tab=repositories`, 'Commerce API'],
+    ['application (releases)', `${t}/a/${app}?tab=releases`, 'Commerce API'],
+    ['application (data)', `${t}/a/${app}?tab=data`, 'Commerce API'],
+    ['application (access)', `${t}/a/${app}?tab=access`, 'Commerce API'],
+    ['interface (lifecycle)', `${t}/i/${iface}?tab=lifecycle`, 'Orders API'],
+    ['interface (proposals)', `${t}/i/${iface}?tab=proposals`, 'Orders API'],
   ];
   for (const [where, url, h1] of pages) {
     await page.goto(url);
@@ -380,11 +403,14 @@ test('NFR-006: keyboard only — skip link, visible focus, and the main flows', 
   await page.goto(`${t}/p/${project}`);
   await skipLinkWorks(page, 'project');
   await page.goto(`${t}/p/${project}`);
-  // Requirements live in the collapsed "Plan" group (docs/design/project-workspace.md §4).
-  const plan = await tabTo(page, (f) => f.tag === 'summary' && f.name.startsWith('Plan'));
+  // Requirements live on the "Plan" tab; the form is a dialog behind the "New requirement"
+  // button (docs/design/enterprise-ui.md).
+  const plan = await tabTo(page, (f) => f.tag === 'a' && f.name.startsWith('Plan'));
   await page.keyboard.press('Enter');
-  const summary = await tabTo(page, (f) => f.tag === 'summary' && f.name === 'New requirement');
+  await expect(page).toHaveURL(/\?tab=plan$/);
+  const summary = await tabTo(page, (f) => f.tag === 'button' && f.name === 'New requirement');
   await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog', { name: 'New requirement' })).toBeVisible();
   await tabTo(page, (f) => f.name.startsWith('Requirement statement'));
   await page.keyboard.type(`Exports are keyboard friendly ${run}`);
   await tabTo(page, (f) => f.name.startsWith('Rationale'));
@@ -400,7 +426,14 @@ test('NFR-006: keyboard only — skip link, visible focus, and the main flows', 
     submitStops: add.stops,
   };
 
+  // The task form is a drawer behind the "Create the first task" button (no tasks yet).
   await page.goto(`${t}/p/${project}`);
+  const newTask = await tabTo(
+    page,
+    (f) => f.tag === 'button' && f.name === 'Create the first task',
+  );
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog', { name: 'Create the first task' })).toBeVisible();
   const title = await tabTo(page, (f) => f.tag === 'input' && f.name.startsWith('Title'));
   await page.keyboard.type(`Keyboard task ${run}`);
   await tabTo(page, (f) => f.name.startsWith('Acceptance criteria'));
@@ -408,7 +441,11 @@ test('NFR-006: keyboard only — skip link, visible focus, and the main flows', 
   const create = await tabTo(page, (f) => f.tag === 'button' && f.name === 'Create task');
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { level: 1 })).toContainText(`Keyboard task ${run}`);
-  kbd['create task'] = { titleStops: title.stops, submitStops: create.stops };
+  kbd['create task'] = {
+    openStops: newTask.stops,
+    titleStops: title.stops,
+    submitStops: create.stops,
+  };
   await skipLinkWorks(page, 'task');
 
   // ---- Approval center → detail → decide, keyboard only.

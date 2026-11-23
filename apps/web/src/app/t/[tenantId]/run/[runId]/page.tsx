@@ -1,6 +1,16 @@
 import Link from 'next/link';
 import { AgentRun, RunEventList } from '@aicos/contracts';
-import { label, usd, when } from '@/components/chrome';
+import { TriangleAlert } from 'lucide-react';
+import { usd, when } from '@/components/chrome';
+import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { LiveRefresh } from '@/components/live-refresh';
 import { cancelRunAction } from '@/app/runtime-actions';
@@ -8,8 +18,18 @@ import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
-/** Page title (WCAG 2.4.2); the root layout appends the product name. */
-export const metadata: Metadata = { title: 'Agent run' };
+/** Page title (WCAG 2.4.2): whose run it is; the root layout appends the product name. */
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ tenantId: string; runId: string }>;
+}): Promise<Metadata> {
+  const { tenantId, runId } = await params;
+  // ponytail: a second read of the run per request; share it with the page if it shows up in
+  // timings.
+  const r = await api(AgentRun, `/v1/agent-runs/${encodeURIComponent(runId)}`, { tenantId });
+  return { title: r.ok ? `Run by ${r.data.agentName}: ${r.data.taskTitle}` : 'Agent run' };
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -70,21 +90,36 @@ function detail(type: string, p: Record<string, unknown>): string {
   }
 }
 
+const BUDGET =
+  'grid grid-cols-[7rem_1fr] items-center gap-x-3 gap-y-0.5 sm:grid-cols-[7rem_1fr_auto]';
+
 function Budget({ name, used, limit }: { name: string; used: number; limit: number }) {
   return (
-    <div className="budget">
+    <div className={BUDGET}>
       <span>{name}</span>
       <progress
+        className="h-2 w-full accent-primary"
         max={limit}
         value={Math.min(used, limit)}
         aria-label={`${name}: ${used} of ${limit}`}
       />
-      <span>
-        {used.toLocaleString('en')} / {limit.toLocaleString('en')}
+      <span className="text-muted-foreground max-sm:col-start-2">
+        <Mono>
+          {used.toLocaleString('en')} / {limit.toLocaleString('en')}
+        </Mono>
       </span>
     </div>
   );
 }
+
+const ids = (list: string[]) =>
+  list.length
+    ? list.map((id) => (
+        <code key={id} className="digest">
+          {id}{' '}
+        </code>
+      ))
+    : 'none';
 
 export default async function RunInspector({
   params,
@@ -99,113 +134,42 @@ export default async function RunInspector({
     api(RunEventList, `/v1/agent-runs/${encodeURIComponent(runId)}/events`, t).then(must),
   ]);
   const live = run.state === 'queued' || run.state === 'running';
+  const write = canCreateProjects(tenant.role);
   return (
     <>
       <LiveRefresh active={live} />
-      <p>
-        <Link href={`/t/${tenantId}/task/${run.taskId}`}>{run.taskTitle}</Link>
-      </p>
-      <h1>
-        Run by {run.agentName}: {label(run.state)}
-      </h1>
-      <p className="record-meta" aria-live="polite">
-        {run.outcome
-          ? `Outcome: ${run.outcome.replace('_', ' ')}. `
-          : live
-            ? 'In progress; this page updates by itself. '
-            : ''}
-        Queued {when(run.createdAt)}
-        {run.endedAt ? `, ended ${when(run.endedAt)}` : ''}.
-      </p>
-
-      <div className="grid-2">
-        <section className="section" aria-labelledby="config-h">
-          <h2 id="config-h">Configuration</h2>
-          <dl className="kv">
-            <dt>Model</dt>
-            <dd>
-              <code>
-                {run.modelProvider}:{run.modelId}
-              </code>
-            </dd>
-            <dt>Routes</dt>
-            <dd>
-              {run.modelRoutes.length ? run.modelRoutes.join(' → ') : '—'} ({run.routing})
-            </dd>
-            <dt>Adapter</dt>
-            <dd>
-              {run.adapterId === 'pending'
-                ? 'Not started yet'
-                : `${run.adapterId}, ${run.adapterVersion}`}
-            </dd>
-            <dt>Authorization context</dt>
-            <dd>
-              <p className="coverage" style={{ margin: 0 }}>
-                Fixed when the run was queued
-                {run.authzCtx.policyVersion === null
-                  ? ' (not recorded: the run predates it)'
-                  : `, execution policy version ${run.authzCtx.policyVersion}`}
-                .
-              </p>
-              Connections:{' '}
-              {run.authzCtx.connectionIds.length
-                ? run.authzCtx.connectionIds.map((id) => (
-                    <code key={id} className="digest">
-                      {id}{' '}
-                    </code>
-                  ))
-                : 'none'}
-              <br />
-              Access grants:{' '}
-              {run.authzCtx.grantIds.length
-                ? run.authzCtx.grantIds.map((id) => (
-                    <code key={id} className="digest">
-                      {id}{' '}
-                    </code>
-                  ))
-                : 'none'}
-            </dd>
-            <dt>Tools allowed</dt>
-            <dd>{run.authzCtx.tools.length ? run.authzCtx.tools.join(', ') : 'None'}</dd>
-            <dt>Agent version</dt>
-            <dd>
-              {run.agentVersion} (
-              <span className="digest">{run.instructionsDigest.slice(0, 19)}…</span>)
-            </dd>
-            <dt>Cost</dt>
-            <dd>
-              {usd(run.usage.costMicros)} for{' '}
-              {(run.usage.promptTokens + run.usage.completionTokens).toLocaleString('en')} tokens
-              {run.usage.costMicros === 0 && run.modelRoutes.every((r) => r.startsWith('ollama:'))
-                ? ' (local inference is free)'
-                : ''}
-            </dd>
-          </dl>
-        </section>
-        <section className="section" aria-labelledby="usage-h">
-          <h2 id="usage-h">Limits</h2>
-          <Budget name="Model steps" used={run.usage.steps} limit={run.limits.maxSteps} />
-          <Budget name="Tool calls" used={run.usage.toolCalls} limit={run.limits.maxToolCalls} />
-          <Budget
-            name="Tokens"
-            used={run.usage.promptTokens + run.usage.completionTokens}
-            limit={run.limits.maxTotalTokens}
-          />
-          {run.limits.maxCostMicros !== null && (
-            <div className="budget">
-              <span>Cost</span>
-              <progress
-                max={Math.max(run.limits.maxCostMicros, 1)}
-                value={Math.min(run.usage.costMicros, run.limits.maxCostMicros)}
-                aria-label={`Cost: ${usd(run.usage.costMicros)} of ${usd(run.limits.maxCostMicros)}`}
-              />
-              <span>
-                {usd(run.usage.costMicros)} / {usd(run.limits.maxCostMicros)}
-              </span>
-            </div>
-          )}
-          <p className="coverage">Time limit: {run.limits.maxDurationSeconds} seconds.</p>
-          {live && canCreateProjects(tenant.role) && !run.cancelRequestedAt && (
+      <nav aria-label="Breadcrumb" className="crumbs">
+        <Link href={`/t/${tenantId}/task/${run.taskId}`}>{run.taskTitle}</Link> ›{' '}
+        <span>Run by {run.agentName}</span>
+      </nav>
+      <PageHead
+        title={`Run by ${run.agentName}`}
+        meta={
+          <>
+            <StatusBadge status={run.state} />
+            <span aria-live="polite">
+              {run.outcome
+                ? `Outcome: ${run.outcome.replace('_', ' ')}. `
+                : live
+                  ? 'In progress; this page updates by itself. '
+                  : ''}
+              Queued <Mono>{when(run.createdAt)}</Mono>
+              {run.endedAt && (
+                <>
+                  , ended <Mono>{when(run.endedAt)}</Mono>
+                </>
+              )}
+              .
+            </span>
+          </>
+        }
+        readOnly={
+          write || !live ? undefined : 'Read-only: owners, admins and members can cancel a run.'
+        }
+        actions={
+          live &&
+          write &&
+          !run.cancelRequestedAt && (
             <ActionForm
               id="cancel"
               confirm={{
@@ -219,61 +183,160 @@ export default async function RunInspector({
               pending="Cancelling…"
               fields={[]}
             />
-          )}
-          {run.cancelRequestedAt && live && (
-            <p className="notice ok">Cancellation requested {when(run.cancelRequestedAt)}.</p>
-          )}
-        </section>
-      </div>
+          )
+        }
+      />
 
-      {(run.output || run.failureReason) && (
-        <section className="section" aria-labelledby="output-h">
-          <h2 id="output-h">{run.output ? 'Agent output (unverified)' : 'Why it stopped'}</h2>
-          {run.output && (
-            <p className="coverage">
-              Written by the agent. It has no authority until a person reviews the task and accepts
-              it.
-            </p>
-          )}
-          <p style={{ whiteSpace: 'pre-wrap' }}>{run.output ?? run.failureReason}</p>
-        </section>
+      {run.cancelRequestedAt && live && (
+        <p className="notice ok">Cancellation requested {when(run.cancelRequestedAt)}.</p>
       )}
 
-      <section className="section" aria-labelledby="events-h">
-        <h2 id="events-h">What happened</h2>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">#</th>
-                <th scope="col">Time (UTC)</th>
-                <th scope="col">Event</th>
-                <th scope="col">Detail</th>
-              </tr>
-            </thead>
-            <tbody>
-              {ev.items.map((e) => (
-                <tr
-                  key={e.seq}
-                  className={
-                    e.type === 'TOOL_REJECTED' ||
-                    e.type === 'MODEL_FALLBACK' ||
-                    e.type.endsWith('FAILED') ||
-                    e.type === 'BUDGET_EXHAUSTED'
-                      ? 'row-alert'
-                      : undefined
-                  }
-                >
-                  <td>{e.seq}</td>
-                  <td>{new Date(e.createdAt).toISOString().slice(11, 19)}</td>
-                  <td>{EVENT_TEXT[e.type] ?? e.type}</td>
-                  <td>{detail(e.type, e.payload)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      <div className="grid gap-5 md:grid-cols-2">
+        <Section id="config-h" title="Configuration">
+          <dl className="kv px-4 py-3">
+            <dt>Model</dt>
+            <dd>
+              <Mono>
+                {run.modelProvider}:{run.modelId}
+              </Mono>
+            </dd>
+            <dt>Routes</dt>
+            <dd>
+              {run.modelRoutes.length ? <Mono>{run.modelRoutes.join(' → ')}</Mono> : '—'} (
+              {run.routing})
+            </dd>
+            <dt>Adapter</dt>
+            <dd>
+              {run.adapterId === 'pending' ? (
+                'Not started yet'
+              ) : (
+                <Mono>
+                  {run.adapterId}, {run.adapterVersion}
+                </Mono>
+              )}
+            </dd>
+            <dt>Authorization context</dt>
+            <dd>
+              <p className="m-0 text-muted-foreground">
+                Fixed when the run was queued
+                {run.authzCtx.policyVersion === null
+                  ? ' (not recorded: the run predates it)'
+                  : `, execution policy version ${run.authzCtx.policyVersion}`}
+                .
+              </p>
+              Connections: {ids(run.authzCtx.connectionIds)}
+              <br />
+              Access grants: {ids(run.authzCtx.grantIds)}
+            </dd>
+            <dt>Tools allowed</dt>
+            <dd>{run.authzCtx.tools.length ? run.authzCtx.tools.join(', ') : 'None'}</dd>
+            <dt>Agent version</dt>
+            <dd>
+              <Mono>{run.agentVersion}</Mono> (
+              <span className="digest">{run.instructionsDigest.slice(0, 19)}…</span>)
+            </dd>
+            <dt>Cost</dt>
+            <dd>
+              {usd(run.usage.costMicros)} for{' '}
+              {(run.usage.promptTokens + run.usage.completionTokens).toLocaleString('en')} tokens
+              {run.usage.costMicros === 0 && run.modelRoutes.every((r) => r.startsWith('ollama:'))
+                ? ' (local inference is free)'
+                : ''}
+            </dd>
+          </dl>
+        </Section>
+        <Section id="usage-h" title="Limits">
+          <div className="grid gap-3 px-4 py-3">
+            <Budget name="Model steps" used={run.usage.steps} limit={run.limits.maxSteps} />
+            <Budget name="Tool calls" used={run.usage.toolCalls} limit={run.limits.maxToolCalls} />
+            <Budget
+              name="Tokens"
+              used={run.usage.promptTokens + run.usage.completionTokens}
+              limit={run.limits.maxTotalTokens}
+            />
+            {run.limits.maxCostMicros !== null && (
+              <div className={BUDGET}>
+                <span>Cost</span>
+                <progress
+                  className="h-2 w-full accent-primary"
+                  max={Math.max(run.limits.maxCostMicros, 1)}
+                  value={Math.min(run.usage.costMicros, run.limits.maxCostMicros)}
+                  aria-label={`Cost: ${usd(run.usage.costMicros)} of ${usd(run.limits.maxCostMicros)}`}
+                />
+                <span className="text-muted-foreground max-sm:col-start-2">
+                  <Mono>
+                    {usd(run.usage.costMicros)} / {usd(run.limits.maxCostMicros)}
+                  </Mono>
+                </span>
+              </div>
+            )}
+            <p className="m-0 text-muted-foreground">
+              Time limit: {run.limits.maxDurationSeconds} seconds.
+            </p>
+          </div>
+        </Section>
+
+        {(run.output || run.failureReason) && (
+          <Section
+            id="output-h"
+            title={run.output ? 'Agent output (unverified)' : 'Why it stopped'}
+            className="md:col-span-2"
+          >
+            {run.output && (
+              <p className="m-0 border-b px-4 py-2 text-muted-foreground">
+                Written by the agent. It has no authority until a person reviews the task and
+                accepts it.
+              </p>
+            )}
+            <p className="m-0 px-4 py-3 whitespace-pre-wrap">{run.output ?? run.failureReason}</p>
+          </Section>
+        )}
+
+        <Section id="events-h" title="What happened" className="md:col-span-2">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="pl-4">#</TableHead>
+                <TableHead>Time (UTC)</TableHead>
+                <TableHead>Event</TableHead>
+                <TableHead className="pr-4">Detail</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {ev.items.map((e) => {
+                const alert =
+                  e.type === 'TOOL_REJECTED' ||
+                  e.type === 'MODEL_FALLBACK' ||
+                  e.type.endsWith('FAILED') ||
+                  e.type === 'BUDGET_EXHAUSTED';
+                return (
+                  <TableRow key={e.seq}>
+                    <TableCell className="pl-4">
+                      <Mono>{e.seq}</Mono>
+                    </TableCell>
+                    <TableCell>
+                      <Mono>{new Date(e.createdAt).toISOString().slice(11, 19)}</Mono>
+                    </TableCell>
+                    <TableCell className="font-semibold">
+                      {alert ? (
+                        <span className="inline-flex items-center gap-1.5 text-destructive">
+                          <TriangleAlert aria-hidden="true" className="size-4" />
+                          {EVENT_TEXT[e.type] ?? e.type}
+                        </span>
+                      ) : (
+                        (EVENT_TEXT[e.type] ?? e.type)
+                      )}
+                    </TableCell>
+                    <TableCell className="min-w-60 pr-4 break-words whitespace-normal">
+                      {detail(e.type, e.payload)}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </Section>
+      </div>
     </>
   );
 }

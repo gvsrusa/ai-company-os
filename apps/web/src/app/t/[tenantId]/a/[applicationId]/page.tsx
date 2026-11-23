@@ -1,11 +1,23 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
-import { ApplicationDetail, AssetGraph, ConnectionList } from '@aicos/contracts';
+import { ApplicationDetail, AssetGraph, Company, ConnectionList } from '@aicos/contracts';
+import { Plus } from 'lucide-react';
 import { AssetGraphView } from '@/components/asset-graph';
-import { VersionStamp, label, when } from '@/components/chrome';
+import { label, when } from '@/components/chrome';
+import { Mono, PageHead, Section, StatusBadge, TabNav } from '@/components/bits';
+import { FormOverlay } from '@/components/overlay';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { ProvenanceTag, VerificationTag, shortDigest } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import { SLUG_HELP, SLUG_PATTERN } from '@/components/fields';
+import { RailPlace } from '@/components/rail';
 import {
   createDataAssetAction,
   createInterfaceAction,
@@ -19,8 +31,20 @@ import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
-/** Page title (WCAG 2.4.2); the root layout appends the product name. */
-export const metadata: Metadata = { title: 'Application' };
+/** Page title (WCAG 2.4.2): the application's name; the root layout appends the product name. */
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ tenantId: string; applicationId: string }>;
+}): Promise<Metadata> {
+  const { tenantId, applicationId } = await params;
+  // ponytail: a second read of the application per request; share it with the page if it shows
+  // up in timings.
+  const r = await api(ApplicationDetail, `/v1/applications/${encodeURIComponent(applicationId)}`, {
+    tenantId,
+  });
+  return { title: r.ok ? r.data.application.name : 'Application' };
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -28,16 +52,26 @@ const classifications = ['public', 'internal', 'confidential', 'restricted'].map
   value: v,
   label: label(v),
 }));
+const TABS = ['interfaces', 'dependencies', 'repositories', 'releases', 'data', 'access'] as const;
 
 export default async function ApplicationRecord({
   params,
   searchParams,
 }: {
   params: Promise<{ tenantId: string; applicationId: string }>;
-  searchParams: Promise<{ depth?: string; direction?: string; environment?: string }>;
+  searchParams: Promise<{
+    tab?: string;
+    depth?: string;
+    direction?: string;
+    environment?: string;
+  }>;
 }) {
   const { tenantId, applicationId } = await params;
   const sp = await searchParams;
+  // The asset graph sits on the Dependencies tab; a link that carries only its filters opens it.
+  const filtered =
+    sp.depth !== undefined || sp.direction !== undefined || sp.environment !== undefined;
+  const tab = TABS.find((x) => x === sp.tab) ?? (filtered ? 'dependencies' : 'interfaces');
   const depth = ['1', '2', '3', '4'].includes(sp.depth ?? '') ? Number(sp.depth) : 2;
   const direction = sp.direction === 'up' ? 'up' : 'down';
   const environment =
@@ -57,151 +91,319 @@ export default async function ApplicationRecord({
     }),
   ).items.filter((c) => c.status === 'active');
   const write = canCreateProjects(tenant.role);
+  const manage = canManageCompanies(tenant.role);
   const graph = await api(
     AssetGraph,
     `/v1/assets/application/${encodeURIComponent(applicationId)}/graph?${graphQuery}`,
     { tenantId },
   );
+  // Only the breadcrumb needs the company's name; the page still renders without it.
+  const company = await api(Company, `/v1/companies/${encodeURIComponent(a.companyId)}`, {
+    tenantId,
+  });
+  const here = `/t/${tenantId}/a/${applicationId}`;
+  const companyHref = `/t/${tenantId}/c/${a.companyId}`;
   return (
     <>
-      <p>
-        <Link href={`/t/${tenantId}/c/${a.companyId}/portfolio`}>Portfolio</Link>
-      </p>
-      <div className="record-head">
-        <div>
-          <h1>{a.name}</h1>
-          <dl className="kv">
-            <dt>Product</dt>
-            <dd>{d.product.name}</dd>
-            <dt>Owning project</dt>
-            <dd>
+      <RailPlace companyId={a.companyId} label={a.name} />
+      <nav aria-label="Breadcrumb" className="crumbs">
+        <Link href={companyHref}>{company.ok ? company.data.name : 'Company'}</Link> ›{' '}
+        <Link href={`${companyHref}/portfolio`}>Portfolio</Link> › <span>{a.name}</span>
+      </nav>
+      <PageHead
+        title={a.name}
+        meta={
+          <>
+            <span className="inline-flex items-center gap-1.5">
+              Lifecycle <StatusBadge status={a.lifecycleState} />
+            </span>
+            <span>Product: {d.product.name}</span>
+            <span>
+              Owning project:{' '}
               <Link href={`/t/${tenantId}/p/${d.owningProject.id}`}>{d.owningProject.name}</Link>
-            </dd>
-            <dt>Lifecycle</dt>
-            <dd>{label(a.lifecycleState)}</dd>
-            <dt>URL name</dt>
-            <dd>{a.slug}</dd>
-          </dl>
-        </div>
-        <VersionStamp version={a.version} />
-      </div>
+            </span>
+            <span>
+              URL name: <Mono>{a.slug}</Mono>
+            </span>
+            <span title="Record version. Edits must start from the latest version.">
+              <Mono>v{a.version}</Mono>
+            </span>
+          </>
+        }
+        readOnly={write ? undefined : 'Read-only: owners, admins and members make changes.'}
+        actions={
+          write &&
+          tab === 'interfaces' && (
+            <FormOverlay
+              kind="sheet"
+              trigger={
+                <>
+                  <Plus aria-hidden="true" />
+                  New interface
+                </>
+              }
+              variant="default"
+              title="New interface"
+              description={`Published by ${a.name}.`}
+            >
+              <ActionForm
+                id="iface"
+                action={createInterfaceAction.bind(null, tenantId, applicationId)}
+                idempotencyKey={randomUUID()}
+                submit="Create interface"
+                pending="Creating…"
+                fields={[
+                  {
+                    kind: 'text',
+                    name: 'name',
+                    label: 'Interface name',
+                    required: true,
+                    maxLength: 200,
+                  },
+                  {
+                    kind: 'text',
+                    name: 'slug',
+                    label: 'URL name',
+                    help: SLUG_HELP,
+                    required: true,
+                    pattern: SLUG_PATTERN,
+                    maxLength: 63,
+                  },
+                  {
+                    kind: 'select',
+                    name: 'classification',
+                    label: 'Classification',
+                    defaultValue: 'internal',
+                    options: classifications,
+                  },
+                  {
+                    kind: 'select',
+                    name: 'protocol',
+                    label: 'Contract protocol (fixed once created)',
+                    defaultValue: 'openapi',
+                    options: [
+                      { value: 'openapi', label: 'OpenAPI (HTTP)' },
+                      { value: 'asyncapi', label: 'AsyncAPI (event channels)' },
+                      { value: 'json_schema_event', label: 'JSON Schema event' },
+                    ],
+                  },
+                  {
+                    kind: 'textarea',
+                    name: 'description',
+                    label: 'Description',
+                    help: 'Optional.',
+                    maxLength: 2000,
+                  },
+                ]}
+              />
+            </FormOverlay>
+          )
+        }
+      />
 
-      <section className="section" aria-labelledby="ifaces-h">
-        <h2 id="ifaces-h">Published interfaces</h2>
-        {d.interfaces.length === 0 ? (
-          <p className="empty">
-            This application publishes no interfaces yet. Other teams cannot discover or depend on
-            it until one is published.
-          </p>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Interface</th>
-                  <th scope="col">Latest version</th>
-                  <th scope="col">Operations</th>
-                  <th scope="col">Classification</th>
-                </tr>
-              </thead>
-              <tbody>
+      <TabNav
+        label="Application sections"
+        current={tab}
+        href={(k) => (k === 'interfaces' ? here : `${here}?tab=${k}`)}
+        tabs={[
+          { key: 'interfaces', text: 'Interfaces', count: d.interfaces.length },
+          {
+            key: 'dependencies',
+            text: 'Dependencies',
+            count: d.consumedBy.length + d.consumes.length,
+          },
+          { key: 'repositories', text: 'Repositories', count: d.repositories.length },
+          { key: 'releases', text: 'Releases' },
+          { key: 'data', text: 'Data', count: d.dataAssets.length },
+          { key: 'access', text: 'Access' },
+        ]}
+      />
+
+      {tab === 'interfaces' && (
+        <Section id="ifaces-h" title="Published interfaces" count={d.interfaces.length}>
+          {d.interfaces.length === 0 ? (
+            <p className="m-0 px-4 py-5 text-muted-foreground">
+              This application publishes no interfaces yet. Other teams cannot discover or depend on
+              it until one is published.
+            </p>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-4">Interface</TableHead>
+                  <TableHead>Latest version</TableHead>
+                  <TableHead>Operations</TableHead>
+                  <TableHead className="pr-4">Classification</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {d.interfaces.map((i) => {
                   const latest = i.versions[0];
                   return (
-                    <tr key={i.id}>
-                      <td>
+                    <TableRow key={i.id}>
+                      <TableCell className="pl-4 font-semibold">
                         <Link href={`/t/${tenantId}/i/${i.id}`}>{i.name}</Link>
-                      </td>
-                      <td>
-                        {latest
-                          ? `${latest.semanticVersion} (${shortDigest(latest.contractDigest)})`
-                          : 'No version published'}
-                      </td>
-                      <td>{latest ? latest.operations.length : 0}</td>
-                      <td>{label(i.classification)}</td>
-                    </tr>
+                      </TableCell>
+                      <TableCell className={latest ? '' : 'text-muted-foreground'}>
+                        {latest ? (
+                          <Mono>
+                            {latest.semanticVersion} ({shortDigest(latest.contractDigest)})
+                          </Mono>
+                        ) : (
+                          'No version published'
+                        )}
+                      </TableCell>
+                      <TableCell>{latest ? latest.operations.length : 0}</TableCell>
+                      <TableCell className="pr-4">{label(i.classification)}</TableCell>
+                    </TableRow>
                   );
                 })}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
+          )}
+        </Section>
+      )}
+
+      {tab === 'dependencies' && (
+        <div className="grid gap-5">
+          <div className="grid gap-5 md:grid-cols-2">
+            <Section id="consumers-h" title="Known consumers" count={d.consumedBy.length}>
+              <p className="m-0 border-b px-4 py-3 text-muted-foreground">
+                Only registered dependencies appear here. An empty list does not prove nothing uses
+                this application.
+              </p>
+              {d.consumedBy.length === 0 ? (
+                <p className="m-0 px-4 py-5 text-muted-foreground">No registered consumers.</p>
+              ) : (
+                <ul className="m-0 list-none divide-y p-0">
+                  {d.consumedBy.map((e) => (
+                    <li key={e.id} className="px-4 py-2">
+                      <Link
+                        className="font-semibold"
+                        href={`/t/${tenantId}/a/${e.consumerApplicationId}`}
+                      >
+                        {e.consumerName}
+                      </Link>{' '}
+                      uses {e.interfaceName} {e.semanticVersion} in {e.environment}{' '}
+                      <ProvenanceTag provenance={e.provenance} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Section>
+            <Section id="deps-h" title="Depends on" count={d.consumes.length}>
+              {d.consumes.length === 0 ? (
+                <p className="m-0 px-4 py-5 text-muted-foreground">No registered dependencies.</p>
+              ) : (
+                <ul className="m-0 list-none divide-y p-0">
+                  {d.consumes.map((e) => (
+                    <li key={e.id} className="px-4 py-2">
+                      <Link
+                        className="font-semibold"
+                        href={`/t/${tenantId}/a/${e.providerApplicationId}`}
+                      >
+                        {e.providerName}
+                      </Link>
+                      : {e.interfaceName} {e.semanticVersion} in {e.environment}{' '}
+                      <ProvenanceTag provenance={e.provenance} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Section>
           </div>
-        )}
-      </section>
+          <AssetGraphView
+            graph={graph.ok ? graph.data : null}
+            error={graph.ok ? null : graph.problem.detail}
+            depth={depth}
+            direction={direction}
+            environment={environment}
+            tab="dependencies"
+          />
+        </div>
+      )}
 
-      <div className="grid-2">
-        <section className="section" aria-labelledby="consumers-h">
-          <h2 id="consumers-h">Known consumers</h2>
-          <p className="coverage">
-            Only registered dependencies appear here. An empty list does not prove nothing uses this
-            application.
-          </p>
-          {d.consumedBy.length === 0 ? (
-            <p className="empty">No registered consumers.</p>
+      {tab === 'repositories' && (
+        <Section
+          id="repos-h"
+          title="Repositories"
+          count={d.repositories.length}
+          action={
+            write && (
+              <FormOverlay trigger="Register repository" size="sm" title="Register repository">
+                <ActionForm
+                  id="repo"
+                  action={registerRepositoryAction.bind(null, tenantId, applicationId)}
+                  idempotencyKey={randomUUID()}
+                  submit="Register repository"
+                  pending="Registering…"
+                  fields={[
+                    {
+                      kind: 'text',
+                      name: 'url',
+                      label: 'GitHub repository URL',
+                      help: 'For example https://github.com/acme/commerce-api',
+                      required: true,
+                      maxLength: 200,
+                    },
+                  ]}
+                />
+              </FormOverlay>
+            )
+          }
+        >
+          {d.repositories.length === 0 ? (
+            <p className="m-0 px-4 py-5 text-muted-foreground">No repositories registered.</p>
           ) : (
-            <ul>
-              {d.consumedBy.map((e) => (
-                <li key={e.id}>
-                  <Link href={`/t/${tenantId}/a/${e.consumerApplicationId}`}>{e.consumerName}</Link>{' '}
-                  uses {e.interfaceName} {e.semanticVersion} in {e.environment}{' '}
-                  <ProvenanceTag provenance={e.provenance} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-        <section className="section" aria-labelledby="deps-h">
-          <h2 id="deps-h">Depends on</h2>
-          {d.consumes.length === 0 ? (
-            <p className="empty">No registered dependencies.</p>
-          ) : (
-            <ul>
-              {d.consumes.map((e) => (
-                <li key={e.id}>
-                  <Link href={`/t/${tenantId}/a/${e.providerApplicationId}`}>{e.providerName}</Link>
-                  : {e.interfaceName} {e.semanticVersion} in {e.environment}{' '}
-                  <ProvenanceTag provenance={e.provenance} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
-
-      <section className="section" aria-labelledby="repos-h">
-        <h2 id="repos-h">Repositories</h2>
-        {d.repositories.length === 0 ? (
-          <p className="empty">No repositories registered.</p>
-        ) : (
-          <ul>
-            {d.repositories.map((r) => (
-              <li key={r.id}>
-                <a href={r.sourceUri} rel="noreferrer noopener">
-                  {r.ownerName}/{r.repoName}
-                </a>{' '}
-                <VerificationTag status={r.verificationStatus} />
-                {r.observedAt ? ` last checked ${when(r.observedAt)}` : ''}
-                {write && connections.length > 0 && r.verificationStatus !== 'verified' && (
-                  <ActionForm
-                    id={`verify-${r.id}`}
-                    action={verifyRepositoryAction.bind(null, tenantId, applicationId, r.id)}
-                    submit="Verify on GitHub"
-                    pending="Checking GitHub…"
-                    fields={[
-                      {
-                        kind: 'select',
-                        name: 'connectionId',
-                        label: 'Connection',
-                        options: connections.map((c) => ({
-                          value: c.id,
-                          label: `${c.displayName} (${c.accountLogin ?? 'unverified'})`,
-                        })),
-                      },
-                    ]}
-                  />
-                )}
-                {canManageCompanies(tenant.role) &&
-                  r.provider === 'github' &&
-                  r.verificationStatus === 'verified' && (
+            <ul className="m-0 list-none divide-y p-0">
+              {d.repositories.map((r) => (
+                <li key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2">
+                  <span className="min-w-60 flex-1">
+                    <a className="font-semibold" href={r.sourceUri} rel="noreferrer noopener">
+                      {r.ownerName}/{r.repoName}
+                    </a>{' '}
+                    <VerificationTag status={r.verificationStatus} />
+                    {r.observedAt && (
+                      <>
+                        {' '}
+                        last checked <Mono>{when(r.observedAt)}</Mono>
+                      </>
+                    )}
+                  </span>
+                  {write && connections.length > 0 && r.verificationStatus !== 'verified' && (
+                    <FormOverlay
+                      trigger={
+                        <>
+                          Verify on GitHub
+                          <span className="sr-only">
+                            : {r.ownerName}/{r.repoName}
+                          </span>
+                        </>
+                      }
+                      size="sm"
+                      title="Verify on GitHub"
+                      description={`Checks ${r.ownerName}/${r.repoName} through a GitHub connection.`}
+                    >
+                      <ActionForm
+                        id={`verify-${r.id}`}
+                        action={verifyRepositoryAction.bind(null, tenantId, applicationId, r.id)}
+                        submit="Verify on GitHub"
+                        pending="Checking GitHub…"
+                        fields={[
+                          {
+                            kind: 'select',
+                            name: 'connectionId',
+                            label: 'Connection',
+                            options: connections.map((c) => ({
+                              value: c.id,
+                              label: `${c.displayName} (${c.accountLogin ?? 'unverified'})`,
+                            })),
+                          },
+                        ]}
+                      />
+                    </FormOverlay>
+                  )}
+                  {manage && r.provider === 'github' && r.verificationStatus === 'verified' && (
                     <ActionForm
                       id={`dependabot-${r.id}`}
                       action={syncSecurityAlertsAction.bind(null, tenantId, a.companyId)}
@@ -210,189 +412,124 @@ export default async function ApplicationRecord({
                       fields={[{ kind: 'hidden', name: 'repositoryId', value: r.id }]}
                     />
                   )}
-              </li>
-            ))}
-          </ul>
-        )}
-        {write && (
-          <ActionForm
-            id="repo"
-            action={registerRepositoryAction.bind(null, tenantId, applicationId)}
-            idempotencyKey={randomUUID()}
-            submit="Register repository"
-            pending="Registering…"
-            fields={[
-              {
-                kind: 'text',
-                name: 'url',
-                label: 'GitHub repository URL',
-                help: 'For example https://github.com/acme/commerce-api',
-                required: true,
-                maxLength: 200,
-              },
-            ]}
-          />
-        )}
-      </section>
-
-      <Releases
-        tenantId={tenantId}
-        applicationId={applicationId}
-        companyId={a.companyId}
-        write={write}
-        promote={write}
-        manage={canManageCompanies(tenant.role)}
-      />
-
-      <AssetGraphView
-        graph={graph.ok ? graph.data : null}
-        error={graph.ok ? null : graph.problem.detail}
-        depth={depth}
-        direction={direction}
-        environment={environment}
-      />
-
-      <section className="section" aria-labelledby="data-h">
-        <h2 id="data-h">Data assets</h2>
-        <p className="coverage">
-          The catalog stores what the data is and who owns it, never the records themselves.
-        </p>
-        {d.dataAssets.length === 0 ? (
-          <p className="empty">No data assets registered.</p>
-        ) : (
-          <ul>
-            {d.dataAssets.map((x) => (
-              <li key={x.id}>
-                <strong>{x.name}</strong> ({label(x.classification)}), access by{' '}
-                {x.supportedAccessMethods.join(', ').replace('_', ' ')}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      {write && (
-        <div className="grid-2">
-          <section className="section" aria-labelledby="new-iface-h">
-            <h2 id="new-iface-h">New interface</h2>
-            <ActionForm
-              id="iface"
-              action={createInterfaceAction.bind(null, tenantId, applicationId)}
-              idempotencyKey={randomUUID()}
-              submit="Create interface"
-              pending="Creating…"
-              fields={[
-                {
-                  kind: 'text',
-                  name: 'name',
-                  label: 'Interface name',
-                  required: true,
-                  maxLength: 200,
-                },
-                {
-                  kind: 'text',
-                  name: 'slug',
-                  label: 'URL name',
-                  help: SLUG_HELP,
-                  required: true,
-                  pattern: SLUG_PATTERN,
-                  maxLength: 63,
-                },
-                {
-                  kind: 'select',
-                  name: 'classification',
-                  label: 'Classification',
-                  defaultValue: 'internal',
-                  options: classifications,
-                },
-                {
-                  kind: 'select',
-                  name: 'protocol',
-                  label: 'Contract protocol (fixed once created)',
-                  defaultValue: 'openapi',
-                  options: [
-                    { value: 'openapi', label: 'OpenAPI (HTTP)' },
-                    { value: 'asyncapi', label: 'AsyncAPI (event channels)' },
-                    { value: 'json_schema_event', label: 'JSON Schema event' },
-                  ],
-                },
-                {
-                  kind: 'textarea',
-                  name: 'description',
-                  label: 'Description',
-                  help: 'Optional.',
-                  maxLength: 2000,
-                },
-              ]}
-            />
-          </section>
-          <section className="section" aria-labelledby="new-data-h">
-            <h2 id="new-data-h">New data asset</h2>
-            <ActionForm
-              id="data"
-              action={createDataAssetAction.bind(null, tenantId, applicationId)}
-              idempotencyKey={randomUUID()}
-              submit="Register data asset"
-              pending="Registering…"
-              fields={[
-                {
-                  kind: 'text',
-                  name: 'name',
-                  label: 'Data asset name',
-                  required: true,
-                  maxLength: 200,
-                },
-                {
-                  kind: 'text',
-                  name: 'slug',
-                  label: 'URL name',
-                  help: SLUG_HELP,
-                  required: true,
-                  pattern: SLUG_PATTERN,
-                  maxLength: 63,
-                },
-                {
-                  kind: 'select',
-                  name: 'classification',
-                  label: 'Classification',
-                  defaultValue: 'internal',
-                  options: classifications,
-                },
-                {
-                  kind: 'checkboxes',
-                  name: 'supportedAccessMethods',
-                  label: 'Supported access',
-                  defaultValues: ['api'],
-                  options: [
-                    { value: 'api', label: 'Published API' },
-                    { value: 'event', label: 'Events' },
-                    { value: 'read_replica', label: 'Read replica' },
-                    { value: 'export', label: 'Export' },
-                  ],
-                },
-                {
-                  kind: 'text',
-                  name: 'schemaRef',
-                  label: 'Schema reference',
-                  help: 'Optional. Where the schema is defined.',
-                  maxLength: 500,
-                },
-              ]}
-            />
-          </section>
-        </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Section>
       )}
-      <AccessGrants
-        tenantId={tenantId}
-        applicationId={applicationId}
-        interfaces={[
-          ...new Map(
-            d.consumes.map((e) => [e.interfaceId, { id: e.interfaceId, name: e.interfaceName }]),
-          ).values(),
-        ]}
-        write={write}
-        manage={canManageCompanies(tenant.role)}
-      />
+
+      {tab === 'releases' && (
+        <Releases
+          tenantId={tenantId}
+          applicationId={applicationId}
+          companyId={a.companyId}
+          write={write}
+          promote={write}
+          manage={manage}
+        />
+      )}
+
+      {tab === 'data' && (
+        <Section
+          id="data-h"
+          title="Data assets"
+          count={d.dataAssets.length}
+          action={
+            write && (
+              <FormOverlay
+                kind="sheet"
+                trigger="New data asset"
+                size="sm"
+                title="New data asset"
+                description="The catalog stores what the data is and who owns it, never the records themselves."
+              >
+                <ActionForm
+                  id="data"
+                  action={createDataAssetAction.bind(null, tenantId, applicationId)}
+                  idempotencyKey={randomUUID()}
+                  submit="Register data asset"
+                  pending="Registering…"
+                  fields={[
+                    {
+                      kind: 'text',
+                      name: 'name',
+                      label: 'Data asset name',
+                      required: true,
+                      maxLength: 200,
+                    },
+                    {
+                      kind: 'text',
+                      name: 'slug',
+                      label: 'URL name',
+                      help: SLUG_HELP,
+                      required: true,
+                      pattern: SLUG_PATTERN,
+                      maxLength: 63,
+                    },
+                    {
+                      kind: 'select',
+                      name: 'classification',
+                      label: 'Classification',
+                      defaultValue: 'internal',
+                      options: classifications,
+                    },
+                    {
+                      kind: 'checkboxes',
+                      name: 'supportedAccessMethods',
+                      label: 'Supported access',
+                      defaultValues: ['api'],
+                      options: [
+                        { value: 'api', label: 'Published API' },
+                        { value: 'event', label: 'Events' },
+                        { value: 'read_replica', label: 'Read replica' },
+                        { value: 'export', label: 'Export' },
+                      ],
+                    },
+                    {
+                      kind: 'text',
+                      name: 'schemaRef',
+                      label: 'Schema reference',
+                      help: 'Optional. Where the schema is defined.',
+                      maxLength: 500,
+                    },
+                  ]}
+                />
+              </FormOverlay>
+            )
+          }
+        >
+          <p className="m-0 border-b px-4 py-3 text-muted-foreground">
+            The catalog stores what the data is and who owns it, never the records themselves.
+          </p>
+          {d.dataAssets.length === 0 ? (
+            <p className="m-0 px-4 py-5 text-muted-foreground">No data assets registered.</p>
+          ) : (
+            <ul className="m-0 list-none divide-y p-0">
+              {d.dataAssets.map((x) => (
+                <li key={x.id} className="px-4 py-2">
+                  <strong>{x.name}</strong> ({label(x.classification)}), access by{' '}
+                  {x.supportedAccessMethods.join(', ').replace('_', ' ')}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Section>
+      )}
+
+      {tab === 'access' && (
+        <AccessGrants
+          tenantId={tenantId}
+          applicationId={applicationId}
+          interfaces={[
+            ...new Map(
+              d.consumes.map((e) => [e.interfaceId, { id: e.interfaceId, name: e.interfaceName }]),
+            ).values(),
+          ]}
+          write={write}
+          manage={manage}
+        />
+      )}
     </>
   );
 }

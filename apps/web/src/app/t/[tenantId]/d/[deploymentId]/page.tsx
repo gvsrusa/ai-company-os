@@ -1,24 +1,49 @@
 import Link from 'next/link';
-import { DeploymentTrace } from '@aicos/contracts';
+import { ApplicationDetail, Company, DeploymentTrace } from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
+import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
 import { shortDigest } from '@/components/catalog-bits';
+import { RailPlace } from '@/components/rail';
 import { api } from '@/server/api';
 import { must } from '@/server/data';
 import type { Metadata } from 'next';
 
-/** Page title (WCAG 2.4.2); the root layout appends the product name. */
-export const metadata: Metadata = { title: 'Deployment' };
+/** Page title (WCAG 2.4.2): the deployment's target; the root layout appends the product name. */
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ tenantId: string; deploymentId: string }>;
+}): Promise<Metadata> {
+  const { tenantId, deploymentId } = await params;
+  // ponytail: a second read of the trace per request; share it with the page if it shows up in
+  // timings.
+  const r = await api(
+    DeploymentTrace,
+    `/v1/deployments/${encodeURIComponent(deploymentId)}/trace`,
+    {
+      tenantId,
+    },
+  );
+  return {
+    title: r.ok
+      ? `Deployment to ${r.data.deployment.environment}: ${r.data.deployment.revision.slice(0, 12)}`
+      : 'Deployment',
+  };
+}
 
 export const dynamic = 'force-dynamic';
 
 /** A link of the trace that could not be established: shown as unknown, with the reason. */
 function Unknown({ reason }: { reason: string }) {
   return (
-    <p className="empty">
+    <p className="m-0 text-muted-foreground">
       <strong>Unknown.</strong> {reason}
     </p>
   );
 }
+
+const H4 = 'm-0 text-sm font-semibold';
+const LIST = 'm-0 list-disc pl-5';
 
 /**
  * Trace from a deployed revision (LIF-009): deployment → artifact → repository → pull requests
@@ -36,129 +61,161 @@ export default async function DeploymentTracePage({
     }),
   );
   const d = t.deployment;
+  // Only the breadcrumb needs these names; the page still renders without them.
+  const [application, company] = await Promise.all([
+    api(ApplicationDetail, `/v1/applications/${encodeURIComponent(d.applicationId)}`, {
+      tenantId,
+    }),
+    api(Company, `/v1/companies/${encodeURIComponent(d.companyId)}`, { tenantId }),
+  ]);
+  const applicationName = application.ok ? application.data.application.name : 'Application';
+  const companyHref = `/t/${tenantId}/c/${d.companyId}`;
+  const title = `Deployment to ${d.environment}: ${d.revision.slice(0, 12)}`;
   return (
     <>
-      <p>
-        <Link href={`/t/${tenantId}/a/${d.applicationId}`}>Application</Link>
-      </p>
-      <h1>
-        Deployment to {d.environment}: <code>{d.revision.slice(0, 12)}</code>
-      </h1>
-      <dl className="kv">
-        <dt>Status</dt>
-        <dd>{label(d.status.replace('_', ' '))}</dd>
-        <dt>Artifact digest</dt>
-        <dd>
-          <code>{shortDigest(d.artifactDigest)}</code>
-        </dd>
-        <dt>Recorded on</dt>
-        <dd>
-          {d.provider === 'github'
-            ? `GitHub deployment ${d.externalId ?? '(not created)'}`
-            : d.provider === 'none'
-              ? 'The platform only (no external deployment record)'
-              : 'Not promoted yet'}
-        </dd>
-        <dt>Approval</dt>
-        <dd>
-          {d.approvalRequestId ? (
-            <Link href={`/t/${tenantId}/approvals/${d.approvalRequestId}`}>Approved request</Link>
-          ) : d.requiresApproval ? (
-            'Required, not yet bound'
-          ) : (
-            'Not required for this environment'
-          )}
-        </dd>
-        {d.startedAt && (
-          <>
-            <dt>Started</dt>
-            <dd>{when(d.startedAt)}</dd>
-          </>
-        )}
-      </dl>
-      {d.statusDetail && <p className="hint">{d.statusDetail}</p>}
+      <RailPlace companyId={d.companyId} label={applicationName} />
+      <nav aria-label="Breadcrumb" className="crumbs">
+        <Link href={companyHref}>{company.ok ? company.data.name : 'Company'}</Link> ›{' '}
+        <Link href={`${companyHref}/portfolio`}>Portfolio</Link> ›{' '}
+        <Link href={`/t/${tenantId}/a/${d.applicationId}?tab=releases`}>{applicationName}</Link> ›{' '}
+        <span>{title}</span>
+      </nav>
+      <PageHead
+        title={title}
+        meta={<StatusBadge status={d.status} text={label(d.status.replace('_', ' '))} />}
+      />
+      {d.statusDetail && <p className="notice">{d.statusDetail}</p>}
 
-      <section className="section" aria-labelledby="artifact-h">
-        <h2 id="artifact-h">Artifact and build</h2>
-        {t.artifact.status === 'unknown' ? (
-          <Unknown reason={t.artifact.reason} />
-        ) : (
-          <p>
-            {t.artifact.value.name} <code>{shortDigest(t.artifact.value.digest)}</code> (
-            {t.artifact.value.kind}), from a {t.artifact.value.build.source.replace('_', ' ')} build
-            that {t.artifact.value.build.status}.
-          </p>
-        )}
-        {t.repository.status === 'unknown' ? (
-          <Unknown reason={t.repository.reason} />
-        ) : (
-          <p>
-            Built from {t.repository.value.ownerName}/{t.repository.value.repoName}.
-          </p>
-        )}
-      </section>
+      <div className="grid gap-5">
+        <Section id="details-h" title="Details">
+          <dl className="kv px-4 py-3">
+            <dt>Artifact digest</dt>
+            <dd>
+              <Mono>{shortDigest(d.artifactDigest)}</Mono>
+            </dd>
+            <dt>Recorded on</dt>
+            <dd>
+              {d.provider === 'github'
+                ? `GitHub deployment ${d.externalId ?? '(not created)'}`
+                : d.provider === 'none'
+                  ? 'The platform only (no external deployment record)'
+                  : 'Not promoted yet'}
+            </dd>
+            <dt>Approval</dt>
+            <dd>
+              {d.approvalRequestId ? (
+                <Link href={`/t/${tenantId}/approvals/${d.approvalRequestId}`}>
+                  Approved request
+                </Link>
+              ) : d.requiresApproval ? (
+                'Required, not yet bound'
+              ) : (
+                'Not required for this environment'
+              )}
+            </dd>
+            {d.startedAt && (
+              <>
+                <dt>Started</dt>
+                <dd>
+                  <Mono>{when(d.startedAt)}</Mono>
+                </dd>
+              </>
+            )}
+          </dl>
+        </Section>
 
-      <section className="section" aria-labelledby="prs-h">
-        <h2 id="prs-h">Pull requests, tasks and evidence</h2>
-        <p className="coverage">{t.coverage}</p>
-        {t.pullRequests.status === 'unknown' ? (
-          <Unknown reason={t.pullRequests.reason} />
-        ) : (
-          t.pullRequests.value.map((pr) => (
-            <article key={pr.id} className="section">
-              <h3>
-                <a href={pr.url} rel="noreferrer noopener">
-                  Pull request #{pr.number}
-                </a>{' '}
-                ({pr.state}, matched by its{' '}
-                {pr.matchedBy === 'head_sha' ? 'head commit' : 'merge commit'})
-              </h3>
-              <p>
-                Task: <Link href={`/t/${tenantId}/task/${pr.task.id}`}>{pr.task.title}</Link> (
-                {pr.task.state.replace('_', ' ')})
+        <Section id="artifact-h" title="Artifact and build">
+          <div className="grid gap-2 px-4 py-3">
+            {t.artifact.status === 'unknown' ? (
+              <Unknown reason={t.artifact.reason} />
+            ) : (
+              <p className="m-0">
+                {t.artifact.value.name} <Mono>{shortDigest(t.artifact.value.digest)}</Mono> (
+                {t.artifact.value.kind}), from a {t.artifact.value.build.source.replace('_', ' ')}{' '}
+                build that {t.artifact.value.build.status}.
               </p>
-              <h4>Tests and checks</h4>
-              {pr.task.tests.length === 0 ? (
-                <p className="empty">No test or check evidence recorded.</p>
-              ) : (
-                <ul>
-                  {pr.task.tests.map((e) => (
-                    <li key={e.id}>
-                      {e.evidenceType.replace('_', ' ')} from {e.origin}, {when(e.observedAt)}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <h4>Other evidence</h4>
-              {pr.task.evidence.length === 0 ? (
-                <p className="empty">No other evidence recorded.</p>
-              ) : (
-                <ul>
-                  {pr.task.evidence.map((e) => (
-                    <li key={e.id}>
-                      {e.evidenceType.replace('_', ' ')} from {e.origin}, {when(e.observedAt)}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <h4>Design</h4>
-              {pr.task.design.status === 'unknown' ? (
-                <Unknown reason={pr.task.design.reason} />
-              ) : (
-                <p>
-                  <Link href={`/t/${tenantId}/design/${pr.task.design.value.briefId}`}>
-                    {pr.task.design.value.title}
-                  </Link>{' '}
-                  (version {pr.task.design.value.version}, {pr.task.design.value.status}).{' '}
-                  {pr.task.design.value.approvedConcept.status === 'known'
-                    ? `Approved concept: ${pr.task.design.value.approvedConcept.value.title}.`
-                    : pr.task.design.value.approvedConcept.reason}
-                </p>
-              )}
-            </article>
-          ))
-        )}
-      </section>
+            )}
+            {t.repository.status === 'unknown' ? (
+              <Unknown reason={t.repository.reason} />
+            ) : (
+              <p className="m-0">
+                Built from {t.repository.value.ownerName}/{t.repository.value.repoName}.
+              </p>
+            )}
+          </div>
+        </Section>
+
+        <Section id="prs-h" title="Pull requests, tasks and evidence">
+          <p className="m-0 border-b px-4 py-3 text-muted-foreground">{t.coverage}</p>
+          {t.pullRequests.status === 'unknown' ? (
+            <div className="px-4 py-5">
+              <Unknown reason={t.pullRequests.reason} />
+            </div>
+          ) : (
+            <div className="divide-y">
+              {t.pullRequests.value.map((pr) => (
+                <article
+                  key={pr.id}
+                  className="grid gap-2 px-4 py-4"
+                  aria-labelledby={`pr-${pr.id}`}
+                >
+                  <h3 id={`pr-${pr.id}`} className="m-0 text-base font-semibold">
+                    <a href={pr.url} rel="noreferrer noopener">
+                      Pull request #{pr.number}
+                    </a>{' '}
+                    ({pr.state}, matched by its{' '}
+                    {pr.matchedBy === 'head_sha' ? 'head commit' : 'merge commit'})
+                  </h3>
+                  <p className="m-0">
+                    Task: <Link href={`/t/${tenantId}/task/${pr.task.id}`}>{pr.task.title}</Link> (
+                    {pr.task.state.replace('_', ' ')})
+                  </p>
+                  <h4 className={H4}>Tests and checks</h4>
+                  {pr.task.tests.length === 0 ? (
+                    <p className="m-0 text-muted-foreground">No test or check evidence recorded.</p>
+                  ) : (
+                    <ul className={LIST}>
+                      {pr.task.tests.map((e) => (
+                        <li key={e.id}>
+                          {e.evidenceType.replace('_', ' ')} from {e.origin},{' '}
+                          <Mono>{when(e.observedAt)}</Mono>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <h4 className={H4}>Other evidence</h4>
+                  {pr.task.evidence.length === 0 ? (
+                    <p className="m-0 text-muted-foreground">No other evidence recorded.</p>
+                  ) : (
+                    <ul className={LIST}>
+                      {pr.task.evidence.map((e) => (
+                        <li key={e.id}>
+                          {e.evidenceType.replace('_', ' ')} from {e.origin},{' '}
+                          <Mono>{when(e.observedAt)}</Mono>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <h4 className={H4}>Design</h4>
+                  {pr.task.design.status === 'unknown' ? (
+                    <Unknown reason={pr.task.design.reason} />
+                  ) : (
+                    <p className="m-0">
+                      <Link href={`/t/${tenantId}/design/${pr.task.design.value.briefId}`}>
+                        {pr.task.design.value.title}
+                      </Link>{' '}
+                      (version {pr.task.design.value.version}, {pr.task.design.value.status}).{' '}
+                      {pr.task.design.value.approvedConcept.status === 'known'
+                        ? `Approved concept: ${pr.task.design.value.approvedConcept.value.title}.`
+                        : pr.task.design.value.approvedConcept.reason}
+                    </p>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
+        </Section>
+      </div>
     </>
   );
 }

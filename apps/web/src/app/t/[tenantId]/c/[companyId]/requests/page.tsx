@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
+import { Plus } from 'lucide-react';
 import {
   ApplicationPage,
   CapabilityRequestList,
@@ -9,18 +10,28 @@ import {
   ReuseProposalList,
 } from '@aicos/contracts';
 import { label as cap, when } from '@/components/chrome';
-import type { Metadata } from 'next';
-
-/** Page title (WCAG 2.4.2); the root layout appends the product name. */
-export const metadata: Metadata = { title: 'Capability requests' };
-
-const label = (s: string) => cap(s.replace(/_/g, ' '));
+import { Mono, Section, StatusBadge } from '@/components/bits';
+import { FormOverlay } from '@/components/overlay';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { createCapabilityAction } from '@/app/reuse-actions';
 import { proposeReuseAction } from '@/app/portfolio-actions';
 import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Cross-team requests' };
+
+const label = (s: string) => cap(s.replace(/_/g, ' '));
 
 export const dynamic = 'force-dynamic';
 
@@ -45,6 +56,7 @@ export default async function Requests({
   const titleOf = new Map(list.items.map((r) => [r.id, r.title]));
   const appName = new Map(apps.items.map((a) => [a.id, a.name]));
   const appOptions = apps.items.map((a) => ({ value: a.id, label: a.name }));
+  const write = canCreateProjects(tenant.role);
   return (
     <>
       <SectionTitle
@@ -52,216 +64,248 @@ export default async function Requests({
         companyId={companyId}
         companyName={company.name}
         title="Cross-team requests"
+        lede="When your team needs something another team’s application does not offer, ask the owning team here. They decide and build it in their own repository; your blocked work resumes when they deliver, and the request closes only after your own verification passes."
+        readOnly={write ? undefined : 'Read-only: owners, admins and members make changes.'}
+        actions={
+          write &&
+          apps.items.length > 1 && (
+            <FormOverlay
+              kind="sheet"
+              trigger={
+                <>
+                  <Plus aria-hidden="true" />
+                  Ask another team
+                </>
+              }
+              variant="default"
+              title="Ask another team for a capability"
+            >
+              <ActionForm
+                id="cr"
+                action={createCapabilityAction.bind(null, tenantId, companyId)}
+                idempotencyKey={randomUUID()}
+                submit="Send request"
+                pending="Sending…"
+                fields={[
+                  {
+                    kind: 'select',
+                    name: 'requesterProjectId',
+                    label: 'Your project',
+                    options: projects.items.map((p) => ({ value: p.id, label: p.name })),
+                  },
+                  {
+                    kind: 'select',
+                    name: 'consumerApplicationId',
+                    label: 'Your application',
+                    options: appOptions,
+                  },
+                  {
+                    kind: 'select',
+                    name: 'providerApplicationId',
+                    label: 'Application that should provide it',
+                    options: appOptions,
+                  },
+                  {
+                    kind: 'text',
+                    name: 'title',
+                    label: 'What you need',
+                    required: true,
+                    maxLength: 300,
+                  },
+                  {
+                    kind: 'textarea',
+                    name: 'requestedOutcome',
+                    label: 'Outcome',
+                    help: 'What your users can do once this exists.',
+                    maxLength: 5000,
+                  },
+                  {
+                    kind: 'textarea',
+                    name: 'acceptanceCriteria',
+                    label: 'Acceptance criteria',
+                    help: 'One per line.',
+                    maxLength: 5000,
+                  },
+                  {
+                    kind: 'textarea',
+                    name: 'gapEvidence',
+                    label: 'Why the current interface is not enough',
+                    help: 'What you checked and what is missing.',
+                    maxLength: 2000,
+                  },
+                  {
+                    kind: 'select',
+                    name: 'targetEnvironment',
+                    label: 'Needed in',
+                    defaultValue: 'staging',
+                    options: [
+                      { value: 'development', label: 'Development' },
+                      { value: 'staging', label: 'Staging' },
+                      { value: 'production', label: 'Production' },
+                    ],
+                  },
+                  {
+                    kind: 'select',
+                    name: 'dataClassification',
+                    label: 'Data involved',
+                    defaultValue: 'internal',
+                    options: [
+                      { value: 'public', label: 'Public' },
+                      { value: 'internal', label: 'Internal' },
+                      { value: 'confidential', label: 'Confidential' },
+                      { value: 'restricted', label: 'Restricted' },
+                    ],
+                  },
+                  {
+                    kind: 'textarea',
+                    name: 'blockedTaskIds',
+                    label: 'Blocked tasks',
+                    help: 'Optional. Task ids from your project, one per line. They are blocked until delivery.',
+                    maxLength: 800,
+                  },
+                ]}
+              />
+            </FormOverlay>
+          )
+        }
       />
-      <p className="hint">
-        When your team needs something another team’s application does not offer, ask the owning
-        team here. They decide and build it in their own repository; your blocked work resumes when
-        they deliver, and the request closes only after your own verification passes.
-      </p>
-      <section className="section" aria-labelledby="cr-h">
-        <h2 id="cr-h">Capability requests</h2>
-        {list.items.length === 0 ? (
-          <p className="empty">No requests yet.</p>
-        ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th scope="col">Request</th>
-                <th scope="col">From</th>
-                <th scope="col">To</th>
-                <th scope="col">State</th>
-                <th scope="col">Opened</th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.items.map((r) => (
-                <tr key={r.id}>
-                  <td>
-                    <Link href={`/t/${tenantId}/cr/${r.id}`}>{r.title}</Link>
-                    {r.escalatedAt && <span className="tag tag-stale"> Escalated</span>}
-                  </td>
-                  <td>{appName.get(r.consumerApplicationId) ?? 'Unknown'}</td>
-                  <td>{appName.get(r.providerApplicationId) ?? 'Unknown'}</td>
-                  <td>{label(r.state)}</td>
-                  <td>{when(r.createdAt)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </section>
-      <section className="section" aria-labelledby="reuse-h">
-        <h2 id="reuse-h">Recurring needs across applications</h2>
-        <p className="hint">
-          Groups of three or more requests with similar outcomes (text similarity of{' '}
-          {candidates.threshold} or more) that went to two or more applications: the same capability
-          may be getting built more than once.
-        </p>
-        {candidates.groups.length === 0 ? (
-          <p className="empty">No recurring needs found.</p>
-        ) : (
-          candidates.groups.map((g) => (
-            <article key={g.requests.map((r) => r.id).join()} className="conn">
-              <h3>
-                {g.requests.length} requests to {g.providerApplicationIds.length} applications
-              </h3>
-              <ul>
-                {g.requests.map((r) => (
-                  <li key={r.id}>
-                    <Link href={`/t/${tenantId}/cr/${r.id}`}>{r.title}</Link> —{' '}
-                    {appName.get(r.consumerApplicationId) ?? 'Unknown'} asked{' '}
-                    {appName.get(r.providerApplicationId) ?? 'Unknown'} ({label(r.state)})
-                  </li>
+      <div className="grid gap-5">
+        <Section id="cr-h" title="Capability requests" count={list.items.length}>
+          {list.items.length === 0 ? (
+            <p className="m-0 px-4 py-5 text-muted-foreground">No requests yet.</p>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-4">Request</TableHead>
+                  <TableHead>From</TableHead>
+                  <TableHead>To</TableHead>
+                  <TableHead>State</TableHead>
+                  <TableHead className="pr-4">Opened</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {list.items.map((r) => (
+                  <TableRow key={r.id}>
+                    <TableCell className="max-w-96 pl-4 font-semibold whitespace-normal">
+                      <Link href={`/t/${tenantId}/cr/${r.id}`}>{r.title}</Link>
+                      {r.escalatedAt && (
+                        <>
+                          {' '}
+                          <StatusBadge status="blocked" text="Escalated" />
+                        </>
+                      )}
+                    </TableCell>
+                    <TableCell>{appName.get(r.consumerApplicationId) ?? 'Unknown'}</TableCell>
+                    <TableCell>{appName.get(r.providerApplicationId) ?? 'Unknown'}</TableCell>
+                    <TableCell>
+                      <StatusBadge status={r.state} text={label(r.state)} />
+                    </TableCell>
+                    <TableCell className="pr-4">
+                      <Mono>{when(r.createdAt)}</Mono>
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </ul>
-            </article>
-          ))
-        )}
-        <h3>Reuse proposals</h3>
-        {proposals.items.length === 0 ? (
-          <p className="empty">No proposals yet.</p>
-        ) : (
-          <ul>
-            {proposals.items.map((x) => (
-              <li key={x.id}>
-                {x.requestIds.map((id) => titleOf.get(id) ?? 'request').join(', ')} → owned by{' '}
-                {projectName.get(x.proposedOwnerProjectId) ?? 'Unknown'}: {label(x.status)}
-                {x.approvalRequestId && (
-                  <>
-                    {' '}
-                    (
-                    <Link href={`/t/${tenantId}/approvals/${x.approvalRequestId}`}>
-                      approval {x.approvalStatus ?? ''}
-                    </Link>
-                    )
-                  </>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-        {canCreateProjects(tenant.role) && list.items.length > 1 && (
-          <ActionForm
-            id="reuse"
-            action={proposeReuseAction.bind(null, tenantId, companyId)}
-            idempotencyKey={randomUUID()}
-            submit="Propose reuse"
-            pending="Proposing…"
-            fields={[
-              {
-                kind: 'checkboxes',
-                name: 'requestIds',
-                label: 'Requests to serve with one capability',
-                defaultValues: candidates.groups[0]?.requests.map((r) => r.id) ?? [],
-                options: list.items.map((r) => ({ value: r.id, label: r.title })),
-              },
-              {
-                kind: 'select',
-                name: 'proposedOwnerProjectId',
-                label: 'Team that should own it',
-                options: projects.items.map((x) => ({ value: x.id, label: x.name })),
-              },
-              {
-                kind: 'textarea',
-                name: 'rationale',
-                label: 'Rationale',
-                help: 'Someone other than you approves it (architecture.reuse).',
-                maxLength: 5000,
-              },
-            ]}
-          />
-        )}
-      </section>
-      {canCreateProjects(tenant.role) && apps.items.length > 1 && (
-        <section className="section" aria-labelledby="new-cr-h">
-          <h2 id="new-cr-h">Ask another team for a capability</h2>
-          <ActionForm
-            id="cr"
-            action={createCapabilityAction.bind(null, tenantId, companyId)}
-            idempotencyKey={randomUUID()}
-            submit="Send request"
-            pending="Sending…"
-            fields={[
-              {
-                kind: 'select',
-                name: 'requesterProjectId',
-                label: 'Your project',
-                options: projects.items.map((p) => ({ value: p.id, label: p.name })),
-              },
-              {
-                kind: 'select',
-                name: 'consumerApplicationId',
-                label: 'Your application',
-                options: appOptions,
-              },
-              {
-                kind: 'select',
-                name: 'providerApplicationId',
-                label: 'Application that should provide it',
-                options: appOptions,
-              },
-              {
-                kind: 'text',
-                name: 'title',
-                label: 'What you need',
-                required: true,
-                maxLength: 300,
-              },
-              {
-                kind: 'textarea',
-                name: 'requestedOutcome',
-                label: 'Outcome',
-                help: 'What your users can do once this exists.',
-                maxLength: 5000,
-              },
-              {
-                kind: 'textarea',
-                name: 'acceptanceCriteria',
-                label: 'Acceptance criteria',
-                help: 'One per line.',
-                maxLength: 5000,
-              },
-              {
-                kind: 'textarea',
-                name: 'gapEvidence',
-                label: 'Why the current interface is not enough',
-                help: 'What you checked and what is missing.',
-                maxLength: 2000,
-              },
-              {
-                kind: 'select',
-                name: 'targetEnvironment',
-                label: 'Needed in',
-                defaultValue: 'staging',
-                options: [
-                  { value: 'development', label: 'Development' },
-                  { value: 'staging', label: 'Staging' },
-                  { value: 'production', label: 'Production' },
-                ],
-              },
-              {
-                kind: 'select',
-                name: 'dataClassification',
-                label: 'Data involved',
-                defaultValue: 'internal',
-                options: [
-                  { value: 'public', label: 'Public' },
-                  { value: 'internal', label: 'Internal' },
-                  { value: 'confidential', label: 'Confidential' },
-                  { value: 'restricted', label: 'Restricted' },
-                ],
-              },
-              {
-                kind: 'textarea',
-                name: 'blockedTaskIds',
-                label: 'Blocked tasks',
-                help: 'Optional. Task ids from your project, one per line. They are blocked until delivery.',
-                maxLength: 800,
-              },
-            ]}
-          />
-        </section>
-      )}
+              </TableBody>
+            </Table>
+          )}
+        </Section>
+
+        <Section id="reuse-h" title="Recurring needs across applications">
+          <p className="m-0 max-w-[80ch] px-4 py-3 text-muted-foreground">
+            Groups of three or more requests with similar outcomes (text similarity of{' '}
+            {candidates.threshold} or more) that went to two or more applications: the same
+            capability may be getting built more than once.
+          </p>
+          {candidates.groups.length === 0 ? (
+            <p className="m-0 border-t px-4 py-5 text-muted-foreground">
+              No recurring needs found.
+            </p>
+          ) : (
+            candidates.groups.map((g) => (
+              <article key={g.requests.map((r) => r.id).join()} className="border-t px-4 py-3">
+                <h3 className="m-0 text-sm font-semibold">
+                  {g.requests.length} requests to {g.providerApplicationIds.length} applications
+                </h3>
+                <ul className="mt-2 mb-0 grid gap-1 pl-5">
+                  {g.requests.map((r) => (
+                    <li key={r.id}>
+                      <Link href={`/t/${tenantId}/cr/${r.id}`}>{r.title}</Link> —{' '}
+                      {appName.get(r.consumerApplicationId) ?? 'Unknown'} asked{' '}
+                      {appName.get(r.providerApplicationId) ?? 'Unknown'} ({label(r.state)})
+                    </li>
+                  ))}
+                </ul>
+              </article>
+            ))
+          )}
+        </Section>
+
+        <Section
+          id="proposals-h"
+          title="Reuse proposals"
+          count={proposals.items.length}
+          action={
+            write &&
+            list.items.length > 1 && (
+              <FormOverlay kind="sheet" trigger="Propose reuse" size="sm" title="Propose reuse">
+                <ActionForm
+                  id="reuse"
+                  action={proposeReuseAction.bind(null, tenantId, companyId)}
+                  idempotencyKey={randomUUID()}
+                  submit="Propose reuse"
+                  pending="Proposing…"
+                  fields={[
+                    {
+                      kind: 'checkboxes',
+                      name: 'requestIds',
+                      label: 'Requests to serve with one capability',
+                      defaultValues: candidates.groups[0]?.requests.map((r) => r.id) ?? [],
+                      options: list.items.map((r) => ({ value: r.id, label: r.title })),
+                    },
+                    {
+                      kind: 'select',
+                      name: 'proposedOwnerProjectId',
+                      label: 'Team that should own it',
+                      options: projects.items.map((x) => ({ value: x.id, label: x.name })),
+                    },
+                    {
+                      kind: 'textarea',
+                      name: 'rationale',
+                      label: 'Rationale',
+                      help: 'Someone other than you approves it (architecture.reuse).',
+                      maxLength: 5000,
+                    },
+                  ]}
+                />
+              </FormOverlay>
+            )
+          }
+        >
+          {proposals.items.length === 0 ? (
+            <p className="m-0 px-4 py-5 text-muted-foreground">No proposals yet.</p>
+          ) : (
+            <ul className="m-0 list-none divide-y p-0">
+              {proposals.items.map((x) => (
+                <li key={x.id} className="px-4 py-3">
+                  {x.requestIds.map((id) => titleOf.get(id) ?? 'request').join(', ')} → owned by{' '}
+                  {projectName.get(x.proposedOwnerProjectId) ?? 'Unknown'}: {label(x.status)}
+                  {x.approvalRequestId && (
+                    <>
+                      {' '}
+                      (
+                      <Link href={`/t/${tenantId}/approvals/${x.approvalRequestId}`}>
+                        approval {x.approvalStatus ?? ''}
+                      </Link>
+                      )
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Section>
+      </div>
     </>
   );
 }

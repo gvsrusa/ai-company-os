@@ -95,10 +95,10 @@ breadcrumb (`nav.crumbs`) is the strip along the top of that surface from 1024 p
 
 ## Migration
 
-Rebuilt on the new components: company home, AI employees, task. Every other screen renders
-through `@layer legacy` with Ledger colours and type and inherits the shell, toasts, confirmation
-dialogs and error pages. New or rebuilt UI uses `components/ui/*` and utilities; do not add rules
-to the legacy layer.
+Every screen under `/t/<organization>/` is built on these components. `@layer legacy` remains
+for the organization picker, join and signed-out pages and for markup the converted screens still
+share with it (`dl.kv`, `notice`, `tag`, `digest`, `pre.code`, the asset-graph tree, form fields).
+New or rebuilt UI uses `components/ui/*` and utilities; do not add rules to the legacy layer.
 
 ## Content and structure
 

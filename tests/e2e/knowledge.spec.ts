@@ -25,6 +25,8 @@ test('Knowledge: record kinds with provenance, see authority errors, search', as
   await page.getByLabel('Organization name').fill(`Knowledge ${run}`);
   await page.getByLabel('URL name').fill(`knowledge-${run}`);
   await page.getByRole('button', { name: 'Create organization' }).click();
+  // The company form opens in a dialog (docs/design/enterprise-ui.md).
+  await page.getByRole('button', { name: /^(Create the first company|New company)$/ }).click();
   await page.getByLabel('Company name').fill('Acme');
   await page.getByLabel('URL name').fill('acme');
   await page.getByRole('button', { name: 'Create company' }).click();
@@ -37,7 +39,10 @@ test('Knowledge: record kinds with provenance, see authority errors, search', as
   await expect(page.getByText('Nothing has been recorded yet.')).toBeVisible();
   await a11y(page, 'knowledge (empty)');
 
-  const form = page.getByRole('region', { name: 'Record knowledge' });
+  // The form is a drawer behind the header button; it closes on success (message as a toast).
+  const open = page.getByRole('button', { name: 'Record knowledge' });
+  const form = page.getByRole('dialog', { name: 'Record knowledge' });
+  await open.click();
   // A fact without a source is refused with a field error (KNW-008).
   await form.getByLabel('Kind').selectOption('fact');
   await form.getByLabel('Title', { exact: true }).fill('Orders API base path');
@@ -48,8 +53,10 @@ test('Knowledge: record kinds with provenance, see authority errors, search', as
   await form.getByLabel('Source link').fill('https://git.example.test/acme/orders/openapi.json');
   await form.getByLabel('Source revision').fill('a1b2c3d');
   await form.getByRole('button', { name: 'Record' }).click();
-  await expect(form.getByText('Recorded “Orders API base path” as a fact.')).toBeVisible();
+  await expect(page.getByText('Recorded “Orders API base path” as a fact.')).toBeVisible();
+  await expect(form).toHaveCount(0);
 
+  await open.click();
   await form.getByLabel('Kind').selectOption('inference');
   await form.getByLabel('Title', { exact: true }).fill('Orders likely paged by cursor');
   await form.getByLabel('Content').fill('Other list endpoints use cursors.');
@@ -59,8 +66,9 @@ test('Knowledge: record kinds with provenance, see authority errors, search', as
   await form.getByLabel('Valid until').fill('2099-01-01');
   await form.getByRole('button', { name: 'Record' }).click();
   await expect(
-    form.getByText('Recorded “Orders likely paged by cursor” as an inference.'),
+    page.getByText('Recorded “Orders likely paged by cursor” as an inference.'),
   ).toBeVisible();
+  await expect(form).toHaveCount(0);
 
   await page.getByLabel('Search company knowledge').fill('orders');
   await page.getByRole('button', { name: 'Search' }).click();

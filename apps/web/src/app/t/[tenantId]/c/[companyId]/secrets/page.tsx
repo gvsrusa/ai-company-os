@@ -1,5 +1,16 @@
 import { Company, TenantSecretList } from '@aicos/contracts';
+import { Plus } from 'lucide-react';
 import { when } from '@/components/chrome';
+import { Mono, Section, StatusBadge } from '@/components/bits';
+import { FormOverlay } from '@/components/overlay';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { putSecretAction, revokeSecretAction } from '@/app/admin-actions';
 import { SectionTitle } from '@/components/catalog-bits';
@@ -44,126 +55,163 @@ export default async function Secrets({
         companyId={companyId}
         companyName={company.name}
         title="Secrets"
+        lede={
+          <>
+            Secrets hold API keys and signing keys for this company. Records refer to them as{' '}
+            <Mono>vault:NAME</Mono>; values are encrypted at rest, used only by the platform when it
+            calls out, and never returned by any page or API.
+          </>
+        }
+        readOnly={
+          secrets === null
+            ? 'Only owners and admins can see or change the company’s secrets.'
+            : undefined
+        }
+        actions={
+          secrets !== null && (
+            <FormOverlay
+              trigger={
+                <>
+                  <Plus aria-hidden="true" />
+                  Add a secret
+                </>
+              }
+              variant="default"
+              title="Add a secret"
+            >
+              <ActionForm
+                id="secret"
+                action={putSecretAction.bind(null, tenantId, companyId, null, null)}
+                submit="Store secret"
+                pending="Storing…"
+                fields={[
+                  {
+                    kind: 'text',
+                    name: 'name',
+                    label: 'Name',
+                    help: '3 to 64 characters: A-Z, 0-9 and _, starting with a letter, e.g. OPENAI_API_KEY.',
+                    required: true,
+                    pattern: '[A-Z][A-Z0-9_]{2,63}',
+                    maxLength: 64,
+                  },
+                  { kind: 'password', name: 'value', label: 'Value', help: VALUE_HELP },
+                ]}
+              />
+            </FormOverlay>
+          )
+        }
       />
-      <p className="hint">
-        Secrets hold API keys and signing keys for this company. Records refer to them as{' '}
-        <code>vault:NAME</code>; values are encrypted at rest, used only by the platform when it
-        calls out, and never returned by any page or API.
-      </p>
-      {secrets === null ? (
-        <p className="empty">Only owners and admins can see or change the company’s secrets.</p>
-      ) : (
-        <>
-          <section className="section" aria-labelledby="secrets-h">
-            <h2 id="secrets-h">Stored secrets</h2>
-            {secrets.length === 0 ? (
-              <p className="empty">No secrets stored yet. Add one below.</p>
-            ) : (
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th scope="col">Name</th>
-                      <th scope="col">Reference</th>
-                      <th scope="col">Status</th>
-                      <th scope="col">Version</th>
-                      <th scope="col">Updated</th>
-                      <th scope="col">Last used</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {secrets.map((s) => (
-                      <tr key={s.name}>
-                        <td>
-                          <code>{s.name}</code>
-                        </td>
-                        <td>
-                          <code>{s.reference}</code>
-                        </td>
-                        <td>{s.status === 'active' ? 'Active' : 'Revoked'}</td>
-                        <td>{s.version}</td>
-                        <td>{when(s.updatedAt)}</td>
-                        <td>{s.lastUsedAt ? when(s.lastUsedAt) : 'Never'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-
-          {secrets.length > 0 && (
-            <section className="section" aria-labelledby="change-h">
-              <h2 id="change-h">Replace or revoke</h2>
-              {secrets.map((s) => (
-                <div
-                  key={s.name}
-                  className="conn"
-                  role="group"
-                  aria-labelledby={`secret-${s.name}-h`}
-                >
-                  <h3 id={`secret-${s.name}-h`}>
-                    <code>{s.name}</code>
-                  </h3>
-                  <div className="inline-forms">
-                    <ActionForm
-                      id={`replace-${s.name}`}
-                      action={putSecretAction.bind(null, tenantId, companyId, s.name, s.version)}
-                      submit={s.status === 'active' ? 'Replace value' : 'Set value again'}
-                      pending="Saving…"
-                      fields={[
-                        {
-                          kind: 'password',
-                          name: 'value',
-                          label: `New value for ${s.name}`,
-                          help: VALUE_HELP,
-                        },
-                      ]}
-                    />
-                    {s.status === 'active' && (
-                      <ActionForm
-                        id={`revoke-${s.name}`}
-                        action={revokeSecretAction.bind(
-                          null,
-                          tenantId,
-                          companyId,
-                          s.name,
-                          s.version,
-                        )}
-                        submit={`Revoke ${s.name}`}
-                        confirmSubmit={`Revoke ${s.name}`}
-                        pending="Revoking…"
-                        fields={[]}
+      {secrets !== null && (
+        <Section id="secrets-h" title="Stored secrets">
+          {secrets.length === 0 ? (
+            <p className="m-0 px-4 py-5 text-muted-foreground">
+              No secrets stored yet. Add one with Add a secret.
+            </p>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-4">Name</TableHead>
+                  <TableHead>Reference</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Version</TableHead>
+                  <TableHead>Updated</TableHead>
+                  <TableHead>Last used</TableHead>
+                  <TableHead className="pr-4">
+                    <span className="sr-only">Actions</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {secrets.map((s) => (
+                  <TableRow key={s.name}>
+                    <TableCell className="pl-4 font-semibold">
+                      <Mono>{s.name}</Mono>
+                    </TableCell>
+                    <TableCell>
+                      <Mono>{s.reference}</Mono>
+                    </TableCell>
+                    <TableCell>
+                      <StatusBadge
+                        status={s.status === 'active' ? 'active' : 'revoked'}
+                        text={s.status === 'active' ? 'Active' : 'Revoked'}
                       />
-                    )}
-                  </div>
-                </div>
-              ))}
-            </section>
+                    </TableCell>
+                    <TableCell>
+                      <Mono>{s.version}</Mono>
+                    </TableCell>
+                    <TableCell>
+                      <Mono>{when(s.updatedAt)}</Mono>
+                    </TableCell>
+                    <TableCell className={s.lastUsedAt ? '' : 'text-muted-foreground'}>
+                      {s.lastUsedAt ? <Mono>{when(s.lastUsedAt)}</Mono> : 'Never'}
+                    </TableCell>
+                    <TableCell className="pr-4">
+                      <div
+                        role="group"
+                        aria-label={s.name}
+                        className="flex flex-wrap items-start justify-end gap-2"
+                      >
+                        <FormOverlay
+                          trigger={
+                            <>
+                              {s.status === 'active' ? 'Replace value' : 'Set value again'}
+                              <span className="sr-only"> of {s.name}</span>
+                            </>
+                          }
+                          size="sm"
+                          title={
+                            s.status === 'active'
+                              ? `Replace the value of ${s.name}`
+                              : `Set the value of ${s.name} again`
+                          }
+                        >
+                          <ActionForm
+                            id={`replace-${s.name}`}
+                            action={putSecretAction.bind(
+                              null,
+                              tenantId,
+                              companyId,
+                              s.name,
+                              s.version,
+                            )}
+                            submit={s.status === 'active' ? 'Replace value' : 'Set value again'}
+                            pending="Saving…"
+                            fields={[
+                              {
+                                kind: 'password',
+                                name: 'value',
+                                label: `New value for ${s.name}`,
+                                help: VALUE_HELP,
+                              },
+                            ]}
+                          />
+                        </FormOverlay>
+                        {s.status === 'active' && (
+                          <ActionForm
+                            id={`revoke-${s.name}`}
+                            action={revokeSecretAction.bind(
+                              null,
+                              tenantId,
+                              companyId,
+                              s.name,
+                              s.version,
+                            )}
+                            submit={`Revoke ${s.name}`}
+                            confirmSubmit={`Revoke ${s.name}`}
+                            pending="Revoking…"
+                            destructive
+                            fields={[]}
+                          />
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           )}
-
-          <section className="section" aria-labelledby="new-secret-h">
-            <h2 id="new-secret-h">Add a secret</h2>
-            <ActionForm
-              id="secret"
-              action={putSecretAction.bind(null, tenantId, companyId, null, null)}
-              submit="Store secret"
-              pending="Storing…"
-              fields={[
-                {
-                  kind: 'text',
-                  name: 'name',
-                  label: 'Name',
-                  help: '3 to 64 characters: A-Z, 0-9 and _, starting with a letter, e.g. OPENAI_API_KEY.',
-                  required: true,
-                  pattern: '[A-Z][A-Z0-9_]{2,63}',
-                  maxLength: 64,
-                },
-                { kind: 'password', name: 'value', label: 'Value', help: VALUE_HELP },
-              ]}
-            />
-          </section>
-        </>
+        </Section>
       )}
     </>
   );

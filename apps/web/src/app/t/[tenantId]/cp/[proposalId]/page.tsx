@@ -1,14 +1,39 @@
 import Link from 'next/link';
-import { ChangeProposal, MigrationPlan } from '@aicos/contracts';
+import { ChangeProposal, InterfaceDetail, MigrationPlan } from '@aicos/contracts';
 import { label as cap, when } from '@/components/chrome';
+import { PageHead, Section, StatusBadge } from '@/components/bits';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { approvePlanAction } from '@/app/portfolio-actions';
 import { api } from '@/server/api';
 import { canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
-/** Page title (WCAG 2.4.2); the root layout appends the product name. */
-export const metadata: Metadata = { title: 'Change proposal' };
+/** Page title (WCAG 2.4.2): the versions the plan covers; the root layout appends the product name. */
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ tenantId: string; proposalId: string }>;
+}): Promise<Metadata> {
+  const { tenantId, proposalId } = await params;
+  // ponytail: a second read of the proposal per request; share it with the page if it shows up
+  // in timings.
+  const r = await api(ChangeProposal, `/v1/change-proposals/${encodeURIComponent(proposalId)}`, {
+    tenantId,
+  });
+  return {
+    title: r.ok
+      ? `Migration plan: ${r.data.baselineSemanticVersion} → ${r.data.candidateSemanticVersion}`
+      : 'Change proposal',
+  };
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -28,65 +53,115 @@ export default async function MigrationPlanPage({
     api(ChangeProposal, `/v1/change-proposals/${id}`, t).then(must),
     api(MigrationPlan, `/v1/change-proposals/${id}/migration-plan`, t).then(must),
   ]);
+  // Only the breadcrumb needs the interface's names; the page still renders without them.
+  const iface = await api(
+    InterfaceDetail,
+    `/v1/interfaces/${encodeURIComponent(proposal.interfaceId)}`,
+    t,
+  );
   const open = plan.proposalStatus !== 'rejected' && plan.proposalStatus !== 'superseded';
+  const manage = canManageCompanies(tenant.role);
+  const title = `Migration plan: ${proposal.baselineSemanticVersion} → ${proposal.candidateSemanticVersion}`;
   return (
     <>
-      <p>
-        <Link href={`/t/${tenantId}/i/${proposal.interfaceId}`}>Interface</Link>
-      </p>
-      <h1>
-        Migration plan: {proposal.baselineSemanticVersion} → {proposal.candidateSemanticVersion}
-      </h1>
-      <dl className="kv">
-        <dt>Change</dt>
-        <dd>
-          {label(proposal.compatibility)}, proposal {label(plan.proposalStatus)}
-        </dd>
-        <dt>Plan</dt>
-        <dd>
-          {plan.approvedAt
-            ? `Approved ${when(plan.approvedAt)}: ${plan.approvalReason ?? ''}`
-            : 'Not approved yet'}
-        </dd>
-      </dl>
-      <p className="hint">{proposal.coverageNote}</p>
-      <section className="section" aria-labelledby="plan-h">
-        <h2 id="plan-h">Consumers</h2>
-        {plan.items.length === 0 ? (
-          <p className="empty">No registered consumers.</p>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Consumer</th>
-                  <th scope="col">Team</th>
-                  <th scope="col">Repositories</th>
-                  <th scope="col">Migration task</th>
-                  <th scope="col">Required contract tests</th>
-                  <th scope="col">Status</th>
-                </tr>
-              </thead>
-              <tbody>
+      <nav aria-label="Breadcrumb" className="crumbs">
+        <Link href={`/t/${tenantId}/a/${proposal.applicationId}`}>
+          {iface.ok ? iface.data.applicationName : 'Application'}
+        </Link>{' '}
+        ›{' '}
+        <Link href={`/t/${tenantId}/i/${proposal.interfaceId}?tab=proposals`}>
+          {iface.ok ? iface.data.name : 'Interface'}
+        </Link>{' '}
+        › <span>{title}</span>
+      </nav>
+      <PageHead
+        title={title}
+        meta={
+          <StatusBadge
+            status={plan.proposalStatus}
+            text={`Proposal ${label(plan.proposalStatus).toLowerCase()}`}
+          />
+        }
+        lede={proposal.coverageNote}
+        readOnly={manage ? undefined : 'Read-only: owners and admins approve the plan.'}
+      />
+
+      {manage && open && !plan.approvedBy && (
+        <section
+          aria-labelledby="approve-h"
+          className="mb-5 grid gap-3 rounded-xl border border-l-[3px] border-l-warning p-4"
+        >
+          <div>
+            <h2 id="approve-h" className="m-0 text-sm font-semibold">
+              Approve the plan
+            </h2>
+            <p className="m-0 text-muted-foreground">
+              Someone other than the proposer approves. Migration tasks with nothing else open
+              become ready; the rest wait for their dependencies.
+            </p>
+          </div>
+          <div className="max-w-xl">
+            <ActionForm
+              id="approve-plan"
+              action={approvePlanAction.bind(null, tenantId, plan.proposalId, plan.version)}
+              submit="Approve plan"
+              pending="Approving…"
+              fields={[{ kind: 'textarea', name: 'reason', label: 'Reason', maxLength: 2000 }]}
+            />
+          </div>
+        </section>
+      )}
+
+      <div className="grid gap-5">
+        <Section id="facts-h" title="Details">
+          <dl className="kv px-4 py-3">
+            <dt>Change</dt>
+            <dd>
+              {label(proposal.compatibility)}, proposal {label(plan.proposalStatus)}
+            </dd>
+            <dt>Plan</dt>
+            <dd>
+              {plan.approvedAt
+                ? `Approved ${when(plan.approvedAt)}: ${plan.approvalReason ?? ''}`
+                : 'Not approved yet'}
+            </dd>
+          </dl>
+        </Section>
+        <Section id="plan-h" title="Consumers" count={plan.items.length}>
+          {plan.items.length === 0 ? (
+            <p className="m-0 px-4 py-5 text-muted-foreground">No registered consumers.</p>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-4">Consumer</TableHead>
+                  <TableHead>Team</TableHead>
+                  <TableHead>Repositories</TableHead>
+                  <TableHead>Migration task</TableHead>
+                  <TableHead>Required contract tests</TableHead>
+                  <TableHead className="pr-4">Status</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {plan.items.map((i) => (
-                  <tr key={`${i.consumerApplicationId}-${i.environment}`}>
-                    <td>
+                  <TableRow key={`${i.consumerApplicationId}-${i.environment}`}>
+                    <TableCell className="pl-4 font-semibold">
                       <Link href={`/t/${tenantId}/a/${i.consumerApplicationId}`}>
                         {i.consumerName}
                       </Link>{' '}
                       ({label(i.environment)})
-                    </td>
-                    <td>
+                    </TableCell>
+                    <TableCell>
                       <Link href={`/t/${tenantId}/p/${i.owningProjectId}`}>
                         {i.owningProjectName}
                       </Link>
-                    </td>
-                    <td>
+                    </TableCell>
+                    <TableCell className="whitespace-normal">
                       {i.repositories.length === 0
                         ? 'None registered'
                         : i.repositories.map((r) => r.sourceUri).join(', ')}
-                    </td>
-                    <td>
+                    </TableCell>
+                    <TableCell className="whitespace-normal">
                       {i.migrationTask ? (
                         <>
                           <Link href={`/t/${tenantId}/task/${i.migrationTask.id}`}>
@@ -94,7 +169,7 @@ export default async function MigrationPlanPage({
                           </Link>{' '}
                           ({label(i.migrationTask.state)})
                           {i.waitingOn.length > 0 && (
-                            <span className="hint">
+                            <span className="text-muted-foreground">
                               {' '}
                               — waiting on {i.waitingOn.map((w) => w.title).join(', ')}
                             </span>
@@ -103,32 +178,20 @@ export default async function MigrationPlanPage({
                       ) : (
                         'Not needed'
                       )}
-                    </td>
-                    <td>{i.requiredContractTests.join('; ') || 'None'}</td>
-                    <td>{label(i.status)}</td>
-                  </tr>
+                    </TableCell>
+                    <TableCell className="whitespace-normal">
+                      {i.requiredContractTests.join('; ') || 'None'}
+                    </TableCell>
+                    <TableCell className="pr-4">
+                      <StatusBadge status={i.status} text={label(i.status)} />
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-      {canManageCompanies(tenant.role) && open && !plan.approvedBy && (
-        <section className="section" aria-labelledby="approve-h">
-          <h2 id="approve-h">Approve the plan</h2>
-          <p className="hint">
-            Someone other than the proposer approves. Migration tasks with nothing else open become
-            ready; the rest wait for their dependencies.
-          </p>
-          <ActionForm
-            id="approve-plan"
-            action={approvePlanAction.bind(null, tenantId, plan.proposalId, plan.version)}
-            submit="Approve plan"
-            pending="Approving…"
-            fields={[{ kind: 'textarea', name: 'reason', label: 'Reason', maxLength: 2000 }]}
-          />
-        </section>
-      )}
+              </TableBody>
+            </Table>
+          )}
+        </Section>
+      </div>
     </>
   );
 }

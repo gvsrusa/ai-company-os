@@ -61,7 +61,7 @@ export async function createProductAction(
   );
   if (!r.ok) return fromProblem(r.problem, values(fd));
   revalidatePath(`/t/${tenantId}/c/${companyId}/portfolio`);
-  redirect(`/t/${tenantId}/c/${companyId}/portfolio#products`);
+  return { done: `Added product ${r.data.name}.` };
 }
 
 export async function createApplicationAction(

@@ -120,11 +120,13 @@ export function SelectField({
  * After a rejected submission, moves focus to the first field to fix (WCAG 3.3.1). Returns the
  * ref for the form; pass the form state so each new result is handled once.
  */
-export function useFocusInvalid(state: { fieldErrors?: Record<string, string> }) {
+export function useFocusInvalid(state: { error?: string; fieldErrors?: Record<string, string> }) {
   const ref = useRef<HTMLFormElement>(null);
   useEffect(() => {
     if (state.fieldErrors && Object.keys(state.fieldErrors).length > 0)
       ref.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+    // No field to point at (a conflict, a refusal): put focus on the message itself.
+    else if (state.error) ref.current?.querySelector<HTMLElement>('[role="alert"]')?.focus();
   }, [state]);
   return ref;
 }
@@ -169,7 +171,7 @@ export function Submit({
 
 export function FormError({ message }: { message?: string | undefined }) {
   return (
-    <div role="alert" aria-live="assertive">
+    <div role="alert" aria-live="assertive" tabIndex={-1} className="outline-none">
       {message ? <p className="notice error">{message}</p> : null}
     </div>
   );
