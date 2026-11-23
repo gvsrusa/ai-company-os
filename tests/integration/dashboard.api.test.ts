@@ -336,7 +336,13 @@ describe('project dashboard (WORK-001)', () => {
     ]);
     expect(d.recentRuns[1]).toMatchObject({ taskTitle: 'Schema', agentName: 'Devi' });
     expect(d.pendingReviews).toEqual([
-      expect.objectContaining({ kind: 'task', id: t.schema.id, reviewerUserId: ids.alice }),
+      // The creator rides along so clients never offer someone a review of their own work.
+      expect.objectContaining({
+        kind: 'task',
+        id: t.schema.id,
+        reviewerUserId: ids.alice,
+        createdBy: ids.dave,
+      }),
     ]);
   });
 });
@@ -375,12 +381,13 @@ describe('pending design reviews (WORK-001)', () => {
       const d = await dashboard();
       return {
         briefs: d.pendingReviews.filter((r) => r.kind === 'design_brief').map((r) => r.id),
+        creators: d.pendingReviews.filter((r) => r.kind === 'design_brief').map((r) => r.createdBy),
         count: d.counts.pendingReviews,
       };
     };
-    expect(await pending()).toEqual({ briefs: [], count: 1 });
+    expect(await pending()).toEqual({ briefs: [], creators: [], count: 1 });
     const ledger = await submit('Ledger');
-    expect(await pending()).toEqual({ briefs: [brief], count: 2 });
+    expect(await pending()).toEqual({ briefs: [brief], creators: [ids.dave], count: 2 });
     await alice
       .post(
         `/v1/design-briefs/${brief}/reviews`,
@@ -389,9 +396,9 @@ describe('pending design reviews (WORK-001)', () => {
       )
       .expect(201);
     // Every concept has a review: nothing waits.
-    expect(await pending()).toEqual({ briefs: [], count: 1 });
+    expect(await pending()).toEqual({ briefs: [], creators: [], count: 1 });
     await submit('Cards');
-    expect(await pending()).toEqual({ briefs: [brief], count: 2 });
+    expect(await pending()).toEqual({ briefs: [brief], creators: [ids.dave], count: 2 });
   });
 });
 

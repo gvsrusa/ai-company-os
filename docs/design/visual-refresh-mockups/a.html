@@ -1,0 +1,112 @@
+<!doctype html>
+<!-- MOCKUP — Visual refresh, Direction A "Tidy workbench" (docs/design/visual-refresh.md).
+     Not production code. Sample content is illustrative mockup copy, not product data. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Acme · AI Company OS (mockup A)</title>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="../../../apps/web/src/app/globals.css" />
+    <link rel="stylesheet" href="refresh.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <a href="#" class="brand">AI Company OS</a>
+      <span class="tenant">Alpha Labs (Owner)</span>
+      <div class="who">
+        <span>Alice Alpha</span>
+        <form><button type="button">Sign out</button></form>
+      </div>
+    </header>
+    <div class="a-shell">
+      <div class="a-menu"><span>Acme</span><span>Menu ▾</span></div>
+      <nav class="a-rail" aria-label="Workspace">
+        <ul>
+          <li>
+            <a href="#">Approvals <span class="vr-count due">2 waiting for you</span></a>
+          </li>
+          <li>
+            <a href="#">Operations <span class="vr-count">1 failed run</span></a>
+          </li>
+        </ul>
+        <p class="label">Companies</p>
+        <ul>
+          <li><a href="#" aria-current="page">Acme</a></li>
+          <li><a href="#">Payments Co</a></li>
+          <li><a href="#">All companies</a></li>
+        </ul>
+      </nav>
+      <main class="a-main">
+        <div class="vr-head">
+          <div>
+            <h1>Acme</h1>
+            <p class="vr-meta">
+              Active · <span class="version-badge">Version 4</span> · 3 projects
+            </p>
+          </div>
+          <a class="btn" href="#">New project</a>
+        </div>
+        <nav class="vr-groups" aria-label="Company sections">
+          <a href="#" aria-current="page">Overview</a>
+          <a href="#">Build</a>
+          <a href="#">Operate</a>
+          <a href="#">Settings</a>
+        </nav>
+
+        <section class="a-card">
+          <h2>Projects (3)</h2>
+          <ul class="vr-rows">
+            <li>
+              <a href="#">Billing API</a>
+              <span class="vr-meta vr-facts"
+                >5 open tasks · <span class="vr-blocked">2 blocked</span></span
+              >
+              <span><span class="tag">Active</span></span>
+              <span class="vr-meta vr-time">Updated 14 minutes ago</span>
+            </li>
+            <li>
+              <a href="#">Commerce</a>
+              <span class="vr-meta vr-facts">3 open tasks · 1 in review</span>
+              <span><span class="tag">Active</span></span>
+              <span class="vr-meta vr-time">Updated 2 hours ago</span>
+            </li>
+            <li>
+              <a href="#">Onboarding emails</a>
+              <span class="vr-meta vr-facts">No open tasks</span>
+              <span><span class="tag">Paused</span></span>
+              <span class="vr-meta vr-time">Updated 6 days ago</span>
+            </li>
+          </ul>
+        </section>
+
+        <section class="a-card">
+          <div class="vr-sec-head">
+            <h2>Objectives (2)</h2>
+            <a class="vr-link" href="#">New objective</a>
+          </div>
+          <ul class="vr-rows two">
+            <li>
+              <a href="#">Launch self-serve billing</a><span class="vr-meta">2 projects</span>
+            </li>
+            <li><a href="#">Cut refund handling time</a><span class="vr-meta">1 project</span></li>
+          </ul>
+        </section>
+
+        <section class="a-card">
+          <div class="vr-sec-head">
+            <h2>Departments (2)</h2>
+            <a class="vr-link" href="#">New department</a>
+          </div>
+          <ul class="vr-rows two">
+            <li><a href="#">Engineering</a><span class="vr-meta">2 projects</span></li>
+            <li><a href="#">Finance</a><span class="vr-meta">1 project</span></li>
+          </ul>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>

@@ -1,49 +1,27 @@
 import Link from 'next/link';
 
-/** Company-level navigation between the record, the portfolio and catalog search. */
-export function CompanyNav({
+/**
+ * Title of a company section page: the section is the h1 and the company is its breadcrumb
+ * (the sidebar marks the same section as the current page).
+ */
+export function SectionTitle({
   tenantId,
   companyId,
-  current,
+  companyName,
+  title,
 }: {
   tenantId: string;
   companyId: string;
-  current:
-    | 'record'
-    | 'portfolio'
-    | 'catalog'
-    | 'knowledge'
-    | 'agents'
-    | 'integrations'
-    | 'requests'
-    | 'design'
-    | 'incidents'
-    | 'workers'
-    | 'secrets'
-    | 'blueprints';
+  companyName: string;
+  title: string;
 }) {
-  const items = [
-    ['record', `/t/${tenantId}/c/${companyId}`, 'Company'],
-    ['portfolio', `/t/${tenantId}/c/${companyId}/portfolio`, 'Portfolio'],
-    ['catalog', `/t/${tenantId}/c/${companyId}/catalog`, 'Find an API'],
-    ['knowledge', `/t/${tenantId}/c/${companyId}/knowledge`, 'Knowledge'],
-    ['agents', `/t/${tenantId}/c/${companyId}/agents`, 'AI employees'],
-    ['integrations', `/t/${tenantId}/c/${companyId}/integrations`, 'Integrations'],
-    ['requests', `/t/${tenantId}/c/${companyId}/requests`, 'Cross-team requests'],
-    ['design', `/t/${tenantId}/c/${companyId}/design-systems`, 'Design systems'],
-    ['incidents', `/t/${tenantId}/c/${companyId}/incidents`, 'Incidents'],
-    ['workers', `/t/${tenantId}/c/${companyId}/worker-pools`, 'Worker pools'],
-    ['secrets', `/t/${tenantId}/c/${companyId}/secrets`, 'Secrets'],
-    ['blueprints', `/t/${tenantId}/c/${companyId}/blueprints`, 'Blueprints'],
-  ] as const;
   return (
-    <nav className="subnav" aria-label="Company sections">
-      {items.map(([key, href, label]) => (
-        <Link key={key} href={href} aria-current={current === key ? 'page' : undefined}>
-          {label}
-        </Link>
-      ))}
-    </nav>
+    <div className="page-intro">
+      <nav aria-label="Breadcrumb" className="crumbs">
+        <Link href={`/t/${tenantId}/c/${companyId}`}>{companyName}</Link>
+      </nav>
+      <h1>{title}</h1>
+    </div>
   );
 }
 

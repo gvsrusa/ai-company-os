@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Project workspace — visual review contact sheet</title>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;700&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      body {
+        margin: 0;
+        padding: 32px;
+        background: #edf0f3;
+        color: #17212f;
+        font-family: 'Atkinson Hyperlegible Next', system-ui, sans-serif;
+      }
+      h1 {
+        margin: 0 0 4px;
+        font-size: 26px;
+      }
+      .sub {
+        margin: 0 0 24px;
+        color: #566375;
+      }
+      h2 {
+        font-size: 17px;
+        margin: 28px 0 10px;
+        border-bottom: 1px solid #c7cfd9;
+        padding-bottom: 6px;
+      }
+      .row {
+        display: flex;
+        gap: 20px;
+        align-items: flex-start;
+        flex-wrap: wrap;
+      }
+      figure {
+        margin: 0;
+      }
+      .frame {
+        overflow: hidden;
+        border: 1px solid #c7cfd9;
+        border-radius: 6px;
+        background: #fff;
+      }
+      img {
+        display: block;
+        width: 100%;
+        height: auto;
+      }
+      figcaption {
+        font-size: 13px;
+        color: #566375;
+        margin-top: 6px;
+        max-width: 100%;
+      }
+      .d .frame {
+        width: 560px;
+        max-height: 520px;
+      }
+      .d figcaption {
+        width: 560px;
+      }
+      .t .frame {
+        width: 300px;
+        max-height: 520px;
+      }
+      .t figcaption {
+        width: 300px;
+      }
+      .m .frame {
+        width: 200px;
+        max-height: 433px;
+      }
+      .m figcaption {
+        width: 200px;
+      }
+      .z .frame {
+        width: 300px;
+        max-height: 520px;
+      }
+      .z figcaption {
+        width: 300px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Project workspace · Direction A “Attention first” — visual review</h1>
+    <p class="sub">
+      Mockups (not production). Real globals.css tokens + proposed mockup.css. Status: DRAFT —
+      awaiting founder visual approval. Revised 2026-11-21: header “New task” hidden on empty
+      projects; compact mobile attention; Failed/Blocked emphasis.
+    </p>
+
+    <h2>Desktop 1440 · Tablet 1024 / 768</h2>
+    <div class="row">
+      <figure class="d">
+        <div class="frame"><img src="a-populated-1440.png" alt="" /></div>
+        <figcaption>1440 populated — attention, active tasks, grouped details</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="g-populated-1024.png" alt="" /></div>
+        <figcaption>1024 — rail still visible (collapses below 1024)</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="b-populated-768.png" alt="" /></div>
+        <figcaption>768 — rail collapsed into “Menu” row</figcaption>
+      </figure>
+    </div>
+
+    <h2>Mobile 375</h2>
+    <div class="row">
+      <figure class="m">
+        <div class="frame"><img src="c-populated-375.png" alt="" /></div>
+        <figcaption>Populated — New task 352 px; Active tasks heading 758 px</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="c-menu-open-keyboard-375.png" alt="" /></div>
+        <figcaption>
+          Menu opened by keyboard (Enter); focus ring visible; Acme marked current
+        </figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="e-validation-error-375.png" alt="" /></div>
+        <figcaption>Validation error in plain language</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="c-populated-375-more-open.png" alt="" /></div>
+        <figcaption>Attention “Show 1 more” opened</figcaption>
+      </figure>
+    </div>
+
+    <h2>
+      Empty project — header “New task” hidden; the open “Create the first task” form is the primary
+      action
+    </h2>
+    <p class="sub" style="margin: 0 0 10px">
+      Populated projects keep the header button (see above). Title field in first viewport at every
+      width: 1440 → 437 px · 1024 → 427 · 768 → 460 · 375 → 501.
+    </p>
+    <div class="row">
+      <figure class="d">
+        <div class="frame"><img src="a-empty-1440.png" alt="" /></div>
+        <figcaption>1440 light</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="g-empty-1024.png" alt="" /></div>
+        <figcaption>1024 light — rail visible</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="b-empty-768.png" alt="" /></div>
+        <figcaption>768 light — Menu row</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="c-empty-375-full.png" alt="" /></div>
+        <figcaption>375 light (full page)</figcaption>
+      </figure>
+    </div>
+    <div class="row" style="margin-top: 20px">
+      <figure class="d">
+        <div class="frame"><img src="f-dark-empty-1440.png" alt="" /></div>
+        <figcaption>1440 dark</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="f-dark-empty-1024.png" alt="" /></div>
+        <figcaption>1024 dark</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="f-dark-empty-768.png" alt="" /></div>
+        <figcaption>768 dark</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="f-dark-empty-375.png" alt="" /></div>
+        <figcaption>375 dark</figcaption>
+      </figure>
+    </div>
+
+    <h2>Read-only (Auditor)</h2>
+    <div class="row">
+      <figure class="d">
+        <div class="frame"><img src="d-readonly-auditor-1440.png" alt="" /></div>
+        <figcaption>1440 — no New task, no attention, explanatory note</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="d-readonly-auditor-375.png" alt="" /></div>
+        <figcaption>375 read-only</figcaption>
+      </figure>
+    </div>
+
+    <h2>Dark mode</h2>
+    <div class="row">
+      <figure class="d">
+        <div class="frame"><img src="f-dark-populated-1440.png" alt="" /></div>
+        <figcaption>1440 dark populated</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="f-dark-menu-open-768.png" alt="" /></div>
+        <figcaption>768 dark, menu open by keyboard</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="f-dark-populated-375.png" alt="" /></div>
+        <figcaption>375 dark populated</figcaption>
+      </figure>
+    </div>
+
+    <h2>200% browser zoom (1440×900 window → 720×450 CSS px) · keyboard</h2>
+    <div class="row">
+      <figure class="z">
+        <div class="frame"><img src="h-zoom200-populated.png" alt="" /></div>
+        <figcaption>Populated at 200% — no horizontal scroll</figcaption>
+      </figure>
+      <figure class="z">
+        <div class="frame"><img src="h-zoom200-empty.png" alt="" /></div>
+        <figcaption>Empty at 200%</figcaption>
+      </figure>
+      <figure class="d">
+        <div class="frame"><img src="i-new-task-opened-1440.png" alt="" /></div>
+        <figcaption>New task opened from the header (keyboard Enter)</figcaption>
+      </figure>
+    </div>
+  </body>
+</html>

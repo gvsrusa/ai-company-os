@@ -1,0 +1,159 @@
+<!doctype html>
+<!-- MOCKUP — Visual refresh, Direction B "Sidebar workspace" (docs/design/visual-refresh.md).
+     Not production code. Sample content is illustrative mockup copy, not product data. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Acme · AI Company OS (mockup B)</title>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="../../../apps/web/src/app/globals.css" />
+    <link rel="stylesheet" href="refresh.css" />
+  </head>
+  <body>
+    <div class="b-shell">
+      <div class="b-menu"><span>Alpha Labs › Acme</span><span>Menu ▾</span></div>
+      <div class="b-side">
+        <a class="b-org" href="#">Alpha Labs <small>Owner ▾</small></a>
+        <nav aria-label="Workspace">
+          <ul>
+            <li><a href="#">Home</a></li>
+            <li>
+              <a href="#">Approvals <span class="vr-count due">2 waiting</span></a>
+            </li>
+            <li>
+              <a href="#">Operations <span class="vr-count">1 failed run</span></a>
+            </li>
+          </ul>
+        </nav>
+        <nav aria-label="Companies">
+          <p class="label">Companies</p>
+          <ul>
+            <li>
+              <a href="#" aria-current="location">Acme</a>
+              <ul class="b-tree">
+                <li><a href="#" aria-current="page">Overview</a></li>
+                <li>
+                  <a href="#">Projects <span class="vr-count">3</span></a>
+                </li>
+                <li><a href="#">AI employees</a></li>
+                <li><a href="#">Knowledge</a></li>
+                <li><a href="#">Cross-team requests</a></li>
+                <li><a href="#">Incidents</a></li>
+                <li><a href="#">More sections ▸</a></li>
+              </ul>
+            </li>
+            <li><a href="#">Payments Co</a></li>
+            <li><a href="#">All companies</a></li>
+          </ul>
+        </nav>
+        <div class="b-user">
+          <span>Alice Alpha</span>
+          <button type="button">Sign out</button>
+        </div>
+      </div>
+
+      <main class="b-main">
+        <div class="b-inner">
+          <div>
+            <p class="b-crumbs">Alpha Labs › Companies</p>
+            <div class="vr-head">
+              <div>
+                <h1>Acme</h1>
+                <p class="vr-meta">
+                  Active · <span class="version-badge">Version 4</span> · 3 projects
+                </p>
+              </div>
+              <a class="btn" href="#">New project</a>
+            </div>
+          </div>
+
+          <section class="vr-att" aria-labelledby="att">
+            <h2 id="att">Needs your attention (3)</h2>
+            <ul>
+              <li>
+                <span
+                  ><strong>Approval</strong> · Merge pull request for “Export orders as CSV”
+                  <span class="vr-meta">· Billing API · waiting 40 minutes</span></span
+                >
+                <a class="vr-link" href="#">Open approval</a>
+              </li>
+              <li>
+                <span
+                  ><strong>Approval</strong> · Grant Stripe test key to Billing agent
+                  <span class="vr-meta">· Billing API · waiting 2 hours</span></span
+                >
+                <a class="vr-link" href="#">Open approval</a>
+              </li>
+              <li>
+                <span
+                  ><strong>Failed run</strong> · Draft the overdue-invoice reminder text
+                  <span class="vr-meta">· Commerce · failed 1 hour ago</span></span
+                >
+                <a class="vr-link" href="#">Open task</a>
+              </li>
+            </ul>
+          </section>
+
+          <section>
+            <div class="vr-sec-head">
+              <h2>Projects (3)</h2>
+            </div>
+            <ul class="vr-rows">
+              <li>
+                <a href="#">Billing API</a>
+                <span class="vr-meta vr-facts"
+                  >5 open tasks · <span class="vr-blocked">2 blocked</span></span
+                >
+                <span><span class="tag">Active</span></span>
+                <span class="vr-meta vr-time">Updated 14 minutes ago</span>
+              </li>
+              <li>
+                <a href="#">Commerce</a>
+                <span class="vr-meta vr-facts">3 open tasks · 1 in review</span>
+                <span><span class="tag">Active</span></span>
+                <span class="vr-meta vr-time">Updated 2 hours ago</span>
+              </li>
+              <li>
+                <a href="#">Onboarding emails</a>
+                <span class="vr-meta vr-facts">No open tasks</span>
+                <span><span class="tag">Paused</span></span>
+                <span class="vr-meta vr-time">Updated 6 days ago</span>
+              </li>
+            </ul>
+          </section>
+
+          <div class="b-cols">
+            <section>
+              <div class="vr-sec-head">
+                <h2>Objectives (2)</h2>
+                <a class="vr-link" href="#">New objective</a>
+              </div>
+              <ul class="vr-rows two">
+                <li>
+                  <a href="#">Launch self-serve billing</a><span class="vr-meta">2 projects</span>
+                </li>
+                <li>
+                  <a href="#">Cut refund handling time</a><span class="vr-meta">1 project</span>
+                </li>
+              </ul>
+            </section>
+            <section>
+              <div class="vr-sec-head">
+                <h2>Departments (2)</h2>
+                <a class="vr-link" href="#">New department</a>
+              </div>
+              <ul class="vr-rows two">
+                <li><a href="#">Engineering</a><span class="vr-meta">2 projects</span></li>
+                <li><a href="#">Finance</a><span class="vr-meta">1 project</span></li>
+              </ul>
+            </section>
+          </div>
+        </div>
+      </main>
+    </div>
+  </body>
+</html>

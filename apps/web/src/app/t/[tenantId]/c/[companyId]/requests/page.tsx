@@ -15,10 +15,10 @@ import type { Metadata } from 'next';
 export const metadata: Metadata = { title: 'Capability requests' };
 
 const label = (s: string) => cap(s.replace(/_/g, ' '));
-import { CompanyNav } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import { createCapabilityAction } from '@/app/reuse-actions';
 import { proposeReuseAction } from '@/app/portfolio-actions';
+import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
 
@@ -47,8 +47,12 @@ export default async function Requests({
   const appOptions = apps.items.map((a) => ({ value: a.id, label: a.name }));
   return (
     <>
-      <h1>{company.name}</h1>
-      <CompanyNav tenantId={tenantId} companyId={companyId} current="requests" />
+      <SectionTitle
+        tenantId={tenantId}
+        companyId={companyId}
+        companyName={company.name}
+        title="Cross-team requests"
+      />
       <p className="hint">
         When your team needs something another team’s application does not offer, ask the owning
         team here. They decide and build it in their own repository; your blocked work resumes when

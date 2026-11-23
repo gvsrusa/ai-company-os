@@ -334,6 +334,8 @@ export const ProjectDashboard = z
           title: z.string(),
           /** The named reviewer; null means any member with the review permission. */
           reviewerUserId: Uuid.nullable(),
+          /** Who created the work under review (task or brief); never offered its review. */
+          createdBy: Uuid,
           since: Timestamp,
         })
         .strict(),

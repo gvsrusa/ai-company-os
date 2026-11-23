@@ -2,10 +2,10 @@ import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import { ApplicationPage, Company, ProductPage, ProjectPage } from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
-import { CompanyNav } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import { SLUG_HELP, SLUG_PATTERN } from '@/components/fields';
 import { createApplicationAction, createProductAction } from '@/app/catalog-actions';
+import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -42,8 +42,12 @@ export default async function Portfolio({
   const write = canCreateProjects(tenant.role);
   return (
     <>
-      <h1>{company.name}</h1>
-      <CompanyNav tenantId={tenantId} companyId={companyId} current="portfolio" />
+      <SectionTitle
+        tenantId={tenantId}
+        companyId={companyId}
+        companyName={company.name}
+        title="Portfolio"
+      />
       <p className="hint">
         The products this company runs and the applications that make them up. Each application is
         owned by one project.

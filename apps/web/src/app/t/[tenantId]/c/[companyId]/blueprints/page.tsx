@@ -10,7 +10,7 @@ import {
 } from '@aicos/contracts';
 import type { z } from 'zod';
 import { when } from '@/components/chrome';
-import { CompanyNav, shortDigest } from '@/components/catalog-bits';
+import { shortDigest, SectionTitle } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import {
   applyBlueprintAction,
@@ -92,8 +92,12 @@ export default async function Blueprints({
       : null;
   return (
     <>
-      <h1>{company.name}</h1>
-      <CompanyNav tenantId={tenantId} companyId={companyId} current="blueprints" />
+      <SectionTitle
+        tenantId={tenantId}
+        companyId={companyId}
+        companyName={company.name}
+        title="Blueprints"
+      />
       <p className="hint">
         A blueprint captures a company’s departments, AI employee roles, execution and approval
         policies and project templates, never secrets, worker pools, endpoint credentials or

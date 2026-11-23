@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Project workspace — implemented</title>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;700&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      body {
+        margin: 0;
+        padding: 32px;
+        background: #edf0f3;
+        color: #17212f;
+        font-family: 'Atkinson Hyperlegible Next', system-ui, sans-serif;
+      }
+      h1 {
+        margin: 0 0 4px;
+        font-size: 26px;
+      }
+      .sub {
+        margin: 0 0 20px;
+        color: #566375;
+      }
+      h2 {
+        font-size: 17px;
+        margin: 28px 0 10px;
+        border-bottom: 1px solid #c7cfd9;
+        padding-bottom: 6px;
+      }
+      .row {
+        display: flex;
+        gap: 20px;
+        align-items: flex-start;
+        flex-wrap: wrap;
+      }
+      figure {
+        margin: 0;
+      }
+      .frame {
+        overflow: hidden;
+        border: 1px solid #c7cfd9;
+        border-radius: 6px;
+        background: #fff;
+      }
+      img {
+        display: block;
+        width: 100%;
+        height: auto;
+      }
+      figcaption {
+        font-size: 13px;
+        color: #566375;
+        margin-top: 6px;
+      }
+      .d .frame,
+      .d figcaption {
+        width: 520px;
+      }
+      .d .frame {
+        max-height: 560px;
+      }
+      .t .frame,
+      .t figcaption {
+        width: 300px;
+      }
+      .t .frame {
+        max-height: 560px;
+      }
+      .m .frame,
+      .m figcaption {
+        width: 200px;
+      }
+      .m .frame {
+        max-height: 433px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Project workspace · implemented (Direction A)</h1>
+    <p class="sub">
+      Real app, production build, real records (no mock data). Chromium. 2026-11-21.
+    </p>
+    <h2>Before (pre-change, from the audit)</h2>
+    <div class="row">
+      <figure class="t">
+        <div class="frame"><img src="../audit-2026-11-21/05-project-desktop.png" alt="" /></div>
+        <figcaption>Before · 1440 — 14 equal cards; New task at the bottom</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="../audit-2026-11-21/06-project-375.png" alt="" /></div>
+        <figcaption>Before · 375 — first screen</figcaption>
+      </figure>
+    </div>
+    <h2>Populated project · light</h2>
+    <div class="row">
+      <figure class="d">
+        <div class="frame"><img src="populated-1440-light.png" alt="" /></div>
+        <figcaption>1440</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="populated-1024-light.png" alt="" /></div>
+        <figcaption>1024 — rail visible</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="populated-768-light.png" alt="" /></div>
+        <figcaption>768 — Menu row</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="populated-375-light.png" alt="" /></div>
+        <figcaption>375 — New task 273 px, Active tasks 655 px</figcaption>
+      </figure>
+    </div>
+    <h2>Populated project · dark</h2>
+    <div class="row">
+      <figure class="d">
+        <div class="frame"><img src="populated-1440-dark.png" alt="" /></div>
+        <figcaption>1440</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="populated-1024-dark.png" alt="" /></div>
+        <figcaption>1024</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="populated-768-dark.png" alt="" /></div>
+        <figcaption>768</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="populated-375-dark.png" alt="" /></div>
+        <figcaption>375</figcaption>
+      </figure>
+    </div>
+    <h2>Empty project (can create) · light / dark</h2>
+    <div class="row">
+      <figure class="d">
+        <div class="frame"><img src="empty-1440-light.png" alt="" /></div>
+        <figcaption>1440 light — no header button; form open</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="empty-768-dark.png" alt="" /></div>
+        <figcaption>768 dark</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="empty-375-light-full.png" alt="" /></div>
+        <figcaption>375 light (full)</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="empty-375-dark.png" alt="" /></div>
+        <figcaption>375 dark</figcaption>
+      </figure>
+    </div>
+    <h2>Read-only (Auditor)</h2>
+    <div class="row">
+      <figure class="d">
+        <div class="frame"><img src="readonly-1440-light.png" alt="" /></div>
+        <figcaption>1440 light</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="readonly-768-light.png" alt="" /></div>
+        <figcaption>768 light</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="readonly-375-light.png" alt="" /></div>
+        <figcaption>375 light</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="readonly-375-dark.png" alt="" /></div>
+        <figcaption>375 dark</figcaption>
+      </figure>
+    </div>
+    <h2>Shell on a short page (auditor P2 fixed)</h2>
+    <div class="row">
+      <figure class="m">
+        <div class="frame"><img src="approvals-375-fixed.png" alt="" /></div>
+        <figcaption>Approvals 375 — rail row 45 px</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="approvals-768-fixed.png" alt="" /></div>
+        <figcaption>Approvals 768 — no blank band</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="auditor-approvals-768-gap-light.png" alt="" /></div>
+        <figcaption>Before the fix (auditor capture)</figcaption>
+      </figure>
+    </div>
+    <h2>Keyboard · collapsed menu · Show more · validation</h2>
+    <div class="row">
+      <figure class="m">
+        <div class="frame"><img src="keyboard-menu-open-375.png" alt="" /></div>
+        <figcaption>375 Menu opened with Enter</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="keyboard-menu-open-768.png" alt="" /></div>
+        <figcaption>768 Menu opened with Enter</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="keyboard-show-more-focus-375.png" alt="" /></div>
+        <figcaption>Show 1 more focused</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="keyboard-show-more-open-375.png" alt="" /></div>
+        <figcaption>Show more opened — focus moves to the revealed row</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="validation-error-375.png" alt="" /></div>
+        <figcaption>Empty submit: “Enter a title.”, focus on Title</figcaption>
+      </figure>
+    </div>
+    <h2>Forced colours · 200% zoom · New task</h2>
+    <div class="row">
+      <figure class="d">
+        <div class="frame"><img src="forced-colors-1440.png" alt="" /></div>
+        <figcaption>Forced colours 1440</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="forced-colors-375.png" alt="" /></div>
+        <figcaption>Forced colours 375</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="zoom200-populated.png" alt="" /></div>
+        <figcaption>200% zoom (720×450 CSS px, DPR 2)</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="zoom200-empty.png" alt="" /></div>
+        <figcaption>200% zoom, empty</figcaption>
+      </figure>
+      <figure class="d">
+        <div class="frame"><img src="new-task-opened-1440.png" alt="" /></div>
+        <figcaption>New task revealed by keyboard</figcaption>
+      </figure>
+    </div>
+    <h2>Real agent runs (Ollama qwen3:4b) · creator never offered a self-review</h2>
+    <div class="row">
+      <figure class="d">
+        <div class="frame"><img src="real-runs-alice-1440-light.png" alt="" /></div>
+        <figcaption>Alice: Dave's task to review + failed run; not her own tasks</figcaption>
+      </figure>
+      <figure class="d">
+        <div class="frame"><img src="real-runs-dave-1440-light.png" alt="" /></div>
+        <figcaption>Dave: named review + Alice's task; not his own</figcaption>
+      </figure>
+      <figure class="m">
+        <div class="frame"><img src="real-runs-alice-375-light.png" alt="" /></div>
+        <figcaption>Alice 375</figcaption>
+      </figure>
+      <figure class="d">
+        <div class="frame"><img src="real-runs-alice-1440-dark.png" alt="" /></div>
+        <figcaption>Alice 1440 dark</figcaption>
+      </figure>
+    </div>
+    <h2>Real browser zoom 200% (tab zoom 2.0, 1440 × 900 window)</h2>
+    <div class="row">
+      <figure class="t">
+        <div class="frame"><img src="real-zoom200-populated.png" alt="" /></div>
+        <figcaption>Populated</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="real-zoom200-empty.png" alt="" /></div>
+        <figcaption>Empty</figcaption>
+      </figure>
+      <figure class="t">
+        <div class="frame"><img src="real-zoom200-real-runs.png" alt="" /></div>
+        <figcaption>Real runs</figcaption>
+      </figure>
+    </div>
+  </body>
+</html>

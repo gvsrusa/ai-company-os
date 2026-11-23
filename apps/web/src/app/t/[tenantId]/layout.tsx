@@ -1,11 +1,11 @@
-import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { CompanyPage } from '@aicos/contracts';
-import { TopBar, label } from '@/components/chrome';
-import { RailLinks } from '@/components/rail';
+import { ApprovalList, CompanyPage } from '@aicos/contracts';
+import { label } from '@/components/chrome';
+import { RailNav, RailProvider } from '@/components/rail';
 import { api } from '@/server/api';
 import { loadTenant, must, sessionName } from '@/server/data';
 
+/** Signed-in shell: sidebar + content (docs/design/visual-refresh.md). No top bar. */
 export default async function TenantLayout({
   children,
   params,
@@ -14,44 +14,30 @@ export default async function TenantLayout({
   params: Promise<{ tenantId: string }>;
 }) {
   const { tenantId } = await params;
-  const [tenant, name, companies] = await Promise.all([
+  const t = encodeURIComponent(tenantId);
+  const [tenant, name, companies, approvals] = await Promise.all([
     loadTenant(tenantId),
     sessionName(),
-    api(CompanyPage, `/v1/tenants/${encodeURIComponent(tenantId)}/companies?limit=50`).then(must),
+    api(CompanyPage, `/v1/tenants/${t}/companies?limit=50`).then(must),
+    api(ApprovalList, `/v1/tenants/${t}/approvals`, { tenantId }).then(must),
   ]);
   return (
-    <>
-      <TopBar userName={name} tenantName={tenant.name} role={label(tenant.role)} />
+    <RailProvider>
       <div className="workbench">
         <div className="rail">
-          <nav aria-label="Workspace">
-            <h2>
-              <Link href={`/t/${tenantId}/approvals`}>Approvals</Link>
-            </h2>
-            <h2>
-              <Link href={`/t/${tenantId}/operations`}>Operations</Link>
-            </h2>
-          </nav>
-          <nav aria-label="Companies">
-            <h2>
-              <Link href={`/t/${tenantId}`}>Companies</Link>
-            </h2>
-            {companies.items.length === 0 ? (
-              <p className="empty">None yet.</p>
-            ) : (
-              <RailLinks tenantId={tenantId} companies={companies.items} />
-            )}
-            {companies.nextCursor && (
-              <p className="more">
-                <Link href={`/t/${tenantId}`}>All companies</Link>
-              </p>
-            )}
-          </nav>
+          <RailNav
+            tenantId={tenantId}
+            tenantName={tenant.name}
+            role={label(tenant.role)}
+            userName={name}
+            waiting={approvals.items.filter((a) => a.canDecide).length}
+            companies={companies.items}
+          />
         </div>
         <main id="main" className="main">
-          {children}
+          <div className="main-inner">{children}</div>
         </main>
       </div>
-    </>
+    </RailProvider>
   );
 }

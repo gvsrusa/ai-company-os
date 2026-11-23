@@ -112,33 +112,54 @@ a {
   background: transparent;
 }
 
-/* Workbench */
+/* Workbench (docs/design/visual-refresh.md, Direction B): sidebar + one content surface, no
+   top bar. */
 .workbench {
   display: grid;
   /* minmax(0, …): long digests, ids and URLs must not widen the page past the viewport
      (WCAG 1.4.10 reflow; docs/design/a11y-audit.md R1). */
-  grid-template-columns: minmax(13rem, 17rem) minmax(0, 1fr);
+  grid-template-columns: 16rem minmax(0, 1fr);
   gap: 0;
-  min-height: calc(100vh - 3.25rem);
+  min-height: 100vh;
 }
 .rail {
   border-right: 1px solid var(--line);
-  padding: 1.25rem 1rem;
+  padding: 0.75rem 0.6rem;
+  font-size: 0.95rem;
 }
-.rail h2 {
-  font-size: 1rem;
-  margin: 0 0 0.5rem;
-  color: var(--slate);
-  font-weight: 600;
+.main {
+  background: var(--paper);
+  padding: 1.5rem clamp(1rem, 3vw, 2.5rem) 3rem;
+  min-width: 0;
+  /* Unbreakable tokens (sha256 digests, revisions, URLs) wrap instead of overflowing. */
+  overflow-wrap: anywhere;
 }
-.rail ul {
+.main-inner {
+  max-width: 62rem;
+}
+
+/* Rail (docs/design/project-workspace.md §5): plain 44 px rows; the active item is marked for
+   both the current page (aria-current=page) and its parent (aria-current=location). */
+.rail-list {
   list-style: none;
   margin: 0;
   padding: 0;
 }
+.rail-label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--slate);
+  margin: 0.9rem 0 0.15rem 0.6rem;
+}
 .rail li a {
-  display: block;
-  padding: 0.4rem 0.6rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  /* 36 px with a mouse; 44 px on touch screens and in the collapsed menu (below). */
+  min-height: 2.25rem;
+  padding: 0.2rem 0.6rem;
   border-radius: var(--radius-control);
   color: var(--ink);
   text-decoration: none;
@@ -146,42 +167,109 @@ a {
 .rail li a:hover {
   background: var(--paper);
 }
+.rail li a[aria-current] {
+  background: var(--teal-wash);
+  font-weight: 700;
+}
 .rail li a[aria-current='page'] {
-  background: var(--paper);
   box-shadow: inset 3px 0 0 var(--teal);
-  font-weight: 600;
 }
-.rail .more {
-  margin-top: 0.5rem;
-  font-size: 0.875rem;
+.rail .here {
+  margin-left: auto;
+  padding-left: 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 400;
+  color: var(--slate);
+  text-align: right;
 }
-.rail .new {
-  margin-top: 1rem;
-  display: inline-block;
-  font-weight: 600;
+.rail-empty {
+  padding: 0.4rem 0.6rem;
 }
-.main {
-  padding: clamp(1rem, 3vw, 2.5rem);
-  max-width: 56rem;
-  width: 100%;
-  min-width: 0;
-  /* Unbreakable tokens (sha256 digests, revisions, URLs) wrap instead of overflowing. */
-  overflow-wrap: anywhere;
+/* ≥ 1024 px the rail is always open and has no toggle (MediaDetails sets `open`; this keeps the
+   content visible before hydration in browsers that support ::details-content). */
+.rail-toggle > summary {
+  display: none;
 }
-@media (max-width: 760px) {
+@media (min-width: 1024px) {
+  .rail-toggle::details-content {
+    content-visibility: visible;
+    display: contents;
+  }
+}
+@media (max-width: 1023px) {
   .workbench {
     grid-template-columns: minmax(0, 1fr);
+    /* The rail row hugs its one-line toggle; main takes the remaining height. */
+    grid-template-rows: auto 1fr;
   }
   .rail {
     border-right: 0;
     border-bottom: 1px solid var(--line);
+    padding: 0 clamp(1rem, 3vw, 2.5rem);
+  }
+  .rail-toggle > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    min-height: 2.75rem;
+    cursor: pointer;
+  }
+  .rail-toggle > summary::-webkit-details-marker {
+    display: none;
+  }
+  .rail-toggle .where {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  .rail-toggle .menu-label {
+    color: var(--teal);
+    font-weight: 600;
+  }
+  .rail-toggle .menu-label::after {
+    content: ' ▾' / '';
+  }
+  .rail-toggle[open] .menu-label::after {
+    content: ' ▴' / '';
+  }
+  .rail-body {
+    padding-bottom: 0.5rem;
+  }
+}
+/* Phones: the top bar stays one row. */
+@media (max-width: 760px) {
+  .topbar {
+    flex-wrap: nowrap;
+  }
+  .topbar .tenant {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .topbar .who,
+  .topbar .brand {
+    flex: none;
+    white-space: nowrap;
+  }
+  .topbar .who > span {
+    display: none;
   }
 }
 
-/* Record header with the version stamp — the one bold element */
+/* Record header */
+.crumbs {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+  color: var(--slate);
+}
 .record-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 1rem;
   margin-bottom: 1.5rem;
@@ -196,27 +284,54 @@ a {
   margin: 0;
   font-size: 0.95rem;
 }
-.stamp {
-  flex: none;
-  display: grid;
-  place-items: center;
-  text-align: center;
-  width: 4.25rem;
-  height: 4.25rem;
-  border-radius: 50%;
-  border: 2px solid var(--teal);
-  color: var(--teal);
-  box-shadow:
-    inset 0 0 0 4px var(--paper),
-    inset 0 0 0 5px var(--teal);
-  font-weight: 700;
-  line-height: 1.05;
-  transform: rotate(-8deg);
+.record-head .lede {
+  margin: 0.5rem 0 0;
+  max-width: 60ch;
+  white-space: pre-wrap;
 }
-.stamp small {
-  display: block;
-  font-weight: 400;
-  font-size: 0.7rem;
+.version-badge {
+  display: inline-block;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  padding: 0 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--slate);
+  white-space: nowrap;
+}
+.head-actions {
+  flex: none;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  font-weight: 600;
+  border-radius: var(--radius-control);
+  padding: 0.5rem 1.25rem;
+  border: 1px solid var(--teal);
+  background: var(--teal);
+  color: var(--teal-ink);
+  text-decoration: none;
+}
+.btn.secondary {
+  background: transparent;
+  color: var(--teal);
+  padding: 0.5rem 1rem;
+}
+.readonly-note {
+  color: var(--slate);
+  font-size: 0.9rem;
+  max-width: 18rem;
+  margin: 0;
+}
+@media (max-width: 760px) {
+  .record-head {
+    flex-wrap: wrap;
+  }
+  .head-actions {
+    width: 100%;
+  }
 }
 
 /* Sections and surfaces */
@@ -729,4 +844,592 @@ ul.tree li {
 ul.tree ul {
   border-left: 1px solid var(--line);
   margin-left: 0.35rem;
+}
+
+/* Project workspace (docs/design/project-workspace.md, Direction A) */
+.composer {
+  border-color: var(--teal);
+}
+/* Projects with tasks: the composer shows only when "New task" targets it (no JS). */
+.composer.on-demand:not(:target) {
+  display: none;
+}
+.composer .cancel {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  margin-top: 0.5rem;
+}
+
+.attention {
+  border-left: 4px solid var(--alert);
+}
+.attention h2 {
+  margin-bottom: 0.25rem;
+}
+.att-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.att-list li {
+  border-top: 1px solid var(--line);
+}
+.attention > .att-list > li:first-child {
+  border-top: 0;
+}
+.att-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 0;
+  color: var(--ink);
+  text-decoration: none;
+}
+.att-row:hover .kind-label,
+.att-row:focus-visible .kind-label {
+  text-decoration: underline;
+}
+.attention .what {
+  flex: 1 1 22rem;
+  min-width: 0;
+}
+.attention .kind-label {
+  font-weight: 700;
+}
+.attention .facts {
+  display: block;
+  color: var(--slate);
+  font-size: 0.95rem;
+}
+.att-more > summary {
+  display: none; /* ≥ 761 px: every item is shown */
+}
+@media (min-width: 761px) {
+  .att-more::details-content {
+    content-visibility: visible;
+    display: contents;
+  }
+}
+@media (max-width: 760px) {
+  .attention {
+    padding: 1rem;
+  }
+  .att-row {
+    display: block;
+    padding: 0.6rem 0;
+  }
+  .attention .facts {
+    display: inline;
+    font-size: 0.9rem;
+  }
+  .attention .facts::before {
+    content: '\A';
+    white-space: pre;
+  }
+  /* The action becomes the row's trailing link text instead of a separate button. */
+  .att-action.btn {
+    display: inline;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    font-size: 0.9rem;
+    margin-left: 0.35rem;
+    white-space: nowrap;
+  }
+  .att-action.btn::after {
+    content: ' ›' / '';
+  }
+  .att-more > summary {
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
+    border-top: 1px solid var(--line);
+    color: var(--teal);
+    font-weight: 600;
+    cursor: pointer;
+    list-style: none;
+  }
+  .att-more > summary::-webkit-details-marker {
+    display: none;
+  }
+  .att-more[open] > summary {
+    display: none;
+  }
+}
+
+.task-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.task-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.15rem 1rem;
+  padding: 0.7rem 0;
+  border-top: 1px solid var(--line);
+}
+.task-list li:first-child {
+  border-top: 0;
+}
+.task-list .tag {
+  align-self: start;
+  justify-self: end;
+  white-space: nowrap;
+}
+.task-list .meta {
+  grid-column: 1 / -1;
+  color: var(--slate);
+  font-size: 0.9rem;
+}
+/* Failed and blocked: sorted first, a left rule, a filled tag and an ink reason with a bold lead. */
+.task-list li.needs-action {
+  box-shadow: inset 3px 0 0 var(--alert);
+  padding-left: 0.85rem;
+}
+.task-list li.needs-action .meta {
+  color: var(--ink);
+}
+.task-list li.needs-action .meta strong,
+.alert-text {
+  color: var(--alert);
+}
+.tag.state-failed,
+.tag.state-blocked {
+  background: var(--alert-wash);
+  font-weight: 700;
+}
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem 1rem;
+}
+.section-head h2 {
+  margin-bottom: 0.25rem;
+}
+.task-summary {
+  margin: 0 0 0.5rem;
+  color: var(--slate);
+  font-size: 0.95rem;
+}
+.finished > summary {
+  min-height: 2.75rem;
+  display: flex;
+  align-items: center;
+  color: var(--teal);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.more-group {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-bottom: 1.25rem;
+}
+.more-group > details {
+  border-top: 1px solid var(--line);
+}
+.more-group > details:first-of-type {
+  border-top: 0;
+}
+.more-group > details > summary {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  padding: 0.85rem 1.25rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+.more-group > details > summary::-webkit-details-marker {
+  display: none;
+}
+.more-group > details > summary h2 {
+  display: inline;
+  font-size: 1.05rem;
+  margin: 0;
+}
+.more-group > details > summary h2::before {
+  content: '▸ ' / '';
+  color: var(--teal);
+}
+.more-group > details[open] > summary h2::before {
+  content: '▾ ' / '';
+}
+.more-group .sum {
+  color: var(--slate);
+  font-size: 0.95rem;
+}
+.more-group .body {
+  padding: 0 1.25rem 1.25rem;
+}
+.more-group h3 {
+  font-size: 1rem;
+  margin: 1rem 0 0.4rem;
+}
+.later {
+  color: var(--slate);
+  margin: 0 0 1.25rem;
+  font-size: 0.95rem;
+}
+
+/* Forced colours drop box-shadow: keep the current-place and needs-action markers as borders. */
+@media (forced-colors: active) {
+  .rail li a[aria-current='page'] {
+    border-left: 3px solid CanvasText;
+  }
+  .rail li a[aria-current='location'] {
+    text-decoration: underline;
+  }
+  .waiting {
+    border-left: 4px solid CanvasText;
+  }
+  .task-list li.needs-action {
+    border-left: 3px solid CanvasText;
+  }
+}
+
+/* ---------- Visual refresh, Direction B (docs/design/visual-refresh.md) ---------- */
+
+/* Sidebar parts */
+.rail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  flex: 1;
+}
+.org-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0.25rem 0.6rem;
+  margin-bottom: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--paper);
+  color: var(--ink);
+  text-decoration: none;
+}
+.org-box .org-name {
+  font-weight: 700;
+  min-width: 0;
+}
+.org-box small {
+  flex: none;
+  font-size: 0.8rem;
+  color: var(--slate);
+}
+.rail .count {
+  margin-left: auto;
+  font-size: 0.8rem;
+  font-weight: 400;
+  color: var(--slate);
+  white-space: nowrap;
+}
+.rail .count.due {
+  color: var(--ink);
+  font-weight: 700;
+}
+.rail-tree,
+.rail-more ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.rail-tree {
+  margin-left: 0.9rem;
+  padding-left: 0.4rem;
+  border-left: 1px solid var(--line);
+}
+.rail-more > summary {
+  display: flex;
+  align-items: center;
+  min-height: 2.25rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: var(--radius-control);
+  color: var(--slate);
+  cursor: pointer;
+  list-style: none;
+}
+.rail-more > summary::-webkit-details-marker {
+  display: none;
+}
+.rail-more > summary::after {
+  content: '▸' / '';
+  margin-left: auto;
+}
+.rail-more[open] > summary::after {
+  content: '▾' / '';
+}
+.rail-user {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.6rem 0.6rem 0;
+  border-top: 1px solid var(--line);
+}
+.rail-user > span {
+  min-width: 0;
+}
+.rail-user button {
+  min-height: 2.25rem;
+  padding: 0 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+@media (min-width: 1024px) {
+  .rail {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+  }
+  .rail-toggle,
+  .rail-toggle::details-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+  }
+}
+@media (max-width: 1023px), (pointer: coarse) {
+  .rail li a,
+  .rail-more > summary,
+  .rail-user button {
+    min-height: 2.75rem;
+  }
+}
+@media (max-width: 1023px) {
+  .rail-body {
+    padding-bottom: 0.75rem;
+  }
+  .main {
+    padding-top: 1rem;
+  }
+}
+
+/* Page intro without a record header (Approvals). */
+.page-intro h1 {
+  font-size: clamp(1.5rem, 3vw, 1.75rem);
+  line-height: 1.2;
+  margin: 0 0 0.25rem;
+}
+.page-intro .lede {
+  margin: 0;
+  max-width: 62ch;
+  color: var(--slate);
+}
+.page-intro {
+  margin-bottom: 1.25rem;
+}
+.how > summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--teal);
+  cursor: pointer;
+}
+.how p {
+  margin: 0;
+  max-width: 62ch;
+  color: var(--slate);
+}
+
+/* Band: a section separated by a rule and a small label instead of a box. */
+.band {
+  margin: 0 0 1.75rem;
+}
+.band h2 {
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--slate);
+  margin: 0 0 0.4rem;
+}
+.band-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+}
+.band-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+}
+.row-link {
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+.band-empty {
+  margin: 0;
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--line);
+  color: var(--slate);
+}
+.band-more {
+  margin: 0.5rem 0 0;
+}
+.band.composer {
+  border-top: 1px solid var(--teal);
+  padding-top: 0.75rem;
+}
+.band.composer > form,
+.band.composer > .hint {
+  max-width: 34rem;
+}
+.meta {
+  color: var(--slate);
+  font-size: 0.9rem;
+}
+.cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 2.5rem;
+}
+
+/* Rows: one line on wide screens (title · facts · state · time), stacked when narrow. */
+.rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.rows > li {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1.2fr) minmax(0, 1.4fr) 5.5rem 11rem;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  min-height: 2.75rem;
+  padding: 0.45rem 0;
+  border-top: 1px solid var(--line);
+}
+.rows > li > a,
+.rows.people > li > :first-child {
+  font-weight: 600;
+}
+.rows .r-time {
+  text-align: right;
+}
+.rows.two > li {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.rows.appr > li {
+  grid-template-columns: minmax(12rem, 1.5fr) minmax(0, 1.5fr) 7rem 9rem;
+}
+.rows.people > li {
+  grid-template-columns: minmax(10rem, 1fr) 8rem minmax(0, 1fr);
+}
+
+/* Departments keep their nesting; each row reads like a list row. */
+.dept-tree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.dept-tree .dept-tree {
+  margin-left: 1rem;
+}
+.dept-tree > li {
+  border-top: 1px solid var(--line);
+  padding: 0.45rem 0;
+}
+.dept-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  min-height: 1.85rem;
+}
+.dept-edit > summary {
+  color: var(--teal);
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+/* Waiting for you: the one boxed element on a refreshed page. */
+.waiting {
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--alert);
+  border-radius: var(--radius-control);
+  background: var(--fog);
+  padding: 0.9rem 1.1rem 0.4rem;
+  margin: 0 0 1.75rem;
+}
+.waiting h2 {
+  font-size: 1rem;
+  margin: 0 0 0.3rem;
+}
+.waiting ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.waiting li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  min-height: 2.75rem;
+  padding: 0.4rem 0;
+  border-top: 1px solid var(--line);
+}
+.waiting li:first-child {
+  border-top: 0;
+}
+/* The project workspace's attention block sits on the same surface. */
+.main .section.attention {
+  background: var(--fog);
+}
+
+@media (max-width: 760px) {
+  .cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rows > li,
+  .rows.two > li,
+  .rows.appr > li,
+  .rows.people > li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .rows > li > .facts {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .rows > li > .facts:empty {
+    display: none;
+  }
+  .rows:not(.appr) > li > .r-time {
+    display: none;
+  }
+  .rows.appr > li > .r-time {
+    grid-column: 1 / -1;
+    text-align: left;
+  }
+}
+
+/* An on-demand form takes focus when its link is followed, so the next Tab is its first field;
+   the section itself is not a control and shows no ring. */
+.composer:focus {
+  outline: none;
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Problem } from '@aicos/contracts';
+import { plainMessage } from '@/components/messages';
 
 export interface FormState {
   error?: string;
@@ -35,7 +36,8 @@ export const text = (fd: FormData, k: string) => {
 
 export function fromProblem(p: Problem, values: Record<string, string>): FormState {
   const fieldErrors: Record<string, string> = {};
-  for (const e of p.errors ?? []) if (!fieldErrors[e.path]) fieldErrors[e.path] = e.message;
+  for (const e of p.errors ?? [])
+    if (!fieldErrors[e.path]) fieldErrors[e.path] = plainMessage(e.message);
   if (p.code === 'idempotency_key_reuse') {
     return {
       error:

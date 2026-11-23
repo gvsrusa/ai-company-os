@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { AgentList, Company, WorkerPoolList } from '@aicos/contracts';
 import { when } from '@/components/chrome';
-import { CompanyNav } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import { createPoolAction, revokePoolAction } from '@/app/admin-actions';
+import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -36,8 +36,12 @@ export default async function WorkerPools({
     agents.items.filter((a) => a.workerPoolId === poolId).map((a) => a.name);
   return (
     <>
-      <h1>{company.name}</h1>
-      <CompanyNav tenantId={tenantId} companyId={companyId} current="workers" />
+      <SectionTitle
+        tenantId={tenantId}
+        companyId={companyId}
+        companyName={company.name}
+        title="Worker pools"
+      />
       <p className="hint">
         A private worker pool runs AI employees’ model and workspace work on machines you control.
         The worker only connects out to this platform with its pool token; nothing connects in. A

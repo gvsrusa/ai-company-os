@@ -2,6 +2,7 @@
 
 import { useFormStatus } from 'react-dom';
 import type { ReactNode } from 'react';
+import { REQUIRED_MESSAGE, requiredMessage } from './messages';
 
 interface FieldProps {
   id: string;
@@ -30,6 +31,7 @@ export function Field({
   autoComplete,
   multiline,
 }: FieldProps) {
+  if (error === REQUIRED_MESSAGE) error = requiredMessage(label);
   const describedBy =
     [help ? `${id}-help` : '', error ? `${id}-error` : ''].filter(Boolean).join(' ') || undefined;
   const common = {

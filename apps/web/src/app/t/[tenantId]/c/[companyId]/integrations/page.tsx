@@ -6,7 +6,6 @@ import {
   EventSubscriptionList,
 } from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
-import { CompanyNav } from '@/components/catalog-bits';
 import { DeliveryLog } from '@/components/deliveries';
 import { ActionForm } from '@/components/action-form';
 import {
@@ -22,6 +21,7 @@ import {
   revokeSubscriptionAction,
   setToolPolicyAction,
 } from '@/app/integration-actions';
+import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -75,8 +75,12 @@ export default async function Integrations({
   };
   return (
     <>
-      <h1>{company.name}</h1>
-      <CompanyNav tenantId={tenantId} companyId={companyId} current="integrations" />
+      <SectionTitle
+        tenantId={tenantId}
+        companyId={companyId}
+        companyName={company.name}
+        title="Integrations"
+      />
       <p className="hint">
         Connections let the platform read repositories and open pull requests. A connection stores
         only a reference to a credential (for example <code>env:GITHUB_TOKEN</code>). The credential

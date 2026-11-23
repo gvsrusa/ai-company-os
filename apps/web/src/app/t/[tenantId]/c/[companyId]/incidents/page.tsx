@@ -13,7 +13,6 @@ import {
 import { label as cap, when } from '@/components/chrome';
 import { ActionForm } from '@/components/action-form';
 import { assignSignalAction, disableSignalSourceAction } from '@/app/admin-actions';
-import { CompanyNav } from '@/components/catalog-bits';
 import { personFields, personLabel } from '@/components/person';
 import {
   attestPolicyAction,
@@ -22,6 +21,7 @@ import {
   setOnCallAction,
   setThresholdAction,
 } from '@/app/incident-actions';
+import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -72,8 +72,12 @@ export default async function Incidents({
     owners.items.find((o) => o.applicationId === id)?.applicationName ?? '—';
   return (
     <>
-      <h1>{company.name}: incidents and operations</h1>
-      <CompanyNav tenantId={tenantId} companyId={companyId} current="incidents" />
+      <SectionTitle
+        tenantId={tenantId}
+        companyId={companyId}
+        companyName={company.name}
+        title="Incidents and operations"
+      />
       <p className="hint">
         Signals at or above <strong>{settings.severityThreshold}</strong> severity that name an
         application create a remediation task in that application’s owning project. Signals without

@@ -47,6 +47,9 @@ test('M2: register two products, publish a contract, record a consumer, discover
     ['Commerce', 'commerce'],
     ['Analytics', 'analytics'],
   ]) {
+    // After the first project the form is shown on demand (docs/design/visual-refresh.md).
+    const newProject = page.getByRole('link', { name: 'New project' });
+    if (await newProject.isVisible()) await newProject.click();
     await page.getByLabel('Project name').fill(name!);
     await page.locator('#project-slug').fill(slug!);
     await page.getByRole('button', { name: 'Create project' }).click();
@@ -56,6 +59,8 @@ test('M2: register two products, publish a contract, record a consumer, discover
   }
 
   // Portfolio: products and applications.
+  if ((await page.locator('details.rail-more[open]').count()) === 0)
+    await page.getByText('More sections').click();
   await page
     .getByRole('navigation', { name: 'Company sections' })
     .getByRole('link', { name: 'Portfolio' })
@@ -149,6 +154,9 @@ test('M2: register two products, publish a contract, record a consumer, discover
   await page.screenshot({ path: `${shots}/application-desktop.png`, fullPage: true });
 
   await page.getByRole('link', { name: 'Portfolio' }).first().click();
+  await expect(page).toHaveURL(/\/portfolio$/);
+  if ((await page.locator('details.rail-more[open]').count()) === 0)
+    await page.getByText('More sections').click();
   await page
     .getByRole('navigation', { name: 'Company sections' })
     .getByRole('link', { name: 'Find an API' })

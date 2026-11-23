@@ -72,7 +72,8 @@ test('M3: an AI employee runs a bounded task with a real model; a person accepts
 
   // Task → ready → run.
   await page.goto(projectUrl);
-  const nt = page.getByRole('region', { name: 'New task' });
+  // A project without tasks opens the composer as "Create the first task" (spec §1).
+  const nt = page.getByRole('region', { name: /^(New task|Create the first task)$/ });
   await nt
     .getByLabel('Title', { exact: true })
     .fill('Name the primary colour of a clear daytime sky');

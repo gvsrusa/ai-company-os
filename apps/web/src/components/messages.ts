@@ -1,0 +1,46 @@
+/**
+ * Plain-language field errors (docs/design/project-workspace.md §6). The API reports validation
+ * failures with the schema library's own wording ("Too small: expected string to have >=1
+ * characters"); people should read what to do instead. Shared by server actions and client fields,
+ * so this module has no 'use client' / server-only imports.
+ */
+
+/** Marker for "nothing entered"; fields replace it with "Enter a <label>." */
+export const REQUIRED_MESSAGE = 'This field is required.';
+
+const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
+  [/^Too small: expected string to have >=1 characters?$/, () => REQUIRED_MESSAGE],
+  [/^Invalid input: expected \w+, received undefined$/, () => REQUIRED_MESSAGE],
+  [
+    /^Too small: expected string to have >=(\d+) characters?$/,
+    (m) => `Use at least ${m[1]} characters.`,
+  ],
+  [
+    /^Too big: expected string to have <=(\d+) characters?$/,
+    (m) => `Use at most ${m[1]} characters.`,
+  ],
+  [/^Too small: expected number to be >=(\S+)$/, (m) => `Enter a number of at least ${m[1]}.`],
+  [/^Too big: expected number to be <=(\S+)$/, (m) => `Enter a number of at most ${m[1]}.`],
+  [/^Invalid (option|UUID|uuid)\b/, () => 'Choose one of the options.'],
+  [
+    /^must be 3-63 chars: lowercase letters, digits, hyphen; not starting with hyphen$/,
+    () => 'Use 3 to 63 lowercase letters, numbers or hyphens, not starting with a hyphen.',
+  ],
+  [/^Invalid input\b/, () => 'Enter a valid value.'],
+];
+
+/** The API's validation message in words a person can act on; unknown messages pass through. */
+export function plainMessage(message: string): string {
+  for (const [re, to] of RULES) {
+    const m = message.match(re);
+    if (m) return to(m);
+  }
+  return message;
+}
+
+/** "Enter a title." / "Enter an organization name." / "Enter a URL name." */
+export function requiredMessage(label: string): string {
+  const acronym = /^[A-Z]{2}/.test(label);
+  const noun = acronym ? label : label.charAt(0).toLowerCase() + label.slice(1);
+  return `Enter ${/^[aeiou]/i.test(noun) && !acronym ? 'an' : 'a'} ${noun}.`;
+}

@@ -14,6 +14,7 @@ import {
 import { TrackerSection } from '@/components/tracker';
 import { VersionStamp, label, when } from '@/components/chrome';
 import { ActionForm } from '@/components/action-form';
+import { RailPlace } from '@/components/rail';
 import { personFields, personLabel } from '@/components/person';
 import { startRunAction } from '@/app/runtime-actions';
 import {
@@ -146,9 +147,10 @@ export default async function TaskRecord({
   const live = d.runs.find((r) => r.state === 'queued' || r.state === 'running');
   return (
     <>
-      <p>
-        <Link href={`/t/${tenantId}/p/${project.id}`}>{project.name}</Link>
-      </p>
+      <RailPlace companyId={d.task.companyId} label={project.name} />
+      <nav aria-label="Breadcrumb" className="crumbs">
+        <Link href={`/t/${tenantId}/p/${project.id}`}>{project.name}</Link> › Tasks
+      </nav>
       <div className="record-head">
         <div>
           <h1>{d.task.title}</h1>

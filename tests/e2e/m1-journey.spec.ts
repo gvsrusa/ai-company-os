@@ -46,7 +46,7 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
   await noSeriousA11yIssues(a.page, 'home');
   const alphaId = await createOrganization(a.page, `Alpha ${run}`, `alpha-${run}`);
   await expect(a.page.getByRole('heading', { level: 1, name: `Alpha ${run}` })).toBeVisible();
-  await expect(a.page.getByText('No companies yet. Create the first one below.')).toBeVisible();
+  await expect(a.page.getByRole('heading', { name: 'Create the first company' })).toBeVisible();
   await noSeriousA11yIssues(a.page, 'tenant (empty)');
 
   // Validation errors are explained next to the field, not as a generic failure.
@@ -54,7 +54,7 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
   await a.page.getByLabel('URL name').fill('Bad Slug');
   await a.page.getByRole('button', { name: 'Create company' }).click();
   await expect(
-    a.page.getByRole('region', { name: 'New company' }).getByRole('alert'),
+    a.page.getByRole('region', { name: 'Create the first company' }).getByRole('alert'),
   ).toContainText('Fix the highlighted fields');
   await expect(a.page.getByLabel('URL name')).toHaveAttribute('aria-invalid', 'true');
   await a.page.getByLabel('URL name').fill('company-a');
@@ -63,9 +63,14 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
   const companyUrl = a.page.url();
   const companyId = companyUrl.split('/c/')[1]!;
   await expect(a.page.getByRole('heading', { level: 1, name: 'Company A' })).toBeVisible();
-  await expect(a.page.getByLabel('Version 1')).toBeVisible();
+  await expect(a.page.getByText('Version 1', { exact: true })).toBeVisible();
   await expect(
     a.page.getByRole('navigation', { name: 'Companies' }).getByRole('link', { name: 'Company A' }),
+  ).toHaveAttribute('aria-current', 'location');
+  await expect(
+    a.page.getByRole('navigation', { name: 'Company sections' }).getByRole('link', {
+      name: 'Overview',
+    }),
   ).toHaveAttribute('aria-current', 'page');
 
   await a.page.getByLabel('Project name').fill('Project A1');
@@ -94,6 +99,9 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
   // 7. Stale edit: tab 2 saves after tab 1 → conflict shown, nothing silently overwritten.
   const tab2 = await a.context.newPage();
   await tab2.goto(companyUrl);
+  // The edit form is shown on demand (docs/design/visual-refresh.md).
+  await tab2.getByRole('link', { name: 'Edit company' }).click();
+  await a.page.getByRole('link', { name: 'Edit company' }).click();
   await a.page
     .getByLabel('Company name', { exact: true })
     .last()
@@ -108,7 +116,10 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
       .getByRole('alert')
       .filter({ hasText: 'Someone else changed this company' }),
   ).toBeVisible();
-  await expect(tab2.getByText('Company A (renamed in tab 1)').first()).toBeVisible();
+  // Scoped to main: the collapsed-rail label also names the company (hidden on desktop).
+  await expect(
+    tab2.locator('main').getByText('Company A (renamed in tab 1)').first(),
+  ).toBeVisible();
   await tab2.screenshot({ path: `${shots}/conflict-desktop.png`, fullPage: true });
   await noSeriousA11yIssues(tab2, 'conflict');
   await a.page.reload();

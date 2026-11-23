@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState } from 'react';
+import { useActionState, useEffect, useRef } from 'react';
 import type { FormState } from '@/server/forms';
 import { Field, FormError, SelectField, Submit } from './fields';
 
@@ -65,8 +65,14 @@ export function ActionForm({
 }) {
   const [state, formAction] = useActionState(action, {} as FormState);
   const v = state.values ?? {};
+  const ref = useRef<HTMLFormElement>(null);
+  // After a rejected submission, move focus to the first field to fix (WCAG 3.3.1).
+  useEffect(() => {
+    if (state.fieldErrors && Object.keys(state.fieldErrors).length > 0)
+      ref.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [state]);
   return (
-    <form action={formAction} className="stack" noValidate key={state.done ?? 'form'}>
+    <form ref={ref} action={formAction} className="stack" noValidate key={state.done ?? 'form'}>
       <FormError message={state.error} />
       <div role="status" aria-live="polite">
         {state.done ? <p className="notice ok">{state.done}</p> : null}
