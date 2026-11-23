@@ -71,7 +71,7 @@ test('Knowledge: record kinds with provenance, see authority errors, search', as
   await expect(form).toHaveCount(0);
 
   await page.getByLabel('Search company knowledge').fill('orders');
-  await page.getByRole('button', { name: 'Search' }).click();
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
   const results = page.getByRole('region', { name: /results? for “orders”/ });
   await expect(results.locator('.kind-fact')).toHaveText('Fact');
   await expect(results.locator('.kind-inference')).toHaveText('Inference');

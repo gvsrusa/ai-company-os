@@ -298,8 +298,8 @@ under any visual direction.
 Built and verified on 2026-11-23 in two slices: the foundation, shell and three reference
 screens, then every remaining screen under `/t/<organization>/`. Evidence, both independent
 audits, the deviations from the mockups and what is still open are in
-`enterprise-ui-implemented/README.md`. Not built: sidebar collapse, the command palette and
-row-peek drawers (plan phases 6–7), so the acceptance criteria that depend on them are not met.
+`enterprise-ui-implemented/README.md`. Sidebar collapse, the command palette (navigation
+only, no record search) and row previews were added in a third pass.
 
 ## Design approval
 

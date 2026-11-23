@@ -69,6 +69,11 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
       <PageHead
         title="Approvals"
         lede="Decisions people and agents are waiting on. Open one to decide it on its own record."
+        readOnly={
+          tenant.role === 'auditor'
+            ? 'Read-only: auditors can see approvals but not decide them.'
+            : undefined
+        }
       />
       <details className="mb-5 max-w-[68ch] text-muted-foreground">
         <summary className="cursor-pointer font-medium text-foreground">How approvals work</summary>

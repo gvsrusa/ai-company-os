@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { Peek } from '@/components/peek';
 import { randomUUID } from 'node:crypto';
 import {
   ApplicationDetail,
@@ -228,6 +229,7 @@ export default async function ProjectRecord({
       </Link>
       <span className="text-muted-foreground">{reasonLine(x.id, x.state, x.updatedAt)}</span>
       <StatusBadge status={x.state} />
+      <Peek tenantId={tenantId} kind="task" id={x.id} name={x.title} />
     </li>
   );
 

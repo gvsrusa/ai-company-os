@@ -245,6 +245,7 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   await expect(page.getByText(/Policy saved/)).toBeVisible();
   await expect(pol).toHaveCount(0);
   await sections.getByRole('link', { name: /Employees/ }).click();
+  await expect(page).toHaveURL(/\/agents$/);
   await page.reload();
   await page.getByRole('button', { name: 'New AI employee' }).click();
   const ag = page.getByRole('dialog', { name: 'New AI employee' });

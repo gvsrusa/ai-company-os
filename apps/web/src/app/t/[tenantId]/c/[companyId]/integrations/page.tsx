@@ -215,7 +215,11 @@ export default async function Integrations({
                         <ActionForm
                           id={`verify-${c.id}`}
                           action={verifyConnectionAction.bind(null, tenantId, companyId, c.id)}
-                          submit="Verify with GitHub"
+                          submit={
+                            <>
+                              Verify with GitHub<span className="sr-only">: {c.displayName}</span>
+                            </>
+                          }
                           pending="Checking…"
                           fields={[]}
                         />

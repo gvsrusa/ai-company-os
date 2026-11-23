@@ -48,5 +48,9 @@ export function plainMessage(message: string): string {
 export function requiredMessage(label: string): string {
   const acronym = /^[A-Z]{2}/.test(label);
   const noun = acronym ? label : label.charAt(0).toLowerCase() + label.slice(1);
+  // Mass nouns and phrases ("Content", "Who it is for") take no article: name the field instead.
+  if (UNCOUNTABLE.test(noun)) return `Fill in “${label}”.`;
   return `Enter ${/^[aeiou]/i.test(noun) && !acronym ? 'an' : 'a'} ${noun}.`;
 }
+const UNCOUNTABLE =
+  /^(content|instructions|evidence|information|guidance|who|what|why|when|where|how)\b/i;

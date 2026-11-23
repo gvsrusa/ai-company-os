@@ -1,0 +1,17 @@
+/** Company pages listed under the open company; the rest sit under "More sections". */
+export const SECTIONS = [
+  ['', 'Overview'],
+  ['agents', 'AI employees'],
+  ['knowledge', 'Knowledge'],
+  ['requests', 'Cross-team requests'],
+  ['incidents', 'Incidents'],
+] as const;
+export const MORE_SECTIONS = [
+  ['portfolio', 'Portfolio'],
+  ['catalog', 'Find an API'],
+  ['design-systems', 'Design systems'],
+  ['blueprints', 'Blueprints'],
+  ['integrations', 'Integrations'],
+  ['worker-pools', 'Worker pools'],
+  ['secrets', 'Secrets'],
+] as const;

@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { Peek } from '@/components/peek';
 import { randomUUID } from 'node:crypto';
 import { Plus } from 'lucide-react';
 import {
@@ -179,7 +180,10 @@ export default async function Incidents({
                     <TableHead>Severity</TableHead>
                     <TableHead>Application</TableHead>
                     <TableHead>Received</TableHead>
-                    <TableHead className="pr-4">Task</TableHead>
+                    <TableHead>Task</TableHead>
+                    <TableHead className="pr-4">
+                      <span className="sr-only">Preview</span>
+                    </TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -198,12 +202,17 @@ export default async function Incidents({
                       <TableCell>
                         <Mono>{when(s.receivedAt)}</Mono>
                       </TableCell>
-                      <TableCell className="pr-4">
+                      <TableCell>
                         {s.taskId ? (
-                          <Link href={`/t/${tenantId}/task/${s.taskId}`}>Task</Link>
+                          <Link href={`/t/${tenantId}/task/${s.taskId}`}>
+                            Task<span className="sr-only"> for {s.title}</span>
+                          </Link>
                         ) : (
                           '—'
                         )}
+                      </TableCell>
+                      <TableCell className="pr-4 text-right">
+                        <Peek tenantId={tenantId} kind="signal" id={s.id} name={s.title} />
                       </TableCell>
                     </TableRow>
                   ))}

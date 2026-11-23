@@ -65,10 +65,10 @@ export async function Releases({
             <TableHeader>
               <TableRow>
                 <TableHead className="pl-4">Environment</TableHead>
-                <TableHead>Revision</TableHead>
-                <TableHead>Artifact</TableHead>
+                <TableHead className="hidden sm:table-cell">Revision</TableHead>
+                <TableHead className="hidden lg:table-cell">Artifact</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead>Recorded on</TableHead>
+                <TableHead className="hidden lg:table-cell">Recorded on</TableHead>
                 <TableHead className="pr-4">Next step</TableHead>
               </TableRow>
             </TableHeader>
@@ -80,11 +80,16 @@ export async function Releases({
                     <TableCell className="pl-4 font-semibold">
                       {label(d.environment)}
                       {d.requiresApproval ? ' (approval required)' : ''}
+                      {/* Narrow screens: the revision rides under the environment; the artifact and
+                          where it was recorded are on the Trace page. */}
+                      <span className="block font-normal sm:hidden">
+                        <Mono>{d.revision.slice(0, 12)}</Mono>
+                      </span>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="hidden sm:table-cell">
                       <Mono>{d.revision.slice(0, 12)}</Mono>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="hidden lg:table-cell">
                       <Mono>{shortDigest(d.artifactDigest)}</Mono>
                     </TableCell>
                     <TableCell className="whitespace-normal">
@@ -93,7 +98,7 @@ export async function Releases({
                         <p className="mt-1 mb-0 text-muted-foreground">{d.statusDetail}</p>
                       ) : null}
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="hidden lg:table-cell">
                       {d.provider === 'github'
                         ? `GitHub deployment ${d.externalId ?? '(not created)'}`
                         : d.provider === 'none'

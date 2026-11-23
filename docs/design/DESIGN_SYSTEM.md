@@ -89,6 +89,9 @@ App-level (`components/`):
   the open company's sections and "More sections", account. Below 1024 px it is a Menu
   disclosure showing the current place.
 - `approvals.tsx` — "Waiting for you" (amber left edge, one button per row).
+- `workspace-bar.tsx` — sidebar collapse (cookie) and the "Search or jump to…" command palette
+  (⌘K / Ctrl+K; Base UI Combobox in a dialog).
+- `peek.tsx` — row preview: a "Preview <name>" button opening a drawer with the record's summary.
 
 Shell: the sidebar sits on the canvas; content is one bordered, rounded surface; a page's
 breadcrumb (`nav.crumbs`) is the strip along the top of that surface from 1024 px.

@@ -78,6 +78,8 @@ test('M3: an AI employee runs a bounded task with a real model; a person accepts
   await form.getByRole('button', { name: 'Add AI employee' }).click();
   await expect(page.getByText('Added Rae.')).toBeVisible();
   await expect(form).toHaveCount(0);
+  // The pointer still rests where the drawer's submit was, over the toast, which pauses it.
+  await page.mouse.move(0, 0);
   await expect(page.getByText('Added Rae.')).toHaveCount(0); // toast gone before the scan
   await a11y(page, 'agents');
   await page.screenshot({ path: `${shots}/agents-desktop.png`, fullPage: true });

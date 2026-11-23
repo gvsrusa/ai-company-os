@@ -3,11 +3,13 @@ import { randomUUID } from 'node:crypto';
 import {
   ApplicationDetail,
   ApplicationPage,
+  Company,
   DesignBriefList,
   Project,
   RequirementTrace,
   TaskPage,
 } from '@aicos/contracts';
+import { RailPlace } from '@/components/rail';
 import { Pencil } from 'lucide-react';
 import { when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
@@ -78,6 +80,8 @@ export default async function RequirementRecord({
     api(TaskPage, `/v1/projects/${p}/tasks?limit=100`, t).then(must),
     api(DesignBriefList, `/v1/projects/${p}/design-briefs`, t).then(must),
   ]);
+  // Names the company in the breadcrumb; the page renders without it.
+  const company = await api(Company, `/v1/companies/${encodeURIComponent(project.companyId)}`, t);
   // Interface versions of the project's applications, for linking a requirement to a contract.
   const projectApps = must(
     await api(
@@ -115,7 +119,7 @@ export default async function RequirementRecord({
     }));
   const open = r.status !== 'superseded';
   const write = canCreateProjects(tenant.role) && open;
-  const unlink = (linkId: string | null) =>
+  const unlink = (linkId: string | null, target: string) =>
     write && linkId ? (
       <ActionForm
         id={`unlink-${linkId}`}
@@ -126,7 +130,11 @@ export default async function RequirementRecord({
         }}
         destructive
         action={unlinkRequirementAction.bind(null, tenantId, requirementId, linkId)}
-        submit="Remove link"
+        submit={
+          <>
+            Remove link<span className="sr-only"> to {target}</span>
+          </>
+        }
         pending="Removing…"
         fields={[]}
       />
@@ -136,7 +144,13 @@ export default async function RequirementRecord({
   const canEdit = canCreateProjects(tenant.role);
   return (
     <>
+      <RailPlace companyId={project.companyId} label={project.name} />
       <nav aria-label="Breadcrumb" className="crumbs">
+        {company.ok && (
+          <>
+            <Link href={`/t/${tenantId}/c/${company.data.id}`}>{company.data.name}</Link> ›{' '}
+          </>
+        )}
         <Link href={`/t/${tenantId}/p/${project.id}`}>{project.name}</Link> › <span>{r.key}</span>
       </nav>
       <PageHead
@@ -282,7 +296,7 @@ export default async function RequirementRecord({
                     {x.evidenceCount} evidence record{x.evidenceCount === 1 ? '' : 's'}
                   </span>
                   <StatusBadge status={x.state} />
-                  {unlink(x.linkId)}
+                  {unlink(x.linkId, x.title)}
                 </li>
               ))}
             </ul>
@@ -331,7 +345,7 @@ export default async function RequirementRecord({
                     {b.title}
                   </Link>
                   <StatusBadge status={b.status} />
-                  {unlink(b.linkId)}
+                  {unlink(b.linkId, b.title)}
                 </li>
               ))}
             </ul>
@@ -384,7 +398,7 @@ export default async function RequirementRecord({
                       {x.linkId ? ' linked directly' : ' through a linked task'}
                     </span>
                   </span>
-                  {unlink(x.linkId)}
+                  {unlink(x.linkId, `pull request #${x.number}`)}
                 </li>
               ))}
             </ul>
@@ -439,7 +453,7 @@ export default async function RequirementRecord({
                   >
                     <Mono>{v.semanticVersion}</Mono>
                   </Link>
-                  {unlink(v.linkId)}
+                  {unlink(v.linkId, `version ${v.semanticVersion}`)}
                 </li>
               ))}
             </ul>
@@ -491,7 +505,7 @@ export default async function RequirementRecord({
                     {e.evidenceType.replace(/_/g, ' ')} from {e.origin}, observed{' '}
                     <Mono>{when(e.observedAt)}</Mono> (on {e.subjectType.replace(/_/g, ' ')})
                   </span>
-                  {unlink(e.linkId)}
+                  {unlink(e.linkId, `${e.evidenceType.replace(/_/g, ' ')} from ${e.origin}`)}
                 </li>
               ))}
             </ul>

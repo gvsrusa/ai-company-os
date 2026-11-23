@@ -1,4 +1,5 @@
 import { AuditEventPage, OperationsSummary } from '@aicos/contracts';
+import { Peek } from '@/components/peek';
 import Link from 'next/link';
 import { label as cap, usd, when } from '@/components/chrome';
 import { Mono, PageHead, Section, TabNav } from '@/components/bits';
@@ -118,6 +119,12 @@ export default async function Operations({
                           <Mono>{when(f.endedAt)}</Mono>
                         </span>
                       )}
+                      <Peek
+                        tenantId={tenantId}
+                        kind="run"
+                        id={f.runId}
+                        name={`run: ${f.reason ?? 'no reason recorded'}`}
+                      />
                     </li>
                   ))}
                 </ul>

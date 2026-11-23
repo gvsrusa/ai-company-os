@@ -160,7 +160,8 @@ export function Submit({
   // In a dialog or drawer the actions sit together at the end, Cancel first.
   if (!close || cancelLabel === false) return submit;
   return (
-    <div className="flex flex-wrap justify-end gap-2 pt-1">
+    // Pinned to the bottom of the dialog or drawer while its content scrolls.
+    <div className="sticky -bottom-4 z-10 -mx-4 -mb-4 flex flex-wrap justify-end gap-2 border-t bg-popover px-4 py-3">
       <Button type="button" size="lg" variant="outline" onClick={close}>
         {cancelLabel}
       </Button>

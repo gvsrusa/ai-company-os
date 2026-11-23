@@ -64,7 +64,7 @@ export default async function Secrets({
         }
         readOnly={
           secrets === null
-            ? 'Only owners and admins can see or change the company’s secrets.'
+            ? 'Read-only: only owners and admins can see or change the company’s secrets.'
             : undefined
         }
         actions={

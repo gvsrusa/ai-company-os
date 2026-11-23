@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useActionState, useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import type { FormState } from '@/server/forms';
 import {
@@ -75,13 +75,13 @@ export function ActionForm({
   id: string;
   action: (prev: FormState, fd: FormData) => Promise<FormState>;
   fields: FieldSpec[];
-  submit: string;
+  submit: ReactNode;
   pending: string;
   idempotencyKey?: string;
   /** Label of the confirming button when the server asks about a destructive action. */
   confirmSubmit?: string;
   /** Always ask before submitting: an irreversible action with no server-side question. */
-  confirm?: { title: string; description: string; action: string };
+  confirm?: { title: string; description: string; action: ReactNode };
   /** Style the submit button as destructive. */
   destructive?: boolean;
   /** Inside a dialog or drawer: the Cancel button's label, or false for none. */

@@ -155,6 +155,39 @@ check(
   await page.getByRole('region', { name: 'History' }).isVisible(),
 );
 
+// 8. Command palette: Ctrl+K, type, Enter jumps to the place.
+await page.goto(C);
+await page.keyboard.press('Control+k');
+const palette = page.getByRole('combobox', { name: 'Search or jump to' });
+await palette.waitFor();
+await page.getByRole('option', { name: /Invoicing/ }).waitFor();
+await palette.fill('Invoicing');
+await page.keyboard.press('Enter');
+await page.waitForURL(/\/p\//);
+check('palette: Ctrl+K, type, Enter opens the project', true, page.url());
+await shot(page, 'palette-arrived');
+
+// 9. Row preview: the task list stays; the drawer shows the task's summary.
+await page
+  .getByRole('button', { name: /^Preview / })
+  .first()
+  .click();
+await dialog(page).getByRole('link', { name: 'Open full page' }).waitFor();
+check('peek: task preview opens with a link to the full page', true);
+await page.waitForTimeout(400);
+await shot(page, 'peek-task');
+await page.keyboard.press('Escape');
+
+// 10. Sidebar collapse survives a reload.
+await page.getByRole('button', { name: 'Hide sidebar' }).click();
+await page.reload();
+check(
+  'sidebar: hidden after reload, Show sidebar offered',
+  await page.getByRole('button', { name: 'Show sidebar' }).isVisible(),
+);
+await shot(page, 'sidebar-hidden');
+await page.getByRole('button', { name: 'Show sidebar' }).click();
+
 // 7. Read-only: an auditor sees no write controls.
 const carol = await signIn('carol@alpha.test');
 await carol.goto(`${C}/agents`);

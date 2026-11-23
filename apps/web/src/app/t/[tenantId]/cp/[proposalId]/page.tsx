@@ -1,5 +1,12 @@
 import Link from 'next/link';
-import { ChangeProposal, InterfaceDetail, MigrationPlan } from '@aicos/contracts';
+import {
+  ApplicationDetail,
+  ChangeProposal,
+  Company,
+  InterfaceDetail,
+  MigrationPlan,
+} from '@aicos/contracts';
+import { RailPlace } from '@/components/rail';
 import { label as cap, when } from '@/components/chrome';
 import { PageHead, Section, StatusBadge } from '@/components/bits';
 import {
@@ -59,12 +66,29 @@ export default async function MigrationPlanPage({
     `/v1/interfaces/${encodeURIComponent(proposal.interfaceId)}`,
     t,
   );
+  // Names the company in the breadcrumb and the sidebar; the page renders without it.
+  const app = await api(
+    ApplicationDetail,
+    `/v1/applications/${encodeURIComponent(proposal.applicationId)}`,
+    t,
+  );
+  const company = app.ok
+    ? await api(Company, `/v1/companies/${encodeURIComponent(app.data.application.companyId)}`, t)
+    : null;
   const open = plan.proposalStatus !== 'rejected' && plan.proposalStatus !== 'superseded';
   const manage = canManageCompanies(tenant.role);
   const title = `Migration plan: ${proposal.baselineSemanticVersion} → ${proposal.candidateSemanticVersion}`;
   return (
     <>
+      {app.ok && (
+        <RailPlace companyId={app.data.application.companyId} label={app.data.application.name} />
+      )}
       <nav aria-label="Breadcrumb" className="crumbs">
+        {company?.ok && (
+          <>
+            <Link href={`/t/${tenantId}/c/${company.data.id}`}>{company.data.name}</Link> ›{' '}
+          </>
+        )}
         <Link href={`/t/${tenantId}/a/${proposal.applicationId}`}>
           {iface.ok ? iface.data.applicationName : 'Application'}
         </Link>{' '}

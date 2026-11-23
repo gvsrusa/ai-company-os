@@ -178,21 +178,18 @@ nothing.
 
 ### Open after the second slice
 
-- Application → Releases at 375 and 768 px: the "Next step" column needs a sideways scroll
-  inside its panel to reach Promote / Request approval.
-- Long drawers have no fixed action footer; the submit is reached by scrolling inside.
-- Requirement and change-proposal breadcrumbs omit the company, and those two pages do not mark
-  a company in the sidebar.
-- Some per-row buttons do not name their row ("Remove link", "Verify with GitHub", "Refresh
-  now"); the read-only note is missing on Secrets, Approvals and Operations for auditors.
+Closed on 2026-11-23 in a third pass (see below): Releases on narrow screens, fixed drawer
+footer, requirement/proposal breadcrumbs, row-naming of per-row buttons, auditor notes on
+Secrets and Approvals, the required-field sentence, sidebar collapse, command palette, row
+previews.
+
+Still open:
+
 - Forms left inline by design or necessity: approval decision, triage, "Record step", "Approve
   the plan", "Simulate a change" (its result is the message), blueprint plan/apply.
 - Fields that still take a pasted id: "Approved change proposal" (publish a version),
   "Rollback deployment id" (signal), provider evidence ids (capability request).
-- "Enter a content." / "Enter a who it is for.": the required-field sentence is ungrammatical
-  for some labels.
 - Detail pages make one extra read to name their company in the breadcrumb.
-- Not built: sidebar collapse, command palette / search, row-peek drawers.
 
 ### Not verified in the second slice
 
@@ -202,3 +199,44 @@ nothing.
 - The member role beyond what the e2e member test covers.
 - Stale-version notices outside the company dialog and the secrets dialog; the permission-denied
   page; offline; a screen reader; real browser zoom; Firefox and Safari; touch devices.
+
+## Third pass — pending items (2026-11-23)
+
+- **Sidebar collapse:** a "Hide sidebar" / "Show sidebar" button at the top left of the content
+  (1024 px and wider), remembered in the `aicos_rail` cookie so the server renders the same
+  state; below 1024 px the existing Menu disclosure is unchanged.
+- **Command palette:** "Search or jump to…" button (an icon below 1024 px) and ⌘K / Ctrl+K.
+  It lists Home, Approvals, Operations, the decisions waiting for you, every company and its
+  sections, and every company's projects, read from the API when it opens
+  (`app/palette-actions.ts`). Tasks, runs and other records are not searched: that needs a
+  search endpoint (API change, separate decision).
+- **Row previews:** a "Preview <name>" button on project task rows, open signals (Incidents)
+  and recent failed runs (Operations) opens a right-hand drawer with the record's summary and
+  "Open full page" (`app/peek-actions.ts`, `components/peek.tsx`). Not added to the approvals
+  list or deployments: their rows already show everything the summary would.
+- **Fixed footer:** Cancel and submit are pinned to the bottom of every dialog and drawer while
+  the form scrolls.
+- **Releases at 375/768 px:** Revision moves under the environment below 640 px; Artifact and
+  "Recorded on" show from 1024 px (both are on the Trace page).
+- **Breadcrumbs:** requirement and change-proposal pages name the company and mark it in the
+  sidebar.
+- **Names and notes:** "Remove link to <item>", "Verify with GitHub: <connection>"; auditors see
+  a read-only note on Secrets and Approvals; "Fill in “Content”." instead of "Enter a content.".
+
+Found and fixed while verifying: the workspace bar spanned the breadcrumb strip and swallowed
+clicks on breadcrumb links (caught by the e2e suite); the search button had no accessible name
+below 1024 px.
+
+### Results
+
+| Check                     | Result                                                                                                                                                                                                                        |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Flow checks (`flows.mjs`) | 18 PASS, 0 FAIL — adds: Ctrl+K, type, Enter opens the project; task preview opens with "Open full page"; sidebar stays hidden after a reload.                                                                                 |
+| Screenshots               | 7 views × 6 sizes, including the palette open, a preview drawer and the New task drawer: no horizontal scroll, axe 0 violations in all 42.                                                                                    |
+| Approval link             | A real pending contract-change approval: the link opens `/i/<id>?tab=proposals` with "Change proposals" current and the decision control present.                                                                             |
+| M3 agent run              | `m3-runtime` **passed for the first time in the new UI** with Ollama (`qwen3:4b`).                                                                                                                                            |
+| M4 engineering            | `m4-engineering` **passed** (3.6 min) with `qwen3:30b-a3b`, Docker and the private demo repository; it opened PR #37 there as designed. It ran on the build before the workspace bar was added and was not re-run afterwards. |
+| Tests                     | Unit 933 passed. E2E 12 passed, 1 skipped (M4 needs `GITHUB_TOKEN` and `AICOS_DEMO_REPO` in the environment), twice in a row on the production build. Lint and typecheck clean.                                               |
+
+CI on GitHub does not start ("recent account payments have failed or your spending limit needs
+to be increased"), so none of this was run by CI.

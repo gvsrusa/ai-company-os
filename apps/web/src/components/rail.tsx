@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Activity, Building2, CircleCheck, House } from 'lucide-react';
+import { MORE_SECTIONS, SECTIONS } from './sections';
 
 /**
  * A <details> that is always open from `openFrom` px wide and a collapsed disclosure below it
@@ -84,24 +85,6 @@ const initials = (name: string) => {
   const [first = '', second] = name.trim().split(/\s+/);
   return (second ? first.charAt(0) + second.charAt(0) : first.slice(0, 2)).toUpperCase();
 };
-
-/** Company pages listed under the open company; the rest sit under "More sections". */
-const SECTIONS = [
-  ['', 'Overview'],
-  ['agents', 'AI employees'],
-  ['knowledge', 'Knowledge'],
-  ['requests', 'Cross-team requests'],
-  ['incidents', 'Incidents'],
-] as const;
-const MORE_SECTIONS = [
-  ['portfolio', 'Portfolio'],
-  ['catalog', 'Find an API'],
-  ['design-systems', 'Design systems'],
-  ['blueprints', 'Blueprints'],
-  ['integrations', 'Integrations'],
-  ['worker-pools', 'Worker pools'],
-  ['secrets', 'Secrets'],
-] as const;
 
 /**
  * Sidebar (docs/design/visual-refresh.md, Direction B): organization, workspace links with the

@@ -1718,4 +1718,95 @@
       min-height: 2.75rem;
     }
   }
+  /* Workspace bar: sidebar toggle and "Search or jump to…" (components/workspace-bar.tsx). It
+     sits in the breadcrumb strip from 1024 px; below that, only the search icon, top right. */
+  .workspace-bar {
+    position: absolute;
+    top: 0.25rem;
+    right: 0.75rem;
+    left: auto;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    z-index: 5;
+    /* It spans the strip; only its buttons take clicks, so the breadcrumb under it stays usable. */
+    pointer-events: none;
+  }
+  .workspace-bar > * {
+    pointer-events: auto;
+  }
+  .workspace-bar .rail-switch,
+  .workspace-bar .palette-kbd {
+    display: none;
+  }
+  /* Below 1024 px the search button is an icon; its words stay for assistive technology. */
+  .workspace-bar .palette-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* Generated, so the shortcut hint is not part of the button's text or name. */
+  .palette-kbd::after {
+    content: '⌘K' / '';
+  }
+  .main {
+    position: relative;
+  }
+  .main .crumbs {
+    padding-right: 3.5rem;
+  }
+  .palette-kbd {
+    margin-left: auto;
+    padding: 0 0.3rem;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    font:
+      0.6875rem ui-monospace,
+      monospace;
+    color: var(--slate);
+  }
+  @media (min-width: 1024px) {
+    .workspace-bar {
+      top: 0.625rem;
+      left: 0.5rem;
+    }
+    .workspace-bar .rail-switch {
+      display: inline-flex;
+    }
+    .workspace-bar .palette-open {
+      margin-left: auto;
+      width: 16rem;
+      justify-content: flex-start;
+      color: var(--slate);
+      font-weight: 400;
+    }
+    .workspace-bar .palette-label {
+      position: static;
+      width: auto;
+      height: auto;
+      overflow: visible;
+      clip-path: none;
+    }
+    .workspace-bar .palette-kbd {
+      display: inline;
+    }
+    .main .crumbs {
+      padding-left: 1.25rem;
+      padding-right: 17.5rem;
+    }
+    .workbench[data-rail-collapsed] {
+      grid-template-columns: 0 minmax(0, 1fr);
+    }
+    .workbench[data-rail-collapsed] > .rail {
+      visibility: hidden;
+      overflow: hidden;
+      padding: 0;
+    }
+    .workbench[data-rail-collapsed] > .main {
+      margin-left: 0.5rem;
+    }
+  }
 } /* end @layer legacy */

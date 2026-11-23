@@ -401,6 +401,7 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
   await expect(page.getByText(/\$0\.75 model cost/)).toBeVisible();
 
   // A fading toast has semi-transparent text; let it leave before the contrast scan.
+  await page.mouse.move(0, 0); // a pointer resting on the toast pauses it
   await expect(page.getByText(/Policy saved/)).toHaveCount(0);
   await sections.getByRole('link', { name: 'Approval policies' }).click();
   await expect(page).toHaveURL(/tab=approvals/);

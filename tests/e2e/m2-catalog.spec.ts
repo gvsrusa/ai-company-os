@@ -181,7 +181,7 @@ test('M2: register two products, publish a contract, record a consumer, discover
     .getByRole('link', { name: 'Find an API' })
     .click();
   await page.getByLabel('Find an application, API operation or data asset').fill('getOrder');
-  await page.getByRole('button', { name: 'Search' }).click();
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
   const results = page.getByRole('region', { name: /result/ });
   await expect(results).toContainText('GET /orders/{orderId}');
   await expect(results).toContainText('Commerce API');

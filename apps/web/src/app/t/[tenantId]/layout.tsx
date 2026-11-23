@@ -1,4 +1,6 @@
 import type { ReactNode } from 'react';
+import { cookies } from 'next/headers';
+import { WorkspaceBar } from '@/components/workspace-bar';
 import { ApprovalList, CompanyPage } from '@aicos/contracts';
 import { label } from '@/components/chrome';
 import { RailNav, RailProvider } from '@/components/rail';
@@ -21,9 +23,10 @@ export default async function TenantLayout({
     api(CompanyPage, `/v1/tenants/${t}/companies?limit=50`).then(must),
     api(ApprovalList, `/v1/tenants/${t}/approvals`, { tenantId }).then(must),
   ]);
+  const collapsed = (await cookies()).get('aicos_rail')?.value === 'collapsed';
   return (
     <RailProvider>
-      <div className="workbench">
+      <div className="workbench" data-rail-collapsed={collapsed || undefined}>
         <div className="rail">
           <RailNav
             tenantId={tenantId}
@@ -35,6 +38,7 @@ export default async function TenantLayout({
           />
         </div>
         <main id="main" className="main" tabIndex={-1}>
+          <WorkspaceBar tenantId={tenantId} collapsed={collapsed} />
           <div className="main-inner">{children}</div>
         </main>
       </div>
