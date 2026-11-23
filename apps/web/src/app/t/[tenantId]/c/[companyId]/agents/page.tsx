@@ -8,7 +8,6 @@ import {
   ModelEndpointList,
 } from '@aicos/contracts';
 import { label, usd } from '@/components/chrome';
-import { CompanyNav } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import { SLUG_HELP, SLUG_PATTERN } from '@/components/fields';
 import { createAgentAction, createEndpointAction } from '@/app/runtime-actions';
@@ -18,6 +17,7 @@ import {
   updateAgentAction,
   updateEndpointAction,
 } from '@/app/admin-actions';
+import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -108,8 +108,12 @@ export default async function Agents({
   const toolLabel = new Map(TOOLS.map((x) => [x.value, x.label]));
   return (
     <>
-      <h1>{company.name}</h1>
-      <CompanyNav tenantId={tenantId} companyId={companyId} current="agents" />
+      <SectionTitle
+        tenantId={tenantId}
+        companyId={companyId}
+        companyName={company.name}
+        title="AI employees"
+      />
       <p className="hint">
         AI employees are configurations, not processes. Each run is bounded by the execution policy
         below, and a tool works only if the employee is granted it and the policy allows it. A job

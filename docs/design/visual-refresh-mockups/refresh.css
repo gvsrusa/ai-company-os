@@ -1,0 +1,657 @@
+/* MOCKUP styles for docs/design/visual-refresh.md. Not production code.
+   Tokens, .btn, .tag, .version-badge, focus ring and .sr-only come from the app's real globals.css.
+   No new colour, radius or font tokens. Sample content in the HTML is illustrative mockup copy. */
+:root {
+  --font-atkinson: 'Atkinson Hyperlegible Next';
+}
+h1,
+h2,
+p,
+ul {
+  margin: 0;
+}
+ul {
+  list-style: none;
+  padding: 0;
+}
+.vr-count {
+  margin-left: auto;
+  font-size: 0.8rem;
+  color: var(--slate);
+  white-space: nowrap;
+}
+.vr-count.due {
+  color: var(--ink);
+  font-weight: 700;
+}
+.vr-meta {
+  color: var(--slate);
+  font-size: 0.9rem;
+}
+.vr-blocked {
+  color: var(--alert);
+  font-weight: 700;
+}
+.vr-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+}
+.vr-head h1 {
+  font-size: 1.6rem;
+  line-height: 1.2;
+}
+.vr-sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.vr-link {
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+
+/* Rows: one line on wide screens (title · facts · state · time), stacked when narrow. */
+.vr-rows > li {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1.2fr) minmax(0, 1.4fr) 5.5rem 10rem;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  min-height: 2.75rem;
+  padding: 0.45rem 0;
+  border-top: 1px solid var(--line);
+}
+.vr-rows > li > a {
+  font-weight: 600;
+}
+.vr-rows .vr-time {
+  text-align: right;
+}
+.vr-rows.two > li {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+@media (max-width: 760px) {
+  .vr-rows > li,
+  .vr-rows.two > li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .vr-rows > li > .vr-facts {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .vr-rows > li > .vr-time {
+    display: none;
+  }
+}
+
+/* Attention list (pattern already approved on the project workspace). */
+.vr-att {
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--alert);
+  border-radius: var(--radius-control);
+  background: var(--paper);
+  padding: 0.9rem 1.1rem 0.4rem;
+}
+.vr-att h2 {
+  font-size: 1.05rem;
+  margin-bottom: 0.3rem;
+}
+.vr-att li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  min-height: 2.75rem;
+  padding: 0.4rem 0;
+  border-top: 1px solid var(--line);
+}
+.vr-att li:first-child {
+  border-top: 0;
+}
+
+/* Grouped company navigation: 4 groups, the open group lists its pages. */
+.vr-groups {
+  display: flex;
+  gap: 0.25rem;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+}
+.vr-groups a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: 0 0.9rem;
+  color: var(--slate);
+  text-decoration: none;
+  white-space: nowrap;
+  border-bottom: 3px solid transparent;
+}
+.vr-groups a[aria-current] {
+  color: var(--ink);
+  font-weight: 700;
+  border-bottom-color: var(--teal);
+}
+
+/* ================= Direction A — Tidy workbench (current shell, restructured) ================= */
+.a-shell {
+  display: grid;
+  grid-template-columns: 17rem minmax(0, 1fr);
+  min-height: calc(100vh - 3.6rem);
+}
+.a-rail {
+  border-right: 1px solid var(--line);
+  padding: 1.25rem 1rem;
+}
+.a-rail li a {
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: var(--radius-control);
+  color: var(--ink);
+  text-decoration: none;
+}
+.a-rail li a[aria-current] {
+  background: var(--paper);
+  box-shadow: inset 3px 0 0 var(--teal);
+  font-weight: 600;
+}
+.a-rail .label {
+  margin: 1.25rem 0 0.25rem 0.6rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--slate);
+}
+.a-main {
+  padding: 2rem 2.5rem;
+  max-width: 58rem;
+  display: grid;
+  gap: 1.25rem;
+  align-content: start;
+}
+.a-card {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  padding: 1rem 1.25rem 0.5rem;
+}
+.a-card h2 {
+  font-size: 1.1rem;
+  margin-bottom: 0.6rem;
+}
+.a-menu {
+  display: none;
+}
+@media (max-width: 1023px) {
+  .a-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+  }
+  .a-rail {
+    display: none;
+  }
+  .a-menu {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    min-height: 2.75rem;
+    padding: 0 1rem;
+    border-bottom: 1px solid var(--line);
+    font-weight: 600;
+  }
+  .a-main {
+    padding: 1rem;
+  }
+}
+
+/* ================= Direction B — Sidebar workspace ================= */
+.b-shell {
+  display: grid;
+  grid-template-columns: 16rem minmax(0, 1fr);
+  min-height: 100vh;
+}
+.b-side {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.75rem 0.6rem;
+  border-right: 1px solid var(--line);
+  font-size: 0.95rem;
+}
+.b-org {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0 0.6rem;
+  margin-bottom: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--paper);
+  color: var(--ink);
+  text-decoration: none;
+  font-weight: 700;
+}
+.b-org small {
+  font-weight: 400;
+  color: var(--slate);
+}
+.b-side li a {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.25rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: var(--radius-control);
+  color: var(--ink);
+  text-decoration: none;
+}
+@media (pointer: coarse) {
+  .b-side li a {
+    min-height: 2.75rem;
+  }
+}
+.b-side li a[aria-current] {
+  background: var(--teal-wash);
+  font-weight: 700;
+}
+.b-side li a[aria-current='page'] {
+  box-shadow: inset 3px 0 0 var(--teal);
+}
+.b-side .label {
+  margin: 0.9rem 0 0.15rem 0.6rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--slate);
+}
+.b-tree {
+  margin-left: 0.9rem;
+  padding-left: 0.4rem;
+  border-left: 1px solid var(--line);
+}
+.b-tree .label {
+  margin-top: 0.5rem;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.8rem;
+}
+.b-user {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.6rem 0.6rem 0;
+  border-top: 1px solid var(--line);
+}
+.b-user button {
+  min-height: 2.25rem;
+  padding: 0 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+}
+/* The content pane is one continuous surface; sections are separated by rules, not boxes. */
+.b-main {
+  background: var(--paper);
+  padding: 1.5rem 2.5rem 3rem;
+}
+.b-inner {
+  max-width: 62rem;
+  display: grid;
+  gap: 1.75rem;
+}
+.b-crumbs {
+  font-size: 0.9rem;
+  color: var(--slate);
+  margin-bottom: 0.35rem;
+}
+.b-main h2 {
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--slate);
+  margin-bottom: 0.4rem;
+}
+.b-main .vr-att h2 {
+  font-size: 1rem;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ink);
+}
+.b-main .vr-att {
+  background: var(--fog);
+}
+.b-cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.75rem 2.5rem;
+}
+.b-menu {
+  display: none;
+}
+@media (max-width: 1023px) {
+  .b-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+  }
+  .b-side {
+    display: none;
+  }
+  .b-menu {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    min-height: 2.75rem;
+    padding: 0 1rem;
+    border-bottom: 1px solid var(--line);
+    font-weight: 600;
+  }
+  .b-main {
+    padding: 1rem 1rem 2rem;
+  }
+  .b-cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ================= Direction C — Top-bar console ================= */
+.c-top {
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+  padding: 0 clamp(1rem, 3vw, 2rem);
+}
+.c-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.6rem;
+  min-height: 3.25rem;
+}
+.c-bar .brand {
+  color: var(--ink);
+}
+.c-bar .sep {
+  color: var(--line);
+}
+.c-switch {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.25rem;
+  padding: 0 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  color: var(--ink);
+  text-decoration: none;
+  font-weight: 600;
+}
+.c-bar .right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+.c-top .vr-groups {
+  border-bottom: 0;
+}
+.c-sub {
+  display: flex;
+  gap: 1.25rem;
+  overflow-x: auto;
+  padding: 0.6rem clamp(1rem, 3vw, 2rem);
+  border-bottom: 1px solid var(--line);
+  font-size: 0.95rem;
+  white-space: nowrap;
+}
+.c-main {
+  max-width: 78rem;
+  margin: 0 auto;
+  padding: 1.75rem clamp(1rem, 3vw, 2rem) 3rem;
+  display: grid;
+  gap: 1.5rem;
+}
+.c-facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--paper);
+}
+.c-facts div {
+  padding: 0.8rem 1.1rem;
+  border-left: 1px solid var(--line);
+}
+.c-facts div:first-child {
+  border-left: 0;
+}
+.c-facts strong {
+  display: block;
+  font-size: 1.5rem;
+  line-height: 1.2;
+}
+.c-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(16rem, 1fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+.c-panel {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  padding: 1rem 1.25rem 0.5rem;
+}
+.c-panel h2 {
+  font-size: 1.05rem;
+  margin-bottom: 0.6rem;
+}
+.c-aside {
+  display: grid;
+  gap: 1.5rem;
+}
+.c-grid .vr-rows > li {
+  grid-template-columns: minmax(9rem, 1.2fr) minmax(0, 1.3fr) 5.5rem;
+}
+.c-grid .vr-rows .vr-time {
+  display: none;
+}
+.c-grid .vr-rows.two > li {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+@media (max-width: 900px) {
+  .c-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .c-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .c-facts div:nth-child(3) {
+    border-left: 0;
+  }
+  .c-facts div:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
+  .c-bar .who-name {
+    display: none;
+  }
+}
+
+/* ================= Direction B, detailed mockups (b-home, b-company, b-approvals) ================= */
+html[data-state='empty'] [data-populated],
+html:not([data-state='empty']) [data-empty],
+html[data-role='auditor'] [data-write],
+html:not([data-role='auditor']) [data-readonly] {
+  display: none !important;
+}
+.b-nav > summary {
+  display: none;
+}
+.b-nav,
+.b-nav-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  flex: 1;
+}
+.b-more > summary {
+  display: flex;
+  align-items: center;
+  min-height: 2.25rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: var(--radius-control);
+  color: var(--slate);
+  cursor: pointer;
+}
+.btn.quiet {
+  background: transparent;
+  color: var(--teal);
+}
+.vr-lede {
+  max-width: 62ch;
+  color: var(--slate);
+}
+.vr-note {
+  color: var(--slate);
+  font-size: 0.9rem;
+  max-width: 18rem;
+}
+.vr-empty {
+  color: var(--slate);
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--line);
+}
+.vr-how > summary {
+  color: var(--teal);
+  cursor: pointer;
+  min-height: 2.75rem;
+  display: inline-flex;
+  align-items: center;
+}
+.vr-how p {
+  max-width: 62ch;
+  color: var(--slate);
+}
+/* Approval rows: decision · type and details · company · waiting since. */
+.vr-rows.appr > li {
+  grid-template-columns: minmax(12rem, 1.5fr) minmax(0, 1.5fr) 7rem 9rem;
+}
+.vr-rows.people > li {
+  grid-template-columns: minmax(10rem, 1fr) 8rem minmax(0, 1fr);
+}
+.vr-rows.people > li > :first-child,
+.vr-rows.plain > li > :first-child {
+  font-weight: 600;
+}
+.vr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+}
+.vr-form {
+  display: grid;
+  gap: 0.9rem;
+  max-width: 34rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+.vr-form label {
+  display: grid;
+  gap: 0.25rem;
+  font-weight: 600;
+}
+.vr-form input,
+.vr-form textarea {
+  font: inherit;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--slate);
+  border-radius: var(--radius-control);
+  padding: 0.5rem 0.65rem;
+  min-height: 2.75rem;
+}
+.vr-form small {
+  font-weight: 400;
+  color: var(--slate);
+}
+.vr-form .btn {
+  justify-self: start;
+  font: inherit;
+  font-weight: 600;
+}
+@media (max-width: 1023px) {
+  .b-shell > .b-side {
+    display: block;
+    padding: 0 1rem;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .b-nav > summary {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    min-height: 2.75rem;
+    font-weight: 600;
+    cursor: pointer;
+    list-style: none;
+  }
+  .b-nav > summary::-webkit-details-marker {
+    display: none;
+  }
+  .b-nav-body {
+    padding-bottom: 0.75rem;
+  }
+  .b-side li a,
+  .b-more > summary {
+    min-height: 2.75rem;
+  }
+}
+@media (max-width: 760px) {
+  .vr-rows.appr > li,
+  .vr-rows.people > li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .vr-rows.appr > li > .vr-facts,
+  .vr-rows.people > li > .vr-facts {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Account block sits at the bottom of the sidebar on wide screens. */
+@media (min-width: 1024px) {
+  .b-shell > .b-side {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+  }
+  .b-nav::details-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+  }
+}
+.b-more > summary {
+  list-style: none;
+}
+.b-more > summary::-webkit-details-marker {
+  display: none;
+}
+.b-more > summary::after {
+  content: '▸' / '';
+  margin-left: auto;
+}
+.b-more[open] > summary::after {
+  content: '▾' / '';
+}

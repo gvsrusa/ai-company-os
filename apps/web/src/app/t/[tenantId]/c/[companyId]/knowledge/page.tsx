@@ -11,10 +11,10 @@ import {
 } from '@aicos/contracts';
 import type { z } from 'zod';
 import { label, when } from '@/components/chrome';
-import { CompanyNav } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import { createKnowledgeAction } from '@/app/knowledge-actions';
 import { editKnowledgeAction, invalidateKnowledgeAction } from '@/app/admin-actions';
+import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -121,8 +121,12 @@ export default async function Knowledge({
   const searching = q.length >= 2 || kind !== '' || status !== '';
   return (
     <>
-      <h1>{company.name}</h1>
-      <CompanyNav tenantId={tenantId} companyId={companyId} current="knowledge" />
+      <SectionTitle
+        tenantId={tenantId}
+        companyId={companyId}
+        companyName={company.name}
+        title="Knowledge"
+      />
       <form role="search" method="get" className="stack" aria-label="Search knowledge">
         <div className="field">
           <label htmlFor="q">Search company knowledge</label>

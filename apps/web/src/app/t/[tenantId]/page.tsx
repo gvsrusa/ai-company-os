@@ -1,7 +1,8 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
-import { CompanyPage } from '@aicos/contracts';
-import { label, when } from '@/components/chrome';
+import { ApprovalList, CompanyPage } from '@aicos/contracts';
+import { ago, label } from '@/components/chrome';
+import { Waiting } from '@/components/approvals';
 import { CreateCompanyForm } from '@/components/forms';
 import { ActionForm } from '@/components/action-form';
 import { inviteAction } from '@/app/people-actions';
@@ -11,15 +12,17 @@ import { canManageCompanies, loadPeople, loadTenant, must } from '@/server/data'
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
-export const metadata: Metadata = { title: 'Companies' };
+export const metadata: Metadata = { title: 'Home' };
 
 const DESIGN_ROLE: Record<string, string> = {
   creative_director: 'Creative director',
   product_designer: 'Product designer',
 };
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export const dynamic = 'force-dynamic';
 
+/** Organization home (docs/design/visual-refresh.md): what waits for you, companies, people. */
 export default async function TenantPage({
   params,
   searchParams,
@@ -29,133 +32,146 @@ export default async function TenantPage({
 }) {
   const { tenantId } = await params;
   const { cursor } = await searchParams;
+  const t = encodeURIComponent(tenantId);
   const q = new URLSearchParams({ limit: '25' });
   if (cursor) q.set('cursor', cursor);
-  const [tenant, page, people] = await Promise.all([
+  const [tenant, page, people, approvals] = await Promise.all([
     loadTenant(tenantId),
-    api(CompanyPage, `/v1/tenants/${encodeURIComponent(tenantId)}/companies?${q}`).then(must),
+    api(CompanyPage, `/v1/tenants/${t}/companies?${q}`).then(must),
     loadPeople(tenantId),
+    api(ApprovalList, `/v1/tenants/${t}/approvals`, { tenantId }).then(must),
   ]);
   const manage = canManageCompanies(tenant.role);
+  const paged = Boolean(cursor || page.nextCursor);
+  const empty = page.items.length === 0 && !cursor;
+  const yours = approvals.items.filter((a) => a.canDecide);
+  const names = new Map(page.items.map((c) => [c.id, c.name]));
+  const waitingIn = (companyId: string) => yours.filter((a) => a.companyId === companyId).length;
   return (
     <>
-      <h1>{tenant.name}</h1>
-      <p className="hint">Companies in this organization. Each company owns its projects.</p>
-      <section className="section" aria-labelledby="companies-h">
-        <h2 id="companies-h">Companies</h2>
-        {page.items.length === 0 ? (
-          <p className="empty">
-            {manage
-              ? 'No companies yet. Create the first one below.'
-              : 'No companies yet. An owner or admin can create one.'}
+      <div className="record-head">
+        <div>
+          <h1>{tenant.name}</h1>
+          <p className="record-meta">
+            {paged
+              ? ''
+              : `${empty ? 'No companies yet' : count(page.items.length, 'company', 'companies')} · `}
+            {count(people.members.length, 'person', 'people')}
           </p>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Name</th>
-                  <th scope="col">URL name</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Version</th>
-                  <th scope="col">Last changed</th>
-                </tr>
-              </thead>
-              <tbody>
-                {page.items.map((c) => (
-                  <tr key={c.id}>
-                    <td>
-                      <Link href={`/t/${tenantId}/c/${c.id}`}>{c.name}</Link>
-                    </td>
-                    <td className="slug">{c.slug}</td>
-                    <td>{label(c.status)}</td>
-                    <td>{c.version}</td>
-                    <td>{when(c.updatedAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        </div>
+        {manage && !empty && (
+          <div className="head-actions">
+            {/* Plain anchor: the form below is revealed by :target, no script needed. */}
+            <a className="btn secondary" id="open-new-company" href="#new-company">
+              New company
+            </a>
           </div>
         )}
-        {(cursor || page.nextCursor) && (
-          <p>
-            {cursor && <Link href={`/t/${tenantId}`}>First page</Link>}
-            {cursor && page.nextCursor && ' '}
-            {page.nextCursor && (
-              <Link href={`/t/${tenantId}?cursor=${encodeURIComponent(page.nextCursor)}`}>
-                Next page
-              </Link>
-            )}
-          </p>
+        {!manage && (
+          <div className="head-actions">
+            <p className="readonly-note">
+              {tenant.role === 'auditor'
+                ? 'You have read-only access. Owners and admins make changes.'
+                : 'Owners and admins manage companies and people.'}
+            </p>
+          </div>
         )}
-      </section>
-      {manage ? (
-        <section className="section" aria-labelledby="new-company-h">
-          <h2 id="new-company-h">New company</h2>
-          <CreateCompanyForm tenantId={tenantId} idempotencyKey={randomUUID()} />
-        </section>
-      ) : null}
-      <section className="section" aria-labelledby="roles-h">
-        <h2 id="roles-h">Design roles</h2>
-        <p className="hint">
-          Product designers and creative directors submit design concepts; creative directors (and
-          owners and admins) approve designs and decide design re-reviews. Nobody approves their own
-          work.
-        </p>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Person</th>
-                <th scope="col">Organization role</th>
-                <th scope="col">Design roles</th>
-              </tr>
-            </thead>
-            <tbody>
-              {people.members.map((m) => (
-                <tr key={m.userId}>
-                  <td>{m.displayName}</td>
-                  <td>{label(m.role)}</td>
-                  <td>
-                    {m.designRoles.length
-                      ? m.designRoles.map((r) => DESIGN_ROLE[r]).join(', ')
-                      : 'None'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        {manage && (
-          <ActionForm
-            id="design-roles"
-            action={setDesignRolesAction.bind(null, tenantId)}
-            submit="Save design roles"
-            pending="Saving…"
-            fields={[
-              {
-                kind: 'select',
-                name: 'userId',
-                label: 'Person',
-                options: people.members
-                  .filter((m) => m.state === 'active')
-                  .map((m) => ({ value: m.userId, label: m.displayName })),
-              },
-              {
-                kind: 'checkboxes',
-                name: 'roles',
-                label: 'Design roles (the selection replaces their current roles)',
-                options: [
-                  { value: 'product_designer', label: 'Product designer' },
-                  { value: 'creative_director', label: 'Creative director' },
-                ],
-              },
-            ]}
-          />
-        )}
-      </section>
+      </div>
+
+      <Waiting tenantId={tenantId} items={yours} companyName={(id) => names.get(id)} />
+
       {manage && (
-        <section className="section" aria-labelledby="invite-h">
+        <section
+          className={`band composer${empty ? '' : ' on-demand'}`}
+          id="new-company"
+          tabIndex={-1}
+          aria-labelledby="new-company-h"
+        >
+          <h2 id="new-company-h">{empty ? 'Create the first company' : 'New company'}</h2>
+          {empty && <p className="hint">Each company owns its projects.</p>}
+          <CreateCompanyForm tenantId={tenantId} idempotencyKey={randomUUID()} />
+          {!empty && (
+            <a className="cancel" href="#open-new-company">
+              Cancel
+            </a>
+          )}
+        </section>
+      )}
+
+      {(!empty || !manage) && (
+        <section className="band" aria-labelledby="companies-h">
+          <h2 id="companies-h">Companies{paged ? '' : ` (${page.items.length})`}</h2>
+          {page.items.length === 0 ? (
+            <p className="band-empty">No companies yet. An owner or admin can create one.</p>
+          ) : (
+            <ul className="rows">
+              {page.items.map((c) => {
+                const n = waitingIn(c.id);
+                return (
+                  <li key={c.id}>
+                    <Link href={`/t/${tenantId}/c/${c.id}`}>{c.name}</Link>
+                    <span className="meta facts">
+                      {n > 0 ? `${count(n, 'approval', 'approvals')} waiting for you` : ''}
+                    </span>
+                    <span>
+                      <span className="tag">{label(c.status)}</span>
+                    </span>
+                    <span className="meta r-time">Changed {ago(c.updatedAt)}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {paged && (
+            <p className="band-more">
+              {cursor && <Link href={`/t/${tenantId}`}>First page</Link>}
+              {cursor && page.nextCursor && ' '}
+              {page.nextCursor && (
+                <Link href={`/t/${tenantId}?cursor=${encodeURIComponent(page.nextCursor)}`}>
+                  Next page
+                </Link>
+              )}
+            </p>
+          )}
+        </section>
+      )}
+
+      <section className="band" aria-labelledby="people-h">
+        <div className="band-head">
+          <h2 id="people-h">People ({people.members.length})</h2>
+          {manage && (
+            <span className="band-actions">
+              <a className="row-link" id="open-invite" href="#invite">
+                Invite a person
+              </a>
+              <a className="row-link" id="open-design-roles" href="#design-roles">
+                Change design roles
+              </a>
+            </span>
+          )}
+        </div>
+        <ul className="rows people">
+          {people.members.map((m) => (
+            <li key={m.userId}>
+              <span>{m.displayName}</span>
+              <span className="meta">{label(m.role)}</span>
+              <span className="meta facts">
+                {m.designRoles.length
+                  ? m.designRoles.map((r) => DESIGN_ROLE[r]).join(', ')
+                  : 'No design role'}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      {manage && (
+        <section
+          className="band composer on-demand"
+          id="invite"
+          tabIndex={-1}
+          aria-labelledby="invite-h"
+        >
           <h2 id="invite-h">Invite a person</h2>
           <p className="hint">
             Creates a single-use link. The person signs in and joins with the role you choose. Only
@@ -198,6 +214,52 @@ export default async function TenantPage({
               },
             ]}
           />
+          <a className="cancel" href="#open-invite">
+            Close
+          </a>
+        </section>
+      )}
+      {manage && (
+        <section
+          className="band composer on-demand"
+          id="design-roles"
+          tabIndex={-1}
+          aria-labelledby="design-roles-h"
+        >
+          <h2 id="design-roles-h">Change design roles</h2>
+          <p className="hint">
+            Product designers and creative directors submit design concepts; creative directors (and
+            owners and admins) approve designs and decide design re-reviews. Nobody approves their
+            own work.
+          </p>
+          <ActionForm
+            id="design-roles"
+            action={setDesignRolesAction.bind(null, tenantId)}
+            submit="Save design roles"
+            pending="Saving…"
+            fields={[
+              {
+                kind: 'select',
+                name: 'userId',
+                label: 'Person',
+                options: people.members
+                  .filter((m) => m.state === 'active')
+                  .map((m) => ({ value: m.userId, label: m.displayName })),
+              },
+              {
+                kind: 'checkboxes',
+                name: 'roles',
+                label: 'Design roles (the selection replaces their current roles)',
+                options: [
+                  { value: 'product_designer', label: 'Product designer' },
+                  { value: 'creative_director', label: 'Creative director' },
+                ],
+              },
+            ]}
+          />
+          <a className="cancel" href="#open-design-roles">
+            Close
+          </a>
         </section>
       )}
     </>

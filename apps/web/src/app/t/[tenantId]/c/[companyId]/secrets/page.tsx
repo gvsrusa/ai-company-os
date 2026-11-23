@@ -1,8 +1,8 @@
 import { Company, TenantSecretList } from '@aicos/contracts';
 import { when } from '@/components/chrome';
-import { CompanyNav } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import { putSecretAction, revokeSecretAction } from '@/app/admin-actions';
+import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -39,8 +39,12 @@ export default async function Secrets({
     : null;
   return (
     <>
-      <h1>{company.name}</h1>
-      <CompanyNav tenantId={tenantId} companyId={companyId} current="secrets" />
+      <SectionTitle
+        tenantId={tenantId}
+        companyId={companyId}
+        companyName={company.name}
+        title="Secrets"
+      />
       <p className="hint">
         Secrets hold API keys and signing keys for this company. Records refer to them as{' '}
         <code>vault:NAME</code>; values are encrypted at rest, used only by the platform when it

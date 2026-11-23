@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { CatalogSearchResult, Company } from '@aicos/contracts';
 import { label } from '@/components/chrome';
-import { CompanyNav } from '@/components/catalog-bits';
+import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -42,8 +42,12 @@ export default async function CatalogSearch({
       : null;
   return (
     <>
-      <h1>{company.name}</h1>
-      <CompanyNav tenantId={tenantId} companyId={companyId} current="catalog" />
+      <SectionTitle
+        tenantId={tenantId}
+        companyId={companyId}
+        companyName={company.name}
+        title="Find an API"
+      />
       <form role="search" method="get" className="stack" aria-label="Find an API">
         <div className="field">
           <label htmlFor="q">Find an application, API operation or data asset</label>

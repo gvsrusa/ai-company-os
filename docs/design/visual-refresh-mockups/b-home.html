@@ -1,0 +1,117 @@
+<!doctype html>
+<!-- MOCKUP — Visual refresh, Direction B "Sidebar workspace" (docs/design/visual-refresh.md).
+     Not production code. Sample content is illustrative mockup copy, not product data.
+     Query: ?state=empty  &role=auditor  &more=open  &menu=open -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Alpha Labs · AI Company OS (mockup)</title>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="../../../apps/web/src/app/globals.css" />
+    <link rel="stylesheet" href="refresh.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="b-shell">
+      <div class="b-side" id="side" data-current="home"></div>
+      <main class="b-main" id="main">
+        <div class="b-inner">
+          <div class="vr-head">
+            <div>
+              <h1>Alpha Labs</h1>
+              <p class="vr-meta" data-populated>2 companies · 3 people</p>
+              <p class="vr-meta" data-empty>No companies yet · 1 person</p>
+            </div>
+            <a class="btn quiet" href="#" data-write data-populated>New company</a>
+            <p class="vr-note" data-readonly>
+              You have read-only access. Owners and admins make changes.
+            </p>
+          </div>
+
+          <section class="vr-att" aria-labelledby="att" data-populated data-write>
+            <h2 id="att">Waiting for you (2)</h2>
+            <ul>
+              <li>
+                <span
+                  ><strong>Gated action</strong> · Merge pull request for “Export orders as CSV”
+                  <span class="vr-meta">· Acme · waiting 40 minutes</span></span
+                >
+                <a class="vr-link" href="#">Open approval</a>
+              </li>
+              <li>
+                <span
+                  ><strong>Work review</strong> · Summarise the refund policy
+                  <span class="vr-meta">· Payments Co · waiting 2 hours</span></span
+                >
+                <a class="vr-link" href="#">Review task</a>
+              </li>
+            </ul>
+          </section>
+
+          <section data-populated>
+            <div class="vr-sec-head"><h2>Companies (2)</h2></div>
+            <ul class="vr-rows">
+              <li>
+                <a href="b-company.html">Acme</a>
+                <span class="vr-meta vr-facts" data-write>1 approval waiting for you</span>
+                <span class="vr-meta vr-facts" data-readonly></span>
+                <span><span class="tag">Active</span></span>
+                <span class="vr-meta vr-time">Changed 14 minutes ago</span>
+              </li>
+              <li>
+                <a href="#">Payments Co</a>
+                <span class="vr-meta vr-facts" data-write>1 approval waiting for you</span>
+                <span class="vr-meta vr-facts" data-readonly></span>
+                <span><span class="tag">Active</span></span>
+                <span class="vr-meta vr-time">Changed 3 days ago</span>
+              </li>
+            </ul>
+          </section>
+
+          <section data-empty>
+            <h2>Create the first company</h2>
+            <form class="vr-form">
+              <label>Company name <input type="text" /></label>
+              <label
+                >URL name <input type="text" /><small
+                  >3 to 63 characters: lowercase letters, numbers and hyphens. Cannot be changed
+                  later.</small
+                ></label
+              >
+              <button class="btn" type="button">Create company</button>
+            </form>
+          </section>
+
+          <section>
+            <div class="vr-sec-head">
+              <h2><span data-populated>People (3)</span><span data-empty>People (1)</span></h2>
+              <span class="vr-actions" data-write>
+                <a class="vr-link" href="#">Invite a person</a>
+                <a class="vr-link" href="#">Change design roles</a>
+              </span>
+            </div>
+            <ul class="vr-rows people">
+              <li>
+                <span>Alice Alpha</span><span class="vr-meta">Owner</span
+                ><span class="vr-meta vr-facts">Creative director</span>
+              </li>
+              <li data-populated>
+                <span>Dave Delta</span><span class="vr-meta">Member</span
+                ><span class="vr-meta vr-facts">Product designer</span>
+              </li>
+              <li data-populated>
+                <span>Carol Audit</span><span class="vr-meta">Auditor</span
+                ><span class="vr-meta vr-facts">No design role</span>
+              </li>
+            </ul>
+          </section>
+        </div>
+      </main>
+    </div>
+    <script src="shell.js"></script>
+  </body>
+</html>

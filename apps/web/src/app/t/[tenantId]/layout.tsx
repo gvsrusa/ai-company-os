@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react';
-import { CompanyPage } from '@aicos/contracts';
-import { TopBar, label } from '@/components/chrome';
+import { ApprovalList, CompanyPage } from '@aicos/contracts';
+import { label } from '@/components/chrome';
 import { RailNav, RailProvider } from '@/components/rail';
 import { api } from '@/server/api';
 import { loadTenant, must, sessionName } from '@/server/data';
 
+/** Signed-in shell: sidebar + content (docs/design/visual-refresh.md). No top bar. */
 export default async function TenantLayout({
   children,
   params,
@@ -13,24 +14,30 @@ export default async function TenantLayout({
   params: Promise<{ tenantId: string }>;
 }) {
   const { tenantId } = await params;
-  const [tenant, name, companies] = await Promise.all([
+  const t = encodeURIComponent(tenantId);
+  const [tenant, name, companies, approvals] = await Promise.all([
     loadTenant(tenantId),
     sessionName(),
-    api(CompanyPage, `/v1/tenants/${encodeURIComponent(tenantId)}/companies?limit=50`).then(must),
+    api(CompanyPage, `/v1/tenants/${t}/companies?limit=50`).then(must),
+    api(ApprovalList, `/v1/tenants/${t}/approvals`, { tenantId }).then(must),
   ]);
   return (
-    <>
-      <TopBar userName={name} tenantName={tenant.name} role={label(tenant.role)} />
-      <RailProvider>
-        <div className="workbench">
-          <div className="rail">
-            <RailNav tenantId={tenantId} companies={companies.items} />
-          </div>
-          <main id="main" className="main">
-            {children}
-          </main>
+    <RailProvider>
+      <div className="workbench">
+        <div className="rail">
+          <RailNav
+            tenantId={tenantId}
+            tenantName={tenant.name}
+            role={label(tenant.role)}
+            userName={name}
+            waiting={approvals.items.filter((a) => a.canDecide).length}
+            companies={companies.items}
+          />
         </div>
-      </RailProvider>
-    </>
+        <main id="main" className="main">
+          <div className="main-inner">{children}</div>
+        </main>
+      </div>
+    </RailProvider>
   );
 }

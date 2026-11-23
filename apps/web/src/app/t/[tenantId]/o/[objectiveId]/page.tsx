@@ -4,6 +4,7 @@ import { VersionStamp, label, when } from '@/components/chrome';
 import { ActionForm } from '@/components/action-form';
 import { personFields, personLabel } from '@/components/person';
 import { updateObjectiveAction } from '@/app/work-actions';
+import { RailPlace } from '@/components/rail';
 import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -39,9 +40,10 @@ export default async function ObjectiveRecord({
   const write = canCreateProjects(tenant.role);
   return (
     <>
-      <p>
-        <Link href={`/t/${tenantId}/c/${company.id}`}>{company.name}</Link>
-      </p>
+      <RailPlace companyId={company.id} label={o.title} />
+      <nav aria-label="Breadcrumb" className="crumbs">
+        <Link href={`/t/${tenantId}/c/${company.id}`}>{company.name}</Link> › Objectives
+      </nav>
       <div className="record-head">
         <div>
           <h1>{o.title}</h1>

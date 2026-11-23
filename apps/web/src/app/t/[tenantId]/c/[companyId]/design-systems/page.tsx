@@ -2,9 +2,9 @@ import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import { Company, DesignSystemList } from '@aicos/contracts';
 import { when } from '@/components/chrome';
-import { CompanyNav } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import { createDesignSystemAction } from '@/app/design-actions';
+import { SectionTitle } from '@/components/catalog-bits';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -31,8 +31,12 @@ export default async function DesignSystemsPage({
   const write = canCreateProjects(tenant.role);
   return (
     <>
-      <h1>{company.name}</h1>
-      <CompanyNav tenantId={tenantId} companyId={companyId} current="design" />
+      <SectionTitle
+        tenantId={tenantId}
+        companyId={companyId}
+        companyName={company.name}
+        title="Design systems"
+      />
       <section className="section" aria-labelledby="ds-list-h">
         <h2 id="ds-list-h">Design systems</h2>
         <p className="hint">

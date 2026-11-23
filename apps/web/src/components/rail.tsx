@@ -78,34 +78,84 @@ export function RailPlace({ companyId, label }: { companyId: string; label: stri
   return null;
 }
 
+/** Company pages listed under the open company; the rest sit under "More sections". */
+const SECTIONS = [
+  ['', 'Overview'],
+  ['agents', 'AI employees'],
+  ['knowledge', 'Knowledge'],
+  ['requests', 'Cross-team requests'],
+  ['incidents', 'Incidents'],
+] as const;
+const MORE_SECTIONS = [
+  ['portfolio', 'Portfolio'],
+  ['catalog', 'Find an API'],
+  ['design-systems', 'Design systems'],
+  ['blueprints', 'Blueprints'],
+  ['integrations', 'Integrations'],
+  ['worker-pools', 'Worker pools'],
+  ['secrets', 'Secrets'],
+] as const;
+
+/**
+ * Sidebar (docs/design/visual-refresh.md, Direction B): organization, workspace links with the
+ * approvals count, companies with the open company's sections, and the account.
+ */
 export function RailNav({
   tenantId,
+  tenantName,
+  role,
+  userName,
+  waiting,
   companies,
 }: {
   tenantId: string;
+  tenantName: string;
+  role: string;
+  userName: string;
+  /** Approvals the signed-in person can decide. */
+  waiting: number;
   companies: { id: string; name: string }[];
 }) {
   const path = usePathname();
   const { place } = useContext(PlaceContext);
   const base = `/t/${tenantId}`;
-  const current = (href: string, companyId?: string) =>
+  const page = (href: string) => (path === href ? ('page' as const) : undefined);
+  const under = (href: string) =>
     path === href
       ? ('page' as const)
-      : path.startsWith(`${href}/`) || (companyId && place?.companyId === companyId)
+      : path.startsWith(`${href}/`)
         ? ('location' as const)
         : undefined;
-  const inCompany = companies.find((c) => current(`${base}/c/${c.id}`, c.id));
+  /** "Secrets" on a company section page; nothing on the company's overview. */
+  const sectionName = (companyHref: string) =>
+    [...SECTIONS, ...MORE_SECTIONS].find(([seg]) => seg && path === `${companyHref}/${seg}`)?.[1];
+  const inCompany = companies.find(
+    (c) =>
+      path === `${base}/c/${c.id}` ||
+      path.startsWith(`${base}/c/${c.id}/`) ||
+      place?.companyId === c.id,
+  );
   const where = inCompany
     ? place?.companyId === inCompany.id
       ? `${inCompany.name} › ${place.label}`
-      : inCompany.name
+      : [inCompany.name, sectionName(`${base}/c/${inCompany.id}`)].filter(Boolean).join(' › ')
     : path.startsWith(`${base}/approvals`)
       ? 'Approvals'
       : path.startsWith(`${base}/operations`)
         ? 'Operations'
         : path === base
-          ? 'Companies'
+          ? 'Home'
           : 'Workspace';
+  const sectionLink = (companyHref: string, [seg, text]: readonly [string, string]) => {
+    const href = seg ? `${companyHref}/${seg}` : companyHref;
+    return (
+      <li key={seg}>
+        <Link href={href} aria-current={page(href)}>
+          {text}
+        </Link>
+      </li>
+    );
+  };
   return (
     <MediaDetails
       openFrom={1024}
@@ -122,15 +172,32 @@ export function RailNav({
       }
     >
       <div className="rail-body">
+        <Link href="/" className="org-box">
+          <span className="org-name">{tenantName}</span>
+          <small>
+            {role}
+            <span aria-hidden="true"> · </span>
+            <span className="sr-only">, </span>switch<span className="sr-only"> organization</span>
+          </small>
+        </Link>
         <nav aria-label="Workspace">
           <ul className="rail-list">
             <li>
-              <Link href={`${base}/approvals`} aria-current={current(`${base}/approvals`)}>
-                Approvals
+              <Link href={base} aria-current={page(base)}>
+                Home
               </Link>
             </li>
             <li>
-              <Link href={`${base}/operations`} aria-current={current(`${base}/operations`)}>
+              <Link href={`${base}/approvals`} aria-current={under(`${base}/approvals`)}>
+                Approvals
+                <span className={waiting > 0 ? 'count due' : 'count'}>
+                  <span className="sr-only">, </span>
+                  {waiting > 0 ? `${waiting} waiting for you` : 'None waiting'}
+                </span>
+              </Link>
+            </li>
+            <li>
+              <Link href={`${base}/operations`} aria-current={under(`${base}/operations`)}>
                 Operations
               </Link>
             </li>
@@ -143,18 +210,33 @@ export function RailNav({
           <ul className="rail-list">
             {companies.map((c) => {
               const href = `${base}/c/${c.id}`;
-              const here = current(href, c.id);
+              const open = inCompany?.id === c.id;
+              const inMore = MORE_SECTIONS.some(([seg]) => path === `${href}/${seg}`);
               return (
                 <li key={c.id}>
-                  <Link href={href} aria-current={here}>
+                  <Link href={href} aria-current={open ? 'location' : undefined}>
                     {c.name}
-                    {here === 'location' && place?.companyId === c.id && (
+                    {open && place?.companyId === c.id && (
                       <span className="here">
                         <span className="sr-only">, viewing </span>
                         {place.label}
                       </span>
                     )}
                   </Link>
+                  {open && (
+                    <nav aria-label="Company sections">
+                      <ul className="rail-tree">
+                        {SECTIONS.map((s) => sectionLink(href, s))}
+                        <li>
+                          {/* Keyed by path so it reopens when navigation lands inside it. */}
+                          <details className="rail-more" key={path} open={inMore || undefined}>
+                            <summary>More sections</summary>
+                            <ul>{MORE_SECTIONS.map((s) => sectionLink(href, s))}</ul>
+                          </details>
+                        </li>
+                      </ul>
+                    </nav>
+                  )}
                 </li>
               );
             })}
@@ -163,13 +245,14 @@ export function RailNav({
                 <p className="empty rail-empty">No companies yet.</p>
               </li>
             )}
-            <li>
-              <Link href={base} aria-current={path === base ? 'page' : undefined}>
-                All companies
-              </Link>
-            </li>
           </ul>
         </nav>
+        <div className="rail-user">
+          <span>{userName}</span>
+          <form action="/auth/logout" method="post">
+            <button type="submit">Sign out</button>
+          </form>
+        </div>
       </div>
     </MediaDetails>
   );

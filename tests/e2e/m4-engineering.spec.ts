@@ -62,6 +62,7 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   const tenantUrl = page.url();
 
   // Invite Carol as a member through the product.
+  await page.getByRole('link', { name: 'Invite a person' }).click();
   const invite = page.getByRole('region', { name: 'Invite a person' });
   await invite.getByLabel('Note for yourself').fill('Carol, design reviewer');
   await page.getByRole('button', { name: 'Create invitation link' }).click();
@@ -73,7 +74,8 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   // DES-002: Alice designs (product designer); Carol will approve as creative director.
   const setRoles = async (who: string, role: 'Product designer' | 'Creative director') => {
     await page.goto(tenantUrl);
-    const roles = page.getByRole('region', { name: 'Design roles' });
+    await page.getByRole('link', { name: 'Change design roles' }).click();
+    const roles = page.getByRole('region', { name: 'Change design roles' });
     await roles.getByLabel('Person').selectOption({ label: who });
     await roles.getByLabel(role).check();
     await roles.getByRole('button', { name: 'Save design roles' }).click();
@@ -96,6 +98,8 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
 
   // Integration: connection by secret reference, verified against GitHub.
   await page.goto(companyUrl);
+  if ((await page.locator('details.rail-more[open]').count()) === 0)
+    await page.getByText('More sections').click();
   await page
     .getByRole('navigation', { name: 'Company sections' })
     .getByRole('link', { name: 'Integrations' })
@@ -108,6 +112,8 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   await a11y(page, 'integrations');
 
   // Portfolio: application owned by Commerce with the real repository, verified.
+  if ((await page.locator('details.rail-more[open]').count()) === 0)
+    await page.getByText('More sections').click();
   await page
     .getByRole('navigation', { name: 'Company sections' })
     .getByRole('link', { name: 'Portfolio' })
