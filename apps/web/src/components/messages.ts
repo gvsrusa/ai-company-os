@@ -26,6 +26,12 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
     /^must be 3-63 chars: lowercase letters, digits, hyphen; not starting with hyphen$/,
     () => 'Use 3 to 63 lowercase letters, numbers or hyphens, not starting with a hyphen.',
   ],
+  [/^Too small: expected array to have >=1 items?$/, () => 'Choose or add at least one.'],
+  [/^Too small: expected array to have >=(\d+) items?$/, (m) => `Choose or add at least ${m[1]}.`],
+  [
+    /^must be (\d+)-(\d+) chars: lowercase\b.*$/,
+    (m) => `Use ${m[1]} to ${m[2]} lowercase letters, numbers or hyphens.`,
+  ],
   [/^Invalid input\b/, () => 'Enter a valid value.'],
 ];
 

@@ -1,5 +1,8 @@
 import type { z } from 'zod';
 import type { AssetGraph as Graph } from '@aicos/contracts';
+import { Badge } from '@/components/ui/badge';
+import { buttonVariants } from '@/components/ui/button';
+import { Section } from './bits';
 
 type G = z.infer<typeof Graph>;
 type Node = G['nodes'][number];
@@ -74,9 +77,12 @@ function Branch({ t, direction }: { t: TreeNode; direction: 'up' | 'down' }) {
   const rel = t.relation ? (direction === 'down' ? DOWN : UP)[t.relation] : null;
   return (
     <li>
-      {rel && <span className="help">{rel} </span>}
-      <strong>{t.node.name}</strong> <span className="tag">{TYPE[t.node.type] ?? t.node.type}</span>
-      {t.origin === 'declared' && <span className="help"> (declared by a person)</span>}
+      {rel && <span className="text-muted-foreground">{rel} </span>}
+      <strong>{t.node.name}</strong>{' '}
+      <Badge variant="outline">{TYPE[t.node.type] ?? t.node.type}</Badge>
+      {t.origin === 'declared' && (
+        <span className="text-muted-foreground"> (declared by a person)</span>
+      )}
       {t.children.length > 0 && (
         <ul>
           {t.children.map((c) => (
@@ -98,23 +104,30 @@ export function AssetGraphView({
   depth,
   direction,
   environment,
+  tab,
 }: {
   graph: G | null;
   error: string | null;
   depth: number;
   direction: 'up' | 'down';
   environment: string;
+  /** The page tab this graph sits on, kept in the URL when the filters are submitted. */
+  tab?: string;
 }) {
   const tree = graph ? toTree(graph) : null;
   return (
-    <section className="section" aria-labelledby="graph-h">
-      <h2 id="graph-h">Asset graph</h2>
-      <p className="hint">
-        What this application is made of and what it reaches, from catalog records (repositories,
-        builds, deployments, interfaces, data) and lineage people declared.
-      </p>
-      <form method="get" className="stack" aria-label="Asset graph filters">
-        <div className="inline-forms">
+    <Section id="graph-h" title="Asset graph">
+      <div className="grid gap-3 px-4 py-3">
+        <p className="m-0 text-muted-foreground">
+          What this application is made of and what it reaches, from catalog records (repositories,
+          builds, deployments, interfaces, data) and lineage people declared.
+        </p>
+        <form
+          method="get"
+          aria-label="Asset graph filters"
+          className="flex flex-wrap items-end gap-3"
+        >
+          {tab && <input type="hidden" name="tab" value={tab} />}
           <div className="field">
             <label htmlFor="graph-direction">Direction</label>
             <select id="graph-direction" name="direction" defaultValue={direction}>
@@ -141,30 +154,34 @@ export function AssetGraphView({
               <option value="production">Production</option>
             </select>
           </div>
-        </div>
-        <button type="submit">Show graph</button>
-      </form>
-      {error ? (
-        <p className="notice error">{error}</p>
-      ) : !tree || !graph ? (
-        <p className="empty">The graph could not be built.</p>
-      ) : (
-        <>
-          <p className="help">
-            {graph.nodes.length - 1} related {graph.nodes.length === 2 ? 'asset' : 'assets'}
-            {graph.environment ? ` wired in ${graph.environment}` : ''}, up to {graph.depth}{' '}
-            {graph.depth === 1 ? 'relation' : 'relations'} away.
-            {graph.truncated ? ' More than 500 assets were reachable; the nearest are shown.' : ''}
-          </p>
-          {tree.children.length === 0 ? (
-            <p className="empty">No related assets in this direction.</p>
-          ) : (
-            <ul className="tree" aria-label={`Assets related to ${tree.node.name}`}>
-              <Branch t={tree} direction={direction} />
-            </ul>
-          )}
-        </>
-      )}
-    </section>
+          <button type="submit" className={buttonVariants({ variant: 'outline', size: 'lg' })}>
+            Show graph
+          </button>
+        </form>
+        {error ? (
+          <p className="notice error">{error}</p>
+        ) : !tree || !graph ? (
+          <p className="m-0 text-muted-foreground">The graph could not be built.</p>
+        ) : (
+          <>
+            <p className="m-0 text-muted-foreground">
+              {graph.nodes.length - 1} related {graph.nodes.length === 2 ? 'asset' : 'assets'}
+              {graph.environment ? ` wired in ${graph.environment}` : ''}, up to {graph.depth}{' '}
+              {graph.depth === 1 ? 'relation' : 'relations'} away.
+              {graph.truncated
+                ? ' More than 500 assets were reachable; the nearest are shown.'
+                : ''}
+            </p>
+            {tree.children.length === 0 ? (
+              <p className="m-0 text-muted-foreground">No related assets in this direction.</p>
+            ) : (
+              <ul className="tree" aria-label={`Assets related to ${tree.node.name}`}>
+                <Branch t={tree} direction={direction} />
+              </ul>
+            )}
+          </>
+        )}
+      </div>
+    </Section>
   );
 }

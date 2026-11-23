@@ -1,7 +1,18 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
+import { Plus } from 'lucide-react';
 import { ApplicationPage, Company, ProductPage, ProjectPage } from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
+import { Mono, Section, StatusBadge } from '@/components/bits';
+import { FormOverlay } from '@/components/overlay';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { SLUG_HELP, SLUG_PATTERN } from '@/components/fields';
 import { createApplicationAction, createProductAction } from '@/app/catalog-actions';
@@ -40,6 +51,8 @@ export default async function Portfolio({
   const productName = new Map(products.items.map((p) => [p.id, p.name]));
   const projectName = new Map(projects.items.map((p) => [p.id, p.name]));
   const write = canCreateProjects(tenant.role);
+  // An application needs a product and an owning project to point at.
+  const canRegister = products.items.length > 0 && projects.items.length > 0;
   return (
     <>
       <SectionTitle
@@ -47,122 +60,22 @@ export default async function Portfolio({
         companyId={companyId}
         companyName={company.name}
         title="Portfolio"
-      />
-      <p className="hint">
-        The products this company runs and the applications that make them up. Each application is
-        owned by one project.
-      </p>
-
-      <section className="section" aria-labelledby="apps-h">
-        <h2 id="apps-h">Applications</h2>
-        {apps.items.length === 0 ? (
-          <p className="empty">
-            No applications registered yet.
-            {products.items.length === 0
-              ? ' Add a product first, then register its applications.'
-              : ''}
-          </p>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Application</th>
-                  <th scope="col">Product</th>
-                  <th scope="col">Owning project</th>
-                  <th scope="col">Lifecycle</th>
-                  <th scope="col">Registered</th>
-                </tr>
-              </thead>
-              <tbody>
-                {apps.items.map((a) => (
-                  <tr key={a.id}>
-                    <td>
-                      <Link href={`/t/${tenantId}/a/${a.id}`}>{a.name}</Link>
-                    </td>
-                    <td>{productName.get(a.productId) ?? 'Unknown product'}</td>
-                    <td>{projectName.get(a.owningProjectId) ?? 'Unknown project'}</td>
-                    <td>{label(a.lifecycleState)}</td>
-                    <td>{when(a.createdAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      <section className="section" aria-labelledby="products-h" id="products">
-        <h2 id="products-h">Products</h2>
-        {products.items.length === 0 ? (
-          <p className="empty">No products yet.</p>
-        ) : (
-          <ul>
-            {products.items.map((p) => (
-              <li key={p.id}>
-                <strong>{p.name}</strong> ({label(p.lifecycle)})
-                {p.description ? `: ${p.description}` : ''}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      {write && (
-        <div className="grid-2">
-          <section className="section" aria-labelledby="new-product-h">
-            <h2 id="new-product-h">New product</h2>
-            <ActionForm
-              id="product"
-              action={createProductAction.bind(null, tenantId, companyId)}
-              idempotencyKey={randomUUID()}
-              submit="Add product"
-              pending="Adding product…"
-              fields={[
-                {
-                  kind: 'text',
-                  name: 'name',
-                  label: 'Product name',
-                  required: true,
-                  maxLength: 200,
-                },
-                {
-                  kind: 'text',
-                  name: 'slug',
-                  label: 'URL name',
-                  help: SLUG_HELP,
-                  required: true,
-                  pattern: SLUG_PATTERN,
-                  maxLength: 63,
-                },
-                {
-                  kind: 'select',
-                  name: 'lifecycle',
-                  label: 'Lifecycle',
-                  defaultValue: 'building',
-                  options: ['idea', 'building', 'live', 'maintained', 'retired'].map((v) => ({
-                    value: v,
-                    label: label(v),
-                  })),
-                },
-                {
-                  kind: 'textarea',
-                  name: 'description',
-                  label: 'Description',
-                  help: 'Optional.',
-                  maxLength: 2000,
-                },
-              ]}
-            />
-          </section>
-          <section className="section" aria-labelledby="new-app-h">
-            <h2 id="new-app-h">Register an application</h2>
-            {products.items.length === 0 || projects.items.length === 0 ? (
-              <p className="empty">
-                An application needs a product and an owning project. Add{' '}
-                {products.items.length === 0 ? 'a product' : 'a project on the company page'} first.
-              </p>
-            ) : (
+        lede="The products this company runs and the applications that make them up. Each application is owned by one project."
+        readOnly={write ? undefined : 'Read-only: owners, admins and members make changes.'}
+        actions={
+          write &&
+          canRegister && (
+            <FormOverlay
+              kind="sheet"
+              trigger={
+                <>
+                  <Plus aria-hidden="true" />
+                  Register an application
+                </>
+              }
+              variant="default"
+              title="Register an application"
+            >
               <ActionForm
                 id="application"
                 action={createApplicationAction.bind(null, tenantId, companyId)}
@@ -216,10 +129,139 @@ export default async function Portfolio({
                   },
                 ]}
               />
+            </FormOverlay>
+          )
+        }
+      />
+
+      <div className="grid gap-5">
+        <Section id="apps-h" title="Applications" count={apps.items.length}>
+          {apps.items.length === 0 ? (
+            <p className="m-0 px-4 py-5 text-muted-foreground">
+              No applications registered yet.
+              {products.items.length === 0
+                ? ' Add a product first, then register its applications.'
+                : ''}
+            </p>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-4">Application</TableHead>
+                  <TableHead>Product</TableHead>
+                  <TableHead>Owning project</TableHead>
+                  <TableHead>Lifecycle</TableHead>
+                  <TableHead className="pr-4">Registered</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {apps.items.map((a) => (
+                  <TableRow key={a.id}>
+                    <TableCell className="pl-4 font-semibold">
+                      <Link href={`/t/${tenantId}/a/${a.id}`}>{a.name}</Link>
+                    </TableCell>
+                    <TableCell>{productName.get(a.productId) ?? 'Unknown product'}</TableCell>
+                    <TableCell>{projectName.get(a.owningProjectId) ?? 'Unknown project'}</TableCell>
+                    <TableCell>
+                      <StatusBadge status={a.lifecycleState} text={label(a.lifecycleState)} />
+                    </TableCell>
+                    <TableCell className="pr-4">
+                      <Mono>{when(a.createdAt)}</Mono>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+          {write && !canRegister && (
+            <p className="m-0 border-t px-4 py-3 text-muted-foreground">
+              An application needs a product and an owning project. Add{' '}
+              {products.items.length === 0 ? 'a product' : 'a project on the company page'} first.
+            </p>
+          )}
+        </Section>
+
+        <div id="products">
+          <Section
+            id="products-h"
+            title="Products"
+            count={products.items.length}
+            action={
+              write && (
+                <FormOverlay
+                  trigger={
+                    <>
+                      <Plus aria-hidden="true" />
+                      New product
+                    </>
+                  }
+                  size="sm"
+                  title="New product"
+                >
+                  <ActionForm
+                    id="product"
+                    action={createProductAction.bind(null, tenantId, companyId)}
+                    idempotencyKey={randomUUID()}
+                    submit="Add product"
+                    pending="Adding product…"
+                    fields={[
+                      {
+                        kind: 'text',
+                        name: 'name',
+                        label: 'Product name',
+                        required: true,
+                        maxLength: 200,
+                      },
+                      {
+                        kind: 'text',
+                        name: 'slug',
+                        label: 'URL name',
+                        help: SLUG_HELP,
+                        required: true,
+                        pattern: SLUG_PATTERN,
+                        maxLength: 63,
+                      },
+                      {
+                        kind: 'select',
+                        name: 'lifecycle',
+                        label: 'Lifecycle',
+                        defaultValue: 'building',
+                        options: ['idea', 'building', 'live', 'maintained', 'retired'].map((v) => ({
+                          value: v,
+                          label: label(v),
+                        })),
+                      },
+                      {
+                        kind: 'textarea',
+                        name: 'description',
+                        label: 'Description',
+                        help: 'Optional.',
+                        maxLength: 2000,
+                      },
+                    ]}
+                  />
+                </FormOverlay>
+              )
+            }
+          >
+            {products.items.length === 0 ? (
+              <p className="m-0 px-4 py-5 text-muted-foreground">No products yet.</p>
+            ) : (
+              <ul className="m-0 list-none divide-y p-0">
+                {products.items.map((p) => (
+                  <li key={p.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
+                    <span className="font-semibold">{p.name}</span>
+                    <StatusBadge status={p.lifecycle} text={label(p.lifecycle)} />
+                    {p.description && (
+                      <span className="basis-full text-muted-foreground">{p.description}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
             )}
-          </section>
+          </Section>
         </div>
-      )}
+      </div>
     </>
   );
 }

@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
+import { Plus } from 'lucide-react';
 import {
   BlueprintDetail,
   BlueprintList,
@@ -10,6 +11,17 @@ import {
 } from '@aicos/contracts';
 import type { z } from 'zod';
 import { when } from '@/components/chrome';
+import { Mono, Section } from '@/components/bits';
+import { FormOverlay } from '@/components/overlay';
+import { Button } from '@/components/ui/button';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { shortDigest, SectionTitle } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import {
@@ -97,201 +109,257 @@ export default async function Blueprints({
         companyId={companyId}
         companyName={company.name}
         title="Blueprints"
+        lede="A blueprint captures a company’s departments, AI employee roles, execution and approval policies and project templates, never secrets, worker pools, endpoint credentials or integration tools. Applying one adds what is missing; it never overwrites what a company already decided."
+        readOnly={manage ? undefined : 'Read-only: owners and admins make changes.'}
+        actions={
+          manage && (
+            <FormOverlay
+              trigger={
+                <>
+                  <Plus aria-hidden="true" />
+                  New blueprint
+                </>
+              }
+              variant="default"
+              title="New blueprint"
+              description={
+                <>
+                  The blueprint belongs to this company; capture versions of it here. Any company in
+                  the organization can apply it. See also{' '}
+                  <Link href={`/t/${tenantId}/c/${companyId}/agents`}>
+                    AI employees and policies
+                  </Link>
+                  .
+                </>
+              }
+            >
+              <ActionForm
+                id="blueprint"
+                action={createBlueprintAction.bind(null, tenantId, companyId)}
+                idempotencyKey={randomUUID()}
+                submit="Create blueprint"
+                pending="Creating…"
+                fields={[
+                  {
+                    kind: 'text',
+                    name: 'name',
+                    label: 'Blueprint name',
+                    required: true,
+                    maxLength: 200,
+                  },
+                  { kind: 'textarea', name: 'description', label: 'Description', maxLength: 2000 },
+                ]}
+              />
+            </FormOverlay>
+          )
+        }
       />
-      <p className="hint">
-        A blueprint captures a company’s departments, AI employee roles, execution and approval
-        policies and project templates, never secrets, worker pools, endpoint credentials or
-        integration tools. Applying one adds what is missing; it never overwrites what a company
-        already decided.
-      </p>
 
-      <section className="section" aria-labelledby="bp-h">
-        <h2 id="bp-h">Blueprints in this organization</h2>
-        {details.length === 0 ? (
-          <p className="empty">No blueprints yet.{manage ? ' Create one below.' : ''}</p>
-        ) : (
-          details.map(({ blueprint: b, versions: vs }) => (
-            <div key={b.id} className="conn" role="group" aria-labelledby={`bp-${b.id}-h`}>
-              <h3 id={`bp-${b.id}-h`}>{b.name}</h3>
-              {b.description && <p>{b.description}</p>}
-              <p className="help">
-                Owned by {b.companyId === companyId ? 'this company' : companyName(b.companyId)},
-                created {when(b.createdAt)}.
-              </p>
-              {vs.length === 0 ? (
-                <p className="empty">No versions captured yet.</p>
-              ) : (
-                <div className="table-wrap">
-                  <table>
-                    <caption className="sr-only">Versions of {b.name}</caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">Version</th>
-                        <th scope="col">Digest</th>
-                        <th scope="col">Contents</th>
-                        <th scope="col">Captured</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {vs.map((v) => (
-                        <tr key={v.id}>
-                          <td>{v.number}</td>
-                          <td>
-                            <code title={v.digest}>{shortDigest(v.digest)}</code>
-                          </td>
-                          <td>
-                            {v.counts.departments} departments, {v.counts.agents} AI employees,{' '}
-                            {v.counts.projects} projects ({v.counts.requirements} requirements,{' '}
-                            {v.counts.tasks} tasks), {v.counts.approvalPolicies} approval policies
-                            {v.counts.executionPolicy ? ', execution policy' : ''}
-                          </td>
-                          <td>
-                            {when(v.createdAt)} from {companyName(v.capturedFromCompanyId)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+      <div className="grid gap-5">
+        <Section id="bp-h" title="Blueprints in this organization" count={details.length}>
+          {details.length === 0 ? (
+            <p className="m-0 px-4 py-5 text-muted-foreground">
+              No blueprints yet.{manage ? ' Create one with New blueprint.' : ''}
+            </p>
+          ) : (
+            <div className="divide-y">
+              {details.map(({ blueprint: b, versions: vs }) => (
+                <div key={b.id} role="group" aria-labelledby={`bp-${b.id}-h`}>
+                  <div className="flex flex-wrap items-start gap-x-4 gap-y-2 px-4 py-3">
+                    <div className="min-w-60 flex-1">
+                      <h3 id={`bp-${b.id}-h`} className="m-0 text-sm font-semibold">
+                        {b.name}
+                      </h3>
+                      {b.description && <p className="mt-1 mb-0">{b.description}</p>}
+                      <p className="mt-1 mb-0 text-muted-foreground">
+                        Owned by{' '}
+                        {b.companyId === companyId ? 'this company' : companyName(b.companyId)},
+                        created {when(b.createdAt)}.
+                      </p>
+                    </div>
+                    {manage && b.companyId === companyId && (
+                      <ActionForm
+                        id={`capture-${b.id}`}
+                        action={captureBlueprintAction.bind(null, tenantId, companyId, b.id)}
+                        idempotencyKey={randomUUID()}
+                        submit={`Capture new version of ${b.name}`}
+                        pending="Capturing…"
+                        fields={[]}
+                      />
+                    )}
+                  </div>
+                  {vs.length === 0 ? (
+                    <p className="m-0 border-t px-4 py-3 text-muted-foreground">
+                      No versions captured yet.
+                    </p>
+                  ) : (
+                    <div className="border-t">
+                      <Table>
+                        <caption className="sr-only">Versions of {b.name}</caption>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="pl-4">Version</TableHead>
+                            <TableHead>Digest</TableHead>
+                            <TableHead>Contents</TableHead>
+                            <TableHead className="pr-4">Captured</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {vs.map((v) => (
+                            <TableRow key={v.id}>
+                              <TableCell className="pl-4 font-semibold">
+                                <Mono>{v.number}</Mono>
+                              </TableCell>
+                              <TableCell>
+                                <span title={v.digest}>
+                                  <Mono>{shortDigest(v.digest)}</Mono>
+                                </span>
+                              </TableCell>
+                              <TableCell className="max-w-96 whitespace-normal">
+                                {v.counts.departments} departments, {v.counts.agents} AI employees,{' '}
+                                {v.counts.projects} projects ({v.counts.requirements} requirements,{' '}
+                                {v.counts.tasks} tasks), {v.counts.approvalPolicies} approval
+                                policies
+                                {v.counts.executionPolicy ? ', execution policy' : ''}
+                              </TableCell>
+                              <TableCell className="pr-4">
+                                {when(v.createdAt)} from {companyName(v.capturedFromCompanyId)}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
                 </div>
-              )}
-              {manage && b.companyId === companyId && (
-                <ActionForm
-                  id={`capture-${b.id}`}
-                  action={captureBlueprintAction.bind(null, tenantId, companyId, b.id)}
-                  idempotencyKey={randomUUID()}
-                  submit={`Capture new version of ${b.name}`}
-                  pending="Capturing…"
-                  fields={[]}
-                />
-              )}
-            </div>
-          ))
-        )}
-      </section>
-
-      {manage && versions.length > 0 && (
-        <section className="section" aria-labelledby="apply-h">
-          <h2 id="apply-h">Apply to {company.name}</h2>
-          <form method="get" className="stack" aria-label="Plan preview">
-            <div className="field">
-              <label htmlFor="preview">Blueprint version</label>
-              <select id="preview" name="preview" defaultValue={chosen?.id ?? versions[0]?.id}>
-                {versions.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.blueprintName}, version {v.number}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <button type="submit">Preview plan</button>
-          </form>
-          {preview && !chosen && <p className="notice error">That version was not found.</p>}
-          {plan && !plan.ok && (
-            <div role="alert">
-              <p className="notice error">{plan.problem.detail}</p>
+              ))}
             </div>
           )}
-          {chosen && plan?.ok && (
-            <div className="stack" style={{ marginTop: '1rem' }}>
-              <h3 id="plan-h">
-                Plan for {chosen.blueprintName}, version {chosen.number}
-              </h3>
-              <p className="help">
-                Dry run of digest <code>{plan.data.digest}</code>: nothing has been written.{' '}
-                {plan.data.created} to create, {plan.data.present} already present, {plan.data.kept}{' '}
-                kept, {plan.data.weakens} weaker, {plan.data.conflicts} conflicts.
-              </p>
-              {plan.data.items.length === 0 ? (
-                <p className="empty">This version is empty: there is nothing to apply.</p>
-              ) : (
-                <div className="table-wrap">
-                  <table aria-labelledby="plan-h">
-                    <thead>
-                      <tr>
-                        <th scope="col">Item</th>
-                        <th scope="col">Key</th>
-                        <th scope="col">Plan</th>
-                        <th scope="col">Details</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {plan.data.items.map((i) => (
-                        <tr key={`${i.kind}:${i.key}`}>
-                          <td>{KIND[i.kind]}</td>
-                          <td>
-                            <code>{i.key}</code>
-                          </td>
-                          <td>
-                            <span
-                              className={`plan-action tag ${i.action === 'conflict' || i.action === 'weakens' ? 'tag-stale' : ''}`}
+        </Section>
+
+        {manage && versions.length > 0 && (
+          <Section id="apply-h" title={`Apply to ${company.name}`}>
+            {/* Choosing a version to preview is this section's tool, so it stays inline. */}
+            <form
+              method="get"
+              className="flex flex-wrap items-end gap-3 px-4 py-4"
+              aria-label="Plan preview"
+            >
+              <div className="field min-w-60 flex-1 sm:max-w-md">
+                <label htmlFor="preview">Blueprint version</label>
+                <select id="preview" name="preview" defaultValue={chosen?.id ?? versions[0]?.id}>
+                  {versions.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.blueprintName}, version {v.number}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <Button type="submit" variant="outline" size="lg">
+                Preview plan
+              </Button>
+            </form>
+            {preview && !chosen && (
+              <div className="px-4 pb-4">
+                <p className="notice error">That version was not found.</p>
+              </div>
+            )}
+            {plan && !plan.ok && (
+              <div role="alert" className="px-4 pb-4">
+                <p className="notice error">{plan.problem.detail}</p>
+              </div>
+            )}
+            {chosen && plan?.ok && (
+              <div className="border-t">
+                <div className="px-4 py-3">
+                  <h3 id="plan-h" className="m-0 text-sm font-semibold">
+                    Plan for {chosen.blueprintName}, version {chosen.number}
+                  </h3>
+                  <p className="mt-1 mb-0 text-muted-foreground">
+                    Dry run of digest{' '}
+                    <span className="break-all">
+                      <Mono>{plan.data.digest}</Mono>
+                    </span>
+                    : nothing has been written. {plan.data.created} to create, {plan.data.present}{' '}
+                    already present, {plan.data.kept} kept, {plan.data.weakens} weaker,{' '}
+                    {plan.data.conflicts} conflicts.
+                  </p>
+                </div>
+                {plan.data.items.length === 0 ? (
+                  <p className="m-0 border-t px-4 py-5 text-muted-foreground">
+                    This version is empty: there is nothing to apply.
+                  </p>
+                ) : (
+                  <div className="border-t">
+                    <Table aria-labelledby="plan-h">
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="pl-4">Item</TableHead>
+                          <TableHead>Key</TableHead>
+                          <TableHead>Plan</TableHead>
+                          <TableHead className="pr-4">Details</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {plan.data.items.map((i) => (
+                          <TableRow key={`${i.kind}:${i.key}`}>
+                            <TableCell className="pl-4 font-semibold">{KIND[i.kind]}</TableCell>
+                            <TableCell>
+                              <Mono>{i.key}</Mono>
+                            </TableCell>
+                            <TableCell
+                              className={`max-w-96 whitespace-normal ${
+                                i.action === 'conflict'
+                                  ? 'font-semibold text-destructive'
+                                  : i.action === 'weakens'
+                                    ? 'font-semibold text-warning'
+                                    : ''
+                              }`}
                             >
                               {ACTION[i.action]}
-                            </span>
-                          </td>
-                          <td>{i.detail ?? '—'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                            </TableCell>
+                            <TableCell className="max-w-80 pr-4 whitespace-normal">
+                              {i.detail ?? '—'}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                )}
+                {/* Applying the previewed plan is the decision this section exists for: inline. */}
+                <div className="border-t px-4 py-4">
+                  {plan.data.conflicts > 0 ? (
+                    <p className="notice error">
+                      Resolve the conflicts above (rename or remove what holds the name) before
+                      applying.
+                    </p>
+                  ) : (
+                    <ActionForm
+                      id="apply"
+                      action={applyBlueprintAction.bind(null, tenantId, companyId, chosen.id)}
+                      idempotencyKey={randomUUID()}
+                      submit="Apply blueprint"
+                      pending="Applying…"
+                      fields={[
+                        {
+                          kind: 'checkbox',
+                          name: 'allowWeakerPolicies',
+                          label: 'Also apply weaker policies',
+                          help:
+                            plan.data.weakens > 0
+                              ? `${plan.data.weakens} blueprint ${plan.data.weakens === 1 ? 'policy is' : 'policies are'} weaker than this company’s (for example fewer approvals or higher limits). Left unticked they are not applied; ticked, each weakening is applied and recorded in the audit log.`
+                              : 'No policy in this plan is weaker than this company’s, so this changes nothing here.',
+                        },
+                      ]}
+                    />
+                  )}
                 </div>
-              )}
-              {plan.data.conflicts > 0 ? (
-                <p className="notice error">
-                  Resolve the conflicts above (rename or remove what holds the name) before
-                  applying.
-                </p>
-              ) : (
-                <ActionForm
-                  id="apply"
-                  action={applyBlueprintAction.bind(null, tenantId, companyId, chosen.id)}
-                  idempotencyKey={randomUUID()}
-                  submit="Apply blueprint"
-                  pending="Applying…"
-                  fields={[
-                    {
-                      kind: 'checkbox',
-                      name: 'allowWeakerPolicies',
-                      label: 'Also apply weaker policies',
-                      help:
-                        plan.data.weakens > 0
-                          ? `${plan.data.weakens} blueprint ${plan.data.weakens === 1 ? 'policy is' : 'policies are'} weaker than this company’s (for example fewer approvals or higher limits). Left unticked they are not applied; ticked, each weakening is applied and recorded in the audit log.`
-                          : 'No policy in this plan is weaker than this company’s, so this changes nothing here.',
-                    },
-                  ]}
-                />
-              )}
-            </div>
-          )}
-        </section>
-      )}
-
-      {manage && (
-        <section className="section" aria-labelledby="new-bp-h">
-          <h2 id="new-bp-h">New blueprint</h2>
-          <p className="hint">
-            The blueprint belongs to this company; capture versions of it here. Any company in the
-            organization can apply it. See also{' '}
-            <Link href={`/t/${tenantId}/c/${companyId}/agents`}>AI employees and policies</Link>.
-          </p>
-          <ActionForm
-            id="blueprint"
-            action={createBlueprintAction.bind(null, tenantId, companyId)}
-            idempotencyKey={randomUUID()}
-            submit="Create blueprint"
-            pending="Creating…"
-            fields={[
-              {
-                kind: 'text',
-                name: 'name',
-                label: 'Blueprint name',
-                required: true,
-                maxLength: 200,
-              },
-              { kind: 'textarea', name: 'description', label: 'Description', maxLength: 2000 },
-            ]}
-          />
-        </section>
-      )}
+              </div>
+            )}
+          </Section>
+        )}
+      </div>
     </>
   );
 }

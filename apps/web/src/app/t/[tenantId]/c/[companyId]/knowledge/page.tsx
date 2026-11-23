@@ -10,7 +10,20 @@ import {
   type KnowledgeHit,
 } from '@aicos/contracts';
 import type { z } from 'zod';
+import { Plus } from 'lucide-react';
 import { label, when } from '@/components/chrome';
+import { Mono, Section, StatusBadge } from '@/components/bits';
+import { FormOverlay } from '@/components/overlay';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { createKnowledgeAction } from '@/app/knowledge-actions';
 import { editKnowledgeAction, invalidateKnowledgeAction } from '@/app/admin-actions';
@@ -67,15 +80,19 @@ function Freshness({ f }: { f: Hit['freshness'] }) {
       ? 'captured today'
       : `captured ${f.ageDays} day${f.ageDays === 1 ? '' : 's'} ago`;
   return (
-    <span className="freshness">
-      <span className={`tag ${f.status === 'current' ? '' : 'tag-stale'}`}>{STATUS[f.status]}</span>{' '}
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+      <StatusBadge status={f.status} text={STATUS[f.status] ?? f.status} />
       {f.isExpired && f.validUntil && (
-        <span className="tag tag-stale">Expired {when(f.validUntil)}</span>
-      )}{' '}
+        <Badge variant="outline">
+          Expired <Mono>{when(f.validUntil)}</Mono>
+        </Badge>
+      )}
       {!f.isExpired && f.validUntil && (
-        <span className="tag">Valid until {when(f.validUntil)}</span>
-      )}{' '}
-      <span className="help">{age}</span>
+        <Badge variant="outline">
+          Valid until <Mono>{when(f.validUntil)}</Mono>
+        </Badge>
+      )}
+      <span className="text-muted-foreground">{age}</span>
     </span>
   );
 }
@@ -126,8 +143,116 @@ export default async function Knowledge({
         companyId={companyId}
         companyName={company.name}
         title="Knowledge"
+        lede={
+          <>
+            Knowledge helps people and AI employees find things; it does not grant access to them.
+            Every entry shows where it came from and how fresh it is.
+            {canManageCompanies(tenant.role)
+              ? ' Restricted entries are included because you are an owner or admin.'
+              : ' Restricted entries are visible to owners and admins only.'}
+          </>
+        }
+        readOnly={write ? undefined : 'Auditors can read knowledge but not change it.'}
+        actions={
+          write && (
+            <FormOverlay
+              kind="sheet"
+              trigger={
+                <>
+                  <Plus aria-hidden="true" />
+                  Record knowledge
+                </>
+              }
+              variant="default"
+              title="Record knowledge"
+              description="A fact needs a source link, or a document, repository or API specification as its source. A decision is always recorded by a person. Summaries and inferences are derived and say so."
+            >
+              <ActionForm
+                id="knowledge"
+                action={createKnowledgeAction.bind(null, tenantId, companyId)}
+                idempotencyKey={randomUUID()}
+                submit="Record"
+                pending="Recording…"
+                fields={[
+                  {
+                    kind: 'select',
+                    name: 'kind',
+                    label: 'Kind',
+                    defaultValue: 'summary',
+                    options: Object.entries(KIND).map(([k, v]) => ({
+                      value: k,
+                      label: `${v.name}: ${v.meaning}`,
+                    })),
+                  },
+                  { kind: 'text', name: 'title', label: 'Title', required: true, maxLength: 300 },
+                  { kind: 'textarea', name: 'body', label: 'Content', help: 'Up to 50 KB.' },
+                  {
+                    kind: 'select',
+                    name: 'scopeId',
+                    label: 'About',
+                    defaultValue: 'company',
+                    options: [
+                      { value: 'company', label: 'Whole company' },
+                      ...projects.items.map((p) => ({
+                        value: `project:${p.id}`,
+                        label: `Project ${p.name}`,
+                      })),
+                      ...apps.items.map((a) => ({
+                        value: `application:${a.id}`,
+                        label: `Application ${a.name}`,
+                      })),
+                    ],
+                  },
+                  {
+                    kind: 'select',
+                    name: 'sourceType',
+                    label: 'Source',
+                    defaultValue: 'human',
+                    options: Object.entries(SOURCE).map(([value, l]) => ({ value, label: l })),
+                  },
+                  {
+                    kind: 'text',
+                    name: 'sourceUri',
+                    label: 'Source link',
+                    help: 'https:// address of the document, file or specification.',
+                    maxLength: 2000,
+                  },
+                  {
+                    kind: 'text',
+                    name: 'sourceRevision',
+                    label: 'Source revision',
+                    help: 'Commit, version or edition the content was taken from.',
+                    maxLength: 200,
+                  },
+                  {
+                    kind: 'text',
+                    name: 'validUntil',
+                    label: 'Valid until',
+                    help: 'Optional date (YYYY-MM-DD) after which this is shown as expired.',
+                    pattern: '\\d{4}-\\d{2}-\\d{2}',
+                    maxLength: 10,
+                  },
+                  {
+                    kind: 'select',
+                    name: 'classification',
+                    label: 'Classification',
+                    defaultValue: 'internal',
+                    options: ['public', 'internal', 'confidential']
+                      .concat(canManageCompanies(tenant.role) ? ['restricted'] : [])
+                      .map((c) => ({ value: c, label: label(c) })),
+                  },
+                ]}
+              />
+            </FormOverlay>
+          )
+        }
       />
-      <form role="search" method="get" className="stack" aria-label="Search knowledge">
+      <form
+        role="search"
+        method="get"
+        aria-label="Search knowledge"
+        className="mb-5 grid gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end"
+      >
         <div className="field">
           <label htmlFor="q">Search company knowledge</label>
           <input
@@ -162,7 +287,7 @@ export default async function Knowledge({
             ))}
           </select>
         </div>
-        <button type="submit">Search</button>
+        <Button type="submit">Search</Button>
       </form>
       {q.length === 1 && <p className="notice error">Enter at least 2 characters.</p>}
 
@@ -171,340 +296,272 @@ export default async function Knowledge({
           That knowledge entry was not found in this company.
         </p>
       )}
-      {item && (
-        <section className="section" aria-labelledby="edit-h">
-          <h2 id="edit-h">Edit “{item.title}”</h2>
-          {item.freshness.status === 'superseded' || item.freshness.status === 'invalidated' ? (
-            <p className="empty">
-              This entry is {STATUS[item.freshness.status]?.toLowerCase()} and can no longer be
-              changed.
-              {item.supersededBy && (
-                <>
-                  {' '}
-                  <Link href={`?edit=${item.supersededBy}#edit-h`}>Open the newer version</Link>.
-                </>
-              )}
-              {item.invalidation && ` Reason: ${item.invalidation.reason}`}
-            </p>
-          ) : write ? (
-            <>
-              <p className="hint">
-                Saving records a new version that supersedes this one (version {item.version}); the
-                old text stays in the history. Invalidate an entry that is wrong and should not be
-                replaced.
-              </p>
-              <ActionForm
-                id="knowledge-edit"
-                action={editKnowledgeAction.bind(null, tenantId, companyId, item.id, item.version)}
-                submit="Save new version"
-                pending="Saving…"
-                fields={[
-                  {
-                    kind: 'text',
-                    name: 'title',
-                    label: 'Title',
-                    required: true,
-                    maxLength: 300,
-                    defaultValue: item.title,
-                  },
-                  {
-                    kind: 'textarea',
-                    name: 'body',
-                    label: 'Content',
-                    help: 'Up to 50 KB.',
-                    defaultValue: item.body,
-                  },
-                  {
-                    kind: 'text',
-                    name: 'sourceUri',
-                    label: 'Source link',
-                    maxLength: 2000,
-                    defaultValue: item.provenance.sourceUri ?? '',
-                  },
-                  {
-                    kind: 'text',
-                    name: 'sourceRevision',
-                    label: 'Source revision',
-                    maxLength: 200,
-                    defaultValue: item.provenance.sourceRevision ?? '',
-                  },
-                  {
-                    kind: 'text',
-                    name: 'validUntil',
-                    label: 'Valid until',
-                    help: 'Optional date (YYYY-MM-DD); empty means no end date.',
-                    pattern: '\\d{4}-\\d{2}-\\d{2}',
-                    maxLength: 10,
-                    defaultValue: item.freshness.validUntil?.slice(0, 10) ?? '',
-                  },
-                ]}
-              />
-              <h3>Invalidate</h3>
-              <ActionForm
-                id="knowledge-invalidate"
-                confirm={{
-                  title: 'Invalidate this entry?',
-                  description:
-                    'It stops being offered as current knowledge. This cannot be undone.',
-                  action: 'Invalidate entry',
-                }}
-                destructive
-                action={invalidateKnowledgeAction.bind(
-                  null,
-                  tenantId,
-                  companyId,
-                  item.id,
-                  item.version,
-                )}
-                submit="Invalidate entry"
-                pending="Invalidating…"
-                fields={[
-                  {
-                    kind: 'textarea',
-                    name: 'reason',
-                    label: 'Why it is wrong',
-                    help: 'Required. Shown to everyone who finds this entry.',
-                    maxLength: 1000,
-                  },
-                ]}
-              />
-            </>
-          ) : (
-            <p className="empty">Auditors can read knowledge but not change it.</p>
-          )}
-        </section>
-      )}
-
-      <section className="section" aria-labelledby="results-h" style={{ marginTop: '1.25rem' }}>
-        <h2 id="results-h">
-          {searching
-            ? `${result.items.length} result${result.items.length === 1 ? '' : 's'}${q.length >= 2 ? ` for “${q}”` : ''}`
-            : 'Latest knowledge'}
-        </h2>
-        <p className="coverage">
-          Knowledge helps people and AI employees find things; it does not grant access to them.
-          Every entry shows where it came from and how fresh it is.
-          {canManageCompanies(tenant.role)
-            ? ' Restricted entries are included because you are an owner or admin.'
-            : ' Restricted entries are visible to owners and admins only.'}
-        </p>
-        {result.items.length === 0 ? (
-          <p className="empty">
-            {searching ? 'Nothing recorded matches.' : 'Nothing has been recorded yet.'}
-          </p>
-        ) : (
-          <ul className="knowledge-list">
-            {result.items.map((h) => (
-              <li key={h.id} className="knowledge-item">
-                <div className="knowledge-head">
-                  <KindBadge kind={h.kind} />
-                  <strong>{h.title}</strong>
-                  {h.classification !== 'internal' && (
-                    <span className="tag">{label(h.classification)}</span>
+      <div className="grid gap-5">
+        {item && (
+          <Section
+            id="edit-h"
+            title={`Edit “${item.title}”`}
+            action={<Link href={`/t/${tenantId}/c/${companyId}/knowledge`}>Close</Link>}
+          >
+            <div className="px-4 py-4">
+              {item.freshness.status === 'superseded' || item.freshness.status === 'invalidated' ? (
+                <p className="m-0 text-muted-foreground">
+                  This entry is {STATUS[item.freshness.status]?.toLowerCase()} and can no longer be
+                  changed.
+                  {item.supersededBy && (
+                    <>
+                      {' '}
+                      <Link href={`?edit=${item.supersededBy}#edit-h`}>Open the newer version</Link>
+                      .
+                    </>
                   )}
-                </div>
-                <p>{h.excerpt}</p>
-                <dl className="knowledge-meta">
-                  <div>
-                    <dt>Source</dt>
-                    <dd>
-                      {SOURCE[h.provenance.sourceType]}
-                      {h.provenance.sourceUri && (
-                        <>
-                          {': '}
-                          {/^https?:\/\//.test(h.provenance.sourceUri) ? (
-                            <a
-                              href={h.provenance.sourceUri}
-                              rel="noreferrer noopener"
-                              target="_blank"
-                            >
-                              {h.provenance.sourceUri}
-                            </a>
-                          ) : (
-                            // Platform records (an API path such as /v1/interface-versions/…).
-                            <code>{h.provenance.sourceUri}</code>
-                          )}
-                        </>
-                      )}
-                      {h.provenance.sourceRevision && (
-                        <>
-                          {' at '}
-                          <code>{h.provenance.sourceRevision}</code>
-                        </>
-                      )}
-                      {', captured '}
-                      {when(h.provenance.capturedAt)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Freshness</dt>
-                    <dd>
-                      <Freshness f={h.freshness} />
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>About</dt>
-                    <dd>{scopeName.get(h.scopeId) ?? label(h.scopeType)}</dd>
-                  </div>
-                  <div>
-                    <dt>Author</dt>
-                    <dd>{AUTHOR[h.authorType]}</dd>
-                  </div>
-                </dl>
-                {write && (h.freshness.status === 'current' || h.freshness.status === 'stale') && (
-                  <p>
-                    <Link href={`?edit=${h.id}#edit-h`}>
-                      Edit or invalidate<span className="sr-only"> “{h.title}”</span>
-                    </Link>
+                  {item.invalidation && ` Reason: ${item.invalidation.reason}`}
+                </p>
+              ) : write ? (
+                <>
+                  <p className="mt-0 mb-4 max-w-[68ch] text-muted-foreground">
+                    Saving records a new version that supersedes this one (version{' '}
+                    <Mono>{item.version}</Mono>); the old text stays in the history. Invalidate an
+                    entry that is wrong and should not be replaced.
                   </p>
-                )}
-              </li>
-            ))}
-          </ul>
+                  <ActionForm
+                    id="knowledge-edit"
+                    action={editKnowledgeAction.bind(
+                      null,
+                      tenantId,
+                      companyId,
+                      item.id,
+                      item.version,
+                    )}
+                    submit="Save new version"
+                    pending="Saving…"
+                    fields={[
+                      {
+                        kind: 'text',
+                        name: 'title',
+                        label: 'Title',
+                        required: true,
+                        maxLength: 300,
+                        defaultValue: item.title,
+                      },
+                      {
+                        kind: 'textarea',
+                        name: 'body',
+                        label: 'Content',
+                        help: 'Up to 50 KB.',
+                        defaultValue: item.body,
+                      },
+                      {
+                        kind: 'text',
+                        name: 'sourceUri',
+                        label: 'Source link',
+                        maxLength: 2000,
+                        defaultValue: item.provenance.sourceUri ?? '',
+                      },
+                      {
+                        kind: 'text',
+                        name: 'sourceRevision',
+                        label: 'Source revision',
+                        maxLength: 200,
+                        defaultValue: item.provenance.sourceRevision ?? '',
+                      },
+                      {
+                        kind: 'text',
+                        name: 'validUntil',
+                        label: 'Valid until',
+                        help: 'Optional date (YYYY-MM-DD); empty means no end date.',
+                        pattern: '\\d{4}-\\d{2}-\\d{2}',
+                        maxLength: 10,
+                        defaultValue: item.freshness.validUntil?.slice(0, 10) ?? '',
+                      },
+                    ]}
+                  />
+                  <div className="mt-6 border-t pt-4">
+                    <h3 className="mt-0 mb-3 text-base font-semibold">Invalidate</h3>
+                    <ActionForm
+                      id="knowledge-invalidate"
+                      confirm={{
+                        title: 'Invalidate this entry?',
+                        description:
+                          'It stops being offered as current knowledge. This cannot be undone.',
+                        action: 'Invalidate entry',
+                      }}
+                      destructive
+                      action={invalidateKnowledgeAction.bind(
+                        null,
+                        tenantId,
+                        companyId,
+                        item.id,
+                        item.version,
+                      )}
+                      submit="Invalidate entry"
+                      pending="Invalidating…"
+                      fields={[
+                        {
+                          kind: 'textarea',
+                          name: 'reason',
+                          label: 'Why it is wrong',
+                          help: 'Required. Shown to everyone who finds this entry.',
+                          maxLength: 1000,
+                        },
+                      ]}
+                    />
+                  </div>
+                </>
+              ) : (
+                <p className="m-0 text-muted-foreground">
+                  Auditors can read knowledge but not change it.
+                </p>
+              )}
+            </div>
+          </Section>
         )}
-        {result.truncated && (
-          <p className="coverage">Showing the first 50 entries. Refine the search to see more.</p>
-        )}
-      </section>
 
-      <section className="section" aria-labelledby="failures-h">
-        <h2 id="failures-h">Automatic recording failures</h2>
-        <p className="coverage">
-          Accepted tasks, published interface versions and merged pull requests are recorded as
-          knowledge automatically. When that fails, the original action still succeeds and the
-          failure is listed here.
-        </p>
-        {!failures.ok ? (
-          <p className="notice error">{failures.problem.detail}</p>
-        ) : failures.data.items.length === 0 ? (
-          <p className="empty">No failures.</p>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">When</th>
-                  <th scope="col">From</th>
-                  <th scope="col">Error</th>
-                </tr>
-              </thead>
-              <tbody>
+        <Section
+          id="results-h"
+          title={
+            searching
+              ? `${result.items.length} result${result.items.length === 1 ? '' : 's'}${q.length >= 2 ? ` for “${q}”` : ''}`
+              : 'Latest knowledge'
+          }
+        >
+          {result.items.length === 0 ? (
+            <p className="m-0 px-4 py-5 text-muted-foreground">
+              {searching ? 'Nothing recorded matches.' : 'Nothing has been recorded yet.'}
+            </p>
+          ) : (
+            <ul className="m-0 list-none divide-y p-0">
+              {result.items.map((h) => (
+                <li key={h.id} className="px-4 py-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <KindBadge kind={h.kind} />
+                    <strong className="font-semibold">{h.title}</strong>
+                    {h.classification !== 'internal' && (
+                      <Badge variant="outline">{label(h.classification)}</Badge>
+                    )}
+                  </div>
+                  <p className="mt-2 mb-3 max-w-[80ch] break-words">{h.excerpt}</p>
+                  <dl className="m-0 grid gap-x-6 gap-y-2 sm:grid-cols-2">
+                    <div>
+                      <dt className="text-xs font-medium text-muted-foreground">Source</dt>
+                      <dd className="m-0 break-words">
+                        {SOURCE[h.provenance.sourceType]}
+                        {h.provenance.sourceUri && (
+                          <>
+                            {': '}
+                            {/^https?:\/\//.test(h.provenance.sourceUri) ? (
+                              <a
+                                href={h.provenance.sourceUri}
+                                rel="noreferrer noopener"
+                                target="_blank"
+                              >
+                                {h.provenance.sourceUri}
+                              </a>
+                            ) : (
+                              // Platform records (an API path such as /v1/interface-versions/…).
+                              <Mono>{h.provenance.sourceUri}</Mono>
+                            )}
+                          </>
+                        )}
+                        {h.provenance.sourceRevision && (
+                          <>
+                            {' at '}
+                            <Mono>{h.provenance.sourceRevision}</Mono>
+                          </>
+                        )}
+                        {', captured '}
+                        <Mono>{when(h.provenance.capturedAt)}</Mono>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs font-medium text-muted-foreground">Freshness</dt>
+                      <dd className="m-0">
+                        <Freshness f={h.freshness} />
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs font-medium text-muted-foreground">About</dt>
+                      <dd className="m-0">{scopeName.get(h.scopeId) ?? label(h.scopeType)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs font-medium text-muted-foreground">Author</dt>
+                      <dd className="m-0">{AUTHOR[h.authorType]}</dd>
+                    </div>
+                  </dl>
+                  {write &&
+                    (h.freshness.status === 'current' || h.freshness.status === 'stale') && (
+                      <p className="mt-3 mb-0">
+                        <Link href={`?edit=${h.id}#edit-h`}>
+                          Edit or invalidate<span className="sr-only"> “{h.title}”</span>
+                        </Link>
+                      </p>
+                    )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {result.truncated && (
+            <p className="m-0 border-t px-4 py-3 text-muted-foreground">
+              Showing the first 50 entries. Refine the search to see more.
+            </p>
+          )}
+        </Section>
+
+        <Section id="failures-h" title="Automatic recording failures">
+          <p className="m-0 border-b px-4 py-3 text-muted-foreground">
+            Accepted tasks, published interface versions and merged pull requests are recorded as
+            knowledge automatically. When that fails, the original action still succeeds and the
+            failure is listed here.
+          </p>
+          {!failures.ok ? (
+            <div className="px-4 py-4">
+              <p className="notice error">{failures.problem.detail}</p>
+            </div>
+          ) : failures.data.items.length === 0 ? (
+            <p className="m-0 px-4 py-5 text-muted-foreground">No failures.</p>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-4">When</TableHead>
+                  <TableHead>From</TableHead>
+                  <TableHead className="pr-4">Error</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {failures.data.items.map((f) => (
-                  <tr key={f.id}>
-                    <td>{when(f.at)}</td>
-                    <td>
+                  <TableRow key={f.id}>
+                    <TableCell className="pl-4">
+                      <Mono>{when(f.at)}</Mono>
+                    </TableCell>
+                    <TableCell>
                       {f.subjectType === 'task' ? (
                         <Link href={`/t/${tenantId}/task/${f.subjectId}`}>Task</Link>
                       ) : (
                         label(f.subjectType.replace('_', ' '))
                       )}
-                    </td>
-                    <td>
+                    </TableCell>
+                    <TableCell className="pr-4 whitespace-normal">
                       {f.error}
                       {f.errorCode ? (
                         <>
                           {' '}
-                          (<code>{f.errorCode}</code>)
+                          (<Mono>{f.errorCode}</Mono>)
                         </>
                       ) : null}
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        {failures.ok && failures.data.truncated && (
-          <p className="coverage">Showing the 20 most recent failures.</p>
-        )}
-      </section>
-
-      {canCreateProjects(tenant.role) && (
-        <section className="section" aria-labelledby="new-h">
-          <h2 id="new-h">Record knowledge</h2>
-          <p className="help">
-            A fact needs a source link, or a document, repository or API specification as its
-            source. A decision is always recorded by a person. Summaries and inferences are derived
-            and say so.
-          </p>
-          <ActionForm
-            id="knowledge"
-            action={createKnowledgeAction.bind(null, tenantId, companyId)}
-            idempotencyKey={randomUUID()}
-            submit="Record"
-            pending="Recording…"
-            fields={[
-              {
-                kind: 'select',
-                name: 'kind',
-                label: 'Kind',
-                defaultValue: 'summary',
-                options: Object.entries(KIND).map(([k, v]) => ({
-                  value: k,
-                  label: `${v.name}: ${v.meaning}`,
-                })),
-              },
-              { kind: 'text', name: 'title', label: 'Title', required: true, maxLength: 300 },
-              { kind: 'textarea', name: 'body', label: 'Content', help: 'Up to 50 KB.' },
-              {
-                kind: 'select',
-                name: 'scopeId',
-                label: 'About',
-                defaultValue: 'company',
-                options: [
-                  { value: 'company', label: 'Whole company' },
-                  ...projects.items.map((p) => ({
-                    value: `project:${p.id}`,
-                    label: `Project ${p.name}`,
-                  })),
-                  ...apps.items.map((a) => ({
-                    value: `application:${a.id}`,
-                    label: `Application ${a.name}`,
-                  })),
-                ],
-              },
-              {
-                kind: 'select',
-                name: 'sourceType',
-                label: 'Source',
-                defaultValue: 'human',
-                options: Object.entries(SOURCE).map(([value, l]) => ({ value, label: l })),
-              },
-              {
-                kind: 'text',
-                name: 'sourceUri',
-                label: 'Source link',
-                help: 'https:// address of the document, file or specification.',
-                maxLength: 2000,
-              },
-              {
-                kind: 'text',
-                name: 'sourceRevision',
-                label: 'Source revision',
-                help: 'Commit, version or edition the content was taken from.',
-                maxLength: 200,
-              },
-              {
-                kind: 'text',
-                name: 'validUntil',
-                label: 'Valid until',
-                help: 'Optional date (YYYY-MM-DD) after which this is shown as expired.',
-                pattern: '\\d{4}-\\d{2}-\\d{2}',
-                maxLength: 10,
-              },
-              {
-                kind: 'select',
-                name: 'classification',
-                label: 'Classification',
-                defaultValue: 'internal',
-                options: ['public', 'internal', 'confidential']
-                  .concat(canManageCompanies(tenant.role) ? ['restricted'] : [])
-                  .map((c) => ({ value: c, label: label(c) })),
-              },
-            ]}
-          />
-        </section>
-      )}
+              </TableBody>
+            </Table>
+          )}
+          {failures.ok && failures.data.truncated && (
+            <p className="m-0 border-t px-4 py-3 text-muted-foreground">
+              Showing the 20 most recent failures.
+            </p>
+          )}
+        </Section>
+      </div>
     </>
   );
 }

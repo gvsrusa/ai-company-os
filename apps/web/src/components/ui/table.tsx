@@ -3,9 +3,30 @@
 import * as React from 'react';
 import { cn } from 'cn';
 
+/**
+ * A table that is wider than its box scrolls sideways inside it. While it does, the box is a
+ * keyboard-focusable, named region so people without a pointer can scroll it (WCAG 2.1.1); when
+ * the table fits, it adds no tab stop.
+ */
 function Table({ className, ...props }: React.ComponentProps<'table'>) {
+  const ref = React.useRef<HTMLDivElement>(null);
+  const [scrolls, setScrolls] = React.useState(false);
+  React.useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const check = () => setScrolls(el.scrollWidth > el.clientWidth + 1);
+    check();
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   return (
-    <div data-slot="table-container" className="relative w-full overflow-x-auto">
+    <div
+      ref={ref}
+      data-slot="table-container"
+      className="relative w-full overflow-x-auto focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      {...(scrolls ? { tabIndex: 0, role: 'region', 'aria-label': 'Table, scrolls sideways' } : {})}
+    >
       <table
         data-slot="table"
         className={cn('w-full caption-bottom text-sm', className)}

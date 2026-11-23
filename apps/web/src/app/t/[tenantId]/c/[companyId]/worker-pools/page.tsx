@@ -1,6 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { AgentList, Company, WorkerPoolList } from '@aicos/contracts';
+import { Plus } from 'lucide-react';
 import { when } from '@/components/chrome';
+import { Mono, Section, StatusBadge } from '@/components/bits';
+import { FormOverlay } from '@/components/overlay';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { createPoolAction, revokePoolAction } from '@/app/admin-actions';
 import { SectionTitle } from '@/components/catalog-bits';
@@ -34,6 +45,7 @@ export default async function WorkerPools({
   const manage = canManageCompanies(tenant.role);
   const assigned = (poolId: string) =>
     agents.items.filter((a) => a.workerPoolId === poolId).map((a) => a.name);
+  const canRevoke = manage && pools.items.some((p) => p.status === 'active');
   return (
     <>
       <SectionTitle
@@ -41,106 +53,142 @@ export default async function WorkerPools({
         companyId={companyId}
         companyName={company.name}
         title="Worker pools"
+        lede="A private worker pool runs AI employees’ model and workspace work on machines you control. The worker only connects out to this platform with its pool token; nothing connects in. A pool is online when its worker sent a heartbeat in the last two minutes."
+        readOnly={manage ? undefined : 'Read-only: owners and admins make changes.'}
+        actions={
+          manage && (
+            <FormOverlay
+              trigger={
+                <>
+                  <Plus aria-hidden="true" />
+                  New worker pool
+                </>
+              }
+              variant="default"
+              title="New worker pool"
+              description="The token appears once, right after you create the pool. Copy it into the private worker’s configuration before leaving the page."
+            >
+              <ActionForm
+                id="pool"
+                action={createPoolAction.bind(null, tenantId, companyId)}
+                idempotencyKey={randomUUID()}
+                submit="Create pool"
+                pending="Creating…"
+                fields={[
+                  {
+                    kind: 'text',
+                    name: 'name',
+                    label: 'Pool name',
+                    help: 'For example “Build servers, Frankfurt”.',
+                    required: true,
+                    maxLength: 100,
+                  },
+                ]}
+              />
+            </FormOverlay>
+          )
+        }
       />
-      <p className="hint">
-        A private worker pool runs AI employees’ model and workspace work on machines you control.
-        The worker only connects out to this platform with its pool token; nothing connects in. A
-        pool is online when its worker sent a heartbeat in the last two minutes.
-      </p>
 
-      <section className="section" aria-labelledby="pools-h">
-        <h2 id="pools-h">Pools</h2>
+      <Section id="pools-h" title="Pools">
         {pools.items.length === 0 ? (
-          <p className="empty">
+          <p className="m-0 px-4 py-5 text-muted-foreground">
             No worker pools. AI employees run on the platform’s own worker.
-            {manage ? ' Create a pool below to run them on your machines.' : ''}
+            {manage ? ' Create one with New worker pool to run them on your machines.' : ''}
           </p>
         ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Name</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Online</th>
-                  <th scope="col">Last seen</th>
-                  <th scope="col">Worker version</th>
-                  <th scope="col">AI employees</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pools.items.map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.name}</td>
-                    <td>
-                      {p.status === 'active'
-                        ? 'Active'
-                        : `Revoked${p.revokedAt ? ` ${when(p.revokedAt)}` : ''}`}
-                    </td>
-                    <td>{p.online ? 'Online' : 'Offline'}</td>
-                    <td>{p.lastSeenAt ? when(p.lastSeenAt) : 'Never'}</td>
-                    <td>{p.lastVersion ? <code>{p.lastVersion}</code> : '—'}</td>
-                    <td>{assigned(p.id).join(', ') || 'None'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="pl-4">Name</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Online</TableHead>
+                <TableHead>Last seen</TableHead>
+                <TableHead>Worker version</TableHead>
+                <TableHead className={manage ? '' : 'pr-4'}>AI employees</TableHead>
+                {manage && (
+                  <TableHead className="pr-4">
+                    <span className="sr-only">Actions</span>
+                  </TableHead>
+                )}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {pools.items.map((p) => {
+                const names = assigned(p.id);
+                return (
+                  <TableRow key={p.id}>
+                    <TableCell className="pl-4 font-semibold">{p.name}</TableCell>
+                    <TableCell>
+                      {p.status === 'active' ? (
+                        <StatusBadge status="active" text="Active" />
+                      ) : (
+                        <>
+                          <StatusBadge status="revoked" text="Revoked" />
+                          {p.revokedAt && (
+                            <>
+                              {' '}
+                              <Mono>{when(p.revokedAt)}</Mono>
+                            </>
+                          )}
+                        </>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <StatusBadge
+                        status={p.online ? 'healthy' : 'offline'}
+                        text={p.online ? 'Online' : 'Offline'}
+                      />
+                    </TableCell>
+                    <TableCell className={p.lastSeenAt ? '' : 'text-muted-foreground'}>
+                      {p.lastSeenAt ? <Mono>{when(p.lastSeenAt)}</Mono> : 'Never'}
+                    </TableCell>
+                    <TableCell>{p.lastVersion ? <Mono>{p.lastVersion}</Mono> : '—'}</TableCell>
+                    <TableCell
+                      className={`max-w-64 whitespace-normal ${manage ? '' : 'pr-4'} ${names.length ? '' : 'text-muted-foreground'}`}
+                    >
+                      {names.join(', ') || 'None'}
+                    </TableCell>
+                    {manage && (
+                      <TableCell className="pr-4">
+                        {p.status === 'active' && (
+                          <div
+                            role="group"
+                            aria-label={`Revoke ${p.name}`}
+                            className="flex justify-end"
+                          >
+                            <ActionForm
+                              id={`revoke-pool-${p.id}`}
+                              action={revokePoolAction.bind(
+                                null,
+                                tenantId,
+                                companyId,
+                                p.id,
+                                p.name,
+                              )}
+                              submit={`Revoke ${p.name}`}
+                              confirmSubmit={`Revoke ${p.name}`}
+                              pending="Revoking…"
+                              destructive
+                              fields={[]}
+                            />
+                          </div>
+                        )}
+                      </TableCell>
+                    )}
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
         )}
-      </section>
-
-      {manage && pools.items.some((p) => p.status === 'active') && (
-        <section className="section" aria-labelledby="revoke-h">
-          <h2 id="revoke-h">Revoke a pool</h2>
-          <p className="hint">
+        {canRevoke && (
+          <p className="m-0 border-t px-4 py-3 text-muted-foreground">
             Revoking stops the pool’s token at once. You are asked to confirm before anything
             changes.
           </p>
-          <div className="inline-forms">
-            {pools.items
-              .filter((p) => p.status === 'active')
-              .map((p) => (
-                <div key={p.id} role="group" aria-label={`Revoke ${p.name}`}>
-                  <ActionForm
-                    id={`revoke-pool-${p.id}`}
-                    action={revokePoolAction.bind(null, tenantId, companyId, p.id, p.name)}
-                    submit={`Revoke ${p.name}`}
-                    confirmSubmit={`Revoke ${p.name}`}
-                    pending="Revoking…"
-                    fields={[]}
-                  />
-                </div>
-              ))}
-          </div>
-        </section>
-      )}
-
-      {manage && (
-        <section className="section" aria-labelledby="new-pool-h">
-          <h2 id="new-pool-h">New worker pool</h2>
-          <p className="hint">
-            The token appears once, right after you create the pool. Copy it into the private
-            worker’s configuration before leaving the page.
-          </p>
-          <ActionForm
-            id="pool"
-            action={createPoolAction.bind(null, tenantId, companyId)}
-            idempotencyKey={randomUUID()}
-            submit="Create pool"
-            pending="Creating…"
-            fields={[
-              {
-                kind: 'text',
-                name: 'name',
-                label: 'Pool name',
-                help: 'For example “Build servers, Frankfurt”.',
-                required: true,
-                maxLength: 100,
-              },
-            ]}
-          />
-        </section>
-      )}
+        )}
+      </Section>
     </>
   );
 }

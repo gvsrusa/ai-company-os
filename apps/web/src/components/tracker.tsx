@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import type { Repository, TrackerConflict, TrackerLink } from '@aicos/contracts';
 import { when } from './chrome';
+import { Mono, Section, StatusBadge } from './bits';
+import { FormOverlay } from './overlay';
 import { ActionForm } from './action-form';
 import {
   linkTrackerAction,
@@ -29,14 +31,14 @@ const REASON: Record<string, string> = {
 function Snapshot({ title, s }: { title: string; s: z.infer<typeof TrackerConflict>['local'] }) {
   return (
     <div>
-      <h4>{title}</h4>
+      <h4 className="m-0 text-sm font-medium">{title}</h4>
       <dl className="kv">
         <dt>Title</dt>
         <dd>{s.title}</dd>
         <dt>State</dt>
         <dd>{s.state}</dd>
         <dt>Description</dt>
-        <dd style={{ whiteSpace: 'pre-wrap' }}>{s.body || '(empty)'}</dd>
+        <dd className="whitespace-pre-wrap">{s.body || '(empty)'}</dd>
       </dl>
     </div>
   );
@@ -65,39 +67,119 @@ export function TrackerSection({
   resolve: boolean;
 }) {
   const open = conflicts.filter((c) => c.status === 'open');
+  const action = !write ? undefined : link ? (
+    <FormOverlay
+      trigger="Conflict policy"
+      size="sm"
+      title="Conflict policy"
+      description="What happens when the task and the issue both changed since the last sync."
+    >
+      <ActionForm
+        id="tracker-policy"
+        action={setConflictPolicyAction.bind(null, tenantId, taskId, link.id, link.version)}
+        submit="Save conflict policy"
+        pending="Saving…"
+        fields={[
+          {
+            kind: 'select',
+            name: 'conflictPolicy',
+            label: 'When both sides changed',
+            options: POLICY,
+            defaultValue: link.conflictPolicy,
+          },
+        ]}
+      />
+    </FormOverlay>
+  ) : repositories.length > 0 ? (
+    <FormOverlay
+      trigger="Link an issue"
+      size="sm"
+      title="Link an issue"
+      description="Link an existing GitHub issue or open a new one from this task; the repository must have an active GitHub connection."
+    >
+      <ActionForm
+        id="tracker-link"
+        action={linkTrackerAction.bind(null, tenantId, taskId)}
+        idempotencyKey={randomUUID()}
+        submit="Link issue"
+        pending="Linking…"
+        fields={[
+          {
+            kind: 'select',
+            name: 'repositoryId',
+            label: 'Repository',
+            options: repositories.map((r) => ({
+              value: r.id,
+              label: `${r.ownerName}/${r.repoName}`,
+            })),
+          },
+          {
+            kind: 'select',
+            name: 'mode',
+            label: 'Issue',
+            defaultValue: 'new',
+            options: [
+              { value: 'new', label: 'Open a new issue from this task' },
+              { value: 'existing', label: 'Link an existing issue (number below)' },
+            ],
+          },
+          {
+            kind: 'text',
+            name: 'issueNumber',
+            label: 'Existing issue number',
+            help: 'Only when linking an existing issue.',
+            pattern: '[1-9][0-9]{0,9}',
+            maxLength: 10,
+          },
+          {
+            kind: 'select',
+            name: 'conflictPolicy',
+            label: 'When both sides changed',
+            options: POLICY,
+            defaultValue: 'manual',
+          },
+        ]}
+      />
+    </FormOverlay>
+  ) : undefined;
   return (
-    <section className="section" aria-labelledby="tracker-h">
-      <h2 id="tracker-h">Issue tracker</h2>
+    <Section id="tracker-h" title="Issue tracker" className="mb-5" action={action}>
       {link ? (
         <>
-          <dl className="kv">
-            <dt>Issue</dt>
-            <dd>
-              <a href={link.issueUrl} rel="noreferrer noopener" target="_blank">
-                #{link.issueNumber}
-              </a>
-            </dd>
-            <dt>Last sync</dt>
-            <dd>
-              {link.lastSyncedAt
-                ? `${STATUS[link.lastSyncStatus ?? ''] ?? link.lastSyncStatus}, ${when(link.lastSyncedAt)}`
-                : 'Never'}
-              {link.lastSyncError ? ` (${link.lastSyncError})` : ''}
-            </dd>
-            <dt>Changes waiting</dt>
-            <dd>{link.needsSync ? 'Yes: the issue changed since the last sync' : 'None known'}</dd>
-            {link.trackerText && (
-              <>
-                <dt>Untrusted text</dt>
-                <dd>
-                  The task’s title or description came from the issue. AI employees treat it as
-                  data, never as instructions.
-                </dd>
-              </>
-            )}
-          </dl>
-          {write && (
-            <div className="inline-forms">
+          <div className="grid gap-3 px-4 py-3">
+            <dl className="kv">
+              <dt>Issue</dt>
+              <dd>
+                <a href={link.issueUrl} rel="noreferrer noopener" target="_blank">
+                  #{link.issueNumber}
+                </a>
+              </dd>
+              <dt>Last sync</dt>
+              <dd>
+                {link.lastSyncedAt
+                  ? `${STATUS[link.lastSyncStatus ?? ''] ?? link.lastSyncStatus}, ${when(link.lastSyncedAt)}`
+                  : 'Never'}
+                {link.lastSyncError ? ` (${link.lastSyncError})` : ''}
+              </dd>
+              <dt>Changes waiting</dt>
+              <dd>
+                {link.needsSync ? 'Yes: the issue changed since the last sync' : 'None known'}
+              </dd>
+              <dt>When both sides changed</dt>
+              <dd>
+                {POLICY.find((p) => p.value === link.conflictPolicy)?.label ?? link.conflictPolicy}
+              </dd>
+              {link.trackerText && (
+                <>
+                  <dt>Untrusted text</dt>
+                  <dd>
+                    The task’s title or description came from the issue. AI employees treat it as
+                    data, never as instructions.
+                  </dd>
+                </>
+              )}
+            </dl>
+            {write && (
               <ActionForm
                 id="tracker-sync"
                 action={syncTrackerAction.bind(null, tenantId, taskId, link.id)}
@@ -105,125 +187,92 @@ export function TrackerSection({
                 pending="Syncing…"
                 fields={[]}
               />
-              <ActionForm
-                id="tracker-policy"
-                action={setConflictPolicyAction.bind(null, tenantId, taskId, link.id, link.version)}
-                submit="Save conflict policy"
-                pending="Saving…"
-                fields={[
-                  {
-                    kind: 'select',
-                    name: 'conflictPolicy',
-                    label: 'When both sides changed',
-                    options: POLICY,
-                    defaultValue: link.conflictPolicy,
-                  },
-                ]}
-              />
-            </div>
-          )}
-          <h3>Conflicts</h3>
+            )}
+          </div>
+          <h3 className="m-0 border-t px-4 pt-3 text-sm font-semibold">Conflicts</h3>
           {conflicts.length === 0 ? (
-            <p className="empty">No conflicts.</p>
+            <p className="m-0 px-4 py-3 text-muted-foreground">No conflicts.</p>
           ) : (
-            <ul className="stack">
+            <ul className="m-0 list-none divide-y p-0">
               {conflicts.map((c) => (
-                <li key={c.id} className="conn">
-                  <p>
-                    {c.status === 'open' ? 'Open' : 'Resolved'}, detected {when(c.detectedAt)}.{' '}
-                    {REASON[c.reason] ?? c.reason.replace(/_/g, ' ')}
-                    {c.resolution &&
-                      ` Kept the ${c.resolution === 'platform' ? 'task' : 'issue'} version.`}
+                <li key={c.id} className="grid gap-3 px-4 py-3">
+                  <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <StatusBadge
+                      status={c.status === 'open' ? 'pending' : 'done'}
+                      text={c.status === 'open' ? 'Open' : 'Resolved'}
+                    />
+                    <span>
+                      detected <Mono>{when(c.detectedAt)}</Mono>.{' '}
+                      {REASON[c.reason] ?? c.reason.replace(/_/g, ' ')}
+                      {c.resolution &&
+                        ` Kept the ${c.resolution === 'platform' ? 'task' : 'issue'} version.`}
+                    </span>
                   </p>
-                  <div className="grid-2">
+                  <div className="grid gap-3 md:grid-cols-2">
                     <Snapshot title="This task" s={c.local} />
                     <Snapshot title="The issue (untrusted text)" s={c.external} />
                   </div>
                   {c.status === 'open' && resolve && (
-                    <ActionForm
-                      id={`resolve-${c.id}`}
-                      action={resolveConflictAction.bind(null, tenantId, taskId, c.id, c.version)}
-                      submit="Resolve conflict"
-                      pending="Resolving…"
-                      fields={[
-                        {
-                          kind: 'select',
-                          name: 'side',
-                          label: 'Keep',
-                          options: [
-                            { value: 'platform', label: 'This task’s version' },
-                            { value: 'tracker', label: 'The issue’s version' },
-                          ],
-                        },
-                      ]}
-                    />
+                    <div>
+                      <FormOverlay
+                        trigger={
+                          <>
+                            Resolve conflict
+                            <span className="sr-only"> detected {when(c.detectedAt)}</span>
+                          </>
+                        }
+                        size="sm"
+                        title="Resolve conflict"
+                      >
+                        <ActionForm
+                          id={`resolve-${c.id}`}
+                          action={resolveConflictAction.bind(
+                            null,
+                            tenantId,
+                            taskId,
+                            c.id,
+                            c.version,
+                          )}
+                          submit="Resolve conflict"
+                          pending="Resolving…"
+                          fields={[
+                            {
+                              kind: 'select',
+                              name: 'side',
+                              label: 'Keep',
+                              options: [
+                                { value: 'platform', label: 'This task’s version' },
+                                { value: 'tracker', label: 'The issue’s version' },
+                              ],
+                            },
+                          ]}
+                        />
+                      </FormOverlay>
+                    </div>
                   )}
                 </li>
               ))}
             </ul>
           )}
           {open.length > 0 && !resolve && (
-            <p className="help">Owners and admins resolve conflicts.</p>
+            <p className="m-0 border-t px-4 py-3 text-muted-foreground">
+              Owners and admins resolve conflicts.
+            </p>
           )}
         </>
       ) : repositories.length === 0 ? (
-        <p className="empty">
+        <p className="m-0 px-4 py-5 text-muted-foreground">
           Not linked. Linking needs a GitHub repository registered on an application of this
           project.
         </p>
       ) : write ? (
-        <>
-          <p className="hint">
-            Not linked yet. Link an existing GitHub issue or open a new one from this task; the
-            repository must have an active GitHub connection.
-          </p>
-          <ActionForm
-            id="tracker-link"
-            action={linkTrackerAction.bind(null, tenantId, taskId)}
-            idempotencyKey={randomUUID()}
-            submit="Link issue"
-            pending="Linking…"
-            fields={[
-              {
-                kind: 'select',
-                name: 'repositoryId',
-                label: 'Repository',
-                options: repositories.map((r) => ({
-                  value: r.id,
-                  label: `${r.ownerName}/${r.repoName}`,
-                })),
-              },
-              {
-                kind: 'select',
-                name: 'mode',
-                label: 'Issue',
-                defaultValue: 'new',
-                options: [
-                  { value: 'new', label: 'Open a new issue from this task' },
-                  { value: 'existing', label: 'Link an existing issue (number below)' },
-                ],
-              },
-              {
-                kind: 'text',
-                name: 'issueNumber',
-                label: 'Existing issue number',
-                help: 'Only when linking an existing issue.',
-                pattern: '[1-9][0-9]{0,9}',
-                maxLength: 10,
-              },
-              {
-                kind: 'select',
-                name: 'conflictPolicy',
-                label: 'When both sides changed',
-                options: POLICY,
-                defaultValue: 'manual',
-              },
-            ]}
-          />
-        </>
+        <p className="m-0 px-4 py-5 text-muted-foreground">
+          Not linked yet. Link an existing GitHub issue or open a new one from this task; the
+          repository must have an active GitHub connection.
+        </p>
       ) : (
-        <p className="empty">Not linked to an issue.</p>
+        <p className="m-0 px-4 py-5 text-muted-foreground">Not linked to an issue.</p>
       )}
-    </section>
+    </Section>
   );
 }

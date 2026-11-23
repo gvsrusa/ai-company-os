@@ -62,29 +62,32 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   const tenantUrl = page.url();
 
   // Invite Carol as a member through the product.
-  await page.getByRole('link', { name: 'Invite a person' }).click();
-  const invite = page.getByRole('region', { name: 'Invite a person' });
+  // The form is a dialog; the link is shown once, in a read-only field, while it stays open.
+  await page.getByRole('button', { name: 'Invite a person' }).click();
+  const invite = page.getByRole('dialog', { name: 'Invite a person' });
   await invite.getByLabel('Note for yourself').fill('Carol, design reviewer');
-  await page.getByRole('button', { name: 'Create invitation link' }).click();
-  await expect(invite.getByRole('status')).toContainText('/join?code=');
-  const inviteText = await invite.getByRole('status').innerText();
+  await invite.getByRole('button', { name: 'Create invitation link' }).click();
+  await expect(invite.getByLabel('Invitation link')).toHaveValue(/\/join\?code=/);
+  const inviteText = await invite.getByLabel('Invitation link').inputValue();
   const link = /http:\/\/localhost:3000\/join\?code=[A-Za-z0-9_%-]+/.exec(inviteText)?.[0];
   expect(link, 'invitation link shown once').toBeTruthy();
 
   // DES-002: Alice designs (product designer); Carol will approve as creative director.
   const setRoles = async (who: string, role: 'Product designer' | 'Creative director') => {
     await page.goto(tenantUrl);
-    await page.getByRole('link', { name: 'Change design roles' }).click();
-    const roles = page.getByRole('region', { name: 'Change design roles' });
+    await page.getByRole('button', { name: 'Change design roles' }).click();
+    const roles = page.getByRole('dialog', { name: 'Change design roles' });
     await roles.getByLabel('Person').selectOption({ label: who });
     await roles.getByLabel(role).check();
     await roles.getByRole('button', { name: 'Save design roles' }).click();
-    await expect(roles.getByRole('status')).toContainText(
-      `${who} now holds: ${role.toLowerCase()}`,
-    );
+    // The dialog closes on success; the message is a toast.
+    await expect(page.getByText(`${who} now holds: ${role.toLowerCase()}`)).toBeVisible();
+    await expect(roles).toHaveCount(0);
   };
   await setRoles('Alice Alpha', 'Product designer');
 
+  // The company form opens in a dialog (docs/design/enterprise-ui.md).
+  await page.getByRole('button', { name: /^(Create the first company|New company)$/ }).click();
   await page.getByLabel('Company name').fill('Acme');
   await page.getByLabel('URL name', { exact: true }).fill('acme');
   await page.getByRole('button', { name: 'Create company' }).click();
@@ -106,7 +109,12 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
     .getByRole('navigation', { name: 'Company sections' })
     .getByRole('link', { name: 'Integrations' })
     .click();
-  await page.getByRole('button', { name: 'Add connection' }).click();
+  await page.getByRole('button', { name: 'New GitHub connection' }).click();
+  await page
+    .getByRole('dialog', { name: 'New GitHub connection' })
+    .getByRole('button', { name: 'Add connection' })
+    .click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByRole('button', { name: 'Verify with GitHub' }).click();
   await expect(page.getByText(`Verified: signed in to GitHub as ${owner}.`)).toBeVisible({
     timeout: 30_000,
@@ -120,31 +128,42 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
     .getByRole('navigation', { name: 'Company sections' })
     .getByRole('link', { name: 'Portfolio' })
     .click();
-  await page
-    .getByRole('region', { name: 'New product' })
-    .getByLabel('Product name')
-    .fill('Commerce');
-  await page.getByRole('region', { name: 'New product' }).getByLabel('URL name').fill('commerce');
-  await page.getByRole('button', { name: 'Add product' }).click();
+  await page.getByRole('button', { name: 'New product' }).click();
+  const prod = page.getByRole('dialog', { name: 'New product' });
+  await prod.getByLabel('Product name').fill('Commerce');
+  await prod.getByLabel('URL name').fill('commerce');
+  await prod.getByRole('button', { name: 'Add product' }).click();
+  await expect(prod).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Products' })).toContainText('Commerce');
-  const reg = page.getByRole('region', { name: 'Register an application' });
+  await page.getByRole('button', { name: 'Register an application' }).click();
+  const reg = page.getByRole('dialog', { name: 'Register an application' });
   await reg.getByLabel('Application name').fill('Orders service');
   await reg.getByLabel('URL name').fill('orders');
-  await page.getByRole('button', { name: 'Register application' }).click();
+  await reg.getByRole('button', { name: 'Register application' }).click();
   await expect(page).toHaveURL(/\/a\/[0-9a-f-]{36}$/);
-  await page.getByLabel('GitHub repository URL').fill(`https://github.com/${DEMO}`);
+  // Repositories have their own tab; registering and verifying are dialogs.
+  await page.goto(`${page.url()}?tab=repositories`);
   await page.getByRole('button', { name: 'Register repository' }).click();
-  await page.getByRole('button', { name: 'Verify on GitHub' }).click();
+  const repoForm = page.getByRole('dialog', { name: 'Register repository' });
+  await repoForm.getByLabel('GitHub repository URL').fill(`https://github.com/${DEMO}`);
+  await repoForm.getByRole('button', { name: 'Register repository' }).click();
+  await expect(repoForm).toHaveCount(0);
+  await page.getByRole('button', { name: /^Verify on GitHub/ }).click();
+  await page
+    .getByRole('dialog', { name: 'Verify on GitHub' })
+    .getByRole('button', { name: 'Verify on GitHub' })
+    .click();
   await expect(page.getByText('Verified against the source')).toBeVisible({ timeout: 30_000 });
 
   // Design: brief and two rendered concepts; self-approval refused.
   await page.goto(projectUrl);
-  // Design briefs live in the collapsed "Design" group (docs/design/project-workspace.md §4).
+  // Design briefs live on the "Design" tab; the form is a drawer.
   await page
-    .locator('.more-group > details > summary')
-    .filter({ has: page.getByRole('heading', { name: 'Design', exact: true }) })
+    .getByRole('navigation', { name: 'Project sections' })
+    .getByRole('link', { name: /^Design/ })
     .click();
-  await page.getByText('New design brief').click();
+  await expect(page).toHaveURL(/\?tab=design$/);
+  await page.getByRole('button', { name: 'New design brief' }).click();
   await page.getByLabel('Brief title').fill('Order insights page');
   await page.getByLabel('Problem').fill('Analysts cannot see weekly order trends.');
   await page.getByLabel('Who it is for').fill('Analysts');
@@ -159,16 +178,21 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
     ['Ledger', '#0b5f5a'],
     ['Workbench', '#2b3a8f'],
   ] as const) {
-    const s = page.getByRole('region', { name: 'Submit a concept' });
+    await page.getByRole('button', { name: 'Submit a concept' }).click();
+    const s = page.getByRole('dialog', { name: 'Submit a concept' });
     await s.getByLabel('Concept name').fill(name);
     await s.getByLabel('Rationale').fill(`${name}: a distinct layout direction.`);
     await s.getByLabel('Prototype (HTML with inline CSS)').fill(concept(name, accent));
-    await page.getByRole('button', { name: 'Submit and render' }).click();
-    await expect(s.getByRole('status')).toContainText('with no blocking accessibility findings', {
+    await s.getByRole('button', { name: 'Submit and render' }).click();
+    // The drawer closes on success; the message is a toast.
+    await expect(page.getByText(/with no blocking accessibility findings/)).toBeVisible({
       timeout: 60_000,
     });
+    await expect(s).toHaveCount(0);
     await page.reload();
   }
+  // Rendered concepts are on the Concepts tab; the review form stays at the top of every tab.
+  await page.goto(`${briefUrl}?tab=concepts`);
   await expect(
     page.getByRole('img', { name: 'Workbench rendered at 390 pixels wide' }),
   ).toBeVisible();
@@ -200,8 +224,11 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
     .getByRole('navigation', { name: 'Company sections' })
     .getByRole('link', { name: 'AI employees' })
     .click();
-  await page.getByText('Change policy').click();
-  const pol = page.getByRole('region', { name: 'Execution policy' });
+  const sections = page.getByRole('navigation', { name: 'AI employee sections' });
+  await sections.getByRole('link', { name: 'Execution policy' }).click();
+  await expect(page).toHaveURL(/tab=policy/);
+  await page.getByRole('button', { name: 'Change policy' }).click();
+  const pol = page.getByRole('dialog', { name: 'Change execution policy' });
   for (const l of [
     'List repository files (sandboxed copy)',
     'Read repository files (sandboxed copy)',
@@ -214,10 +241,13 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   await pol.getByLabel('Tool calls per run').fill('24');
   await pol.getByLabel('Tokens per run').fill('400000');
   await pol.getByLabel('Seconds per run').fill('900');
-  await page.getByRole('button', { name: 'Save policy' }).click();
-  await expect(pol.getByRole('status')).toContainText('Policy saved');
+  await pol.getByRole('button', { name: 'Save policy' }).click();
+  await expect(page.getByText(/Policy saved/)).toBeVisible();
+  await expect(pol).toHaveCount(0);
+  await sections.getByRole('link', { name: /Employees/ }).click();
   await page.reload();
-  const ag = page.getByRole('region', { name: 'New AI employee' });
+  await page.getByRole('button', { name: 'New AI employee' }).click();
+  const ag = page.getByRole('dialog', { name: 'New AI employee' });
   await ag.getByLabel('Name', { exact: true }).fill('Devi');
   await ag.getByLabel('URL name').fill('devi');
   await ag.getByLabel('Role', { exact: true }).fill('Software engineer');
@@ -235,13 +265,15 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   ])
     await ag.getByLabel(l).check();
   await ag.getByLabel('Model').selectOption(`ollama:${CODER_MODEL}`);
-  await page.getByRole('button', { name: 'Add AI employee' }).click();
-  await expect(ag.getByRole('status')).toContainText('Added Devi.');
+  await ag.getByRole('button', { name: 'Add AI employee' }).click();
+  await expect(page.getByText('Added Devi.')).toBeVisible();
+  await expect(ag).toHaveCount(0);
 
   // Coding task linked to the repository and the approved design.
   await page.goto(projectUrl);
-  // A project without tasks opens the composer as "Create the first task" (spec §1).
-  const nt = page.getByRole('region', { name: /^(New task|Create the first task)$/ });
+  // The task form is a drawer; in a project without tasks its button reads "Create the first task".
+  await page.getByRole('button', { name: /^(New task|Create the first task)$/ }).click();
+  const nt = page.getByRole('dialog', { name: /^(New task|Create the first task)$/ });
   await nt
     .getByLabel('Title', { exact: true })
     .fill('Add formatCents(cents) helper to src/money.js');
@@ -255,13 +287,23 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
     .fill('formatCents(1234) returns "$12.34"\nTests pass with node --test');
   await nt.getByLabel('Repository to change').selectOption({ index: 1 });
   await nt.getByLabel('Design brief').selectOption({ label: 'Order insights page' });
-  await page.getByRole('button', { name: 'Create task' }).click();
+  await nt.getByRole('button', { name: 'Create task' }).click();
   await expect(page).toHaveURL(/\/task\/[0-9a-f-]{36}$/);
   const taskUrl = page.url();
-  await page.getByLabel('Reason').fill('Scope agreed');
-  await page.getByRole('button', { name: 'Change state' }).click();
-  await expect(page.getByText('State Ready')).toBeVisible();
-  await page.getByRole('button', { name: 'Start run' }).click();
+  // State changes are buttons, each opening a dialog that asks for the reason.
+  await page.getByRole('button', { name: 'Mark ready' }).click();
+  const ready = page.getByRole('dialog', { name: 'Mark ready' });
+  await ready.getByLabel('Reason').fill('Scope agreed');
+  await ready.getByRole('button', { name: 'Mark ready' }).click();
+  await expect(page.getByText('The task is ready for work.')).toBeVisible();
+  await expect(
+    page.locator('main p').filter({ hasText: 'Created by' }).getByText('Ready', { exact: true }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Start a run' }).click();
+  await page
+    .getByRole('dialog', { name: 'Start a run' })
+    .getByRole('button', { name: 'Start run' })
+    .click();
   await expect(page).toHaveURL(/\/run\/[0-9a-f-]{36}$/);
   await expect(page.getByText('Prepared the working copy')).toBeVisible({ timeout: 120_000 });
   await expect(
@@ -274,8 +316,8 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
     (await page.locator('main').innerText());
 
   // Evidence: whatever happened is shown from sources, with the approved design linked.
-  await page.goto(taskUrl);
-  const ev = page.getByRole('region', { name: 'Evidence' });
+  await page.goto(`${taskUrl}?tab=evidence`);
+  const ev = page.getByRole('region', { name: 'Evidence', exact: true });
   await expect(ev).toContainText(`Order insights page, approved concept "Workbench"`);
   await expect(ev).toContainText(`${DEMO} (verified)`);
   if (/Opened a pull request/.test(output)) {

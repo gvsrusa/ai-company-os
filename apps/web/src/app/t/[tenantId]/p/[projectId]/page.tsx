@@ -15,7 +15,27 @@ import {
   TaskPage,
   TimelinePage,
 } from '@aicos/contracts';
-import { VersionStamp, ago, label, when } from '@/components/chrome';
+import { ListTodo, Plus } from 'lucide-react';
+import { ago, label, when } from '@/components/chrome';
+import { Mono, PageHead, Section, StatusBadge, TabNav } from '@/components/bits';
+import { FormOverlay } from '@/components/overlay';
+import { buttonVariants } from '@/components/ui/button';
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { CapabilityQueueSection } from '@/components/portfolio-bits';
 import { createTaskAction } from '@/app/runtime-actions';
@@ -23,14 +43,24 @@ import { createBriefAction } from '@/app/engineering-actions';
 import { adoptDesignSystemAction } from '@/app/design-actions';
 import { createRequirementAction, linkObjectiveAction } from '@/app/work-actions';
 import { personFields, personLabel } from '@/components/person';
-import { MediaDetails, RailPlace } from '@/components/rail';
+import { RailPlace } from '@/components/rail';
 import { attentionItems, type AttentionItem } from '@/components/attention';
 import { api } from '@/server/api';
 import { canCreateProjects, canSelfReview, loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
-/** Page title (WCAG 2.4.2); the root layout appends the product name. */
-export const metadata: Metadata = { title: 'Project' };
+/** Page title (WCAG 2.4.2): the project's name; the root layout appends the product name. */
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ tenantId: string; projectId: string }>;
+}): Promise<Metadata> {
+  const { tenantId, projectId } = await params;
+  // ponytail: a second read of the project per request; share it with the page if it shows up
+  // in timings.
+  const r = await api(Project, `/v1/projects/${encodeURIComponent(projectId)}`, { tenantId });
+  return { title: r.ok ? r.data.name : 'Project' };
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -41,16 +71,19 @@ const plural = (c: number, one: string, many = `${one}s`) => `${n(c)} ${c === 1 
 /** Active states, in the order people should look at them (failed and blocked first). */
 const ACTIVE = ['failed', 'blocked', 'in_review', 'running', 'ready', 'proposed'] as const;
 const stateWord = (s: string) => s.replace(/_/g, ' ');
+const TABS = ['tasks', 'plan', 'design', 'activity'] as const;
 
 export default async function ProjectRecord({
   params,
   searchParams,
 }: {
   params: Promise<{ tenantId: string; projectId: string }>;
-  searchParams: Promise<{ timeline?: string }>;
+  searchParams: Promise<{ tab?: string; timeline?: string }>;
 }) {
   const { tenantId, projectId } = await params;
-  const { timeline: olderThan } = await searchParams;
+  const { tab: asked, timeline: olderThan } = await searchParams;
+  // An older page of the timeline lives on the Activity tab.
+  const tab = TABS.find((x) => x === asked) ?? (olderThan ? 'activity' : 'tasks');
   const t = { tenantId };
   const p = encodeURIComponent(projectId);
   const [tenant, project, tasks, briefs, dash, requirements, timeline, people] = await Promise.all([
@@ -115,16 +148,20 @@ export default async function ProjectRecord({
   // ---- Needs your attention: only items the signed-in person can act on (spec §2).
   const attention = attentionItems({ dash, me, canAct: write, projectId, base });
   const row = (i: AttentionItem) => (
-    <li key={i.key}>
-      <Link className="att-row" href={i.href}>
-        <span className="what">
-          <span className="kind-label">{i.kind}</span> · {i.title}
-          <span className="facts">
-            {' '}
-            Owner: {i.owner} · Status: {i.status}.
-          </span>
-        </span>{' '}
-        <span className="btn secondary att-action">{i.action}</span>
+    <li key={i.key} className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5">
+      <span className="min-w-52 flex-1">
+        <strong className="font-semibold">{i.kind}</strong> · {i.title}
+        <span className="block text-muted-foreground">
+          Owner: {i.owner} · Status: {i.status}.
+        </span>
+      </span>
+      <Link
+        data-slot="button"
+        className={buttonVariants({ variant: 'outline', size: 'sm' })}
+        href={i.href}
+      >
+        {i.action}
+        <span className="sr-only">: {i.title}</span>
       </Link>
     </li>
   );
@@ -185,252 +222,254 @@ export default async function ProjectRecord({
     );
   };
   const taskRow = (x: (typeof tasks.items)[number]) => (
-    <li
-      key={x.id}
-      className={x.state === 'failed' || x.state === 'blocked' ? 'needs-action' : undefined}
-    >
-      <Link href={`${base}/task/${x.id}`}>{x.title}</Link>
-      <span className={`tag state-${x.state}`}>{label(stateWord(x.state))}</span>
-      <span className="meta">{reasonLine(x.id, x.state, x.updatedAt)}</span>
+    <li key={x.id} className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5">
+      <Link className="min-w-40 flex-1 font-semibold" href={`${base}/task/${x.id}`}>
+        {x.title}
+      </Link>
+      <span className="text-muted-foreground">{reasonLine(x.id, x.state, x.updatedAt)}</span>
+      <StatusBadge status={x.state} />
     </li>
   );
 
   const verified = requirements.items.filter((r) => r.trace === 'verified').length;
   const asConsumer = dash.capabilityRequests.asConsumer;
   const asProvider = dash.capabilityRequests.asProvider;
+  const here = `${base}/p/${projectId}`;
+  const showTimeline = timeline.items.length > 0 || Boolean(olderThan);
+  const quiet =
+    dash.counts.runs === 0 && asConsumer.length === 0 && asProvider.length === 0 && !showTimeline;
+
+  const newTask = (text: string) => (
+    <FormOverlay
+      kind="sheet"
+      trigger={
+        <>
+          <Plus aria-hidden="true" />
+          {text}
+        </>
+      }
+      variant="default"
+      title={empty ? 'Create the first task' : 'New task'}
+      description="A task describes one piece of work for a person or an AI employee, and how a reviewer will judge the result."
+    >
+      <ActionForm
+        id="task"
+        action={createTaskAction.bind(null, tenantId, projectId)}
+        idempotencyKey={randomUUID()}
+        submit="Create task"
+        pending="Creating…"
+        fields={[
+          { kind: 'text', name: 'title', label: 'Title', required: true, maxLength: 300 },
+          { kind: 'textarea', name: 'description', label: 'Description', maxLength: 10000 },
+          {
+            kind: 'textarea',
+            name: 'acceptanceCriteria',
+            label: 'Acceptance criteria',
+            help: 'One per line. A reviewer checks the result against these before accepting.',
+            maxLength: 10000,
+          },
+          {
+            kind: 'select',
+            name: 'repositoryId',
+            label: 'Repository to change',
+            defaultValue: '',
+            options: [{ value: '', label: 'None (no code changes)' }, ...repos],
+          },
+          {
+            kind: 'select',
+            name: 'designBriefId',
+            label: 'Design brief',
+            defaultValue: '',
+            options: [
+              { value: '', label: 'None' },
+              ...briefs.items.map((b) => ({ value: b.id, label: b.title })),
+            ],
+          },
+          ...personFields('reviewerUserId', 'Reviewer', people, null, {
+            noneLabel: 'No named reviewer',
+            excludeSelf: !canSelfReview(tenant.role),
+          }),
+        ]}
+      />
+    </FormOverlay>
+  );
 
   return (
     <>
       <RailPlace companyId={company.id} label={project.name} />
       <nav aria-label="Breadcrumb" className="crumbs">
-        <Link href={`${base}/c/${company.id}`}>{company.name}</Link> › Projects
+        <Link href={`${base}/c/${company.id}`}>{company.name}</Link> › <span>{project.name}</span>
       </nav>
-      <div className="record-head">
-        <div>
-          <h1>{project.name}</h1>
-          <p className="record-meta">
-            {label(project.status)} · <VersionStamp version={project.version} /> ·{' '}
+      <PageHead
+        title={project.name}
+        lede={project.description || undefined}
+        meta={
+          <>
+            <StatusBadge status={project.status} />
+            <span title="Record version. Edits must start from the latest version.">
+              <Mono>v{project.version}</Mono>
+            </span>
             {objective ? (
-              <>
+              <span>
                 Objective <Link href={`${base}/o/${objective.id}`}>{objective.title}</Link>
-              </>
+              </span>
             ) : (
-              'No objective linked'
+              <span>No objective linked</span>
             )}
-          </p>
-          {project.description && <p className="lede">{project.description}</p>}
-        </div>
-        {write && !empty && (
-          <div className="head-actions">
-            {/* Plain anchor: the composer below is revealed by :target, no script needed. */}
-            <a className="btn" href="#new-task">
-              New task
-            </a>
-          </div>
-        )}
-        {!write && (
-          <div className="head-actions">
-            <p className="readonly-note">
-              You have read-only access ({label(tenant.role)}). Owners, admins and members create
-              tasks.
-            </p>
-          </div>
-        )}
-      </div>
+          </>
+        }
+        readOnly={
+          write
+            ? undefined
+            : `You have read-only access (${label(tenant.role)}). Owners, admins and members create tasks.`
+        }
+        actions={write && !empty && newTask('New task')}
+      />
 
       {attention.length > 0 && (
-        <section className="section attention" aria-labelledby="att-h">
-          <h2 id="att-h">Needs your attention ({n(attention.length)})</h2>
-          <ol className="att-list">{attention.slice(0, 2).map(row)}</ol>
-          {attention.length > 2 && (
-            <MediaDetails
-              openFrom={761}
-              focusOnOpen
-              className="att-more"
-              summary={`Show ${n(attention.length - 2)} more`}
-            >
-              <ol className="att-list" start={3}>
-                {attention.slice(2).map(row)}
-              </ol>
-            </MediaDetails>
-          )}
-        </section>
-      )}
-
-      {write && (
-        <section
-          className={`section composer${empty ? '' : ' on-demand'}`}
-          id="new-task"
-          aria-labelledby="new-task-h"
+        <Section
+          id="att-h"
+          title="Needs your attention"
+          count={attention.length}
+          className="mb-5 border-l-[3px] border-l-warning"
         >
-          <h2 id="new-task-h">{empty ? 'Create the first task' : 'New task'}</h2>
-          {empty && (
-            <p className="hint">
-              A task describes one piece of work for a person or an AI employee, and how a reviewer
-              will judge the result.
-            </p>
-          )}
-          <ActionForm
-            id="task"
-            action={createTaskAction.bind(null, tenantId, projectId)}
-            idempotencyKey={randomUUID()}
-            submit="Create task"
-            pending="Creating…"
-            fields={[
-              { kind: 'text', name: 'title', label: 'Title', required: true, maxLength: 300 },
-              { kind: 'textarea', name: 'description', label: 'Description', maxLength: 10000 },
-              {
-                kind: 'textarea',
-                name: 'acceptanceCriteria',
-                label: 'Acceptance criteria',
-                help: 'One per line. A reviewer checks the result against these before accepting.',
-                maxLength: 10000,
-              },
-              {
-                kind: 'select',
-                name: 'repositoryId',
-                label: 'Repository to change',
-                defaultValue: '',
-                options: [{ value: '', label: 'None (no code changes)' }, ...repos],
-              },
-              {
-                kind: 'select',
-                name: 'designBriefId',
-                label: 'Design brief',
-                defaultValue: '',
-                options: [
-                  { value: '', label: 'None' },
-                  ...briefs.items.map((b) => ({ value: b.id, label: b.title })),
-                ],
-              },
-              ...personFields('reviewerUserId', 'Reviewer', people, null, {
-                noneLabel: 'No named reviewer',
-                excludeSelf: !canSelfReview(tenant.role),
-              }),
-            ]}
-          />
-          {!empty && (
-            // Clears the #new-task target, which hides the composer again (no script).
-            <a className="cancel" href="#">
-              Cancel
-            </a>
-          )}
-        </section>
+          <ol className="m-0 list-none divide-y p-0">{attention.map(row)}</ol>
+        </Section>
       )}
 
-      {!empty && (
-        <section className="section" aria-labelledby="tasks-h">
-          <div className="section-head">
-            <h2 id="tasks-h">Active tasks ({n(activeTotal)})</h2>
+      <TabNav
+        label="Project sections"
+        current={tab}
+        href={(k) => (k === 'tasks' ? here : `${here}?tab=${k}`)}
+        tabs={[
+          { key: 'tasks', text: 'Tasks', count: activeTotal },
+          { key: 'plan', text: 'Plan', count: requirements.items.length },
+          { key: 'design', text: 'Design', count: briefs.items.length },
+          { key: 'activity', text: 'Activity' },
+        ]}
+      />
+
+      {tab === 'tasks' &&
+        (empty ? (
+          <Section id="tasks-h" title="Tasks">
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <ListTodo aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>No tasks yet</EmptyTitle>
+                <EmptyDescription>
+                  A task describes one piece of work for a person or an AI employee, and how a
+                  reviewer will judge the result.
+                  {!write && ' Owners, admins and members create tasks.'}
+                </EmptyDescription>
+              </EmptyHeader>
+              {write && <EmptyContent>{newTask('Create the first task')}</EmptyContent>}
+            </Empty>
+          </Section>
+        ) : (
+          <div className="grid gap-5">
+            <Section id="tasks-h" title="Active tasks" count={activeTotal}>
+              {(urgent.length > 0 || calm.length > 0) && (
+                <p className="m-0 border-b px-4 py-2 text-muted-foreground">
+                  {urgent.length > 0 && (
+                    <strong className="font-semibold text-destructive">{urgent.join(' · ')}</strong>
+                  )}
+                  {urgent.length > 0 && calm.length > 0 && ' · '}
+                  {calm.join(' · ')}
+                </p>
+              )}
+              {active.length === 0 ? (
+                <p className="m-0 px-4 py-5 text-muted-foreground">No active tasks.</p>
+              ) : (
+                <ul className="m-0 list-none divide-y p-0">{active.map(taskRow)}</ul>
+              )}
+              {tasks.nextCursor && (
+                <p className="m-0 border-t px-4 py-2 text-muted-foreground">
+                  Showing the 100 most recently changed tasks.
+                </p>
+              )}
+            </Section>
+            {finished.length > 0 && (
+              <Section id="finished-h" title="Finished tasks" count={finished.length}>
+                <ul className="m-0 list-none divide-y p-0">{finished.map(taskRow)}</ul>
+              </Section>
+            )}
           </div>
-          {(urgent.length > 0 || calm.length > 0) && (
-            <p className="task-summary">
-              {urgent.length > 0 && <strong className="alert-text">{urgent.join(' · ')}</strong>}
-              {urgent.length > 0 && calm.length > 0 && ' · '}
-              {calm.join(' · ')}
-            </p>
-          )}
-          {active.length === 0 ? (
-            <p className="empty">No active tasks.</p>
-          ) : (
-            <ul className="task-list">{active.map(taskRow)}</ul>
-          )}
-          {tasks.nextCursor && <p className="hint">Showing the 100 most recently changed tasks.</p>}
-          {finished.length > 0 && (
-            <details className="finished">
-              <summary>Show {plural(finished.length, 'finished task')}</summary>
-              <ul className="task-list">{finished.map(taskRow)}</ul>
-            </details>
-          )}
-        </section>
-      )}
+        ))}
 
-      <div className="more-group">
-        <details>
-          <summary>
-            <h2 id="plan-h">Plan</h2>
-            <span className="sum">
-              {objective ? 'Objective linked' : 'No objective'} ·{' '}
-              {requirements.items.length === 0
-                ? 'no requirements yet'
-                : `${plural(requirements.items.length, 'requirement')}, ${n(verified)} verified`}
-            </span>
-          </summary>
-          <div className="body">
-            <h3>Objective</h3>
+      {tab === 'plan' && (
+        <div className="grid gap-5">
+          <Section
+            id="objective-h"
+            title="Objective"
+            action={
+              write &&
+              objectives.items.length > 0 && (
+                <FormOverlay
+                  trigger={objective ? 'Change objective' : 'Link an objective'}
+                  size="sm"
+                  title="Objective"
+                  description="The company objective this project serves."
+                >
+                  <ActionForm
+                    id="objective"
+                    action={linkObjectiveAction.bind(null, tenantId, projectId, project.version)}
+                    submit="Save link"
+                    pending="Saving…"
+                    fields={[
+                      {
+                        kind: 'select',
+                        name: 'objectiveId',
+                        label: 'Objective',
+                        defaultValue: project.objectiveId ?? '',
+                        options: [
+                          { value: '', label: 'None' },
+                          ...objectives.items.map((o) => ({
+                            value: o.id,
+                            label: `${o.title} (${o.status})`,
+                          })),
+                        ],
+                      },
+                    ]}
+                  />
+                </FormOverlay>
+              )
+            }
+          >
             {objective ? (
-              <p>
-                Serves <Link href={`${base}/o/${objective.id}`}>{objective.title}</Link> (
-                {objective.status})
+              <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
+                <span>
+                  Serves{' '}
+                  <Link className="font-semibold" href={`${base}/o/${objective.id}`}>
+                    {objective.title}
+                  </Link>
+                </span>
+                <StatusBadge status={objective.status} />
               </p>
             ) : (
-              <p className="empty">Not linked to a company objective.</p>
+              <p className="m-0 px-4 py-5 text-muted-foreground">
+                Not linked to a company objective.
+              </p>
             )}
-            {write && objectives.items.length > 0 && (
-              <ActionForm
-                id="objective"
-                action={linkObjectiveAction.bind(null, tenantId, projectId, project.version)}
-                submit="Save link"
-                pending="Saving…"
-                fields={[
-                  {
-                    kind: 'select',
-                    name: 'objectiveId',
-                    label: 'Objective',
-                    defaultValue: project.objectiveId ?? '',
-                    options: [
-                      { value: '', label: 'None' },
-                      ...objectives.items.map((o) => ({
-                        value: o.id,
-                        label: `${o.title} (${o.status})`,
-                      })),
-                    ],
-                  },
-                ]}
-              />
-            )}
-            <h3>Requirements</h3>
-            <p className="hint">
-              A requirement is verified once a linked task has been accepted with recorded evidence.
-            </p>
-            {requirements.items.length === 0 ? (
-              <p className="empty">No requirements yet.</p>
-            ) : (
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th scope="col">Key</th>
-                      <th scope="col">Statement</th>
-                      <th scope="col">Status</th>
-                      <th scope="col">Links</th>
-                      <th scope="col">Trace</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {requirements.items.map((r) => (
-                      <tr key={r.id}>
-                        <td>
-                          <Link href={`${base}/r/${r.id}`}>{r.key}</Link>
-                        </td>
-                        <td>{r.statement}</td>
-                        <td>{label(r.status)}</td>
-                        <td>{n(r.linkCount)}</td>
-                        <td>
-                          <span className={`tag ${r.trace === 'verified' ? 'tag-verified' : ''}`}>
-                            {label(r.trace)}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            {write && (
-              <details>
-                <summary>New requirement</summary>
-                <div style={{ marginTop: '1rem' }}>
+          </Section>
+
+          <Section
+            id="requirements-h"
+            title="Requirements"
+            count={requirements.items.length}
+            action={
+              write && (
+                <FormOverlay
+                  trigger={
+                    <>
+                      <Plus aria-hidden="true" />
+                      New requirement
+                    </>
+                  }
+                  size="sm"
+                  title="New requirement"
+                >
                   <ActionForm
                     id="requirement"
                     action={createRequirementAction.bind(null, tenantId, projectId)}
@@ -447,84 +486,136 @@ export default async function ProjectRecord({
                       { kind: 'textarea', name: 'rationale', label: 'Rationale', maxLength: 5000 },
                     ]}
                   />
-                </div>
-              </details>
+                </FormOverlay>
+              )
+            }
+          >
+            <p className="m-0 border-b px-4 py-2 text-muted-foreground">
+              A requirement is verified once a linked task has been accepted with recorded evidence.
+              {requirements.items.length > 0 &&
+                ` ${n(verified)} of ${plural(requirements.items.length, 'requirement')} verified.`}
+            </p>
+            {requirements.items.length === 0 ? (
+              <p className="m-0 px-4 py-5 text-muted-foreground">No requirements yet.</p>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="pl-4">Key</TableHead>
+                    <TableHead>Statement</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Links</TableHead>
+                    <TableHead className="pr-4">Trace</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {requirements.items.map((r) => (
+                    <TableRow key={r.id}>
+                      <TableCell className="pl-4 font-semibold">
+                        <Link href={`${base}/r/${r.id}`}>{r.key}</Link>
+                      </TableCell>
+                      <TableCell className="min-w-60 whitespace-normal">{r.statement}</TableCell>
+                      <TableCell>
+                        <StatusBadge status={r.status} />
+                      </TableCell>
+                      <TableCell>{n(r.linkCount)}</TableCell>
+                      <TableCell className="pr-4">
+                        <StatusBadge status={r.trace} />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
             )}
-          </div>
-        </details>
+          </Section>
+        </div>
+      )}
 
-        <details>
-          <summary>
-            <h2 id="design-h">Design</h2>
-            <span className="sum">
-              {adoption.configured
-                ? `${adoption.designSystemName} ${adoption.semver}`
-                : 'No design system'}{' '}
-              ·{' '}
-              {briefs.items.length === 0
-                ? 'no briefs yet'
-                : plural(briefs.items.length, 'design brief')}
-            </span>
-          </summary>
-          <div className="body">
-            <h3>Design system</h3>
+      {tab === 'design' && (
+        <div className="grid gap-5">
+          <Section
+            id="design-system-h"
+            title="Design system"
+            action={
+              write &&
+              systemVersions.length > 0 && (
+                <FormOverlay
+                  trigger={adoption.configured ? 'Change version' : 'Adopt a design system'}
+                  size="sm"
+                  title="Design system"
+                  description="New design briefs render their concepts and implementation reviews with its tokens."
+                >
+                  <ActionForm
+                    id="adopt"
+                    action={adoptDesignSystemAction.bind(
+                      null,
+                      tenantId,
+                      projectId,
+                      adoption.version,
+                    )}
+                    submit={adoption.configured ? 'Change version' : 'Adopt'}
+                    pending="Saving…"
+                    fields={[
+                      {
+                        kind: 'select',
+                        name: 'designSystemVersionId',
+                        label: 'Design system version',
+                        options: systemVersions,
+                        ...(adoption.designSystemVersionId
+                          ? { defaultValue: adoption.designSystemVersionId }
+                          : {}),
+                      },
+                    ]}
+                  />
+                </FormOverlay>
+              )
+            }
+          >
             {adoption.configured ? (
-              <p>
+              <p className="m-0 px-4 py-3">
                 Uses{' '}
-                <Link href={`${base}/ds/${adoption.designSystemId}`}>
-                  {adoption.designSystemName} {adoption.semver}
+                <Link className="font-semibold" href={`${base}/ds/${adoption.designSystemId}`}>
+                  {adoption.designSystemName} <Mono>{adoption.semver}</Mono>
                 </Link>
-                {adoption.adoptedAt && `, adopted ${when(adoption.adoptedAt)}`}. New design briefs
-                render their concepts and implementation reviews with its tokens.
+                {adoption.adoptedAt && (
+                  <>
+                    , adopted <Mono>{when(adoption.adoptedAt)}</Mono>
+                  </>
+                )}
+                . New design briefs render their concepts and implementation reviews with its
+                tokens.
               </p>
             ) : (
-              <p className="empty">
+              <p className="m-0 px-4 py-5 text-muted-foreground">
                 No design system adopted. Concepts render without shared tokens.
               </p>
             )}
-            {write &&
-              (systemVersions.length === 0 ? (
-                <p className="hint">
-                  Publish a design system on the company&apos;s{' '}
-                  <Link href={`${base}/c/${company.id}/design-systems`}>Design systems</Link> page
-                  to adopt it here.
-                </p>
-              ) : (
-                <ActionForm
-                  id="adopt"
-                  action={adoptDesignSystemAction.bind(null, tenantId, projectId, adoption.version)}
-                  submit={adoption.configured ? 'Change version' : 'Adopt'}
-                  pending="Saving…"
-                  fields={[
-                    {
-                      kind: 'select',
-                      name: 'designSystemVersionId',
-                      label: 'Design system version',
-                      options: systemVersions,
-                      ...(adoption.designSystemVersionId
-                        ? { defaultValue: adoption.designSystemVersionId }
-                        : {}),
-                    },
-                  ]}
-                />
-              ))}
-            <h3>Design briefs</h3>
-            {briefs.items.length === 0 ? (
-              <p className="empty">No design briefs yet.</p>
-            ) : (
-              <ul>
-                {briefs.items.map((b) => (
-                  <li key={b.id}>
-                    <Link href={`${base}/design/${b.id}`}>{b.title}</Link> (
-                    {b.status === 'approved' ? 'design approved' : 'exploring'})
-                  </li>
-                ))}
-              </ul>
+            {write && systemVersions.length === 0 && (
+              <p className="m-0 border-t px-4 py-2 text-muted-foreground">
+                Publish a design system on the company&apos;s{' '}
+                <Link href={`${base}/c/${company.id}/design-systems`}>Design systems</Link> page to
+                adopt it here.
+              </p>
             )}
-            {write && (
-              <details>
-                <summary>New design brief</summary>
-                <div style={{ marginTop: '1rem' }}>
+          </Section>
+
+          <Section
+            id="briefs-h"
+            title="Design briefs"
+            count={briefs.items.length}
+            action={
+              write && (
+                <FormOverlay
+                  kind="sheet"
+                  trigger={
+                    <>
+                      <Plus aria-hidden="true" />
+                      New design brief
+                    </>
+                  }
+                  size="sm"
+                  title="New design brief"
+                >
                   <ActionForm
                     id="brief"
                     action={createBriefAction.bind(null, tenantId, projectId)}
@@ -572,140 +663,163 @@ export default async function ProjectRecord({
                       },
                     ]}
                   />
-                </div>
-              </details>
-            )}
-          </div>
-        </details>
-
-        {dash.counts.runs > 0 && (
-          <details>
-            <summary>
-              <h2 id="runs-h">Agent activity</h2>
-              <span className="sum">
-                {plural(dash.counts.runs, 'run')} ·{' '}
-                {n(dash.usage.promptTokens + dash.usage.completionTokens)} tokens
-              </span>
-            </summary>
-            <div className="body">
-              <p className="hint">
-                All runs: {n(dash.usage.promptTokens)} prompt and {n(dash.usage.completionTokens)}{' '}
-                completion tokens, {n(dash.usage.toolCalls)} tool calls.
-              </p>
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th scope="col">Run</th>
-                      <th scope="col">Task</th>
-                      <th scope="col">Result</th>
-                      <th scope="col">Tokens</th>
-                      <th scope="col">Started</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {dash.recentRuns.map((r) => (
-                      <tr key={r.id}>
-                        <td>
-                          <Link href={`${base}/run/${r.id}`}>{r.agentName}</Link>
-                        </td>
-                        <td>
-                          <Link href={`${base}/task/${r.taskId}`}>{r.taskTitle}</Link>
-                        </td>
-                        <td>
-                          {words(r.state)}
-                          {r.outcome ? ` (${r.outcome.replace(/_/g, ' ')})` : ''}
-                        </td>
-                        <td>{n(r.usage.promptTokens + r.usage.completionTokens)}</td>
-                        <td>{when(r.createdAt)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </details>
-        )}
-
-        {asConsumer.length > 0 && (
-          <details>
-            <summary>
-              <h2 id="asked-h">Requests to other teams</h2>
-              <span className="sum">{n(asConsumer.length)} open</span>
-            </summary>
-            <div className="body">
-              <ul>
-                {asConsumer.map((c) => (
-                  <li key={c.id}>
-                    <Link href={`${base}/cr/${c.id}`}>{c.title}</Link> ({stateWord(c.state)},
-                    priority {c.priority}, provider{' '}
-                    <Link href={`${base}/p/${c.counterpartProjectId}`}>
-                      {c.counterpartProjectName}
+                </FormOverlay>
+              )
+            }
+          >
+            {briefs.items.length === 0 ? (
+              <p className="m-0 px-4 py-5 text-muted-foreground">No design briefs yet.</p>
+            ) : (
+              <ul className="m-0 list-none divide-y p-0">
+                {briefs.items.map((b) => (
+                  <li
+                    key={b.id}
+                    className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5"
+                  >
+                    <Link className="min-w-40 flex-1 font-semibold" href={`${base}/design/${b.id}`}>
+                      {b.title}
                     </Link>
-                    )
+                    <StatusBadge
+                      status={b.status}
+                      text={b.status === 'approved' ? 'Design approved' : 'Exploring'}
+                    />
                   </li>
                 ))}
               </ul>
-            </div>
-          </details>
-        )}
+            )}
+          </Section>
+        </div>
+      )}
 
-        {asProvider.length > 0 && (
-          <details>
-            <summary>
-              <h2 id="queue-h">Requests from other teams</h2>
-              <span className="sum">{n(asProvider.length)} open</span>
-            </summary>
-            <div className="body">
-              <CapabilityQueueSection tenantId={tenantId} projectId={projectId} bare />
-            </div>
-          </details>
-        )}
+      {tab === 'activity' && (
+        <div className="grid gap-5">
+          {quiet && (
+            <p className="m-0 text-muted-foreground">
+              Agent activity, requests between teams and the timeline appear here once work starts.
+            </p>
+          )}
 
-        {(timeline.items.length > 0 || olderThan) && (
-          <details open={Boolean(olderThan)}>
-            <summary>
-              <h2 id="timeline-h">Timeline</h2>
-              <span className="sum">
+          {dash.counts.runs > 0 && (
+            <Section id="runs-h" title="Agent activity" count={dash.counts.runs}>
+              <p className="m-0 border-b px-4 py-2 text-muted-foreground">
+                All runs: {n(dash.usage.promptTokens)} prompt and {n(dash.usage.completionTokens)}{' '}
+                completion tokens, {n(dash.usage.toolCalls)} tool calls.
+              </p>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="pl-4">Run</TableHead>
+                    <TableHead>Task</TableHead>
+                    <TableHead>Result</TableHead>
+                    <TableHead>Tokens</TableHead>
+                    <TableHead className="pr-4">Started</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {dash.recentRuns.map((r) => (
+                    <TableRow key={r.id}>
+                      <TableCell className="pl-4 font-semibold">
+                        <Link href={`${base}/run/${r.id}`}>
+                          {r.agentName}
+                          <span className="sr-only">, run of {when(r.createdAt)}</span>
+                        </Link>
+                      </TableCell>
+                      <TableCell>
+                        <Link href={`${base}/task/${r.taskId}`}>{r.taskTitle}</Link>
+                      </TableCell>
+                      <TableCell>
+                        <span className="inline-flex flex-wrap items-center gap-x-2">
+                          <StatusBadge status={r.state} text={words(r.state)} />
+                          {r.outcome && (
+                            <span className="text-muted-foreground">
+                              {r.outcome.replace(/_/g, ' ')}
+                            </span>
+                          )}
+                        </span>
+                      </TableCell>
+                      <TableCell>{n(r.usage.promptTokens + r.usage.completionTokens)}</TableCell>
+                      <TableCell className="pr-4">
+                        <Mono>{when(r.createdAt)}</Mono>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </Section>
+          )}
+
+          {asConsumer.length > 0 && (
+            <Section id="asked-h" title="Requests to other teams" count={asConsumer.length}>
+              <ul className="m-0 list-none divide-y p-0">
+                {asConsumer.map((c) => (
+                  <li
+                    key={c.id}
+                    className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5"
+                  >
+                    <Link className="min-w-40 flex-1 font-semibold" href={`${base}/cr/${c.id}`}>
+                      {c.title}
+                    </Link>
+                    <span className="text-muted-foreground">
+                      {stateWord(c.state)}, priority {c.priority}, provider{' '}
+                      <Link href={`${base}/p/${c.counterpartProjectId}`}>
+                        {c.counterpartProjectName}
+                      </Link>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
+
+          {asProvider.length > 0 && (
+            <Section id="queue-h" title="Requests from other teams" count={asProvider.length}>
+              <div className="px-4 py-3">
+                <CapabilityQueueSection tenantId={tenantId} projectId={projectId} bare />
+              </div>
+            </Section>
+          )}
+
+          {showTimeline && (
+            <Section id="timeline-h" title="Timeline">
+              <p className="m-0 border-b px-4 py-2 text-muted-foreground">
                 {timeline.items[0] && !olderThan
                   ? `Last change ${ago(timeline.items[0].at)}`
                   : 'Older changes'}
-              </span>
-            </summary>
-            <div className="body">
+              </p>
               {timeline.items.length === 0 ? (
-                <p className="empty">Nothing older.</p>
+                <p className="m-0 px-4 py-5 text-muted-foreground">Nothing older.</p>
               ) : (
-                <ol className="stack" style={{ listStyle: 'none', padding: 0 }}>
+                <ol className="m-0 list-none divide-y p-0">
                   {timeline.items.map((i) => (
-                    <li key={i.id}>
-                      <span className="hint">{when(i.at)}</span>{' '}
-                      {i.actorType === 'human' ? personLabel(i.actorId, people) : i.actorType}:{' '}
-                      {i.summary}
+                    <li key={i.id} className="flex flex-wrap gap-x-3 gap-y-0.5 px-4 py-2">
+                      <span className="text-muted-foreground">
+                        <Mono>{when(i.at)}</Mono>
+                      </span>
+                      <span className="min-w-52 flex-1">
+                        {i.actorType === 'human' ? personLabel(i.actorId, people) : i.actorType}:{' '}
+                        {i.summary}
+                      </span>
                     </li>
                   ))}
                 </ol>
               )}
-              <p>
-                {timeline.nextCursor && (
-                  <Link
-                    href={`${base}/p/${projectId}?timeline=${encodeURIComponent(timeline.nextCursor)}#timeline-h`}
-                  >
-                    Load older
-                  </Link>
-                )}{' '}
-                {olderThan && (
-                  <Link href={`${base}/p/${projectId}#timeline-h`}>Back to newest</Link>
-                )}
-              </p>
-            </div>
-          </details>
-        )}
-      </div>
-      {empty && (
-        <p className="later">
-          Agent activity, requests between teams and the timeline appear here once work starts.
-        </p>
+              {(timeline.nextCursor || olderThan) && (
+                <p className="m-0 flex flex-wrap gap-x-4 border-t px-4 py-2">
+                  {timeline.nextCursor && (
+                    <Link
+                      href={`${here}?tab=activity&timeline=${encodeURIComponent(timeline.nextCursor)}#timeline-h`}
+                    >
+                      Load older
+                    </Link>
+                  )}
+                  {olderThan && (
+                    <Link href={`${here}?tab=activity#timeline-h`}>Back to newest</Link>
+                  )}
+                </p>
+              )}
+            </Section>
+          )}
+        </div>
       )}
     </>
   );

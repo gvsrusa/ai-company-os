@@ -1,9 +1,18 @@
 import Link from 'next/link';
 import { ApprovalList, CompanyPage } from '@aicos/contracts';
 import { ago } from '@/components/chrome';
+import { PageHead, Section } from '@/components/bits';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { approvalHref, approvalKind, type Approval } from '@/components/approvals';
 import { api } from '@/server/api';
-import { must } from '@/server/data';
+import { loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
@@ -15,7 +24,8 @@ export const dynamic = 'force-dynamic';
 export default async function Approvals({ params }: { params: Promise<{ tenantId: string }> }) {
   const { tenantId } = await params;
   const t = encodeURIComponent(tenantId);
-  const [list, companies] = await Promise.all([
+  const [tenant, list, companies] = await Promise.all([
+    loadTenant(tenantId),
     api(ApprovalList, `/v1/tenants/${t}/approvals`, { tenantId }).then(must),
     api(CompanyPage, `/v1/tenants/${t}/companies?limit=50`).then(must),
   ]);
@@ -23,57 +33,68 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
   const yours = list.items.filter((a) => a.canDecide);
   const others = list.items.filter((a) => !a.canDecide);
   const rows = (items: Approval[]) => (
-    <ul className="rows appr">
-      {items.map((a) => (
-        <li key={`${a.kind}-${a.id}`}>
-          <Link href={approvalHref(tenantId, a)}>{a.title}</Link>
-          <span className="meta facts">
-            {approvalKind(a)}
-            {a.detail ? ` · ${a.detail}` : ''}
-          </span>
-          <span className="meta">{company.get(a.companyId) ?? ''}</span>
-          <span className="meta r-time">
-            <span className="sr-only">Waiting since </span>
-            {ago(a.requestedAt)}
-          </span>
-        </li>
-      ))}
-    </ul>
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead className="pl-4">Request</TableHead>
+          <TableHead>Kind</TableHead>
+          <TableHead>Company</TableHead>
+          <TableHead className="pr-4">Waiting since</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {items.map((a) => (
+          <TableRow key={`${a.kind}-${a.id}`}>
+            <TableCell className="pl-4 font-semibold whitespace-normal">
+              <Link href={approvalHref(tenantId, a)}>{a.title}</Link>
+            </TableCell>
+            <TableCell className="whitespace-normal text-muted-foreground">
+              {approvalKind(a)}
+              {a.detail ? ` · ${a.detail}` : ''}
+            </TableCell>
+            <TableCell className="text-muted-foreground">
+              {company.get(a.companyId) ?? ''}
+            </TableCell>
+            <TableCell className="pr-4 text-muted-foreground">{ago(a.requestedAt)}</TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
   );
   return (
     <>
       <nav aria-label="Breadcrumb" className="crumbs">
-        <span aria-current="page">Approvals</span>
+        <Link href={`/t/${tenantId}`}>{tenant.name}</Link> › <span>Approvals</span>
       </nav>
-      <div className="page-intro">
-        <h1>Approvals</h1>
-        <p className="lede">
-          Decisions people and agents are waiting on. Open one to decide it on its own record.
+      <PageHead
+        title="Approvals"
+        lede="Decisions people and agents are waiting on. Open one to decide it on its own record."
+      />
+      <details className="mb-5 max-w-[68ch] text-muted-foreground">
+        <summary className="cursor-pointer font-medium text-foreground">How approvals work</summary>
+        <p className="mt-1.5 mb-0">
+          You never decide something you raised yourself. High-risk actions such as merging a pull
+          request run only after the approvals their policy requires.
         </p>
-        <details className="how">
-          <summary>How approvals work</summary>
-          <p>
-            You never decide something you raised yourself. High-risk actions such as merging a pull
-            request run only after the approvals their policy requires.
-          </p>
-        </details>
+      </details>
+      <div className="grid gap-5">
+        <Section id="yours-h" title="Waiting for you" count={yours.length}>
+          {yours.length === 0 ? (
+            <p className="m-0 px-4 py-5 text-muted-foreground">
+              Nothing is waiting for your decision.
+            </p>
+          ) : (
+            rows(yours)
+          )}
+        </Section>
+        <Section id="others-h" title="Waiting for someone else" count={others.length}>
+          {others.length === 0 ? (
+            <p className="m-0 px-4 py-5 text-muted-foreground">Nothing else is pending.</p>
+          ) : (
+            rows(others)
+          )}
+        </Section>
       </div>
-      <section className="band" aria-labelledby="yours-h">
-        <h2 id="yours-h">Waiting for you ({yours.length})</h2>
-        {yours.length === 0 ? (
-          <p className="band-empty">Nothing is waiting for your decision.</p>
-        ) : (
-          rows(yours)
-        )}
-      </section>
-      <section className="band" aria-labelledby="others-h">
-        <h2 id="others-h">Waiting for someone else ({others.length})</h2>
-        {others.length === 0 ? (
-          <p className="band-empty">Nothing else is pending.</p>
-        ) : (
-          rows(others)
-        )}
-      </section>
     </>
   );
 }

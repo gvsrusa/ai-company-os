@@ -24,9 +24,9 @@ export const approvalKind = (a: Approval) => {
 export function approvalHref(tenantId: string, a: Approval) {
   switch (a.kind) {
     case 'change_proposal':
-      return `/t/${tenantId}/i/${a.subject.interfaceId}`;
+      return `/t/${tenantId}/i/${a.subject.interfaceId}?tab=proposals`;
     case 'access_grant':
-      return `/t/${tenantId}/a/${a.subject.applicationId}`;
+      return `/t/${tenantId}/a/${a.subject.applicationId}?tab=access`;
     case 'task_review':
       return `/t/${tenantId}/task/${a.subject.taskId}`;
     case 'gated_action':

@@ -182,5 +182,5 @@ export async function decideImplReviewAction(
   );
   if (!r.ok) return fromProblem(r.problem, values(fd));
   revalidatePath(`/t/${tenantId}/design/${briefId}`);
-  redirect(`/t/${tenantId}/design/${briefId}`);
+  redirect(`/t/${tenantId}/design/${briefId}?tab=implementation`);
 }

@@ -119,7 +119,8 @@ test('M5/M6: capability request raised by a consumer, decided by the owner throu
   await dp.goto(`${base}/c/${company}/requests`);
   await expect(dp.getByRole('heading', { name: 'Capability requests' })).toBeVisible();
   await a11y(dp, 'requests');
-  const form = dp.getByRole('region', { name: 'Ask another team for a capability' });
+  await dp.getByRole('button', { name: 'Ask another team' }).click();
+  const form = dp.getByRole('dialog', { name: 'Ask another team for a capability' });
   await form.getByLabel('Your project').selectOption({ label: 'Analytics' });
   await form.getByLabel('Your application').selectOption({ label: 'Analytics Service' });
   await form
@@ -181,7 +182,7 @@ test('M5/M6: capability request raised by a consumer, decided by the owner throu
   await expect(ap.getByRole('region', { name: 'History' })).toContainText('Accepted');
 
   // ---- Operations: the audit trail records each step.
-  await ap.goto(`${base}/operations`);
+  await ap.goto(`${base}/operations?tab=audit`);
   await expect(ap.getByRole('region', { name: 'Audit trail' })).toContainText(
     'capability_request.accepted',
   );

@@ -37,6 +37,8 @@ test('M3: an AI employee runs a bounded task with a real model; a person accepts
   await page.getByLabel('Organization name').fill(`Runtime ${run}`);
   await page.getByLabel('URL name').fill(`runtime-${run}`);
   await page.getByRole('button', { name: 'Create organization' }).click();
+  // The company form opens in a dialog (docs/design/enterprise-ui.md).
+  await page.getByRole('button', { name: /^(Create the first company|New company)$/ }).click();
   await page.getByLabel('Company name').fill('Acme');
   await page.getByLabel('URL name').fill('acme');
   await page.getByRole('button', { name: 'Create company' }).click();
@@ -56,10 +58,16 @@ test('M3: an AI employee runs a bounded task with a real model; a person accepts
     .getByRole('navigation', { name: 'Company sections' })
     .getByRole('link', { name: 'AI employees' })
     .click();
+  // The execution policy has its own tab (docs/design/enterprise-ui.md).
+  const sections = page.getByRole('navigation', { name: 'AI employee sections' });
+  await sections.getByRole('link', { name: 'Execution policy' }).click();
   await expect(
     page.getByText('No policy saved yet; these conservative defaults apply.'),
   ).toBeVisible();
-  const form = page.getByRole('region', { name: 'New AI employee' });
+  await sections.getByRole('link', { name: /Employees/ }).click();
+  // The form is a drawer behind the header button; it closes on success (message as a toast).
+  await page.getByRole('button', { name: 'New AI employee' }).click();
+  const form = page.getByRole('dialog', { name: 'New AI employee' });
   await form.getByLabel('Name', { exact: true }).fill('Rae');
   await form.getByLabel('URL name').fill('rae');
   await form.getByLabel('Role', { exact: true }).fill('Analyst');
@@ -67,28 +75,44 @@ test('M3: an AI employee runs a bounded task with a real model; a person accepts
     .getByLabel('Instructions')
     .fill('Answer in one short sentence. Do not use tools unless needed.');
   await form.getByLabel('Read its task (read-only)').check();
-  await page.getByRole('button', { name: 'Add AI employee' }).click();
-  await expect(form.getByRole('status')).toContainText('Added Rae.');
+  await form.getByRole('button', { name: 'Add AI employee' }).click();
+  await expect(page.getByText('Added Rae.')).toBeVisible();
+  await expect(form).toHaveCount(0);
+  await expect(page.getByText('Added Rae.')).toHaveCount(0); // toast gone before the scan
   await a11y(page, 'agents');
   await page.screenshot({ path: `${shots}/agents-desktop.png`, fullPage: true });
 
   // Task → ready → run.
   await page.goto(projectUrl);
-  // A project without tasks opens the composer as "Create the first task" (spec §1).
-  const nt = page.getByRole('region', { name: /^(New task|Create the first task)$/ });
+  // The task form is a drawer; in a project without tasks its button reads "Create the first task".
+  await page.getByRole('button', { name: /^(New task|Create the first task)$/ }).click();
+  const nt = page.getByRole('dialog', { name: /^(New task|Create the first task)$/ });
   await nt
     .getByLabel('Title', { exact: true })
     .fill('Name the primary colour of a clear daytime sky');
   await nt.getByLabel('Acceptance criteria').fill('Names one colour');
-  await page.getByRole('button', { name: 'Create task' }).click();
+  await nt.getByRole('button', { name: 'Create task' }).click();
   await expect(page).toHaveURL(/\/task\/[0-9a-f-]{36}$/);
   const taskUrl = page.url();
+  // The hint sits with the (empty) list of runs on the Runs tab.
+  await page.goto(`${taskUrl}?tab=runs`);
   await expect(page.getByText('Mark the task ready before an agent can work on it.')).toBeVisible();
-  await page.getByLabel('Reason').fill('Scope agreed');
-  await page.getByRole('button', { name: 'Change state' }).click();
-  await expect(page.getByText('State Ready')).toBeVisible();
+  await page.goto(taskUrl);
+  const head = page.locator('main p').filter({ hasText: 'Created by' });
+  // State changes are buttons, each opening a dialog that asks for the reason.
+  await page.getByRole('button', { name: 'Mark ready' }).click();
+  const ready = page.getByRole('dialog', { name: 'Mark ready' });
+  await ready.getByLabel('Reason').fill('Scope agreed');
+  await ready.getByRole('button', { name: 'Mark ready' }).click();
+  await expect(page.getByText('The task is ready for work.')).toBeVisible();
+  await expect(head.getByText('Ready', { exact: true })).toBeVisible();
+  await expect(page.getByText('The task is ready for work.')).toHaveCount(0); // toast gone
   await a11y(page, 'task (ready)');
-  await page.getByRole('button', { name: 'Start run' }).click();
+  await page.getByRole('button', { name: 'Start a run' }).click();
+  await page
+    .getByRole('dialog', { name: 'Start a run' })
+    .getByRole('button', { name: 'Start run' })
+    .click();
   await expect(page).toHaveURL(/\/run\/[0-9a-f-]{36}$/);
   await expect(page.getByRole('heading', { level: 1 })).toContainText('Run by Rae');
   await expect(page.getByText(/Outcome: completed unverified/)).toBeVisible({ timeout: 240_000 });
@@ -100,13 +124,16 @@ test('M3: an AI employee runs a bounded task with a real model; a person accepts
 
   // Human review.
   await page.goto(taskUrl);
-  await expect(page.getByText('Its output is unverified until a person checks it')).toBeVisible();
-  await page
-    .getByLabel('Decision')
-    .selectOption({ label: 'Accept: the result meets the criteria' });
-  await page.getByLabel('Reason').fill('Checked the output; it names a colour.');
-  await page.getByRole('button', { name: 'Record decision' }).click();
-  await expect(page.getByText('State Accepted')).toBeVisible();
+  await expect(page.getByText(/It stays unverified until a person checks it/)).toBeVisible();
+  await page.getByRole('button', { name: 'Accept work' }).click();
+  const accept = page.getByRole('dialog', { name: 'Accept work' });
+  await accept.getByLabel('Reason').fill('Checked the output; it names a colour.');
+  await accept.getByRole('button', { name: 'Accept work' }).click();
+  await expect(page.getByText('The work is accepted.')).toBeVisible();
+  await expect(
+    page.locator('main p').filter({ hasText: 'Created by' }).getByText('Accepted', { exact: true }),
+  ).toBeVisible();
+  await page.goto(`${taskUrl}?tab=history`);
   await expect(page.getByRole('region', { name: 'History' })).toContainText(
     'In review to accepted by a person',
   );

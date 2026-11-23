@@ -1,27 +1,35 @@
 import Link from 'next/link';
+import type { ReactNode } from 'react';
+import { PageHead } from './bits';
 
 /**
- * Title of a company section page: the section is the h1 and the company is its breadcrumb
- * (the sidebar marks the same section as the current page).
+ * Head of a company section page: breadcrumb strip (company › section), the section as the h1,
+ * an optional lede, and the page's actions (the sidebar marks the same section as current).
  */
 export function SectionTitle({
   tenantId,
   companyId,
   companyName,
   title,
+  lede,
+  actions,
+  readOnly,
 }: {
   tenantId: string;
   companyId: string;
   companyName: string;
   title: string;
+  lede?: ReactNode;
+  actions?: ReactNode;
+  readOnly?: string | undefined;
 }) {
   return (
-    <div className="page-intro">
+    <>
       <nav aria-label="Breadcrumb" className="crumbs">
-        <Link href={`/t/${tenantId}/c/${companyId}`}>{companyName}</Link>
+        <Link href={`/t/${tenantId}/c/${companyId}`}>{companyName}</Link> › <span>{title}</span>
       </nav>
-      <h1>{title}</h1>
-    </div>
+      <PageHead title={title} lede={lede} actions={actions} readOnly={readOnly} />
+    </>
   );
 }
 

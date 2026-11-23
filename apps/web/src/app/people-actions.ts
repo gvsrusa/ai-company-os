@@ -28,8 +28,15 @@ export async function inviteAction(
     `/join?code=${encodeURIComponent(r.data.code)}`,
     webEnv().APP_BASE_URL,
   ).toString();
+  // The link is shown once and never again, so it is a one-time value: the dialog stays open
+  // with the link in a field until the person has copied it.
   return {
-    done: `Share this link with the person you are inviting. It works once and expires ${new Date(r.data.expiresAt).toUTCString()}. It will not be shown again: ${link}`,
+    done: 'Invitation link created.',
+    once: {
+      label: 'Invitation link',
+      value: link,
+      help: `Share it with the person you are inviting. It works once, expires ${new Date(r.data.expiresAt).toUTCString()} and will not be shown again.`,
+    },
   };
 }
 

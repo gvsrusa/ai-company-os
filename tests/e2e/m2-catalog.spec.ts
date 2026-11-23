@@ -17,8 +17,10 @@ async function a11y(page: Page, where: string) {
   ).toEqual([]);
 }
 
+/** Open the dialog or drawer behind the button named `scope` and fill its form. */
 async function fill(page: Page, scope: string, values: Record<string, string>) {
-  const section = page.getByRole('region', { name: scope });
+  await page.getByRole('button', { name: scope, exact: true }).click();
+  const section = page.getByRole('dialog', { name: scope });
   for (const [label, value] of Object.entries(values))
     await section.getByLabel(label, { exact: true }).fill(value);
   return section;
@@ -39,6 +41,8 @@ test('M2: register two products, publish a contract, record a consumer, discover
   await page.getByLabel('Organization name').fill(`Catalog ${run}`);
   await page.getByLabel('URL name').fill(`catalog-${run}`);
   await page.getByRole('button', { name: 'Create organization' }).click();
+  // The company form opens in a dialog (docs/design/enterprise-ui.md).
+  await page.getByRole('button', { name: /^(Create the first company|New company)$/ }).click();
   await page.getByLabel('Company name').fill('Acme');
   await page.getByLabel('URL name').fill('acme');
   await page.getByRole('button', { name: 'Create company' }).click();
@@ -72,6 +76,7 @@ test('M2: register two products, publish a contract, record a consumer, discover
   ]) {
     await fill(page, 'New product', { 'Product name': name!, 'URL name': slug! });
     await page.getByRole('button', { name: 'Add product' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByRole('region', { name: 'Products' })).toContainText(name!);
   }
   const register = async (name: string, slug: string, product: string, project: string) => {
@@ -96,15 +101,25 @@ test('M2: register two products, publish a contract, record a consumer, discover
   const commerceUrl = await register('Commerce API', 'commerce-api', 'Commerce', 'Commerce');
 
   // Repository registration is honest about verification.
-  await fill(page, 'Repositories', {
+  await page
+    .getByRole('navigation', { name: 'Application sections' })
+    .getByRole('link', { name: /^Repositories/ })
+    .click();
+  await expect(page).toHaveURL(/\?tab=repositories$/);
+  const repo = await fill(page, 'Register repository', {
     'GitHub repository URL': 'https://github.com/acme-demo/commerce-api',
   });
-  await page.getByRole('button', { name: 'Register repository' }).click();
+  await repo.getByRole('button', { name: 'Register repository' }).click();
   await expect(
     page.getByText('Unverified: registered by hand, not yet checked against GitHub'),
   ).toBeVisible();
 
   // Interface + contract publication.
+  await page
+    .getByRole('navigation', { name: 'Application sections' })
+    .getByRole('link', { name: /^Interfaces/ })
+    .click();
+  await expect(page).toHaveURL(/\/a\/[0-9a-f-]{36}$/);
   await fill(page, 'New interface', { 'Interface name': 'Orders API', 'URL name': 'orders' });
   await page.getByRole('button', { name: 'Create interface' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Orders API' })).toBeVisible();
@@ -117,7 +132,9 @@ test('M2: register two products, publish a contract, record a consumer, discover
   await expect(pub.getByRole('alert')).toContainText('not valid JSON');
   await pub.getByLabel('OpenAPI document (JSON)').fill(contract);
   await page.getByRole('button', { name: 'Publish version' }).click();
-  await expect(pub.getByRole('status')).toContainText('Published version 1.0.0 (sha256:');
+  // The drawer closes on success and the message is a toast.
+  await expect(page.getByText(/Published version 1\.0\.0 \(sha256:/)).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.reload();
   await expect(page.getByRole('region', { name: 'Operations in 1.0.0' })).toContainText(
     '/orders/{orderId}',
@@ -126,29 +143,32 @@ test('M2: register two products, publish a contract, record a consumer, discover
   await page.screenshot({ path: `${shots}/interface-desktop.png`, fullPage: true });
 
   // Record the analytics service as a declared consumer.
-  const rec = page.getByRole('region', { name: 'Record a consumer' });
+  await page.getByRole('button', { name: 'Record a consumer' }).click();
+  const rec = page.getByRole('dialog', { name: 'Record a consumer' });
   await rec.getByLabel('Consuming application').selectOption({ label: 'Analytics Service' });
-  await page.getByRole('button', { name: 'Record consumer' }).click();
-  await expect(rec.getByRole('status')).toContainText(
-    'Recorded Analytics Service as a declared consumer of 1.0.0',
-  );
+  await rec.getByRole('button', { name: 'Record consumer' }).click();
+  await expect(
+    page.getByText(/Recorded Analytics Service as a declared consumer of 1\.0\.0/),
+  ).toBeVisible();
 
   // Discovery from the consumer side.
-  await page.goto(analyticsUrl);
-  await expect(page.getByRole('region', { name: 'Depends on' })).toContainText(
+  await page.goto(`${analyticsUrl}?tab=dependencies`);
+  await expect(page.getByRole('region', { name: /^Depends on/ })).toContainText(
     'Commerce API: Orders API 1.0.0 in staging',
   );
-  await page.goto(commerceUrl);
-  await expect(page.getByRole('region', { name: 'Known consumers' })).toContainText(
+  await page.goto(`${commerceUrl}?tab=dependencies`);
+  await expect(page.getByRole('region', { name: /^Known consumers/ })).toContainText(
     'Analytics Service uses Orders API 1.0.0 in staging',
   );
   // Releases (LIF-009): honest empty states until builds and deployments are recorded.
+  await expect(page.getByRole('region', { name: /^Known consumers/ })).toContainText(
+    'Declared by a person',
+  );
+  await a11y(page, 'application (dependencies)');
+  await page.goto(`${commerceUrl}?tab=releases`);
   const releases = page.getByRole('region', { name: 'Releases' });
   await expect(releases).toContainText('No deployments recorded.');
   await expect(releases).toContainText('No builds recorded.');
-  await expect(page.getByRole('region', { name: 'Known consumers' })).toContainText(
-    'Declared by a person',
-  );
   await a11y(page, 'application');
   await page.screenshot({ path: `${shots}/application-desktop.png`, fullPage: true });
 

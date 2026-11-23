@@ -46,15 +46,17 @@ test('M1 acceptance journey: login → tenant → company → project → isolat
   await noSeriousA11yIssues(a.page, 'home');
   const alphaId = await createOrganization(a.page, `Alpha ${run}`, `alpha-${run}`);
   await expect(a.page.getByRole('heading', { level: 1, name: `Alpha ${run}` })).toBeVisible();
-  await expect(a.page.getByRole('heading', { name: 'Create the first company' })).toBeVisible();
+  await expect(a.page.getByRole('button', { name: 'Create the first company' })).toBeVisible();
   await noSeriousA11yIssues(a.page, 'tenant (empty)');
 
   // Validation errors are explained next to the field, not as a generic failure.
+  // The company form opens in a dialog (docs/design/enterprise-ui.md).
+  await a.page.getByRole('button', { name: /^(Create the first company|New company)$/ }).click();
   await a.page.getByLabel('Company name').fill('Company A');
   await a.page.getByLabel('URL name').fill('Bad Slug');
   await a.page.getByRole('button', { name: 'Create company' }).click();
   await expect(
-    a.page.getByRole('region', { name: 'Create the first company' }).getByRole('alert'),
+    a.page.getByRole('dialog', { name: 'Create the first company' }).getByRole('alert'),
   ).toContainText('Fix the highlighted fields');
   await expect(a.page.getByLabel('URL name')).toHaveAttribute('aria-invalid', 'true');
   await a.page.getByLabel('URL name').fill('company-a');
