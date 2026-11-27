@@ -1,3 +1,4 @@
+import { PanelsTopLeft } from 'lucide-react';
 import Link from 'next/link';
 
 /** Top bar shared by all signed-in pages. Sign-out is a POST form (no cross-site GET logout). */
@@ -13,6 +14,9 @@ export function TopBar({
   return (
     <header className="topbar">
       <Link href="/" className="brand">
+        <span className="brand-mark">
+          <PanelsTopLeft aria-hidden="true" />
+        </span>
         AI Company OS
       </Link>
       {tenantName && (

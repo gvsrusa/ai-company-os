@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useEffect, useState, useTransition } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
 import { PanelLeft, Search } from 'lucide-react';
 import { paletteItems, type PaletteItem } from '@/app/palette-actions';
@@ -20,7 +20,24 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   const [railHidden, setRailHidden] = useState(collapsed);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<PaletteItem[] | null>(null);
-  const [loading, startLoading] = useTransition();
+  const [failed, setFailed] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    paletteItems(tenantId).then(
+      (result) => {
+        if (current) setItems(result);
+      },
+      () => {
+        if (current) setFailed(true);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [open, tenantId]);
 
   const toggleRail = () => {
     const next = !railHidden;
@@ -30,21 +47,21 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   };
 
   const openPalette = () => {
+    setItems(null);
+    setFailed(false);
     setOpen(true);
-    startLoading(async () => setItems(await paletteItems(tenantId)));
   };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
-        openPalette();
+        if (!open && !e.repeat) openPalette();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- openPalette only reads tenantId
-  }, [tenantId]);
+  }, [open]);
 
   return (
     <div className="workspace-bar">
@@ -53,13 +70,15 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
         size="icon"
         className="rail-switch"
         aria-label={railHidden ? 'Show sidebar' : 'Hide sidebar'}
-        aria-pressed={railHidden}
+        aria-expanded={!railHidden}
+        aria-controls="workspace-navigation"
         onClick={toggleRail}
       >
         <PanelLeft aria-hidden="true" />
       </Button>
       <Button
         variant="outline"
+        ref={buttonRef}
         className="palette-open"
         aria-keyshortcuts="Meta+K Control+K"
         onClick={openPalette}
@@ -69,7 +88,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
         <kbd className="palette-kbd" aria-hidden="true" />
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="gap-0 p-0 sm:max-w-lg" showCloseButton={false}>
+        <DialogContent className="gap-0 p-0 sm:max-w-lg" finalFocus={buttonRef}>
           <DialogTitle className="sr-only">Search or jump to</DialogTitle>
           <Combobox.Root
             items={items ?? []}
@@ -84,7 +103,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
               router.push(i.href);
             }}
           >
-            <div className="flex items-center gap-2 border-b px-3">
+            <div className="flex items-center gap-2 border-b pr-14 pl-3">
               <Search aria-hidden="true" className="size-4 text-muted-foreground" />
               <Combobox.Input
                 data-slot="palette-input"
@@ -94,7 +113,11 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
               />
             </div>
             <div className="max-h-[min(60dvh,24rem)] overflow-y-auto p-1">
-              {loading && !items ? (
+              {failed ? (
+                <p className="m-0 px-3 py-6 text-center text-muted-foreground" role="alert">
+                  Search is unavailable. Close search and try again.
+                </p>
+              ) : !items ? (
                 <p className="m-0 px-3 py-6 text-center text-muted-foreground" role="status">
                   Loading…
                 </p>

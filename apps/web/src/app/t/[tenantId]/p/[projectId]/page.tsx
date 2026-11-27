@@ -16,9 +16,9 @@ import {
   TaskPage,
   TimelinePage,
 } from '@aicos/contracts';
-import { ListTodo, Plus } from 'lucide-react';
+import { FolderOpen, ListTodo, Plus } from 'lucide-react';
 import { ago, label, when } from '@/components/chrome';
-import { Mono, PageHead, Section, StatusBadge, TabNav } from '@/components/bits';
+import { ListPages, Mono, PageHead, Section, StatusBadge, TabNav } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import { buttonVariants } from '@/components/ui/button';
 import {
@@ -79,46 +79,58 @@ export default async function ProjectRecord({
   searchParams,
 }: {
   params: Promise<{ tenantId: string; projectId: string }>;
-  searchParams: Promise<{ tab?: string; timeline?: string }>;
+  searchParams: Promise<{ tab?: string; timeline?: string; cursor?: string }>;
 }) {
   const { tenantId, projectId } = await params;
-  const { tab: asked, timeline: olderThan } = await searchParams;
+  const { tab: asked, timeline: olderThan, cursor: requestedCursor } = await searchParams;
   // An older page of the timeline lives on the Activity tab.
   const tab = TABS.find((x) => x === asked) ?? (olderThan ? 'activity' : 'tasks');
+  const cursor = tab === 'tasks' ? requestedCursor : undefined;
+  const taskQuery = new URLSearchParams({ limit: '100' });
+  if (cursor) taskQuery.set('cursor', cursor);
   const t = { tenantId };
   const p = encodeURIComponent(projectId);
   const [tenant, project, tasks, briefs, dash, requirements, timeline, people] = await Promise.all([
     loadTenant(tenantId),
     api(Project, `/v1/projects/${encodeURIComponent(projectId)}`, t).then(must),
-    api(TaskPage, `/v1/projects/${encodeURIComponent(projectId)}/tasks?limit=100`, t).then(must),
+    api(TaskPage, `/v1/projects/${encodeURIComponent(projectId)}/tasks?${taskQuery}`, t).then(must),
     api(DesignBriefList, `/v1/projects/${encodeURIComponent(projectId)}/design-briefs`, t).then(
       must,
     ),
     api(ProjectDashboard, `/v1/projects/${p}/dashboard`, t).then(must),
     api(RequirementList, `/v1/projects/${p}/requirements`, t).then(must),
-    api(
-      TimelinePage,
-      `/v1/projects/${p}/timeline?limit=20${olderThan ? `&cursor=${encodeURIComponent(olderThan)}` : ''}`,
-      t,
-    ).then(must),
+    tab === 'activity'
+      ? api(
+          TimelinePage,
+          `/v1/projects/${p}/timeline?limit=20${olderThan ? `&cursor=${encodeURIComponent(olderThan)}` : ''}`,
+          t,
+        ).then(must)
+      : { items: [], nextCursor: null },
     loadPeople(tenantId),
   ]);
+  const write = canCreateProjects(tenant.role);
   const [company, apps, objectives, adoption, systems] = await Promise.all([
     api(Company, `/v1/companies/${encodeURIComponent(project.companyId)}`, t).then(must),
-    api(
-      ApplicationPage,
-      `/v1/companies/${encodeURIComponent(project.companyId)}/applications?limit=100`,
-      t,
-    ).then(must),
+    write
+      ? api(
+          ApplicationPage,
+          `/v1/companies/${encodeURIComponent(project.companyId)}/applications?limit=100`,
+          t,
+        ).then(must)
+      : { items: [] },
     api(ObjectiveList, `/v1/companies/${encodeURIComponent(project.companyId)}/objectives`, t).then(
       must,
     ),
-    api(ProjectDesignSystem, `/v1/projects/${p}/design-system`, t).then(must),
-    api(
-      DesignSystemList,
-      `/v1/companies/${encodeURIComponent(project.companyId)}/design-systems`,
-      t,
-    ).then(must),
+    tab === 'design'
+      ? api(ProjectDesignSystem, `/v1/projects/${p}/design-system`, t).then(must)
+      : null,
+    tab === 'design' && write
+      ? api(
+          DesignSystemList,
+          `/v1/companies/${encodeURIComponent(project.companyId)}/design-systems`,
+          t,
+        ).then(must)
+      : { items: [] },
   ]);
   const systemVersions = (
     await Promise.all(
@@ -141,10 +153,9 @@ export default async function ProjectRecord({
       label: `${r.ownerName}/${r.repoName}${r.verificationStatus === 'verified' ? '' : ' (not verified)'}`,
     })),
   );
-  const write = canCreateProjects(tenant.role);
   const base = `/t/${tenantId}`;
   const me = people.me.id;
-  const empty = tasks.items.length === 0;
+  const empty = !cursor && tasks.items.length === 0;
 
   // ---- Needs your attention: only items the signed-in person can act on (spec §2).
   const attention = attentionItems({ dash, me, canAct: write, projectId, base });
@@ -304,6 +315,7 @@ export default async function ProjectRecord({
       </nav>
       <PageHead
         title={project.name}
+        icon={<FolderOpen />}
         lede={project.description || undefined}
         meta={
           <>
@@ -382,21 +394,29 @@ export default async function ProjectRecord({
                 </p>
               )}
               {active.length === 0 ? (
-                <p className="m-0 px-4 py-5 text-muted-foreground">No active tasks.</p>
+                <p className="m-0 px-4 py-5 text-muted-foreground">
+                  {activeTotal > 0 ? 'No active tasks on this page.' : 'No active tasks.'}
+                </p>
               ) : (
                 <ul className="m-0 list-none divide-y p-0">{active.map(taskRow)}</ul>
               )}
-              {tasks.nextCursor && (
-                <p className="m-0 border-t px-4 py-2 text-muted-foreground">
-                  Showing the 100 most recently changed tasks.
-                </p>
-              )}
             </Section>
             {finished.length > 0 && (
-              <Section id="finished-h" title="Finished tasks" count={finished.length}>
+              <Section
+                id="finished-h"
+                title="Finished tasks"
+                {...(cursor || tasks.nextCursor ? {} : { count: finished.length })}
+              >
                 <ul className="m-0 list-none divide-y p-0">{finished.map(taskRow)}</ul>
               </Section>
             )}
+            <ListPages
+              label="Task pages"
+              base={here}
+              anchor="tasks-h"
+              cursor={cursor}
+              nextCursor={tasks.nextCursor}
+            />
           </div>
         ))}
 
@@ -533,7 +553,7 @@ export default async function ProjectRecord({
         </div>
       )}
 
-      {tab === 'design' && (
+      {tab === 'design' && adoption && (
         <div className="grid gap-5">
           <Section
             id="design-system-h"

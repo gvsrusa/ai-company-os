@@ -1,3 +1,4 @@
+import { CircleCheck } from 'lucide-react';
 import Link from 'next/link';
 import { ApprovalList, CompanyPage } from '@aicos/contracts';
 import { ago } from '@/components/chrome';
@@ -30,6 +31,23 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
     api(CompanyPage, `/v1/tenants/${t}/companies?limit=50`).then(must),
   ]);
   const company = new Map(companies.items.map((c) => [c.id, c.name]));
+  const missing = new Set(
+    list.items.map((item) => item.companyId).filter((id) => !company.has(id)),
+  );
+  let cursor = companies.nextCursor;
+  while (missing.size && cursor) {
+    const page = must(
+      await api(
+        CompanyPage,
+        `/v1/tenants/${t}/companies?limit=100&cursor=${encodeURIComponent(cursor)}`,
+      ),
+    );
+    for (const c of page.items) {
+      company.set(c.id, c.name);
+      missing.delete(c.id);
+    }
+    cursor = page.nextCursor;
+  }
   const yours = list.items.filter((a) => a.canDecide);
   const others = list.items.filter((a) => !a.canDecide);
   const rows = (items: Approval[]) => (
@@ -53,7 +71,9 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
               {a.detail ? ` · ${a.detail}` : ''}
             </TableCell>
             <TableCell className="text-muted-foreground">
-              {company.get(a.companyId) ?? ''}
+              <Link href={`/t/${tenantId}/c/${a.companyId}`}>
+                {company.get(a.companyId) ?? 'View company'}
+              </Link>
             </TableCell>
             <TableCell className="pr-4 text-muted-foreground">{ago(a.requestedAt)}</TableCell>
           </TableRow>
@@ -67,6 +87,7 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
         <Link href={`/t/${tenantId}`}>{tenant.name}</Link> › <span>Approvals</span>
       </nav>
       <PageHead
+        icon={<CircleCheck />}
         title="Approvals"
         lede="Decisions people and agents are waiting on. Open one to decide it on its own record."
         readOnly={
@@ -75,15 +96,13 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
             : undefined
         }
       />
-      <details className="mb-5 max-w-[68ch] text-muted-foreground">
-        <summary className="cursor-pointer font-medium text-foreground">How approvals work</summary>
-        <p className="mt-1.5 mb-0">
-          You never decide something you raised yourself. High-risk actions such as merging a pull
-          request run only after the approvals their policy requires.
-        </p>
-      </details>
       <div className="grid gap-5">
-        <Section id="yours-h" title="Waiting for you" count={yours.length}>
+        <Section
+          id="yours-h"
+          title="Waiting for you"
+          count={yours.length}
+          className={yours.length ? 'border-l-[3px] border-l-warning' : ''}
+        >
           {yours.length === 0 ? (
             <p className="m-0 px-4 py-5 text-muted-foreground">
               Nothing is waiting for your decision.
@@ -100,6 +119,13 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
           )}
         </Section>
       </div>
+      <details className="mt-5 max-w-[68ch] text-muted-foreground">
+        <summary className="cursor-pointer font-medium text-foreground">How approvals work</summary>
+        <p className="mt-1.5 mb-0">
+          You never decide something you raised yourself. High-risk actions such as merging a pull
+          request run only after the approvals their policy requires.
+        </p>
+      </details>
     </>
   );
 }

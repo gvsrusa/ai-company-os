@@ -27,7 +27,7 @@ export default async function TenantLayout({
   return (
     <RailProvider>
       <div className="workbench" data-rail-collapsed={collapsed || undefined}>
-        <div className="rail">
+        <div className="rail" id="workspace-navigation">
           <RailNav
             tenantId={tenantId}
             tenantName={tenant.name}
@@ -38,7 +38,7 @@ export default async function TenantLayout({
           />
         </div>
         <main id="main" className="main" tabIndex={-1}>
-          <WorkspaceBar tenantId={tenantId} collapsed={collapsed} />
+          <WorkspaceBar key={tenantId} tenantId={tenantId} collapsed={collapsed} />
           <div className="main-inner">{children}</div>
         </main>
       </div>

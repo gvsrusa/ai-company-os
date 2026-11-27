@@ -129,7 +129,9 @@ export default async function TenantPage({
               </Empty>
             ) : (
               <p className="m-0 px-4 py-5 text-muted-foreground">
-                No companies yet. An owner or admin can create one.
+                {cursor
+                  ? 'No more companies on this page.'
+                  : 'No companies yet. An owner or admin can create one.'}
               </p>
             )
           ) : (
@@ -276,6 +278,7 @@ export default async function TenantPage({
               <TableRow>
                 <TableHead className="pl-4">Name</TableHead>
                 <TableHead>Role</TableHead>
+                <TableHead>Membership</TableHead>
                 <TableHead className="pr-4">Design roles</TableHead>
               </TableRow>
             </TableHeader>
@@ -284,6 +287,9 @@ export default async function TenantPage({
                 <TableRow key={m.userId}>
                   <TableCell className="pl-4 font-semibold">{m.displayName}</TableCell>
                   <TableCell>{label(m.role)}</TableCell>
+                  <TableCell>
+                    <StatusBadge status={m.state} />
+                  </TableCell>
                   <TableCell className="pr-4 text-muted-foreground">
                     {m.designRoles.length
                       ? m.designRoles.map((r) => DESIGN_ROLE[r]).join(', ')

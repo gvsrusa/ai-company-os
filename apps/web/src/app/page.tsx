@@ -1,4 +1,7 @@
 import Link from 'next/link';
+import { Building2, ChevronRight, Plus } from 'lucide-react';
+import { FormOverlay } from '@/components/overlay';
+import { Section } from '@/components/bits';
 import { randomUUID } from 'node:crypto';
 import { TopBar, label } from '@/components/chrome';
 import { CreateTenantForm } from '@/components/forms';
@@ -17,54 +20,70 @@ export default async function Home() {
   return (
     <>
       <TopBar userName={me.displayName} />
-      <main id="main" className="page">
-        {active.length === 0 ? (
-          <>
-            <h1>Create your organization</h1>
-            <p className="hint">
-              An organization holds your companies and their projects. You will be its owner. Nobody
-              outside it can see anything inside it.
-            </p>
-          </>
-        ) : (
-          <>
-            <h1>Your organizations</h1>
+      <main id="main" tabIndex={-1} className="directory">
+        <header className="directory-head">
+          <h1>{active.length ? 'Your organizations' : 'Create your organization'}</h1>
+          {active.length > 0 && (
+            <FormOverlay
+              title="Create another organization"
+              variant="default"
+              trigger={
+                <>
+                  <Plus aria-hidden="true" />
+                  Create another organization
+                </>
+              }
+            >
+              <CreateTenantForm idempotencyKey={randomUUID()} />
+            </FormOverlay>
+          )}
+        </header>
+        {active.length > 0 ? (
+          <Section id="active-orgs" title="Active memberships" count={active.length}>
             <ul className="tenant-list">
               {active.map((m) => (
                 <li key={m.tenantId}>
                   <Link href={`/t/${m.tenantId}`}>
-                    <strong>{m.tenantName}</strong>
-                    <span className="role">{label(m.role)}</span>
+                    <span className="directory-icon">
+                      <Building2 aria-hidden="true" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <strong className="block font-semibold">{m.tenantName}</strong>
+                      <span className="text-xs text-muted-foreground">{label(m.role)}</span>
+                    </span>
+                    <ChevronRight
+                      aria-hidden="true"
+                      className="size-4 shrink-0 text-muted-foreground"
+                    />
                   </Link>
                 </li>
               ))}
             </ul>
-          </>
+          </Section>
+        ) : (
+          <section className="entry-panel">
+            <p className="mt-0 mb-5 text-muted-foreground">
+              An organization holds your companies and projects. You’ll be its owner.
+            </p>
+            <CreateTenantForm idempotencyKey={randomUUID()} />
+          </section>
         )}
         {other.length > 0 && (
-          <section className="section" aria-labelledby="inactive-h">
-            <h2 id="inactive-h">Memberships without access</h2>
-            <ul>
+          <Section id="inactive-h" title="Memberships without access" count={other.length}>
+            <ul className="m-0 list-none divide-y p-0">
               {other.map((m) => (
-                <li key={m.tenantId}>
-                  {m.tenantName}:{' '}
-                  {m.state === 'invited'
-                    ? 'invitation not yet accepted'
-                    : 'suspended by an administrator'}
+                <li
+                  key={m.tenantId}
+                  className="flex flex-wrap items-center justify-between gap-2 px-4 py-3"
+                >
+                  <strong>{m.tenantName}</strong>
+                  <span className="text-muted-foreground">
+                    {m.state === 'invited' ? 'Invitation pending' : 'Suspended by an administrator'}
+                  </span>
                 </li>
               ))}
             </ul>
-          </section>
-        )}
-        {active.length === 0 ? (
-          <CreateTenantForm idempotencyKey={randomUUID()} />
-        ) : (
-          <details className="section">
-            <summary>Create another organization</summary>
-            <div style={{ marginTop: '1rem' }}>
-              <CreateTenantForm idempotencyKey={randomUUID()} />
-            </div>
-          </details>
+          </Section>
         )}
       </main>
     </>

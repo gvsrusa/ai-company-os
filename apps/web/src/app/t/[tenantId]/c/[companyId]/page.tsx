@@ -10,9 +10,9 @@ import {
   ObjectiveList,
   ProjectPage,
 } from '@aicos/contracts';
-import { FolderOpen, Pencil, Plus } from 'lucide-react';
+import { Building2, FolderOpen, Pencil, Plus } from 'lucide-react';
 import { ago } from '@/components/chrome';
-import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
+import { ListPages, Mono, PageHead, Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import {
   Empty,
@@ -62,16 +62,21 @@ export const dynamic = 'force-dynamic';
 
 export default async function CompanyRecord({
   params,
+  searchParams,
 }: {
   params: Promise<{ tenantId: string; companyId: string }>;
+  searchParams: Promise<{ cursor?: string }>;
 }) {
   const { tenantId, companyId } = await params;
+  const { cursor } = await searchParams;
+  const query = new URLSearchParams({ limit: '100' });
+  if (cursor) query.set('cursor', cursor);
   const c = encodeURIComponent(companyId);
   const [tenant, company, projects, departments, objectives, people, approvals] = await Promise.all(
     [
       loadTenant(tenantId),
       api(Company, `/v1/companies/${c}`, { tenantId }).then(must),
-      api(ProjectPage, `/v1/companies/${c}/projects?limit=100`, { tenantId }).then(must),
+      api(ProjectPage, `/v1/companies/${c}/projects?${query}`, { tenantId }).then(must),
       api(DepartmentList, `/v1/companies/${c}/departments`, { tenantId }).then(must),
       api(ObjectiveList, `/v1/companies/${c}/objectives`, { tenantId }).then(must),
       loadPeople(tenantId),
@@ -82,10 +87,12 @@ export default async function CompanyRecord({
   );
   const write = canCreateProjects(tenant.role);
   const manage = canManageCompanies(tenant.role);
-  const empty = projects.items.length === 0;
+  const paged = Boolean(cursor || projects.nextCursor);
+  const empty = !cursor && projects.items.length === 0;
   const yours = approvals.items.filter((a) => a.canDecide && a.companyId === companyId);
   const objectiveTitle = new Map(objectives.items.map((o) => [o.id, o.title]));
   const projectsFor = (objectiveId: string) => {
+    if (paged) return null;
     const n = projects.items.filter((p) => p.objectiveId === objectiveId).length;
     return n === 0 ? 'No projects' : `${n} ${n === 1 ? 'project' : 'projects'}`;
   };
@@ -177,6 +184,7 @@ export default async function CompanyRecord({
       </nav>
       <PageHead
         title={company.name}
+        icon={<Building2 />}
         meta={
           <>
             <StatusBadge status={company.status} />
@@ -222,7 +230,7 @@ export default async function CompanyRecord({
         <Section
           id="projects-h"
           title="Projects"
-          {...(empty ? {} : { count: projects.items.length })}
+          {...(empty || paged ? {} : { count: projects.items.length })}
         >
           {empty ? (
             <Empty>
@@ -239,6 +247,8 @@ export default async function CompanyRecord({
               </EmptyHeader>
               {write && <EmptyContent>{newProject('Create the first project')}</EmptyContent>}
             </Empty>
+          ) : !projects.items.length ? (
+            <p className="m-0 px-4 py-5 text-muted-foreground">No more projects on this page.</p>
           ) : (
             <Table>
               <TableHeader>
@@ -271,11 +281,13 @@ export default async function CompanyRecord({
               </TableBody>
             </Table>
           )}
-          {projects.nextCursor && (
-            <p className="m-0 border-t px-4 py-2 text-muted-foreground">
-              Showing the first 100 projects.
-            </p>
-          )}
+          <ListPages
+            label="Project pages"
+            base={`/t/${tenantId}/c/${companyId}`}
+            anchor="projects-h"
+            cursor={cursor}
+            nextCursor={projects.nextCursor}
+          />
         </Section>
 
         <div className="grid gap-5 md:grid-cols-2">

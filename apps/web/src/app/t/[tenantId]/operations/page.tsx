@@ -1,5 +1,6 @@
 import { AuditEventPage, OperationsSummary } from '@aicos/contracts';
 import { Peek } from '@/components/peek';
+import { Activity } from 'lucide-react';
 import Link from 'next/link';
 import { label as cap, usd, when } from '@/components/chrome';
 import { Mono, PageHead, Section, TabNav } from '@/components/bits';
@@ -32,8 +33,9 @@ const SUBJECT: Record<string, string> = {
 const TABS = ['health', 'usage', 'audit'] as const;
 /** A duration in seconds as hours and minutes. */
 const dur = (s: number) => {
-  const h = Math.floor(s / 3600);
-  const m = Math.round((s % 3600) / 60);
+  const minutes = Math.round(s / 60);
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
   return h > 0 ? `${h} h ${m} min` : `${m} min`;
 };
 
@@ -52,8 +54,12 @@ export default async function Operations({
   const tenant = await loadTenant(tenantId);
   const canAudit = tenant.role !== 'member';
   const [ops, audit] = await Promise.all([
-    api(OperationsSummary, `/v1/tenants/${encodeURIComponent(tenantId)}/operations`, t).then(must),
-    canAudit
+    tab !== 'audit'
+      ? api(OperationsSummary, `/v1/tenants/${encodeURIComponent(tenantId)}/operations`, t).then(
+          must,
+        )
+      : null,
+    canAudit && tab === 'audit'
       ? api(
           AuditEventPage,
           `/v1/tenants/${encodeURIComponent(tenantId)}/audit-events?limit=25${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
@@ -61,7 +67,7 @@ export default async function Operations({
         ).then(must)
       : Promise.resolve(null),
   ]);
-  const states = Object.entries(ops.runsByState);
+  const states = Object.entries(ops?.runsByState ?? {});
   const here = `/t/${tenantId}/operations`;
   const num = 'text-right tabular-nums';
   return (
@@ -71,12 +77,13 @@ export default async function Operations({
       </nav>
       <PageHead
         title="Operations"
-        lede={
-          <>
-            Last {ops.windowDays} days, as recorded by the platform at{' '}
-            <Mono>{when(ops.generatedAt)}</Mono>. Token counts come from the model responses; local
-            models have no monetary cost, so none is shown.
-          </>
+        icon={<Activity />}
+        meta={
+          ops && (
+            <>
+              Last {ops.windowDays} days · Updated {when(ops.generatedAt)}
+            </>
+          )
         }
       />
       <TabNav
@@ -90,17 +97,17 @@ export default async function Operations({
         ]}
       />
 
-      {tab === 'health' && (
+      {ops && tab === 'health' && (
         <div className="grid gap-5 md:grid-cols-2">
           <Section id="runs-h" title="Agent runs">
             {states.length === 0 ? (
               <p className="m-0 px-4 py-5 text-muted-foreground">No runs in this period.</p>
             ) : (
-              <dl className="kv px-4 py-3">
+              <dl className="m-0 grid gap-2 p-4 [grid-template-columns:repeat(auto-fit,minmax(7rem,1fr))]">
                 {states.map(([s, c]) => (
-                  <div key={s}>
-                    <dt>{label(s)}</dt>
-                    <dd>{n(c)}</dd>
+                  <div key={s} className="rounded-md bg-muted px-3 py-2">
+                    <dt className="text-xs text-muted-foreground">{label(s.replace(/_/g, ' '))}</dt>
+                    <dd className="m-0 text-xl font-semibold tabular-nums">{n(c)}</dd>
                   </div>
                 ))}
               </dl>
@@ -256,8 +263,11 @@ export default async function Operations({
         </div>
       )}
 
-      {tab === 'usage' && (
+      {ops && tab === 'usage' && (
         <Section id="usage-h" title="Usage by project">
+          <p className="m-0 border-b px-4 py-3 text-muted-foreground">
+            Token counts come from model responses. Local models have no monetary cost.
+          </p>
           {ops.usageByProject.length === 0 ? (
             <p className="m-0 px-4 py-5 text-muted-foreground">No usage in this period.</p>
           ) : (
@@ -328,7 +338,7 @@ export default async function Operations({
                           {label(e.actorType)} <Mono>{e.actorId.slice(0, 8)}</Mono>
                         </TableCell>
                         <TableCell className="pr-4">
-                          <Mono>{e.correlationId.slice(0, 8)}</Mono>
+                          <Mono>{e.correlationId}</Mono>
                         </TableCell>
                       </TableRow>
                     ))}

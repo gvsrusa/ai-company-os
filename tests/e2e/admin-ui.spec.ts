@@ -647,3 +647,30 @@ test('admin pages as a member: no write controls, and the API refuses the writes
   expect(await asDave(`/v1/worker-pools/${pool}/revoke`, 'POST', {})).toBe(403);
   expect(await asDave(`/v1/companies/${company}/blueprints`, 'POST', { name: 'Mine' })).toBe(403);
 });
+
+test('company projects and project tasks remain reachable after the first hundred records', async ({
+  browser,
+}) => {
+  const user = 'alice@alpha.test';
+  const tok = await token(user);
+  const tenant = (await caller(tok)('/v1/tenants', { name: 'Pagination', slug: `pages-${run}` }))
+    .id;
+  const api = caller(tok, tenant);
+  const company = (await api(`/v1/tenants/${tenant}/companies`, { name: 'Studio', slug: 'studio' }))
+    .id;
+  const projects = `/v1/companies/${company}/projects`;
+  for (let i = 1; i <= 100; i++) await api(projects, { name: `Project ${i}`, slug: `p-${i}` });
+  const project = (await api(projects, { name: 'Project 101', slug: 'p-101' })).id;
+  for (let i = 1; i <= 101; i++) await api(`/v1/projects/${project}/tasks`, { title: `Task ${i}` });
+
+  const { page } = await login(browser, user);
+  await page.goto(`/t/${tenant}/c/${company}`);
+  await page.getByRole('navigation', { name: 'Project pages' }).getByText('Next page').click();
+  await page.getByRole('link', { name: 'Project 101', exact: true }).click();
+  const pages = page.getByRole('navigation', { name: 'Task pages' });
+  await pages.getByText('Next page').click();
+  await expect(page.getByRole('link', { name: 'Task 101', exact: true })).toBeVisible();
+  await pages.getByText('First page').click();
+  await expect(page.getByRole('link', { name: 'Task 1', exact: true })).toBeVisible();
+  await page.context().close();
+});

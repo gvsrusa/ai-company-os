@@ -207,23 +207,36 @@
     align-items: center;
     gap: 0.75rem 1.5rem;
     padding: 0.75rem clamp(1rem, 3vw, 2rem);
-    background: var(--ink);
-    color: var(--paper);
-  }
-  @media (prefers-color-scheme: dark) {
-    .topbar {
-      background: #0b1117;
-      color: var(--ink);
-    }
-  }
-  .topbar a {
-    color: inherit;
+    background: var(--paper);
+    color: var(--ink);
+    border-bottom: 1px solid var(--line);
   }
   .brand {
-    font-weight: 700;
-    font-size: 1.05rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    color: inherit;
+    font-weight: 650;
+    font-size: 1rem;
     text-decoration: none;
-    letter-spacing: 0.01em;
+    letter-spacing: -0.025em;
+  }
+  .brand-mark,
+  .directory-icon {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    border-radius: var(--radius-control);
+  }
+  .brand-mark {
+    width: 2rem;
+    height: 2rem;
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+  .brand-mark svg,
+  .directory-icon svg {
+    width: 1.1rem;
   }
   .topbar .tenant {
     opacity: 0.85;
@@ -236,7 +249,7 @@
   }
   .topbar button {
     color: inherit;
-    border-color: currentColor;
+    border-color: var(--input);
     background: transparent;
   }
 
@@ -603,25 +616,62 @@
     line-height: 1.2;
     margin: 0 0 0.75rem;
   }
+  .directory {
+    display: grid;
+    gap: 1.25rem;
+    max-width: 62rem;
+    margin: 0 auto;
+    padding: clamp(2rem, 5vw, 4.5rem) clamp(1rem, 3vw, 2rem);
+    overflow-wrap: anywhere;
+  }
+  .directory-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 1rem;
+  }
+  .directory-head h1 {
+    margin: 0;
+    font-size: clamp(1.5rem, 3vw, 2rem);
+    line-height: 1.2;
+    letter-spacing: -0.035em;
+  }
+  .entry-panel {
+    max-width: 38rem;
+    padding: clamp(1rem, 3vw, 2rem);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--paper);
+  }
   .tenant-list {
     list-style: none;
+    margin: 0;
     padding: 0;
-    display: grid;
-    gap: 0.5rem;
+  }
+  .tenant-list li + li {
+    border-top: 1px solid var(--line);
   }
   .tenant-list a {
     display: flex;
-    justify-content: space-between;
-    gap: 1rem;
-    background: var(--paper);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 0.75rem 1rem;
+    align-items: center;
+    gap: 0.875rem;
+    padding: 1rem;
     text-decoration: none;
     color: var(--ink);
   }
-  .tenant-list .role {
-    color: var(--slate);
+  .tenant-list a:hover,
+  .tenant-list a:focus-visible {
+    background: var(--fog);
+  }
+  .tenant-list a:focus-visible {
+    outline-offset: -3px;
+  }
+  .directory-icon {
+    width: 2.5rem;
+    height: 2.5rem;
+    color: var(--teal);
+    background: var(--teal-wash);
   }
 
   /* M2 catalog */
@@ -1588,7 +1638,9 @@
     font-weight: 500;
   }
   .rail li a[aria-current='page'] {
-    box-shadow: none;
+    background: var(--teal-wash);
+    color: var(--teal);
+    box-shadow: inset 3px 0 var(--teal);
   }
   .rail-label {
     margin: 1rem 0 0.25rem 0.5rem;
@@ -1664,6 +1716,7 @@
     min-width: 0;
   }
   .main {
+    background: color-mix(in srgb, var(--fog) 45%, var(--paper));
     padding: 1.5rem clamp(1rem, 3vw, 1.5rem) 3rem;
   }
   .main-inner {

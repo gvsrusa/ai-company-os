@@ -48,12 +48,14 @@ export function StatusBadge({ status, text }: { status: string; text?: string })
 /** Page title row: h1, a line of facts under it, and the page's actions on the right. */
 export function PageHead({
   title,
+  icon,
   meta,
   lede,
   actions,
   readOnly,
 }: {
   title: string;
+  icon?: ReactNode;
   meta?: ReactNode;
   lede?: ReactNode;
   actions?: ReactNode;
@@ -61,9 +63,18 @@ export function PageHead({
   readOnly?: string | undefined;
 }) {
   return (
-    <div className="mb-5 flex flex-wrap items-start gap-x-4 gap-y-3">
-      <div className="min-w-60 flex-1">
-        <h1 className="m-0 text-2xl leading-tight font-semibold tracking-tight">{title}</h1>
+    <header className="mb-6 flex flex-wrap items-start gap-x-4 gap-y-3 border-b pb-5">
+      <div className="min-w-[min(100%,15rem)] flex-1">
+        <div className="flex items-center gap-3">
+          {icon && (
+            <span className="directory-icon" aria-hidden="true">
+              {icon}
+            </span>
+          )}
+          <h1 className="m-0 min-w-0 text-[clamp(1.5rem,3vw,2rem)] leading-tight font-semibold tracking-tight">
+            {title}
+          </h1>
+        </div>
         {lede && <p className="mt-1.5 mb-0 max-w-[68ch] text-muted-foreground">{lede}</p>}
         {(meta || readOnly) && (
           <p className="mt-1.5 mb-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-muted-foreground">
@@ -78,7 +89,7 @@ export function PageHead({
         )}
       </div>
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
-    </div>
+    </header>
   );
 }
 
@@ -100,16 +111,21 @@ export function Section({
 }) {
   return (
     <Card className={`gap-0 py-0 ${className ?? ''}`} role="region" aria-labelledby={id}>
-      <CardHeader className="border-b py-3">
+      <CardHeader className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b py-3">
         <CardTitle>
           <h2 id={id} className="m-0 text-lg font-semibold">
             {title}
             {count !== undefined && (
-              <span className="font-normal text-muted-foreground"> ({count})</span>
+              <span className="ml-2 inline-block rounded-md bg-muted px-1.5 py-0.5 align-middle text-xs font-medium text-muted-foreground tabular-nums">
+                {' '}
+                <span className="sr-only">(</span>
+                {count}
+                <span className="sr-only">)</span>
+              </span>
             )}
           </h2>
         </CardTitle>
-        {action && <CardAction>{action}</CardAction>}
+        {action && <CardAction className="max-w-full self-center">{action}</CardAction>}
       </CardHeader>
       <CardContent className="px-0">{children}</CardContent>
     </Card>
@@ -136,13 +152,16 @@ export function TabNav({
   href: (key: string) => string;
 }) {
   return (
-    <nav aria-label={name} className="mb-5 flex gap-1 overflow-x-auto border-b">
+    <nav
+      aria-label={name}
+      className="mb-5 flex max-w-full gap-1 overflow-x-auto rounded-lg border bg-muted/50 p-1"
+    >
       {tabs.map((t) => (
         <Link
           key={t.key}
           href={href(t.key)}
           aria-current={t.key === current ? 'page' : undefined}
-          className="-mb-px inline-flex h-9 items-center gap-1.5 border-b-2 border-transparent px-3 font-medium whitespace-nowrap text-muted-foreground no-underline hover:text-foreground aria-[current=page]:border-primary aria-[current=page]:text-foreground max-lg:min-h-11"
+          className="inline-flex h-9 items-center gap-1.5 rounded-md border border-transparent px-3 font-medium whitespace-nowrap text-muted-foreground no-underline hover:bg-card hover:text-foreground focus-visible:-outline-offset-2 aria-[current=page]:border-border aria-[current=page]:bg-card aria-[current=page]:text-primary max-lg:min-h-11"
         >
           {t.key === current && <KeepInView />}
           {t.text}
@@ -151,6 +170,34 @@ export function TabNav({
           )}
         </Link>
       ))}
+    </nav>
+  );
+}
+
+/** Cursor navigation for record lists. These endpoints only issue forward cursors. */
+export function ListPages({
+  label,
+  base,
+  cursor,
+  nextCursor,
+  anchor,
+}: {
+  label: string;
+  base: string;
+  cursor: string | undefined;
+  nextCursor: string | null;
+  anchor: string;
+}) {
+  if (!cursor && !nextCursor) return null;
+  return (
+    <nav
+      aria-label={label}
+      className="flex flex-wrap items-center justify-end gap-4 border-t px-4 py-3"
+    >
+      {cursor && <Link href={`${base}#${anchor}`}>First page</Link>}
+      {nextCursor && (
+        <Link href={`${base}?cursor=${encodeURIComponent(nextCursor)}#${anchor}`}>Next page</Link>
+      )}
     </nav>
   );
 }
