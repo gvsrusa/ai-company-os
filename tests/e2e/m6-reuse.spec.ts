@@ -179,7 +179,7 @@ test('M5/M6: capability request raised by a consumer, decided by the owner throu
 
   // ---- Operations: the audit trail records each step.
   await ap.goto(`${base}/operations?tab=audit`);
-  await expect(ap.getByRole('region', { name: 'Audit trail' })).toContainText(
+  await expect(ap.getByRole('region', { name: 'Latest events' })).toContainText(
     'Capability request accepted',
   );
   await a11y(ap, 'operations');

@@ -66,11 +66,24 @@ const AUTHOR: Record<string, string> = {
   service: 'Written by a service',
 };
 
+/** Border style tells the kinds apart alongside the word: solid, strong, dashed, dotted. */
+const KIND_BORDER: Record<Hit['kind'], string> = {
+  fact: 'border-border',
+  decision: 'border-foreground',
+  summary: 'border-dashed border-muted-foreground',
+  inference: 'border-dotted border-muted-foreground italic',
+};
+
 function KindBadge({ kind }: { kind: Hit['kind'] }) {
   return (
-    <span className={`kind kind-${kind}`} title={KIND[kind].meaning}>
+    <Badge
+      variant="outline"
+      data-kind={kind}
+      className={`rounded-md px-1.5 ${KIND_BORDER[kind]}`}
+      title={KIND[kind].meaning}
+    >
       {KIND[kind].name}
-    </span>
+    </Badge>
   );
 }
 
@@ -529,7 +542,7 @@ export default async function Knowledge({
               <TableHeader>
                 <TableRow>
                   <TableHead className="pl-4">When</TableHead>
-                  <TableHead>From</TableHead>
+                  <TableHead className="max-sm:hidden">From</TableHead>
                   <TableHead className="pr-4">Error</TableHead>
                 </TableRow>
               </TableHeader>
@@ -538,8 +551,11 @@ export default async function Knowledge({
                   <TableRow key={f.id}>
                     <TableCell className="pl-4">
                       <span className="tabular-nums">{when(f.at)}</span>
+                      <span className="block text-[13px] whitespace-normal text-muted-foreground sm:hidden">
+                        {label(f.subjectType.replace('_', ' '))}
+                      </span>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="max-sm:hidden">
                       {f.subjectType === 'task' ? (
                         <Link href={`/t/${tenantId}/task/${f.subjectId}`}>Task</Link>
                       ) : (

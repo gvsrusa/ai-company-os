@@ -68,7 +68,7 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
               <Link href={approvalHref(tenantId, a)}>{a.title}</Link>
               <span className="block text-xs text-muted-foreground">{approvalKind(a)}</span>
               {/* Narrow screens: status and company ride under the title. */}
-              <span className="block text-[13px] text-muted-foreground sm:hidden">
+              <span className="block text-[13px] whitespace-normal text-muted-foreground sm:hidden">
                 {a.detail ? `${approvalDetail(a, me.id)} · ` : ''}
                 {company.get(a.companyId) ?? 'Company'}
               </span>
@@ -103,12 +103,7 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
         }
       />
       <div className="grid gap-5">
-        <Section
-          id="yours-h"
-          title="Waiting for you"
-          count={yours.length}
-          className={yours.length ? 'border-l-[3px] border-l-warning' : ''}
-        >
+        <Section id="yours-h" title="Waiting for you" count={yours.length}>
           {yours.length === 0 ? (
             <p className="m-0 px-4 py-5 text-muted-foreground">
               Nothing is waiting for your decision.

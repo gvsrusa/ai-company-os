@@ -15,7 +15,7 @@ import {
   TrackerLink,
 } from '@aicos/contracts';
 import { TrackerSection } from '@/components/tracker';
-import { Pencil, Play } from 'lucide-react';
+import { CircleX, Pencil, Play, TriangleAlert } from 'lucide-react';
 import { buttonVariants } from '@/components/ui/button';
 import { label, when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge, TabNav } from '@/components/bits';
@@ -184,6 +184,9 @@ export default async function TaskRecord({
   const live = d.runs.find((r) => r.state === 'queued' || r.state === 'running');
   const here = `/t/${tenantId}/task/${taskId}`;
   const closed = ['accepted', 'cancelled'].includes(d.task.state);
+  // The decide panel takes a tone only when work cannot go on: a failed run, or nobody to run it.
+  const failed = d.task.state === 'failed';
+  const blocked = d.task.state === 'ready' && !live && agents.length === 0;
   const stateTag = (state: string) => <StatusBadge status={state} />;
   const lastRun = d.runs.reduce<(typeof d.runs)[number] | undefined>(
     (a, r) => (!a || r.createdAt > a.createdAt ? r : a),
@@ -242,9 +245,13 @@ export default async function TaskRecord({
         meta={
           <>
             {stateTag(d.task.state)}
-            <span>Created by {personLabel(d.task.createdBy, people)}</span>
-            <span>
-              Changed <span className="tabular-nums">{when(d.task.updatedAt)}</span>
+            <span className="text-foreground">
+              <span className="text-muted-foreground">Created by</span>{' '}
+              {personLabel(d.task.createdBy, people)}
+            </span>
+            <span className="text-foreground">
+              <span className="text-muted-foreground">Changed</span>{' '}
+              <span className="tabular-nums">{when(d.task.updatedAt)}</span>
             </span>
             <span title="Record version. Edits must start from the latest version.">
               <Mono>v{d.task.version}</Mono>
@@ -316,10 +323,16 @@ export default async function TaskRecord({
       {write && moves.length > 0 && (
         <section
           aria-labelledby="decide-h"
-          className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-l-[3px] border-l-warning p-4"
+          className={`mb-5 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-lg border p-4 ${failed ? 'bg-destructive/5' : blocked ? 'bg-warning/5' : ''}`}
         >
           <div className="min-w-60 flex-1">
-            <h2 id="decide-h" className="m-0 text-sm font-semibold">
+            <h2 id="decide-h" className="m-0 flex items-start gap-1.5 text-sm font-semibold">
+              {failed && (
+                <CircleX aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
+              )}
+              {blocked && (
+                <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
+              )}
               {d.task.state === 'in_review'
                 ? 'This task is waiting for review'
                 : d.task.state === 'failed'

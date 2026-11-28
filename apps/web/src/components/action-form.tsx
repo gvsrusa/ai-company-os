@@ -73,6 +73,7 @@ export function ActionForm({
   confirm,
   destructive,
   secondary,
+  compact,
   cancelLabel,
 }: {
   id: string;
@@ -88,6 +89,8 @@ export function ActionForm({
   /** Style the submit button as a secondary (outline) action, for a form that is not the
    *  page's main task. */
   secondary?: boolean;
+  /** Small submit button, for an action inside a table row or list item. */
+  compact?: boolean;
   /** Style the submit button as destructive. */
   destructive?: boolean;
   /** Inside a dialog or drawer: the Cancel button's label, or false for none. */
@@ -420,6 +423,7 @@ export function ActionForm({
           pending={pending}
           destructive={destructive}
           secondary={secondary}
+          compact={compact}
           cancelLabel={cancelLabel}
         >
           {submit}

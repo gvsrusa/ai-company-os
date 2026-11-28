@@ -114,16 +114,16 @@ export default async function ApplicationRecord({
         title={a.name}
         meta={
           <>
-            <span className="inline-flex items-center gap-1.5">
-              Lifecycle <StatusBadge status={a.lifecycleState} />
+            <StatusBadge status={a.lifecycleState} />
+            <span className="text-foreground">
+              <span className="text-muted-foreground">Product</span> {d.product.name}
             </span>
-            <span>Product: {d.product.name}</span>
-            <span>
-              Owning project:{' '}
+            <span className="text-foreground">
+              <span className="text-muted-foreground">Owning project</span>{' '}
               <Link href={`/t/${tenantId}/p/${d.owningProject.id}`}>{d.owningProject.name}</Link>
             </span>
-            <span>
-              URL name: <Mono>{a.slug}</Mono>
+            <span className="text-foreground">
+              <span className="text-muted-foreground">URL name</span> <Mono>{a.slug}</Mono>
             </span>
             <span title="Record version. Edits must start from the latest version.">
               <Mono>v{a.version}</Mono>
@@ -231,9 +231,9 @@ export default async function ApplicationRecord({
               <TableHeader>
                 <TableRow>
                   <TableHead className="pl-4">Interface</TableHead>
-                  <TableHead>Latest version</TableHead>
-                  <TableHead>Operations</TableHead>
-                  <TableHead className="pr-4">Classification</TableHead>
+                  <TableHead className="max-sm:pr-4">Latest version</TableHead>
+                  <TableHead className="max-sm:hidden">Operations</TableHead>
+                  <TableHead className="pr-4 max-sm:hidden">Classification</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -243,8 +243,14 @@ export default async function ApplicationRecord({
                     <TableRow key={i.id}>
                       <TableCell className="pl-4 font-semibold">
                         <Link href={`/t/${tenantId}/i/${i.id}`}>{i.name}</Link>
+                        <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
+                          {latest ? latest.operations.length : 0} operations ·{' '}
+                          {label(i.classification)}
+                        </span>
                       </TableCell>
-                      <TableCell className={latest ? '' : 'text-muted-foreground'}>
+                      <TableCell
+                        className={`max-sm:pr-4 max-sm:whitespace-normal ${latest ? '' : 'text-muted-foreground'}`}
+                      >
                         {latest ? (
                           <Mono>
                             {latest.semanticVersion} ({shortDigest(latest.contractDigest)})
@@ -253,8 +259,12 @@ export default async function ApplicationRecord({
                           'No version published'
                         )}
                       </TableCell>
-                      <TableCell>{latest ? latest.operations.length : 0}</TableCell>
-                      <TableCell className="pr-4">{label(i.classification)}</TableCell>
+                      <TableCell className="max-sm:hidden">
+                        {latest ? latest.operations.length : 0}
+                      </TableCell>
+                      <TableCell className="pr-4 max-sm:hidden">
+                        {label(i.classification)}
+                      </TableCell>
                     </TableRow>
                   );
                 })}

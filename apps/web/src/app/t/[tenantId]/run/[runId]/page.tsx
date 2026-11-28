@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { LiveRefresh } from '@/components/live-refresh';
+import { RailPlace } from '@/components/rail';
 import { cancelRunAction } from '@/app/runtime-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
@@ -96,7 +97,7 @@ const METER =
   'h-2 w-full appearance-none overflow-hidden rounded-full border border-border bg-muted [&::-moz-progress-bar]:bg-primary [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary';
 
 const BUDGET =
-  'grid grid-cols-[7rem_1fr] items-center gap-x-3 gap-y-0.5 sm:grid-cols-[7rem_1fr_auto]';
+  'grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-x-3 gap-y-0.5 sm:grid-cols-[7rem_minmax(0,1fr)_7.5rem]';
 
 function Budget({ name, used, limit }: { name: string; used: number; limit: number }) {
   return (
@@ -108,10 +109,8 @@ function Budget({ name, used, limit }: { name: string; used: number; limit: numb
         value={Math.min(used, limit)}
         aria-label={`${name}: ${used} of ${limit}`}
       />
-      <span className="text-muted-foreground max-sm:col-start-2">
-        <Mono>
-          {used.toLocaleString('en')} / {limit.toLocaleString('en')}
-        </Mono>
+      <span className="text-right text-muted-foreground tabular-nums max-sm:col-start-2">
+        {used.toLocaleString('en')} / {limit.toLocaleString('en')}
       </span>
     </div>
   );
@@ -157,6 +156,12 @@ export default async function RunInspector({
   return (
     <>
       <LiveRefresh active={live} />
+      {company?.ok && (
+        <RailPlace
+          companyId={company.data.id}
+          label={project.ok ? project.data.name : run.taskTitle}
+        />
+      )}
       <nav aria-label="Breadcrumb" className="crumbs">
         {company?.ok && (
           <>
@@ -342,10 +347,8 @@ export default async function RunInspector({
                   value={Math.min(run.usage.costMicros, run.limits.maxCostMicros)}
                   aria-label={`Cost: ${usd(run.usage.costMicros)} of ${usd(run.limits.maxCostMicros)}`}
                 />
-                <span className="text-muted-foreground max-sm:col-start-2">
-                  <Mono>
-                    {usd(run.usage.costMicros)} / {usd(run.limits.maxCostMicros)}
-                  </Mono>
+                <span className="text-right text-muted-foreground tabular-nums max-sm:col-start-2">
+                  {usd(run.usage.costMicros)} / {usd(run.limits.maxCostMicros)}
                 </span>
               </div>
             )}
@@ -359,10 +362,10 @@ export default async function RunInspector({
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="pl-4">#</TableHead>
-                <TableHead>Time (UTC)</TableHead>
-                <TableHead>Event</TableHead>
-                <TableHead className="pr-4">Detail</TableHead>
+                <TableHead className="pl-4 max-sm:hidden">#</TableHead>
+                <TableHead className="max-sm:hidden">Time (UTC)</TableHead>
+                <TableHead className="max-sm:px-4">Event</TableHead>
+                <TableHead className="pr-4 max-sm:hidden">Detail</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -374,13 +377,13 @@ export default async function RunInspector({
                   e.type === 'BUDGET_EXHAUSTED';
                 return (
                   <TableRow key={e.seq}>
-                    <TableCell className="pl-4" title={`Event sequence ${e.seq}`}>
+                    <TableCell className="pl-4 max-sm:hidden" title={`Event sequence ${e.seq}`}>
                       <Mono>{i + 1}</Mono>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="max-sm:hidden">
                       <Mono>{new Date(e.createdAt).toISOString().slice(11, 19)}</Mono>
                     </TableCell>
-                    <TableCell className="font-semibold">
+                    <TableCell className="font-semibold max-sm:px-4 max-sm:whitespace-normal">
                       {alert ? (
                         <span className="inline-flex items-center gap-1.5 text-destructive">
                           <TriangleAlert aria-hidden="true" className="size-4" />
@@ -389,8 +392,11 @@ export default async function RunInspector({
                       ) : (
                         (EVENT_TEXT[e.type] ?? e.type)
                       )}
+                      <span className="block text-[13px] whitespace-normal font-normal break-words text-muted-foreground sm:hidden">
+                        {detail(e.type, e.payload)}
+                      </span>
                     </TableCell>
-                    <TableCell className="min-w-60 pr-4 break-words whitespace-normal">
+                    <TableCell className="min-w-60 max-sm:hidden pr-4 break-words whitespace-normal">
                       {detail(e.type, e.payload)}
                     </TableCell>
                   </TableRow>

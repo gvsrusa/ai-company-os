@@ -187,6 +187,8 @@ export default async function Blueprints({
                         action={captureBlueprintAction.bind(null, tenantId, companyId, b.id)}
                         idempotencyKey={randomUUID()}
                         submit={`Capture new version of ${b.name}`}
+                        secondary
+                        compact
                         pending="Capturing…"
                         fields={[]}
                       />

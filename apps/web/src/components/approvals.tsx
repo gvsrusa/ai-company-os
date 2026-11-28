@@ -57,12 +57,7 @@ export function Waiting({
 }) {
   if (items.length === 0) return null;
   return (
-    <Section
-      id="waiting-h"
-      title="Waiting for you"
-      count={items.length}
-      className="mb-5 border-l-[3px] border-l-warning"
-    >
+    <Section id="waiting-h" title="Waiting for you" count={items.length} className="mb-5">
       <ul className="m-0 list-none divide-y p-0">
         {items.map((a) => {
           const company = companyName?.(a.companyId);

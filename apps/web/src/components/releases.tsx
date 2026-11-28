@@ -157,6 +157,8 @@ export async function Releases({
                             )}
                             fields={[]}
                             submit="Promote"
+                            secondary
+                            compact
                             pending="Promoting…"
                           />
                         )}
@@ -227,6 +229,8 @@ export async function Releases({
                               )}
                               fields={[]}
                               submit="Promote with approval"
+                              secondary
+                              compact
                               pending="Checking approval…"
                             />
                           )}

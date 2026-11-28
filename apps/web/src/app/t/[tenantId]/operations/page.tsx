@@ -57,11 +57,8 @@ export default async function Operations({
   const tenant = await loadTenant(tenantId);
   const canAudit = tenant.role !== 'member';
   const [ops, audit, approvals, people] = await Promise.all([
-    tab !== 'audit'
-      ? api(OperationsSummary, `/v1/tenants/${encodeURIComponent(tenantId)}/operations`, t).then(
-          must,
-        )
-      : null,
+    // Read on every tab so the page head (window, last update) stays put when switching tabs.
+    api(OperationsSummary, `/v1/tenants/${encodeURIComponent(tenantId)}/operations`, t).then(must),
     canAudit && tab === 'audit'
       ? api(
           AuditEventPage,
@@ -78,6 +75,9 @@ export default async function Operations({
   const states = Object.entries(ops?.runsByState ?? {});
   const here = `/t/${tenantId}/operations`;
   const num = 'text-right tabular-nums';
+  // Below 640px the last severity (info) moves under the table so the rest fit without scrolling.
+  const sev = (i: number) =>
+    `${num} max-sm:px-1 ${i === SEVERITIES.length - 1 ? 'pr-4 max-sm:hidden' : i === SEVERITIES.length - 2 ? 'max-sm:pr-3' : ''}`;
   return (
     <>
       <nav aria-label="Breadcrumb" className="crumbs">
@@ -182,12 +182,9 @@ export default async function Operations({
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="pl-4">Open</TableHead>
+                    <TableHead className="pl-4 max-sm:pl-3 max-sm:pr-1">Open</TableHead>
                     {SEVERITIES.map((s, i) => (
-                      <TableHead
-                        key={s}
-                        className={`${num}${i === SEVERITIES.length - 1 ? ' pr-4' : ''}`}
-                      >
+                      <TableHead key={s} className={sev(i)}>
                         {label(s)}
                       </TableHead>
                     ))}
@@ -195,33 +192,37 @@ export default async function Operations({
                 </TableHeader>
                 <TableBody>
                   <TableRow>
-                    <TableHead scope="row" className="pl-4 font-semibold text-foreground">
+                    <TableHead
+                      scope="row"
+                      className="pl-4 max-sm:pl-3 max-sm:pr-1 font-semibold text-foreground"
+                    >
                       Incidents
                     </TableHead>
                     {SEVERITIES.map((s, i) => (
-                      <TableCell
-                        key={s}
-                        className={`${num}${i === SEVERITIES.length - 1 ? ' pr-4' : ''}`}
-                      >
+                      <TableCell key={s} className={sev(i)}>
                         {n(ops.reliability.openIncidentsBySeverity[s] ?? 0)}
                       </TableCell>
                     ))}
                   </TableRow>
                   <TableRow>
-                    <TableHead scope="row" className="pl-4 font-semibold text-foreground">
+                    <TableHead
+                      scope="row"
+                      className="pl-4 max-sm:pl-3 max-sm:pr-1 font-semibold text-foreground"
+                    >
                       Vulnerabilities
                     </TableHead>
                     {SEVERITIES.map((s, i) => (
-                      <TableCell
-                        key={s}
-                        className={`${num}${i === SEVERITIES.length - 1 ? ' pr-4' : ''}`}
-                      >
+                      <TableCell key={s} className={sev(i)}>
                         {n(ops.reliability.openVulnerabilitiesBySeverity[s] ?? 0)}
                       </TableCell>
                     ))}
                   </TableRow>
                 </TableBody>
               </Table>
+              <p className="m-0 border-t px-4 py-2 text-[13px] text-muted-foreground tabular-nums sm:hidden">
+                Info: {n(ops.reliability.openIncidentsBySeverity.info ?? 0)} incidents,{' '}
+                {n(ops.reliability.openVulnerabilitiesBySeverity.info ?? 0)} vulnerabilities
+              </p>
             </div>
             <dl className="kv px-4 py-3">
               <dt>Mean time to restore</dt>
@@ -288,10 +289,10 @@ export default async function Operations({
                 <TableRow>
                   <TableHead className="pl-4">Project</TableHead>
                   <TableHead className={num}>Runs</TableHead>
-                  <TableHead className={num}>Steps</TableHead>
-                  <TableHead className={num}>Tool calls</TableHead>
-                  <TableHead className={num}>Prompt tokens</TableHead>
-                  <TableHead className={num}>Completion tokens</TableHead>
+                  <TableHead className={`${num} max-sm:hidden`}>Steps</TableHead>
+                  <TableHead className={`${num} max-sm:hidden`}>Tool calls</TableHead>
+                  <TableHead className={`${num} max-sm:hidden`}>Prompt tokens</TableHead>
+                  <TableHead className={`${num} max-sm:hidden`}>Completion tokens</TableHead>
                   <TableHead className={`${num} pr-4`}>Model cost</TableHead>
                 </TableRow>
               </TableHeader>
@@ -300,12 +301,18 @@ export default async function Operations({
                   <TableRow key={u.projectId}>
                     <TableCell className="pl-4 font-semibold">
                       <Link href={`/t/${tenantId}/p/${u.projectId}`}>{u.projectName}</Link>
+                      <span className="block text-[13px] font-normal whitespace-normal text-muted-foreground tabular-nums sm:hidden">
+                        {n(u.steps)} steps · {n(u.toolCalls)} tool calls · {n(u.promptTokens)}{' '}
+                        prompt + {n(u.completionTokens)} completion tokens
+                      </span>
                     </TableCell>
                     <TableCell className={num}>{n(u.runs)}</TableCell>
-                    <TableCell className={num}>{n(u.steps)}</TableCell>
-                    <TableCell className={num}>{n(u.toolCalls)}</TableCell>
-                    <TableCell className={num}>{n(u.promptTokens)}</TableCell>
-                    <TableCell className={num}>{n(u.completionTokens)}</TableCell>
+                    <TableCell className={`${num} max-sm:hidden`}>{n(u.steps)}</TableCell>
+                    <TableCell className={`${num} max-sm:hidden`}>{n(u.toolCalls)}</TableCell>
+                    <TableCell className={`${num} max-sm:hidden`}>{n(u.promptTokens)}</TableCell>
+                    <TableCell className={`${num} max-sm:hidden`}>
+                      {n(u.completionTokens)}
+                    </TableCell>
                     <TableCell className={`${num} pr-4`}>{usd(u.costMicros)}</TableCell>
                   </TableRow>
                 ))}
@@ -316,7 +323,7 @@ export default async function Operations({
       )}
 
       {tab === 'audit' && (
-        <Section id="audit-h" title="Audit trail">
+        <Section id="audit-h" title="Latest events">
           {!audit ? (
             <p className="m-0 px-4 py-5 text-muted-foreground">
               Your role (member) cannot read the audit trail. Owners, admins and auditors can.
@@ -329,22 +336,30 @@ export default async function Operations({
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="pl-4">When</TableHead>
-                      <TableHead>Action</TableHead>
-                      <TableHead>Resource</TableHead>
-                      <TableHead>Actor</TableHead>
-                      <TableHead className="pr-4">Correlation</TableHead>
+                      <TableHead className="pl-4 max-sm:hidden">When</TableHead>
+                      <TableHead className="max-sm:pl-4">Action</TableHead>
+                      <TableHead className="max-sm:hidden">Resource</TableHead>
+                      <TableHead className="max-sm:pr-4">Actor</TableHead>
+                      <TableHead className="pr-4 max-sm:hidden">Correlation</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {audit.items.map((e) => (
                       <TableRow key={e.id}>
-                        <TableCell className="pl-4">
+                        <TableCell className="pl-4 max-sm:hidden">
                           <span className="tabular-nums">{when(e.createdAt)}</span>
                         </TableCell>
-                        <TableCell title={e.action}>{actionLabel(e.action)}</TableCell>
-                        <TableCell>{label(e.resourceType)}</TableCell>
-                        <TableCell>
+                        <TableCell
+                          title={e.action}
+                          className="max-sm:pl-4 max-sm:whitespace-normal"
+                        >
+                          {actionLabel(e.action)}
+                          <span className="block text-[13px] whitespace-normal text-muted-foreground sm:hidden">
+                            {label(e.resourceType)} · {when(e.createdAt)}
+                          </span>
+                        </TableCell>
+                        <TableCell className="max-sm:hidden">{label(e.resourceType)}</TableCell>
+                        <TableCell className="max-sm:pr-4 max-sm:whitespace-normal">
                           {e.actorType === 'human' && people ? (
                             cap(personLabel(e.actorId, people))
                           ) : (
@@ -354,7 +369,7 @@ export default async function Operations({
                             </>
                           )}
                         </TableCell>
-                        <TableCell className="pr-4">
+                        <TableCell className="pr-4 max-sm:hidden">
                           <span title={e.correlationId}>
                             <Mono>{e.correlationId.slice(0, 8)}</Mono>
                           </span>

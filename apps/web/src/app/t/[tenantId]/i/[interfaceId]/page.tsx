@@ -136,6 +136,19 @@ export default async function InterfaceRecord({
       <PageHead
         title={i.name}
         lede={`${protocol.name} interface owned by ${i.applicationName}, classified ${label(i.classification)}`}
+        meta={
+          latest ? (
+            <>
+              <StatusBadge status={latest.lifecycle} />
+              <span className="text-foreground">
+                <span className="text-muted-foreground">Latest version</span>{' '}
+                <Mono>{latest.semanticVersion}</Mono>
+              </span>
+            </>
+          ) : (
+            <span>No version published</span>
+          )
+        }
         readOnly={write ? undefined : 'Read-only: owners, admins and members make changes.'}
         actions={
           write && (
@@ -273,10 +286,10 @@ export default async function InterfaceRecord({
                 <TableHeader>
                   <TableRow>
                     <TableHead className="pl-4">Version</TableHead>
-                    <TableHead>Digest</TableHead>
-                    <TableHead>Environments</TableHead>
-                    <TableHead>Required scopes</TableHead>
-                    <TableHead>Published</TableHead>
+                    <TableHead className="max-sm:hidden">Digest</TableHead>
+                    <TableHead className="max-sm:hidden">Environments</TableHead>
+                    <TableHead className="max-sm:hidden">Required scopes</TableHead>
+                    <TableHead className="max-sm:hidden">Published</TableHead>
                     <TableHead className="pr-4">Lifecycle</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -285,18 +298,24 @@ export default async function InterfaceRecord({
                     <TableRow key={v.id}>
                       <TableCell className="pl-4 font-semibold">
                         <Mono>{v.semanticVersion}</Mono>
+                        <span className="block text-[13px] font-normal text-muted-foreground sm:hidden max-sm:whitespace-normal">
+                          {v.environments.map(label).join(', ') || 'No environment'} · published{' '}
+                          {when(v.publishedAt)}
+                        </span>
                       </TableCell>
-                      <TableCell title={v.contractDigest}>
+                      <TableCell title={v.contractDigest} className="max-sm:hidden">
                         <Mono>{shortDigest(v.contractDigest)}</Mono>
                       </TableCell>
-                      <TableCell>{v.environments.map(label).join(', ')}</TableCell>
-                      <TableCell>
+                      <TableCell className="max-sm:hidden">
+                        {v.environments.map(label).join(', ')}
+                      </TableCell>
+                      <TableCell className="max-sm:hidden">
                         {v.requiredScopes.length ? v.requiredScopes.join(', ') : 'None'}
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="max-sm:hidden">
                         <span className="tabular-nums">{when(v.publishedAt)}</span>
                       </TableCell>
-                      <TableCell className="pr-4">
+                      <TableCell className="pr-4 max-sm:whitespace-normal">
                         <StatusBadge status={v.lifecycle} />
                         {v.sunsetDate && v.lifecycle === 'deprecated' && (
                           <>
@@ -317,18 +336,21 @@ export default async function InterfaceRecord({
                 <TableHeader>
                   <TableRow>
                     <TableHead className="pl-4">{protocol.method}</TableHead>
-                    <TableHead>{protocol.path}</TableHead>
-                    <TableHead className="pr-4">Operation</TableHead>
+                    <TableHead className="max-sm:pr-4">{protocol.path}</TableHead>
+                    <TableHead className="pr-4 max-sm:hidden">Operation</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {latest.operations.map((o) => (
                     <TableRow key={`${o.method} ${o.path}`}>
                       <TableCell className="pl-4 font-semibold">{o.method}</TableCell>
-                      <TableCell>
-                        <code>{o.path}</code>
+                      <TableCell className="max-sm:pr-4 max-sm:whitespace-normal">
+                        <code className="break-all">{o.path}</code>
+                        <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
+                          {o.summary ?? o.operationId ?? ''}
+                        </span>
                       </TableCell>
-                      <TableCell className="pr-4 whitespace-normal">
+                      <TableCell className="pr-4 whitespace-normal max-sm:hidden">
                         {o.summary ?? o.operationId ?? ''}
                       </TableCell>
                     </TableRow>

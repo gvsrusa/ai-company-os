@@ -137,12 +137,15 @@ export function Submit({
   pending,
   destructive,
   secondary,
+  compact,
   cancelLabel = 'Cancel',
 }: {
   children: ReactNode;
   pending: string;
   destructive?: boolean | undefined;
   secondary?: boolean | undefined;
+  /** Small button, for an action inside a table row or list item. */
+  compact?: boolean | undefined;
   /** Inside a dialog or drawer: the Cancel button's label, or false for none. */
   cancelLabel?: string | false | undefined;
 }) {
@@ -151,7 +154,7 @@ export function Submit({
   const submit = (
     <Button
       type="submit"
-      size="lg"
+      size={compact ? 'sm' : 'lg'}
       variant={destructive ? 'destructive' : secondary ? 'outline' : 'default'}
       className="justify-self-start"
       disabled={isPending}

@@ -329,16 +329,17 @@ export default async function ProjectRecord({
         meta={
           <>
             <StatusBadge status={project.status} />
-            <span title="Record version. Edits must start from the latest version.">
-              <Mono>v{project.version}</Mono>
-            </span>
             {objective ? (
-              <span>
-                Objective <Link href={`${base}/o/${objective.id}`}>{objective.title}</Link>
+              <span className="text-foreground">
+                <span className="text-muted-foreground">Objective</span>{' '}
+                <Link href={`${base}/o/${objective.id}`}>{objective.title}</Link>
               </span>
             ) : (
               <span>No objective linked</span>
             )}
+            <span title="Record version. Edits must start from the latest version.">
+              <Mono>v{project.version}</Mono>
+            </span>
           </>
         }
         readOnly={
@@ -350,12 +351,7 @@ export default async function ProjectRecord({
       />
 
       {attention.length > 0 && (
-        <Section
-          id="att-h"
-          title="Needs your attention"
-          count={attention.length}
-          className="mb-5 border-l-[3px] border-l-warning"
-        >
+        <Section id="att-h" title="Needs your attention" count={attention.length} className="mb-5">
           <ol className="m-0 list-none divide-y p-0">{attention.map(row)}</ol>
         </Section>
       )}

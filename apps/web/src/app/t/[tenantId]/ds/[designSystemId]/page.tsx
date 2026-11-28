@@ -82,10 +82,16 @@ export default async function DesignSystemPage({
       <PageHead
         title={d.designSystem.name}
         meta={
-          <span>
-            {d.versions.length} version{d.versions.length === 1 ? '' : 's'}, used by {projects.size}{' '}
-            project{projects.size === 1 ? '' : 's'}.
-          </span>
+          <>
+            <span className="text-foreground">
+              <span className="text-muted-foreground">Versions</span>{' '}
+              <span className="tabular-nums">{d.versions.length}</span>
+            </span>
+            <span className="text-foreground">
+              <span className="text-muted-foreground">Used by</span> {projects.size} project
+              {projects.size === 1 ? '' : 's'}
+            </span>
+          </>
         }
         readOnly={write ? undefined : 'Read-only: owners, admins and members make changes.'}
         actions={

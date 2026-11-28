@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
-import { Plus } from 'lucide-react';
+import { Inbox, Plus } from 'lucide-react';
 import {
   ApplicationPage,
   CapabilityRequestList,
@@ -12,6 +12,7 @@ import {
 import { label as cap, when } from '@/components/chrome';
 import { Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import {
   Table,
   TableBody,
@@ -172,22 +173,29 @@ export default async function Requests({
       <div className="grid gap-5">
         <Section id="cr-h" title="Capability requests" count={list.items.length}>
           {list.items.length === 0 ? (
-            <p className="m-0 px-4 py-5 text-muted-foreground">No requests yet.</p>
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Inbox aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>No requests yet.</EmptyTitle>
+              </EmptyHeader>
+            </Empty>
           ) : (
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead className="pl-4">Request</TableHead>
-                  <TableHead>From</TableHead>
-                  <TableHead>To</TableHead>
-                  <TableHead>State</TableHead>
-                  <TableHead className="pr-4">Opened</TableHead>
+                  <TableHead className="max-sm:hidden">From</TableHead>
+                  <TableHead className="max-sm:hidden">To</TableHead>
+                  <TableHead className="max-sm:pr-4">State</TableHead>
+                  <TableHead className="pr-4 max-sm:hidden">Opened</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {list.items.map((r) => (
                   <TableRow key={r.id}>
-                    <TableCell className="max-w-96 min-w-48 pl-4 font-semibold whitespace-normal">
+                    <TableCell className="max-w-96 pl-4 font-semibold sm:min-w-48 whitespace-normal">
                       <Link href={`/t/${tenantId}/cr/${r.id}`}>{r.title}</Link>
                       {r.escalatedAt && (
                         <>
@@ -195,13 +203,21 @@ export default async function Requests({
                           <StatusBadge status="blocked" text="Escalated" />
                         </>
                       )}
+                      <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
+                        {appName.get(r.consumerApplicationId) ?? 'Unknown'} →{' '}
+                        {appName.get(r.providerApplicationId) ?? 'Unknown'} · {when(r.createdAt)}
+                      </span>
                     </TableCell>
-                    <TableCell>{appName.get(r.consumerApplicationId) ?? 'Unknown'}</TableCell>
-                    <TableCell>{appName.get(r.providerApplicationId) ?? 'Unknown'}</TableCell>
-                    <TableCell>
+                    <TableCell className="max-sm:hidden">
+                      {appName.get(r.consumerApplicationId) ?? 'Unknown'}
+                    </TableCell>
+                    <TableCell className="max-sm:hidden">
+                      {appName.get(r.providerApplicationId) ?? 'Unknown'}
+                    </TableCell>
+                    <TableCell className="max-sm:pr-4">
                       <StatusBadge status={r.state} text={label(r.state)} />
                     </TableCell>
-                    <TableCell className="pr-4">
+                    <TableCell className="pr-4 max-sm:hidden">
                       <span className="tabular-nums">{when(r.createdAt)}</span>
                     </TableCell>
                   </TableRow>

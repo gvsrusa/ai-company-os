@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { TriangleAlert } from 'lucide-react';
 import { ApprovalRequest } from '@aicos/contracts';
 import { when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
@@ -126,9 +127,10 @@ export default async function ApprovalRequestPage({
       {stuck && (
         <section
           aria-labelledby="stuck-h"
-          className="mb-5 grid gap-1 rounded-xl border border-l-[3px] border-l-warning p-4"
+          className="mb-5 grid gap-1 rounded-lg border bg-warning/5 p-4"
         >
-          <h2 id="stuck-h" className="m-0 text-sm font-semibold">
+          <h2 id="stuck-h" className="m-0 flex items-start gap-1.5 text-sm font-semibold">
+            <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
             {approvers === 0
               ? 'No one else in this organization can approve this yet'
               : `Needs ${needed} approval${needed > 1 ? 's' : ''} from people other than you; only ${approvers} can give one`}
@@ -160,10 +162,7 @@ export default async function ApprovalRequestPage({
       )}
 
       {r.canDecide && (
-        <section
-          aria-labelledby="decide-h"
-          className="mb-5 grid gap-3 rounded-xl border border-l-[3px] border-l-warning p-4"
-        >
+        <section aria-labelledby="decide-h" className="mb-5 grid gap-3 rounded-lg border p-4">
           <div>
             <h2 id="decide-h" className="m-0 text-sm font-semibold">
               {r.decideAsSoleApprover

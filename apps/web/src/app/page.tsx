@@ -41,9 +41,7 @@ export default async function Home() {
         </header>
         {active.length > 0 ? (
           <Section id="active-orgs" title="Active memberships" count={active.length}>
-            {active.length > 8 && (
-              <ListFilter listId="org-list" label="Filter by name or URL name" />
-            )}
+            {active.length > 8 && <ListFilter listId="org-list" label="Filter organizations" />}
             <ul className="tenant-list" id="org-list">
               {active.map((m) => (
                 <li key={m.tenantId}>

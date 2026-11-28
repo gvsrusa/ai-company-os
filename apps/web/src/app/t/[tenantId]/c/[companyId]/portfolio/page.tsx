@@ -1,10 +1,17 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
-import { Plus } from 'lucide-react';
+import { Boxes, Plus } from 'lucide-react';
 import { ApplicationPage, Company, ProductPage, ProjectPage } from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
 import { Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty';
 import {
   Table,
   TableBody,
@@ -137,35 +144,50 @@ export default async function Portfolio({
       <div className="grid gap-5">
         <Section id="apps-h" title="Applications" count={apps.items.length}>
           {apps.items.length === 0 ? (
-            <p className="m-0 px-4 py-5 text-muted-foreground">
-              No applications registered yet.
-              {products.items.length === 0
-                ? ' Add a product first, then register its applications.'
-                : ''}
-            </p>
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Boxes aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>No applications registered yet.</EmptyTitle>
+                {products.items.length === 0 && (
+                  <EmptyDescription>
+                    Add a product first, then register its applications.
+                  </EmptyDescription>
+                )}
+              </EmptyHeader>
+            </Empty>
           ) : (
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead className="pl-4">Application</TableHead>
-                  <TableHead>Product</TableHead>
-                  <TableHead>Owning project</TableHead>
-                  <TableHead>Lifecycle</TableHead>
-                  <TableHead className="pr-4">Registered</TableHead>
+                  <TableHead className="max-sm:hidden">Product</TableHead>
+                  <TableHead className="max-sm:hidden">Owning project</TableHead>
+                  <TableHead className="max-sm:pr-4">Lifecycle</TableHead>
+                  <TableHead className="pr-4 max-sm:hidden">Registered</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {apps.items.map((a) => (
                   <TableRow key={a.id}>
-                    <TableCell className="pl-4 font-semibold">
+                    <TableCell className="pl-4 font-semibold max-sm:whitespace-normal">
                       <Link href={`/t/${tenantId}/a/${a.id}`}>{a.name}</Link>
+                      <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
+                        {productName.get(a.productId) ?? 'Unknown product'} ·{' '}
+                        {projectName.get(a.owningProjectId) ?? 'Unknown project'}
+                      </span>
                     </TableCell>
-                    <TableCell>{productName.get(a.productId) ?? 'Unknown product'}</TableCell>
-                    <TableCell>{projectName.get(a.owningProjectId) ?? 'Unknown project'}</TableCell>
-                    <TableCell>
+                    <TableCell className="max-sm:hidden">
+                      {productName.get(a.productId) ?? 'Unknown product'}
+                    </TableCell>
+                    <TableCell className="max-sm:hidden">
+                      {projectName.get(a.owningProjectId) ?? 'Unknown project'}
+                    </TableCell>
+                    <TableCell className="max-sm:pr-4">
                       <StatusBadge status={a.lifecycleState} text={label(a.lifecycleState)} />
                     </TableCell>
-                    <TableCell className="pr-4">
+                    <TableCell className="pr-4 max-sm:hidden">
                       <span className="tabular-nums">{when(a.createdAt)}</span>
                     </TableCell>
                   </TableRow>

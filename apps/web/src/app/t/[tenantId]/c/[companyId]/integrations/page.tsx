@@ -5,7 +5,7 @@ import {
   EventDeliveryList,
   EventSubscriptionList,
 } from '@aicos/contracts';
-import { GitBranch, Plug, Plus, Webhook } from 'lucide-react';
+import { GitBranch, Plus, Webhook } from 'lucide-react';
 import { when } from '@/components/chrome';
 import { Mono, Section, StatusBadge, TabNav } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
@@ -407,7 +407,7 @@ export default async function Integrations({
           <Section
             id="int-h"
             title="REST, MCP and database connections"
-            action={manage && others.length > 0 && newIntegration('New connection')}
+            action={manage && newIntegration('New connection')}
           >
             <p className="m-0 border-b px-4 py-3 text-muted-foreground">
               Agents may use a connection only when it is granted to them (tool ids{' '}
@@ -416,15 +416,9 @@ export default async function Integrations({
               requests. Database connections run read-only queries; exports need an approval.
             </p>
             {others.length === 0 ? (
-              <Empty>
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <Plug aria-hidden="true" />
-                  </EmptyMedia>
-                  <EmptyTitle>No REST, MCP or database connections yet.</EmptyTitle>
-                </EmptyHeader>
-                {manage && <EmptyContent>{newIntegration('New connection')}</EmptyContent>}
-              </Empty>
+              <p className="m-0 px-4 py-5 text-muted-foreground">
+                No REST, MCP or database connections yet.
+              </p>
             ) : (
               <ul className="m-0 list-none divide-y p-0">
                 {others.map((c) => {

@@ -83,10 +83,17 @@ export default async function ObjectiveRecord({
         meta={
           <>
             <StatusBadge status={o.status} />
-            <span>Owner {personLabel(o.ownerUserId, people)}</span>
-            <span>Target date {o.targetDate ? <Mono>{o.targetDate}</Mono> : 'none'}</span>
-            <span>
-              Changed <span className="tabular-nums">{when(o.updatedAt)}</span>
+            <span className="text-foreground">
+              <span className="text-muted-foreground">Owner</span>{' '}
+              {personLabel(o.ownerUserId, people)}
+            </span>
+            <span className="text-foreground">
+              <span className="text-muted-foreground">Target date</span>{' '}
+              {o.targetDate ? <Mono>{o.targetDate}</Mono> : 'None'}
+            </span>
+            <span className="text-foreground">
+              <span className="text-muted-foreground">Changed</span>{' '}
+              <span className="tabular-nums">{when(o.updatedAt)}</span>
             </span>
             <span title="Record version. Edits must start from the latest version.">
               <Mono>v{o.version}</Mono>

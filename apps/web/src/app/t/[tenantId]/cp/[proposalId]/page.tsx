@@ -116,15 +116,12 @@ export default async function MigrationPlanPage({
       />
 
       {manage && open && !plan.approvedBy && mine && (
-        <p className="m-0 text-muted-foreground">
+        <p className="mt-0 mb-5 text-muted-foreground">
           You proposed this change, so another owner or admin must approve its migration plan.
         </p>
       )}
       {manage && open && !plan.approvedBy && !mine && (
-        <section
-          aria-labelledby="approve-h"
-          className="mb-5 grid gap-3 rounded-xl border border-l-[3px] border-l-warning p-4"
-        >
+        <section aria-labelledby="approve-h" className="mb-5 grid gap-3 rounded-lg border p-4">
           <div>
             <h2 id="approve-h" className="m-0 text-sm font-semibold">
               Approve the plan
