@@ -1,11 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Kysely, Selectable, Transaction } from 'kysely';
 import type { z } from 'zod';
-import type {
-  ImpactCheckStaleReason,
-  PullRequestImpactCheck,
-  PullRequestImpactCheckLatest,
-  PullRequestImpactInterface,
+import {
+  ImpactVersionResult,
+  type ImpactCheckStaleReason,
+  type PullRequestImpactCheck,
+  type PullRequestImpactCheckLatest,
+  type PullRequestImpactInterface,
 } from '@aicos/contracts';
 import { contractDigest } from '@aicos/application-catalog';
 import { DomainError } from '@aicos/domain';
@@ -18,26 +19,34 @@ import {
 } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
-import { COVERAGE_NOTE, ImpactService, knownConsumerEdges } from '../reuse/impact.service.js';
+import {
+  comparisonBudget,
+  COVERAGE_NOTE,
+  ImpactService,
+  knownConsumerEdges,
+  uncomparedVersions,
+  versionsThatMatter,
+  worstCompatibility,
+} from '../reuse/impact.service.js';
 import { EngineeringService, providerError, type Ctx } from './engineering.service.js';
-import { checkStaleReasons, eligibleInterfaces, MAX_INTERFACES } from './contract-evidence.js';
+import {
+  checkStaleReasons,
+  eligibleInterfaces,
+  MAX_INTERFACES,
+  storedVersionResults,
+} from './contract-evidence.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
 type Result = In<typeof PullRequestImpactInterface>;
-type Compat = Result['compatibility'];
+/** What `results` stores per interface; per-version results live in `version_results`. */
+type Stored = Omit<Result, 'versions'>;
+type VersionRow = In<typeof ImpactVersionResult>;
 type Env = 'development' | 'staging' | 'production';
 
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 const MAX_FINDINGS = 50;
 const ENV_ORDER: Env[] = ['development', 'staging', 'production'];
-/** Worst first: a definite break outranks "could not decide". */
-const RANK: Record<Compat, number> = {
-  compatible: 0,
-  potentially_breaking: 1,
-  unknown: 2,
-  breaking: 3,
-};
 
 export const IMPACT_CHECK_COVERAGE = `${COVERAGE_NOTE} Interfaces are checked when their registered source file is in this pull request's repository; a spec that is missing, unreadable or invalid at the head is reported as unknown, never as compatible.`;
 
@@ -68,16 +77,6 @@ export class ImpactCheckService {
       .orderBy('id', 'desc')
       .execute();
     return new Map(rows.map((r) => [r.interface_id, { id: r.id, semver: r.semantic_version }]));
-  }
-
-  private async consumers(trx: Trx, interfaceId: string): Promise<Result['consumers']> {
-    const edges = await knownConsumerEdges(trx, interfaceId);
-    return edges.map((e) => ({
-      consumerApplicationId: e.consumer_application_id,
-      consumerName: e.name,
-      environment: e.environment as Env,
-      semanticVersion: e.semantic_version,
-    }));
   }
 
   async run(ctx: Ctx, pullRequestId: string, expectedHeadSha: string) {
@@ -112,15 +111,19 @@ export class ImpactCheckService {
       return { pr, repo, ifaces, client };
     });
 
-    // 2. Read each spec at the head and compare it (no transaction held while GitHub answers).
-    const results: Result[] = [];
+    // 2. Read each spec at the head and compare it with the latest version and every version an
+    // active consumer pins (no transaction held while GitHub answers). One bounded budget is
+    // shared by the interfaces of this check (ADR-0066).
+    const results: Stored[] = [];
+    const compared = new Map<string, VersionRow[]>();
+    const budget = comparisonBudget();
     const client = plan.client;
     for (const i of plan.ifaces) {
       // Resolved in step 1 whenever there is an interface to read.
       if (!client) throw new Error('ImpactCheckService: no repository client');
       const { service, secret } = client;
       const path = i.source_path as string;
-      const base: Omit<Result, 'compatibility' | 'reason'> = {
+      const base: Omit<Stored, 'compatibility' | 'reason'> = {
         interfaceId: i.id,
         interfaceName: i.name,
         sourcePath: path,
@@ -134,7 +137,7 @@ export class ImpactCheckService {
         consumers: [],
         indirectConsumerCount: 0,
       };
-      const unknown = (reason: NonNullable<Result['reason']>, extra: Partial<Result> = {}) =>
+      const unknown = (reason: NonNullable<Result['reason']>, extra: Partial<Stored> = {}) =>
         results.push({ ...base, ...extra, compatibility: 'unknown', reason });
       let content: Uint8Array;
       try {
@@ -176,15 +179,23 @@ export class ImpactCheckService {
       }
       base.candidateDigest = contractDigest(contract);
       try {
-        const sim = await this.impact.simulate(ctx.scope, i.id, {
-          contract: contract as Record<string, unknown>,
-        });
+        const sim = await this.impact.simulate(
+          ctx.scope,
+          i.id,
+          { contract: contract as Record<string, unknown> },
+          budget,
+        );
         const significant = sim.findings.filter((f) => f.severity !== 'info');
+        compared.set(
+          i.id,
+          sim.versionComparisons.map((v) => ({ ...v, interfaceId: i.id })),
+        );
         results.push({
           ...base,
           baselineVersionId: sim.baselineVersionId,
           baselineSemanticVersion: sim.baselineSemanticVersion,
-          compatibility: sim.compatibility,
+          // The worst outcome across the latest and every pinned version (ADR-0066).
+          compatibility: sim.worstAcrossVersions,
           reason: null,
           findings: significant.slice(0, MAX_FINDINGS),
           findingCount: sim.findings.length,
@@ -223,22 +234,36 @@ export class ImpactCheckService {
         : [];
       const digestOf = new Map(digests.map((d) => [d.id, d.contract_digest]));
       const environments = new Set<Env>();
+      const versionRows: VersionRow[] = [];
       for (const r of results) {
         if (r.baselineVersionId) r.baselineDigest = digestOf.get(r.baselineVersionId) ?? null;
-        r.consumers = await this.consumers(trx, r.interfaceId);
-        if (r.compatibility !== 'compatible')
-          for (const c of r.consumers) environments.add(c.environment);
+        const edges = await knownConsumerEdges(trx, r.interfaceId);
+        r.consumers = edges.map((e) => ({
+          consumerApplicationId: e.consumer_application_id,
+          consumerName: e.name,
+          environment: e.environment as Env,
+          semanticVersion: e.semantic_version,
+        }));
+        // An interface that could not be compared lists every version that matters, unknown.
+        const rows =
+          compared.get(r.interfaceId) ??
+          uncomparedVersions(await versionsThatMatter(trx, r.baselineVersionId, edges)).map(
+            (v) => ({ ...v, interfaceId: r.interfaceId }),
+          );
+        for (const v of rows) {
+          versionRows.push(ImpactVersionResult.parse(v));
+          // Affected environments: those of consumers pinned to a version that is not compatible.
+          if (v.compatibility !== 'compatible')
+            for (const c of v.consumers) environments.add(c.environment);
+        }
       }
       const compatibility = results.length
-        ? results.reduce<Compat>(
-            (w, r) => (RANK[r.compatibility] > RANK[w] ? r.compatibility : w),
-            'compatible',
-          )
+        ? worstCompatibility(results.map((r) => r.compatibility))
         : null;
       const status =
         results.length === 0
           ? 'no_interfaces'
-          : results.some((r) => r.reason)
+          : results.some((r) => r.reason) || versionRows.some((v) => v.reason)
             ? 'partial'
             : 'complete';
       const row = await trx
@@ -252,6 +277,7 @@ export class ImpactCheckService {
           status,
           compatibility,
           results: JSON.stringify(results),
+          version_results: JSON.stringify(versionRows),
           environments: ENV_ORDER.filter((e) => environments.has(e)),
           coverage_note: IMPACT_CHECK_COVERAGE,
           requested_by: ctx.scope.userId,
@@ -272,6 +298,8 @@ export class ImpactCheckService {
           status,
           compatibility,
           interfaces: results.length,
+          versionsCompared: versionRows.filter((v) => !v.reason).length,
+          versionsUnknown: versionRows.filter((v) => v.reason).length,
         },
         event: {
           type: 'PullRequestImpactChecked',
@@ -315,7 +343,15 @@ export class ImpactCheckService {
     row: Selectable<PullRequestImpactChecksTable>,
     currentHead: string,
   ): Promise<In<typeof PullRequestImpactCheck>> {
-    const results = row.results as Result[];
+    const versions = storedVersionResults(row);
+    const results: Result[] = (row.results as Stored[]).map((r) => ({
+      ...r,
+      versions: versions
+        ? versions
+            .filter((v) => v.interfaceId === r.interfaceId)
+            .map(({ interfaceId: _, ...v }) => v)
+        : null,
+    }));
     const pr = await trx
       .selectFrom('pull_requests')
       .select('repository_id')

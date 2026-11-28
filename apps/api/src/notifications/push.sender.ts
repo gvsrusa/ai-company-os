@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
 import type { Logger } from 'pino';
 import type { z } from 'zod';
-import { PushPayload, type WorkQueueItem } from '@aicos/contracts';
+import { PushPayload, type WorkQueueItem, type WorkQueueKind } from '@aicos/contracts';
 import { can } from '@aicos/authz';
 import { isRole, type Role } from '@aicos/domain';
 import {
@@ -26,6 +26,7 @@ import { WorkQueueService } from '../operations/work-queue.service.js';
 import { pushRequest } from './web-push.js';
 
 type Item = z.infer<typeof WorkQueueItem>;
+type QueueKind = z.infer<typeof WorkQueueKind>;
 
 export interface PushPass {
   claimed: number;
@@ -45,12 +46,21 @@ const TTL_SECONDS = 4 * 3600;
 const MAX_QUEUE_PAGES = 20;
 
 /** Generic lock-screen text: the kind and the company, never a title or other content. */
-const TEXT: Record<PushKind, string> = {
+const TEXT: Record<QueueKind, string> = {
   approval: 'A decision is waiting for you in',
   task_review: 'A task needs your review in',
   failed_run: 'A run you started failed in',
   blocked_task: 'A blocked task is waiting for you in',
+  failed_handoff: 'An authorized run did not start in',
 };
+
+/**
+ * The work-queue kind a delivery stands for. A failed handoff (ADR-0056) is delivered under the
+ * `failed_run` opt-in; its episode names the intent (`run_intent:<id>`, apps/worker push-plan).
+ */
+export function queueKindOf(kind: PushKind, episode: string): QueueKind {
+  return kind === 'failed_run' && episode.startsWith('run_intent:') ? 'failed_handoff' : kind;
+}
 const company = (name: string) => (name.length > 60 ? `${name.slice(0, 59)}…` : name);
 
 /** The same app path the web queue links to (apps/web/src/components/attention.ts queueHref). */
@@ -83,6 +93,7 @@ interface Claimed {
   id: string;
   subscription_id: string;
   kind: PushKind;
+  episode: string;
   record_id: string;
   created_at: Date;
   user_id: string;
@@ -108,7 +119,9 @@ type Outcome =
  * 2. The item must be in the subscriber's own work queue now: WorkQueueService.list, evaluated
  *    exactly as their GET /work-queue would be (their role, RLS as them), so whoever the queue
  *    would not show the item to is never notified (approval separation of duties, the task
- *    creator never reviewing their own work, the failed run's starter, the blocker).
+ *    creator never reviewing their own work, the failed run's starter, the blocker, a failed
+ *    handoff's author while they may still start runs). A `failed_run` delivery whose episode
+ *    names a run intent is looked up as a `failed_handoff` item (`queueKindOf`).
  * 3. The message is generic text plus a same-origin app path, encrypted to the browser; the
  *    request goes through the guarded HTTP client (public addresses only). A 404/410 from the
  *    push service removes the subscription. Failures are recorded, not retried: the item stays
@@ -128,7 +141,7 @@ export class PushSender {
   private async queueItem(
     scope: TenantScope,
     role: Role,
-    kind: PushKind,
+    kind: QueueKind,
     recordId: string,
   ): Promise<Item | null> {
     let cursor: string | undefined;
@@ -180,6 +193,7 @@ export class PushSender {
           'd.id',
           'd.subscription_id',
           'd.kind',
+          'd.episode',
           'd.record_id',
           'd.created_at',
           's.user_id',
@@ -205,7 +219,7 @@ export class PushSender {
           ? await this.queueItem(
               { tenantId: c.tenant_id, userId: d.user_id },
               role,
-              d.kind,
+              queueKindOf(d.kind, d.episode),
               d.record_id,
             )
           : null;

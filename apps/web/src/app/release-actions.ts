@@ -185,3 +185,31 @@ export async function recordCheckAction(
     done: `Recorded. The deployment is ${r.data.summary.status === 'unknown' ? 'not verified' : r.data.summary.status}.`,
   };
 }
+
+/**
+ * Withdraws a wrong verification link (ADR-0068). The link stays as history; checks that cited
+ * its evidence are flagged for correction. The reason is required and recorded.
+ */
+export async function withdrawLinkAction(
+  tenantId: string,
+  deploymentId: string,
+  linkId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const reason = text(fd, 'reason').trim();
+  if (!reason) return { fieldErrors: { reason: 'Say why the link is wrong.' }, values: { reason } };
+  const r = await api(
+    DeploymentVerification,
+    `/v1/deployments/${encodeURIComponent(deploymentId)}/verification-links/${encodeURIComponent(linkId)}/withdraw`,
+    { method: 'POST', body: { reason }, tenantId, canWriteCookies: true },
+  );
+  revalidatePath(`/t/${tenantId}/d/${deploymentId}`);
+  if (!r.ok) return fromProblem(r.problem, { reason });
+  const flagged = r.data.checks.filter((c) => c.reliesOnWithdrawnLinkIds.includes(linkId)).length;
+  return {
+    done: flagged
+      ? `Link withdrawn. ${flagged === 1 ? 'One check relied' : `${flagged} checks relied`} on it; record a correction.`
+      : 'Link withdrawn.',
+  };
+}

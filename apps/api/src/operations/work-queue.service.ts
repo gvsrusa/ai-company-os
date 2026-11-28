@@ -9,7 +9,7 @@ import type {
   WorkQueueQuery,
 } from '@aicos/contracts';
 import { can } from '@aicos/authz';
-import type { Role } from '@aicos/domain';
+import { isRole, type Role } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB } from '../tokens.js';
 import type { CursorCodec } from '../common/cursor.js';
@@ -35,6 +35,10 @@ const role = (r: 'owner' | 'admin' | 'member'): Actor => ({ type: 'role', role: 
  *   approval center's task_review items are replaced by these, so a review appears once.
  * - Failed runs and blocked tasks: the person who started the failed run (or created the task),
  *   or who blocked the task, decides whether to retry or unblock it; they need `task.review`.
+ * - Failed handoffs: a run authorized in advance (ADR-0056/0061) that did not start — the task's
+ *   latest run intent failed, nothing has started since it was authorized, no newer intent
+ *   replaced it and the task is still open. Its author decides while they hold `run.start`;
+ *   once they no longer do (or left), anyone with `run.start` may. Shown once per task.
  *
  * Nothing is stored: every item is read from the authoritative records on each call.
  */
@@ -162,7 +166,7 @@ export class WorkQueueService {
               actor: t.basis === 'reviewer' ? role('member') : you,
               runId: null,
               waitingSince: iso(t.updated_at),
-              link: { resource: 'task', id: t.id, tab: null },
+              link: { resource: 'task', id: t.id, tab: null, anchor: null },
             },
             t.company_id,
             t.project_id,
@@ -211,7 +215,7 @@ export class WorkQueueService {
               actor: you,
               runId: f.run_id,
               waitingSince: iso(f.ended_at ?? f.updated_at),
-              link: { resource: 'task', id: f.id, tab: null },
+              link: { resource: 'task', id: f.id, tab: null, anchor: null },
             },
             f.company_id,
             f.project_id,
@@ -252,10 +256,90 @@ export class WorkQueueService {
               actor: you,
               runId: null,
               waitingSince: iso(b.created_at),
-              link: { resource: 'task', id: b.id, tab: null },
+              link: { resource: 'task', id: b.id, tab: null, anchor: null },
             },
             b.company_id,
             b.project_id,
+          );
+        }
+      }
+
+      // ---- failed handoffs: the latest run intent of an open task failed and nothing replaced it
+      if ((!q.kind || q.kind === 'failed_handoff') && can(callerRole, 'run.start')) {
+        const handoffs = await trx
+          .selectFrom('tasks as t')
+          .innerJoin(
+            (eb) =>
+              eb
+                .selectFrom('task_run_intents')
+                .distinctOn('task_id')
+                .select([
+                  'task_id',
+                  'id',
+                  'agent_id',
+                  'created_by',
+                  'created_at',
+                  'state',
+                  'run_id',
+                  'failed_at',
+                  'failure_reason',
+                ])
+                .orderBy('task_id')
+                .orderBy('created_at', 'desc')
+                .orderBy('id', 'desc')
+                .as('i'),
+            (join) => join.onRef('i.task_id', '=', 't.id'),
+          )
+          .innerJoin('agents as a', 'a.id', 'i.agent_id')
+          .leftJoin('memberships as m', 'm.user_id', 'i.created_by')
+          .select([
+            't.id',
+            't.company_id',
+            't.project_id',
+            't.title',
+            'i.created_by',
+            'i.failed_at',
+            'i.failure_reason',
+            'a.name as agent_name',
+            'm.role as author_role',
+            'm.state as author_state',
+          ])
+          .where('i.state', '=', 'failed')
+          .where('t.state', 'not in', ['accepted', 'cancelled'])
+          // Any run since the authorization other than the intent's own (a dispatch refusal
+          // leaves that one behind) means someone already acted on the handoff.
+          .where(({ not, exists, selectFrom }) =>
+            not(
+              exists(
+                selectFrom('agent_runs as r')
+                  .select('r.id')
+                  .whereRef('r.task_id', '=', 't.id')
+                  .whereRef('r.created_at', '>', 'i.created_at')
+                  .where(sql<boolean>`r.id IS DISTINCT FROM i.run_id`),
+              ),
+            ),
+          )
+          .execute();
+        for (const f of handoffs) {
+          const authorMay =
+            f.author_state === 'active' && isRole(f.author_role) && can(f.author_role, 'run.start');
+          if (authorMay && f.created_by !== scope.userId) continue;
+          const reason = (f.failure_reason ?? 'no reason was recorded').replace(/\.$/, '');
+          add(
+            {
+              kind: 'failed_handoff',
+              approvalKind: null,
+              record: { type: 'task', id: f.id, title: f.title },
+              detail: authorMay
+                ? `The run you authorized for ${f.agent_name} did not start: ${reason}. Start it now or authorize it again.`
+                : `A run authorized for ${f.agent_name} did not start, and the person who authorized it can no longer start runs: ${reason}. Start it now or authorize it again.`,
+              actor: authorMay ? you : role('member'),
+              runId: null,
+              waitingSince: iso(f.failed_at ?? new Date(0)),
+              link: { resource: 'task', id: f.id, tab: null, anchor: 'handoff' },
+            },
+            f.company_id,
+            f.project_id,
           );
         }
       }
@@ -307,28 +391,38 @@ function approvalItem(
         ...base,
         record: { type: 'change_proposal', id: a.id, title: a.title },
         actor: role('admin'),
-        link: { resource: 'interface', id: a.subject.interfaceId ?? a.id, tab: 'proposals' },
+        link: {
+          resource: 'interface',
+          id: a.subject.interfaceId ?? a.id,
+          tab: 'proposals',
+          anchor: null,
+        },
       };
     case 'access_grant':
       return {
         ...base,
         record: { type: 'access_grant', id: a.id, title: a.title },
         actor: role('admin'),
-        link: { resource: 'application', id: a.subject.applicationId ?? a.id, tab: 'access' },
+        link: {
+          resource: 'application',
+          id: a.subject.applicationId ?? a.id,
+          tab: 'access',
+          anchor: null,
+        },
       };
     case 'gated_action':
       return {
         ...base,
         record: { type: 'approval_request', id: a.id, title: a.title },
         actor: role(approverRole ?? 'admin'),
-        link: { resource: 'approval_request', id: a.id, tab: null },
+        link: { resource: 'approval_request', id: a.id, tab: null, anchor: null },
       };
     default:
       return {
         ...base,
         record: { type: 'capability_request', id: a.id, title: a.title },
         actor: role(a.kind === 'capability_verification' ? 'member' : 'admin'),
-        link: { resource: 'capability_request', id: a.id, tab: null },
+        link: { resource: 'capability_request', id: a.id, tab: null, anchor: null },
       };
   }
 }

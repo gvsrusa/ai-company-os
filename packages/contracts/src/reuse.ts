@@ -591,6 +591,44 @@ export const AffectedCapabilityRequest = z
   })
   .strict();
 /**
+ * One comparison of a candidate with a published version that matters (ADR-0066): the latest
+ * version, and every distinct version an active registered consumer pins. Consumers are those
+ * pinned to exactly this version, with the environment of their dependency.
+ */
+export const VersionComparison = z
+  .object({
+    versionId: Uuid,
+    semanticVersion: z.string(),
+    /** The version's canonical contract digest. */
+    digest: z.string(),
+    /** The latest published version (what the provider would publish over). */
+    latest: z.boolean(),
+    /** Never `compatible` unless the candidate was compared with this version. */
+    compatibility: z.enum(['compatible', 'potentially_breaking', 'breaking', 'unknown']),
+    /**
+     * Why there was no comparison: comparison_limit (the bounded comparison budget was used up
+     * before this version), not_compared (the candidate itself could not be compared). Null when
+     * compared.
+     */
+    reason: z.enum(['comparison_limit', 'not_compared']).nullable(),
+    /** Breaking, unknown and potentially breaking findings (at most 20). */
+    findings: z.array(ContractFinding).max(20),
+    /** Total findings of every severity. */
+    findingCount: z.number().int().min(0),
+    consumers: z.array(
+      z
+        .object({
+          consumerApplicationId: Uuid,
+          consumerName: z.string(),
+          environment: Environment,
+        })
+        .strict(),
+    ),
+  })
+  .strict()
+  .meta({ id: 'VersionComparison' });
+
+/**
  * The impact report a change proposal would carry, computed and returned without writing
  * anything: no proposal, no migration tasks, no artifact, no audit event.
  */
@@ -616,6 +654,13 @@ export const ChangeSimulation = z
     requiredChecks: z.array(z.string()),
     /** Whether publishing this candidate would need an approved change proposal (SAD §13.3). */
     requiresApprovedProposal: z.boolean(),
+    /**
+     * The candidate compared with the latest version and with every distinct version an active
+     * registered consumer pins (ADR-0066), latest first; bounded, the rest reported unknown.
+     */
+    versionComparisons: z.array(VersionComparison),
+    /** The worst outcome across `versionComparisons` (breaking > unknown > potentially > compatible). */
+    worstAcrossVersions: z.enum(['compatible', 'potentially_breaking', 'breaking', 'unknown']),
   })
   .strict()
   .meta({ id: 'ChangeSimulation' });

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Kysely, Selectable, Transaction } from 'kysely';
 import type { z } from 'zod';
+import { ImpactVersionResult } from '@aicos/contracts';
 import type {
   ContractEvidence,
   ContractEvidenceException,
@@ -21,7 +22,7 @@ import {
 } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
-import { knownConsumerEdges } from '../reuse/impact.service.js';
+import { knownConsumerEdges, versionsThatMatter } from '../reuse/impact.service.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -32,13 +33,22 @@ type Evidence = In<typeof ContractEvidence>;
 type Binding = NonNullable<In<typeof PullRequestMergeTarget>['contractEvidence']>;
 
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
+
+/** A check's stored per-version rows (strict), or null when recorded before migration 0052. */
+export function storedVersionResults(row: CheckRow) {
+  return row.version_results == null
+    ? null
+    : (row.version_results as unknown[]).map((v) => ImpactVersionResult.parse(v));
+}
 /** Interfaces one check reads; an application with more is refused rather than half-checked. */
 export const MAX_INTERFACES = 25;
 
 /**
  * What a check depends on: the head, the interfaces with a source in the repository, each one's
- * latest published version and digest, and its registered direct consumers. Sorted, so equal
- * states have equal digests.
+ * latest published version and digest, its registered direct consumers, and (ADR-0066) every
+ * version that matters (latest + pinned) with its digest and, as recorded, the per-version
+ * result. Sorted, so equal states have equal digests. `versions` is null for a check recorded
+ * before per-version results; such a check is stale.
  */
 interface Snapshot {
   headSha: string;
@@ -47,8 +57,13 @@ interface Snapshot {
     baselineVersionId: string | null;
     baselineDigest: string | null;
     consumers: string[];
+    versions:
+      | { versionId: string; digest: string; compatibility?: string; reason?: string | null }[]
+      | null;
   }[];
 }
+
+const versionKey = (v: { versionId: string; digest: string }) => `${v.versionId}|${v.digest}`;
 
 const consumerKey = (c: {
   consumerApplicationId: string;
@@ -62,7 +77,13 @@ const digest = (s: Snapshot) =>
 const sortSnapshot = (s: Snapshot): Snapshot => ({
   headSha: s.headSha,
   interfaces: [...s.interfaces]
-    .map((i) => ({ ...i, consumers: [...i.consumers].sort() }))
+    .map((i) => ({
+      ...i,
+      consumers: [...i.consumers].sort(),
+      versions: i.versions
+        ? [...i.versions].sort((a, b) => (versionKey(a) < versionKey(b) ? -1 : 1))
+        : null,
+    }))
     .sort((a, b) => (a.interfaceId < b.interfaceId ? -1 : a.interfaceId > b.interfaceId ? 1 : 0)),
 });
 
@@ -83,6 +104,7 @@ export function eligibleInterfaces(trx: Trx, applicationId: string, repositoryId
 /** What the check recorded. */
 function recorded(row: CheckRow): Snapshot {
   const results = row.results as Result[];
+  const versions = storedVersionResults(row);
   return sortSnapshot({
     headSha: row.head_sha,
     interfaces: results.map((r) => ({
@@ -90,6 +112,16 @@ function recorded(row: CheckRow): Snapshot {
       baselineVersionId: r.baselineVersionId,
       baselineDigest: r.baselineDigest,
       consumers: r.consumers.map(consumerKey),
+      versions: versions
+        ? versions
+            .filter((v) => v.interfaceId === r.interfaceId)
+            .map((v) => ({
+              versionId: v.versionId,
+              digest: v.digest,
+              compatibility: v.compatibility,
+              reason: v.reason,
+            }))
+        : null,
     })),
   });
 }
@@ -118,10 +150,12 @@ async function live(
   for (const id of ids) {
     const edges = await knownConsumerEdges(trx, id);
     const v = latest.get(id);
+    const matter = await versionsThatMatter(trx, v?.id ?? null, edges);
     interfaces.push({
       interfaceId: id,
       baselineVersionId: v?.id ?? null,
       baselineDigest: v?.contract_digest ?? null,
+      versions: matter.map((m) => ({ versionId: m.id, digest: m.digest })),
       consumers: edges.map((e) =>
         consumerKey({
           consumerApplicationId: e.consumer_application_id,
@@ -143,15 +177,31 @@ function reasons(then: Snapshot, now: Snapshot): StaleReason[] {
   const byId = new Map(now.interfaces.map((i) => [i.interfaceId, i]));
   let baseline = false;
   let consumers = false;
+  let versions = false;
+  let unchecked = false;
   for (const i of then.interfaces) {
+    if (!i.versions) unchecked = true;
     const n = byId.get(i.interfaceId);
     if (!n) continue;
     if (n.baselineVersionId !== i.baselineVersionId || n.baselineDigest !== i.baselineDigest)
       baseline = true;
     if (n.consumers.join('\n') !== i.consumers.join('\n')) consumers = true;
+    // Pinned versions (a change of the latest alone is baseline_changed; a version compared as
+    // the latest and now pinned was compared either way).
+    if (i.versions && n.versions) {
+      const skip = new Set([i.baselineVersionId, n.baselineVersionId]);
+      const keys = (vs: { versionId: string; digest: string }[]) =>
+        vs
+          .filter((v) => !skip.has(v.versionId))
+          .map(versionKey)
+          .join('\n');
+      if (keys(i.versions) !== keys(n.versions)) versions = true;
+    }
   }
   if (baseline) out.push('baseline_changed');
   if (consumers) out.push('consumers_changed');
+  if (versions) out.push('versions_changed');
+  if (unchecked) out.push('versions_not_checked');
   return out;
 }
 
@@ -165,6 +215,14 @@ export async function checkStaleReasons(
   pr: { head_sha: string; repository_id: string },
 ): Promise<StaleReason[]> {
   return reasons(recorded(row), await live(trx, pr, row.application_id));
+}
+
+/** The stored per-version results with their interface's name (null before migration 0052). */
+function versionRows(row: CheckRow) {
+  const v = storedVersionResults(row);
+  if (!v) return null;
+  const names = new Map((row.results as Result[]).map((r) => [r.interfaceId, r.interfaceName]));
+  return v.map((x) => ({ ...x, interfaceName: names.get(x.interfaceId) ?? '' }));
 }
 
 /** A clean check needs no exception: complete and compatible, or nothing to check. */
@@ -472,6 +530,7 @@ export class ContractEvidenceService {
             status: row.status,
             compatibility: row.compatibility,
             createdAt: row.created_at.toISOString(),
+            versions: versionRows(row),
           }
         : null,
       staleReasons: stale,

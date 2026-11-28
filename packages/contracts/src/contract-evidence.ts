@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Timestamp, Uuid } from './common.js';
-import { ImpactCheckStaleReason } from './engineering.js';
+import { ImpactCheckStaleReason, ImpactVersionResult } from './engineering.js';
 
 /**
  * Contract evidence before a protected pull request merge (ADR-0063): an opt-in repository
@@ -82,6 +82,13 @@ export const ContractEvidence = z
           .enum(['compatible', 'potentially_breaking', 'breaking', 'unknown'])
           .nullable(),
         createdAt: Timestamp,
+        /**
+         * Per-version results the check recorded and the binding digest covers (ADR-0066);
+         * null on a check recorded before them, which is stale for a protected merge.
+         */
+        versions: z
+          .array(ImpactVersionResult.extend({ interfaceName: z.string() }).strict())
+          .nullable(),
       })
       .strict()
       .nullable(),

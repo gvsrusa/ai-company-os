@@ -207,6 +207,8 @@ export default async function SignalPage({
                 'Unassigned: waiting for triage'
               )}
             </dd>
+            <dt>Environment</dt>
+            <dd>{s.environment ? cap(s.environment) : 'Not reported'}</dd>
             <dt>Remediation task</dt>
             <dd>
               {s.taskId ? (

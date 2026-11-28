@@ -350,6 +350,15 @@ export const DeploymentVerificationLinkCreate = z
   })
   .meta({ id: 'DeploymentVerificationLinkCreate' });
 
+/**
+ * Withdraw a verification link that was wrong (ADR-0068). The link stays as history; a withdrawn
+ * link no longer says what the deployment is meant to fix and its evidence is not citable.
+ */
+export const DeploymentVerificationLinkWithdraw = z
+  .object({ reason: z.string().trim().min(1).max(2000) })
+  .strict()
+  .meta({ id: 'DeploymentVerificationLinkWithdraw' });
+
 /** One post-release check. A correction names the check it corrects (`correctsId`). */
 export const DeploymentCheckCreate = z
   .object({
@@ -405,6 +414,11 @@ export const DeploymentVerificationLink = z
     note: z.string().nullable(),
     linkedBy: Uuid,
     createdAt: Timestamp,
+    /** Set once the link is withdrawn (ADR-0068): it then stays only as history. */
+    withdrawal: z
+      .object({ reason: z.string(), withdrawnBy: Uuid, withdrawnAt: Timestamp })
+      .strict()
+      .nullable(),
   })
   .strict()
   .meta({ id: 'DeploymentVerificationLink' });
@@ -420,6 +434,11 @@ export const DeploymentCheck = z
     correctsId: Uuid.nullable(),
     /** The later check that corrects this one; a corrected check no longer counts. */
     correctedById: Uuid.nullable(),
+    /**
+     * Withdrawn links whose change record's evidence this check cites (ADR-0068): the check
+     * relied on a withdrawn link and no longer decides the status until it is corrected.
+     */
+    reliesOnWithdrawnLinkIds: z.array(Uuid),
     recordedBy: Uuid,
     createdAt: Timestamp,
   })

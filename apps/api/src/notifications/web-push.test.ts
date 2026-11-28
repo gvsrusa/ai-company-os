@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { isSafeAppPath, PushPayload, PushSubscriptionCreate } from '@aicos/contracts';
 import { encryptPayload, loadVapid, vapidAuthorization } from './web-push.js';
-import { itemPath } from './push.sender.js';
+import { itemPath, queueKindOf } from './push.sender.js';
 
 const unb64u = (s: string) => Buffer.from(s, 'base64url');
 
@@ -137,13 +137,24 @@ describe('push contracts', () => {
       expect(safePath(v), String(v)).toBe(isSafeAppPath(v) ? v : '/');
   });
   it('builds the same paths the web queue links to', () => {
-    expect(itemPath(t, { resource: 'task', id, tab: null })).toBe(`/t/${t}/task/${id}`);
-    expect(itemPath(t, { resource: 'application', id, tab: 'access' })).toBe(
+    expect(itemPath(t, { resource: 'task', id, tab: null, anchor: null })).toBe(
+      `/t/${t}/task/${id}`,
+    );
+    expect(itemPath(t, { resource: 'application', id, tab: 'access', anchor: null })).toBe(
       `/t/${t}/a/${id}?tab=access`,
     );
-    expect(itemPath(t, { resource: 'approval_request', id, tab: null })).toBe(
+    expect(itemPath(t, { resource: 'approval_request', id, tab: null, anchor: null })).toBe(
       `/t/${t}/approvals/${id}`,
     );
+    // A notification never carries a fragment (the service worker refuses one).
+    expect(itemPath(t, { resource: 'task', id, tab: null, anchor: 'handoff' })).toBe(
+      `/t/${t}/task/${id}`,
+    );
+  });
+  it('delivers a failed handoff under the failed-run opt-in', () => {
+    expect(queueKindOf('failed_run', `run_intent:${id}`)).toBe('failed_handoff');
+    expect(queueKindOf('failed_run', `task:${id}:x`)).toBe('failed_run');
+    expect(queueKindOf('blocked_task', `run_intent:${id}`)).toBe('blocked_task');
   });
   it('accepts only https endpoints and well-formed keys', () => {
     const ok = {
@@ -167,6 +178,9 @@ describe('push contracts', () => {
       PushSubscriptionCreate.safeParse({ ...ok, keys: { ...ok.keys, auth: 'short' } }).success,
     ).toBe(false);
     expect(PushSubscriptionCreate.safeParse({ ...ok, kinds: ['everything'] }).success).toBe(false);
+    expect(PushSubscriptionCreate.safeParse({ ...ok, kinds: ['failed_handoff'] }).success).toBe(
+      false,
+    );
     expect(PushSubscriptionCreate.safeParse({ ...ok, tenantId: 'x' }).success).toBe(false);
   });
 });

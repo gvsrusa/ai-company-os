@@ -49,6 +49,7 @@ evidenceIds[], evidenceUrls[], correctsId?}` (signal.write). Only a deployment t
 ## Consequences
 
 - A deployment can be shown as verified only by a person's recorded observation.
-- A wrong link cannot be removed; it stays as history. The outcome is what checks say.
+- A wrong link cannot be removed; it stays as history. The outcome is what checks say. (Amended
+  by ADR-0068: a link can be withdrawn, append-only.)
 - Signals reported without an environment can be linked to any environment's deployment of their
   application; the environment check applies only when the reporter said where.

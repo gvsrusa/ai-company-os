@@ -12,8 +12,10 @@ import {
 } from '@aicos/agent-runtime';
 import { parsePlanOutput, PLAN_MAX_TASKS } from '@aicos/contracts';
 import { withRunTx, type DB, type PlanDraftsTable } from '@aicos/database';
+import { SecretRevoked, SecretStoreNotConfigured, SecretUnavailable } from '@aicos/integrations';
 import type { Selectable } from 'kysely';
 import type { Deps } from './activities.js';
+import { resolveInTx } from './vault.js';
 
 /**
  * Planning run (ADR-0059): one bounded model call that proposes tasks for an objective. The
@@ -80,6 +82,39 @@ export function planningMessages(d: {
   ];
 }
 
+/**
+ * The endpoint's credential could not be resolved for planning. Carries only the endpoint alias,
+ * the reference and a value-free reason: never a secret value (ADR-0067).
+ */
+class PlanningCredentialUnavailable extends Error {
+  constructor(alias: string, ref: string, cause: SecretUnavailable) {
+    super(credentialReason(alias, ref, cause));
+    this.name = 'PlanningCredentialUnavailable';
+  }
+}
+
+/** What the founder can do about a credential the planner could not use. */
+function credentialReason(alias: string, ref: string, cause: SecretUnavailable): string {
+  const name = ref.slice(ref.indexOf(':') + 1);
+  const subject = `The model endpoint "${alias}" uses the credential ${ref}`;
+  const retry = 'then generate the plan again.';
+  if (!ref.startsWith('vault:'))
+    return `${subject}, which the platform worker cannot resolve. Set ${name} in the worker's environment or store the key as a company secret and point the endpoint at it, ${retry}`;
+  if (cause instanceof SecretStoreNotConfigured)
+    return `${subject}, but the secret store is not configured on this deployment (SECRET_STORE_MASTER_KEY_REF). Configure it, or point the endpoint at another credential, ${retry}`;
+  if (cause instanceof SecretRevoked)
+    return `${subject}, which was revoked. Set a new value for the company secret ${name}, or point the endpoint at another credential, ${retry}`;
+  if (/does not exist/.test(cause.message))
+    return `${subject}, which does not exist in this company. Add the company secret ${name}, or point the endpoint at another credential, ${retry}`;
+  return `${subject}, which could not be read (${cause.message}). Set a new value for the company secret ${name}, ${retry}`;
+}
+
+/**
+ * The adapter for one of the draft's routes. The endpoint's credential is resolved per use in
+ * the planning run's scope, never cached: the run-bound policy shows the worker only the secret
+ * named by an endpoint its recorded routes name, and only while the draft is generating
+ * (ADR-0047, ADR-0067).
+ */
 async function adapterFor(
   trx: Transaction<DB>,
   deps: Deps,
@@ -107,8 +142,22 @@ async function adapterFor(
         },
       }
     : null;
-  // The credential is resolved by the registry from this process (env: references only).
-  const adapter = deps.modelFor(route, { tenantId: env.tenantId, endpoint });
+  let credential: string | null = null;
+  if (e?.credential_ref)
+    try {
+      credential = await resolveInTx(
+        trx,
+        { db: deps.db, keyring: deps.secretKeyring ?? null, log: deps.log },
+        e.credential_ref,
+        env.tenantId,
+        d.company_id,
+      );
+    } catch (err) {
+      if (err instanceof SecretUnavailable)
+        throw new PlanningCredentialUnavailable(e.alias, e.credential_ref, err);
+      throw err;
+    }
+  const adapter = deps.modelFor(route, { tenantId: env.tenantId, endpoint, credential });
   return { adapter, pricing: endpoint?.pricing ?? adapter.pricing };
 }
 
@@ -175,14 +224,23 @@ export function createPlanningActivities(deps: Deps) {
       let measured = true;
       const deadline = Date.now() + d.limits.maxDurationSeconds * 1000;
       let lastError = 'no model route was tried';
+      // A credential the founder must fix; reported as is, not as an unreachable planner.
+      let credentialProblem: string | null = null;
       for (const route of d.model_routes) {
         let chosen;
         try {
           chosen = await withRunTx(db, env, (trx) => adapterFor(trx, deps, env, d, route));
         } catch (e) {
-          lastError = `model route ${route} is unavailable: ${(e as Error).message}`;
+          if (e instanceof PlanningCredentialUnavailable) {
+            credentialProblem = e.message;
+            lastError = `model route ${route} is unavailable: its credential could not be used`;
+          } else {
+            credentialProblem = null;
+            lastError = `model route ${route} is unavailable: ${(e as Error).message}`;
+          }
           continue;
         }
+        credentialProblem = null;
         const timeoutMs = deadline - Date.now();
         if (timeoutMs <= 0) {
           lastError = 'the planning run reached its time limit';
@@ -246,7 +304,10 @@ export function createPlanningActivities(deps: Deps) {
       }
       return finish(
         env,
-        { status: 'failed', reason: `The planner could not be reached: ${lastError}.` },
+        {
+          status: 'failed',
+          reason: credentialProblem ?? `The planner could not be reached: ${lastError}.`,
+        },
         usage,
         null,
         measured,

@@ -73,3 +73,28 @@ between AI employees waited for someone to come back and press Start.
   a later version can add them through the same method.
 - Dropping `FORCE` on `task_transitions` and `agent_runs` during the migration is limited to the
   migration transaction (as in 0016).
+
+## Amendment (2026-11-28): failed handoffs in the work queue
+
+A failed intent was visible only on its task page, so a dispatch refusal after the last dependency
+cleared left a ready task nobody was asked about. The work queue (ADR-0051) gains the kind
+`failed_handoff`; no schema change.
+
+- **Which intent.** Per task, the latest intent (by `created_at`) when it is `failed`. It stays
+  until any run of the task other than the intent's own (a dispatch refusal leaves that one
+  behind) is created after the intent was authorized, a newer intent replaces it (any state), or
+  the task is `accepted`/`cancelled`. The item shows the recorded `failure_reason` and links to the
+  task page anchor `#handoff` (`WorkQueueLink.anchor`), where the start and re-authorize actions
+  sit.
+- **Who is asked.** The intent's author, while they are an active member whose role has
+  `run.start` (actor `you`). Otherwise — they lost `run.start` or left — every member with
+  `run.start` (actor `member`). An author without `run.start` never sees it; auditors never do.
+- **Push (ADR-0058).** The planner handles `TaskRunIntentFailed`: while the intent is still the
+  task's latest and the task is open, it plans a delivery under the existing `failed_run` opt-in
+  (the push kind CHECK in migration 0045 is unchanged; `PushKind` in contracts stays the four
+  opt-in kinds, so `failed_handoff` cannot be requested). The episode is `run_intent:<intent id>`,
+  so a replayed event plans nothing new. At send time the sender looks the delivery up as a
+  `failed_handoff` item in the subscriber's own queue (`queueKindOf`), with the text "An
+  authorized run did not start in <company>." The notification opens the task page without the
+  anchor (notification paths carry no fragment).
+- Tests: `tests/integration/failed-handoff.api.test.ts`.

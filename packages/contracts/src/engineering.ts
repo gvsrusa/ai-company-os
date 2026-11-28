@@ -13,6 +13,7 @@ import { DisplayName, Timestamp, Uuid, Version } from './common.js';
 import { Environment, Repository } from './catalog.js';
 import { CommitSha } from './releases.js';
 import { AgentRun, Task } from './runtime.js';
+import { VersionComparison } from './reuse.js';
 import { DesignImplReview } from './design-system.js';
 
 /**
@@ -541,9 +542,20 @@ export const PullRequestImpactInterface = z
     consumers: z.array(ImpactConsumer),
     /** Consumers reached through other assets (count only; listed on a change simulation). */
     indirectConsumerCount: z.number().int().min(0),
+    /**
+     * The candidate compared with the latest version and every distinct version an active
+     * registered consumer pins (ADR-0066), latest first. `compatibility` above is the worst of
+     * these. Null on a check recorded before per-version results existed (it is stale).
+     */
+    versions: z.array(VersionComparison).nullable(),
   })
   .strict()
   .meta({ id: 'PullRequestImpactInterface' });
+
+/** A stored per-version result row of a check (`version_results`, migration 0052). */
+export const ImpactVersionResult = VersionComparison.extend({ interfaceId: Uuid })
+  .strict()
+  .meta({ id: 'ImpactVersionResult' });
 
 /** Why a recorded check no longer describes the pull request as it is now. */
 export const ImpactCheckStaleReason = z.enum([
@@ -555,6 +567,10 @@ export const ImpactCheckStaleReason = z.enum([
   'interfaces_changed',
   /** A registered consumer of a checked interface was added, retired or changed (ADR-0063). */
   'consumers_changed',
+  /** The versions consumers pin (or a pinned version's digest) changed since (ADR-0066). */
+  'versions_changed',
+  /** Recorded before per-version results: only the latest version was compared (ADR-0066). */
+  'versions_not_checked',
 ]);
 
 export const PullRequestImpactCheck = z
@@ -569,7 +585,10 @@ export const PullRequestImpactCheck = z
     /** The worst outcome (breaking > unknown > potentially_breaking > compatible); null with no interfaces. */
     compatibility: ImpactCompatibility.nullable(),
     interfaces: z.array(PullRequestImpactInterface),
-    /** Environments of registered consumers of interfaces whose outcome is not compatible. */
+    /**
+     * Environments of registered consumers pinned to a version whose outcome is not compatible
+     * (every consumer's, for an interface that could not be compared).
+     */
     environments: z.array(Environment),
     coverageNote: z.string(),
     requestedBy: Uuid,

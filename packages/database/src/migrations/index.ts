@@ -49,6 +49,10 @@ import * as m0047 from './0047_pull_request_impact_checks.js';
 import * as m0048 from './0048_plan_outcomes_and_launch.js';
 import * as m0049 from './0049_contract_evidence_for_merge.js';
 import * as m0050 from './0050_deployment_verifications.js';
+import * as m0051 from './0051_run_dispatches.js';
+import * as m0052 from './0052_impact_check_version_results.js';
+import * as m0053 from './0053_verification_link_withdrawals.js';
+import * as m0054 from './0054_planning_vault_credentials.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -102,4 +106,8 @@ export const migrations: Record<string, Migration> = {
   '0048_plan_outcomes_and_launch': m0048,
   '0049_contract_evidence_for_merge': m0049,
   '0050_deployment_verifications': m0050,
+  '0051_run_dispatches': m0051,
+  '0052_impact_check_version_results': m0052,
+  '0053_verification_link_withdrawals': m0053,
+  '0054_planning_vault_credentials': m0054,
 };

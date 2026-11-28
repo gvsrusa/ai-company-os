@@ -33,6 +33,7 @@ export const PUSH_EVENT_TYPES = new Set([
   'CapabilityRequestChanged',
   'TaskTransitioned',
   'AgentRunFinished',
+  'TaskRunIntentFailed',
 ]);
 
 const TASK_KIND: Partial<Record<string, PushKind>> = {
@@ -42,15 +43,52 @@ const TASK_KIND: Partial<Record<string, PushKind>> = {
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-function taskIdOf(payload: unknown): string | null {
+function uuidOf(payload: unknown, key: 'taskId' | 'intentId'): string | null {
   const id =
-    payload && typeof payload === 'object' ? (payload as { taskId?: unknown }).taskId : undefined;
+    payload && typeof payload === 'object' ? (payload as Record<string, unknown>)[key] : undefined;
   return typeof id === 'string' && UUID.test(id) ? id : null;
+}
+const taskIdOf = (payload: unknown) => uuidOf(payload, 'taskId');
+
+/**
+ * A failed run intent (ADR-0056) is a `failed_handoff` queue item, delivered under the
+ * `failed_run` opt-in (PushKind has no kind of its own). The intent is the episode, so a replayed
+ * event plans nothing new. Planned only while that intent is still the task's latest and the task
+ * is open; whether nothing has started since is the queue's call at send time.
+ */
+async function handoffCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> {
+  const intentId = uuidOf(ev.payload, 'intentId');
+  if (!intentId) return null;
+  const i = await trx
+    .selectFrom('task_run_intents as i')
+    .innerJoin('tasks as t', 't.id', 'i.task_id')
+    .select(['i.id', 'i.task_id', 'i.state', 't.company_id', 't.state as task_state'])
+    .where('i.id', '=', intentId)
+    .executeTakeFirst();
+  if (!i || i.state !== 'failed' || i.task_state === 'accepted' || i.task_state === 'cancelled')
+    return null;
+  const latest = await trx
+    .selectFrom('task_run_intents')
+    .select('id')
+    .where('task_id', '=', i.task_id)
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  if (latest?.id !== i.id) return null;
+  return {
+    kind: 'failed_run',
+    recordType: 'task',
+    recordId: i.task_id,
+    companyId: i.company_id,
+    episode: `run_intent:${i.id}`,
+  };
 }
 
 /** The queue item the event points at, as it stands now; null when nothing is actionable. */
 async function candidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> {
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return null;
+  if (ev.event_type === 'TaskRunIntentFailed') return handoffCandidate(trx, ev);
   if (ev.event_type === 'TaskTransitioned' || ev.event_type === 'AgentRunFinished') {
     const taskId = ev.aggregate_type === 'task' ? ev.aggregate_id : taskIdOf(ev.payload);
     if (!taskId) return null;

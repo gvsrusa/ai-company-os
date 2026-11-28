@@ -131,9 +131,16 @@ export default async function TaskRecord({
   const siblings = must(
     await api(TaskPage, `/v1/projects/${encodeURIComponent(d.task.projectId)}/tasks?limit=100`, t),
   ).items.filter((x) => x.id !== taskId && !d.dependsOn.some((dep) => dep.taskId === x.id));
-  // Accepted work is done and cancelled work is withdrawn; anything else still holds this task.
-  const waitingOn = d.dependsOn.filter((x) => x.state !== 'accepted' && x.state !== 'cancelled');
-  const reviewerIsOther = d.task.reviewerUserId !== null && d.task.reviewerUserId !== people.me.id;
+  // The API's effective blockers (ADR-0061): accepted or cancelled work no longer holds this task,
+  // nor does the provider task of a capability request whose delivery released it.
+  const waitingOn = d.dependsOn.filter((x) => d.blockingTaskIds.includes(x.taskId));
+  // Review authority as the API decides it (ADR-0061); the decision re-checks it.
+  const mayReview = d.reviewBasis !== null;
+  const whoReviews = d.task.reviewerUserId
+    ? `Only ${personLabel(d.task.reviewerUserId, people)}, the named reviewer, can accept or send back this work.`
+    : d.task.createdBy === people.me.id
+      ? 'You created this task, so another member who may review work accepts or sends it back.'
+      : 'A member who may review work and did not create this task accepts or sends it back.';
   const project = must(
     await api(Project, `/v1/projects/${encodeURIComponent(d.task.projectId)}`, t),
   );
@@ -204,6 +211,8 @@ export default async function TaskRecord({
       ).items
     : [];
   const moves = HUMAN_MOVES[d.task.state] ?? [];
+  // Review decisions only for someone who may make them; others see who can.
+  const offered = d.task.state === 'in_review' && !mayReview ? [] : moves;
   const here = `/t/${tenantId}/task/${taskId}`;
   // The decide panel takes a tone only when work cannot go on: a failed run, or nobody to run it.
   const failed = d.task.state === 'failed';
@@ -462,6 +471,7 @@ export default async function TaskRecord({
 
       {showIntent && (
         <section
+          id="handoff"
           aria-labelledby="intent-h"
           className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-lg border p-4"
         >
@@ -525,7 +535,7 @@ export default async function TaskRecord({
         </section>
       )}
       {intentFailedLater && intent && (
-        <p className="notice">
+        <p id="handoff" className="notice">
           The start authorized in advance for {intent.agentName} did not happen:{' '}
           {intent.failureReason}
         </p>
@@ -556,7 +566,7 @@ export default async function TaskRecord({
             </h2>
             <p className="m-0 text-muted-foreground">
               {d.task.state === 'in_review'
-                ? `An agent finished the work. It stays unverified until a person checks it against the acceptance criteria.${reviewerIsOther ? ' Only the assigned reviewer can accept it.' : ''}`
+                ? `An agent finished the work. It stays unverified until a person checks it against the acceptance criteria.${d.reviewBasis === 'sole_reviewer' ? ' Nobody else here may review work, so you review your own task.' : ''}`
                 : d.task.state === 'proposed'
                   ? 'Mark it ready once scope and criteria are agreed; an agent can work on it then.'
                   : d.task.state === 'ready' && live
@@ -580,6 +590,9 @@ export default async function TaskRecord({
                 </>
               )}
             </p>
+            {d.task.state === 'in_review' && !mayReview && (
+              <p className="mt-1 mb-0 text-muted-foreground">{whoReviews}</p>
+            )}
           </div>
           <div className="flex flex-wrap gap-2">
             {d.task.state === 'ready' &&
@@ -600,7 +613,7 @@ export default async function TaskRecord({
                   Add or resume an AI employee
                 </Link>
               ))}
-            {moves.map((m, i) =>
+            {offered.map((m, i) =>
               d.task.state === 'in_review' && m.to === 'ready' ? (
                 reworkForm
               ) : (
@@ -862,6 +875,13 @@ export default async function TaskRecord({
                         {x.title}
                       </Link>
                       <span className="block text-muted-foreground">“{x.reason}”</span>
+                      {!d.blockingTaskIds.includes(x.taskId) &&
+                        x.state !== 'accepted' &&
+                        x.state !== 'cancelled' && (
+                          <span className="block text-muted-foreground">
+                            No longer holds this task: its capability was delivered.
+                          </span>
+                        )}
                     </span>
                     {stateTag(x.state)}
                     {write && (

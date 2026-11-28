@@ -201,7 +201,14 @@ export class PlanningController {
         return { status: 200, body };
       },
     );
-    for (const run of committed) await this.runtime.dispatch(ctx.scope, run);
+    // Every committed run is handed off; one refusal does not leave the others to the
+    // dispatch reconciler (ADR-0065). The first refusal is reported, as a single start does.
+    let refusal: unknown = null;
+    for (const run of committed)
+      await this.runtime.dispatch(ctx.scope, run).catch((e: unknown) => {
+        refusal ??= e;
+      });
+    if (refusal) throw refusal;
     return send(res, result);
   }
 }

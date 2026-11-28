@@ -1,5 +1,9 @@
 import { Body, Controller, Get, HttpCode, Inject, Param, Post, Req } from '@nestjs/common';
-import { DeploymentCheckCreate, DeploymentVerificationLinkCreate } from '@aicos/contracts';
+import {
+  DeploymentCheckCreate,
+  DeploymentVerificationLinkCreate,
+  DeploymentVerificationLinkWithdraw,
+} from '@aicos/contracts';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
@@ -12,7 +16,7 @@ const scope = (req: AppRequest) => ({
 
 /**
  * Post-release verification of a deployment (ADR-0064). Reading needs catalog.read; linking a
- * signal or change record and recording a check need signal.write (auditors read only). Every
+ * signal or change record, withdrawing a link and recording a check need signal.write (auditors read only). Every
  * route runs under tenant RLS: another tenant's deployment is 404.
  */
 @Controller('v1/deployments/:deploymentId')
@@ -36,6 +40,24 @@ export class DeploymentVerificationController {
       { scope: scope(req), correlationId: req.correlationId },
       uuidParam('deploymentId', id),
       parse(DeploymentVerificationLinkCreate, raw),
+    );
+  }
+
+  /** Withdraws a wrong link (ADR-0068); it stays as history. 409 when already withdrawn. */
+  @Post('verification-links/:linkId/withdraw')
+  @HttpCode(201)
+  @RequireAction('signal.write')
+  withdraw(
+    @Req() req: AppRequest,
+    @Param('deploymentId') id: string,
+    @Param('linkId') linkId: string,
+    @Body() raw: unknown,
+  ) {
+    return this.verification.withdraw(
+      { scope: scope(req), correlationId: req.correlationId },
+      uuidParam('deploymentId', id),
+      uuidParam('linkId', linkId),
+      parse(DeploymentVerificationLinkWithdraw, raw),
     );
   }
 

@@ -1,11 +1,16 @@
 import { z } from 'zod';
 import { Timestamp, Uuid } from './common.js';
-import { WorkQueueKind } from './operations.js';
 
 /**
  * Browser push for actionable work (ADR-0058). A person opts one browser in, per tenant, for some
  * of the work-queue kinds. The lock-screen text is generic and the click target is an app path.
  */
+
+/**
+ * The kinds a browser can opt in to. Narrower than the work-queue kinds: a failed handoff
+ * (`failed_handoff`, ADR-0056) is delivered to those who opted in to `failed_run`.
+ */
+export const PushKind = z.enum(['approval', 'task_review', 'failed_run', 'blocked_task']);
 
 const B64URL = /^[A-Za-z0-9_-]+={0,2}$/;
 
@@ -49,7 +54,7 @@ export const PushSubscriptionCreate = z
       })
       .strict(),
     kinds: z
-      .array(WorkQueueKind)
+      .array(PushKind)
       .min(1)
       .max(4)
       .refine((k) => new Set(k).size === k.length, 'kinds must not repeat'),
@@ -63,7 +68,7 @@ export const PushSubscription = z
     id: Uuid,
     tenantId: Uuid,
     endpoint: z.string(),
-    kinds: z.array(WorkQueueKind),
+    kinds: z.array(PushKind),
     createdAt: Timestamp,
     updatedAt: Timestamp,
   })

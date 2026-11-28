@@ -238,7 +238,14 @@ export const DriftFindingResolve = z
 
 // ------------------------------------------------------------------ work queue (ADR-0051)
 /** Coarse kinds the queue filters by; approvals keep their own `approvalKind`. */
-export const WorkQueueKind = z.enum(['approval', 'task_review', 'failed_run', 'blocked_task']);
+export const WorkQueueKind = z.enum([
+  'approval',
+  'task_review',
+  'failed_run',
+  'blocked_task',
+  /** A run authorized in advance (ADR-0056) that did not start: the latest unresolved failure. */
+  'failed_handoff',
+]);
 /** Who may act on an item: the caller in person, or anyone holding at least this role. */
 export const WorkQueueActor = z.discriminatedUnion('type', [
   z.object({ type: z.literal('you') }).strict(),
@@ -256,6 +263,8 @@ export const WorkQueueLink = z
     ]),
     id: Uuid,
     tab: z.enum(['proposals', 'access']).nullable(),
+    /** A section of the record's page to land on (`handoff`: the task's start/authorize action). */
+    anchor: z.enum(['handoff']).nullable(),
   })
   .strict();
 /** One thing the caller can act on now, across every company of the tenant. */

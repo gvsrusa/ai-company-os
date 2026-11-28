@@ -13,10 +13,15 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { linkToDeploymentAction, recordCheckAction } from '@/app/release-actions';
+import {
+  linkToDeploymentAction,
+  recordCheckAction,
+  withdrawLinkAction,
+} from '@/app/release-actions';
 
 type Verification = z.infer<typeof DeploymentVerification>;
 type Summary = Verification['summary'];
+type Check = Verification['checks'][number];
 
 const H3 = 'm-0 border-b px-4 py-2 text-sm font-semibold';
 const ROW =
@@ -60,6 +65,9 @@ export function VerificationSection({
   const linkedChanges = new Set(
     v.links.flatMap((l) => (l.target.type === 'change_record' ? [l.target.id] : [])),
   );
+  // A withdrawn link stays as history only (ADR-0068): it offers no evidence and no candidates.
+  const active = v.links.filter((l) => !l.withdrawal);
+  const withdrawn = v.links.filter((l) => l.withdrawal);
   const linkOptions = [
     ...v.nearbySignals.items
       .filter((s) => !linkedSignals.has(s.id))
@@ -67,7 +75,7 @@ export function VerificationSection({
         value: `signal:${s.id}`,
         label: `Signal: ${s.title.slice(0, 80)} (${s.kind}, ${s.severity})`,
       })),
-    ...v.links.flatMap((l) =>
+    ...active.flatMap((l) =>
       l.target.type === 'signal'
         ? l.target.changeRecords
             .filter((c) => !linkedChanges.has(c.id))
@@ -78,7 +86,7 @@ export function VerificationSection({
         : [],
     ),
   ];
-  const evidenceOptions = v.links.flatMap(({ target: t }) =>
+  const evidenceOptions = active.flatMap(({ target: t }) =>
     t.type === 'change_record'
       ? t.evidenceIds.map((id, i) => ({
           value: id,
@@ -88,6 +96,79 @@ export function VerificationSection({
   );
   const correctable = v.checks.filter((c) => !c.correctedById);
   const row = `${label(d.environment)} ${d.revision.slice(0, 12)}`;
+  const linkTitle = (t: Verification['links'][number]['target']) =>
+    t.type === 'signal' ? t.title : t.summary;
+  /** The check form; with `corrects` it records a correction of that check. */
+  const checkForm = (id: string, corrects?: Check) => (
+    <ActionForm
+      id={id}
+      action={recordCheckAction.bind(null, tenantId, d.id)}
+      fields={[
+        {
+          kind: 'textarea',
+          name: 'checked',
+          label: 'What was checked',
+          help: 'For example: checkout error rate under 0.1% for 30 minutes.',
+          required: true,
+          maxLength: 2000,
+        },
+        {
+          kind: 'text',
+          name: 'observedAt',
+          label: 'Observed at (UTC)',
+          help: `YYYY-MM-DD HH:MM, not before ${d.finishedAt ? utcMinute(new Date(d.finishedAt)) : 'the finish'} when the deployment finished.`,
+          required: true,
+          defaultValue: utcMinute(new Date()),
+        },
+        {
+          kind: 'select',
+          name: 'outcome',
+          label: 'Outcome',
+          options: [
+            { value: 'verified', label: 'Verified: it works as intended' },
+            { value: 'failed', label: 'Failed: it does not' },
+          ],
+        },
+        ...(evidenceOptions.length
+          ? [
+              {
+                kind: 'checkboxes' as const,
+                name: 'evidenceIds',
+                label: 'Evidence of linked change records',
+                options: evidenceOptions,
+              },
+            ]
+          : []),
+        {
+          kind: 'textarea',
+          name: 'evidenceUrls',
+          label: 'Evidence links',
+          help: 'Optional. One http(s) link per line (dashboards, logs), up to 10.',
+          maxLength: 5100,
+        },
+        ...(corrects
+          ? [{ kind: 'hidden' as const, name: 'correctsId', value: corrects.id }]
+          : correctable.length
+            ? [
+                {
+                  kind: 'select' as const,
+                  name: 'correctsId',
+                  label: 'Corrects',
+                  options: [
+                    { value: '', label: 'Nothing: a new check' },
+                    ...correctable.map((c) => ({
+                      value: c.id,
+                      label: `The ${c.outcome} check observed ${utcMinute(new Date(c.observedAt))} UTC`,
+                    })),
+                  ],
+                },
+              ]
+            : []),
+      ]}
+      submit={corrects ? 'Record correction' : 'Record check'}
+      pending="Recording…"
+    />
+  );
 
   return (
     <Section
@@ -106,72 +187,7 @@ export function VerificationSection({
             title="Record a post-release check"
             description={`What you observed after the deployment to ${row} went live. A check is never edited: to fix one, record a correction.`}
           >
-            <ActionForm
-              id="record-check"
-              action={recordCheckAction.bind(null, tenantId, d.id)}
-              fields={[
-                {
-                  kind: 'textarea',
-                  name: 'checked',
-                  label: 'What was checked',
-                  help: 'For example: checkout error rate under 0.1% for 30 minutes.',
-                  required: true,
-                  maxLength: 2000,
-                },
-                {
-                  kind: 'text',
-                  name: 'observedAt',
-                  label: 'Observed at (UTC)',
-                  help: `YYYY-MM-DD HH:MM, not before ${d.finishedAt ? utcMinute(new Date(d.finishedAt)) : 'the finish'} when the deployment finished.`,
-                  required: true,
-                  defaultValue: utcMinute(new Date()),
-                },
-                {
-                  kind: 'select',
-                  name: 'outcome',
-                  label: 'Outcome',
-                  options: [
-                    { value: 'verified', label: 'Verified: it works as intended' },
-                    { value: 'failed', label: 'Failed: it does not' },
-                  ],
-                },
-                ...(evidenceOptions.length
-                  ? [
-                      {
-                        kind: 'checkboxes' as const,
-                        name: 'evidenceIds',
-                        label: 'Evidence of linked change records',
-                        options: evidenceOptions,
-                      },
-                    ]
-                  : []),
-                {
-                  kind: 'textarea',
-                  name: 'evidenceUrls',
-                  label: 'Evidence links',
-                  help: 'Optional. One http(s) link per line (dashboards, logs), up to 10.',
-                  maxLength: 5100,
-                },
-                ...(correctable.length
-                  ? [
-                      {
-                        kind: 'select' as const,
-                        name: 'correctsId',
-                        label: 'Corrects',
-                        options: [
-                          { value: '', label: 'Nothing: a new check' },
-                          ...correctable.map((c) => ({
-                            value: c.id,
-                            label: `The ${c.outcome} check observed ${utcMinute(new Date(c.observedAt))} UTC`,
-                          })),
-                        ],
-                      },
-                    ]
-                  : []),
-              ]}
-              submit="Record check"
-              pending="Recording…"
-            />
+            {checkForm('record-check')}
           </FormOverlay>
         )
       }
@@ -189,10 +205,10 @@ export function VerificationSection({
       </div>
 
       <h3 className={`${H3} border-t`}>What this deployment is meant to fix</h3>
-      {v.links.length === 0 ? (
+      {active.length === 0 ? (
         <p className="m-0 px-4 py-3 text-muted-foreground">
-          Nothing is linked. Link the incident this deployment is meant to fix, or its change
-          record.
+          {withdrawn.length ? 'Nothing is linked now.' : 'Nothing is linked.'} Link the incident
+          this deployment is meant to fix, or its change record.
         </p>
       ) : (
         <Table>
@@ -204,7 +220,7 @@ export function VerificationSection({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {v.links.map((l) => {
+            {active.map((l) => {
               const t = l.target;
               return (
                 <TableRow key={l.id} className={ROW}>
@@ -232,13 +248,76 @@ export function VerificationSection({
                     <span className="tabular-nums">{when(l.createdAt)}</span>
                   </TableCell>
                   <TableCell className="pr-4 whitespace-normal max-sm:h-auto">
-                    <StatusBadge status={t.status} />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusBadge status={t.status} />
+                      {write && (
+                        <FormOverlay
+                          trigger={
+                            <>
+                              Withdraw link
+                              <span className="sr-only">: {linkTitle(t).slice(0, 80)}</span>
+                            </>
+                          }
+                          variant="ghost"
+                          size="sm"
+                          title="Withdraw this link"
+                          description="Withdraw it when this deployment was not meant to fix the record. The link stays in history as withdrawn; checks that cited its evidence are flagged for correction."
+                        >
+                          <ActionForm
+                            id={`withdraw-${l.id}`}
+                            action={withdrawLinkAction.bind(null, tenantId, d.id, l.id)}
+                            fields={[
+                              {
+                                kind: 'textarea',
+                                name: 'reason',
+                                label: 'Why is the link wrong?',
+                                help: 'Recorded with your name. For example: the fix shipped in the next release.',
+                                required: true,
+                                maxLength: 2000,
+                              },
+                            ]}
+                            confirm={{
+                              title: 'Withdraw this link?',
+                              description:
+                                'A withdrawal cannot be undone, and the record cannot be linked to this deployment again.',
+                              action: 'Withdraw link',
+                            }}
+                            destructive
+                            submit="Withdraw link"
+                            pending="Withdrawing…"
+                          />
+                        </FormOverlay>
+                      )}
+                    </div>
                   </TableCell>
                 </TableRow>
               );
             })}
           </TableBody>
         </Table>
+      )}
+      {withdrawn.length > 0 && (
+        <div className="border-t px-4 py-3">
+          <h4 className="m-0 text-[13px] font-semibold">Withdrawn links</h4>
+          <ul className="m-0 grid list-none gap-1 p-0 pt-1">
+            {withdrawn.map((l) => {
+              const w = l.withdrawal;
+              if (!w) return null;
+              return (
+                <li key={l.id} className="text-muted-foreground">
+                  {l.target.type === 'signal' ? (
+                    <Link href={`/t/${tenantId}/s/${l.target.id}`}>{l.target.title}</Link>
+                  ) : (
+                    <Link href={`/t/${tenantId}/task/${l.target.taskId}`}>{l.target.summary}</Link>
+                  )}{' '}
+                  {l.target.type === 'signal' ? 'signal' : 'change record'}, withdrawn{' '}
+                  <span className="tabular-nums">{when(w.withdrawnAt)}</span>:{' '}
+                  <span className="break-words">{w.reason}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       )}
       {write && (
         <div className="border-t px-4 py-3">
@@ -300,6 +379,33 @@ export function VerificationSection({
                   </span>
                   {c.correctsId && (
                     <span className="block text-muted-foreground">Corrects an earlier check.</span>
+                  )}
+                  {c.reliesOnWithdrawnLinkIds.length > 0 && (
+                    <span className="mt-1 flex flex-wrap items-center gap-2">
+                      <StatusBadge
+                        status={c.correctedById ? 'none' : 'pending'}
+                        text="Relied on a withdrawn link"
+                      />
+                      {write && live && !c.correctedById && (
+                        <FormOverlay
+                          trigger={
+                            <>
+                              Record a correction
+                              <span className="sr-only">
+                                {' '}
+                                of the check observed {when(c.observedAt)}
+                              </span>
+                            </>
+                          }
+                          variant="link"
+                          size="sm"
+                          title="Correct this check"
+                          description="It cited evidence of a change record whose link to this deployment was withdrawn. Record what you now observe; the check itself stays as history."
+                        >
+                          {checkForm(`correct-${c.id}`, c)}
+                        </FormOverlay>
+                      )}
+                    </span>
                   )}
                   {(c.evidenceUrls.length > 0 || c.evidenceIds.length > 0) && (
                     <ul className="m-0 list-none p-0 text-[13px]">

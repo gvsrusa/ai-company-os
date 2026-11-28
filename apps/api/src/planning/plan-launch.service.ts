@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { sql, type Kysely, type Transaction } from 'kysely';
+import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import {
   RUN_INTENT_MAX_DAYS,
@@ -15,6 +15,7 @@ import {
   isUniqueViolation,
   withTenantTx,
   type DB as Schema,
+  type TasksTable,
   type TenantScope,
 } from '@aicos/database';
 import { DB } from '../tokens.js';
@@ -332,106 +333,38 @@ export class PlanLaunchService {
     };
   }
 
+  /**
+   * One item, under the caller's savepoint, through the same transaction-taking runtime steps a
+   * person's own actions use (ADR-0065 §3): attach the repository (RuntimeService
+   * .attachTaskContextTx: before the first run, of the task's project, under the task lock),
+   * then either mark the task ready (markReadyTx) and start its run (createRun), or authorize
+   * one run in advance (putRunIntentTx), never replacing an authorization the task already has.
+   * Each step records its usual audit and outbox events.
+   */
   private async launchOne(
     trx: Trx,
     ctx: Ctx,
     d: { id: string; company_id: string },
     item: Item,
-    task: {
-      id: string;
-      state: string;
-      version: number;
-      repository_id: string | null;
-      project_id: string;
-      title: string;
-    },
+    locked: Selectable<TasksTable>,
     started: In<typeof AgentRun>[],
   ): Promise<Outcome> {
-    const audit = (
-      action: string,
-      metadata: Record<string, unknown>,
-      event: string,
-      payload: Record<string, unknown>,
-    ) =>
-      recordChange(trx, {
-        tenantId: ctx.scope.tenantId,
-        actorId: ctx.scope.userId,
-        correlationId: ctx.correlationId,
-        action,
-        resourceType: 'task',
-        resourceId: task.id,
-        metadata,
-        event: { type: event, version: 1, payload },
-      });
-    let version = task.version;
-    if (item.repositoryId && item.repositoryId !== task.repository_id) {
-      // Same rules as attaching on the task page: a repository of the task's project, before
-      // the first run.
-      const repo = await trx
-        .selectFrom('repositories as r')
-        .innerJoin('applications as a', 'a.id', 'r.application_id')
-        .select('r.id')
-        .where('r.id', '=', item.repositoryId)
-        .where('a.owning_project_id', '=', task.project_id)
-        .executeTakeFirst();
-      if (!repo)
-        throw new DomainError('not_found', 'The repository was not found in this task’s project.');
-      if (
-        await trx
-          .selectFrom('agent_runs')
-          .select('id')
-          .where('task_id', '=', task.id)
-          .limit(1)
-          .executeTakeFirst()
-      )
-        throw new DomainError('conflict', 'This task has already run, so its repository is fixed.');
-      const row = await trx
-        .updateTable('tasks')
-        .set({ repository_id: item.repositoryId })
-        .where('id', '=', task.id)
-        .returning(['version'])
-        .executeTakeFirstOrThrow();
-      await audit(
-        'task.updated',
-        {
-          changed: ['repositoryId'],
-          repositoryId: item.repositoryId,
-          fromVersion: version,
-          toVersion: row.version,
-          draftId: d.id,
-        },
-        'TaskUpdated',
-        { taskId: task.id, version: row.version },
+    let task = locked;
+    if (item.repositoryId && item.repositoryId !== task.repository_id)
+      task = await this.runtime.attachTaskContextTx(
+        trx,
+        ctx,
+        task,
+        { repositoryId: item.repositoryId },
+        { draftId: d.id },
       );
-      version = row.version;
-    }
     const waits = await firstOpenDependency(trx, task.id);
-    if (!waits) {
-      if (task.state === 'proposed') {
-        await trx
-          .updateTable('tasks')
-          .set({ state: 'ready' })
-          .where('id', '=', task.id)
-          .where('version', '=', version)
-          .executeTakeFirstOrThrow();
-        await trx
-          .insertInto('task_transitions')
-          .values({
-            tenant_id: ctx.scope.tenantId,
-            company_id: d.company_id,
-            task_id: task.id,
-            from_state: 'proposed',
-            to_state: 'ready',
-            actor_type: 'human',
-            actor_id: ctx.scope.userId,
-            reason: `ready: execution authorized from plan draft ${d.id}`,
-            run_id: null,
-            correlation_id: ctx.correlationId,
-          })
-          .execute();
-      }
-      const run = await this.runtime.createRun(trx, ctx, task.id, item.agentId);
-      await trx
+    const record = (
+      outcome: 'started' | 'authorized',
+      runId: string | null,
+      intentId: string | null,
+    ) =>
+      trx
         .insertInto('plan_draft_launches')
         .values({
           tenant_id: ctx.scope.tenantId,
@@ -441,72 +374,38 @@ export class PlanLaunchService {
           task_version: item.expectedVersion,
           agent_id: item.agentId,
           repository_id: item.repositoryId ?? null,
-          outcome: 'started',
-          run_id: run.id,
-          intent_id: null,
+          outcome,
+          run_id: runId,
+          intent_id: intentId,
           created_by: ctx.scope.userId,
         })
         .execute();
+    if (!waits) {
+      if (task.state === 'proposed')
+        task = await this.runtime.markReadyTx(
+          trx,
+          ctx,
+          task,
+          `ready: execution authorized from plan draft ${d.id}`,
+          { meta: { draftId: d.id } },
+        );
+      const run = await this.runtime.createRun(trx, ctx, task.id, item.agentId);
+      await record('started', run.id, null);
       started.push(run);
       return { taskId: task.id, outcome: 'started', runId: run.id, intentId: null, reasons: [] };
     }
     // It waits for other work: authorize one run in advance (ADR-0056), bound to this version.
-    const now = Date.now();
-    const max = now + RUN_INTENT_MAX_DAYS * 86_400_000;
-    const expiresAt = item.expiresAt ? new Date(item.expiresAt) : new Date(max);
-    if (expiresAt.getTime() <= now + 60_000 || expiresAt.getTime() > max)
-      throw new DomainError(
-        'validation_failed',
-        `The authorization must expire between one minute and ${RUN_INTENT_MAX_DAYS} days from now.`,
-      );
-    const agent = await trx
-      .selectFrom('agents')
-      .select(['id', 'name'])
-      .where('id', '=', item.agentId)
-      .where('company_id', '=', d.company_id)
-      .executeTakeFirst();
-    if (!agent) throw new DomainError('not_found', 'The agent was not found in this company.');
-    const intent = await trx
-      .insertInto('task_run_intents')
-      .values({
-        tenant_id: ctx.scope.tenantId,
-        company_id: d.company_id,
-        task_id: task.id,
-        agent_id: agent.id,
-        task_version: version,
-        expires_at: expiresAt,
-        created_by: ctx.scope.userId,
-      })
-      .returning('id')
-      .executeTakeFirstOrThrow();
-    await audit(
-      'task.run_intent.authorized',
-      {
-        intentId: intent.id,
-        agentId: agent.id,
-        taskVersion: version,
-        expiresAt: iso(expiresAt),
-        draftId: d.id,
-      },
-      'TaskRunIntentAuthorized',
-      { taskId: task.id, intentId: intent.id, agentId: agent.id },
+    const expiresAt = item.expiresAt
+      ? new Date(item.expiresAt)
+      : new Date(Date.now() + RUN_INTENT_MAX_DAYS * 86_400_000 - 60_000);
+    const intent = await this.runtime.putRunIntentTx(
+      trx,
+      ctx,
+      task,
+      { agentId: item.agentId, expiresAt },
+      { replace: false, meta: { draftId: d.id } },
     );
-    await trx
-      .insertInto('plan_draft_launches')
-      .values({
-        tenant_id: ctx.scope.tenantId,
-        company_id: d.company_id,
-        draft_id: d.id,
-        task_id: task.id,
-        task_version: item.expectedVersion,
-        agent_id: agent.id,
-        repository_id: item.repositoryId ?? null,
-        outcome: 'authorized',
-        run_id: null,
-        intent_id: intent.id,
-        created_by: ctx.scope.userId,
-      })
-      .execute();
+    await record('authorized', null, intent.id);
     return {
       taskId: task.id,
       outcome: 'authorized',

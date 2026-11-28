@@ -55,6 +55,10 @@
 | [0062](0062-planning-spend-stranded-plans-and-plan-launch.md) | Planning spend in monthly usage; leased reconciler fails stranded plan drafts; launch an applied plan in one pass | Accepted (amends 0059, 0051 §7) |
 | [0063](0063-contract-evidence-for-protected-merge.md) | Opt-in per-repository contract evidence for merge: approval binds a fresh impact check; exceptions audited, owner/admin | Accepted |
 | [0064](0064-post-release-deployment-verification.md) | Post-release verification: link signals/changes to the exact deployment; immutable checks; unknown without an observation | Accepted |
+| [0065](0065-durable-run-dispatch-and-shared-start-rules.md) | Durable run dispatch with a leased reconciler; plan launch shares the runtime's start steps; review basis and effective blockers on TaskDetail | Accepted |
+| [0066](0066-impact-checks-against-pinned-versions.md) | Impact checks compare the candidate with the latest and every consumer-pinned version (bounded); per-version results bound into merge evidence | Accepted (amends 0060, 0063) |
+| [0067](0067-planning-runs-use-stored-model-credentials.md) | Planning runs resolve vault: model credentials; run-bound read of only the routed endpoint's secret while generating | Accepted |
+| [0068](0068-withdrawing-a-deployment-verification-link.md) | Append-only withdrawal of a verification link; flagged checks stop deciding status; signal environment on the web form | Accepted |
 
 Numbers 0007–0012 and 0015 (adapters, object store, graph, product communication, sandboxes,
 Paperclip spike, capability requests) are proposals recorded only in SAD §21. No separate file

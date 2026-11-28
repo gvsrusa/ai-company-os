@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import { PullRequestImpactCheckLatest } from '@aicos/contracts';
 import { when } from '@/components/chrome';
 import { Mono, StatusBadge } from '@/components/bits';
@@ -12,15 +13,14 @@ import {
 } from '@/components/ui/table';
 import { runImpactCheckAction } from '@/app/pr-impact-actions';
 import { MergeEvidence } from '@/components/contract-evidence';
+import {
+  OUTCOME,
+  pinnedText,
+  VersionDetail,
+  VersionLabel,
+  VersionOutcome,
+} from '@/components/impact-versions';
 import { api } from '@/server/api';
-
-/** Outcome words, and the badge tone that carries them (outcome colour only). */
-const OUTCOME = {
-  compatible: { status: 'succeeded', text: 'Compatible' },
-  potentially_breaking: { status: 'pending', text: 'Potentially breaking' },
-  breaking: { status: 'failed', text: 'Breaking' },
-  unknown: { status: 'pending', text: 'Unknown' },
-} as const;
 
 const REASON: Record<string, string> = {
   missing: 'No spec file at this path in the head (moved or deleted).',
@@ -36,6 +36,9 @@ const STALE: Record<string, string> = {
   baseline_changed: 'a newer contract version was published',
   interfaces_changed: 'interfaces with a source in this repository changed',
   consumers_changed: 'registered consumers changed',
+  versions_changed: 'the versions consumers pin changed',
+  versions_not_checked:
+    'checks began comparing every pinned version (this one compared only the latest)',
 };
 
 /**
@@ -119,66 +122,109 @@ export async function PullRequestImpact({
               </TableHeader>
               <TableBody>
                 {c.interfaces.map((i) => (
-                  <TableRow
-                    key={i.interfaceId}
-                    className="max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-y-1 max-sm:py-2 max-sm:[&>td]:border-0"
-                  >
-                    <TableCell className="pl-0 whitespace-normal max-sm:h-auto">
-                      <span className="font-semibold">{i.interfaceName}</span>
-                      <span className="block text-muted-foreground">
-                        <Mono>{i.sourcePath}</Mono>
-                        {i.baselineSemanticVersion ? ` vs ${i.baselineSemanticVersion}` : ''}
-                      </span>
-                      {/* Narrow screens: consumers ride under the interface. */}
-                      <span className="block text-muted-foreground sm:hidden">
-                        {i.consumers.length
-                          ? i.consumers
-                              .map((x) => `${x.consumerName} (${x.environment})`)
-                              .join(', ')
-                          : 'No registered consumers'}
-                      </span>
-                    </TableCell>
-                    <TableCell className="whitespace-normal max-sm:h-auto">
-                      <StatusBadge
-                        status={OUTCOME[i.compatibility].status}
-                        text={OUTCOME[i.compatibility].text}
-                      />
-                      {i.reason && (
-                        <span className="mt-1 block text-muted-foreground">{REASON[i.reason]}</span>
-                      )}
-                      {!i.reason && i.findings.length > 0 && (
-                        <ul className="m-0 mt-1 list-disc pl-5 text-muted-foreground">
-                          {i.findings.slice(0, 5).map((f, n) => (
-                            <li key={n}>
-                              <Mono>{f.location}</Mono>: {f.message}
-                            </li>
-                          ))}
-                          {i.findings.length > 5 && <li>{i.findings.length - 5} more</li>}
-                        </ul>
-                      )}
-                    </TableCell>
-                    <TableCell className="hidden whitespace-normal sm:table-cell">
-                      {i.consumers.length ? (
-                        <ul className="m-0 list-none p-0">
-                          {i.consumers.map((x) => (
-                            <li key={`${x.consumerApplicationId}-${x.environment}`}>
-                              {x.consumerName}{' '}
+                  <Fragment key={i.interfaceId}>
+                    <TableRow className="max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-y-1 max-sm:py-2 max-sm:[&>td]:border-0">
+                      <TableCell className="pl-0 whitespace-normal max-sm:h-auto">
+                        <span className="font-semibold">{i.interfaceName}</span>
+                        <span className="block text-muted-foreground">
+                          <Mono>{i.sourcePath}</Mono>
+                          {i.versions && i.versions.length > 0
+                            ? ` vs ${i.versions.length} version${i.versions.length > 1 ? 's' : ''}`
+                            : i.baselineSemanticVersion
+                              ? ` vs ${i.baselineSemanticVersion}`
+                              : ''}
+                        </span>
+                        {/* Narrow screens: consumers ride under the interface. */}
+                        <span className="block text-muted-foreground sm:hidden">
+                          {i.versions
+                            ? `${i.consumers.length} registered consumer${i.consumers.length === 1 ? '' : 's'}`
+                            : i.consumers.length
+                              ? i.consumers
+                                  .map((x) => `${x.consumerName} (${x.environment})`)
+                                  .join(', ')
+                              : 'No registered consumers'}
+                        </span>
+                      </TableCell>
+                      <TableCell className="whitespace-normal max-sm:h-auto">
+                        <StatusBadge
+                          status={OUTCOME[i.compatibility].status}
+                          text={OUTCOME[i.compatibility].text}
+                        />
+                        {i.reason && (
+                          <span className="mt-1 block text-muted-foreground">
+                            {REASON[i.reason]}
+                          </span>
+                        )}
+                        {/* With per-version rows, findings are listed on each version. */}
+                        {!i.reason && !i.versions && i.findings.length > 0 && (
+                          <ul className="m-0 mt-1 list-disc pl-5 text-muted-foreground">
+                            {i.findings.slice(0, 5).map((f, n) => (
+                              <li key={n}>
+                                <Mono>{f.location}</Mono>: {f.message}
+                              </li>
+                            ))}
+                            {i.findings.length > 5 && <li>{i.findings.length - 5} more</li>}
+                          </ul>
+                        )}
+                      </TableCell>
+                      <TableCell className="hidden whitespace-normal sm:table-cell">
+                        {i.versions && i.consumers.length ? (
+                          <span>
+                            {i.consumers.length} registered consumer
+                            {i.consumers.length > 1 ? 's' : ''}
+                            {i.indirectConsumerCount > 0 && (
                               <span className="text-muted-foreground">
-                                ({x.environment}, on {x.semanticVersion})
+                                {' '}
+                                and {i.indirectConsumerCount} reached through other assets
                               </span>
-                            </li>
-                          ))}
-                          {i.indirectConsumerCount > 0 && (
-                            <li className="text-muted-foreground">
-                              and {i.indirectConsumerCount} reached through other assets
-                            </li>
-                          )}
-                        </ul>
-                      ) : (
-                        <span className="text-muted-foreground">None registered</span>
-                      )}
-                    </TableCell>
-                  </TableRow>
+                            )}
+                          </span>
+                        ) : i.consumers.length ? (
+                          <ul className="m-0 list-none p-0">
+                            {i.consumers.map((x) => (
+                              <li key={`${x.consumerApplicationId}-${x.environment}`}>
+                                {x.consumerName}{' '}
+                                <span className="text-muted-foreground">
+                                  ({x.environment}, on {x.semanticVersion})
+                                </span>
+                              </li>
+                            ))}
+                            {i.indirectConsumerCount > 0 && (
+                              <li className="text-muted-foreground">
+                                and {i.indirectConsumerCount} reached through other assets
+                              </li>
+                            )}
+                          </ul>
+                        ) : (
+                          <span className="text-muted-foreground">None registered</span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                    {/* One row per version compared (ADR-0066): latest, then pinned versions. */}
+                    {(i.versions ?? []).map((v) => (
+                      <TableRow
+                        key={`${i.interfaceId}-${v.versionId}`}
+                        className="max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-y-1 max-sm:py-2 max-sm:[&>td]:border-0"
+                      >
+                        <TableCell className="pl-4 whitespace-normal max-sm:h-auto">
+                          <span className="sr-only">{i.interfaceName} </span>
+                          <VersionLabel v={v} />
+                          <span className="block text-muted-foreground sm:hidden">
+                            {pinnedText(v)}
+                          </span>
+                          <VersionDetail v={v} className="sm:hidden" />
+                        </TableCell>
+                        <TableCell className="whitespace-normal max-sm:h-auto">
+                          <VersionOutcome v={v} />
+                        </TableCell>
+                        <TableCell className="hidden whitespace-normal sm:table-cell">
+                          <span className={v.consumers.length ? '' : 'text-muted-foreground'}>
+                            {pinnedText(v)}
+                          </span>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </Fragment>
                 ))}
               </TableBody>
             </Table>

@@ -378,6 +378,14 @@ export const TaskLink = z
   .strict()
   .meta({ id: 'TaskLink' });
 /**
+ * Why a person may accept or send back a task in review (ADR-0061 §1): the named reviewer; any
+ * member who may review and did not create it (no reviewer named); or its creator while nobody
+ * else could.
+ */
+export const ReviewBasis = z
+  .enum(['named_reviewer', 'reviewer', 'sole_reviewer'])
+  .meta({ id: 'ReviewBasis' });
+/**
  * Outcome (WORK-002), derived from the last transition and recorded evidence. `accepted` is
  * a human decision; evidenceCount says how much recorded evidence backs it.
  */
@@ -442,6 +450,17 @@ export const TaskDetail = z
     dependsOn: z.array(TaskLink),
     /** Tasks waiting for this one. */
     blocks: z.array(TaskLink),
+    /**
+     * The `dependsOn` tasks that still hold this one back (ORG-003; ADR-0061 §2): neither
+     * accepted nor cancelled, and not the provider task of a capability request whose delivery
+     * released this task. The ready transition, run starts and run intents use the same rule.
+     */
+    blockingTaskIds: z.array(Uuid),
+    /**
+     * The caller's basis for accepting or sending back this task while it is in review
+     * (ADR-0061 §1), or null when they may not. Evaluated now; the decision re-checks it.
+     */
+    reviewBasis: ReviewBasis.nullable(),
     outcome: TaskOutcome,
   })
   .strict()

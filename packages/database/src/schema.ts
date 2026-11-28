@@ -1426,12 +1426,14 @@ export interface DB {
   plan_drafts: PlanDraftsTable;
   plan_draft_tasks: PlanDraftTasksTable;
   plan_draft_launches: PlanDraftLaunchesTable;
+  run_dispatches: RunDispatchesTable;
   pull_request_impact_checks: PullRequestImpactChecksTable;
   repository_merge_policies: RepositoryMergePoliciesTable;
   contract_evidence_exceptions: ContractEvidenceExceptionsTable;
   deployment_verification_links: DeploymentVerificationLinksTable;
   deployment_verifications: DeploymentVerificationsTable;
   deployment_verification_evidence: DeploymentVerificationEvidenceTable;
+  deployment_verification_link_withdrawals: DeploymentVerificationLinkWithdrawalsTable;
   reconciliation_runs: ReconciliationRunsTable;
   drift_findings: DriftFindingsTable;
   builds: BuildsTable;
@@ -1809,6 +1811,8 @@ export interface PullRequestImpactChecksTable {
   results: ColumnType<unknown[], string, never>;
   environments: ColumnType<Env[], Env[], never>;
   coverage_note: string;
+  /** Per-version results (ADR-0066); NULL on checks recorded before migration 0052. */
+  version_results: ColumnType<unknown[] | null, string | null, never>;
   requested_by: string;
   created_at: CreatedAt;
 }
@@ -1973,6 +1977,17 @@ export interface DeploymentVerificationLinksTable {
   created_at: CreatedAt;
 }
 
+/** The immutable withdrawal of a verification link: who, when and why (ADR-0068). */
+export interface DeploymentVerificationLinkWithdrawalsTable {
+  tenant_id: string;
+  company_id: string;
+  deployment_id: string;
+  link_id: string;
+  reason: string;
+  withdrawn_by: string;
+  created_at: CreatedAt;
+}
+
 /** One immutable post-release check of a deployment (ADR-0064); corrections are new rows. */
 export interface DeploymentVerificationsTable {
   id: Generated<string>;
@@ -1995,4 +2010,23 @@ export interface DeploymentVerificationEvidenceTable {
   verification_id: string;
   evidence_id: string;
   created_at: CreatedAt;
+}
+/** The hand-off of one run to its workflow `agent-run-<id>` (0051, ADR-0065). */
+export interface RunDispatchesTable {
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  run_id: string;
+  workflow_id: string;
+  intent_id: string | null;
+  cause: ColumnType<Record<string, string>, string | undefined, never>;
+  state: Generated<'pending' | 'started' | 'refused'>;
+  attempts: Generated<number>;
+  last_error: string | null;
+  due_at: Generated<Date>;
+  claim_token: ColumnType<string | null, never, never>;
+  claimed_until: ColumnType<Date | null, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  settled_at: Date | null;
 }

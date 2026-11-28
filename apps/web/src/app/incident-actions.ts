@@ -34,6 +34,7 @@ export async function reportSignalAction(
     title: text(fd, 'title'),
     details: text(fd, 'details'),
     applicationId: text(fd, 'applicationId'),
+    environment: text(fd, 'environment'),
   };
   const r = await api(SignalIntake, `/v1/companies/${enc(companyId)}/signals`, {
     method: 'POST',
@@ -43,6 +44,8 @@ export async function reportSignalAction(
       title: values.title,
       details: values.details,
       ...(values.applicationId ? { applicationId: values.applicationId } : {}),
+      // Empty means "not reported" (omitted), never "any environment" (ADR-0064).
+      ...(values.environment ? { environment: values.environment } : {}),
     },
     tenantId,
     idempotencyKey: text(fd, 'idempotencyKey'),

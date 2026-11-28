@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { pino } from 'pino';
+import { pino, type Logger } from 'pino';
 import { createDb } from '@aicos/database';
 import type {
   ChatMessage,
@@ -67,6 +67,8 @@ export async function startTestWorker(
     loopbackIntegrations?: boolean;
     secretKeyring?: MasterKeyring | null;
     poolPickupSeconds?: number;
+    /** Where the worker logs; silent by default. */
+    log?: Logger;
   } = {},
 ): Promise<TestWorker> {
   const wdb = createDb(pgUrl('aicos_worker', db.name), { max: 4 });
@@ -78,7 +80,7 @@ export async function startTestWorker(
       db: wdb,
       envelopeKey: TEST_ENVELOPE_KEY,
       modelFor,
-      log: pino({ level: 'silent' }),
+      log: opts.log ?? pino({ level: 'silent' }),
       loopbackIntegrations: opts.loopbackIntegrations ?? true,
       secretKeyring: opts.secretKeyring ?? null,
       ...(opts.poolPickupSeconds ? { poolPickupSeconds: opts.poolPickupSeconds } : {}),

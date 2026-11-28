@@ -6,6 +6,7 @@ import type {
   DeploymentVerification,
   DeploymentVerificationLink,
   DeploymentVerificationLinkCreate,
+  DeploymentVerificationLinkWithdraw,
   DeploymentVerificationSummary,
 } from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
@@ -26,12 +27,19 @@ type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
 type CheckRow = Selectable<DeploymentVerificationsTable>;
 type Summary = In<typeof DeploymentVerificationSummary>;
+/** Check id → the withdrawn links whose change record's evidence it cites (ADR-0068). */
+type Flags = Map<string, string[]>;
 
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 const outOfScope = (detail: string, path: string) =>
   new DomainError('verification_out_of_scope', detail, { errors: [{ path, message: detail }] });
 const invalid = (detail: string, path: string) =>
   new DomainError('validation_failed', detail, { errors: [{ path, message: detail }] });
+const withdrawnLink = (path: string) =>
+  outOfScope(
+    'The evidence’s change record was linked to this deployment, but that link was withdrawn.',
+    path,
+  );
 const LIVE = new Set(['succeeded', 'rolled_back']);
 const HOUR = 3_600_000;
 /** Nearby signals: from a day before the deployment started to a day after it finished. */
@@ -53,7 +61,12 @@ function latestUncorrected(checks: CheckRow[]): CheckRow | undefined {
     )[0];
 }
 
-export function summarize(d: DeploymentRow, checks: CheckRow[]): Summary {
+/**
+ * The deployment's status. The uncorrected check with the latest observation decides; when that
+ * check relied on a withdrawn link (ADR-0068) it decides nothing and the status is `unknown`
+ * until someone records a correction of it — an older check does not take its place.
+ */
+export function summarize(d: DeploymentRow, checks: CheckRow[], flags: Flags = new Map()): Summary {
   const none = (reason: string): Summary => ({
     status: 'unknown',
     checkId: null,
@@ -70,6 +83,10 @@ export function summarize(d: DeploymentRow, checks: CheckRow[]): Summary {
   if (!latest)
     return none(
       'No post-release check is recorded. A succeeded deployment is not treated as verified.',
+    );
+  if (flags.get(latest.id)?.length)
+    return none(
+      `The latest post-release check (${latest.outcome}) relied on a withdrawn link, so it no longer decides; record a correction of it.`,
     );
   return {
     status: latest.outcome,
@@ -93,6 +110,43 @@ export function summarize(d: DeploymentRow, checks: CheckRow[]): Summary {
 export class DeploymentVerificationService {
   constructor(@Inject(DB) private readonly db: Kysely<Schema>) {}
 
+  /**
+   * Checks that cite evidence of a change record whose link to the check's deployment is
+   * withdrawn (ADR-0068), with those links.
+   */
+  private async flags(trx: Trx, checkIds: string[]): Promise<Flags> {
+    if (!checkIds.length) return new Map();
+    const rows = await trx
+      .selectFrom('deployment_verification_evidence as ev')
+      .innerJoin('deployment_verifications as v', (j) =>
+        j.onRef('v.tenant_id', '=', 'ev.tenant_id').onRef('v.id', '=', 'ev.verification_id'),
+      )
+      .innerJoin('evidence_records as r', (j) =>
+        j.onRef('r.tenant_id', '=', 'ev.tenant_id').onRef('r.id', '=', 'ev.evidence_id'),
+      )
+      .innerJoin('deployment_verification_links as l', (j) =>
+        j
+          .onRef('l.tenant_id', '=', 'v.tenant_id')
+          .onRef('l.deployment_id', '=', 'v.deployment_id')
+          .onRef('l.change_record_id', '=', 'r.subject_id'),
+      )
+      .innerJoin('deployment_verification_link_withdrawals as w', (j) =>
+        j.onRef('w.tenant_id', '=', 'l.tenant_id').onRef('w.link_id', '=', 'l.id'),
+      )
+      .select(['ev.verification_id', 'l.id as link_id'])
+      .where('r.subject_type', '=', 'change_record')
+      .where('ev.verification_id', 'in', checkIds)
+      .orderBy('l.id')
+      .execute();
+    const out: Flags = new Map();
+    for (const r of rows) {
+      const list = out.get(r.verification_id) ?? [];
+      if (!list.includes(r.link_id)) list.push(r.link_id);
+      out.set(r.verification_id, list);
+    }
+    return out;
+  }
+
   /** Verification summaries of deployments (the Portfolio release cells). */
   async summaries(trx: Trx, deployments: DeploymentRow[]): Promise<Map<string, Summary>> {
     const ids = deployments.map((d) => d.id);
@@ -103,12 +157,17 @@ export class DeploymentVerificationService {
           .where('deployment_id', 'in', ids)
           .execute()
       : [];
+    const flags = await this.flags(
+      trx,
+      rows.map((r) => r.id),
+    );
     return new Map(
       deployments.map((d) => [
         d.id,
         summarize(
           d,
           rows.filter((r) => r.deployment_id === d.id),
+          flags,
         ),
       ]),
     );
@@ -133,39 +192,56 @@ export class DeploymentVerificationService {
     const signalIds = links.map((l) => l.signal_id).filter((x): x is string => !!x);
     const changeIds = links.map((l) => l.change_record_id).filter((x): x is string => !!x);
     const checkIds = checks.map((c) => c.id);
-    const [signals, signalChanges, changes, changeEvidence, cited] = await Promise.all([
-      signalIds.length
-        ? trx.selectFrom('signals').selectAll().where('id', 'in', signalIds).execute()
-        : [],
-      signalIds.length
-        ? trx
-            .selectFrom('change_records')
-            .select(['id', 'signal_id', 'summary', 'status'])
-            .where('signal_id', 'in', signalIds)
-            .orderBy('created_at')
-            .execute()
-        : [],
-      changeIds.length
-        ? trx.selectFrom('change_records').selectAll().where('id', 'in', changeIds).execute()
-        : [],
-      changeIds.length
-        ? trx
-            .selectFrom('evidence_records')
-            .select(['id', 'subject_id'])
-            .where('subject_type', '=', 'change_record')
-            .where('subject_id', 'in', changeIds)
-            .orderBy('observed_at')
-            .execute()
-        : [],
-      checkIds.length
-        ? trx
-            .selectFrom('deployment_verification_evidence')
-            .select(['verification_id', 'evidence_id'])
-            .where('verification_id', 'in', checkIds)
-            .orderBy('created_at')
-            .execute()
-        : [],
-    ]);
+    const linkIds = links.map((l) => l.id);
+    const [signals, signalChanges, changes, changeEvidence, cited, withdrawals, flags] =
+      await Promise.all([
+        signalIds.length
+          ? trx.selectFrom('signals').selectAll().where('id', 'in', signalIds).execute()
+          : [],
+        signalIds.length
+          ? trx
+              .selectFrom('change_records')
+              .select(['id', 'signal_id', 'summary', 'status'])
+              .where('signal_id', 'in', signalIds)
+              .orderBy('created_at')
+              .execute()
+          : [],
+        changeIds.length
+          ? trx.selectFrom('change_records').selectAll().where('id', 'in', changeIds).execute()
+          : [],
+        changeIds.length
+          ? trx
+              .selectFrom('evidence_records')
+              .select(['id', 'subject_id'])
+              .where('subject_type', '=', 'change_record')
+              .where('subject_id', 'in', changeIds)
+              .orderBy('observed_at')
+              .execute()
+          : [],
+        checkIds.length
+          ? trx
+              .selectFrom('deployment_verification_evidence')
+              .select(['verification_id', 'evidence_id'])
+              .where('verification_id', 'in', checkIds)
+              .orderBy('created_at')
+              .execute()
+          : [],
+        linkIds.length
+          ? trx
+              .selectFrom('deployment_verification_link_withdrawals')
+              .selectAll()
+              .where('deployment_id', '=', d.id)
+              .execute()
+          : [],
+        this.flags(trx, checkIds),
+      ]);
+    const withdrawalBy = new Map(withdrawals.map((w) => [w.link_id, w]));
+    const withdrawn = (linkId: string) => {
+      const w = withdrawalBy.get(linkId);
+      return w
+        ? { reason: w.reason, withdrawnBy: w.withdrawn_by, withdrawnAt: w.created_at.toISOString() }
+        : null;
+    };
     const signalBy = new Map(signals.map((s) => [s.id, s]));
     const changeBy = new Map(changes.map((c) => [c.id, c]));
     const correctedBy = new Map(
@@ -192,7 +268,7 @@ export class DeploymentVerificationService {
 
     return {
       deploymentId: d.id,
-      summary: summarize(d, checks),
+      summary: summarize(d, checks, flags),
       links: links.flatMap((l): In<typeof DeploymentVerificationLink>[] => {
         const base = {
           id: l.id,
@@ -200,6 +276,7 @@ export class DeploymentVerificationService {
           note: l.note,
           linkedBy: l.linked_by,
           createdAt: l.created_at.toISOString(),
+          withdrawal: withdrawn(l.id),
         };
         const s = l.signal_id ? signalBy.get(l.signal_id) : undefined;
         if (s)
@@ -256,6 +333,7 @@ export class DeploymentVerificationService {
           evidenceUrls: c.evidence_urls,
           correctsId: c.corrects_id,
           correctedById: correctedBy.get(c.id) ?? null,
+          reliesOnWithdrawnLinkIds: flags.get(c.id) ?? [],
           recordedBy: c.recorded_by,
           createdAt: c.created_at.toISOString(),
         })),
@@ -445,10 +523,13 @@ export class DeploymentVerificationService {
         const [linked, changes, otherLinks] = changeIds.length
           ? await Promise.all([
               trx
-                .selectFrom('deployment_verification_links')
-                .select('change_record_id')
-                .where('deployment_id', '=', d.id)
-                .where('change_record_id', 'in', changeIds)
+                .selectFrom('deployment_verification_links as l')
+                .leftJoin('deployment_verification_link_withdrawals as w', (j) =>
+                  j.onRef('w.tenant_id', '=', 'l.tenant_id').onRef('w.link_id', '=', 'l.id'),
+                )
+                .select(['l.change_record_id', 'w.link_id as withdrawn'])
+                .where('l.deployment_id', '=', d.id)
+                .where('l.change_record_id', 'in', changeIds)
                 .execute(),
               trx
                 .selectFrom('change_records as r')
@@ -465,7 +546,12 @@ export class DeploymentVerificationService {
                 .execute(),
             ])
           : [[], [], []];
-        const linkedSet = new Set(linked.map((l) => l.change_record_id));
+        const linkedSet = new Set(
+          linked.filter((l) => !l.withdrawn).map((l) => l.change_record_id),
+        );
+        const withdrawnSet = new Set(
+          linked.filter((l) => l.withdrawn).map((l) => l.change_record_id),
+        );
         for (const [i, eid] of evidenceIds.entries()) {
           const path = `evidenceIds.${i}`;
           const e = evBy.get(eid);
@@ -477,6 +563,7 @@ export class DeploymentVerificationService {
               path,
             );
           if (linkedSet.has(e.subject_id)) continue;
+          if (withdrawnSet.has(e.subject_id)) throw withdrawnLink(path);
           const c = changes.find((x) => x.id === e.subject_id);
           const problem = c ? this.scopeProblem(d, c, 'The evidence’s change record') : null;
           if (problem) throw outOfScope(problem, path);
@@ -526,6 +613,9 @@ export class DeploymentVerificationService {
       } catch (e) {
         if (isUniqueViolation(e))
           throw new DomainError('conflict', 'That check was already corrected.');
+        // A withdrawal that committed first, while this check was being recorded (ADR-0068).
+        if (isCheckViolation(e) && /withdrawn verification link/.test(String((e as Error).message)))
+          throw withdrawnLink('evidenceIds');
         if (isCheckViolation(e))
           throw new DomainError('conflict', 'The deployment does not allow this check.');
         throw e;
@@ -542,6 +632,69 @@ export class DeploymentVerificationService {
           evidenceIds,
         },
         'DeploymentVerificationRecorded',
+      );
+      return this.view(trx, d);
+    });
+  }
+
+  /**
+   * Withdraws a link (ADR-0068): one immutable row with who, when and why. The link stays as
+   * history; checks that cited its change record's evidence are flagged and a new check can no
+   * longer cite it. A link is withdrawn once (409 after that).
+   */
+  withdraw(
+    ctx: ActorCtx,
+    id: string,
+    linkId: string,
+    input: In<typeof DeploymentVerificationLinkWithdraw>,
+  ) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const d = await this.deployment(trx, id);
+      const l = await trx
+        .selectFrom('deployment_verification_links')
+        .select(['id', 'signal_id', 'change_record_id'])
+        .where('id', '=', linkId)
+        .where('deployment_id', '=', d.id)
+        .executeTakeFirst();
+      if (!l) throw notFound();
+      await trx
+        .insertInto('deployment_verification_link_withdrawals')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: d.company_id,
+          deployment_id: d.id,
+          link_id: l.id,
+          reason: input.reason,
+          withdrawn_by: ctx.scope.userId,
+        })
+        .execute()
+        .catch((e: unknown) => {
+          if (isUniqueViolation(e))
+            throw new DomainError('conflict', 'That link was already withdrawn.');
+          throw e;
+        });
+      const checkIds = (
+        await trx
+          .selectFrom('deployment_verifications')
+          .select('id')
+          .where('deployment_id', '=', d.id)
+          .execute()
+      ).map((c) => c.id);
+      const flagged = [...(await this.flags(trx, checkIds))]
+        .filter(([, links]) => links.includes(l.id))
+        .map(([checkId]) => checkId);
+      await this.audit(
+        trx,
+        ctx,
+        'deployment.verification_link_withdrawn',
+        d,
+        {
+          linkId: l.id,
+          signalId: l.signal_id,
+          changeRecordId: l.change_record_id,
+          flaggedCheckIds: flagged,
+        },
+        'DeploymentVerificationLinkWithdrawn',
       );
       return this.view(trx, d);
     });

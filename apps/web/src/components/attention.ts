@@ -135,6 +135,7 @@ export const QUEUE_KINDS = [
   { value: 'task_review', label: 'Reviews' },
   { value: 'failed_run', label: 'Failed runs' },
   { value: 'blocked_task', label: 'Blocked tasks' },
+  { value: 'failed_handoff', label: 'Failed handoffs' },
 ] as const;
 
 const APPROVAL_KIND: Record<string, string> = {
@@ -145,10 +146,17 @@ const APPROVAL_KIND: Record<string, string> = {
   gated_action: 'Gated action',
 };
 
+const TASK_KIND: Record<Exclude<QueueItem['kind'], 'approval'>, string> = {
+  task_review: 'Review',
+  failed_run: 'Failed run',
+  blocked_task: 'Blocked',
+  failed_handoff: 'Failed handoff',
+};
+
 /** "Review", "Failed run", or the approval's own kind ("Access request"…). */
 export function queueKindLabel(i: QueueItem): string {
   if (i.kind === 'approval') return APPROVAL_KIND[i.approvalKind ?? ''] ?? 'Approval';
-  return i.kind === 'task_review' ? 'Review' : i.kind === 'failed_run' ? 'Failed run' : 'Blocked';
+  return TASK_KIND[i.kind];
 }
 
 /** Who can act: the signed-in person, or anyone with at least a role. */
@@ -160,7 +168,7 @@ export function queueActorLabel(i: QueueItem): string {
 /** The page where the decision is taken. */
 export function queueHref(tenantId: string, i: QueueItem): string {
   const base = `/t/${tenantId}`;
-  const { resource, id, tab } = i.link;
+  const { resource, id, tab, anchor } = i.link;
   const path =
     resource === 'task'
       ? `${base}/task/${id}`
@@ -171,5 +179,5 @@ export function queueHref(tenantId: string, i: QueueItem): string {
           : resource === 'approval_request'
             ? `${base}/approvals/${id}`
             : `${base}/cr/${id}`;
-  return tab ? `${path}?tab=${tab}` : path;
+  return `${tab ? `${path}?tab=${tab}` : path}${anchor ? `#${anchor}` : ''}`;
 }

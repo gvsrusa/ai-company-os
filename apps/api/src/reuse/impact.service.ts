@@ -9,6 +9,7 @@ import type {
   ChangeSimulation,
   ChangeSimulationRequest,
   EnvironmentConsumers,
+  VersionComparison,
 } from '@aicos/contracts';
 import {
   affectedOperations,
@@ -74,6 +75,7 @@ export function knownConsumerEdges(trx: Trx, interfaceId: string) {
     .select([
       'e.id',
       'e.consumer_application_id',
+      'e.interface_version_id',
       'a.name',
       'a.owning_project_id',
       'v.semantic_version',
@@ -88,6 +90,126 @@ export function knownConsumerEdges(trx: Trx, interfaceId: string) {
     .orderBy('e.id')
     .execute();
 }
+
+type Edge = Awaited<ReturnType<typeof knownConsumerEdges>>[number];
+type Compat = In<typeof VersionComparison>['compatibility'];
+type Env = In<typeof EnvironmentConsumers>['environment'];
+
+/** Worst first: a definite break outranks "could not decide". */
+export const COMPAT_RANK: Record<Compat, number> = {
+  compatible: 0,
+  potentially_breaking: 1,
+  unknown: 2,
+  breaking: 3,
+};
+export const worstCompatibility = (list: Compat[]): Compat =>
+  list.reduce<Compat>((w, c) => (COMPAT_RANK[c] > COMPAT_RANK[w] ? c : w), 'compatible');
+
+/**
+ * Bounds on comparison work (ADR-0066). The latest version is always compared (it is the
+ * change's own baseline); each other pinned version costs one comparison and its contract size
+ * plus the candidate's. Per interface at most MAX_PINNED_COMPARISONS pinned versions are
+ * compared; a budget may be shared across the interfaces of one pull request check. Versions
+ * beyond either bound are reported `unknown` (comparison_limit), never `compatible`.
+ */
+export const MAX_PINNED_COMPARISONS = 4;
+export const MAX_VERSION_FINDINGS = 20;
+export interface ComparisonBudget {
+  comparisons: number;
+  bytes: number;
+}
+export const comparisonBudget = (): ComparisonBudget => ({
+  comparisons: 40,
+  bytes: 24 * 1024 * 1024,
+});
+
+const PIN_ENV_RANK: Record<string, number> = { production: 0, staging: 1, development: 2 };
+
+/** A version that matters for a candidate: the latest, or one an active consumer pins. */
+export interface VersionThatMatters {
+  id: string;
+  semanticVersion: string;
+  digest: string;
+  bytes: number;
+  latest: boolean;
+  consumers: In<typeof VersionComparison>['consumers'];
+}
+
+/**
+ * The latest version and every distinct version an active registered consumer pins, latest
+ * first, then pins with production consumers, staging, development, newest first: the order in
+ * which a bounded comparison spends its budget.
+ */
+export async function versionsThatMatter(
+  trx: Trx,
+  latestId: string | null,
+  edges: Edge[],
+): Promise<VersionThatMatters[]> {
+  const ids = [
+    ...new Set([...(latestId ? [latestId] : []), ...edges.map((e) => e.interface_version_id)]),
+  ];
+  if (ids.length === 0) return [];
+  const rows = await trx
+    .selectFrom('interface_versions')
+    .select([
+      'id',
+      'semantic_version',
+      'contract_digest',
+      'published_at',
+      sql<number>`octet_length(contract::text)`.as('bytes'),
+    ])
+    .where('id', 'in', ids)
+    .execute();
+  const out = rows.map((r) => {
+    const pinned = edges.filter((e) => e.interface_version_id === r.id);
+    return {
+      v: {
+        id: r.id,
+        semanticVersion: r.semantic_version,
+        digest: r.contract_digest,
+        bytes: Number(r.bytes),
+        latest: r.id === latestId,
+        consumers: pinned.map((e) => ({
+          consumerApplicationId: e.consumer_application_id,
+          consumerName: e.name,
+          environment: e.environment as Env,
+        })),
+      },
+      rank: Math.min(3, ...pinned.map((e) => PIN_ENV_RANK[e.environment] ?? 3)),
+      at: r.published_at.getTime(),
+    };
+  });
+  out.sort(
+    (a, b) =>
+      Number(b.v.latest) - Number(a.v.latest) ||
+      a.rank - b.rank ||
+      b.at - a.at ||
+      (a.v.id < b.v.id ? -1 : 1),
+  );
+  return out.map((o) => o.v);
+}
+
+/** Every version that matters, uncompared (the candidate itself could not be compared). */
+export const uncomparedVersions = (
+  versions: VersionThatMatters[],
+): In<typeof VersionComparison>[] =>
+  versions.map((v) => ({
+    versionId: v.id,
+    semanticVersion: v.semanticVersion,
+    digest: v.digest,
+    latest: v.latest,
+    compatibility: 'unknown',
+    reason: 'not_compared',
+    findings: [],
+    findingCount: 0,
+    consumers: v.consumers,
+  }));
+
+const significant = (d: DiffResult) =>
+  d.findings
+    .filter((f) => f.severity !== 'info')
+    .slice(0, MAX_VERSION_FINDINGS)
+    .map((f) => ({ severity: f.severity, rule: f.rule, location: f.location, message: f.message }));
 
 /** Never "safe": the catalog can only speak for consumers that were registered (SAD §13.3). */
 export const COVERAGE_NOTE =
@@ -184,7 +306,12 @@ export class ImpactService {
    * What a candidate changes versus the latest version, and who consumes the interface: shared
    * by proposals (which then record it) and simulations (which only return it). Reads only.
    */
-  private async analyse(trx: Trx, interfaceId: string, contract: unknown) {
+  private async analyse(
+    trx: Trx,
+    interfaceId: string,
+    contract: unknown,
+    budget?: ComparisonBudget,
+  ) {
     // Diffing an unvalidated (unbounded) document is never allowed, whoever the caller is.
     if (typeof contract !== 'object' || contract === null || !this.prechecked.has(contract))
       throw new Error('ImpactService: the candidate contract was not prechecked');
@@ -212,7 +339,81 @@ export class ImpactService {
       interfaceId,
       new Set(edges.map((e) => e.consumer_application_id)),
     );
-    return { iface, baseline, diff, edges, indirect, requiredChecks: requiredChecks(diff) };
+    const versions = budget
+      ? await this.compareVersions(trx, iface.protocol, baseline.id, diff, contract, edges, budget)
+      : [];
+    return {
+      iface,
+      baseline,
+      diff,
+      edges,
+      indirect,
+      versions,
+      requiredChecks: requiredChecks(diff),
+    };
+  }
+
+  /**
+   * The candidate versus the latest version (the diff already made) and versus each distinct
+   * version an active registered consumer pins, within the budget (ADR-0066). Contracts are read
+   * one at a time, only for the versions actually compared.
+   */
+  private async compareVersions(
+    trx: Trx,
+    protocol: Parameters<typeof diffForProtocol>[0],
+    latestId: string,
+    latestDiff: DiffResult,
+    contract: unknown,
+    edges: Edge[],
+    budget: ComparisonBudget,
+  ): Promise<In<typeof VersionComparison>[]> {
+    const versions = await versionsThatMatter(trx, latestId, edges);
+    const candidateBytes = Buffer.byteLength(JSON.stringify(contract), 'utf8');
+    const out: In<typeof VersionComparison>[] = [];
+    let pinned = 0;
+    for (const v of versions) {
+      const base = {
+        versionId: v.id,
+        semanticVersion: v.semanticVersion,
+        digest: v.digest,
+        latest: v.latest,
+        consumers: v.consumers,
+      };
+      let diff: DiffResult | null = null;
+      if (v.latest) diff = latestDiff;
+      else {
+        const cost = v.bytes + candidateBytes;
+        if (pinned < MAX_PINNED_COMPARISONS && budget.comparisons > 0 && budget.bytes >= cost) {
+          pinned += 1;
+          budget.comparisons -= 1;
+          budget.bytes -= cost;
+          const row = await trx
+            .selectFrom('interface_versions')
+            .select('contract')
+            .where('id', '=', v.id)
+            .executeTakeFirstOrThrow();
+          diff = diffForProtocol(protocol, row.contract, contract);
+        }
+      }
+      out.push(
+        diff
+          ? {
+              ...base,
+              compatibility: diff.compatibility,
+              reason: null,
+              findings: significant(diff),
+              findingCount: diff.findings.length,
+            }
+          : {
+              ...base,
+              compatibility: 'unknown',
+              reason: 'comparison_limit',
+              findings: [],
+              findingCount: 0,
+            },
+      );
+    }
+    return out;
   }
 
   async propose(
@@ -344,15 +545,13 @@ export class ImpactService {
     scope: TenantScope,
     interfaceId: string,
     input: In<typeof ChangeSimulationRequest>,
+    budget: ComparisonBudget = comparisonBudget(),
   ): Promise<In<typeof ChangeSimulation>> {
     await this.precheck(scope, interfaceId, input.contract);
     return withTenantTx(this.db, scope, async (trx) => {
       await sql`SET TRANSACTION READ ONLY`.execute(trx);
-      const { iface, baseline, diff, edges, indirect, requiredChecks } = await this.analyse(
-        trx,
-        interfaceId,
-        input.contract,
-      );
+      const { iface, baseline, diff, edges, indirect, versions, requiredChecks } =
+        await this.analyse(trx, interfaceId, input.contract, budget);
       const grants = await trx
         .selectFrom('access_grants')
         .select([
@@ -455,6 +654,8 @@ export class ImpactService {
         requiredChecks,
         requiresApprovedProposal:
           diff.compatibility === 'breaking' || diff.compatibility === 'unknown',
+        versionComparisons: versions,
+        worstAcrossVersions: worstCompatibility(versions.map((v) => v.compatibility)),
       };
     });
   }

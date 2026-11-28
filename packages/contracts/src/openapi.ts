@@ -322,6 +322,7 @@ import {
   ReleaseOverviewPage,
   DeploymentVerification,
   DeploymentVerificationLinkCreate,
+  DeploymentVerificationLinkWithdraw,
   DeploymentCheckCreate,
 } from './releases.js';
 import { SearchPage, SearchQuery } from './search.js';
@@ -555,6 +556,7 @@ export const API_ROUTES = [
   ['get', '/v1/deployments/:deploymentId/compare'],
   ['get', '/v1/deployments/:deploymentId/verification'],
   ['post', '/v1/deployments/:deploymentId/verification-links'],
+  ['post', '/v1/deployments/:deploymentId/verification-links/:linkId/withdraw'],
   ['post', '/v1/deployments/:deploymentId/checks'],
   ['get', '/v1/companies/:companyId/release-overview'],
   ['post', '/v1/companies/:companyId/signals'],
@@ -1851,6 +1853,15 @@ export function buildOpenApi(): OpenApiDocument {
         post: tenantPost(
           { deploymentId: Uuid },
           DeploymentVerificationLinkCreate,
+          DeploymentVerification,
+          '201',
+        ),
+      },
+      // ADR-0068: withdraw a link (signal.write); 409 when already withdrawn.
+      '/v1/deployments/{deploymentId}/verification-links/{linkId}/withdraw': {
+        post: tenantPost(
+          { deploymentId: Uuid, linkId: Uuid },
+          DeploymentVerificationLinkWithdraw,
           DeploymentVerification,
           '201',
         ),

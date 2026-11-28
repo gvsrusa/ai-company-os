@@ -12,6 +12,7 @@ import {
   runEvidenceCheckAction,
   setMergePolicyAction,
 } from '@/app/contract-evidence-actions';
+import { VersionTable } from '@/components/impact-versions';
 import { api } from '@/server/api';
 
 const STALE: Record<string, string> = {
@@ -19,6 +20,9 @@ const STALE: Record<string, string> = {
   baseline_changed: 'a newer contract version was published',
   interfaces_changed: 'the checked interfaces changed',
   consumers_changed: 'registered consumers changed',
+  versions_changed: 'the versions consumers pin changed',
+  versions_not_checked:
+    'checks began comparing every pinned version (this one compared only the latest)',
 };
 const RESULT: Record<string, string> = {
   breaking: 'breaking',
@@ -133,6 +137,13 @@ export async function MergeEvidence({
           )}
         </span>
       </p>
+      {/* The bound check's per-version results (the PR panel lists the latest check's). */}
+      {bound && c?.versions && c.versions.length > 0 && (
+        <VersionTable
+          versions={c.versions}
+          caption={`Versions the check at ${c.headSha.slice(0, 12)} compared`}
+        />
+      )}
       {e.exception && (
         <p className="m-0 max-w-[68ch] text-muted-foreground">
           Exception reason: {e.exception.reason}

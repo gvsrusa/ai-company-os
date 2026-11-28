@@ -74,6 +74,7 @@ import { PlanningController } from './planning/planning.controller.js';
 import { PlanningService } from './planning/planning.service.js';
 import { PlanLaunchService } from './planning/plan-launch.service.js';
 import { PlanDraftReconciler } from './planning/plan-draft.reconciler.js';
+import { RunDispatchReconciler } from './runtime/run-dispatch.reconciler.js';
 import { InsightsController } from './work/insights.controller.js';
 import { InsightsService } from './work/insights.service.js';
 import { BlockerImpactService } from './work/blocker-impact.service.js';
@@ -277,6 +278,7 @@ function appModule(deps: AppDeps) {
       PlanningService,
       PlanLaunchService,
       PlanDraftReconciler,
+      RunDispatchReconciler,
       {
         provide: SECRET_STORE,
         useValue: new SecretStore(deps.db, deps.env.SECRET_STORE_KEYRING, deps.log),

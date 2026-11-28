@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attentionItems } from './attention';
+import { attentionItems, queueHref, queueKindLabel } from './attention';
 
 const ME = '00000000-0000-4000-8000-000000000001';
 const OTHER = '00000000-0000-4000-8000-000000000002';
@@ -94,5 +94,29 @@ describe('Needs your attention: reviews (separation of duties)', () => {
     });
     expect(items([forThird])).toEqual([]);
     expect(items([review('00000000-0000-4000-8000-0000000000d2', {})], false)).toEqual([]);
+  });
+});
+
+describe('work-queue rows (ADR-0051)', () => {
+  const TENANT = '00000000-0000-4000-8000-0000000000ee';
+  const TASK = '00000000-0000-4000-8000-0000000000e1';
+  const handoff = {
+    kind: 'failed_handoff' as const,
+    approvalKind: null,
+    record: { type: 'task' as const, id: TASK, title: 'Ship it' },
+    detail: 'The run you authorized for Fixer did not start: no dispatch.',
+    company: { id: PROJECT, name: 'Acme' },
+    project: null,
+    actor: { type: 'you' as const },
+    runId: null,
+    waitingSince: SINCE,
+    link: { resource: 'task' as const, id: TASK, tab: null, anchor: 'handoff' as const },
+  };
+  it('labels a failed handoff and links to the task start action', () => {
+    expect(queueKindLabel(handoff)).toBe('Failed handoff');
+    expect(queueHref(TENANT, handoff)).toBe(`/t/${TENANT}/task/${TASK}#handoff`);
+    expect(queueHref(TENANT, { ...handoff, link: { ...handoff.link, anchor: null } })).toBe(
+      `/t/${TENANT}/task/${TASK}`,
+    );
   });
 });

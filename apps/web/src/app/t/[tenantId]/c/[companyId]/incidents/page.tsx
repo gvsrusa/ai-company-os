@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { Plus, Siren } from 'lucide-react';
 import {
   Company,
+  Environment,
   OperationsSettings,
   PolicyAttestationList,
   ServiceOwnershipList,
@@ -132,6 +133,15 @@ export default async function Incidents({
             name: 'applicationId',
             label: 'Application',
             options: [{ value: '', label: 'Not known yet (triage later)' }, ...apps],
+          },
+          {
+            kind: 'select',
+            name: 'environment',
+            label: 'Environment observed in',
+            options: [
+              { value: '', label: 'Not reported' },
+              ...Environment.options.map((e) => ({ value: e, label: cap(e) })),
+            ],
           },
         ]}
       />

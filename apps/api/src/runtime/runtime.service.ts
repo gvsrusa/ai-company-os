@@ -4,7 +4,9 @@ import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type { Logger } from 'pino';
 import {
+  ServiceError,
   WorkflowExecutionAlreadyStartedError,
+  WorkflowIdReusePolicy,
   WorkflowNotFoundError,
   type Client,
 } from '@temporalio/client';
@@ -86,13 +88,15 @@ import {
   NON_BLOCKING_STATES,
   openDependencies,
 } from '../common/dependencies.js';
-import { assertMayReview } from '../common/review-authority.js';
+import { assertMayReview, taskReviewBasis } from '../common/review-authority.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
 export interface Ctx {
   scope: TenantScope;
   correlationId: string;
+  /** Audited actor type; a service principal (the dispatch reconciler) is `service`. */
+  actorType?: 'human' | 'service';
 }
 
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
@@ -273,6 +277,32 @@ export interface AuthorizedStart {
   outcome: IntentOutcome;
 }
 
+/** How a dispatch ended (ADR-0065); `settled`: someone else settled it first. */
+export type DispatchResult =
+  | { state: 'started' }
+  | { state: 'refused'; error: DomainError }
+  | { state: 'pending' }
+  | { state: 'settled' };
+
+/**
+ * Classifies a failed workflow start (ADR-0065). `refused`: Temporal answered and will not
+ * accept it (invalid argument, not found, permission denied, failed precondition);
+ * `unreachable`: no connection was ever established, so nothing was sent; anything else
+ * (a timeout, a dropped or reset connection, an unknown error) may have been accepted.
+ */
+export function startFailure(e: unknown): 'refused' | 'unreachable' | 'ambiguous' {
+  if (!(e instanceof ServiceError)) return 'ambiguous';
+  const cause = e.cause as { code?: unknown; details?: unknown } | undefined;
+  const code = typeof cause?.code === 'number' ? cause.code : null;
+  if (
+    code === 14 &&
+    typeof cause?.details === 'string' &&
+    /^No connection established/.test(cause.details)
+  )
+    return 'unreachable';
+  return code !== null && [3, 5, 7, 9].includes(code) ? 'refused' : 'ambiguous';
+}
+
 /** Evidence summaries are snapshotted for the next run; an oversized one is not copied. */
 function boundedSummary(summary: unknown): Record<string, unknown> {
   const obj =
@@ -383,6 +413,7 @@ export class RuntimeService {
     return recordChange(trx, {
       tenantId: ctx.scope.tenantId,
       actorId: ctx.scope.userId,
+      ...(ctx.actorType ? { actorType: ctx.actorType } : {}),
       correlationId: ctx.correlationId,
       action,
       resourceType: type,
@@ -911,6 +942,9 @@ export class RuntimeService {
         .orderBy('i.id', 'desc')
         .limit(1)
         .executeTakeFirst();
+      // ADR-0061: the same effective-dependency and review rules the mutations enforce, so the
+      // task page offers only what would be accepted (the mutations still re-check).
+      const blocking = await openDependencies(trx, id).orderBy('dd.created_at').execute();
       return {
         task: toTask(t),
         runIntent: intent ? toIntent(intent) : null,
@@ -918,6 +952,8 @@ export class RuntimeService {
         runs: (runs as RunRow[]).map(toRun),
         dependsOn,
         blocks,
+        blockingTaskIds: blocking.map((b) => b.id),
+        reviewBasis: await taskReviewBasis(trx, id, scope.userId),
         outcome: outcomeOf(t.state, history, Number(ev.n)),
       };
     });
@@ -942,6 +978,113 @@ export class RuntimeService {
         `This task cannot become ${to}: it depends on "${open.title}" (${open.id}), which is ${open.state} and not accepted yet.`,
         { blockingTaskId: open.id },
       );
+  }
+
+  /**
+   * Moves a task the caller read (and, for a start, locked) to ready by a person's decision:
+   * the same rule as the ready transition (a human move from its state, every effective
+   * dependency cleared), held to the version read, with its history entry and the usual
+   * `task.ready` audit and TaskTransitioned event. A ready task is returned unchanged.
+   * `actorId` names the person whose decision it is when that is not the caller (a run intent's
+   * author). Shared by the transition endpoint, run intents and plan launch.
+   */
+  async markReadyTx(
+    trx: Trx,
+    ctx: Ctx,
+    task: Selectable<TasksTable>,
+    reason: string,
+    opts: { actorId?: string; meta?: Record<string, unknown> } = {},
+  ): Promise<Selectable<TasksTable>> {
+    if (task.state === 'ready') return task;
+    if (!canTransition(task.state, 'ready', 'human'))
+      throw new DomainError('conflict', `A person cannot move a task from ${task.state} to ready.`);
+    await this.assertDependenciesAccepted(trx, task.id, 'ready');
+    const row = await trx
+      .updateTable('tasks')
+      .set({ state: 'ready' })
+      .where('id', '=', task.id)
+      .where('version', '=', task.version)
+      .returningAll()
+      .executeTakeFirst();
+    if (!row) throw stale('task');
+    await trx
+      .insertInto('task_transitions')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: task.company_id,
+        task_id: task.id,
+        from_state: task.state,
+        to_state: 'ready',
+        actor_type: 'human',
+        actor_id: opts.actorId ?? ctx.scope.userId,
+        reason,
+        run_id: null,
+        correlation_id: ctx.correlationId,
+      })
+      .execute();
+    await this.audit(
+      trx,
+      ctx,
+      'task.ready',
+      'task',
+      task.id,
+      { from: task.state, to: 'ready', reason, unblockedDependents: [], ...opts.meta },
+      'TaskTransitioned',
+      { taskId: task.id, from: task.state, to: 'ready' },
+    );
+    return row;
+  }
+
+  /**
+   * Attaches (or replaces, or detaches) the repository and/or design brief of a task row the
+   * caller locked: the same rules as the task edit (`assertAttachable`: before the first run,
+   * of the task's own project), one new version, the usual `task.updated` audit and
+   * TaskUpdated event. Unchanged values are a no-op. Shared by the task edit and plan launch.
+   */
+  async attachTaskContextTx(
+    trx: Trx,
+    ctx: Ctx,
+    cur: Selectable<TasksTable>,
+    input: { repositoryId?: string | null; designBriefId?: string | null },
+    meta: Record<string, unknown> = {},
+  ): Promise<Selectable<TasksTable>> {
+    await this.assertAttachable(trx, cur, input);
+    const changes: { repository_id?: string | null; design_brief_id?: string | null } = {};
+    if (input.repositoryId !== undefined && input.repositoryId !== cur.repository_id)
+      changes.repository_id = input.repositoryId;
+    if (input.designBriefId !== undefined && input.designBriefId !== cur.design_brief_id)
+      changes.design_brief_id = input.designBriefId;
+    if (Object.keys(changes).length === 0) return cur;
+    const row = await trx
+      .updateTable('tasks')
+      .set(changes)
+      .where('id', '=', cur.id)
+      .where('version', '=', cur.version)
+      .returningAll()
+      .executeTakeFirst();
+    if (!row) throw stale('task');
+    await this.audit(
+      trx,
+      ctx,
+      'task.updated',
+      'task',
+      cur.id,
+      {
+        changed: [
+          ...('repository_id' in changes ? ['repositoryId'] : []),
+          ...('design_brief_id' in changes ? ['designBriefId'] : []),
+        ],
+        reviewerUserId: row.reviewer_user_id,
+        repositoryId: row.repository_id,
+        designBriefId: row.design_brief_id,
+        fromVersion: cur.version,
+        toVersion: row.version,
+        ...meta,
+      },
+      'TaskUpdated',
+      { taskId: cur.id, version: row.version },
+    );
+    return row;
   }
 
   /**
@@ -1163,6 +1306,14 @@ export class RuntimeService {
       const evidence = rework
         ? await this.reviewCitations(trx, id, review.reviewedRunId, evidenceIds)
         : [];
+      // Marking work ready is the one rule plan launch and run intents also use.
+      if (to === 'ready' && !rework) {
+        const row = await this.markReadyTx(trx, ctx, t, reason);
+        return {
+          result: { ...toTask(row), unblockedDependents: [], runIntents: [] },
+          starts: [] as AuthorizedStart[],
+        };
+      }
       if (to === 'ready') await this.assertDependenciesAccepted(trx, id, to);
       // DES-004/006: an implementation that deviates from the approved design waits for re-review.
       if (to === 'accepted') await assertDesignAcceptance(trx, id);
@@ -1630,7 +1781,7 @@ export class RuntimeService {
     taskId: string,
     agentId: string,
     /** Set when a run intent starts the run: the person whose authority it runs on. */
-    intent?: { id: string; authorizedBy: string },
+    intent?: { id: string; authorizedBy: string; cause?: Record<string, string> },
   ) {
     const task = await trx
       .selectFrom('tasks')
@@ -1727,6 +1878,21 @@ export class RuntimeService {
         }),
       })
       .execute();
+    // ADR-0065: the hand-off is recorded with the run, so a crash after commit leaves a pending
+    // dispatch the reconciler finishes instead of a run that is queued forever.
+    await trx
+      .insertInto('run_dispatches')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: task.company_id,
+        task_id: taskId,
+        run_id: runId,
+        workflow_id: run.workflow_id,
+        intent_id: intent?.id ?? null,
+        cause: JSON.stringify(intent?.cause ?? {}),
+        created_by: ctx.scope.userId,
+      })
+      .execute();
     await trx
       .updateTable('tasks')
       .set({ state: 'running', assignee_agent_id: agentId })
@@ -1796,96 +1962,139 @@ export class RuntimeService {
         .executeTakeFirst();
       if (!task) throw notFound();
       if (task.version !== expected) throw stale('task', task.version);
-      if (!INTENT_STARTABLE.includes(task.state))
-        throw new DomainError(
-          'conflict',
-          `A ${task.state.replace('_', ' ')} task cannot be authorized to start later.`,
-        );
-      if (!(await this.openDependency(trx, taskId)))
-        throw new DomainError(
-          'conflict',
-          'This task waits for nothing; start a run now instead of authorizing one in advance.',
-        );
-      const expiresAt = new Date(input.expiresAt);
-      const now = Date.now();
-      if (
-        expiresAt.getTime() <= now + 60_000 ||
-        expiresAt.getTime() > now + RUN_INTENT_MAX_DAYS * 86_400_000
-      )
-        throw new DomainError(
-          'validation_failed',
-          `The authorization must expire between one minute and ${RUN_INTENT_MAX_DAYS} days from now.`,
-          { errors: [{ path: 'expiresAt', message: `within ${RUN_INTENT_MAX_DAYS} days` }] },
-        );
-      const agent = await trx
-        .selectFrom('agents')
-        .selectAll()
-        .where('id', '=', input.agentId)
-        .where('company_id', '=', task.company_id)
-        .executeTakeFirst();
-      if (!agent)
-        throw new DomainError('not_found', 'The agent was not found in this company.', {
-          errors: [{ path: 'agentId', message: 'Not an AI employee of this company.' }],
-        });
-      const blocking = (await this.assessRun(trx, { ...task, state: 'ready' }, agent)).reasons.find(
-        (r) => r.blocking && r.code !== 'dependency_open',
+      return this.putRunIntentTx(
+        trx,
+        ctx,
+        task,
+        { agentId: input.agentId, expiresAt: new Date(input.expiresAt) },
+        { replace: true },
       );
-      if (blocking) throw new DomainError('conflict', blocking.message, { reason: blocking.code });
-      const replaced = await trx
-        .updateTable('task_run_intents')
-        .set({ state: 'cancelled', cancelled_at: new Date(), cancelled_by: ctx.scope.userId })
+    });
+  }
+
+  /**
+   * Records a run intent on a task row the caller locked and holds to the version it was
+   * authorized for (ADR-0056): the task must be startable later and wait for effective open work,
+   * the expiry within RUN_INTENT_MAX_DAYS, the employee one of the company who could run it for
+   * any reason other than the dependency (the readiness check a start makes, under the lock).
+   * `replace` cancels the task's pending intent first (the task page); without it an existing
+   * authorization is never replaced (a plan launch) and the call is refused. Audited.
+   */
+  async putRunIntentTx(
+    trx: Trx,
+    ctx: Ctx,
+    task: Selectable<TasksTable>,
+    input: { agentId: string; expiresAt: Date },
+    opts: { replace: boolean; meta?: Record<string, unknown> },
+  ): Promise<In<typeof RunIntent>> {
+    const taskId = task.id;
+    if (!INTENT_STARTABLE.includes(task.state))
+      throw new DomainError(
+        'conflict',
+        `A ${task.state.replace('_', ' ')} task cannot be authorized to start later.`,
+      );
+    if (!(await this.openDependency(trx, taskId)))
+      throw new DomainError(
+        'conflict',
+        'This task waits for nothing; start a run now instead of authorizing one in advance.',
+      );
+    const expiresAt = input.expiresAt;
+    const now = Date.now();
+    if (
+      Number.isNaN(expiresAt.getTime()) ||
+      expiresAt.getTime() <= now + 60_000 ||
+      expiresAt.getTime() > now + RUN_INTENT_MAX_DAYS * 86_400_000
+    )
+      throw new DomainError(
+        'validation_failed',
+        `The authorization must expire between one minute and ${RUN_INTENT_MAX_DAYS} days from now.`,
+        { errors: [{ path: 'expiresAt', message: `within ${RUN_INTENT_MAX_DAYS} days` }] },
+      );
+    const agent = await trx
+      .selectFrom('agents')
+      .selectAll()
+      .where('id', '=', input.agentId)
+      .where('company_id', '=', task.company_id)
+      .executeTakeFirst();
+    if (!agent)
+      throw new DomainError('not_found', 'The agent was not found in this company.', {
+        errors: [{ path: 'agentId', message: 'Not an AI employee of this company.' }],
+      });
+    const blocking = (await this.assessRun(trx, { ...task, state: 'ready' }, agent)).reasons.find(
+      (r) => r.blocking && r.code !== 'dependency_open',
+    );
+    if (blocking) throw new DomainError('conflict', blocking.message, { reason: blocking.code });
+    if (!opts.replace) {
+      const existing = await trx
+        .selectFrom('task_run_intents')
+        .select('id')
         .where('task_id', '=', taskId)
         .where('state', '=', 'active')
-        // An intent whose run was started is being dispatched: it is no longer pending.
-        .where('run_id', 'is', null)
-        .returning('id')
         .executeTakeFirst();
-      if (replaced)
-        await this.audit(
-          trx,
-          ctx,
-          'task.run_intent.cancelled',
-          'task',
-          taskId,
-          { intentId: replaced.id, replaced: true },
-          'TaskRunIntentCancelled',
-          { taskId, intentId: replaced.id },
+      if (existing)
+        throw new DomainError(
+          'conflict',
+          'This task already has an active run authorization; it was kept. Change it on the task page.',
+          { reason: 'intent_exists', intentId: existing.id },
         );
-      const row = await trx
-        .insertInto('task_run_intents')
-        .values({
-          tenant_id: ctx.scope.tenantId,
-          company_id: task.company_id,
-          task_id: taskId,
-          agent_id: agent.id,
-          task_version: task.version,
-          expires_at: expiresAt,
-          created_by: ctx.scope.userId,
-        })
-        .returningAll()
-        .executeTakeFirstOrThrow()
-        .catch((e: unknown) => {
-          if (isUniqueViolation(e))
-            throw new DomainError('conflict', 'Another run intent was just recorded. Reload.');
-          throw e;
-        });
+    }
+    const replaced = opts.replace
+      ? await trx
+          .updateTable('task_run_intents')
+          .set({ state: 'cancelled', cancelled_at: new Date(), cancelled_by: ctx.scope.userId })
+          .where('task_id', '=', taskId)
+          .where('state', '=', 'active')
+          // An intent whose run was started is being dispatched: it is no longer pending.
+          .where('run_id', 'is', null)
+          .returning('id')
+          .executeTakeFirst()
+      : undefined;
+    if (replaced)
       await this.audit(
         trx,
         ctx,
-        'task.run_intent.authorized',
+        'task.run_intent.cancelled',
         'task',
         taskId,
-        {
-          intentId: row.id,
-          agentId: agent.id,
-          taskVersion: task.version,
-          expiresAt: iso(expiresAt),
-        },
-        'TaskRunIntentAuthorized',
-        { taskId, intentId: row.id, agentId: agent.id },
+        { intentId: replaced.id, replaced: true },
+        'TaskRunIntentCancelled',
+        { taskId, intentId: replaced.id },
       );
-      return toIntent({ ...row, agent_name: agent.name });
-    });
+    const row = await trx
+      .insertInto('task_run_intents')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: task.company_id,
+        task_id: taskId,
+        agent_id: agent.id,
+        task_version: task.version,
+        expires_at: expiresAt,
+        created_by: ctx.scope.userId,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow()
+      .catch((e: unknown) => {
+        if (isUniqueViolation(e))
+          throw new DomainError('conflict', 'Another run intent was just recorded. Reload.');
+        throw e;
+      });
+    await this.audit(
+      trx,
+      ctx,
+      'task.run_intent.authorized',
+      'task',
+      taskId,
+      {
+        intentId: row.id,
+        agentId: agent.id,
+        taskVersion: task.version,
+        expiresAt: iso(expiresAt),
+        ...opts.meta,
+      },
+      'TaskRunIntentAuthorized',
+      { taskId, intentId: row.id, agentId: agent.id },
+    );
+    return toIntent({ ...row, agent_name: agent.name });
   }
 
   /** Cancels the task's active run intent. 404 when there is none (already used, failed or gone). */
@@ -2036,32 +2245,17 @@ export class RuntimeService {
       }
       await sql`SAVEPOINT run_intent`.execute(trx);
       try {
-        if (task.state !== 'ready') {
-          await trx
-            .updateTable('tasks')
-            .set({ state: 'ready' })
-            .where('id', '=', taskId)
-            .where('version', '=', task.version)
-            .executeTakeFirstOrThrow();
-          await trx
-            .insertInto('task_transitions')
-            .values({
-              tenant_id: ctx.scope.tenantId,
-              company_id: task.company_id,
-              task_id: taskId,
-              from_state: task.state,
-              to_state: 'ready',
-              actor_type: 'human',
-              actor_id: intent.created_by,
-              reason: 'ready: its dependencies cleared and a run was authorized in advance',
-              run_id: null,
-              correlation_id: ctx.correlationId,
-            })
-            .execute();
-        }
+        await this.markReadyTx(
+          trx,
+          ctx,
+          task,
+          'ready: its dependencies cleared and a run was authorized in advance',
+          { actorId: intent.created_by, meta: { runIntentId: intent.id } },
+        );
         const run = await this.createRun(trx, ctx, taskId, agent.id, {
           id: intent.id,
           authorizedBy: intent.created_by,
+          cause,
         });
         // In flight: still active, now bound to its run, until the dispatch settles it.
         await trx
@@ -2131,66 +2325,27 @@ export class RuntimeService {
   }
 
   /**
-   * After the clearing transaction committed: dispatches each run an intent started, then settles
-   * the intent — consumed with its run, or failed with the dispatch's reason (the run already
-   * records dispatch_failed and the task is ready again). Never throws for a dispatch failure:
-   * the clearance committed and stands. Updates the outcomes it was given in place.
+   * After the clearing transaction committed: dispatches each run an intent started. The
+   * dispatch settles the intent from the confirmed hand-off (ADR-0065): consumed with its run
+   * when the workflow started, failed with the refusal's reason (the run records
+   * dispatch_failed and the task is ready again) when it was refused. An ambiguous hand-off
+   * leaves the intent in flight for the dispatch reconciler. Never throws for a dispatch
+   * failure: the clearance committed and stands. Updates the outcomes it was given in place.
    */
   async settleAuthorizedStarts(ctx: Ctx, starts: readonly AuthorizedStart[]) {
     for (const s of starts) {
-      let failure: string | null = null;
       try {
-        await this.dispatch(ctx.scope, s.run);
+        const r = await this.dispatchRun(ctx, s.run.id, 'now');
+        if (r.state === 'refused')
+          Object.assign(s.outcome, {
+            status: 'failed',
+            runId: s.run.id,
+            failureReason: r.error.detail,
+          });
       } catch (e) {
-        failure =
-          e instanceof DomainError
-            ? e.detail
-            : 'The run could not be handed to the execution service.';
-        this.log.warn(
-          { runId: s.run.id, err: e instanceof DomainError ? e.code : e },
-          'run intent dispatch failed',
-        );
-      }
-      try {
-        await withTenantTx(this.db, ctx.scope, async (trx) => {
-          if (failure) {
-            await this.failIntent(
-              trx,
-              ctx,
-              s.intentId,
-              s.taskId,
-              'not_ready',
-              failure,
-              s.run.id,
-              s.cause,
-            );
-            return;
-          }
-          const consumed = await trx
-            .updateTable('task_run_intents')
-            .set({ state: 'consumed', consumed_at: new Date() })
-            .where('id', '=', s.intentId)
-            .where('state', '=', 'active')
-            .executeTakeFirst();
-          if (Number(consumed.numUpdatedRows) === 0) return;
-          await this.audit(
-            trx,
-            ctx,
-            'task.run_intent.consumed',
-            'task',
-            s.taskId,
-            { intentId: s.intentId, runId: s.run.id, authorizedBy: s.authorizedBy, ...s.cause },
-            'TaskRunIntentConsumed',
-            { taskId: s.taskId, intentId: s.intentId, runId: s.run.id },
-          );
-        });
-      } catch (e) {
-        // The run and the clearance stand; the intent stays in flight and is never re-used.
+        // The run and the clearance stand; the pending dispatch is finished by the reconciler.
         this.log.error({ err: e, intentId: s.intentId }, 'run intent not settled');
-        continue;
       }
-      if (failure)
-        Object.assign(s.outcome, { status: 'failed', runId: s.run.id, failureReason: failure });
     }
   }
 
@@ -2237,13 +2392,103 @@ export class RuntimeService {
     });
   }
 
-  /** After commit: hand the run to the durable workflow. A dispatch failure is recorded, not hidden. */
+  // ------------------------------------------------------------------ dispatch (ADR-0065)
+  /** After commit: hand the run to the durable workflow. A refusal is recorded and thrown. */
   async dispatch(scope: TenantScope, run: In<typeof AgentRun>) {
-    if (run.workerPoolId) await this.assertPoolOnline(scope, run);
+    const correlationId = run.correlationId ?? randomUUID();
+    const r = await this.dispatchRun({ scope, correlationId }, run.id, 'now');
+    if (r.state === 'refused') throw r.error;
+  }
+
+  /**
+   * Hands a committed run to its workflow `agent-run-<id>` and settles its dispatch record
+   * (ADR-0065). The after-commit path (`now`) and the reconciler (`recover`) share it:
+   *
+   * - the record is no longer pending: someone settled it first; nothing to do;
+   * - the run is no longer queued: a workflow took it (the worker moved it on) or it ended, so
+   *   the record settles from the run (refused only when the run records dispatch_failed);
+   * - cancel was requested before any workflow took it: a missing workflow ends the run
+   *   cancelled, an existing one is cancelled again and the record settles started;
+   * - a private pool that is offline refuses the run (RUN-012);
+   * - otherwise the workflow is started with duplicate ids rejected: started, or "already
+   *   started" (the other dispatcher won, or Temporal accepted before a crash), is success.
+   *   A definitive refusal (invalid request, missing namespace, permission, precondition, and
+   *   on the `now` path an execution service that could not be reached at all) fails the run
+   *   `dispatch_failed`; anything else — a timeout, a dropped connection — may have been
+   *   accepted, so the record stays pending and is retried later with the same workflow id.
+   */
+  async dispatchRun(ctx: Ctx, runId: string, mode: 'now' | 'recover'): Promise<DispatchResult> {
+    const { rec, run } = await withTenantTx(this.db, ctx.scope, async (trx) => ({
+      rec: await trx
+        .selectFrom('run_dispatches')
+        .selectAll()
+        .where('run_id', '=', runId)
+        .executeTakeFirst(),
+      run: await trx
+        .selectFrom('agent_runs')
+        .selectAll()
+        .where('id', '=', runId)
+        .executeTakeFirst(),
+    }));
+    if (!run) throw notFound();
+    // Runs from before 0051 have no record: they were dispatched (or failed) without one.
+    if (!rec || rec.state !== 'pending') return { state: 'settled' };
+    if (run.state !== 'queued')
+      return this.settleDispatch(
+        ctx,
+        rec,
+        run.outcome === 'dispatch_failed'
+          ? { state: 'refused', reason: run.failure_reason ?? 'The run was not started.' }
+          : { state: 'started' },
+        mode,
+      );
+    const handle = this.temporal.workflow.getHandle(rec.workflow_id);
+    if (run.cancel_requested_at) {
+      try {
+        await handle.describe();
+      } catch (e) {
+        if (e instanceof WorkflowNotFoundError)
+          return this.settleDispatch(
+            ctx,
+            rec,
+            {
+              state: 'refused',
+              reason: 'The run was cancelled before the execution service started it.',
+              end: { state: 'cancelled', outcome: 'cancelled', event: 'RUN_CANCELLED' },
+            },
+            mode,
+          );
+        return this.deferDispatch(ctx, rec, e);
+      }
+      try {
+        await handle.cancel();
+      } catch (e) {
+        if (!(e instanceof WorkflowNotFoundError)) return this.deferDispatch(ctx, rec, e);
+      }
+      return this.settleDispatch(ctx, rec, { state: 'started' }, mode);
+    }
+    if (run.worker_pool_id) {
+      const offline = await this.poolOffline(ctx.scope, run.worker_pool_id);
+      if (offline)
+        return this.settleDispatch(
+          ctx,
+          rec,
+          {
+            state: 'refused',
+            reason: offline,
+            error: new DomainError(
+              'pool_offline',
+              `The agent's private worker pool is offline (no heartbeat in the last 2 minutes). Run ${run.id} was not started (dispatch_failed) and the task is ready again.`,
+            ),
+            end: { state: 'failed', outcome: 'dispatch_failed', event: 'RUN_FAILED' },
+          },
+          mode,
+        );
+    }
     const token = signEnvelope(
       {
         runId: run.id,
-        tenantId: scope.tenantId,
+        tenantId: ctx.scope.tenantId,
         exp: Math.floor(Date.now() / 1000) + run.limits.maxDurationSeconds + 3600,
       },
       this.env.WORKER_ENVELOPE_KEY,
@@ -2251,48 +2496,222 @@ export class RuntimeService {
     try {
       await this.temporal.workflow.start('agentRun', {
         taskQueue: this.env.TEMPORAL_TASK_QUEUE,
-        workflowId: `agent-run-${run.id}`,
+        workflowId: rec.workflow_id,
+        workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
         args: [token],
         workflowExecutionTimeout: `${run.limits.maxDurationSeconds + 600} seconds`,
       });
     } catch (e) {
-      if (e instanceof WorkflowExecutionAlreadyStartedError) return; // idempotent replay
-      this.log.error({ err: e, runId: run.id }, 'workflow dispatch failed');
-      await withTenantTx(this.db, scope, async (trx) => {
-        await trx
-          .updateTable('agent_runs')
-          .set({
-            state: 'failed',
-            outcome: 'dispatch_failed',
-            failure_reason: 'The run could not be handed to the execution service.',
-            ended_at: new Date(),
-          })
-          .where('id', '=', run.id)
-          .where('state', '=', 'queued')
-          .execute();
-        await trx
-          .updateTable('tasks')
-          .set({ state: 'ready' })
-          .where('id', '=', run.taskId)
-          .where('state', '=', 'running')
-          .execute();
-      });
-      throw new DomainError(
-        'not_ready',
-        'The execution service is unavailable. The run was not started and the task is ready again.',
-      );
+      if (!(e instanceof WorkflowExecutionAlreadyStartedError)) {
+        const kind = startFailure(e);
+        if (kind === 'ambiguous' || (kind === 'unreachable' && mode === 'recover'))
+          return this.deferDispatch(ctx, rec, e);
+        this.log.error({ err: e, runId: run.id }, 'workflow dispatch refused');
+        return this.settleDispatch(
+          ctx,
+          rec,
+          {
+            state: 'refused',
+            reason: 'The run could not be handed to the execution service.',
+            error: new DomainError(
+              'not_ready',
+              'The execution service is unavailable. The run was not started and the task is ready again.',
+            ),
+            end: { state: 'failed', outcome: 'dispatch_failed', event: 'RUN_FAILED' },
+          },
+          mode,
+        );
+      }
     }
+    return this.settleDispatch(ctx, rec, { state: 'started' }, mode);
   }
 
   /**
-   * Fails fast instead of queueing work no one will pick up (RUN-012): a run for a pool that has
-   * not sent a heartbeat for POOL_OFFLINE_AFTER_SECONDS (or was revoked since) ends
-   * `dispatch_failed` with reason pool_offline before any workflow starts; the task is ready
-   * again.
+   * Settles a pending dispatch once (the record row is locked and must still be pending), and
+   * with it the run intent the run was started on: consumed when started, failed with the
+   * reason when refused. A refusal that ends the run does so only while it is still queued, and
+   * only then moves the task (whose running state is that run's: one live run per task) back
+   * to ready, so a later run is never reset.
    */
-  private async assertPoolOnline(scope: TenantScope, run: In<typeof AgentRun>) {
-    const failed = await withTenantTx(this.db, scope, async (trx) => {
-      const pool = await trx
+  private async settleDispatch(
+    ctx: Ctx,
+    rec: {
+      run_id: string;
+      intent_id: string | null;
+      task_id: string;
+      cause: Record<string, string>;
+    },
+    v:
+      | { state: 'started' }
+      | {
+          state: 'refused';
+          reason: string;
+          error?: DomainError;
+          end?: {
+            state: 'failed' | 'cancelled';
+            outcome: 'dispatch_failed' | 'cancelled';
+            event: 'RUN_FAILED' | 'RUN_CANCELLED';
+          };
+        },
+    mode: 'now' | 'recover',
+  ): Promise<DispatchResult> {
+    const settled = await withTenantTx(this.db, ctx.scope, async (trx) => {
+      const cur = await trx
+        .selectFrom('run_dispatches')
+        .select(['state'])
+        .where('run_id', '=', rec.run_id)
+        .forUpdate()
+        .executeTakeFirst();
+      if (cur?.state !== 'pending') return false;
+      if (v.state === 'refused' && v.end) {
+        const ended = await trx
+          .updateTable('agent_runs')
+          .set({
+            state: v.end.state,
+            outcome: v.end.outcome,
+            failure_reason: v.end.state === 'failed' ? v.reason : null,
+            ended_at: new Date(),
+          })
+          .where('id', '=', rec.run_id)
+          .where('state', '=', 'queued')
+          .returning(['company_id', 'task_id', 'agent_id'])
+          .executeTakeFirst();
+        if (ended) {
+          await trx
+            .insertInto('run_events')
+            .values({
+              tenant_id: ctx.scope.tenantId,
+              company_id: ended.company_id,
+              run_id: rec.run_id,
+              seq: 1,
+              type: v.end.event,
+              payload: JSON.stringify({ outcome: v.end.outcome, reason: v.reason }),
+            })
+            .execute();
+          const moved = await trx
+            .updateTable('tasks')
+            .set({ state: 'ready' })
+            .where('id', '=', ended.task_id)
+            .where('state', '=', 'running')
+            .executeTakeFirst();
+          if (Number(moved.numUpdatedRows) > 0)
+            await trx
+              .insertInto('task_transitions')
+              .values({
+                tenant_id: ctx.scope.tenantId,
+                company_id: ended.company_id,
+                task_id: ended.task_id,
+                from_state: 'running',
+                to_state: 'ready',
+                actor_type: ctx.actorType ?? 'human',
+                actor_id: ctx.scope.userId,
+                reason: `run ${v.end.outcome.replace('_', ' ')}: ${v.reason}`.slice(0, 2000),
+                run_id: rec.run_id,
+                correlation_id: ctx.correlationId,
+              })
+              .execute();
+        }
+      }
+      await trx
+        .updateTable('run_dispatches')
+        .set({
+          state: v.state,
+          settled_at: new Date(),
+          ...(v.state === 'refused' ? { last_error: v.reason.slice(0, 2000) } : {}),
+        })
+        .where('run_id', '=', rec.run_id)
+        .where('state', '=', 'pending')
+        .executeTakeFirstOrThrow();
+      // A normal hand-off is on record as agent_run.queued; a recovery or refusal is audited.
+      if (v.state === 'refused' || mode === 'recover')
+        await this.audit(
+          trx,
+          ctx,
+          v.state === 'started' ? 'agent_run.dispatch_recovered' : 'agent_run.dispatch_refused',
+          'agent_run',
+          rec.run_id,
+          v.state === 'started' ? { mode } : { reason: v.reason, mode },
+          v.state === 'started' ? 'AgentRunDispatchRecovered' : 'AgentRunDispatchRefused',
+          { runId: rec.run_id, taskId: rec.task_id },
+        );
+      if (!rec.intent_id) return true;
+      if (v.state === 'refused') {
+        await this.failIntent(
+          trx,
+          ctx,
+          rec.intent_id,
+          rec.task_id,
+          'not_ready',
+          v.error?.detail ?? v.reason,
+          rec.run_id,
+          rec.cause,
+        );
+        return true;
+      }
+      const consumed = await trx
+        .updateTable('task_run_intents')
+        .set({ state: 'consumed', consumed_at: new Date() })
+        .where('id', '=', rec.intent_id)
+        .where('state', '=', 'active')
+        .returning(['created_by'])
+        .executeTakeFirst();
+      if (consumed)
+        await this.audit(
+          trx,
+          ctx,
+          'task.run_intent.consumed',
+          'task',
+          rec.task_id,
+          {
+            intentId: rec.intent_id,
+            runId: rec.run_id,
+            authorizedBy: consumed.created_by,
+            ...rec.cause,
+          },
+          'TaskRunIntentConsumed',
+          { taskId: rec.task_id, intentId: rec.intent_id, runId: rec.run_id },
+        );
+      return true;
+    });
+    if (!settled) return { state: 'settled' };
+    if (v.state === 'started') return { state: 'started' };
+    return {
+      state: 'refused',
+      error: v.error ?? new DomainError('not_ready', `${v.reason} The task is ready again.`),
+    };
+  }
+
+  /** An ambiguous hand-off: the record stays pending and is retried later, backing off. */
+  private async deferDispatch(
+    ctx: Ctx,
+    rec: { run_id: string; attempts: number },
+    e: unknown,
+  ): Promise<DispatchResult> {
+    this.log.warn({ err: e, runId: rec.run_id }, 'workflow dispatch inconclusive; retried later');
+    const backoff = Math.min(30 * 2 ** rec.attempts, 600);
+    const message = (e instanceof Error ? e.message : String(e)).slice(0, 2000) || 'unknown error';
+    await withTenantTx(this.db, ctx.scope, (trx) =>
+      trx
+        .updateTable('run_dispatches')
+        .set({
+          attempts: sql<number>`attempts + 1`,
+          last_error: message,
+          due_at: sql<Date>`now() + make_interval(secs => ${backoff})`,
+        })
+        .where('run_id', '=', rec.run_id)
+        .where('state', '=', 'pending')
+        .execute(),
+    );
+    return { state: 'pending' };
+  }
+
+  /**
+   * RUN-012: a pool that has not sent a heartbeat for POOL_OFFLINE_AFTER_SECONDS (or was revoked
+   * since) gets no work: returns the reason the run is not started, or null when online.
+   */
+  private async poolOffline(scope: TenantScope, poolId: string): Promise<string | null> {
+    const pool = await withTenantTx(this.db, scope, (trx) =>
+      trx
         .selectFrom('worker_pools')
         .select([
           'name',
@@ -2302,59 +2721,17 @@ export class RuntimeService {
             'online',
           ),
         ])
-        .where('id', '=', run.workerPoolId ?? '')
-        .executeTakeFirst();
-      if (pool?.status === 'active' && pool.online) return null;
-      const reason = `pool_offline: the private worker pool ${pool?.name ?? ''} ${
-        pool?.status === 'revoked'
-          ? 'was revoked'
-          : pool?.last_seen_at
-            ? `was last seen at ${pool.last_seen_at.toISOString()}`
-            : 'has never connected'
-      }; the run was not started.`;
-      const updated = await trx
-        .updateTable('agent_runs')
-        .set({
-          state: 'failed',
-          outcome: 'dispatch_failed',
-          failure_reason: reason,
-          ended_at: new Date(),
-        })
-        .where('id', '=', run.id)
-        .where('state', '=', 'queued')
-        .executeTakeFirst();
-      if (Number(updated.numUpdatedRows) > 0) {
-        await trx
-          .insertInto('run_events')
-          .values({
-            tenant_id: scope.tenantId,
-            company_id: (
-              await trx
-                .selectFrom('agent_runs')
-                .select('company_id')
-                .where('id', '=', run.id)
-                .executeTakeFirstOrThrow()
-            ).company_id,
-            run_id: run.id,
-            seq: 1,
-            type: 'RUN_FAILED',
-            payload: JSON.stringify({ outcome: 'dispatch_failed', reason }),
-          })
-          .execute();
-        await trx
-          .updateTable('tasks')
-          .set({ state: 'ready' })
-          .where('id', '=', run.taskId)
-          .where('state', '=', 'running')
-          .execute();
-      }
-      return reason;
-    });
-    if (failed)
-      throw new DomainError(
-        'pool_offline',
-        `The agent's private worker pool is offline (no heartbeat in the last 2 minutes). Run ${run.id} was not started (dispatch_failed) and the task is ready again.`,
-      );
+        .where('id', '=', poolId)
+        .executeTakeFirst(),
+    );
+    if (pool?.status === 'active' && pool.online) return null;
+    return `pool_offline: the private worker pool ${pool?.name ?? ''} ${
+      pool?.status === 'revoked'
+        ? 'was revoked'
+        : pool?.last_seen_at
+          ? `was last seen at ${pool.last_seen_at.toISOString()}`
+          : 'has never connected'
+    }; the run was not started.`;
   }
 
   async getRun(scope: TenantScope, id: string) {
