@@ -87,9 +87,6 @@ export function PageHead({
         <h1 className="m-0 min-w-0 text-2xl leading-8 font-semibold tracking-tight [overflow-wrap:anywhere]">
           {title}
         </h1>
-        {lede && (
-          <p className="mt-1 mb-0 max-w-[68ch] text-sm leading-5 text-muted-foreground">{lede}</p>
-        )}
         {(meta || readOnly) && (
           <p className="mt-1.5 mb-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] leading-5 text-muted-foreground">
             {meta}
@@ -100,6 +97,9 @@ export function PageHead({
               </span>
             )}
           </p>
+        )}
+        {lede && (
+          <p className="mt-1 mb-0 max-w-[68ch] text-sm leading-5 text-muted-foreground">{lede}</p>
         )}
       </div>
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
@@ -171,7 +171,7 @@ export function TabNav({
   return (
     <nav
       aria-label={name}
-      className="mb-5 flex max-w-full gap-x-5 overflow-x-auto border-b [scrollbar-width:none] sm:flex-wrap"
+      className="mb-5 flex max-w-full scroll-px-8 gap-x-5 overflow-x-auto border-b [scrollbar-width:none] max-sm:pr-6 max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)] sm:flex-wrap"
     >
       {tabs.map((t) => (
         <Link

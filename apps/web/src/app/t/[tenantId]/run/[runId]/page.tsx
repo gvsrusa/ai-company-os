@@ -275,7 +275,7 @@ export default async function RunInspector({
           </Section>
         )}
       </div>
-      <div className="grid gap-5 md:grid-cols-2">
+      <div className="grid items-start gap-5 md:grid-cols-2">
         <Section id="config-h" title="Configuration">
           <dl className="kv px-4 py-3">
             <dt>Model</dt>
@@ -392,7 +392,11 @@ export default async function RunInspector({
                       ) : (
                         (EVENT_TEXT[e.type] ?? e.type)
                       )}
-                      <span className="block text-[13px] whitespace-normal font-normal break-words text-muted-foreground sm:hidden">
+                      <span className="block text-[13px] font-normal break-words whitespace-normal text-muted-foreground sm:hidden">
+                        <span className="tabular-nums">
+                          {new Date(e.createdAt).toISOString().slice(11, 19)} UTC
+                        </span>
+                        {' · '}
                         {detail(e.type, e.payload)}
                       </span>
                     </TableCell>

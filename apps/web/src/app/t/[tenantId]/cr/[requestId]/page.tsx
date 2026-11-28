@@ -414,7 +414,7 @@ export default async function CapabilityRequestPage({
         </Section>
 
         {r.blockedTasks.length === 0 && duplicates.length === 0 ? (
-          <p className="m-0 rounded-lg border px-4 py-3 text-[13px] text-muted-foreground">
+          <p className="m-0 px-1 text-[13px] text-muted-foreground">
             No tasks are waiting on this request, and there are no similar open requests.
           </p>
         ) : (

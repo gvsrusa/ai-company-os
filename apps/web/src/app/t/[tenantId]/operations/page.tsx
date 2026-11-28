@@ -106,7 +106,7 @@ export default async function Operations({
       />
 
       {ops && tab === 'health' && (
-        <div className="grid gap-5 md:grid-cols-2">
+        <div className="grid items-start gap-5 md:grid-cols-2">
           <Section id="runs-h" title="Agent runs">
             {states.length === 0 ? (
               <p className="m-0 px-4 py-5 text-muted-foreground">No runs in this period.</p>
@@ -253,7 +253,7 @@ export default async function Operations({
                   {ops.reliability.overdueAttestations.map((o) => (
                     <li key={`${o.companyId}-${o.subject}`} className="px-4 py-2">
                       <Link
-                        className="font-semibold"
+                        className="font-medium text-foreground no-underline hover:underline focus-visible:underline"
                         href={`/t/${tenantId}/c/${o.companyId}/incidents?tab=attestations`}
                       >
                         {o.companyName}
@@ -339,7 +339,7 @@ export default async function Operations({
                       <TableHead className="pl-4 max-sm:hidden">When</TableHead>
                       <TableHead className="max-sm:pl-4">Action</TableHead>
                       <TableHead className="max-sm:hidden">Resource</TableHead>
-                      <TableHead className="max-sm:pr-4">Actor</TableHead>
+                      <TableHead className="max-sm:hidden">Actor</TableHead>
                       <TableHead className="pr-4 max-sm:hidden">Correlation</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -355,11 +355,16 @@ export default async function Operations({
                         >
                           {actionLabel(e.action)}
                           <span className="block text-[13px] whitespace-normal text-muted-foreground sm:hidden">
-                            {label(e.resourceType)} · {when(e.createdAt)}
+                            {e.actorType === 'human' && people
+                              ? cap(personLabel(e.actorId, people))
+                              : e.actorType === 'agent'
+                                ? 'AI employee'
+                                : 'Service'}{' '}
+                            · {label(e.resourceType)} · {when(e.createdAt)}
                           </span>
                         </TableCell>
                         <TableCell className="max-sm:hidden">{label(e.resourceType)}</TableCell>
-                        <TableCell className="max-sm:pr-4 max-sm:whitespace-normal">
+                        <TableCell className="max-sm:hidden">
                           {e.actorType === 'human' && people ? (
                             cap(personLabel(e.actorId, people))
                           ) : (

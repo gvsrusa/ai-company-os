@@ -52,7 +52,7 @@ export async function ChangeProposals({
     <>
       <Section
         id="cp-h"
-        title="Change proposals"
+        title="Proposed contract changes"
         count={list.items.length}
         action={
           write && (

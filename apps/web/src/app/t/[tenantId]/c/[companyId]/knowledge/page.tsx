@@ -300,7 +300,9 @@ export default async function Knowledge({
             ))}
           </select>
         </div>
-        <Button type="submit">Search</Button>
+        <Button type="submit" size="lg">
+          Search
+        </Button>
       </form>
       {q.length === 1 && <p className="notice error">Enter at least 2 characters.</p>}
 

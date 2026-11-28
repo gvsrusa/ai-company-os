@@ -889,8 +889,8 @@
       grid-template-columns: minmax(0, 1fr);
       row-gap: 0.125rem;
     }
-    .kv dd {
-      margin-bottom: 0.5rem;
+    .kv > dd:where(:not(:last-child)) {
+      margin-bottom: 0.625rem;
     }
   }
   @media (min-width: 640px) {
@@ -902,7 +902,8 @@
     }
   }
   .kv dd {
-    margin: 0;
+    margin-inline: 0;
+    margin-top: 0;
   }
   .coverage {
     color: var(--slate);
@@ -2007,6 +2008,10 @@
       color: var(--slate);
       text-decoration: none;
     }
+    /* No parent to go back to (organization home): no empty row. */
+    .main .crumbs:not(:has(a)) {
+      display: none;
+    }
     .main .crumbs > a:last-of-type::before {
       content: '‹\00a0' / '';
     }
@@ -2023,6 +2028,15 @@
     }
     .main .crumbs {
       padding-right: 0;
+    }
+  }
+  @media (max-width: 1023px) {
+    a[class*='group/button'] {
+      min-height: 2.75rem;
+    }
+    /* Less dead space under the top bar on phones. */
+    .main {
+      padding-top: 0.75rem;
     }
   }
 } /* end @layer legacy */
