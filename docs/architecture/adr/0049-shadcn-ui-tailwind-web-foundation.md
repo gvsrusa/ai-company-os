@@ -52,7 +52,8 @@ founder chose to adopt an established open-source design rather than invent a th
 - Sonner injects a `<style>` element at runtime; the CSP already allows inline styles
   (`style-src 'unsafe-inline'`). Moving to nonces (see the note in `next.config.ts`) must cover it.
 - Form-control borders use `--input` at `#71717a` / `#8b8b94`, darker than stock shadcn, to meet
-  WCAG 1.4.11 (3:1). This closes P2-4 from `docs/design/visual-refresh-implemented/README.md`.
+  WCAG 1.4.11 (3:1). This closes P2-4 from `docs/design/visual-refresh-implemented/README.md` (in git history at
+  `6ecb43a`).
 - The tenant error page distinguishes "not allowed" from a failure by a `digest` that
   `ProblemError` sets to the problem code. This relies on Next.js forwarding an error's own
   digest; if that changes, the page falls back to the generic message, never to a wrong one.

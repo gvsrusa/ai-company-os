@@ -1,5 +1,7 @@
 # Visual refresh — shell, org home, company home, approvals
 
+> **Evidence moved to git history (2026-11-28).** The mockups and screenshots this document cites (`audit-2026-11-21/`, `visual-refresh-*/`, `project-workspace-*/`) show a look that has since been replaced (ADR-0049, `enterprise-redesign.md`) and were removed from the working tree. Read them at commit `6ecb43a`, e.g. `git show 6ecb43a:docs/design/visual-refresh-implemented/README.md`.
+
 Status: APPROVED
 Owner: founder (approval), engineering (draft)
 Platform: web

@@ -120,4 +120,5 @@ light and dark schemes.
 
 Mockups: `docs/design/enterprise-ui-mockups/ledger/`. Running app:
 `docs/design/enterprise-ui-implemented/`. Earlier milestones (`m1-screens/` … `m6-screens/`,
-`project-workspace-implemented/`, `visual-refresh-implemented/`) show the retired look.
+`project-workspace-implemented/`, `visual-refresh-implemented/`) show the retired look; they were removed
+from the working tree on 2026-11-28 and remain at commit `6ecb43a`.

@@ -21,3 +21,7 @@ next-env.d.ts
 docs/design/enterprise-ui-mockups/**/*.png
 docs/design/enterprise-ui-mockups/**/index.html
 docs/design/enterprise-ui-implemented/*.png
+
+# Local agent tool state
+.lean-ctx/
+.superpowers/
