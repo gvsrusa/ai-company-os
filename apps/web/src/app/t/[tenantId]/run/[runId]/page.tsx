@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { AgentRun, RunEventList } from '@aicos/contracts';
+import { AgentRun, Company, ObjectiveDetail, Project, RunEventList } from '@aicos/contracts';
 import { TriangleAlert } from 'lucide-react';
 import { usd, when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
@@ -90,6 +90,10 @@ function detail(type: string, p: Record<string, unknown>): string {
   }
 }
 
+/** A limit meter whose empty track (muted, bordered) reads apart from its fill (primary). */
+const METER =
+  'h-2 w-full appearance-none overflow-hidden rounded-full border border-border bg-muted [&::-moz-progress-bar]:bg-primary [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary';
+
 const BUDGET =
   'grid grid-cols-[7rem_1fr] items-center gap-x-3 gap-y-0.5 sm:grid-cols-[7rem_1fr_auto]';
 
@@ -98,7 +102,7 @@ function Budget({ name, used, limit }: { name: string; used: number; limit: numb
     <div className={BUDGET}>
       <span>{name}</span>
       <progress
-        className="h-2 w-full accent-primary"
+        className={METER}
         max={limit}
         value={Math.min(used, limit)}
         aria-label={`${name}: ${used} of ${limit}`}
@@ -133,12 +137,44 @@ export default async function RunInspector({
     api(AgentRun, `/v1/agent-runs/${encodeURIComponent(runId)}`, t).then(must),
     api(RunEventList, `/v1/agent-runs/${encodeURIComponent(runId)}/events`, t).then(must),
   ]);
+  // Breadcrumb trail: company › objective (when linked) › project › task › run.
+  const project = await api(Project, `/v1/projects/${encodeURIComponent(run.projectId)}`, t);
+  const [company, objective] = project.ok
+    ? await Promise.all([
+        api(Company, `/v1/companies/${encodeURIComponent(project.data.companyId)}`, t),
+        project.data.objectiveId
+          ? api(
+              ObjectiveDetail,
+              `/v1/objectives/${encodeURIComponent(project.data.objectiveId)}`,
+              t,
+            )
+          : null,
+      ])
+    : [null, null];
   const live = run.state === 'queued' || run.state === 'running';
   const write = canCreateProjects(tenant.role);
   return (
     <>
       <LiveRefresh active={live} />
       <nav aria-label="Breadcrumb" className="crumbs">
+        {company?.ok && (
+          <>
+            <Link href={`/t/${tenantId}/c/${company.data.id}`}>{company.data.name}</Link> ›{' '}
+          </>
+        )}
+        {objective?.ok && (
+          <>
+            <Link href={`/t/${tenantId}/o/${objective.data.objective.id}`}>
+              {objective.data.objective.title}
+            </Link>{' '}
+            ›{' '}
+          </>
+        )}
+        {project.ok && (
+          <>
+            <Link href={`/t/${tenantId}/p/${project.data.id}`}>{project.data.name}</Link> ›{' '}
+          </>
+        )}
         <Link href={`/t/${tenantId}/task/${run.taskId}`}>{run.taskTitle}</Link> ›{' '}
         <span>Run by {run.agentName}</span>
       </nav>
@@ -258,7 +294,7 @@ export default async function RunInspector({
               <div className={BUDGET}>
                 <span>Cost</span>
                 <progress
-                  className="h-2 w-full accent-primary"
+                  className={METER}
                   max={Math.max(run.limits.maxCostMicros, 1)}
                   value={Math.min(run.usage.costMicros, run.limits.maxCostMicros)}
                   aria-label={`Cost: ${usd(run.usage.costMicros)} of ${usd(run.limits.maxCostMicros)}`}

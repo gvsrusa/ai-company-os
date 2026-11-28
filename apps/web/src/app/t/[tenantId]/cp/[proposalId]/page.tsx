@@ -141,7 +141,7 @@ export default async function MigrationPlanPage({
           <dl className="kv px-4 py-3">
             <dt>Change</dt>
             <dd>
-              {label(proposal.compatibility)}, proposal {label(plan.proposalStatus)}
+              {label(proposal.compatibility)}, proposal {label(plan.proposalStatus).toLowerCase()}
             </dd>
             <dt>Plan</dt>
             <dd>
@@ -191,7 +191,7 @@ export default async function MigrationPlanPage({
                           <Link href={`/t/${tenantId}/task/${i.migrationTask.id}`}>
                             {i.migrationTask.title}
                           </Link>{' '}
-                          ({label(i.migrationTask.state)})
+                          ({i.migrationTask.state.replace(/_/g, ' ')})
                           {i.waitingOn.length > 0 && (
                             <span className="text-muted-foreground">
                               {' '}

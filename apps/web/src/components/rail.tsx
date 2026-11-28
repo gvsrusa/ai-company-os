@@ -221,7 +221,7 @@ export function RailNav({
                     <Building2 aria-hidden="true" />
                     {c.name}
                     {open && place?.companyId === c.id && (
-                      <span className="here">
+                      <span className="here max-w-[55%] min-w-0 truncate" title={place.label}>
                         <span className="sr-only">, viewing </span>
                         {place.label}
                       </span>

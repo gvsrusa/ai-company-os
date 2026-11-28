@@ -155,7 +155,7 @@ export function TabNav({
   return (
     <nav
       aria-label={name}
-      className="mb-5 flex max-w-full gap-1 overflow-x-auto rounded-lg border bg-muted/50 p-1"
+      className="mb-5 flex max-w-full flex-wrap gap-1 rounded-lg border bg-muted/50 p-1"
     >
       {tabs.map((t) => (
         <Link

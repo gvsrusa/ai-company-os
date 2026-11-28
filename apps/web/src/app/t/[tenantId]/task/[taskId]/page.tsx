@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import {
   AgentList,
   ApplicationDetail,
+  Company,
+  ObjectiveDetail,
   ApplicationPage,
   Project,
   TaskDetail,
@@ -12,7 +14,8 @@ import {
   TrackerLink,
 } from '@aicos/contracts';
 import { TrackerSection } from '@/components/tracker';
-import { Play } from 'lucide-react';
+import { Pencil, Play } from 'lucide-react';
+import { buttonVariants } from '@/components/ui/button';
 import { label, when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge, TabNav } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
@@ -33,6 +36,7 @@ import {
   removeDependencyAction,
   setReviewerAction,
   transitionTaskAction,
+  updateTaskAction,
 } from '@/app/work-actions';
 import { refreshPullRequestAction } from '@/app/engineering-actions';
 import { requestMergeAction } from '@/app/approval-actions';
@@ -128,6 +132,12 @@ export default async function TaskRecord({
   const project = must(
     await api(Project, `/v1/projects/${encodeURIComponent(d.task.projectId)}`, t),
   );
+  const [company, objective] = await Promise.all([
+    api(Company, `/v1/companies/${encodeURIComponent(d.task.companyId)}`, t).then(must),
+    project.objectiveId
+      ? api(ObjectiveDetail, `/v1/objectives/${encodeURIComponent(project.objectiveId)}`, t)
+      : null,
+  ]);
   const agents = must(
     await api(AgentList, `/v1/companies/${encodeURIComponent(d.task.companyId)}/agents`, t),
   ).items.filter((a) => a.status === 'active');
@@ -174,10 +184,55 @@ export default async function TaskRecord({
   const here = `/t/${tenantId}/task/${taskId}`;
   const closed = ['accepted', 'cancelled'].includes(d.task.state);
   const stateTag = (state: string) => <StatusBadge status={state} />;
+  const lastRun = d.runs.reduce<(typeof d.runs)[number] | undefined>(
+    (a, r) => (!a || r.createdAt > a.createdAt ? r : a),
+    undefined,
+  );
+  const startRun = (
+    <FormOverlay
+      trigger={
+        <>
+          <Play aria-hidden="true" />
+          Start a run
+        </>
+      }
+      variant="default"
+      title="Start a run"
+      description="The AI employee works within the company's execution policy. Its output stays unverified until a person reviews it."
+    >
+      <ActionForm
+        id="run"
+        action={startRunAction.bind(null, tenantId, taskId)}
+        idempotencyKey={randomUUID()}
+        submit="Start run"
+        pending="Starting…"
+        fields={[
+          {
+            kind: 'select',
+            name: 'agentId',
+            label: 'AI employee',
+            options: agents.map((a) => ({
+              value: a.id,
+              label: `${a.name} (${a.roleTitle})`,
+            })),
+          },
+        ]}
+      />
+    </FormOverlay>
+  );
   return (
     <>
       <RailPlace companyId={d.task.companyId} label={project.name} />
       <nav aria-label="Breadcrumb" className="crumbs">
+        <Link href={`/t/${tenantId}/c/${company.id}`}>{company.name}</Link> ›{' '}
+        {objective?.ok && (
+          <>
+            <Link href={`/t/${tenantId}/o/${objective.data.objective.id}`}>
+              {objective.data.objective.title}
+            </Link>{' '}
+            ›{' '}
+          </>
+        )}
         <Link href={`/t/${tenantId}/p/${project.id}`}>{project.name}</Link> ›{' '}
         <span>{d.task.title}</span>
       </nav>
@@ -198,34 +253,46 @@ export default async function TaskRecord({
         readOnly={write ? undefined : 'Read-only: owners, admins and members make changes.'}
         actions={
           write &&
-          d.task.state === 'ready' &&
-          !live &&
-          agents.length > 0 && (
+          !closed && (
             <FormOverlay
+              kind="sheet"
               trigger={
                 <>
-                  <Play aria-hidden="true" />
-                  Start a run
+                  <Pencil aria-hidden="true" />
+                  Edit task
                 </>
               }
-              title="Start a run"
-              description="The AI employee works within the company's execution policy. Its output stays unverified until a person reviews it."
+              title="Edit task"
+              description={`You are editing version ${d.task.version}. If someone saves first, you will see their version and keep what you typed.`}
             >
               <ActionForm
-                id="run"
-                action={startRunAction.bind(null, tenantId, taskId)}
-                idempotencyKey={randomUUID()}
-                submit="Start run"
-                pending="Starting…"
+                id="task-edit"
+                action={updateTaskAction.bind(null, tenantId, taskId, d.task.version)}
+                submit="Save task"
+                pending="Saving…"
                 fields={[
                   {
-                    kind: 'select',
-                    name: 'agentId',
-                    label: 'AI employee',
-                    options: agents.map((a) => ({
-                      value: a.id,
-                      label: `${a.name} (${a.roleTitle})`,
-                    })),
+                    kind: 'text',
+                    name: 'title',
+                    label: 'Title',
+                    required: true,
+                    maxLength: 300,
+                    defaultValue: d.task.title,
+                  },
+                  {
+                    kind: 'textarea',
+                    name: 'description',
+                    label: 'What needs doing',
+                    maxLength: 10000,
+                    defaultValue: d.task.description,
+                  },
+                  {
+                    kind: 'textarea',
+                    name: 'acceptanceCriteria',
+                    label: 'Acceptance criteria',
+                    help: 'One per line, up to 20. A reviewer checks the result against these before accepting.',
+                    maxLength: 10000,
+                    defaultValue: d.task.acceptanceCriteria.join('\n'),
                   },
                 ]}
               />
@@ -251,22 +318,62 @@ export default async function TaskRecord({
             <h2 id="decide-h" className="m-0 text-sm font-semibold">
               {d.task.state === 'in_review'
                 ? 'This task is waiting for review'
-                : `This task is ${label(d.task.state.replace('_', ' ')).toLowerCase()}`}
+                : d.task.state === 'failed'
+                  ? 'This task failed'
+                  : `This task is ${label(d.task.state.replace('_', ' ')).toLowerCase()}`}
             </h2>
             <p className="m-0 text-muted-foreground">
               {d.task.state === 'in_review'
                 ? `An agent finished the work. It stays unverified until a person checks it against the acceptance criteria.${reviewerIsOther ? ' Only the assigned reviewer can accept it.' : ''}`
                 : d.task.state === 'proposed'
                   ? 'Mark it ready once scope and criteria are agreed; an agent can work on it then.'
-                  : 'Choose what happens next. The decision and its reason go into the history.'}
+                  : d.task.state === 'ready' && live
+                    ? 'A run is working on this task now.'
+                    : d.task.state === 'ready' && agents.length === 0
+                      ? `No active AI employee in ${company.name}. Add or resume one.`
+                      : d.task.state === 'ready'
+                        ? 'Start a run to have an AI employee work on it, or choose what happens next.'
+                        : 'Choose what happens next. The decision and its reason go into the history.'}
             </p>
+            {d.task.state === 'failed' && lastRun && (
+              <p className="m-0 mt-1 text-muted-foreground">
+                The last run stopped
+                {lastRun.failureReason ? `: “${lastRun.failureReason}”` : '.'}{' '}
+                <Link href={`/t/${tenantId}/run/${lastRun.id}`}>Open the run</Link>. Retry makes the
+                task ready for another run.
+              </p>
+            )}
           </div>
           <div className="flex flex-wrap gap-2">
+            {d.task.state === 'ready' &&
+              (live ? (
+                <Link
+                  href={`/t/${tenantId}/run/${live.id}`}
+                  className={buttonVariants({ variant: 'default', size: 'lg' })}
+                >
+                  Open the run
+                </Link>
+              ) : agents.length > 0 ? (
+                startRun
+              ) : (
+                <Link
+                  href={`/t/${tenantId}/c/${company.id}/agents`}
+                  className={buttonVariants({ variant: 'default', size: 'lg' })}
+                >
+                  Add or resume an AI employee
+                </Link>
+              ))}
             {moves.map((m, i) => (
               <FormOverlay
                 key={m.to}
                 trigger={m.short}
-                variant={m.to === 'cancelled' ? 'destructive' : i === 0 ? 'default' : 'outline'}
+                variant={
+                  m.to === 'cancelled'
+                    ? 'destructive'
+                    : i === 0 && d.task.state !== 'ready'
+                      ? 'default'
+                      : 'outline'
+                }
                 title={m.short}
                 description={
                   m.to === 'cancelled'

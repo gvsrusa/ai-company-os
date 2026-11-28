@@ -311,7 +311,13 @@ export default async function ProjectRecord({
     <>
       <RailPlace companyId={company.id} label={project.name} />
       <nav aria-label="Breadcrumb" className="crumbs">
-        <Link href={`${base}/c/${company.id}`}>{company.name}</Link> › <span>{project.name}</span>
+        <Link href={`${base}/c/${company.id}`}>{company.name}</Link> ›{' '}
+        {objective && (
+          <>
+            <Link href={`${base}/o/${objective.id}`}>{objective.title}</Link> ›{' '}
+          </>
+        )}
+        <span>{project.name}</span>
       </nav>
       <PageHead
         title={project.name}

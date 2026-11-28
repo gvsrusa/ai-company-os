@@ -132,25 +132,32 @@ export default async function SignalPage({
           <h2 id="triage-h" className="m-0 text-sm font-semibold">
             Triage
           </h2>
-          <div className="max-w-xl">
-            <ActionForm
-              id="triage"
-              action={triageSignalAction.bind(null, tenantId, s.id, s.version)}
-              submit="Assign application"
-              pending="Assigning…"
-              fields={[
-                {
-                  kind: 'select',
-                  name: 'applicationId',
-                  label: 'Application',
-                  options: owners.map((o) => ({
-                    value: o.applicationId,
-                    label: o.applicationName,
-                  })),
-                },
-              ]}
-            />
-          </div>
+          {owners.length === 0 ? (
+            <p className="m-0 text-muted-foreground">
+              No applications are registered in this company.{' '}
+              <Link href={`${companyHref}/portfolio`}>Register one in Portfolio</Link>.
+            </p>
+          ) : (
+            <div className="max-w-xl">
+              <ActionForm
+                id="triage"
+                action={triageSignalAction.bind(null, tenantId, s.id, s.version)}
+                submit="Assign application"
+                pending="Assigning…"
+                fields={[
+                  {
+                    kind: 'select',
+                    name: 'applicationId',
+                    label: 'Application',
+                    options: owners.map((o) => ({
+                      value: o.applicationId,
+                      label: o.applicationName,
+                    })),
+                  },
+                ]}
+              />
+            </div>
+          )}
         </section>
       )}
 
@@ -159,7 +166,17 @@ export default async function SignalPage({
           <dl className="kv px-4 py-3">
             <dt>Severity</dt>
             <dd>
-              <span className={`tag tag-${s.severity}`}>{s.severity}</span>
+              {/* Severity borrows the status tones: critical/high read as bad, medium as caution. */}
+              <StatusBadge
+                status={
+                  s.severity === 'critical' || s.severity === 'high'
+                    ? 'failed'
+                    : s.severity === 'medium'
+                      ? 'pending'
+                      : s.severity
+                }
+                text={label(s.severity)}
+              />
             </dd>
             <dt>Status</dt>
             <dd>

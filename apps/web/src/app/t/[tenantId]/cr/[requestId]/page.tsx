@@ -14,7 +14,7 @@ import {
 } from '@/app/reuse-actions';
 import { consolidateCapabilityAction, scheduleCapabilityAction } from '@/app/portfolio-actions';
 import { api } from '@/server/api';
-import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
+import { canCreateProjects, canManageCompanies, loadMe, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2): the request's title; the root layout appends the product name. */
@@ -73,8 +73,9 @@ export default async function CapabilityRequestPage({
 }) {
   const { tenantId, requestId } = await params;
   const t = { tenantId };
-  const [tenant, r] = await Promise.all([
+  const [tenant, me, r] = await Promise.all([
     loadTenant(tenantId),
+    loadMe(),
     api(CapabilityRequest, `/v1/capability-requests/${encodeURIComponent(requestId)}`, t).then(
       must,
     ),
@@ -101,7 +102,22 @@ export default async function CapabilityRequestPage({
   );
   const write = canCreateProjects(tenant.role);
   const manage = canManageCompanies(tenant.role);
-  const steps = STEPS[r.state] ?? [];
+  // The API's rule: provider steps need an owner/admin who did not ask; answering a
+  // clarification is the requester's; cancelling is the requester's or a manager's.
+  const requester = r.requestedBy === me.id;
+  const steps = (STEPS[r.state] ?? []).filter((s) =>
+    s.value === 'clarified'
+      ? requester
+      : s.value === 'cancel'
+        ? requester || manage
+        : manage && !requester,
+  );
+  const waitingOn =
+    r.state === 'needs_clarification' ? 'the requester' : 'the provider team’s owner or admin';
+  // Steps the API allows someone else to take here (provider decisions, or the clarification).
+  const othersDecide = (STEPS[r.state] ?? []).some(
+    (s) => !steps.includes(s) && s.value !== 'cancel',
+  );
   const open = r.state !== 'verified_closed' && r.state !== 'cancelled';
   const providerOpen = [
     'submitted',
@@ -280,6 +296,10 @@ export default async function CapabilityRequestPage({
         </p>
       )}
 
+      {write && steps.length === 0 && (STEPS[r.state] ?? []).length > 0 && (
+        <p className="notice">Waiting for {waitingOn}.</p>
+      )}
+
       {write && steps.length > 0 && (
         <section
           aria-labelledby="step-h"
@@ -290,8 +310,9 @@ export default async function CapabilityRequestPage({
               Next step
             </h2>
             <p className="m-0 text-muted-foreground">
-              Decisions on the provider side are made by the owning team’s owner or admin, never by
-              the person who asked.
+              {othersDecide
+                ? `Waiting for ${waitingOn}. You can still cancel the request.`
+                : 'Decisions on the provider side are made by the owning team’s owner or admin, never by the person who asked.'}
             </p>
           </div>
           <div className="max-w-xl">
@@ -443,8 +464,8 @@ export default async function CapabilityRequestPage({
           }
         >
           <p className="m-0 border-b px-4 py-3 text-muted-foreground">
-            Open requests to the same application with a similar title and outcome (text similarity
-            of 0.45 or more). A hint for the owning team, never merged automatically.
+            Open requests to the same application with a similar title and similar outcomes. A hint
+            for the owning team, never merged automatically.
           </p>
           {duplicates.length === 0 ? (
             <p className="m-0 px-4 py-5 text-muted-foreground">None found.</p>
@@ -455,7 +476,7 @@ export default async function CapabilityRequestPage({
                   <Link className="font-semibold" href={`/t/${tenantId}/cr/${d.id}`}>
                     {d.title}
                   </Link>{' '}
-                  — {label(d.state)}, similarity {d.similarity.toFixed(2)}
+                  — {label(d.state)}
                 </li>
               ))}
             </ul>
