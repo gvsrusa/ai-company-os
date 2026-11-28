@@ -9,6 +9,7 @@ import {
   DepartmentList,
   ObjectiveList,
   ProjectPage,
+  ProjectStatus,
 } from '@aicos/contracts';
 import { Building2, FolderOpen, Pencil, Plus } from 'lucide-react';
 import { ago } from '@/components/chrome';
@@ -22,14 +23,6 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
 import { Waiting } from '@/components/approvals';
 import { ActionForm } from '@/components/action-form';
 import { CreateProjectForm, EditCompanyForm } from '@/components/forms';
@@ -90,12 +83,50 @@ export default async function CompanyRecord({
   const paged = Boolean(cursor || projects.nextCursor);
   const empty = !cursor && projects.items.length === 0;
   const yours = approvals.items.filter((a) => a.canDecide && a.companyId === companyId);
-  const objectiveTitle = new Map(objectives.items.map((o) => [o.id, o.title]));
-  const projectsFor = (objectiveId: string) => {
-    if (paged) return null;
-    const n = projects.items.filter((p) => p.objectiveId === objectiveId).length;
-    return n === 0 ? 'No projects' : `${n} ${n === 1 ? 'project' : 'projects'}`;
-  };
+  // Objectives in order, each with this page's projects; the unlinked group only when it has any.
+  const known = new Set(objectives.items.map((o) => o.id));
+  const groups = [
+    ...objectives.items
+      .map((o) => ({
+        key: o.id,
+        objective: o,
+        items: projects.items.filter((p) => p.objectiveId === o.id),
+      }))
+      .filter((g) => !paged || g.items.length > 0),
+    {
+      key: 'none',
+      objective: null,
+      items: projects.items.filter((p) => !p.objectiveId || !known.has(p.objectiveId)),
+    },
+  ].filter((g) => g.objective || g.items.length > 0);
+  const newObjective = write && (
+    <FormOverlay trigger="New objective" variant="link" size="sm" title="New objective">
+      <ActionForm
+        id="objective"
+        action={createObjectiveAction.bind(null, tenantId, companyId)}
+        idempotencyKey={randomUUID()}
+        submit="Create objective"
+        pending="Creating…"
+        fields={[
+          { kind: 'text', name: 'title', label: 'Objective title', required: true, maxLength: 300 },
+          {
+            kind: 'textarea',
+            name: 'description',
+            label: 'What success looks like',
+            maxLength: 5000,
+          },
+          {
+            kind: 'text',
+            name: 'targetDate',
+            label: 'Objective target date',
+            help: 'Optional, as YYYY-MM-DD.',
+            pattern: '\\d{4}-\\d{2}-\\d{2}',
+            maxLength: 10,
+          },
+        ]}
+      />
+    </FormOverlay>
+  );
   const depts = departments.items;
   const parentOptions = (except?: string) => [
     { value: '', label: 'None (top level)' },
@@ -226,13 +257,29 @@ export default async function CompanyRecord({
 
       <Waiting tenantId={tenantId} items={yours} />
 
-      <div className="grid gap-5">
+      {!empty && (
+        <p className="mt-0 mb-4 text-muted-foreground" data-testid="project-status-line">
+          Projects:{' '}
+          {ProjectStatus.options.map((st, i) => (
+            <span key={st}>
+              {i > 0 && ' · '}
+              <strong className="text-foreground tabular-nums">
+                {projects.items.filter((p) => p.status === st).length}
+              </strong>{' '}
+              {st}
+            </span>
+          ))}
+          {paged && ` (${projects.items.length} on this page)`}
+        </p>
+      )}
+
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
         <Section
           id="projects-h"
-          title="Projects"
-          {...(empty || paged ? {} : { count: projects.items.length })}
+          title={empty ? 'Projects' : 'Projects by objective'}
+          action={newObjective}
         >
-          {empty ? (
+          {empty && (
             <Empty>
               <EmptyHeader>
                 <EmptyMedia variant="icon">
@@ -247,39 +294,67 @@ export default async function CompanyRecord({
               </EmptyHeader>
               {write && <EmptyContent>{newProject('Create the first project')}</EmptyContent>}
             </Empty>
-          ) : !projects.items.length ? (
+          )}
+          {!empty && !projects.items.length ? (
             <p className="m-0 px-4 py-5 text-muted-foreground">No more projects on this page.</p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="pl-4">Project</TableHead>
-                  <TableHead>Objective</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="pr-4">Changed</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {projects.items.map((p) => (
-                  <TableRow key={p.id}>
-                    <TableCell className="pl-4 font-semibold">
-                      <Link className="text-foreground" href={`/t/${tenantId}/p/${p.id}`}>
-                        {p.name}
+            groups.map(({ key, objective, items }) => (
+              <section
+                key={key}
+                aria-labelledby={`g-${key}`}
+                className="border-b border-border last:border-b-0"
+              >
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 bg-muted px-4 py-2.5">
+                  <h3 id={`g-${key}`} className="m-0 text-sm font-semibold">
+                    {objective ? (
+                      <Link className="text-foreground" href={`/t/${tenantId}/o/${objective.id}`}>
+                        {objective.title}
                       </Link>
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {p.objectiveId && objectiveTitle.has(p.objectiveId)
-                        ? objectiveTitle.get(p.objectiveId)
-                        : 'No objective linked'}
-                    </TableCell>
-                    <TableCell>
-                      <StatusBadge status={p.status} />
-                    </TableCell>
-                    <TableCell className="pr-4 text-muted-foreground">{ago(p.updatedAt)}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                    ) : (
+                      'Not linked to an objective'
+                    )}
+                  </h3>
+                  {objective && <StatusBadge status={objective.status} />}
+                  <span className="whitespace-nowrap text-muted-foreground">
+                    {[
+                      objective &&
+                        (objective.targetDate ? `Due ${objective.targetDate}` : 'No target date'),
+                      items.length === 0
+                        ? 'No projects'
+                        : `${items.length} ${items.length === 1 ? 'project' : 'projects'}${paged ? ' on this page' : ''}`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                </div>
+                {items.length > 0 && (
+                  <ul className="m-0 list-none divide-y divide-border border-t border-border p-0">
+                    {items.map((p) => (
+                      <li
+                        key={p.id}
+                        className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 py-1.5 pr-4 pl-4 sm:pl-8"
+                      >
+                        <Link
+                          className="min-w-0 flex-[1_1_100%] font-medium text-foreground sm:flex-[1_1_12rem]"
+                          href={`/t/${tenantId}/p/${p.id}`}
+                        >
+                          {p.name}
+                        </Link>
+                        <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
+                          <StatusBadge status={p.status} />
+                          <time
+                            dateTime={p.updatedAt}
+                            className="font-mono text-xs text-muted-foreground"
+                          >
+                            {ago(p.updatedAt)}
+                          </time>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            ))
           )}
           <ListPages
             label="Project pages"
@@ -290,140 +365,66 @@ export default async function CompanyRecord({
           />
         </Section>
 
-        <div className="grid gap-5 md:grid-cols-2">
-          <Section
-            id="objectives-h"
-            title="Objectives"
-            count={objectives.items.length}
-            action={
-              write && (
-                <FormOverlay
-                  trigger={
-                    <>
-                      <Plus aria-hidden="true" />
-                      New objective
-                    </>
-                  }
-                  size="sm"
-                  title="New objective"
-                >
-                  <ActionForm
-                    id="objective"
-                    action={createObjectiveAction.bind(null, tenantId, companyId)}
-                    idempotencyKey={randomUUID()}
-                    submit="Create objective"
-                    pending="Creating…"
-                    fields={[
-                      {
-                        kind: 'text',
-                        name: 'title',
-                        label: 'Objective title',
-                        required: true,
-                        maxLength: 300,
-                      },
-                      {
-                        kind: 'textarea',
-                        name: 'description',
-                        label: 'What success looks like',
-                        maxLength: 5000,
-                      },
-                      {
-                        kind: 'text',
-                        name: 'targetDate',
-                        label: 'Objective target date',
-                        help: 'Optional, as YYYY-MM-DD.',
-                        pattern: '\\d{4}-\\d{2}-\\d{2}',
-                        maxLength: 10,
-                      },
-                    ]}
-                  />
-                </FormOverlay>
-              )
-            }
-          >
-            {objectives.items.length === 0 ? (
-              <p className="m-0 px-4 py-5 text-muted-foreground">No objectives yet.</p>
-            ) : (
-              <ul className="m-0 list-none divide-y p-0">
-                {objectives.items.map((o) => (
-                  <li
-                    key={o.id}
-                    className="flex min-h-10 flex-wrap items-center gap-x-3 px-4 py-1.5"
-                  >
-                    <Link
-                      className="min-w-40 flex-1 font-semibold"
-                      href={`/t/${tenantId}/o/${o.id}`}
-                    >
-                      {o.title}
-                    </Link>
-                    <span className="text-muted-foreground">{projectsFor(o.id)}</span>
-                    <StatusBadge status={o.status} />
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Section>
-          <Section
-            id="org-h"
-            title="Departments"
-            count={depts.length}
-            action={
-              write && (
-                <FormOverlay
-                  trigger={
-                    <>
-                      <Plus aria-hidden="true" />
-                      New department
-                    </>
-                  }
-                  size="sm"
-                  title="New department"
-                >
-                  <ActionForm
-                    id="department"
-                    action={createDepartmentAction.bind(null, tenantId, companyId)}
-                    idempotencyKey={randomUUID()}
-                    submit="Add department"
-                    pending="Adding…"
-                    fields={[
-                      {
-                        kind: 'text',
-                        name: 'slug',
-                        label: 'Department URL name',
-                        required: true,
-                        pattern: '[a-z0-9][a-z0-9-]{2,62}',
-                        maxLength: 63,
-                      },
-                      {
-                        kind: 'text',
-                        name: 'name',
-                        label: 'Department name',
-                        required: true,
-                        maxLength: 200,
-                      },
-                      {
-                        kind: 'select',
-                        name: 'parentDepartmentId',
-                        label: 'Part of',
-                        defaultValue: '',
-                        options: parentOptions(),
-                      },
-                      ...personFields('managerUserId', 'Manager', people, null, {
-                        noneLabel: 'No manager',
-                      }),
-                    ]}
-                  />
-                </FormOverlay>
-              )
-            }
-          >
-            {depts.length === 0 ? (
-              <p className="m-0 px-4 py-5 text-muted-foreground">No departments yet.</p>
-            ) : (
-              <div className="px-4 py-2">{tree(null)}</div>
-            )}
-          </Section>
-        </div>
+        <Section
+          id="org-h"
+          title="Departments"
+          count={depts.length}
+          action={
+            write && (
+              <FormOverlay
+                trigger={
+                  <>
+                    <Plus aria-hidden="true" />
+                    New department
+                  </>
+                }
+                size="sm"
+                title="New department"
+              >
+                <ActionForm
+                  id="department"
+                  action={createDepartmentAction.bind(null, tenantId, companyId)}
+                  idempotencyKey={randomUUID()}
+                  submit="Add department"
+                  pending="Adding…"
+                  fields={[
+                    {
+                      kind: 'text',
+                      name: 'slug',
+                      label: 'Department URL name',
+                      required: true,
+                      pattern: '[a-z0-9][a-z0-9-]{2,62}',
+                      maxLength: 63,
+                    },
+                    {
+                      kind: 'text',
+                      name: 'name',
+                      label: 'Department name',
+                      required: true,
+                      maxLength: 200,
+                    },
+                    {
+                      kind: 'select',
+                      name: 'parentDepartmentId',
+                      label: 'Part of',
+                      defaultValue: '',
+                      options: parentOptions(),
+                    },
+                    ...personFields('managerUserId', 'Manager', people, null, {
+                      noneLabel: 'No manager',
+                    }),
+                  ]}
+                />
+              </FormOverlay>
+            )
+          }
+        >
+          {depts.length === 0 ? (
+            <p className="m-0 px-4 py-5 text-muted-foreground">No departments yet.</p>
+          ) : (
+            <div className="px-4 py-2">{tree(null)}</div>
+          )}
+        </Section>
       </div>
     </>
   );
