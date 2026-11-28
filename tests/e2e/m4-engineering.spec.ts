@@ -208,7 +208,8 @@ test('M4: design approved by a second person, then a sandboxed coding run with a
   const { context: carolCtx, page: carol } = await login(browser, 'carol@alpha.test');
   await carol.goto(link!);
   await carol.getByRole('button', { name: 'Join organization' }).click();
-  await expect(carol).toHaveURL(tenantUrl);
+  await expect(carol).toHaveURL(`${tenantUrl}?joined`);
+  await expect(carol.getByRole('status').filter({ hasText: /^You joined / })).toBeVisible();
   await setRoles('Carol Alpha', 'Creative director');
   await carol.goto(briefUrl);
   const crev = carol.getByRole('region', { name: 'Review' });
