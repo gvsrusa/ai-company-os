@@ -20,7 +20,7 @@ import {
 import { ActionForm } from '@/components/action-form';
 import { approvePlanAction } from '@/app/portfolio-actions';
 import { api } from '@/server/api';
-import { canManageCompanies, loadTenant, must } from '@/server/data';
+import { canManageCompanies, loadMe, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2): the versions the plan covers; the root layout appends the product name. */
@@ -77,6 +77,7 @@ export default async function MigrationPlanPage({
     : null;
   const open = plan.proposalStatus !== 'rejected' && plan.proposalStatus !== 'superseded';
   const manage = canManageCompanies(tenant.role);
+  const mine = proposal.proposedBy === (await loadMe()).id;
   const title = `Migration plan: ${proposal.baselineSemanticVersion} → ${proposal.candidateSemanticVersion}`;
   return (
     <>
@@ -110,7 +111,12 @@ export default async function MigrationPlanPage({
         readOnly={manage ? undefined : 'Read-only: owners and admins approve the plan.'}
       />
 
-      {manage && open && !plan.approvedBy && (
+      {manage && open && !plan.approvedBy && mine && (
+        <p className="m-0 text-muted-foreground">
+          You proposed this change, so another owner or admin must approve its migration plan.
+        </p>
+      )}
+      {manage && open && !plan.approvedBy && !mine && (
         <section
           aria-labelledby="approve-h"
           className="mb-5 grid gap-3 rounded-xl border border-l-[3px] border-l-warning p-4"

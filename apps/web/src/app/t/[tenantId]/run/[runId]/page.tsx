@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { runFailureText } from '@/components/messages';
 import { AgentRun, Company, ObjectiveDetail, Project, RunEventList } from '@aicos/contracts';
 import { TriangleAlert } from 'lucide-react';
 import { usd, when } from '@/components/chrome';
@@ -324,7 +325,32 @@ export default async function RunInspector({
                 accepts it.
               </p>
             )}
-            <p className="m-0 px-4 py-3 whitespace-pre-wrap">{run.output ?? run.failureReason}</p>
+            {run.output ? (
+              <p className="m-0 px-4 py-3 whitespace-pre-wrap">{run.output}</p>
+            ) : (
+              <div className="grid gap-2 px-4 py-3">
+                <p className="m-0">
+                  {runFailureText(run.failureReason ?? '')}{' '}
+                  {/model endpoint/.test(run.failureReason ?? '') && company?.ok && (
+                    <Link href={`/t/${tenantId}/c/${company.data.id}/agents`}>
+                      Check the model endpoints on AI employees
+                    </Link>
+                  )}
+                </p>
+                <p className="m-0">
+                  <Link href={`/t/${tenantId}/task/${run.taskId}`}>Back to the task</Link> to retry
+                  it.
+                </p>
+                <details>
+                  <summary className="cursor-pointer text-muted-foreground">
+                    Technical details
+                  </summary>
+                  <pre className="m-0 mt-1.5 text-xs whitespace-pre-wrap break-all">
+                    {run.failureReason}
+                  </pre>
+                </details>
+              </div>
+            )}
           </Section>
         )}
 
@@ -339,7 +365,7 @@ export default async function RunInspector({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {ev.items.map((e) => {
+              {ev.items.map((e, i) => {
                 const alert =
                   e.type === 'TOOL_REJECTED' ||
                   e.type === 'MODEL_FALLBACK' ||
@@ -347,8 +373,8 @@ export default async function RunInspector({
                   e.type === 'BUDGET_EXHAUSTED';
                 return (
                   <TableRow key={e.seq}>
-                    <TableCell className="pl-4">
-                      <Mono>{e.seq}</Mono>
+                    <TableCell className="pl-4" title={`Event sequence ${e.seq}`}>
+                      <Mono>{i + 1}</Mono>
                     </TableCell>
                     <TableCell>
                       <Mono>{new Date(e.createdAt).toISOString().slice(11, 19)}</Mono>

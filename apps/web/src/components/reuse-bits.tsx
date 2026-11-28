@@ -15,7 +15,7 @@ import {
   revokeGrantAction,
 } from '@/app/reuse-actions';
 import { api } from '@/server/api';
-import { must } from '@/server/data';
+import { loadMe, must } from '@/server/data';
 
 const label = (s: string) => cap(s.replace(/_/g, ' '));
 const ENVIRONMENTS = [
@@ -40,6 +40,7 @@ export async function ChangeProposals({
   write: boolean;
   manage: boolean;
 }) {
+  const me = await loadMe();
   const list = must(
     await api(
       ChangeProposalList,
@@ -175,7 +176,12 @@ export async function ChangeProposals({
                     <Link href={`/t/${tenantId}/cp/${p.id}`}>
                       Migration plan<span className="sr-only"> for {name}</span>
                     </Link>
-                    {manage && p.status === 'pending_review' && (
+                    {manage && p.status === 'pending_review' && p.proposedBy === me.id && (
+                      <span className="text-muted-foreground">
+                        You proposed this change, so someone else must decide it.
+                      </span>
+                    )}
+                    {manage && p.status === 'pending_review' && p.proposedBy !== me.id && (
                       <FormOverlay
                         trigger={
                           <>

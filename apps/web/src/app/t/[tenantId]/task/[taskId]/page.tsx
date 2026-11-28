@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { runFailureText } from '@/components/messages';
 import { randomUUID } from 'node:crypto';
 import {
   AgentList,
@@ -338,7 +339,7 @@ export default async function TaskRecord({
             {d.task.state === 'failed' && lastRun && (
               <p className="m-0 mt-1 text-muted-foreground">
                 The last run stopped
-                {lastRun.failureReason ? `: “${lastRun.failureReason}”` : '.'}{' '}
+                {lastRun.failureReason ? `. ${runFailureText(lastRun.failureReason)}` : '.'}{' '}
                 <Link href={`/t/${tenantId}/run/${lastRun.id}`}>Open the run</Link>. Retry makes the
                 task ready for another run.
               </p>

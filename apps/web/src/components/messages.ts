@@ -69,3 +69,14 @@ export function requiredMessage(label: string): string {
 }
 const UNCOUNTABLE =
   /^(content|instructions|evidence|information|guidance|who|what|why|when|where|how)\b/i;
+
+/** A run's stop reason in plain words; the raw text stays on the run page's technical details. */
+export function runFailureText(reason: string): string {
+  const r = reason.replace(/^[A-Za-z]*Error:\s*/, '').trim();
+  if (/^model endpoint unreachable/.test(r)) return 'The model endpoint could not be reached.';
+  const status = /^model endpoint returned (\d{3})$/.exec(r)?.[1];
+  if (status) return `The model endpoint answered with HTTP ${status}.`;
+  if (/^model endpoint returned (a malformed response|no choice)/.test(r))
+    return 'The model endpoint sent a response the run could not use.';
+  return r ? r.charAt(0).toUpperCase() + r.slice(1) : reason;
+}
