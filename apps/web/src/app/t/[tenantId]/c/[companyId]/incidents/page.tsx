@@ -146,9 +146,8 @@ export default async function Incidents({
         title="Incidents"
         lede={
           <>
-            Signals at or above <strong>{settings.severityThreshold}</strong> severity that name an
-            application create a remediation task in that application’s owning project. Signals
-            without an application wait for triage; nothing is assigned by guesswork.
+            Signals at <strong>{settings.severityThreshold}</strong> severity or above that name an
+            application become remediation tasks in its owning project; the rest wait for triage.
           </>
         }
         readOnly={write ? undefined : 'Read-only: owners, admins and members make changes.'}

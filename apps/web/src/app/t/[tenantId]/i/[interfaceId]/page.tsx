@@ -126,7 +126,7 @@ export default async function InterfaceRecord({
   const companyHref = `/t/${tenantId}/c/${companyId}`;
   return (
     <>
-      <RailPlace companyId={companyId} label={i.applicationName} />
+      <RailPlace companyId={companyId} label={i.applicationName} section="portfolio" />
       <nav aria-label="Breadcrumb" className="crumbs">
         <Link href={companyHref}>{company.ok ? company.data.name : 'Company'}</Link> ›{' '}
         <Link href={`${companyHref}/portfolio`}>Portfolio</Link> ›{' '}

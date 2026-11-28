@@ -59,7 +59,7 @@ export function MediaDetails({
 }
 
 /** The record a page shows inside a company (project, task…), so the rail can mark its parent. */
-type Place = { companyId: string; label: string } | null;
+type Place = { companyId: string; label: string; section?: string } | null;
 const PlaceContext = createContext<{ place: Place; setPlace: (p: Place) => void }>({
   place: null,
   setPlace: () => {},
@@ -71,12 +71,21 @@ export function RailProvider({ children }: { children: ReactNode }) {
 }
 
 /** Rendered by a page below a company that is not under /c/:id (e.g. /p/:id, /task/:id). */
-export function RailPlace({ companyId, label }: { companyId: string; label: string }) {
+export function RailPlace({
+  companyId,
+  label,
+  section,
+}: {
+  companyId: string;
+  label: string;
+  /** The company section the record belongs to (e.g. `portfolio`), marked in the rail. */
+  section?: string;
+}) {
   const { setPlace } = useContext(PlaceContext);
   useEffect(() => {
-    setPlace({ companyId, label });
+    setPlace({ companyId, label, ...(section ? { section } : {}) });
     return () => setPlace(null);
-  }, [companyId, label, setPlace]);
+  }, [companyId, label, section, setPlace]);
   return null;
 }
 
@@ -140,7 +149,15 @@ export function RailNav({
     const href = seg ? `${companyHref}/${seg}` : companyHref;
     return (
       <li key={seg}>
-        <Link href={href} aria-current={page(href)}>
+        <Link
+          href={href}
+          aria-current={
+            page(href) ??
+            (seg && place?.section === seg && companyHref.endsWith(`/c/${place.companyId}`)
+              ? 'location'
+              : undefined)
+          }
+        >
           {text}
         </Link>
       </li>
@@ -212,7 +229,10 @@ export function RailNav({
             {companies.map((c) => {
               const href = `${base}/c/${c.id}`;
               const open = inCompany?.id === c.id;
-              const inMore = MORE_SECTIONS.some(([seg]) => path === `${href}/${seg}`);
+              const inMore = MORE_SECTIONS.some(
+                ([seg]) =>
+                  path === `${href}/${seg}` || (place?.companyId === c.id && place.section === seg),
+              );
               return (
                 <li key={c.id}>
                   <Link href={href} aria-current={open ? 'location' : undefined}>

@@ -105,7 +105,7 @@ export default async function ApplicationRecord({
   const companyHref = `/t/${tenantId}/c/${a.companyId}`;
   return (
     <>
-      <RailPlace companyId={a.companyId} label={a.name} />
+      <RailPlace companyId={a.companyId} label={a.name} section="portfolio" />
       <nav aria-label="Breadcrumb" className="crumbs">
         <Link href={companyHref}>{company.ok ? company.data.name : 'Company'}</Link> ›{' '}
         <Link href={`${companyHref}/portfolio`}>Portfolio</Link> › <span>{a.name}</span>

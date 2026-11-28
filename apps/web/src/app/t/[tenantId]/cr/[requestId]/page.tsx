@@ -136,7 +136,7 @@ export default async function CapabilityRequestPage({
   const companyHref = `/t/${tenantId}/c/${companyId}`;
   return (
     <>
-      <RailPlace companyId={companyId} label="Cross-team requests" />
+      <RailPlace companyId={companyId} label="Cross-team requests" section="requests" />
       <nav aria-label="Breadcrumb" className="crumbs">
         <Link href={companyHref}>{company.ok ? company.data.name : 'Company'}</Link> ›{' '}
         <Link href={`${companyHref}/requests`}>Cross-team requests</Link> › <span>{r.title}</span>

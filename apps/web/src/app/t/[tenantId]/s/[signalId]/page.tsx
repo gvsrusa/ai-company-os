@@ -70,7 +70,7 @@ export default async function SignalPage({
   const closable = !(s.kind === 'incident' && verified.length === 0);
   return (
     <>
-      <RailPlace companyId={s.companyId} label="Incidents" />
+      <RailPlace companyId={s.companyId} label="Incidents" section="incidents" />
       <nav aria-label="Breadcrumb" className="crumbs">
         <Link href={companyHref}>{company.ok ? company.data.name : 'Company'}</Link> ›{' '}
         <Link href={`${companyHref}/incidents`}>Incidents</Link> › <span>{title}</span>

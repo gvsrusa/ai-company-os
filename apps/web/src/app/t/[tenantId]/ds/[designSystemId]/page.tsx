@@ -73,7 +73,7 @@ export default async function DesignSystemPage({
   const companyHref = `/t/${tenantId}/c/${company.id}`;
   return (
     <>
-      <RailPlace companyId={company.id} label="Design systems" />
+      <RailPlace companyId={company.id} label="Design systems" section="design-systems" />
       <nav aria-label="Breadcrumb" className="crumbs">
         <Link href={companyHref}>{company.name}</Link> ›{' '}
         <Link href={`${companyHref}/design-systems`}>Design systems</Link> ›{' '}

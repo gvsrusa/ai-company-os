@@ -82,7 +82,11 @@ export default async function MigrationPlanPage({
   return (
     <>
       {app.ok && (
-        <RailPlace companyId={app.data.application.companyId} label={app.data.application.name} />
+        <RailPlace
+          companyId={app.data.application.companyId}
+          label={app.data.application.name}
+          section="portfolio"
+        />
       )}
       <nav aria-label="Breadcrumb" className="crumbs">
         {company?.ok && (

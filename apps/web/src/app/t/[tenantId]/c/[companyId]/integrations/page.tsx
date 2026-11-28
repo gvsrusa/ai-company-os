@@ -258,9 +258,8 @@ export default async function Integrations({
         title="Integrations"
         lede={
           <>
-            Connections let the platform read repositories and open pull requests. A connection
-            stores only a reference to a credential (for example <Mono>env:GITHUB_TOKEN</Mono>). The
-            credential itself stays with the server process that uses it.
+            Connections to repositories and tools. Each stores a reference to a credential (such as{' '}
+            <Mono>env:GITHUB_TOKEN</Mono>), never the credential itself.
           </>
         }
         readOnly={

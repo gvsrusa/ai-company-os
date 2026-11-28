@@ -169,7 +169,10 @@ export function TabNav({
   href: (key: string) => string;
 }) {
   return (
-    <nav aria-label={name} className="mb-5 flex max-w-full flex-wrap gap-x-5 border-b">
+    <nav
+      aria-label={name}
+      className="mb-5 flex max-w-full gap-x-5 overflow-x-auto border-b [scrollbar-width:none] max-sm:[mask-image:linear-gradient(to_right,black_85%,transparent)] sm:flex-wrap"
+    >
       {tabs.map((t) => (
         <Link
           key={t.key}

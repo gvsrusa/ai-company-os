@@ -219,7 +219,7 @@ export default async function Agents({
       </nav>
       <PageHead
         title="AI employees"
-        lede="AI employees are configurations, not processes. Each run is bounded by the execution policy, and a tool works only if the employee is granted it and the policy allows it. A job title grants nothing."
+        lede="An employee can use a tool only when it is granted the tool and the execution policy allows it."
         readOnly={manage ? undefined : 'Read-only: owners and admins make changes.'}
         actions={
           manage && tab === 'employees' && agents.items.length > 0 && newAgent('New AI employee')

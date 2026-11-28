@@ -85,7 +85,7 @@ export async function Releases({
           </p>
         ) : (
           <Table>
-            <TableHeader>
+            <TableHeader className="max-sm:hidden">
               <TableRow>
                 <TableHead className="pl-4">Environment</TableHead>
                 <TableHead className="hidden sm:table-cell">Revision</TableHead>
@@ -99,8 +99,11 @@ export async function Releases({
               {deployments.items.map((d) => {
                 const row = `${label(d.environment)} ${d.revision.slice(0, 12)}`;
                 return (
-                  <TableRow key={d.id}>
-                    <TableCell className="min-w-28 pl-4 font-semibold whitespace-normal">
+                  <TableRow
+                    key={d.id}
+                    className="max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:items-start max-sm:py-2"
+                  >
+                    <TableCell className="min-w-28 pl-4 font-semibold whitespace-normal max-sm:h-auto">
                       {label(d.environment)}
                       {d.requiresApproval ? ' (approval required)' : ''}
                       {/* Narrow screens: the revision rides under the environment; the artifact and
@@ -115,7 +118,7 @@ export async function Releases({
                     <TableCell className="hidden lg:table-cell">
                       <Mono>{shortDigest(d.artifactDigest)}</Mono>
                     </TableCell>
-                    <TableCell className="whitespace-normal">
+                    <TableCell className="whitespace-normal max-sm:h-auto max-sm:pr-4">
                       <StatusBadge status={d.status} text={statusText(d.status)} />
                       {d.statusDetail ? (
                         <p className="mt-1 mb-0 text-muted-foreground">{d.statusDetail}</p>
@@ -128,7 +131,7 @@ export async function Releases({
                           ? 'Platform only'
                           : '—'}
                     </TableCell>
-                    <TableCell className="pr-4 whitespace-normal">
+                    <TableCell className="pr-4 whitespace-normal max-sm:col-span-2 max-sm:h-auto max-sm:pl-4">
                       <div className="flex flex-wrap items-center gap-2">
                         <Link href={`/t/${tenantId}/d/${d.id}`}>
                           Trace<span className="sr-only"> of {row}</span>

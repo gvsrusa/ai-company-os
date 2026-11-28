@@ -75,7 +75,7 @@ export default async function DeploymentTracePage({
   const title = `Deployment to ${label(d.environment)}: ${d.revision.slice(0, 12)}`;
   return (
     <>
-      <RailPlace companyId={d.companyId} label={applicationName} />
+      <RailPlace companyId={d.companyId} label={applicationName} section="portfolio" />
       <nav aria-label="Breadcrumb" className="crumbs">
         <Link href={companyHref}>{company.ok ? company.data.name : 'Company'}</Link> ›{' '}
         <Link href={`${companyHref}/portfolio`}>Portfolio</Link> ›{' '}

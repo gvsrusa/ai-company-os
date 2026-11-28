@@ -228,6 +228,48 @@ export default async function RunInspector({
         <p className="notice ok">Cancellation requested {when(run.cancelRequestedAt)}.</p>
       )}
 
+      {/* Why it stopped (or what it wrote) comes first: it is what the reader came for. */}
+      <div className="mb-5">
+        {(run.output || run.failureReason) && (
+          <Section
+            id="output-h"
+            title={run.output ? 'Agent output (unverified)' : 'Why it stopped'}
+          >
+            {run.output && (
+              <p className="m-0 border-b px-4 py-2 text-muted-foreground">
+                Written by the agent. It has no authority until a person reviews the task and
+                accepts it.
+              </p>
+            )}
+            {run.output ? (
+              <p className="m-0 px-4 py-3 whitespace-pre-wrap">{run.output}</p>
+            ) : (
+              <div className="grid gap-2 px-4 py-3">
+                <p className="m-0">
+                  {runFailureText(run.failureReason ?? '')}{' '}
+                  {/model endpoint/.test(run.failureReason ?? '') && company?.ok && (
+                    <Link href={`/t/${tenantId}/c/${company.data.id}/agents`}>
+                      Check the model endpoints on AI employees
+                    </Link>
+                  )}
+                </p>
+                <p className="m-0">
+                  <Link href={`/t/${tenantId}/task/${run.taskId}`}>Back to the task</Link> to retry
+                  it.
+                </p>
+                <details>
+                  <summary className="cursor-pointer text-muted-foreground">
+                    Technical details
+                  </summary>
+                  <pre className="m-0 mt-1.5 text-xs whitespace-pre-wrap break-all">
+                    {run.failureReason}
+                  </pre>
+                </details>
+              </div>
+            )}
+          </Section>
+        )}
+      </div>
       <div className="grid gap-5 md:grid-cols-2">
         <Section id="config-h" title="Configuration">
           <dl className="kv px-4 py-3">
@@ -312,47 +354,6 @@ export default async function RunInspector({
             </p>
           </div>
         </Section>
-
-        {(run.output || run.failureReason) && (
-          <Section
-            id="output-h"
-            title={run.output ? 'Agent output (unverified)' : 'Why it stopped'}
-            className="md:col-span-2"
-          >
-            {run.output && (
-              <p className="m-0 border-b px-4 py-2 text-muted-foreground">
-                Written by the agent. It has no authority until a person reviews the task and
-                accepts it.
-              </p>
-            )}
-            {run.output ? (
-              <p className="m-0 px-4 py-3 whitespace-pre-wrap">{run.output}</p>
-            ) : (
-              <div className="grid gap-2 px-4 py-3">
-                <p className="m-0">
-                  {runFailureText(run.failureReason ?? '')}{' '}
-                  {/model endpoint/.test(run.failureReason ?? '') && company?.ok && (
-                    <Link href={`/t/${tenantId}/c/${company.data.id}/agents`}>
-                      Check the model endpoints on AI employees
-                    </Link>
-                  )}
-                </p>
-                <p className="m-0">
-                  <Link href={`/t/${tenantId}/task/${run.taskId}`}>Back to the task</Link> to retry
-                  it.
-                </p>
-                <details>
-                  <summary className="cursor-pointer text-muted-foreground">
-                    Technical details
-                  </summary>
-                  <pre className="m-0 mt-1.5 text-xs whitespace-pre-wrap break-all">
-                    {run.failureReason}
-                  </pre>
-                </details>
-              </div>
-            )}
-          </Section>
-        )}
 
         <Section id="events-h" title="What happened" className="md:col-span-2">
           <Table>

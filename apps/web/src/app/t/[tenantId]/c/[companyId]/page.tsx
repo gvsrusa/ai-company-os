@@ -363,7 +363,7 @@ export default async function CompanyRecord({
                           <StatusBadge status={p.status} />
                           <time
                             dateTime={p.updatedAt}
-                            className="font-mono text-xs text-muted-foreground sm:min-w-[8.5rem] sm:text-right"
+                            className="text-xs text-muted-foreground tabular-nums sm:min-w-[8.5rem] sm:text-right"
                           >
                             {ago(p.updatedAt)}
                           </time>

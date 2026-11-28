@@ -27,6 +27,8 @@ const csp = [
 ].join('; ');
 
 const config: NextConfig = {
+  // The floating dev badge covers page content in reviews and screenshots.
+  devIndicators: false,
   poweredByHeader: false,
   reactStrictMode: true,
   async headers() {

@@ -52,30 +52,31 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
   const yours = list.items.filter((a) => a.canDecide);
   const others = list.items.filter((a) => !a.canDecide);
   const rows = (items: Approval[]) => (
-    <Table>
+    <Table className="sm:table-fixed">
       <TableHeader>
         <TableRow>
-          <TableHead className="pl-4">Request</TableHead>
-          <TableHead className="hidden sm:table-cell">Kind</TableHead>
-          <TableHead className="hidden sm:table-cell">Company</TableHead>
-          <TableHead className="pr-4">Waiting since</TableHead>
+          <TableHead className="pl-4 sm:w-[42%]">Request</TableHead>
+          <TableHead className="hidden sm:table-cell sm:w-[33%]">Status</TableHead>
+          <TableHead className="hidden sm:table-cell sm:w-[13%]">Company</TableHead>
+          <TableHead className="pr-4 sm:w-[12%]">Waiting since</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
         {items.map((a) => (
           <TableRow key={`${a.kind}-${a.id}`}>
-            <TableCell className="pl-4 font-semibold whitespace-normal">
+            <TableCell className="pl-4 whitespace-normal [overflow-wrap:anywhere]">
               <Link href={approvalHref(tenantId, a)}>{a.title}</Link>
-              {/* Narrow screens: kind and company ride under the title. */}
-              <span className="block font-normal text-muted-foreground sm:hidden">
-                {approvalKind(a)} · {company.get(a.companyId) ?? 'Company'}
+              <span className="block text-xs text-muted-foreground">{approvalKind(a)}</span>
+              {/* Narrow screens: status and company ride under the title. */}
+              <span className="block text-[13px] text-muted-foreground sm:hidden">
+                {a.detail ? `${approvalDetail(a, me.id)} · ` : ''}
+                {company.get(a.companyId) ?? 'Company'}
               </span>
             </TableCell>
-            <TableCell className="hidden whitespace-normal text-muted-foreground sm:table-cell">
-              {approvalKind(a)}
-              {a.detail ? ` · ${approvalDetail(a, me.id)}` : ''}
+            <TableCell className="hidden whitespace-normal sm:table-cell">
+              {a.detail ? approvalDetail(a, me.id) : '—'}
             </TableCell>
-            <TableCell className="hidden text-muted-foreground sm:table-cell">
+            <TableCell className="hidden truncate text-muted-foreground sm:table-cell">
               <Link href={`/t/${tenantId}/c/${a.companyId}`}>
                 {company.get(a.companyId) ?? 'View company'}
               </Link>
