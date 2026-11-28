@@ -595,8 +595,10 @@
     select:where(:not([data-slot], [multiple]))::picker-icon {
       display: none;
     }
+    /* Opens below; when there is no room below, the browser flips it above. A block margin keeps
+       the same 4px gap from the control in either direction. */
     select:where(:not([data-slot], [multiple]))::picker(select) {
-      margin-top: 4px;
+      margin-block: 4px;
       padding: 4px;
       border: 1px solid var(--line);
       border-radius: var(--radius);
