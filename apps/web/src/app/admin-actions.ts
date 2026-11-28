@@ -431,6 +431,8 @@ export async function updateAgentAction(
     departmentId: opt('departmentId'),
     reportsToAgentId: opt('reportsToAgentId'),
     designRole: text(fd, 'designRole'),
+    // Sent only when the form offers it (pools enabled); the API re-checks only a changed pool.
+    ...(fd.has('workerPoolId') ? { workerPoolId: opt('workerPoolId') } : {}),
   };
   const r = await api(Agent, `/v1/agents/${enc(agentId)}`, {
     method: 'PATCH',

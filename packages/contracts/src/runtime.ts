@@ -172,6 +172,13 @@ export const TaskUpdate = z
     description: z.string().trim().max(10000).optional(),
     acceptanceCriteria: z.array(z.string().trim().min(1).max(500)).max(20).optional(),
     reviewerUserId: Uuid.nullable().optional(),
+    /**
+     * Repository the task changes, owned by the task's project; null detaches it. Only before
+     * the task's first run (a run's tools and authorization are fixed from it).
+     */
+    repositoryId: Uuid.nullable().optional(),
+    /** Design brief of the task's project; null detaches it. Only before the first run. */
+    designBriefId: Uuid.nullable().optional(),
   })
   .strict()
   .refine((v) => Object.values(v).some((x) => x !== undefined), {
@@ -361,3 +368,62 @@ export const TaskTransitionResult = Task.extend({
 })
   .strict()
   .meta({ id: 'TaskTransitionResult' });
+
+/** Run readiness (RUN-013): what a run would get, computed by the same checks a start uses. */
+export const RunPreviewQuery = z.object({ agentId: Uuid }).strict();
+export const RUN_READINESS_CODES = [
+  /** The task is not in `ready`. */
+  'task_not_ready',
+  /** A dependency is neither accepted nor cancelled. */
+  'dependency_open',
+  'agent_paused',
+  'agent_retired',
+  /** No route of the agent is allowed by the execution policy. */
+  'no_model_route',
+  /** The agent names a private pool but pools are disabled on this deployment. */
+  'pools_disabled',
+  'pool_revoked',
+  /** The agent's pool sent no heartbeat recently: a run would fail at dispatch. */
+  'pool_offline',
+  /** Not blocking: a tool granted to the agent is not allowed by the execution policy. */
+  'policy_denies_tool',
+  /** Not blocking: a granted tool needs a repository or design brief the task does not have. */
+  'tool_needs_context',
+] as const;
+export const RunReadinessReason = z
+  .object({
+    code: z.enum(RUN_READINESS_CODES),
+    /** True when a start would be refused (or fail at dispatch) for this reason. */
+    blocking: z.boolean(),
+    message: z.string(),
+  })
+  .strict()
+  .meta({ id: 'RunReadinessReason' });
+export const RunPreview = z
+  .object({
+    taskId: Uuid,
+    agentId: Uuid,
+    agentVersion: z.number().int(),
+    /** No blocking reason: a start would be accepted now. Dispatch still re-checks. */
+    ready: z.boolean(),
+    routing: z.enum(ROUTING_MODES),
+    /** Routes the policy allows, in the order the run would try them. */
+    modelRoutes: z.array(z.string()),
+    /** Granted ∩ policy ∩ implemented, for this task's context. */
+    effectiveTools: z.array(z.string()),
+    workerPool: z
+      .object({
+        id: Uuid,
+        name: z.string(),
+        status: z.enum(['active', 'revoked']),
+        online: z.boolean(),
+        lastSeenAt: Timestamp.nullable(),
+      })
+      .strict()
+      .nullable(),
+    limits: RunLimits,
+    policyVersion: z.number().int().nonnegative(),
+    reasons: z.array(RunReadinessReason),
+  })
+  .strict()
+  .meta({ id: 'RunPreview' });

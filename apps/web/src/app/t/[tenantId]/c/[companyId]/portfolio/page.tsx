@@ -1,7 +1,13 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import { Boxes, Plus } from 'lucide-react';
-import { ApplicationPage, Company, ProductPage, ProjectPage } from '@aicos/contracts';
+import {
+  ApplicationPage,
+  Company,
+  ProductPage,
+  ProjectPage,
+  ReleaseOverviewPage,
+} from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
 import { Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
@@ -24,6 +30,7 @@ import { ActionForm } from '@/components/action-form';
 import { SLUG_HELP, SLUG_PATTERN } from '@/components/fields';
 import { createApplicationAction, createProductAction } from '@/app/catalog-actions';
 import { SectionTitle } from '@/components/catalog-bits';
+import { ReleaseCell } from '@/components/portfolio-bits';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -40,7 +47,7 @@ export default async function Portfolio({
 }) {
   const { tenantId, companyId } = await params;
   const t = { tenantId };
-  const [tenant, company, products, apps, projects] = await Promise.all([
+  const [tenant, company, products, apps, projects, releases] = await Promise.all([
     loadTenant(tenantId),
     api(Company, `/v1/companies/${encodeURIComponent(companyId)}`, t).then(must),
     api(ProductPage, `/v1/companies/${encodeURIComponent(companyId)}/products?limit=100`, t).then(
@@ -54,7 +61,14 @@ export default async function Portfolio({
     api(ProjectPage, `/v1/companies/${encodeURIComponent(companyId)}/projects?limit=100`, t).then(
       must,
     ),
+    // Same order and page size as the applications list, so every row has its release status.
+    api(
+      ReleaseOverviewPage,
+      `/v1/companies/${encodeURIComponent(companyId)}/release-overview?limit=100`,
+      t,
+    ).then(must),
   ]);
+  const release = new Map(releases.items.map((r) => [r.applicationId, r]));
   const productName = new Map(products.items.map((p) => [p.id, p.name]));
   const projectName = new Map(projects.items.map((p) => [p.id, p.name]));
   const write = canCreateProjects(tenant.role);
@@ -165,33 +179,74 @@ export default async function Portfolio({
                   <TableHead className="max-sm:hidden">Product</TableHead>
                   <TableHead className="max-sm:hidden">Owning project</TableHead>
                   <TableHead className="max-sm:pr-4">Lifecycle</TableHead>
-                  <TableHead className="pr-4 max-sm:hidden">Registered</TableHead>
+                  <TableHead className="max-sm:hidden">Staging</TableHead>
+                  <TableHead className="max-sm:hidden max-lg:pr-4">Production</TableHead>
+                  <TableHead className="pr-4 max-lg:hidden">Registered</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {apps.items.map((a) => (
-                  <TableRow key={a.id}>
-                    <TableCell className="pl-4 font-semibold max-sm:whitespace-normal">
-                      <Link href={`/t/${tenantId}/a/${a.id}`}>{a.name}</Link>
-                      <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
-                        {productName.get(a.productId) ?? 'Unknown product'} ·{' '}
+                {apps.items.map((a) => {
+                  const r = release.get(a.id);
+                  return (
+                    <TableRow key={a.id}>
+                      <TableCell className="pl-4 font-semibold max-sm:whitespace-normal">
+                        <Link href={`/t/${tenantId}/a/${a.id}`}>{a.name}</Link>
+                        <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
+                          {productName.get(a.productId) ?? 'Unknown product'} ·{' '}
+                          {projectName.get(a.owningProjectId) ?? 'Unknown project'}
+                        </span>
+                        {r && (
+                          <span className="mt-1 grid gap-1 text-[13px] font-normal whitespace-normal sm:hidden">
+                            <span className="flex flex-wrap items-start gap-x-2">
+                              <span className="text-muted-foreground">Staging</span>
+                              <ReleaseCell
+                                tenantId={tenantId}
+                                environment="Staging"
+                                release={r.staging}
+                              />
+                            </span>
+                            <span className="flex flex-wrap items-start gap-x-2">
+                              <span className="text-muted-foreground">Production</span>
+                              <ReleaseCell
+                                tenantId={tenantId}
+                                environment="Production"
+                                release={r.production}
+                              />
+                            </span>
+                          </span>
+                        )}
+                      </TableCell>
+                      <TableCell className="max-sm:hidden">
+                        {productName.get(a.productId) ?? 'Unknown product'}
+                      </TableCell>
+                      <TableCell className="max-sm:hidden">
                         {projectName.get(a.owningProjectId) ?? 'Unknown project'}
-                      </span>
-                    </TableCell>
-                    <TableCell className="max-sm:hidden">
-                      {productName.get(a.productId) ?? 'Unknown product'}
-                    </TableCell>
-                    <TableCell className="max-sm:hidden">
-                      {projectName.get(a.owningProjectId) ?? 'Unknown project'}
-                    </TableCell>
-                    <TableCell className="max-sm:pr-4">
-                      <StatusBadge status={a.lifecycleState} text={label(a.lifecycleState)} />
-                    </TableCell>
-                    <TableCell className="pr-4 max-sm:hidden">
-                      <span className="tabular-nums">{when(a.createdAt)}</span>
-                    </TableCell>
-                  </TableRow>
-                ))}
+                      </TableCell>
+                      <TableCell className="max-sm:pr-4">
+                        <StatusBadge status={a.lifecycleState} text={label(a.lifecycleState)} />
+                      </TableCell>
+                      {(['staging', 'production'] as const).map((env) => (
+                        <TableCell
+                          key={env}
+                          className={`max-sm:hidden ${env === 'production' ? 'max-lg:pr-4' : ''}`}
+                        >
+                          {r ? (
+                            <ReleaseCell
+                              tenantId={tenantId}
+                              environment={env === 'staging' ? 'Staging' : 'Production'}
+                              release={r[env]}
+                            />
+                          ) : (
+                            <span className="text-muted-foreground">Unknown</span>
+                          )}
+                        </TableCell>
+                      ))}
+                      <TableCell className="pr-4 max-lg:hidden">
+                        <span className="tabular-nums">{when(a.createdAt)}</span>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           )}

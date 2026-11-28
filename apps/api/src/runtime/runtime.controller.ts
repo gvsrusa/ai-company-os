@@ -23,6 +23,7 @@ import {
   ModelEndpointCreate,
   ModelEndpointUpdate,
   RunEventsQuery,
+  RunPreviewQuery,
   RunStart,
   TaskCreate,
   TaskTransitionRequest,
@@ -265,6 +266,17 @@ export class RuntimeController {
     const t = await this.runtime.getTask(this.scope(req), uuidParam('taskId', id));
     res.setHeader('ETag', etagFor(t.task.version));
     return t;
+  }
+
+  /** Run readiness (RUN-013): what a start with this agent would get, and what would stop it. */
+  @Get('tasks/:taskId/run-preview')
+  @RequireAction('run.read')
+  previewRun(@Req() req: AppRequest, @Param('taskId') id: string, @Query() raw: unknown) {
+    return this.runtime.previewRun(
+      this.scope(req),
+      uuidParam('taskId', id),
+      parse(RunPreviewQuery, raw).agentId,
+    );
   }
 
   @Patch('tasks/:taskId')

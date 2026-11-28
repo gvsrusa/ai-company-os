@@ -12,6 +12,7 @@ import type {
   DeploymentReport,
   DeploymentTrace,
   DeploymentUpdate,
+  ReleaseOverviewPage,
 } from '@aicos/contracts';
 import {
   DomainError,
@@ -34,6 +35,7 @@ import {
 } from '@aicos/database';
 import { DB, GITHUB_CLIENT, SECRET_STORE } from '../tokens.js';
 import type { SecretStore } from '../secrets/secret-store.js';
+import type { CursorCodec } from '../common/cursor.js';
 import { recordChange } from '../audit/record.js';
 import { github, type GitHubClientFactory } from '../engineering/engineering.service.js';
 import { ApprovalsService } from '../approvals/approvals.service.js';
@@ -1047,6 +1049,122 @@ export class ReleasesService {
   }
 
   // ------------------------------------------------------------------ trace (LIF-009)
+  /**
+   * Per application of a company (paged in registration order, like the applications list):
+   * the live deployment in staging and production (the latest `succeeded` one) and the latest
+   * attempt when it is a different deployment, so a failed promotion after a success shows
+   * both. With no succeeded deployment the live one is `unknown`, never guessed from attempts.
+   * Runs under tenant RLS: another tenant's company is 404.
+   */
+  async releaseOverview(
+    scope: TenantScope,
+    companyId: string,
+    cursors: CursorCodec,
+    limit: number,
+    cursor?: string,
+  ): Promise<In<typeof ReleaseOverviewPage>> {
+    const listScope = `release-overview:${scope.tenantId}:${companyId}`;
+    const after = cursor ? cursors.decode(listScope, cursor) : undefined;
+    const { apps, live, latest } = await withTenantTx(this.db, scope, async (trx) => {
+      const company = await trx
+        .selectFrom('companies')
+        .select('id')
+        .where('id', '=', companyId)
+        .executeTakeFirst();
+      if (!company) throw notFound();
+      let q = trx
+        .selectFrom('applications')
+        .select(['id', 'name'])
+        .select(sql<string>`created_at::text`.as('cursor_ts'))
+        .where('company_id', '=', companyId);
+      if (after)
+        q = q.where(sql<boolean>`(created_at, id) > (${after.ts}::timestamptz, ${after.id}::uuid)`);
+      const apps = await q
+        .orderBy('created_at')
+        .orderBy('id')
+        .limit(limit + 1)
+        .execute();
+      const ids = apps.slice(0, limit).map((a) => a.id);
+      if (ids.length === 0) return { apps, live: [], latest: [] };
+      const base = () =>
+        trx
+          .selectFrom('deployments')
+          .selectAll()
+          .where('application_id', 'in', ids)
+          .where('environment', 'in', ['staging', 'production'])
+          .distinctOn(['application_id', 'environment']);
+      const [live, latest] = await Promise.all([
+        base()
+          .where('status', '=', 'succeeded')
+          .orderBy('application_id')
+          .orderBy('environment')
+          .orderBy(sql`finished_at DESC NULLS LAST`)
+          .orderBy('created_at', 'desc')
+          .orderBy('id', 'desc')
+          .execute(),
+        base()
+          .orderBy('application_id')
+          .orderBy('environment')
+          .orderBy('created_at', 'desc')
+          .orderBy('id', 'desc')
+          .execute(),
+      ]);
+      return { apps, live, latest };
+    });
+    const key = (r: DeploymentRow) => `${r.application_id}:${r.environment}`;
+    const liveBy = new Map(live.map((r) => [key(r), r]));
+    const latestBy = new Map(latest.map((r) => [key(r), r]));
+    const env = (applicationId: string, environment: 'staging' | 'production') => {
+      const s = liveBy.get(`${applicationId}:${environment}`);
+      const l = latestBy.get(`${applicationId}:${environment}`);
+      return {
+        lastSuccess: s
+          ? {
+              status: 'known' as const,
+              value: {
+                deploymentId: s.id,
+                revision: s.revision,
+                shortRevision: s.revision.slice(0, 12),
+                outcomeSource:
+                  s.provider === 'github' ? ('github' as const) : ('platform' as const),
+                finishedAt: iso(s.finished_at),
+                recordedAt: s.updated_at.toISOString(),
+              },
+            }
+          : {
+              status: 'unknown' as const,
+              reason: l
+                ? `No succeeded deployment to ${environment} is recorded.`
+                : `No deployment to ${environment} is recorded.`,
+            },
+        latestAttempt:
+          l && l.id !== s?.id
+            ? {
+                deploymentId: l.id,
+                revision: l.revision,
+                shortRevision: l.revision.slice(0, 12),
+                status: l.status,
+                updatedAt: l.updated_at.toISOString(),
+              }
+            : null,
+      };
+    };
+    const page = apps.slice(0, limit);
+    const last = page.at(-1);
+    return {
+      items: page.map((a) => ({
+        applicationId: a.id,
+        name: a.name,
+        staging: env(a.id, 'staging'),
+        production: env(a.id, 'production'),
+      })),
+      nextCursor:
+        apps.length > limit && last
+          ? cursors.encode(listScope, { ts: last.cursor_ts, id: last.id })
+          : null,
+    };
+  }
+
   /**
    * deployment → artifact (deployed_as) → repository (built_from) → revision → pull requests
    * whose head or merge commit is the revision → tasks → evidence and tests → design brief and

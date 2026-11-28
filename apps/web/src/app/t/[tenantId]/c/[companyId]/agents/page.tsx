@@ -6,10 +6,11 @@ import {
   DepartmentList,
   ExecutionPolicy,
   ModelEndpointList,
+  WorkerPoolList,
 } from '@aicos/contracts';
 import Link from 'next/link';
 import { Bot, Plus } from 'lucide-react';
-import { label, usd } from '@/components/chrome';
+import { ago, label, usd } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge, TabNav } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
@@ -21,7 +22,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { ActionForm } from '@/components/action-form';
+import { ActionForm, type FieldSpec } from '@/components/action-form';
 import { SLUG_HELP, SLUG_PATTERN } from '@/components/fields';
 import { createAgentAction, createEndpointAction } from '@/app/runtime-actions';
 import {
@@ -98,7 +99,7 @@ export default async function Agents({
   const asked = (await searchParams).tab;
   const tab = TABS.find((x) => x === asked) ?? 'employees';
   const t = { tenantId };
-  const [tenant, company, agents, policy, endpoints, departments, approvalPolicies] =
+  const [tenant, company, agents, policy, endpoints, departments, approvalPolicies, pools] =
     await Promise.all([
       loadTenant(tenantId),
       api(Company, `/v1/companies/${encodeURIComponent(companyId)}`, t).then(must),
@@ -121,6 +122,9 @@ export default async function Agents({
         `/v1/companies/${encodeURIComponent(companyId)}/approval-policies`,
         t,
       ).then(must),
+      api(WorkerPoolList, `/v1/companies/${encodeURIComponent(companyId)}/worker-pools`, t).then(
+        must,
+      ),
     ]);
   const manage = canManageCompanies(tenant.role);
   const toolLabel = new Map(TOOLS.map((x) => [x.value, x.label]));
@@ -136,9 +140,46 @@ export default async function Agents({
       Edit<span className="sr-only"> {name}</span>
     </>
   );
+  // "Runs on" (RUN-012): the platform worker or a registered, non-revoked private pool. With
+  // pools disabled on the server the selector is left out (nothing is sent; the API refuses
+  // pools then) and a note says why.
+  const poolName = new Map(pools.items.map((x) => [x.id, x.name]));
+  const poolOption = (x: (typeof pools.items)[number]) => ({
+    value: x.id,
+    label: `${x.name}: ${
+      x.status === 'revoked' ? 'revoked' : x.online ? 'online' : 'offline'
+    }, ${x.lastSeenAt ? `last seen ${ago(x.lastSeenAt)}` : 'never connected'}`,
+  });
+  const runsOn = (current: string | null): FieldSpec[] =>
+    pools.poolsEnabled
+      ? [
+          {
+            kind: 'select',
+            name: 'workerPoolId',
+            label: 'Runs on',
+            defaultValue: current ?? '',
+            options: [
+              { value: '', label: 'Platform worker' },
+              // A revoked current pool stays listed so an unchanged save keeps it.
+              ...pools.items
+                .filter((x) => x.status === 'active' || x.id === current)
+                .map(poolOption),
+            ],
+          },
+        ]
+      : [];
+  const poolsOff = (current: string | null) =>
+    !pools.poolsEnabled && (
+      <p className="mt-0 mb-4 text-muted-foreground">
+        {current
+          ? `Runs on the private worker pool ${poolName.get(current) ?? ''}, but private worker pools are disabled on this deployment, so it cannot run or be moved here.`
+          : 'Runs on the platform worker. Private worker pools are disabled on this deployment.'}
+      </p>
+    );
   // The same sheet opens from the page head and from the empty state.
   const newAgent = (text: string) => (
     <FormOverlay kind="sheet" trigger={plus(text)} variant="default" title="New AI employee">
+      {poolsOff(null)}
       <ActionForm
         id="agent"
         action={createAgentAction.bind(null, tenantId, companyId)}
@@ -208,6 +249,7 @@ export default async function Agents({
             help: 'Optional, in order, separated by spaces. Used only when the provider before is unavailable and the policy allows the route.',
             maxLength: 500,
           },
+          ...runsOn(null),
         ]}
       />
     </FormOverlay>
@@ -324,6 +366,7 @@ export default async function Agents({
                               </>
                             }
                           >
+                            {poolsOff(a.workerPoolId)}
                             <ActionForm
                               id={`agent-${a.id}`}
                               action={updateAgentAction.bind(
@@ -396,6 +439,7 @@ export default async function Agents({
                                   defaultValue: a.designRole,
                                   options: DESIGN_ROLES,
                                 },
+                                ...runsOn(a.workerPoolId),
                               ]}
                             />
                             <div className="mt-6 border-t pt-4">

@@ -261,7 +261,10 @@ export async function setReviewerAction(
   return { done: r.data.reviewerUserId ? 'Reviewer assigned.' : 'Reviewer removed.' };
 }
 
-/** Title, description and acceptance criteria of a task (WORK-002); If-Match guards the edit. */
+/**
+ * Title, description and acceptance criteria of a task, and its repository and design brief
+ * while it has not run yet (WORK-002); If-Match guards the edit.
+ */
 export async function updateTaskAction(
   tenantId: string,
   taskId: string,
@@ -273,6 +276,9 @@ export async function updateTaskAction(
     title: text(fd, 'title'),
     description: text(fd, 'description'),
     acceptanceCriteria: lines(text(fd, 'acceptanceCriteria')),
+    // Offered only before the first run; the API refuses a change after it.
+    ...(fd.has('repositoryId') ? { repositoryId: text(fd, 'repositoryId') || null } : {}),
+    ...(fd.has('designBriefId') ? { designBriefId: text(fd, 'designBriefId') || null } : {}),
   };
   const r = await api(Task, `/v1/tasks/${encodeURIComponent(taskId)}`, {
     method: 'PATCH',

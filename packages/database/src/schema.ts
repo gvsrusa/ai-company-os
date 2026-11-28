@@ -1372,6 +1372,7 @@ export interface DB {
   event_deliveries: EventDeliveriesTable;
   event_redeliveries: EventRedeliveriesTable;
   reconciliation_schedules: ReconciliationSchedulesTable;
+  project_spend_targets: ProjectSpendTargetsTable;
   reconciliation_runs: ReconciliationRunsTable;
   drift_findings: DriftFindingsTable;
   builds: BuildsTable;
@@ -1717,4 +1718,19 @@ export interface TrackerConflictsTable {
   detected_by: string;
   detected_at: CreatedAt;
   version: ColumnType<number, never, never>;
+}
+
+/** Advisory monthly spend target of one project (ADR-0051); NULL target = cleared. */
+export interface ProjectSpendTargetsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  /** Integer micro-dollars (bigint; read back as a string by node-postgres). */
+  monthly_target_micros: ColumnType<string | null, number | null, number | null>;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  updated_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
 }

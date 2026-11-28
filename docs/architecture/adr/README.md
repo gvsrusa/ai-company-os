@@ -45,6 +45,8 @@
 | [0048](0048-dead-letter-redelivery-rounds.md)                            | Redelivering dead-lettered events in rounds: immutable requests, guard trigger, definer re-queue                       | Accepted (amends 0036)                       |
 | [0049](0049-shadcn-ui-tailwind-web-foundation.md)                        | shadcn/ui on Base UI with Tailwind v4 for the web UI; Ledger theme; old stylesheet kept in a `legacy` cascade layer    | Accepted (supersedes 0014 visuals)           |
 | [0050](0050-sole-approver.md)                                            | Opt-in sole approver while nobody else holds the approver role; marked on the decision and audit                       | Accepted (amends 0033 §4)                    |
+| [0051](0051-work-queue-and-spend-targets.md)                             | One work queue across companies; advisory monthly spend targets per project (UTC months)                               | Accepted                                     |
+| [0052](0052-tenant-record-search.md)                                     | Tenant record search for the palette: RLS + page read actions, exact id, ranked matches, per-kind caps                 | Accepted                                     |
 
 Numbers 0007–0012 and 0015 (adapters, object store, graph, product communication, sandboxes,
 Paperclip spike, capability requests) are proposals recorded only in SAD §21. No separate file

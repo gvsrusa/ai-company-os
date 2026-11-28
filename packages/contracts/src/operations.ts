@@ -235,3 +235,132 @@ export const DriftFindingResolve = z
   .object({ reason: z.string().trim().min(1).max(1000) })
   .strict()
   .meta({ id: 'DriftFindingResolve' });
+
+// ------------------------------------------------------------------ work queue (ADR-0051)
+/** Coarse kinds the queue filters by; approvals keep their own `approvalKind`. */
+export const WorkQueueKind = z.enum(['approval', 'task_review', 'failed_run', 'blocked_task']);
+/** Who may act on an item: the caller in person, or anyone holding at least this role. */
+export const WorkQueueActor = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('you') }).strict(),
+  z.object({ type: z.literal('role'), role: z.enum(['owner', 'admin', 'member']) }).strict(),
+]);
+/** Where the decision is taken: a record and, when it has one, the tab of that record's page. */
+export const WorkQueueLink = z
+  .object({
+    resource: z.enum([
+      'task',
+      'interface',
+      'application',
+      'capability_request',
+      'approval_request',
+    ]),
+    id: Uuid,
+    tab: z.enum(['proposals', 'access']).nullable(),
+  })
+  .strict();
+/** One thing the caller can act on now, across every company of the tenant. */
+export const WorkQueueItem = z
+  .object({
+    kind: WorkQueueKind,
+    /** Set for kind `approval`: which approval-center item this is. */
+    approvalKind: ApprovalKind.nullable(),
+    record: z
+      .object({
+        type: z.enum([
+          'task',
+          'change_proposal',
+          'access_grant',
+          'capability_request',
+          'approval_request',
+        ]),
+        id: Uuid,
+        title: z.string(),
+      })
+      .strict(),
+    detail: z.string(),
+    company: z.object({ id: Uuid, name: z.string() }).strict(),
+    project: z.object({ id: Uuid, name: z.string() }).strict().nullable(),
+    actor: WorkQueueActor,
+    /** The failed run behind a `failed_run` item; null otherwise. */
+    runId: Uuid.nullable(),
+    waitingSince: Timestamp,
+    link: WorkQueueLink,
+  })
+  .strict()
+  .meta({ id: 'WorkQueueItem' });
+export const WorkQueuePage = pageOf(WorkQueueItem).meta({ id: 'WorkQueuePage' });
+export const WorkQueueQuery = z
+  .object({
+    company: Uuid.optional(),
+    project: Uuid.optional(),
+    kind: WorkQueueKind.optional(),
+    cursor: z.string().min(1).max(512).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(25),
+  })
+  .strict()
+  .meta({ id: 'WorkQueueQuery' });
+
+// ------------------------------------------------------------------ monthly spend (ADR-0051)
+/** Integer micro-dollars (1 USD = 1,000,000). */
+const Micros = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+/** A UTC calendar month. */
+export const UsageMonthParam = z
+  .string()
+  .regex(/^[0-9]{4}-(0[1-9]|1[0-2])$/, 'Use a month as YYYY-MM.');
+export const UsageQuery = z
+  .object({ month: UsageMonthParam.optional() })
+  .strict()
+  .meta({ id: 'UsageQuery' });
+export const ProjectMonthUsage = z
+  .object({
+    companyId: Uuid,
+    companyName: z.string(),
+    projectId: Uuid,
+    projectName: z.string(),
+    /** Runs created in the month. */
+    runs: z.number().int().min(0),
+    /** Sum of the recorded cost of those runs (a measured zero counts as recorded). */
+    costMicros: Micros,
+    /** Runs whose usage carries no cost figure at all; not counted as zero spend. */
+    runsWithoutCost: z.number().int().min(0),
+    /** Advisory monthly target; null when none is set. Nothing blocks runs. */
+    monthlyTargetMicros: Micros.nullable(),
+    /** Version of the stored target, 0 when none was ever stored (If-Match "0" creates it). */
+    targetVersion: z.number().int().min(0),
+  })
+  .strict();
+export const MonthlyUsage = z
+  .object({
+    month: UsageMonthParam,
+    /** Inclusive start and exclusive end of the UTC calendar month. */
+    periodStart: Timestamp,
+    periodEnd: Timestamp,
+    /** True while the month is still running (figures are month-to-date). */
+    inProgress: z.boolean(),
+    items: z.array(ProjectMonthUsage),
+    totals: z
+      .object({
+        runs: z.number().int().min(0),
+        costMicros: Micros,
+        runsWithoutCost: z.number().int().min(0),
+      })
+      .strict(),
+    generatedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'MonthlyUsage' });
+export const SpendTargetUpdate = z
+  .object({ monthlyTargetMicros: Micros.nullable() })
+  .strict()
+  .meta({ id: 'SpendTargetUpdate' });
+export const ProjectSpendTarget = z
+  .object({
+    projectId: Uuid,
+    companyId: Uuid,
+    monthlyTargetMicros: Micros.nullable(),
+    version: z.number().int().min(1),
+    updatedBy: Uuid,
+    updatedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'ProjectSpendTarget' });

@@ -1,25 +1,14 @@
 import Link from 'next/link';
-import { randomUUID } from 'node:crypto';
-import {
-  ApplicationDetail,
-  ApplicationPage,
-  Company,
-  DesignBriefList,
-  Project,
-  RequirementTrace,
-  TaskPage,
-} from '@aicos/contracts';
+import { Company, Project, RequirementTrace } from '@aicos/contracts';
 import { RailPlace } from '@/components/rail';
 import { Pencil } from 'lucide-react';
 import { when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import { ActionForm } from '@/components/action-form';
-import {
-  linkRequirementAction,
-  unlinkRequirementAction,
-  updateRequirementAction,
-} from '@/app/work-actions';
+import { unlinkRequirementAction, updateRequirementAction } from '@/app/work-actions';
+import { RequirementLinkPicker } from '@/components/link-picker';
+import type { LinkCandidateType } from '@/app/requirement-link-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -75,48 +64,9 @@ export default async function RequirementRecord({
   ]);
   const r = tr.requirement;
   const p = encodeURIComponent(r.projectId);
-  const [project, tasks, briefs] = await Promise.all([
-    api(Project, `/v1/projects/${p}`, t).then(must),
-    api(TaskPage, `/v1/projects/${p}/tasks?limit=100`, t).then(must),
-    api(DesignBriefList, `/v1/projects/${p}/design-briefs`, t).then(must),
-  ]);
+  const project = await api(Project, `/v1/projects/${p}`, t).then(must);
   // Names the company in the breadcrumb; the page renders without it.
   const company = await api(Company, `/v1/companies/${encodeURIComponent(project.companyId)}`, t);
-  // Interface versions of the project's applications, for linking a requirement to a contract.
-  const projectApps = must(
-    await api(
-      ApplicationPage,
-      `/v1/companies/${encodeURIComponent(project.companyId)}/applications?limit=100`,
-      t,
-    ),
-  ).items.filter((a) => a.owningProjectId === project.id);
-  const linkedVersions = new Set(tr.interfaceVersions.map((v) => v.id));
-  const versionOptions = (
-    await Promise.all(
-      projectApps.slice(0, 20).map(async (a) =>
-        must(
-          await api(ApplicationDetail, `/v1/applications/${encodeURIComponent(a.id)}`, t),
-        ).interfaces.flatMap((i) =>
-          i.versions.map((v) => ({
-            value: v.id,
-            label: `${a.name}: ${i.name} ${v.semanticVersion}`,
-          })),
-        ),
-      ),
-    )
-  )
-    .flat()
-    .filter((o) => !linkedVersions.has(o.value));
-  // Pull requests and evidence reached only through a linked task can be linked directly.
-  const prOptions = tr.pullRequests
-    .filter((x) => x.linkId === null)
-    .map((x) => ({ value: x.id, label: `#${x.number} (${x.state})` }));
-  const evidenceOptions = tr.evidence
-    .filter((e) => e.linkId === null)
-    .map((e) => ({
-      value: e.id,
-      label: `${e.evidenceType.replace(/_/g, ' ')} from ${e.origin}, ${when(e.observedAt)}`,
-    }));
   const open = r.status !== 'superseded';
   const write = canCreateProjects(tenant.role) && open;
   const unlink = (linkId: string | null, target: string) =>
@@ -139,8 +89,22 @@ export default async function RequirementRecord({
         fields={[]}
       />
     ) : null;
-  const linkedTasks = new Set(tr.tasks.map((x) => x.id));
-  const linkedBriefs = new Set(tr.designBriefs.map((x) => x.id));
+  /** Opens the searchable picker on one record type (the person can switch type inside). */
+  const linkAction = (type: LinkCandidateType, label: string) =>
+    write && (
+      <FormOverlay
+        trigger={label}
+        size="sm"
+        title={label}
+        description="Search this project's records and link one to the requirement. You can switch the record type."
+      >
+        <RequirementLinkPicker
+          tenantId={tenantId}
+          requirementId={requirementId}
+          initialType={type}
+        />
+      </FormOverlay>
+    );
   const canEdit = canCreateProjects(tenant.role);
   return (
     <>
@@ -249,33 +213,7 @@ export default async function RequirementRecord({
           title="Tasks"
           count={tr.tasks.length}
           className="md:col-span-2"
-          action={
-            write &&
-            tasks.items.some((x) => !linkedTasks.has(x.id)) && (
-              <FormOverlay trigger="Link task" size="sm" title="Link task">
-                <ActionForm
-                  id="link-task"
-                  action={linkRequirementAction.bind(null, tenantId, requirementId, 'task')}
-                  idempotencyKey={randomUUID()}
-                  submit="Link task"
-                  pending="Linking…"
-                  fields={[
-                    {
-                      kind: 'select',
-                      name: 'subjectId',
-                      label: 'Task',
-                      options: tasks.items
-                        .filter((x) => !linkedTasks.has(x.id))
-                        .map((x) => ({
-                          value: x.id,
-                          label: `${x.title} (${x.state.replace('_', ' ')})`,
-                        })),
-                    },
-                  ]}
-                />
-              </FormOverlay>
-            )
-          }
+          action={linkAction('task', 'Link task')}
         >
           <p className={NOTE}>
             Verified needs at least one linked task accepted by its reviewer with recorded evidence.
@@ -307,30 +245,7 @@ export default async function RequirementRecord({
           id="trace-briefs-h"
           title="Design briefs"
           count={tr.designBriefs.length}
-          action={
-            write &&
-            briefs.items.some((b) => !linkedBriefs.has(b.id)) && (
-              <FormOverlay trigger="Link design brief" size="sm" title="Link design brief">
-                <ActionForm
-                  id="link-brief"
-                  action={linkRequirementAction.bind(null, tenantId, requirementId, 'design_brief')}
-                  idempotencyKey={randomUUID()}
-                  submit="Link design brief"
-                  pending="Linking…"
-                  fields={[
-                    {
-                      kind: 'select',
-                      name: 'subjectId',
-                      label: 'Design brief',
-                      options: briefs.items
-                        .filter((b) => !linkedBriefs.has(b.id))
-                        .map((b) => ({ value: b.id, label: b.title })),
-                    },
-                  ]}
-                />
-              </FormOverlay>
-            )
-          }
+          action={linkAction('design_brief', 'Link design brief')}
         >
           {tr.designBriefs.length === 0 ? (
             <p className={NONE}>No linked design briefs.</p>
@@ -356,32 +271,7 @@ export default async function RequirementRecord({
           id="trace-prs-h"
           title="Pull requests"
           count={tr.pullRequests.length}
-          action={
-            write &&
-            prOptions.length > 0 && (
-              <FormOverlay
-                trigger="Link pull request directly"
-                size="sm"
-                title="Link pull request directly"
-              >
-                <ActionForm
-                  id="link-pr"
-                  action={linkRequirementAction.bind(null, tenantId, requirementId, 'pull_request')}
-                  idempotencyKey={randomUUID()}
-                  submit="Link pull request directly"
-                  pending="Linking…"
-                  fields={[
-                    {
-                      kind: 'select',
-                      name: 'subjectId',
-                      label: 'Pull request',
-                      options: prOptions,
-                    },
-                  ]}
-                />
-              </FormOverlay>
-            )
-          }
+          action={linkAction('pull_request', 'Link pull request directly')}
         >
           {tr.pullRequests.length === 0 ? (
             <p className={NONE}>No pull requests for the linked work.</p>
@@ -409,37 +299,7 @@ export default async function RequirementRecord({
           id="trace-iv-h"
           title="Interface versions"
           count={tr.interfaceVersions.length}
-          action={
-            write &&
-            versionOptions.length > 0 && (
-              <FormOverlay
-                trigger="Link interface version"
-                size="sm"
-                title="Link interface version"
-              >
-                <ActionForm
-                  id="link-iv"
-                  action={linkRequirementAction.bind(
-                    null,
-                    tenantId,
-                    requirementId,
-                    'interface_version',
-                  )}
-                  idempotencyKey={randomUUID()}
-                  submit="Link interface version"
-                  pending="Linking…"
-                  fields={[
-                    {
-                      kind: 'select',
-                      name: 'subjectId',
-                      label: 'Interface version',
-                      options: versionOptions,
-                    },
-                  ]}
-                />
-              </FormOverlay>
-            )
-          }
+          action={linkAction('interface_version', 'Link interface version')}
         >
           {tr.interfaceVersions.length === 0 ? (
             <p className={NONE}>No linked interface versions.</p>
@@ -464,32 +324,7 @@ export default async function RequirementRecord({
           id="trace-ev-h"
           title="Evidence and tests"
           count={tr.evidence.length}
-          action={
-            write &&
-            evidenceOptions.length > 0 && (
-              <FormOverlay
-                trigger="Link evidence directly"
-                size="sm"
-                title="Link evidence directly"
-              >
-                <ActionForm
-                  id="link-evidence"
-                  action={linkRequirementAction.bind(null, tenantId, requirementId, 'evidence')}
-                  idempotencyKey={randomUUID()}
-                  submit="Link evidence directly"
-                  pending="Linking…"
-                  fields={[
-                    {
-                      kind: 'select',
-                      name: 'subjectId',
-                      label: 'Evidence record',
-                      options: evidenceOptions,
-                    },
-                  ]}
-                />
-              </FormOverlay>
-            )
-          }
+          action={linkAction('evidence', 'Link evidence directly')}
         >
           <p className={NOTE}>
             Recorded on the linked tasks, their runs and pull requests, or linked directly.{' '}

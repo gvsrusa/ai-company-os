@@ -1,0 +1,213 @@
+'use client';
+
+import { useActionState, useEffect, useState } from 'react';
+import { useFormStatus } from 'react-dom';
+import type { RunPreview } from '@aicos/contracts';
+import type { z } from 'zod';
+import type { FormState } from '@/server/forms';
+import { Button } from '@/components/ui/button';
+import { FormError, useFocusInvalid } from '@/components/fields';
+import { useCloseOverlay } from '@/components/overlay';
+import { usd } from '@/components/chrome';
+import { ago } from '@/components/time';
+import { previewRunAction, startRunAction } from '@/app/runtime-actions';
+
+type Preview = z.infer<typeof RunPreview>;
+type Check =
+  { state: 'loading' } | { state: 'done'; preview: Preview } | { state: 'failed'; error: string };
+
+const minutes = (s: number) =>
+  s % 60 === 0 ? `${s / 60} ${s === 60 ? 'minute' : 'minutes'}` : `${s} seconds`;
+
+/**
+ * Start a run (RUN-013): choosing the employee shows what the run would get (models in order,
+ * tools, where it runs, limits) from the same checks the start makes. A blocking reason, in plain
+ * words, disables the start; the start itself re-checks everything.
+ */
+export function StartRunForm({
+  tenantId,
+  taskId,
+  agents,
+  idempotencyKey,
+}: {
+  tenantId: string;
+  taskId: string;
+  agents: { id: string; label: string }[];
+  idempotencyKey: string;
+}) {
+  const close = useCloseOverlay();
+  const [state, formAction] = useActionState(
+    startRunAction.bind(null, tenantId, taskId),
+    {} as FormState,
+  );
+  const focusRef = useFocusInvalid(state);
+  const [agentId, setAgentId] = useState(state.values?.agentId ?? agents[0]?.id ?? '');
+  // The check belongs to the employee it was made for: while a newer one runs, it is loading.
+  const [result, setResult] = useState<{ agentId: string; check: Check } | null>(null);
+  const check: Check = result && result.agentId === agentId ? result.check : { state: 'loading' };
+  useEffect(() => {
+    if (!agentId) return;
+    let live = true;
+    const done = (c: Check) => live && setResult({ agentId, check: c });
+    previewRunAction(tenantId, taskId, agentId).then(
+      (r) =>
+        done(r.ok ? { state: 'done', preview: r.preview } : { state: 'failed', error: r.error }),
+      () => done({ state: 'failed', error: 'The check could not be made.' }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [tenantId, taskId, agentId]);
+  const blocking = check.state === 'done' ? check.preview.reasons.filter((r) => r.blocking) : [];
+  const notes = check.state === 'done' ? check.preview.reasons.filter((r) => !r.blocking) : [];
+  const err = state.fieldErrors?.agentId;
+  return (
+    <form ref={focusRef} action={formAction} className="stack" noValidate>
+      <FormError message={state.error} />
+      <input type="hidden" name="idempotencyKey" value={state.nextKey ?? idempotencyKey} />
+      <div className="field">
+        <label htmlFor="run-agentId">AI employee</label>
+        <select
+          id="run-agentId"
+          name="agentId"
+          value={agentId}
+          onChange={(e) => setAgentId(e.currentTarget.value)}
+          aria-invalid={err ? true : undefined}
+          aria-describedby={['run-readiness', err ? 'run-agentId-error' : ''].join(' ').trim()}
+        >
+          {agents.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.label}
+            </option>
+          ))}
+        </select>
+        {err && (
+          <span className="error" id="run-agentId-error">
+            {err}
+          </span>
+        )}
+      </div>
+      <div id="run-readiness" role="status" aria-live="polite" className="grid gap-3">
+        {check.state === 'loading' && (
+          <p className="m-0 text-muted-foreground">Checking what this run would get…</p>
+        )}
+        {check.state === 'failed' && (
+          <p className="m-0 text-muted-foreground">
+            {check.error} You can still start the run; the start checks everything again.
+          </p>
+        )}
+        {check.state === 'done' && (
+          <>
+            {blocking.length > 0 && (
+              <div className="notice error m-0">
+                <p className="m-0 font-semibold">This run cannot start:</p>
+                <ul className="m-0 mt-1 pl-5">
+                  {blocking.map((r) => (
+                    <li key={r.code}>{r.message}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <Summary preview={check.preview} />
+            {notes.length > 0 && (
+              <ul className="m-0 pl-5 text-muted-foreground">
+                {notes.map((r) => (
+                  <li key={r.code}>{r.message}</li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+      </div>
+      <Actions
+        close={close}
+        disabled={check.state === 'loading' || blocking.length > 0 || !agentId}
+      />
+    </form>
+  );
+}
+
+function Summary({ preview: p }: { preview: Preview }) {
+  const l = p.limits;
+  return (
+    <dl className="kv">
+      <dt>Models, in order</dt>
+      <dd>
+        {p.modelRoutes.length ? (
+          <ol className="m-0 list-none p-0">
+            {p.modelRoutes.map((r, i) => (
+              <li key={r}>
+                <code>{r}</code>
+                {i > 0 ? ' (fallback)' : ''}
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <span className="text-muted-foreground">None allowed</span>
+        )}
+        {p.routing === 'observed' && (
+          <span className="block text-muted-foreground">Ranked by measured results</span>
+        )}
+      </dd>
+      <dt>Tools</dt>
+      <dd>
+        {p.effectiveTools.length ? (
+          p.effectiveTools.map((t, i) => (
+            <span key={t}>
+              {i > 0 && ', '}
+              <code>{t}</code>
+            </span>
+          ))
+        ) : (
+          <span className="text-muted-foreground">None: it can only answer</span>
+        )}
+      </dd>
+      <dt>Runs on</dt>
+      <dd>
+        {p.workerPool ? (
+          <>
+            {p.workerPool.name}{' '}
+            <span className="text-muted-foreground">
+              (
+              {p.workerPool.status === 'revoked'
+                ? 'revoked'
+                : p.workerPool.online
+                  ? 'online'
+                  : 'offline'}
+              {p.workerPool.lastSeenAt
+                ? `, last seen ${ago(p.workerPool.lastSeenAt)}`
+                : ', never connected'}
+              )
+            </span>
+          </>
+        ) : (
+          'Platform worker'
+        )}
+      </dd>
+      <dt>Stops at</dt>
+      <dd>
+        {l.maxSteps} model steps, {l.maxToolCalls} tool calls,{' '}
+        {l.maxTotalTokens.toLocaleString('en-US')} tokens, {minutes(l.maxDurationSeconds)}
+        {l.maxCostMicros !== null ? `, ${usd(l.maxCostMicros)}` : ''}
+      </dd>
+    </dl>
+  );
+}
+
+/** Cancel and Start, pinned to the dialog's end like the other forms' actions. */
+function Actions({ close, disabled }: { close: (() => void) | null; disabled: boolean }) {
+  const { pending } = useFormStatus();
+  const off = disabled || pending;
+  return (
+    <div className="sticky -bottom-4 z-10 -mx-4 -mb-4 flex flex-wrap justify-end gap-2 border-t bg-popover px-4 py-3">
+      {close && (
+        <Button type="button" size="lg" variant="outline" onClick={close}>
+          Cancel
+        </Button>
+      )}
+      <Button type="submit" size="lg" disabled={off} aria-disabled={off}>
+        {pending ? 'Starting…' : 'Start run'}
+      </Button>
+    </div>
+  );
+}

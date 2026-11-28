@@ -1,8 +1,13 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
-import { CapabilityQueue, VersionDeprecation, type InterfaceVersion } from '@aicos/contracts';
-import { label as cap, when } from '@/components/chrome';
+import {
+  CapabilityQueue,
+  VersionDeprecation,
+  type EnvironmentRelease,
+  type InterfaceVersion,
+} from '@aicos/contracts';
+import { ago, label as cap, when } from '@/components/chrome';
 import { Mono, Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import {
@@ -401,5 +406,62 @@ export async function VersionLifecycle({
         })
       )}
     </Section>
+  );
+}
+
+/** An approved deployment has not run yet: it waits like a request, it has no outcome. */
+function DeployStatus({ status }: { status: string }) {
+  return status === 'approved' ? (
+    <StatusBadge status="requested" text="Approved" />
+  ) : (
+    <StatusBadge status={status} text={label(status)} />
+  );
+}
+
+/**
+ * One environment's release status on the Portfolio: the live deployment (revision, outcome,
+ * when) and, below it, a later attempt that is not live (e.g. a failed promotion). Each links to
+ * its deployment. With no succeeded deployment it says so; nothing is inferred.
+ */
+export function ReleaseCell({
+  tenantId,
+  environment,
+  release,
+}: {
+  tenantId: string;
+  environment: 'Staging' | 'Production';
+  release: z.infer<typeof EnvironmentRelease>;
+}) {
+  const live = release.lastSuccess.status === 'known' ? release.lastSuccess.value : null;
+  const attempt = release.latestAttempt;
+  return (
+    <span className="inline-grid gap-1">
+      {live ? (
+        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+          <Link href={`/t/${tenantId}/d/${live.deploymentId}`}>
+            <Mono>{live.shortRevision}</Mono>
+            <span className="sr-only"> {environment.toLowerCase()} deployment</span>
+          </Link>
+          <StatusBadge status="succeeded" />
+          <span className="text-[13px] text-muted-foreground tabular-nums">
+            {ago(live.finishedAt ?? live.recordedAt)}
+          </span>
+        </span>
+      ) : (
+        <span className="text-muted-foreground">Not deployed</span>
+      )}
+      {attempt && (
+        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+          <Link href={`/t/${tenantId}/d/${attempt.deploymentId}`}>
+            <Mono>{attempt.shortRevision}</Mono>
+            <span className="sr-only"> latest {environment.toLowerCase()} attempt</span>
+          </Link>
+          <DeployStatus status={attempt.status} />
+          <span className="text-[13px] text-muted-foreground tabular-nums">
+            {ago(attempt.updatedAt)}
+          </span>
+        </span>
+      )}
+    </span>
   );
 }

@@ -558,16 +558,15 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
     'Shop',
   );
 
-  // ---- Requirement: link an interface version (all subject types have a form when available).
+  // ---- Requirement: link an interface version through the searchable picker.
   await page.goto(`/t/${tenant}/r/${requirement}`);
   const iv = page.getByRole('region', { name: /^Interface versions/ });
   await expect(iv.getByText('No linked interface versions.')).toBeVisible();
   await a11y(page, 'requirement links');
   await iv.getByRole('button', { name: 'Link interface version' }).click();
   const linkIv = page.getByRole('dialog', { name: 'Link interface version' });
-  await linkIv
-    .getByLabel('Interface version')
-    .selectOption({ label: 'Commerce API: Orders API 1.0.0' });
+  await linkIv.getByRole('combobox', { name: 'Search' }).fill('orders');
+  await linkIv.getByRole('option', { name: /^Commerce API: Orders API 1\.0\.0/ }).click();
   await linkIv.getByRole('button', { name: 'Link interface version' }).click();
   await expect(iv.getByRole('link', { name: '1.0.0' })).toBeVisible();
   await context.close();

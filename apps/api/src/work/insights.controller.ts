@@ -18,6 +18,7 @@ import type { z } from 'zod';
 import {
   ListQuery,
   RequirementCreate,
+  RequirementLinkCandidateQuery,
   RequirementLinkCreate,
   RequirementUpdate,
 } from '@aicos/contracts';
@@ -162,6 +163,22 @@ export class InsightsController {
       this.ctx(req),
       uuidParam('requirementId', id),
       uuidParam('linkId', link),
+    );
+  }
+
+  /** What this requirement can be linked to; the same people and scope as adding a link. */
+  @Get('requirements/:requirementId/link-candidates')
+  @RequireAction('requirement.write')
+  linkCandidates(
+    @Req() req: AppRequest,
+    @Param('requirementId') id: string,
+    @Query() raw: unknown,
+  ) {
+    return this.requirements.linkCandidates(
+      this.ctx(req).scope,
+      uuidParam('requirementId', id),
+      this.cursors,
+      parse(RequirementLinkCandidateQuery, raw),
     );
   }
 

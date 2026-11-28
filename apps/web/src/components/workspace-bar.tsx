@@ -4,11 +4,56 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
 import { PanelLeft, Search } from 'lucide-react';
-import { paletteItems, type PaletteItem } from '@/app/palette-actions';
+import type { SearchKind } from '@aicos/contracts';
+import {
+  paletteItems,
+  searchRecords,
+  type PaletteItem,
+  type PaletteRecord,
+} from '@/app/palette-actions';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 
 const COOKIE = 'aicos_rail';
+/** Wait this long after the last keystroke before searching records. */
+const DEBOUNCE_MS = 200;
+
+const KIND_LABEL: Record<SearchKind, string> = {
+  company: 'Companies',
+  project: 'Projects',
+  objective: 'Objectives',
+  task: 'Tasks',
+  application: 'Applications',
+  interface: 'Interfaces',
+  approval: 'Approvals',
+  deployment: 'Deployments',
+};
+
+interface Group {
+  value: string;
+  items: PaletteItem[];
+}
+
+type Records =
+  | { state: 'idle' }
+  | { state: 'searching' }
+  | { state: 'done'; items: PaletteRecord[] }
+  | { state: 'failed'; message: string };
+
+const matches = (i: PaletteItem, q: string) => i.label.toLowerCase().includes(q.toLowerCase());
+
+/** Static places that match, then records grouped by kind in the order the search ranked them. */
+function groupsOf(items: PaletteItem[], q: string, records: Records): Group[] {
+  // A record the search found is listed once, under its kind.
+  const found = new Set(records.state === 'done' ? records.items.map((r) => r.href) : []);
+  const places = (q ? items.filter((i) => matches(i, q)) : items).filter((i) => !found.has(i.href));
+  const groups: Group[] = places.length ? [{ value: 'Go to', items: places }] : [];
+  if (records.state !== 'done') return groups;
+  const byKind = new Map<SearchKind, PaletteItem[]>();
+  for (const r of records.items) byKind.set(r.kind, [...(byKind.get(r.kind) ?? []), r]);
+  for (const [kind, list] of byKind) groups.push({ value: KIND_LABEL[kind], items: list });
+  return groups;
+}
 
 /**
  * The strip at the top of the content: the sidebar toggle (1024 px and wider; remembered in a
@@ -21,6 +66,16 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<PaletteItem[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const [query, setQuery] = useState('');
+  /** The latest record-search answer and the text it answers. */
+  const [answer, setAnswer] = useState<{ q: string; records: Records } | null>(null);
+  const trimmed = query.trim();
+  const records: Records =
+    trimmed.length < 2
+      ? { state: 'idle' }
+      : answer?.q === trimmed
+        ? answer.records
+        : { state: 'searching' };
   const buttonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -39,6 +94,39 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     };
   }, [open, tenantId]);
 
+  // Record search: debounced, and a newer keystroke discards an older answer.
+  useEffect(() => {
+    const q = query.trim();
+    if (!open || q.length < 2) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      searchRecords(tenantId, q).then(
+        (r) => {
+          if (current)
+            setAnswer({
+              q,
+              records: r.ok
+                ? { state: 'done', items: r.items }
+                : { state: 'failed', message: r.message },
+            });
+        },
+        () => {
+          if (current)
+            setAnswer({
+              q,
+              records: { state: 'failed', message: 'Record search is unavailable.' },
+            });
+        },
+      );
+    }, DEBOUNCE_MS);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [open, query, tenantId]);
+
+  const groups = items ? groupsOf(items, trimmed, records) : [];
+
   const toggleRail = () => {
     const next = !railHidden;
     setRailHidden(next);
@@ -49,6 +137,8 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   const openPalette = () => {
     setItems(null);
     setFailed(false);
+    setQuery('');
+    setAnswer(null);
     setOpen(true);
   };
 
@@ -91,7 +181,10 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
         <DialogContent className="gap-0 p-0 sm:max-w-lg" finalFocus={buttonRef}>
           <DialogTitle className="sr-only">Search or jump to</DialogTitle>
           <Combobox.Root
-            items={items ?? []}
+            items={groups}
+            filteredItems={groups}
+            inputValue={query}
+            onInputValueChange={setQuery}
             inline
             open={open}
             onOpenChange={setOpen}
@@ -108,7 +201,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
               <Combobox.Input
                 data-slot="palette-input"
                 aria-label="Search or jump to…"
-                placeholder="Companies, sections, projects, approvals…"
+                placeholder="Find a task, project, application, approval… or paste an id"
                 className="h-12 w-full bg-transparent outline-none placeholder:text-muted-foreground"
               />
             </div>
@@ -124,20 +217,40 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
               ) : (
                 <>
                   <Combobox.Empty className="px-3 py-6 text-center text-muted-foreground empty:hidden">
-                    Nothing matches.
+                    {records.state === 'searching' ? null : 'No matches.'}
                   </Combobox.Empty>
                   <Combobox.List>
-                    {(i: PaletteItem) => (
-                      <Combobox.Item
-                        key={i.href}
-                        value={i}
-                        className="flex min-h-10 cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2 data-highlighted:bg-muted"
-                      >
-                        <span className="truncate">{i.label}</span>
-                        <span className="shrink-0 text-xs text-muted-foreground">{i.hint}</span>
-                      </Combobox.Item>
+                    {(g: Group) => (
+                      <Combobox.Group key={g.value} items={g.items} className="py-1">
+                        <Combobox.GroupLabel className="px-3 pt-2 pb-1 text-xs font-medium text-muted-foreground">
+                          {g.value}
+                        </Combobox.GroupLabel>
+                        <Combobox.Collection>
+                          {(i: PaletteItem) => (
+                            <Combobox.Item
+                              key={i.href}
+                              value={i}
+                              className="flex min-h-10 cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2 data-highlighted:bg-muted"
+                            >
+                              <span className="truncate">{i.label}</span>
+                              <span className="max-w-[45%] shrink-0 truncate text-xs text-muted-foreground">
+                                {i.hint}
+                              </span>
+                            </Combobox.Item>
+                          )}
+                        </Combobox.Collection>
+                      </Combobox.Group>
                     )}
                   </Combobox.List>
+                  {records.state === 'searching' ? (
+                    <p className="m-0 px-3 py-3 text-center text-muted-foreground" role="status">
+                      Searching records…
+                    </p>
+                  ) : records.state === 'failed' ? (
+                    <p className="m-0 px-3 py-3 text-center text-muted-foreground" role="alert">
+                      Couldn’t search records: {records.message}
+                    </p>
+                  ) : null}
                 </>
               )}
             </div>

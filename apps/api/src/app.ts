@@ -65,6 +65,8 @@ import { PortfolioController } from './reuse/portfolio.controller.js';
 import { OperationsController } from './operations/operations.controller.js';
 import { OperationsService } from './operations/operations.service.js';
 import { ReconciliationService } from './operations/reconciliation.service.js';
+import { UsageService } from './operations/usage.service.js';
+import { WorkQueueService } from './operations/work-queue.service.js';
 import { ReconciliationScheduler } from './operations/reconciliation.scheduler.js';
 import { WorkController } from './work/work.controller.js';
 import { WorkService } from './work/work.service.js';
@@ -94,6 +96,8 @@ import { TrackerSyncScheduler } from './trackers/tracker-sync.scheduler.js';
 import { SecretsController } from './secrets/secrets.controller.js';
 import { SecretsService } from './secrets/secrets.service.js';
 import { SecretStore } from './secrets/secret-store.js';
+import { SearchController } from './search/search.controller.js';
+import { SearchService } from './search/search.service.js';
 import { Client, Connection } from '@temporalio/client';
 
 export interface AppDeps {
@@ -185,6 +189,7 @@ function appModule(deps: AppDeps) {
       TrackersController,
       SignalWebhookController,
       SecretsController,
+      SearchController,
     ],
     providers: [
       { provide: ENV, useValue: deps.env },
@@ -229,6 +234,8 @@ function appModule(deps: AppDeps) {
       PortfolioService,
       OperationsService,
       ReconciliationService,
+      WorkQueueService,
+      UsageService,
       ReconciliationScheduler,
       ApprovalsService,
       ReleasesService,
@@ -239,6 +246,7 @@ function appModule(deps: AppDeps) {
       TrackersService,
       TrackerSyncScheduler,
       SecretsService,
+      SearchService,
       {
         provide: SECRET_STORE,
         useValue: new SecretStore(deps.db, deps.env.SECRET_STORE_KEYRING, deps.log),

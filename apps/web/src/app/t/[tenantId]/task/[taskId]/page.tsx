@@ -5,6 +5,7 @@ import {
   AgentList,
   ApplicationDetail,
   Company,
+  DesignBriefList,
   ObjectiveDetail,
   ApplicationPage,
   Project,
@@ -28,10 +29,10 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { ActionForm } from '@/components/action-form';
+import { ActionForm, type FieldSpec } from '@/components/action-form';
 import { RailPlace } from '@/components/rail';
 import { personFields, personLabel } from '@/components/person';
-import { startRunAction } from '@/app/runtime-actions';
+import { StartRunForm } from './start-run';
 import {
   addDependencyAction,
   removeDependencyAction,
@@ -160,30 +161,47 @@ export default async function TaskRecord({
         ),
       ).items
     : [];
-  const repositories = link
-    ? []
-    : (
-        await Promise.all(
-          must(
-            await api(
-              ApplicationPage,
-              `/v1/companies/${encodeURIComponent(d.task.companyId)}/applications?limit=100`,
-              t,
-            ),
-          )
-            .items.filter((a) => a.owningProjectId === d.task.projectId)
-            .slice(0, 20)
-            .map(async (a) =>
-              must(
-                await api(ApplicationDetail, `/v1/applications/${encodeURIComponent(a.id)}`, t),
-              ).repositories.filter((r) => r.provider === 'github'),
-            ),
-        )
-      ).flat();
-  const moves = HUMAN_MOVES[d.task.state] ?? [];
-  const live = d.runs.find((r) => r.state === 'queued' || r.state === 'running');
-  const here = `/t/${tenantId}/task/${taskId}`;
   const closed = ['accepted', 'cancelled'].includes(d.task.state);
+  const live = d.runs.find((r) => r.state === 'queued' || r.state === 'running');
+  // Not while a run works on it or a reviewer checks it against its criteria.
+  const editable = write && !closed && !live && d.task.state !== 'in_review';
+  // The repository and design brief can change only before the first run (the API enforces it).
+  const attachable = editable && d.runs.length === 0;
+  // Repositories of the applications the task's project owns: the ones its tasks may change.
+  const ownedRepositories =
+    link && !attachable
+      ? []
+      : (
+          await Promise.all(
+            must(
+              await api(
+                ApplicationPage,
+                `/v1/companies/${encodeURIComponent(d.task.companyId)}/applications?limit=100`,
+                t,
+              ),
+            )
+              .items.filter((a) => a.owningProjectId === d.task.projectId)
+              .slice(0, 20)
+              .map(
+                async (a) =>
+                  must(
+                    await api(ApplicationDetail, `/v1/applications/${encodeURIComponent(a.id)}`, t),
+                  ).repositories,
+              ),
+          )
+        ).flat();
+  const repositories = link ? [] : ownedRepositories.filter((r) => r.provider === 'github');
+  const briefs = attachable
+    ? must(
+        await api(
+          DesignBriefList,
+          `/v1/projects/${encodeURIComponent(d.task.projectId)}/design-briefs`,
+          t,
+        ),
+      ).items
+    : [];
+  const moves = HUMAN_MOVES[d.task.state] ?? [];
+  const here = `/t/${tenantId}/task/${taskId}`;
   // The decide panel takes a tone only when work cannot go on: a failed run, or nobody to run it.
   const failed = d.task.state === 'failed';
   const blocked = d.task.state === 'ready' && !live && agents.length === 0;
@@ -204,23 +222,11 @@ export default async function TaskRecord({
       title="Start a run"
       description="The AI employee works within the company's execution policy. Its output stays unverified until a person reviews it."
     >
-      <ActionForm
-        id="run"
-        action={startRunAction.bind(null, tenantId, taskId)}
+      <StartRunForm
+        tenantId={tenantId}
+        taskId={taskId}
         idempotencyKey={randomUUID()}
-        submit="Start run"
-        pending="Starting…"
-        fields={[
-          {
-            kind: 'select',
-            name: 'agentId',
-            label: 'AI employee',
-            options: agents.map((a) => ({
-              value: a.id,
-              label: `${a.name} (${a.roleTitle})`,
-            })),
-          },
-        ]}
+        agents={agents.map((a) => ({ id: a.id, label: `${a.name} (${a.roleTitle})` }))}
       />
     </FormOverlay>
   );
@@ -260,11 +266,7 @@ export default async function TaskRecord({
         }
         readOnly={write ? undefined : 'Read-only: owners, admins and members make changes.'}
         actions={
-          // Not while a run works on it or a reviewer checks it against its criteria.
-          write &&
-          !closed &&
-          !live &&
-          d.task.state !== 'in_review' && (
+          editable && (
             <FormOverlay
               kind="sheet"
               trigger={
@@ -305,8 +307,40 @@ export default async function TaskRecord({
                     maxLength: 10000,
                     defaultValue: d.task.acceptanceCriteria.join('\n'),
                   },
+                  ...(attachable
+                    ? ([
+                        {
+                          kind: 'select',
+                          name: 'repositoryId',
+                          label: 'Repository to change',
+                          defaultValue: d.task.repositoryId ?? '',
+                          options: [
+                            { value: '', label: 'None (no code changes)' },
+                            ...ownedRepositories.map((r) => ({
+                              value: r.id,
+                              label: `${r.ownerName}/${r.repoName}${r.verificationStatus === 'verified' ? '' : ' (not verified)'}`,
+                            })),
+                          ],
+                        },
+                        {
+                          kind: 'select',
+                          name: 'designBriefId',
+                          label: 'Design brief',
+                          defaultValue: d.task.designBriefId ?? '',
+                          options: [
+                            { value: '', label: 'None' },
+                            ...briefs.map((b) => ({ value: b.id, label: b.title })),
+                          ],
+                        },
+                      ] satisfies FieldSpec[])
+                    : []),
                 ]}
               />
+              {!attachable && (
+                <p className="mt-4 mb-0 text-muted-foreground">
+                  The repository and design brief are fixed: this task has already run.
+                </p>
+              )}
             </FormOverlay>
           )
         }

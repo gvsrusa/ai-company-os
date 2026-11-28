@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
-import { ApprovalList, CompanyPage } from '@aicos/contracts';
+import { ApprovalList, CompanyPage, WorkQueuePage } from '@aicos/contracts';
 import { Building2, Plus } from 'lucide-react';
 import { ago, label } from '@/components/chrome';
 import { PageHead, Section, StatusBadge } from '@/components/bits';
@@ -21,7 +21,9 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Waiting } from '@/components/approvals';
+import { Button } from '@/components/ui/button';
+import { QUEUE_KINDS, queueActorLabel, queueHref, queueKindLabel } from '@/components/attention';
+import { elapsed } from '@/components/time';
 import { CreateCompanyForm } from '@/components/forms';
 import { ActionForm } from '@/components/action-form';
 import { inviteAction } from '@/app/people-actions';
@@ -29,6 +31,7 @@ import { setDesignRolesAction } from '@/app/design-actions';
 import { api } from '@/server/api';
 import { canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
+import type { z } from 'zod';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Home' };
@@ -40,6 +43,152 @@ const DESIGN_ROLE: Record<string, string> = {
 const designRoles = (roles: readonly string[]) =>
   roles.length ? roles.map((r) => DESIGN_ROLE[r]).join(', ') : 'No design role';
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+type Queue = z.infer<typeof WorkQueuePage>;
+
+/** Companies to filter by: this page's, plus the selected one and any named in the queue. */
+function companyOptions(
+  listed: { id: string; name: string }[],
+  items: Queue['items'],
+  selected: string | undefined,
+) {
+  const all = new Map(listed.map((c) => [c.id, c.name]));
+  for (const i of items) all.set(i.company.id, i.company.name);
+  if (selected && !all.has(selected)) all.set(selected, 'Selected company');
+  return [...all].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * "Needs attention" (ADR-0051): one queue across companies of what the signed-in person can act
+ * on now — approvals they may decide, reviews, failed runs and blocked tasks that wait for them.
+ */
+function NeedsAttention({
+  tenantId,
+  queue,
+  companies,
+  company,
+  kind,
+  next,
+}: {
+  tenantId: string;
+  queue: Queue;
+  companies: { id: string; name: string }[];
+  company: string | undefined;
+  kind: string | undefined;
+  next: string | undefined;
+}) {
+  const filtered = Boolean(company || kind);
+  const keep = (extra: Record<string, string>) => {
+    const sp = new URLSearchParams();
+    if (company) sp.set('company', company);
+    if (kind) sp.set('kind', kind);
+    for (const [k, v] of Object.entries(extra)) sp.set(k, v);
+    const s = sp.toString();
+    return `/t/${tenantId}${s ? `?${s}` : ''}#attention-h`;
+  };
+  return (
+    <Section
+      id="attention-h"
+      title="Needs attention"
+      {...(next || queue.nextCursor ? {} : { count: queue.items.length })}
+      className="mb-5"
+    >
+      <form
+        method="get"
+        action={`/t/${tenantId}#attention-h`}
+        aria-label="Filter what needs attention"
+        className="flex flex-wrap items-end gap-3 border-b px-4 py-3"
+      >
+        <div className="field min-w-44 flex-1 sm:max-w-64">
+          <label htmlFor="attention-company">Company</label>
+          <select id="attention-company" name="company" defaultValue={company ?? ''}>
+            <option value="">All companies</option>
+            {companies.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field min-w-44 flex-1 sm:max-w-56">
+          <label htmlFor="attention-kind">Kind</label>
+          <select id="attention-kind" name="kind" defaultValue={kind ?? ''}>
+            <option value="">All kinds</option>
+            {QUEUE_KINDS.map((k) => (
+              <option key={k.value} value={k.value}>
+                {k.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <Button type="submit" variant="outline" size="lg">
+          Apply filters
+        </Button>
+        {filtered && (
+          <Link className="self-center" href={`/t/${tenantId}#attention-h`}>
+            Clear filters
+          </Link>
+        )}
+      </form>
+      {queue.items.length === 0 ? (
+        <p className="m-0 px-4 py-5 text-muted-foreground">
+          {next
+            ? 'Nothing more needs you right now.'
+            : filtered
+              ? 'Nothing matching these filters needs you right now.'
+              : 'Nothing needs you right now.'}
+        </p>
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="pl-4">Item</TableHead>
+              <TableHead className="max-sm:hidden">Where</TableHead>
+              <TableHead className="max-sm:hidden">Who can act</TableHead>
+              <TableHead className="pr-4 max-sm:hidden">Waiting</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {queue.items.map((i) => {
+              const where = i.project ? `${i.company.name} › ${i.project.name}` : i.company.name;
+              return (
+                <TableRow key={`${i.record.type}-${i.record.id}`}>
+                  <TableCell className="pl-4 whitespace-normal">
+                    <span className="block text-[13px] text-muted-foreground">
+                      {queueKindLabel(i)}
+                    </span>
+                    <Link className="font-semibold text-foreground" href={queueHref(tenantId, i)}>
+                      {i.record.title}
+                    </Link>
+                    <span className="block text-[13px] text-muted-foreground">{i.detail}</span>
+                    <span className="block text-[13px] text-muted-foreground sm:hidden">
+                      {where} · {queueActorLabel(i)} · waiting {elapsed(i.waitingSince)}
+                    </span>
+                  </TableCell>
+                  <TableCell className="whitespace-normal text-muted-foreground max-sm:hidden">
+                    {where}
+                  </TableCell>
+                  <TableCell className="text-muted-foreground max-sm:hidden">
+                    {queueActorLabel(i)}
+                  </TableCell>
+                  <TableCell className="pr-4 text-muted-foreground tabular-nums max-sm:hidden">
+                    {elapsed(i.waitingSince)}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      )}
+      {(next || queue.nextCursor) && (
+        <p className="m-0 flex gap-4 border-t px-4 py-2">
+          {next && <Link href={keep({})}>First page</Link>}
+          {queue.nextCursor && <Link href={keep({ next: queue.nextCursor })}>More</Link>}
+        </p>
+      )}
+    </Section>
+  );
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -49,24 +198,37 @@ export default async function TenantPage({
   searchParams,
 }: {
   params: Promise<{ tenantId: string }>;
-  searchParams: Promise<{ cursor?: string; joined?: string }>;
+  searchParams: Promise<{
+    cursor?: string;
+    joined?: string;
+    company?: string;
+    kind?: string;
+    next?: string;
+  }>;
 }) {
   const { tenantId } = await params;
-  const { cursor, joined } = await searchParams;
+  const { cursor, joined, company: askedCompany, kind: askedKind, next } = await searchParams;
   const t = encodeURIComponent(tenantId);
   const q = new URLSearchParams({ limit: '25' });
   if (cursor) q.set('cursor', cursor);
-  const [tenant, page, people, approvals] = await Promise.all([
+  // Unknown filter values are dropped rather than sent: the list then shows everything.
+  const company = askedCompany && UUID.test(askedCompany) ? askedCompany : undefined;
+  const kind = QUEUE_KINDS.find((k) => k.value === askedKind)?.value;
+  const wq = new URLSearchParams({ limit: '25' });
+  if (company) wq.set('company', company);
+  if (kind) wq.set('kind', kind);
+  if (next) wq.set('cursor', next);
+  const [tenant, page, people, approvals, queue] = await Promise.all([
     loadTenant(tenantId),
     api(CompanyPage, `/v1/tenants/${t}/companies?${q}`).then(must),
     loadPeople(tenantId),
     api(ApprovalList, `/v1/tenants/${t}/approvals`, { tenantId }).then(must),
+    api(WorkQueuePage, `/v1/tenants/${t}/work-queue?${wq}`).then(must),
   ]);
   const manage = canManageCompanies(tenant.role);
   const paged = Boolean(cursor || page.nextCursor);
   const empty = page.items.length === 0 && !cursor;
   const yours = approvals.items.filter((a) => a.canDecide);
-  const names = new Map(page.items.map((c) => [c.id, c.name]));
   const waitingIn = (companyId: string) => yours.filter((a) => a.companyId === companyId).length;
   const newCompany = (text: string) => (
     <FormOverlay
@@ -114,7 +276,14 @@ export default async function TenantPage({
         </p>
       )}
 
-      <Waiting tenantId={tenantId} items={yours} companyName={(id) => names.get(id)} />
+      <NeedsAttention
+        tenantId={tenantId}
+        queue={queue}
+        companies={companyOptions(page.items, queue.items, company)}
+        company={company}
+        kind={kind}
+        next={next}
+      />
 
       <div className="grid gap-5">
         <Section

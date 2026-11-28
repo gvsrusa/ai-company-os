@@ -1,10 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
+import { sql, type Kysely, type RawBuilder, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type {
   Requirement,
   RequirementCreate,
   RequirementLink,
+  RequirementLinkCandidatePage,
+  RequirementLinkCandidateQuery,
   RequirementLinkCreate,
   RequirementList,
   RequirementTrace,
@@ -23,6 +25,7 @@ import {
 } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
+import type { CursorCodec } from '../common/cursor.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -85,6 +88,9 @@ const taskEvidence = (task: ReturnType<typeof sql.ref>) =>
   sql`(SELECT count(*) FROM evidence_records e
         WHERE e.subject_id = ${task}
            OR e.subject_id IN (SELECT ar.id FROM agent_runs ar WHERE ar.task_id = ${task}))`;
+
+/** `%`, `_` and `\\` are literal in a search term. */
+const likeEscape = (q: string) => q.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 /** Project requirements and their trace to work and evidence (WORK-004). */
 @Injectable()
@@ -243,7 +249,7 @@ export class RequirementsService {
   private async open(trx: Trx, id: string) {
     const r = await trx
       .selectFrom('requirements')
-      .select(['id', 'company_id', 'key', 'status'])
+      .select(['id', 'company_id', 'project_id', 'key', 'status'])
       .where('id', '=', id)
       .executeTakeFirst();
     if (!r) throw notFound();
@@ -467,5 +473,170 @@ export class RequirementsService {
         tests: items.filter((e) => TEST_EVIDENCE.includes(e.evidenceType)),
       };
     });
+  }
+  /**
+   * Records of one type that this requirement can be linked to, in the requirement's project:
+   * its tasks and design briefs, pull requests of its tasks, interface versions of applications
+   * the project owns, and evidence recorded on any of those (or on runs of its tasks). Every
+   * candidate is in the requirement's company, so each one is also accepted by `addLink`.
+   * Newest first, keyset-paginated on (at, id).
+   */
+  async linkCandidates(
+    scope: TenantScope,
+    id: string,
+    cursors: CursorCodec,
+    input: In<typeof RequirementLinkCandidateQuery>,
+  ): Promise<In<typeof RequirementLinkCandidatePage>> {
+    const q = input.q ?? '';
+    const listScope = `link-candidates:${scope.tenantId}:${id}:${input.type}:${q}`;
+    const after = input.cursor ? cursors.decode(listScope, input.cursor) : undefined;
+    const rows = await withTenantTx(this.db, scope, async (trx) => {
+      const req = await this.open(trx, id);
+      const p = sql`${req.project_id}::uuid`;
+      const c = sql`${req.company_id}::uuid`;
+      const rid = sql`${id}::uuid`;
+      // Every word must match (any field); a word may also be a PR number or revision prefix.
+      const terms = q.split(/\s+/).filter(Boolean).slice(0, 8);
+      const every = (
+        match: (t: { like: string; prefix: string; num: number | null }) => RawBuilder<unknown>,
+      ) =>
+        terms.length
+          ? sql`AND ${sql.join(
+              terms.map(
+                (w) =>
+                  sql`(${match({
+                    like: `%${likeEscape(w)}%`,
+                    prefix: `${likeEscape(w.toLowerCase())}%`,
+                    num: /^#?[0-9]{1,9}$/.test(w) ? Number(w.replace('#', '')) : null,
+                  })})`,
+              ),
+              sql` AND `,
+            )}`
+          : sql``;
+      /** Tasks linked to this requirement: what the trace inherits pull requests and evidence from. */
+      const linkedTasks = sql`(SELECT l.subject_id FROM requirement_links l
+                                WHERE l.requirement_id = ${rid} AND l.subject_type = 'task')`;
+      const projectTasks = sql`(SELECT t.id FROM tasks t WHERE t.project_id = ${p})`;
+      const projectPrs = sql`(SELECT pr.id FROM pull_requests pr WHERE pr.task_id IN ${projectTasks})`;
+      const traced = sql`(
+        SELECT pr.id FROM pull_requests pr
+         WHERE pr.task_id IN ${linkedTasks}
+            OR pr.id IN (SELECT l.subject_id FROM requirement_links l
+                          WHERE l.requirement_id = ${rid} AND l.subject_type = 'pull_request'))`;
+      let source;
+      switch (input.type) {
+        case 'task':
+          source = sql`
+            SELECT t.id, t.created_at AS at, t.title, '' AS detail, t.state::text AS status,
+                   false AS inherited
+              FROM tasks t
+             WHERE t.project_id = ${p} AND t.company_id = ${c}
+               ${every((t) => sql`t.title ILIKE ${t.like}`)}`;
+          break;
+        case 'design_brief':
+          source = sql`
+            SELECT b.id, b.created_at AS at, b.title, '' AS detail, b.status::text AS status,
+                   false AS inherited
+              FROM design_briefs b
+             WHERE b.project_id = ${p} AND b.company_id = ${c}
+               ${every((t) => sql`b.title ILIKE ${t.like}`)}`;
+          break;
+        case 'pull_request':
+          source = sql`
+            SELECT pr.id, pr.created_at AS at, '#' || pr.number AS title,
+                   format('%s at %s, for "%s"', pr.head_branch, left(pr.head_sha, 7), t.title) AS detail,
+                   pr.state::text AS status, pr.task_id IN ${linkedTasks} AS inherited
+              FROM pull_requests pr JOIN tasks t ON t.id = pr.task_id
+             WHERE t.project_id = ${p} AND pr.company_id = ${c}
+               ${every(
+                 (t) => sql`${t.num !== null ? sql`pr.number = ${t.num} OR` : sql``}
+                   t.title ILIKE ${t.like} OR pr.head_branch ILIKE ${t.like}
+                   OR lower(pr.head_sha) LIKE ${t.prefix}
+                   OR lower(coalesce(pr.merge_commit_sha, '')) LIKE ${t.prefix}`,
+               )}`;
+          break;
+        case 'interface_version':
+          source = sql`
+            SELECT v.id, v.published_at AS at,
+                   format('%s: %s %s', a.name, i.name, v.semantic_version) AS title,
+                   format('%s, %s', i.protocol, left(v.contract_digest, 19)) AS detail,
+                   v.lifecycle::text AS status, false AS inherited
+              FROM interface_versions v
+              JOIN interfaces i ON i.id = v.interface_id
+              JOIN applications a ON a.id = v.application_id
+             WHERE a.owning_project_id = ${p} AND v.company_id = ${c}
+               ${every(
+                 (
+                   t,
+                 ) => sql`i.name ILIKE ${t.like} OR i.slug ILIKE ${t.like} OR a.name ILIKE ${t.like}
+                   OR v.semantic_version LIKE ${t.prefix}
+                   OR lower(v.contract_digest) LIKE ${t.prefix}
+                   OR lower(v.contract_digest) LIKE ${`sha256:${t.prefix}`}`,
+               )}`;
+          break;
+        case 'evidence':
+          source = sql`
+            SELECT e.id, e.observed_at AS at, replace(e.evidence_type, '_', ' ') AS title,
+                   format('from %s, on %s', e.origin, replace(e.subject_type, '_', ' ')) AS detail,
+                   NULL::text AS status,
+                   (e.subject_type = 'task' AND e.subject_id IN ${linkedTasks})
+                     OR (e.subject_type = 'run' AND e.subject_id IN
+                          (SELECT ar.id FROM agent_runs ar WHERE ar.task_id IN ${linkedTasks}))
+                     OR (e.subject_type = 'pull_request' AND e.subject_id IN ${traced}) AS inherited
+              FROM evidence_records e
+             WHERE e.company_id = ${c}
+               AND ((e.subject_type = 'task' AND e.subject_id IN ${projectTasks})
+                 OR (e.subject_type = 'run' AND e.subject_id IN
+                      (SELECT ar.id FROM agent_runs ar WHERE ar.project_id = ${p}))
+                 OR (e.subject_type = 'pull_request' AND e.subject_id IN ${projectPrs})
+                 OR (e.subject_type = 'interface_version' AND e.subject_id IN
+                      (SELECT v.id FROM interface_versions v
+                         JOIN applications a ON a.id = v.application_id
+                        WHERE a.owning_project_id = ${p})))
+               ${every(
+                 (t) => sql`e.evidence_type ILIKE ${t.like} OR e.origin ILIKE ${t.like}
+                   OR lower(coalesce(e.content_sha256, '')) LIKE ${t.prefix}`,
+               )}`;
+          break;
+      }
+      const older = after
+        ? sql`WHERE (s.at, s.id) < (${after.ts}::timestamptz, ${after.id}::uuid)`
+        : sql``;
+      const res = await sql<{
+        id: string;
+        at: Date;
+        cursor_ts: string;
+        title: string;
+        detail: string;
+        status: string | null;
+        inherited: boolean;
+        link_id: string | null;
+      }>`
+        SELECT s.*, s.at::text AS cursor_ts, l.id AS link_id FROM (${source}) s
+          LEFT JOIN requirement_links l
+            ON l.requirement_id = ${rid} AND l.subject_type = ${input.type} AND l.subject_id = s.id
+        ${older}
+        ORDER BY s.at DESC, s.id DESC
+        LIMIT ${input.limit + 1}`.execute(trx);
+      return res.rows;
+    });
+    const page = rows.slice(0, input.limit);
+    const last = page.at(-1);
+    return {
+      items: page.map((x) => ({
+        subjectType: input.type,
+        id: x.id,
+        title: x.title,
+        detail: x.detail,
+        status: x.status,
+        at: iso(new Date(x.at)),
+        linkId: x.link_id,
+        inherited: x.inherited,
+      })),
+      nextCursor:
+        rows.length > input.limit && last
+          ? cursors.encode(listScope, { ts: last.cursor_ts, id: last.id })
+          : null,
+    };
   }
 }

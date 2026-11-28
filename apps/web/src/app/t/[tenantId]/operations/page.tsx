@@ -1,6 +1,6 @@
-import { ApprovalList, AuditEventPage, OperationsSummary } from '@aicos/contracts';
+import { ApprovalList, AuditEventPage, MonthlyUsage, OperationsSummary } from '@aicos/contracts';
 import { Peek } from '@/components/peek';
-import { Activity } from 'lucide-react';
+import { Activity, CircleAlert, TriangleAlert } from 'lucide-react';
 import Link from 'next/link';
 import { label as cap, usd, when } from '@/components/chrome';
 import { Mono, PageHead, Section, TabNav } from '@/components/bits';
@@ -14,8 +14,15 @@ import {
 } from '@/components/ui/table';
 import { api } from '@/server/api';
 import { personLabel } from '@/components/person';
-import { loadPeople, loadTenant, must } from '@/server/data';
+import { canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { FormOverlay } from '@/components/overlay';
+import { ActionForm } from '@/components/action-form';
+import { setSpendTargetAction } from './actions';
+import { monthLabel, recentMonths, spendStatus, usdInput } from './spend';
 import type { Metadata } from 'next';
+import type { z } from 'zod';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Operations' };
@@ -48,15 +55,19 @@ export default async function Operations({
   searchParams,
 }: {
   params: Promise<{ tenantId: string }>;
-  searchParams: Promise<{ tab?: string; cursor?: string }>;
+  searchParams: Promise<{ tab?: string; cursor?: string; month?: string }>;
 }) {
   const { tenantId } = await params;
-  const { tab: asked, cursor } = await searchParams;
+  const { tab: asked, cursor, month: askedMonth } = await searchParams;
+  const months = recentMonths(12);
+  // Any valid month can be asked for by URL; the picker offers the last twelve.
+  const month =
+    askedMonth && /^[0-9]{4}-(0[1-9]|1[0-2])$/.test(askedMonth) ? askedMonth : undefined;
   const tab = TABS.find((x) => x === asked) ?? 'health';
   const t = { tenantId };
   const tenant = await loadTenant(tenantId);
   const canAudit = tenant.role !== 'member';
-  const [ops, audit, approvals, people] = await Promise.all([
+  const [ops, audit, approvals, people, monthly] = await Promise.all([
     // Read on every tab so the page head (window, last update) stays put when switching tabs.
     api(OperationsSummary, `/v1/tenants/${encodeURIComponent(tenantId)}/operations`, t).then(must),
     canAudit && tab === 'audit'
@@ -70,7 +81,15 @@ export default async function Operations({
       ? api(ApprovalList, `/v1/tenants/${encodeURIComponent(tenantId)}/approvals`, t).then(must)
       : null,
     canAudit && tab === 'audit' ? loadPeople(tenantId) : null,
+    tab === 'usage'
+      ? api(
+          MonthlyUsage,
+          `/v1/tenants/${encodeURIComponent(tenantId)}/usage${month ? `?month=${month}` : ''}`,
+          t,
+        ).then(must)
+      : null,
   ]);
+  const manage = canManageCompanies(tenant.role);
   const forYou = approvals?.items.filter((a) => a.canDecide).length ?? 0;
   const states = Object.entries(ops?.runsByState ?? {});
   const here = `/t/${tenantId}/operations`;
@@ -276,8 +295,17 @@ export default async function Operations({
         </div>
       )}
 
+      {monthly && tab === 'usage' && (
+        <MonthlySpend
+          tenantId={tenantId}
+          usage={monthly}
+          months={month && !months.includes(month) ? [month, ...months] : months}
+          manage={manage}
+        />
+      )}
+
       {ops && tab === 'usage' && (
-        <Section id="usage-h" title="Usage by project">
+        <Section id="usage-h" title={`Usage by project, last ${ops.windowDays} days`}>
           <p className="m-0 border-b px-4 py-3 text-muted-foreground">
             Token counts come from model responses. Local models have no monetary cost.
           </p>
@@ -399,5 +427,182 @@ export default async function Operations({
         </Section>
       )}
     </>
+  );
+}
+
+/** Spend against an advisory target, in words and colour (neutral, amber from 80 %, red from 100 %). */
+function SpendLevel({ spent, target }: { spent: number; target: number | null }) {
+  const s = spendStatus(spent, target);
+  if (s.level === 'none') return <span className="text-muted-foreground">No target</span>;
+  const pct = s.percent === null ? 'Over' : `${s.percent}%`;
+  const base = 'rounded-md border-transparent px-1.5 tabular-nums';
+  if (s.level === 'over')
+    return (
+      <Badge variant="outline" className={`${base} bg-destructive/10 text-destructive`}>
+        <CircleAlert aria-hidden="true" />
+        {pct} · over target
+      </Badge>
+    );
+  if (s.level === 'near')
+    return (
+      <Badge variant="outline" className={`${base} bg-warning/10 text-warning`}>
+        <TriangleAlert aria-hidden="true" />
+        {pct} · near target
+      </Badge>
+    );
+  return <span className="tabular-nums">{pct}</span>;
+}
+
+/** Operations → Usage: recorded spend of a UTC calendar month by project (ADR-0051). */
+function MonthlySpend({
+  tenantId,
+  usage,
+  months,
+  manage,
+}: {
+  tenantId: string;
+  usage: z.infer<typeof MonthlyUsage>;
+  months: string[];
+  manage: boolean;
+}) {
+  const num = 'text-right tabular-nums';
+  return (
+    <Section id="spend-h" title={`Spend by project, ${monthLabel(usage.month)}`} className="mb-5">
+      <form
+        method="get"
+        aria-label="Choose a month"
+        className="flex flex-wrap items-end gap-3 border-b px-4 py-3"
+      >
+        <input type="hidden" name="tab" value="usage" />
+        <div className="field min-w-44 sm:max-w-56">
+          <label htmlFor="spend-month">Month (UTC)</label>
+          <select id="spend-month" name="month" defaultValue={usage.month}>
+            {months.map((m) => (
+              <option key={m} value={m}>
+                {monthLabel(m)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <Button type="submit" variant="outline" size="lg">
+          Show month
+        </Button>
+      </form>
+      <div className="border-b px-4 py-3">
+        <p className="m-0 max-w-[80ch] text-muted-foreground">
+          {usage.inProgress ? 'Month to date. ' : ''}Recorded model cost of runs started in this UTC
+          calendar month. Targets are advisory: nothing stops or slows runs when a project goes
+          over.
+          {usage.totals.runsWithoutCost === 1 &&
+            ' 1 run recorded no cost; it is not counted as spend.'}
+          {usage.totals.runsWithoutCost > 1 &&
+            ` ${n(usage.totals.runsWithoutCost)} runs recorded no cost; they are not counted as spend.`}
+        </p>
+      </div>
+      {usage.items.length === 0 ? (
+        <p className="m-0 px-4 py-5 text-muted-foreground">No projects yet.</p>
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="pl-4">Project</TableHead>
+              <TableHead className={num}>Spend</TableHead>
+              <TableHead className={`${num} max-sm:hidden`}>Target</TableHead>
+              <TableHead className="max-sm:hidden">Used</TableHead>
+              <TableHead className={`${num} max-sm:hidden`}>Runs</TableHead>
+              <TableHead className={`${num} max-sm:hidden`}>Runs without cost</TableHead>
+              {manage && (
+                <TableHead className="pr-4">
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              )}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {usage.items.map((u) => (
+              <TableRow key={u.projectId}>
+                <TableCell className="pl-4 whitespace-normal">
+                  <Link
+                    className="font-semibold text-foreground"
+                    href={`/t/${tenantId}/p/${u.projectId}`}
+                  >
+                    {u.projectName}
+                  </Link>
+                  <span className="block text-[13px] text-muted-foreground">{u.companyName}</span>
+                  <span className="mt-1 block text-[13px] text-muted-foreground tabular-nums sm:hidden">
+                    {u.monthlyTargetMicros === null
+                      ? 'No target'
+                      : `Target ${usd(u.monthlyTargetMicros)}`}{' '}
+                    · {n(u.runs)} runs
+                    {u.runsWithoutCost > 0 ? ` (${n(u.runsWithoutCost)} without cost)` : ''}
+                  </span>
+                  {u.monthlyTargetMicros !== null && (
+                    <span className="mt-1 block sm:hidden">
+                      <SpendLevel spent={u.costMicros} target={u.monthlyTargetMicros} />
+                    </span>
+                  )}
+                </TableCell>
+                <TableCell className={num}>{usd(u.costMicros)}</TableCell>
+                <TableCell className={`${num} max-sm:hidden`}>
+                  {u.monthlyTargetMicros === null ? (
+                    <span className="text-muted-foreground">None</span>
+                  ) : (
+                    usd(u.monthlyTargetMicros)
+                  )}
+                </TableCell>
+                <TableCell className="max-sm:hidden">
+                  <SpendLevel spent={u.costMicros} target={u.monthlyTargetMicros} />
+                </TableCell>
+                <TableCell className={`${num} max-sm:hidden`}>{n(u.runs)}</TableCell>
+                <TableCell className={`${num} max-sm:hidden`}>{n(u.runsWithoutCost)}</TableCell>
+                {manage && (
+                  <TableCell className="pr-4 text-right">
+                    <FormOverlay
+                      trigger={
+                        <>
+                          {u.monthlyTargetMicros === null ? 'Set target' : 'Edit target'}
+                          <span className="sr-only">: {u.projectName}</span>
+                        </>
+                      }
+                      size="sm"
+                      title={`Monthly target for ${u.projectName}`}
+                      description="Advisory: the Usage tab marks the project near target from 80% and over target from 100% of it. Nothing blocks runs. Months are UTC calendar months."
+                    >
+                      <ActionForm
+                        id={`target-${u.projectId}`}
+                        action={setSpendTargetAction.bind(
+                          null,
+                          tenantId,
+                          u.projectId,
+                          u.projectName,
+                          u.targetVersion,
+                        )}
+                        submit="Save target"
+                        pending="Saving…"
+                        fields={[
+                          {
+                            kind: 'text',
+                            name: 'monthlyTarget',
+                            label: 'Monthly target (US dollars)',
+                            help: 'For example 250 or 99.50. Leave empty to remove the target.',
+                            maxLength: 16,
+                            defaultValue: usdInput(u.monthlyTargetMicros),
+                          },
+                        ]}
+                      />
+                    </FormOverlay>
+                  </TableCell>
+                )}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+      {usage.items.length > 0 && (
+        <p className="m-0 border-t px-4 py-2 text-muted-foreground tabular-nums">
+          Total {usd(usage.totals.costMicros)} over {n(usage.totals.runs)} runs
+        </p>
+      )}
+    </Section>
   );
 }

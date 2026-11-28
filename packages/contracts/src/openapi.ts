@@ -155,6 +155,12 @@ import {
   ReconciliationRunList,
   ReconciliationSchedule,
   ReconciliationScheduleUpdate,
+  MonthlyUsage,
+  ProjectSpendTarget,
+  SpendTargetUpdate,
+  UsageQuery,
+  WorkQueuePage,
+  WorkQueueQuery,
 } from './operations.js';
 import { Company, CompanyCreate, CompanyPage, CompanyUpdate } from './companies.js';
 import { Project, ProjectCreate, ProjectPage, ProjectUpdate } from './projects.js';
@@ -169,6 +175,8 @@ import {
   RequirementCreate,
   RequirementLink,
   RequirementLinkCreate,
+  RequirementLinkCandidatePage,
+  RequirementLinkCandidateQuery,
   RequirementList,
   RequirementTrace,
   RequirementUpdate,
@@ -211,6 +219,8 @@ import {
   ExecutionPolicy,
   ExecutionPolicyUpdate,
   RunEventList,
+  RunPreview,
+  RunPreviewQuery,
   RunStart,
   Task,
   TaskCreate,
@@ -281,7 +291,9 @@ import {
   DeploymentReport,
   DeploymentTrace,
   DeploymentUpdate,
+  ReleaseOverviewPage,
 } from './releases.js';
+import { SearchPage, SearchQuery } from './search.js';
 
 const json = <T extends z.ZodType>(schema: T) => ({ content: { 'application/json': { schema } } });
 const problem = (description: string) => ({
@@ -354,6 +366,7 @@ export const API_ROUTES = [
   ['post', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/tasks/:taskId'],
+  ['get', '/v1/tasks/:taskId/run-preview'],
   ['post', '/v1/tasks/:taskId/transitions'],
   ['post', '/v1/tasks/:taskId/runs'],
   ['get', '/v1/agent-runs/:runId'],
@@ -430,8 +443,12 @@ export const API_ROUTES = [
   ['post', '/v1/change-proposals/:proposalId/approve-plan'],
   ['get', '/.well-known/aicos-service-jwks.json'],
   ['get', '/v1/tenants/:tenantId/approvals'],
+  ['get', '/v1/tenants/:tenantId/search'],
   ['get', '/v1/tenants/:tenantId/audit-events'],
   ['get', '/v1/tenants/:tenantId/operations'],
+  ['get', '/v1/tenants/:tenantId/work-queue'],
+  ['get', '/v1/tenants/:tenantId/usage'],
+  ['put', '/v1/projects/:projectId/spend-target'],
   ['post', '/v1/companies/:companyId/reconciliation'],
   ['patch', '/v1/departments/:departmentId'],
   ['patch', '/v1/agents/:agentId'],
@@ -451,6 +468,7 @@ export const API_ROUTES = [
   ['post', '/v1/requirements/:requirementId/links'],
   ['delete', '/v1/requirements/:requirementId/links/:linkId'],
   ['get', '/v1/requirements/:requirementId/trace'],
+  ['get', '/v1/requirements/:requirementId/link-candidates'],
   ['get', '/v1/tenants/:tenantId/members'],
   ['post', '/v1/companies/:companyId/knowledge'],
   ['get', '/v1/companies/:companyId/knowledge/search'],
@@ -486,6 +504,7 @@ export const API_ROUTES = [
   ['post', '/v1/deployments/:deploymentId/refresh'],
   ['post', '/v1/deployments/:deploymentId/abandon'],
   ['get', '/v1/deployments/:deploymentId/trace'],
+  ['get', '/v1/companies/:companyId/release-overview'],
   ['post', '/v1/companies/:companyId/signals'],
   ['get', '/v1/companies/:companyId/signals'],
   ['get', '/v1/signals/:signalId'],
@@ -738,6 +757,13 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/requirements/{requirementId}/trace': {
         get: tenantGet({ requirementId: Uuid }, RequirementTrace),
       },
+      '/v1/requirements/{requirementId}/link-candidates': {
+        get: tenantGet(
+          { requirementId: Uuid },
+          RequirementLinkCandidatePage,
+          RequirementLinkCandidateQuery,
+        ),
+      },
       '/v1/companies/{companyId}/knowledge': {
         post: tenantCreate({ companyId: Uuid }, KnowledgeCreate, KnowledgeItem),
       },
@@ -962,6 +988,9 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/tasks/{taskId}': {
         get: tenantGet({ taskId: Uuid }, TaskDetail),
         patch: tenantPatch({ taskId: Uuid }, TaskUpdate, Task),
+      },
+      '/v1/tasks/{taskId}/run-preview': {
+        get: tenantGet({ taskId: Uuid }, RunPreview, RunPreviewQuery),
       },
       '/v1/tasks/{taskId}/dependencies': {
         post: tenantCreate({ taskId: Uuid }, TaskDependencyCreate, TaskDependency),
@@ -1351,6 +1380,18 @@ export function buildOpenApi(): OpenApiDocument {
           },
         },
       },
+      '/v1/tenants/{tenantId}/search': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }), query: SearchQuery },
+          responses: {
+            '200': {
+              description: 'Work records the caller may open (ADR-0052)',
+              ...json(SearchPage),
+            },
+            ...errors,
+          },
+        }),
+      },
       '/v1/tenants/{tenantId}/approvals': {
         get: op({
           requestParams: { path: z.object({ tenantId: Uuid }) },
@@ -1366,6 +1407,39 @@ export function buildOpenApi(): OpenApiDocument {
           responses: {
             '200': { description: 'Audit trail, newest first', ...json(AuditEventPage) },
             ...errors,
+          },
+        }),
+      },
+      '/v1/tenants/{tenantId}/work-queue': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }), query: WorkQueueQuery },
+          responses: {
+            '200': { description: 'What the caller can act on now', ...json(WorkQueuePage) },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tenants/{tenantId}/usage': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }), query: UsageQuery },
+          responses: {
+            '200': { description: 'Spend by project for a UTC month', ...json(MonthlyUsage) },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/projects/{projectId}/spend-target': {
+        put: op({
+          requestParams: {
+            path: z.object({ projectId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(SpendTargetUpdate),
+          responses: {
+            '200': { description: 'Stored target', headers: etag, ...json(ProjectSpendTarget) },
+            ...errors,
+            '412': problem('Stale version ("0" while no target is stored)'),
+            '428': problem('If-Match required'),
           },
         }),
       },
@@ -1547,6 +1621,9 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/deployments/{deploymentId}/trace': {
         get: tenantGet({ deploymentId: Uuid }, DeploymentTrace),
+      },
+      '/v1/companies/{companyId}/release-overview': {
+        get: tenantGet({ companyId: Uuid }, ReleaseOverviewPage, ListQuery),
       },
       '/v1/companies/{companyId}/signals': {
         post: op({

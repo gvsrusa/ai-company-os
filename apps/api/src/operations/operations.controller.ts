@@ -17,6 +17,9 @@ import {
   DriftFindingResolve,
   ListQuery,
   ReconciliationScheduleUpdate,
+  SpendTargetUpdate,
+  UsageQuery,
+  WorkQueueQuery,
 } from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
 import { etagFor, expectedVersion, send } from '../common/http.js';
@@ -27,6 +30,8 @@ import { parse, uuidParam } from '../common/validation.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
 import { OperationsService } from './operations.service.js';
 import { ReconciliationService } from './reconciliation.service.js';
+import { UsageService } from './usage.service.js';
+import { WorkQueueService } from './work-queue.service.js';
 
 /** If-Match for a record that may not exist yet: "0" means "create it". */
 function versionOrZero(header: string | undefined): number {
@@ -53,7 +58,50 @@ export class OperationsController {
     @Inject(OperationsService) private readonly ops: OperationsService,
     @Inject(ReconciliationService) private readonly recon: ReconciliationService,
     @Inject(CURSORS) private readonly cursors: CursorCodec,
+    @Inject(WorkQueueService) private readonly queue: WorkQueueService,
+    @Inject(UsageService) private readonly usage: UsageService,
   ) {}
+
+  /** One queue of what the caller can act on, across companies (ADR-0051). */
+  @Get('tenants/:tenantId/work-queue')
+  @RequireAction('tenant.read')
+  workQueue(@Req() req: AppRequest, @Query() raw: unknown) {
+    return this.queue.list(
+      scope(req),
+      requireTenant(req).role,
+      this.cursors,
+      parse(WorkQueueQuery, raw),
+    );
+  }
+
+  /** Month-to-date recorded spend per project next to its advisory target (ADR-0051). */
+  @Get('tenants/:tenantId/usage')
+  @RequireAction('run.read')
+  monthlyUsage(@Req() req: AppRequest, @Query() raw: unknown) {
+    return this.usage.month(scope(req), parse(UsageQuery, raw).month);
+  }
+
+  /** Owners and admins set or clear a project's advisory monthly target (If-Match; "0" creates). */
+  @Put('projects/:projectId/spend-target')
+  @RequireAction('policy.manage')
+  async putSpendTarget(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('projectId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const projectId = uuidParam('projectId', id);
+    const expected = versionOrZero(req.header('if-match'));
+    const input = parse(SpendTargetUpdate, raw);
+    const t = await this.usage.putTarget(
+      { scope: scope(req), correlationId: req.correlationId },
+      projectId,
+      expected,
+      input,
+    );
+    res.setHeader('ETag', etagFor(t.version));
+    return t;
+  }
 
   @Get('tenants/:tenantId/approvals')
   @RequireAction('tenant.read')

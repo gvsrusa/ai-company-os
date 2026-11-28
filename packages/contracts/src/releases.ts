@@ -352,3 +352,53 @@ export const DeploymentTrace = z
   })
   .strict()
   .meta({ id: 'DeploymentTrace' });
+
+// ------------------------------------------------------------------ release overview (Portfolio)
+/** The live (last succeeded) deployment of one application in one environment. */
+const ReleaseSuccess = z
+  .object({
+    deploymentId: Uuid,
+    revision: z.string(),
+    /** The first 12 characters of the revision, for display. */
+    shortRevision: z.string(),
+    /** github: the outcome came from the GitHub Deployment; platform: reported to the platform. */
+    outcomeSource: z.enum(['github', 'platform']),
+    finishedAt: Timestamp.nullable(),
+    /** When the record last changed (the outcome was recorded). */
+    recordedAt: Timestamp,
+  })
+  .strict();
+/** The most recent deployment attempt, when it is not the live one (e.g. a failed promotion). */
+const ReleaseAttempt = z
+  .object({
+    deploymentId: Uuid,
+    revision: z.string(),
+    shortRevision: z.string(),
+    status: DeploymentStatus,
+    /** When the attempt last changed state. */
+    updatedAt: Timestamp,
+  })
+  .strict();
+export const EnvironmentRelease = z
+  .object({
+    /** Known only when a succeeded deployment is recorded; never inferred from attempts. */
+    lastSuccess: traceLink(ReleaseSuccess),
+    /** Null when nothing was attempted or the latest attempt is the live deployment. */
+    latestAttempt: ReleaseAttempt.nullable(),
+  })
+  .strict()
+  .meta({ id: 'EnvironmentRelease' });
+export const ReleaseOverviewItem = z
+  .object({
+    applicationId: Uuid,
+    name: z.string(),
+    staging: EnvironmentRelease,
+    production: EnvironmentRelease,
+  })
+  .strict()
+  .meta({ id: 'ReleaseOverviewItem' });
+/** Release status per application of a company, paged by application (registration order). */
+export const ReleaseOverviewPage = z
+  .object({ items: z.array(ReleaseOverviewItem), nextCursor: z.string().nullable() })
+  .strict()
+  .meta({ id: 'ReleaseOverviewPage' });

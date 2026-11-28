@@ -372,3 +372,46 @@ export const TimelineItem = z
   .meta({ id: 'TimelineItem' });
 /** Newest first; `nextCursor` loads older items. */
 export const TimelinePage = pageOf(TimelineItem).meta({ id: 'TimelinePage' });
+
+// ------------------------------------------------------------------ link candidates (WORK-004)
+/**
+ * Search for records a requirement can be linked to. `q` matches titles and names, a pull
+ * request number (`42` or `#42`), and revision prefixes (head or merge commit, contract digest,
+ * content hash). A cursor is bound to the requirement, type and query it came from.
+ */
+export const RequirementLinkCandidateQuery = z
+  .object({
+    type: RequirementSubjectType,
+    q: z.string().trim().max(200).optional(),
+    cursor: z.string().min(1).max(512).optional(),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  })
+  .strict()
+  .meta({ id: 'RequirementLinkCandidateQuery' });
+export const RequirementLinkCandidate = z
+  .object({
+    subjectType: RequirementSubjectType,
+    id: Uuid,
+    /** What a person recognises the record by (task title, `#42`, `App: Interface 1.2.0`). */
+    title: z.string(),
+    /** Secondary facts: branch and short commit, origin, protocol and digest prefix. */
+    detail: z.string(),
+    /** State, status or lifecycle; null for evidence, which has none. */
+    status: z.string().nullable(),
+    /** Created, opened, observed or published: the order of the list, newest first. */
+    at: Timestamp,
+    /** Set when the record is already linked directly to this requirement. */
+    linkId: Uuid.nullable(),
+    /**
+     * True when the record already reaches the trace through a linked record (a pull request
+     * of a linked task, evidence on a linked task, its runs or pull requests). It can still be
+     * linked directly; `linkId` stays null until it is.
+     */
+    inherited: z.boolean(),
+  })
+  .strict()
+  .meta({ id: 'RequirementLinkCandidate' });
+/** Newest first; `nextCursor` loads older candidates. */
+export const RequirementLinkCandidatePage = pageOf(RequirementLinkCandidate).meta({
+  id: 'RequirementLinkCandidatePage',
+});

@@ -1,6 +1,13 @@
 'use server';
 
-import { ApprovalList, CompanyPage, ProjectPage } from '@aicos/contracts';
+import {
+  ApprovalList,
+  CompanyPage,
+  ProjectPage,
+  SearchPage,
+  type SearchKind,
+  type SearchResult,
+} from '@aicos/contracts';
 import { approvalHref, approvalKind } from '@/components/approvals';
 import { MORE_SECTIONS, SECTIONS } from '@/components/sections';
 import { api } from '@/server/api';
@@ -61,4 +68,60 @@ export async function paletteItems(tenantId: string): Promise<PaletteItem[]> {
         items.push({ label: p.name, hint: `Project · ${c.name}`, href: `${base}/p/${p.id}` });
   });
   return items;
+}
+
+/** Where each kind of work record opens (the same pages the rest of the app links to). */
+const RECORD_PATH: Record<SearchKind, string> = {
+  company: 'c',
+  project: 'p',
+  objective: 'o',
+  task: 'task',
+  application: 'a',
+  interface: 'i',
+  approval: 'approvals',
+  deployment: 'd',
+};
+
+export interface PaletteRecord extends PaletteItem {
+  kind: SearchKind;
+  id: string;
+}
+
+export type RecordSearch = { ok: true; items: PaletteRecord[] } | { ok: false; message: string };
+
+function contextOf(r: SearchResult): string {
+  const c = r.context;
+  // Deployment titles already name their application.
+  const parts =
+    r.kind === 'company'
+      ? []
+      : [
+          c.companyName,
+          r.kind === 'project' || r.kind === 'deployment'
+            ? null
+            : (c.applicationName ?? c.projectName),
+        ];
+  return parts.filter((x) => x && x !== r.title).join(' · ');
+}
+
+/**
+ * Work records matching `q` (or with exactly that id) that this person may open, from the tenant
+ * search endpoint (ADR-0052). The palette calls this as the person types.
+ */
+export async function searchRecords(tenantId: string, q: string): Promise<RecordSearch> {
+  const text = q.trim();
+  if (text.length < 2 || text.length > 200) return { ok: true, items: [] };
+  const params = new URLSearchParams({ q: text, limit: '25' });
+  const r = await api(SearchPage, `/v1/tenants/${encodeURIComponent(tenantId)}/search?${params}`);
+  if (!r.ok) return { ok: false, message: r.problem.detail };
+  return {
+    ok: true,
+    items: r.data.items.map((i) => ({
+      kind: i.kind,
+      id: i.id,
+      label: i.title,
+      hint: contextOf(i),
+      href: `/t/${tenantId}/${RECORD_PATH[i.kind]}/${i.id}`,
+    })),
+  };
 }

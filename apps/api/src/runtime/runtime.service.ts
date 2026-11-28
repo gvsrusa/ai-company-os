@@ -19,6 +19,8 @@ import type {
   ModelEndpointCreate,
   ModelEndpointUpdate,
   RunEvent,
+  RunPreview,
+  RunReadinessReason,
   Task,
   TaskCreate,
   TaskDetail,
@@ -248,7 +250,10 @@ const endpointRejected = (message: string) =>
     errors: [{ path: 'baseUrl', message }],
   });
 
-/** The agent's pool must be an active pool of the agent's company (RUN-012). */
+/**
+ * The agent's pool must be an active pool of the agent's company (RUN-012). Refusals name the
+ * `workerPoolId` field, so a form shows them there (a pool revoked while the form was open).
+ */
 async function assertUsablePool(
   trx: Trx,
   companyId: string,
@@ -256,12 +261,15 @@ async function assertUsablePool(
   enabled: boolean,
 ) {
   if (!poolId) return;
+  const refuse = (code: 'conflict' | 'not_found', detail: string, message: string) =>
+    new DomainError(code, detail, { errors: [{ path: 'workerPoolId', message }] });
   // Pools disabled: nothing is bound or routed to a pool, and a run never silently
   // moves to the platform worker instead (the pool may exist to keep code off the platform).
   if (!enabled)
-    throw new DomainError(
+    throw refuse(
       'conflict',
       'Private worker pools are disabled on this deployment (WORKER_POOLS_ENABLED is not true); the agent cannot use its pool.',
+      'Private worker pools are disabled on this deployment.',
     );
   const pool = await trx
     .selectFrom('worker_pools')
@@ -269,9 +277,18 @@ async function assertUsablePool(
     .where('id', '=', poolId)
     .where('company_id', '=', companyId)
     .executeTakeFirst();
-  if (!pool) throw new DomainError('not_found', 'The worker pool was not found in this company.');
+  if (!pool)
+    throw refuse(
+      'not_found',
+      'The worker pool was not found in this company.',
+      'This pool was not found in this company.',
+    );
   if (pool.status !== 'active')
-    throw new DomainError('conflict', 'The worker pool is revoked and cannot run agents.');
+    throw refuse(
+      'conflict',
+      'The worker pool is revoked and cannot run agents.',
+      'This pool was revoked. Choose another pool or the platform worker.',
+    );
 }
 
 @Injectable()
@@ -470,7 +487,9 @@ export class RuntimeService {
         if (!m)
           throw new DomainError('not_found', 'The manager agent was not found in this company.');
       }
-      if (input.workerPoolId)
+      // Checked when the pool changes: an unchanged pool is not re-asserted, so an agent whose
+      // pool was revoked (or whose deployment turned pools off) can still be edited or paused.
+      if (input.workerPoolId && input.workerPoolId !== cur.worker_pool_id)
         await assertUsablePool(trx, cur.company_id, input.workerPoolId, this.poolsEnabled());
       const changes: Partial<{
         worker_pool_id: string | null;
@@ -831,7 +850,12 @@ export class RuntimeService {
       );
   }
 
-  /** Edits task content and the reviewer (WORK-002). Accepted or cancelled work is closed. */
+  /**
+   * Edits task content, the reviewer and, before the first run, the repository and design brief
+   * (WORK-002). Accepted or cancelled work is closed. The task row is locked so an attachment
+   * and a run start (which locks it too) are serialized: a run never starts from a context that
+   * changes under it.
+   */
   async updateTask(
     ctx: Ctx,
     role: Role,
@@ -840,11 +864,17 @@ export class RuntimeService {
     input: In<typeof TaskUpdate>,
   ) {
     return withTenantTx(this.db, ctx.scope, async (trx) => {
-      const cur = await trx.selectFrom('tasks').selectAll().where('id', '=', id).executeTakeFirst();
+      const cur = await trx
+        .selectFrom('tasks')
+        .selectAll()
+        .where('id', '=', id)
+        .forUpdate()
+        .executeTakeFirst();
       if (!cur) throw notFound();
       if (cur.version !== expected) throw stale('task', cur.version);
       if (TERMINAL_TASK_STATES.includes(cur.state))
         throw new DomainError('conflict', `The task is ${cur.state}; it can no longer be edited.`);
+      await this.assertAttachable(trx, cur, input);
       if (input.reviewerUserId)
         await assertActiveMember(trx, input.reviewerUserId, 'reviewerUserId');
       if (input.reviewerUserId !== cur.reviewer_user_id)
@@ -868,12 +898,20 @@ export class RuntimeService {
         description: string;
         acceptance_criteria: string;
         reviewer_user_id: string | null;
+        repository_id: string | null;
+        design_brief_id: string | null;
       }> = {};
+      if (input.repositoryId !== undefined && input.repositoryId !== cur.repository_id)
+        changes.repository_id = input.repositoryId;
+      if (input.designBriefId !== undefined && input.designBriefId !== cur.design_brief_id)
+        changes.design_brief_id = input.designBriefId;
       if (input.title !== undefined) changes.title = input.title;
       if (input.description !== undefined) changes.description = input.description;
       if (input.acceptanceCriteria !== undefined)
         changes.acceptance_criteria = JSON.stringify(input.acceptanceCriteria);
       if (input.reviewerUserId !== undefined) changes.reviewer_user_id = input.reviewerUserId;
+      // Only unchanged attachments were sent: nothing to write, no new version.
+      if (Object.keys(changes).length === 0) return toTask(cur);
       const row = await trx
         .updateTable('tasks')
         .set(changes)
@@ -891,6 +929,8 @@ export class RuntimeService {
         {
           changed: Object.keys(changes),
           reviewerUserId: row.reviewer_user_id,
+          repositoryId: row.repository_id,
+          designBriefId: row.design_brief_id,
           fromVersion: expected,
           toVersion: row.version,
         },
@@ -899,6 +939,65 @@ export class RuntimeService {
       );
       return toTask(row);
     });
+  }
+
+  /**
+   * A repository or design brief may be attached, replaced or detached only before the task's
+   * first run (its tools and authorization context were fixed from them), and only one of the
+   * task's own project: a repository of an application the project owns (CAP-006/010), a brief
+   * of the project. Anything else is 404, as if it did not exist. Unchanged values pass.
+   */
+  private async assertAttachable(
+    trx: Trx,
+    cur: Selectable<TasksTable>,
+    input: In<typeof TaskUpdate>,
+  ) {
+    const repo = input.repositoryId !== undefined && input.repositoryId !== cur.repository_id;
+    const brief = input.designBriefId !== undefined && input.designBriefId !== cur.design_brief_id;
+    if (!repo && !brief) return;
+    const ran = await trx
+      .selectFrom('agent_runs')
+      .select('id')
+      .where('task_id', '=', cur.id)
+      .limit(1)
+      .executeTakeFirst();
+    if (ran) {
+      const message =
+        'This task has already run, so its repository and design brief are fixed. Create a new task for different context.';
+      throw new DomainError('conflict', message, {
+        errors: [
+          ...(repo ? [{ path: 'repositoryId', message }] : []),
+          ...(brief ? [{ path: 'designBriefId', message }] : []),
+        ],
+      });
+    }
+    if (repo && input.repositoryId) {
+      const found = await trx
+        .selectFrom('repositories as r')
+        .innerJoin('applications as a', 'a.id', 'r.application_id')
+        .select('r.id')
+        .where('r.id', '=', input.repositoryId)
+        .where('a.owning_project_id', '=', cur.project_id)
+        .executeTakeFirst();
+      if (!found)
+        throw new DomainError('not_found', 'The repository was not found in this task’s project.', {
+          errors: [{ path: 'repositoryId', message: 'Not a repository of this project.' }],
+        });
+    }
+    if (brief && input.designBriefId) {
+      const found = await trx
+        .selectFrom('design_briefs')
+        .select('id')
+        .where('id', '=', input.designBriefId)
+        .where('project_id', '=', cur.project_id)
+        .executeTakeFirst();
+      if (!found)
+        throw new DomainError(
+          'not_found',
+          'The design brief was not found in this task’s project.',
+          { errors: [{ path: 'designBriefId', message: 'Not a design brief of this project.' }] },
+        );
+    }
   }
 
   /**
@@ -1143,15 +1242,192 @@ export class RuntimeService {
   }
 
   /**
+   * Run readiness (RUN-013): every check a run start makes, collected instead of thrown, plus
+   * what the run would get. `errors` are the refusals createRun throws, first one first, in the
+   * order it always checked them; `reasons` adds what only dispatch or the worker would hit
+   * (an offline pool) and non-blocking notes (tools the policy or the task context leave out).
+   * createRun and the preview share this, so the preview cannot drift from what a start does.
+   */
+  private async assessRun(trx: Trx, task: Selectable<TasksTable>, agent: Selectable<AgentsTable>) {
+    const reasons: In<typeof RunReadinessReason>[] = [];
+    const errors: DomainError[] = [];
+    const block = (
+      code: In<typeof RunReadinessReason>['code'],
+      message: string,
+      e?: DomainError,
+    ) => {
+      reasons.push({ code, blocking: true, message });
+      if (e) errors.push(e);
+    };
+    if (agent.status !== 'active')
+      block(
+        agent.status === 'paused' ? 'agent_paused' : 'agent_retired',
+        agent.status === 'paused'
+          ? `${agent.name} is paused. Resume them on the AI employees page to give them runs.`
+          : `${agent.name} is retired and can never run again.`,
+        new DomainError('conflict', `Agent ${agent.name} is ${agent.status}.`),
+      );
+    if (!canTransition(task.state, 'running', 'system'))
+      block(
+        'task_not_ready',
+        `Only a ready task can be run; this one is ${task.state.replace('_', ' ')}.`,
+        new DomainError('conflict', `Only a ready task can be run (this one is ${task.state}).`),
+      );
+    const open = await this.openDependency(trx, task.id);
+    if (open)
+      block(
+        'dependency_open',
+        `It waits for "${open.title}", which is ${open.state.replace('_', ' ')} and not accepted yet.`,
+        new DomainError(
+          'conflict',
+          `This task cannot become running: it depends on "${open.title}" (${open.id}), which is ${open.state} and not accepted yet.`,
+          { blockingTaskId: open.id },
+        ),
+      );
+    // A run uses the pool its agent names at queue time; a revoked pool cannot take new runs.
+    let pool: In<typeof RunPreview>['workerPool'] = null;
+    if (agent.worker_pool_id) {
+      const p = await trx
+        .selectFrom('worker_pools')
+        .select([
+          'id',
+          'name',
+          'status',
+          'last_seen_at',
+          sql<boolean>`coalesce(last_seen_at > now() - make_interval(secs => ${POOL_OFFLINE_AFTER_SECONDS}), false)`.as(
+            'online',
+          ),
+        ])
+        .where('id', '=', agent.worker_pool_id)
+        .where('company_id', '=', task.company_id)
+        .executeTakeFirst();
+      if (p)
+        pool = {
+          id: p.id,
+          name: p.name,
+          status: p.status,
+          online: p.status === 'active' && p.online,
+          lastSeenAt: isoOrNull(p.last_seen_at),
+        };
+      try {
+        await assertUsablePool(trx, task.company_id, agent.worker_pool_id, this.poolsEnabled());
+        if (pool && !pool.online)
+          block(
+            'pool_offline',
+            `The private worker pool ${pool.name} is offline (${
+              pool.lastSeenAt ? `last seen ${pool.lastSeenAt}` : 'it has never connected'
+            }); a run would not start.`,
+          );
+      } catch (e) {
+        if (!(e instanceof DomainError)) throw e;
+        if (!this.poolsEnabled())
+          block(
+            'pools_disabled',
+            `${agent.name} runs on a private worker pool, but pools are disabled on this deployment.`,
+            e,
+          );
+        else
+          block(
+            'pool_revoked',
+            `${agent.name}'s private worker pool ${pool?.name ?? ''} was revoked. Move them to another pool or the platform worker.`,
+            e,
+          );
+      }
+    }
+    const policy = await this.policyFor(trx, task.company_id);
+    let routes: string[] = [];
+    try {
+      routes = await this.runRoutes(trx, task.company_id, agent.model_routes, policy);
+    } catch (e) {
+      if (!(e instanceof DomainError)) throw e;
+      block(
+        'no_model_route',
+        `None of ${agent.name}'s models can be used: ${agent.model_routes.join(', ')} ${
+          policy.routing === 'ordered' ? '(the preferred one) is' : 'are'
+        } not allowed by the execution policy.`,
+        e,
+      );
+    }
+    // Context-dependent tools exist only when the task has the context they act on.
+    const needsContext = (t: string) =>
+      (!task.repository_id && (WORKSPACE_TOOLS.includes(t) || PULL_REQUEST_TOOLS.includes(t))) ||
+      (!task.design_brief_id && DESIGN_TOOLS.includes(t));
+    const available = [
+      ...IMPLEMENTED_TOOLS.filter((t) => !needsContext(t)),
+      ...(await this.integrationTools(trx, task.company_id)),
+    ];
+    const tools = effectiveTools(agent.allowed_tools, policy.allowedTools, available);
+    const denied = agent.allowed_tools.filter((t) => !policy.allowedTools.includes(t));
+    if (denied.length)
+      reasons.push({
+        code: 'policy_denies_tool',
+        blocking: false,
+        message: `The execution policy does not allow ${denied.join(', ')}; the run will not have ${denied.length === 1 ? 'it' : 'them'}.`,
+      });
+    const missing = agent.allowed_tools.filter(
+      (t) => policy.allowedTools.includes(t) && needsContext(t),
+    );
+    if (missing.length)
+      reasons.push({
+        code: 'tool_needs_context',
+        blocking: false,
+        message: `${missing.join(', ')} ${missing.length === 1 ? 'needs' : 'need'} a repository or design brief this task does not have; the run will not have ${missing.length === 1 ? 'it' : 'them'}.`,
+      });
+    return { reasons, errors, policy, routes, tools, pool };
+  }
+
+  /** What a run of `agentId` on the task would get, and what would stop it (RUN-013). */
+  async previewRun(scope: TenantScope, taskId: string, agentId: string) {
+    return withTenantTx(this.db, scope, async (trx): Promise<In<typeof RunPreview>> => {
+      const task = await trx
+        .selectFrom('tasks')
+        .selectAll()
+        .where('id', '=', taskId)
+        .executeTakeFirst();
+      if (!task) throw notFound();
+      const agent = await trx
+        .selectFrom('agents')
+        .selectAll()
+        .where('id', '=', agentId)
+        .where('company_id', '=', task.company_id)
+        .executeTakeFirst();
+      if (!agent) throw new DomainError('not_found', 'The agent was not found in this company.');
+      const a = await this.assessRun(trx, task, agent);
+      return {
+        taskId,
+        agentId,
+        agentVersion: agent.version,
+        ready: !a.reasons.some((r) => r.blocking),
+        routing: a.policy.routing,
+        // Ordered routing records every route, but the worker skips one the policy disallows.
+        modelRoutes: a.routes.filter((r) => a.policy.allowedModelRoutes.includes(r)),
+        effectiveTools: a.tools,
+        workerPool: a.pool,
+        limits: {
+          maxSteps: a.policy.maxSteps,
+          maxToolCalls: a.policy.maxToolCalls,
+          maxTotalTokens: a.policy.maxTotalTokens,
+          maxDurationSeconds: a.policy.maxDurationSeconds,
+          maxCostMicros: a.policy.maxCostMicros,
+        },
+        policyVersion: a.policy.version,
+        reasons: a.reasons,
+      };
+    });
+  }
+
+  /**
    * Starts a bounded run (SAD §10.5 steps 1-4): validates task, agent and policy, records the
    * immutable run configuration and RUN_QUEUED, then dispatches the durable workflow with a
-   * signed envelope. Tools = agent grants ∩ company policy ∩ implemented tools.
+   * signed envelope. Tools = agent grants ∩ company policy ∩ implemented tools. The task row is
+   * locked: a concurrent edit of its repository or brief waits for (and then sees) this run.
    */
   async createRun(trx: Trx, ctx: Ctx, taskId: string, agentId: string) {
     const task = await trx
       .selectFrom('tasks')
       .selectAll()
       .where('id', '=', taskId)
+      .forUpdate()
       .executeTakeFirst();
     if (!task) throw notFound();
     const agent = await trx
@@ -1161,29 +1437,8 @@ export class RuntimeService {
       .executeTakeFirst();
     if (!agent || agent.company_id !== task.company_id)
       throw new DomainError('not_found', 'The agent was not found in this company.');
-    if (agent.status !== 'active')
-      throw new DomainError('conflict', `Agent ${agent.name} is ${agent.status}.`);
-    if (!canTransition(task.state, 'running', 'system'))
-      throw new DomainError(
-        'conflict',
-        `Only a ready task can be run (this one is ${task.state}).`,
-      );
-    await this.assertDependenciesAccepted(trx, taskId, 'running');
-    // A run uses the pool its agent names at queue time; a revoked pool cannot take new runs.
-    await assertUsablePool(trx, task.company_id, agent.worker_pool_id, this.poolsEnabled());
-    const policy = await this.policyFor(trx, task.company_id);
-    const routes = await this.runRoutes(trx, task.company_id, agent.model_routes, policy);
-    // Context-dependent tools exist only when the task has the context they act on.
-    const available = [
-      ...IMPLEMENTED_TOOLS.filter(
-        (t) =>
-          (task.repository_id ||
-            (!WORKSPACE_TOOLS.includes(t) && !PULL_REQUEST_TOOLS.includes(t))) &&
-          (task.design_brief_id || !DESIGN_TOOLS.includes(t)),
-      ),
-      ...(await this.integrationTools(trx, task.company_id)),
-    ];
-    const tools = effectiveTools(agent.allowed_tools, policy.allowedTools, available);
+    const { errors, policy, routes, tools } = await this.assessRun(trx, task, agent);
+    if (errors[0]) throw errors[0];
     const runId = randomUUID();
     const authz = await this.authzFor(trx, task, policy.version, tools);
     const [provider, ...rest] = (routes[0] ?? '').split(':');

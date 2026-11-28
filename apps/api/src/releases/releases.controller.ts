@@ -20,10 +20,12 @@ import {
   DeploymentQuery,
   DeploymentReport,
   DeploymentUpdate,
+  ListQuery,
 } from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
 import { withServiceTx, withTenantTx, type DB as Schema } from '@aicos/database';
-import { DB } from '../tokens.js';
+import { CURSORS, DB } from '../tokens.js';
+import type { CursorCodec } from '../common/cursor.js';
 import { runIdempotent } from '../common/idempotency.js';
 import { etagFor, expectedVersion, send } from '../common/http.js';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
@@ -48,6 +50,7 @@ export class ReleasesController {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(ReleasesService) private readonly releases: ReleasesService,
+    @Inject(CURSORS) private readonly cursors: CursorCodec,
   ) {}
 
   /**
@@ -290,5 +293,19 @@ export class ReleasesController {
   @RequireAction('catalog.read')
   trace(@Req() req: AppRequest, @Param('deploymentId') id: string) {
     return this.releases.trace(scope(req), uuidParam('deploymentId', id));
+  }
+
+  /** Staging and production release status per application of a company (Portfolio). */
+  @Get('companies/:companyId/release-overview')
+  @RequireAction('catalog.read')
+  releaseOverview(@Req() req: AppRequest, @Param('companyId') id: string, @Query() raw: unknown) {
+    const q = parse(ListQuery, raw);
+    return this.releases.releaseOverview(
+      scope(req),
+      uuidParam('companyId', id),
+      this.cursors,
+      q.limit,
+      q.cursor,
+    );
   }
 }

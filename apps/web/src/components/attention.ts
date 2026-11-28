@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import type { ProjectDashboard } from '@aicos/contracts';
+import type { ProjectDashboard, WorkQueueItem } from '@aicos/contracts';
 import { ago, elapsed } from './time';
 
 type Dashboard = z.infer<typeof ProjectDashboard>;
@@ -119,4 +119,52 @@ export function attentionItems({
   }
   // Yours first, then the team's; oldest waiting first within each.
   return items.sort((a, b) => Number(b.mine) - Number(a.mine) || a.since.localeCompare(b.since));
+}
+
+// ------------------------------------------------------------------ work queue (ADR-0051)
+type QueueItem = z.infer<typeof WorkQueueItem>;
+
+/** Filter choices of the organization's "Needs attention" list. */
+export const QUEUE_KINDS = [
+  { value: 'approval', label: 'Approvals' },
+  { value: 'task_review', label: 'Reviews' },
+  { value: 'failed_run', label: 'Failed runs' },
+  { value: 'blocked_task', label: 'Blocked tasks' },
+] as const;
+
+const APPROVAL_KIND: Record<string, string> = {
+  change_proposal: 'Contract change',
+  access_grant: 'Access request',
+  capability_decision: 'Capability request',
+  capability_verification: 'Consumer verification',
+  gated_action: 'Gated action',
+};
+
+/** "Review", "Failed run", or the approval's own kind ("Access request"…). */
+export function queueKindLabel(i: QueueItem): string {
+  if (i.kind === 'approval') return APPROVAL_KIND[i.approvalKind ?? ''] ?? 'Approval';
+  return i.kind === 'task_review' ? 'Review' : i.kind === 'failed_run' ? 'Failed run' : 'Blocked';
+}
+
+/** Who can act: the signed-in person, or anyone with at least a role. */
+export function queueActorLabel(i: QueueItem): string {
+  if (i.actor.type === 'you') return 'You';
+  return { member: 'Any member', admin: 'Admins and owners', owner: 'Owners' }[i.actor.role];
+}
+
+/** The page where the decision is taken. */
+export function queueHref(tenantId: string, i: QueueItem): string {
+  const base = `/t/${tenantId}`;
+  const { resource, id, tab } = i.link;
+  const path =
+    resource === 'task'
+      ? `${base}/task/${id}`
+      : resource === 'interface'
+        ? `${base}/i/${id}`
+        : resource === 'application'
+          ? `${base}/a/${id}`
+          : resource === 'approval_request'
+            ? `${base}/approvals/${id}`
+            : `${base}/cr/${id}`;
+  return tab ? `${path}?tab=${tab}` : path;
 }

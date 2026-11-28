@@ -3,7 +3,8 @@
 import { randomUUID } from 'node:crypto';
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
-import { Agent, AgentRun, ModelEndpoint, Task } from '@aicos/contracts';
+import { Agent, AgentRun, ModelEndpoint, RunPreview, Task } from '@aicos/contracts';
+import type { z } from 'zod';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
 
@@ -30,6 +31,8 @@ export async function createAgentAction(
     instructions: text(fd, 'instructions'),
     allowedTools: strings(fd, 'allowedTools'),
     designRole: text(fd, 'designRole') || 'none',
+    // Absent when pools are disabled on the server: the platform worker (the API default).
+    ...(fd.has('workerPoolId') ? { workerPoolId: text(fd, 'workerPoolId') || null } : {}),
     // Preferred first; fallbacks follow in the order given (RUN-008).
     modelRoutes: [
       text(fd, 'modelRoute'),
@@ -108,6 +111,24 @@ export async function createTaskAction(
   });
   if (!r.ok) return fromProblem(r.problem, values(fd));
   redirect(`/t/${tenantId}/task/${r.data.id}`);
+}
+
+/**
+ * Run readiness for the Start a run dialog (RUN-013): what a start with this employee would get
+ * and what would stop it. Read-only; the start itself re-checks everything.
+ */
+export async function previewRunAction(
+  tenantId: string,
+  taskId: string,
+  agentId: string,
+): Promise<{ ok: true; preview: z.infer<typeof RunPreview> } | { ok: false; error: string }> {
+  const r = await api(
+    RunPreview,
+    `/v1/tasks/${encodeURIComponent(taskId)}/run-preview?agentId=${encodeURIComponent(agentId)}`,
+    { tenantId, canWriteCookies: true },
+  );
+  if (r.ok) return { ok: true, preview: r.data };
+  return { ok: false, error: fromProblem(r.problem, {}).error ?? 'The check could not be made.' };
 }
 
 export async function startRunAction(
