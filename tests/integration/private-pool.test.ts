@@ -327,6 +327,7 @@ describe('worker pools API', () => {
       (await dave.get(`/v1/companies/${p.company}/worker-pools`, h).expect(200)).body,
     );
     expect(list.items.map((x) => x.id)).toContain(first.id);
+    expect(list.poolsEnabled).toBe(true);
     expect(JSON.stringify(list)).not.toContain(first.token!);
     ids.listedPool = first.id;
   });
@@ -1018,6 +1019,12 @@ describe('WORKER_POOLS_ENABLED=false (operator switch; the production default)',
       .post(`/v1/companies/${p.company}/worker-pools`, { name: 'x' }, h)
       .expect(409);
     expect(created.body.detail).toMatch(/WORKER_POOLS_ENABLED is not true/);
+    // The list says so up front; existing pools stay visible.
+    const listed = WorkerPoolList.parse(
+      (await offAlice.get(`/v1/companies/${p.company}/worker-pools`, h).expect(200)).body,
+    );
+    expect(listed.poolsEnabled).toBe(false);
+    expect(listed.items.map((x) => x.id)).toContain(pool.id);
     const bind = await offAlice
       .post(
         `/v1/companies/${p.company}/agents`,

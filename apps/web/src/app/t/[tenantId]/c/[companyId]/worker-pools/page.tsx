@@ -1,9 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { AgentList, Company, WorkerPoolList } from '@aicos/contracts';
-import { Plus } from 'lucide-react';
+import { Plus, Server } from 'lucide-react';
 import { when } from '@/components/chrome';
 import { Mono, Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty';
 import {
   Table,
   TableBody,
@@ -46,6 +54,40 @@ export default async function WorkerPools({
   const assigned = (poolId: string) =>
     agents.items.filter((a) => a.workerPoolId === poolId).map((a) => a.name);
   const canRevoke = manage && pools.items.some((p) => p.status === 'active');
+  // Creating a pool is refused unless the operator switched pools on: say so up front.
+  const canCreate = manage && pools.poolsEnabled;
+  // The same dialog opens from the page head and from the empty state.
+  const newPool = (text: string) => (
+    <FormOverlay
+      trigger={
+        <>
+          <Plus aria-hidden="true" />
+          {text}
+        </>
+      }
+      variant="default"
+      title="New worker pool"
+      description="The token appears once, right after you create the pool. Copy it into the private worker’s configuration before leaving the page."
+    >
+      <ActionForm
+        id="pool"
+        action={createPoolAction.bind(null, tenantId, companyId)}
+        idempotencyKey={randomUUID()}
+        submit="Create pool"
+        pending="Creating…"
+        fields={[
+          {
+            kind: 'text',
+            name: 'name',
+            label: 'Pool name',
+            help: 'For example “Build servers, Frankfurt”.',
+            required: true,
+            maxLength: 100,
+          },
+        ]}
+      />
+    </FormOverlay>
+  );
   return (
     <>
       <SectionTitle
@@ -55,47 +97,30 @@ export default async function WorkerPools({
         title="Worker pools"
         lede="A private worker pool runs AI employees’ model and workspace work on machines you control. The worker only connects out to this platform with its pool token; nothing connects in. A pool is online when its worker sent a heartbeat in the last two minutes."
         readOnly={manage ? undefined : 'Read-only: owners and admins make changes.'}
-        actions={
-          manage && (
-            <FormOverlay
-              trigger={
-                <>
-                  <Plus aria-hidden="true" />
-                  New worker pool
-                </>
-              }
-              variant="default"
-              title="New worker pool"
-              description="The token appears once, right after you create the pool. Copy it into the private worker’s configuration before leaving the page."
-            >
-              <ActionForm
-                id="pool"
-                action={createPoolAction.bind(null, tenantId, companyId)}
-                idempotencyKey={randomUUID()}
-                submit="Create pool"
-                pending="Creating…"
-                fields={[
-                  {
-                    kind: 'text',
-                    name: 'name',
-                    label: 'Pool name',
-                    help: 'For example “Build servers, Frankfurt”.',
-                    required: true,
-                    maxLength: 100,
-                  },
-                ]}
-              />
-            </FormOverlay>
-          )
-        }
+        actions={canCreate && pools.items.length > 0 && newPool('New worker pool')}
       />
 
       <Section id="pools-h" title="Pools">
-        {pools.items.length === 0 ? (
-          <p className="m-0 px-4 py-5 text-muted-foreground">
-            No worker pools. AI employees run on the platform’s own worker.
-            {manage ? ' Create one with New worker pool to run them on your machines.' : ''}
-          </p>
+        {!pools.poolsEnabled && (
+          <div className={`grid gap-1 px-4 py-4 ${pools.items.length ? 'border-b' : ''}`}>
+            <p className="m-0 font-medium">Worker pools are off</p>
+            <p className="m-0 text-muted-foreground">
+              AI employees run on the platform’s own worker. An operator turns private pools on by
+              setting <Mono>WORKER_POOLS_ENABLED=true</Mono> on the API.
+            </p>
+          </div>
+        )}
+        {pools.items.length === 0 && !pools.poolsEnabled ? null : pools.items.length === 0 ? (
+          <Empty>
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <Server aria-hidden="true" />
+              </EmptyMedia>
+              <EmptyTitle>No worker pools yet.</EmptyTitle>
+              <EmptyDescription>AI employees run on the platform’s own worker.</EmptyDescription>
+            </EmptyHeader>
+            {canCreate && <EmptyContent>{newPool('New worker pool')}</EmptyContent>}
+          </Empty>
         ) : (
           <Table>
             <TableHeader>
@@ -128,7 +153,7 @@ export default async function WorkerPools({
                           {p.revokedAt && (
                             <>
                               {' '}
-                              <Mono>{when(p.revokedAt)}</Mono>
+                              <span className="tabular-nums">{when(p.revokedAt)}</span>
                             </>
                           )}
                         </>
@@ -141,7 +166,11 @@ export default async function WorkerPools({
                       />
                     </TableCell>
                     <TableCell className={p.lastSeenAt ? '' : 'text-muted-foreground'}>
-                      {p.lastSeenAt ? <Mono>{when(p.lastSeenAt)}</Mono> : 'Never'}
+                      {p.lastSeenAt ? (
+                        <span className="tabular-nums">{when(p.lastSeenAt)}</span>
+                      ) : (
+                        'Never'
+                      )}
                     </TableCell>
                     <TableCell>{p.lastVersion ? <Mono>{p.lastVersion}</Mono> : '—'}</TableCell>
                     <TableCell

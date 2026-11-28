@@ -37,6 +37,8 @@ const DESIGN_ROLE: Record<string, string> = {
   creative_director: 'Creative director',
   product_designer: 'Product designer',
 };
+const designRoles = (roles: readonly string[]) =>
+  roles.length ? roles.map((r) => DESIGN_ROLE[r]).join(', ') : 'No design role';
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export const dynamic = 'force-dynamic';
@@ -47,10 +49,10 @@ export default async function TenantPage({
   searchParams,
 }: {
   params: Promise<{ tenantId: string }>;
-  searchParams: Promise<{ cursor?: string }>;
+  searchParams: Promise<{ cursor?: string; joined?: string }>;
 }) {
   const { tenantId } = await params;
-  const { cursor } = await searchParams;
+  const { cursor, joined } = await searchParams;
   const t = encodeURIComponent(tenantId);
   const q = new URLSearchParams({ limit: '25' });
   if (cursor) q.set('cursor', cursor);
@@ -106,6 +108,11 @@ export default async function TenantPage({
         }
         actions={manage && !empty && newCompany('New company')}
       />
+      {joined !== undefined && (
+        <p className="notice" role="status">
+          You joined {tenant.name} as {label(tenant.role)}.
+        </p>
+      )}
 
       <Waiting tenantId={tenantId} items={yours} companyName={(id) => names.get(id)} />
 
@@ -139,9 +146,9 @@ export default async function TenantPage({
               <TableHeader>
                 <TableRow>
                   <TableHead className="pl-4">Company</TableHead>
-                  <TableHead>Waiting for you</TableHead>
+                  <TableHead className="max-sm:hidden">Waiting for you</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead className="pr-4">Changed</TableHead>
+                  <TableHead className="pr-4 max-sm:hidden">Changed</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -153,14 +160,18 @@ export default async function TenantPage({
                         <Link className="text-foreground" href={`/t/${tenantId}/c/${c.id}`}>
                           {c.name}
                         </Link>
+                        <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
+                          {n > 0 ? `${count(n, 'approval', 'approvals')} waiting for you · ` : ''}
+                          Changed {ago(c.updatedAt)}
+                        </span>
                       </TableCell>
-                      <TableCell className="text-muted-foreground">
+                      <TableCell className="text-muted-foreground max-sm:hidden">
                         {n > 0 ? `${count(n, 'approval', 'approvals')} waiting for you` : 'Nothing'}
                       </TableCell>
                       <TableCell>
                         <StatusBadge status={c.status} />
                       </TableCell>
-                      <TableCell className="pr-4 text-muted-foreground">
+                      <TableCell className="pr-4 text-muted-foreground max-sm:hidden">
                         {ago(c.updatedAt)}
                       </TableCell>
                     </TableRow>
@@ -278,22 +289,25 @@ export default async function TenantPage({
               <TableRow>
                 <TableHead className="pl-4">Name</TableHead>
                 <TableHead>Role</TableHead>
-                <TableHead>Membership</TableHead>
-                <TableHead className="pr-4">Design roles</TableHead>
+                <TableHead className="max-sm:hidden">Membership</TableHead>
+                <TableHead className="pr-4 max-sm:hidden">Design roles</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {people.members.map((m) => (
                 <TableRow key={m.userId}>
-                  <TableCell className="pl-4 font-semibold">{m.displayName}</TableCell>
+                  <TableCell className="pl-4 font-semibold">
+                    {m.displayName}
+                    <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
+                      {label(m.state)} · {designRoles(m.designRoles)}
+                    </span>
+                  </TableCell>
                   <TableCell>{label(m.role)}</TableCell>
-                  <TableCell>
+                  <TableCell className="max-sm:hidden">
                     <StatusBadge status={m.state} />
                   </TableCell>
-                  <TableCell className="pr-4 text-muted-foreground">
-                    {m.designRoles.length
-                      ? m.designRoles.map((r) => DESIGN_ROLE[r]).join(', ')
-                      : 'No design role'}
+                  <TableCell className="pr-4 text-muted-foreground max-sm:hidden">
+                    {designRoles(m.designRoles)}
                   </TableCell>
                 </TableRow>
               ))}

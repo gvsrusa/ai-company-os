@@ -1,6 +1,12 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
-import { ApplicationDetail, ApplicationPage, Company, InterfaceDetail } from '@aicos/contracts';
+import {
+  ApplicationDetail,
+  ApplicationPage,
+  ChangeProposalList,
+  Company,
+  InterfaceDetail,
+} from '@aicos/contracts';
 import { Upload } from 'lucide-react';
 import { label, when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge, TabNav } from '@/components/bits';
@@ -98,6 +104,12 @@ export default async function InterfaceRecord({
   );
   // Only the breadcrumb needs the company's name; the page still renders without it.
   const company = await api(Company, `/v1/companies/${encodeURIComponent(companyId)}`, t);
+  // Approved proposals are what a breaking publish must name; offer them instead of an id field.
+  const approved = await api(
+    ChangeProposalList,
+    `/v1/interfaces/${encodeURIComponent(interfaceId)}/change-proposals`,
+    t,
+  ).then((r) => (r.ok ? r.data.items.filter((p) => p.status === 'approved') : []));
   const latest = i.versions[0];
   const write = canCreateProjects(tenant.role);
   const manage = canManageCompanies(tenant.role);
@@ -114,7 +126,7 @@ export default async function InterfaceRecord({
   const companyHref = `/t/${tenantId}/c/${companyId}`;
   return (
     <>
-      <RailPlace companyId={companyId} label={i.applicationName} />
+      <RailPlace companyId={companyId} label={i.applicationName} section="portfolio" />
       <nav aria-label="Breadcrumb" className="crumbs">
         <Link href={companyHref}>{company.ok ? company.data.name : 'Company'}</Link> ›{' '}
         <Link href={`${companyHref}/portfolio`}>Portfolio</Link> ›{' '}
@@ -124,6 +136,19 @@ export default async function InterfaceRecord({
       <PageHead
         title={i.name}
         lede={`${protocol.name} interface owned by ${i.applicationName}, classified ${label(i.classification)}`}
+        meta={
+          latest ? (
+            <>
+              <StatusBadge status={latest.lifecycle} />
+              <span className="text-foreground">
+                <span className="text-muted-foreground">Latest version</span>{' '}
+                <Mono>{latest.semanticVersion}</Mono>
+              </span>
+            </>
+          ) : (
+            <span>No version published</span>
+          )
+        }
         readOnly={write ? undefined : 'Read-only: owners, admins and members make changes.'}
         actions={
           write && (
@@ -205,18 +230,31 @@ export default async function InterfaceRecord({
                       help: 'Optional, separated by spaces, for example orders.read',
                       maxLength: 500,
                     },
-                    {
-                      kind: 'text',
-                      name: 'changeProposalId',
-                      label: 'Approved change proposal',
-                      help: 'Required when the change is breaking or cannot be classified. Paste the id of an approved proposal for exactly this contract.',
-                      maxLength: 36,
-                    },
+                    ...(approved.length > 0
+                      ? [
+                          {
+                            kind: 'select' as const,
+                            name: 'changeProposalId',
+                            label: 'Approved change proposal',
+                            defaultValue: '',
+                            options: [
+                              { value: '', label: 'None (non-breaking change)' },
+                              ...approved.map((p) => ({
+                                value: p.id,
+                                label: `${p.baselineSemanticVersion} → ${p.candidateSemanticVersion}, approved`,
+                              })),
+                            ],
+                          },
+                        ]
+                      : []),
                     {
                       kind: 'textarea',
                       name: 'contract',
                       label: protocol.document,
-                      help: protocol.help,
+                      help:
+                        approved.length > 0
+                          ? protocol.help
+                          : `${protocol.help} A breaking change needs an approved change proposal first (Change proposals tab).`,
                       code: true,
                       maxLength: 1_000_000,
                     },
@@ -248,10 +286,10 @@ export default async function InterfaceRecord({
                 <TableHeader>
                   <TableRow>
                     <TableHead className="pl-4">Version</TableHead>
-                    <TableHead>Digest</TableHead>
-                    <TableHead>Environments</TableHead>
-                    <TableHead>Required scopes</TableHead>
-                    <TableHead>Published</TableHead>
+                    <TableHead className="max-sm:hidden">Digest</TableHead>
+                    <TableHead className="max-sm:hidden">Environments</TableHead>
+                    <TableHead className="max-sm:hidden">Required scopes</TableHead>
+                    <TableHead className="max-sm:hidden">Published</TableHead>
                     <TableHead className="pr-4">Lifecycle</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -260,18 +298,24 @@ export default async function InterfaceRecord({
                     <TableRow key={v.id}>
                       <TableCell className="pl-4 font-semibold">
                         <Mono>{v.semanticVersion}</Mono>
+                        <span className="block text-[13px] font-normal text-muted-foreground sm:hidden max-sm:whitespace-normal">
+                          {v.environments.map(label).join(', ') || 'No environment'} · published{' '}
+                          {when(v.publishedAt)}
+                        </span>
                       </TableCell>
-                      <TableCell title={v.contractDigest}>
+                      <TableCell title={v.contractDigest} className="max-sm:hidden">
                         <Mono>{shortDigest(v.contractDigest)}</Mono>
                       </TableCell>
-                      <TableCell>{v.environments.map(label).join(', ')}</TableCell>
-                      <TableCell>
+                      <TableCell className="max-sm:hidden">
+                        {v.environments.map(label).join(', ')}
+                      </TableCell>
+                      <TableCell className="max-sm:hidden">
                         {v.requiredScopes.length ? v.requiredScopes.join(', ') : 'None'}
                       </TableCell>
-                      <TableCell>
-                        <Mono>{when(v.publishedAt)}</Mono>
+                      <TableCell className="max-sm:hidden">
+                        <span className="tabular-nums">{when(v.publishedAt)}</span>
                       </TableCell>
-                      <TableCell className="pr-4">
+                      <TableCell className="pr-4 max-sm:whitespace-normal">
                         <StatusBadge status={v.lifecycle} />
                         {v.sunsetDate && v.lifecycle === 'deprecated' && (
                           <>
@@ -292,18 +336,21 @@ export default async function InterfaceRecord({
                 <TableHeader>
                   <TableRow>
                     <TableHead className="pl-4">{protocol.method}</TableHead>
-                    <TableHead>{protocol.path}</TableHead>
-                    <TableHead className="pr-4">Operation</TableHead>
+                    <TableHead className="max-sm:pr-4">{protocol.path}</TableHead>
+                    <TableHead className="pr-4 max-sm:hidden">Operation</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {latest.operations.map((o) => (
                     <TableRow key={`${o.method} ${o.path}`}>
                       <TableCell className="pl-4 font-semibold">{o.method}</TableCell>
-                      <TableCell>
-                        <code>{o.path}</code>
+                      <TableCell className="max-sm:pr-4 max-sm:whitespace-normal">
+                        <code className="break-all">{o.path}</code>
+                        <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
+                          {o.summary ?? o.operationId ?? ''}
+                        </span>
                       </TableCell>
-                      <TableCell className="pr-4 whitespace-normal">
+                      <TableCell className="pr-4 whitespace-normal max-sm:hidden">
                         {o.summary ?? o.operationId ?? ''}
                       </TableCell>
                     </TableRow>

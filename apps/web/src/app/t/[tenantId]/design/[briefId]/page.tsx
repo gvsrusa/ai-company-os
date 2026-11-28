@@ -157,10 +157,7 @@ export default async function DesignBriefPage({
       />
 
       {write && d.brief.status === 'exploring' && rendered.length > 0 && (
-        <section
-          aria-labelledby="review-h"
-          className="mb-5 grid gap-3 rounded-xl border border-l-[3px] border-l-warning p-4"
-        >
+        <section aria-labelledby="review-h" className="mb-5 grid gap-3 rounded-lg border p-4">
           <div>
             <h2 id="review-h" className="m-0 text-sm font-semibold">
               Review
@@ -275,7 +272,7 @@ export default async function DesignBriefPage({
                     </h3>
                     <p className="m-0 text-muted-foreground">
                       By {c.authorType === 'agent' ? 'an AI employee' : 'a person'},{' '}
-                      <Mono>{when(c.createdAt)}</Mono>.{' '}
+                      <span className="tabular-nums">{when(c.createdAt)}</span>.{' '}
                       {c.renderStatus === 'rendered'
                         ? blocking
                           ? `${blocking} blocking accessibility findings.`
@@ -327,7 +324,7 @@ export default async function DesignBriefPage({
           <ol className="m-0 list-none divide-y p-0">
             {d.reviews.map((r) => (
               <li key={r.id} className="px-4 py-2">
-                <Mono>{when(r.createdAt)}</Mono>:{' '}
+                <span className="tabular-nums">{when(r.createdAt)}</span>:{' '}
                 {r.decision === 'approved' ? 'Approved' : 'Changes requested for'}{' '}
                 {d.concepts.find((c) => c.id === r.conceptId)?.title ?? 'a concept'}. “{r.notes}”
               </li>
@@ -409,7 +406,7 @@ export default async function DesignBriefPage({
                     </h3>
                     <p className="m-0 text-muted-foreground">
                       Requested by {personLabel(r.requestedBy, people)},{' '}
-                      <Mono>{when(r.createdAt)}</Mono>.{' '}
+                      <span className="tabular-nums">{when(r.createdAt)}</span>.{' '}
                       {r.status === 'render_failed'
                         ? r.failureReason
                         : `${pct(r.deviationScore)} of pixels differ (threshold ${pct(r.threshold)}); ${r.newBlockingA11y} new blocking accessibility findings.`}

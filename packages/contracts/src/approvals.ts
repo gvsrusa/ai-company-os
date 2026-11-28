@@ -98,6 +98,8 @@ export const ApprovalPolicy = z
     updatedAt: Timestamp.nullable(),
     /** deployment.promote only: environments whose promotion needs approval (always production). */
     gatedEnvironments: z.array(Environment).optional(),
+    /** The requester may decide their own request while no one else holds the approver role (ADR-0050). */
+    allowSoleApprover: z.boolean(),
   })
   .strict()
   .meta({ id: 'ApprovalPolicy' });
@@ -121,6 +123,8 @@ export const ApprovalPolicyUpdate = z
       .refine((v) => v.includes('production'), 'must include production')
       .refine((v) => new Set(v).size === v.length, 'must not repeat an environment')
       .optional(),
+    /** Omitted: false. See ApprovalPolicy.allowSoleApprover. */
+    allowSoleApprover: z.boolean().optional(),
   })
   .strict()
   .meta({ id: 'ApprovalPolicyUpdate' });
@@ -153,6 +157,8 @@ export const ApprovalDecision = z
     actorId: Uuid,
     decision: z.enum(['approved', 'rejected']),
     reason: z.string(),
+    /** Decided by the requester as the only possible approver (ADR-0050). */
+    soleApprover: z.boolean(),
     policyVersion: z.number().int(),
     createdAt: Timestamp,
   })
@@ -197,6 +203,8 @@ export const ApprovalRequest = z
       .nullable(),
     /** Whether the caller may approve or reject now (role, separation of duties, not yet decided). */
     canDecide: z.boolean(),
+    /** With canDecide: the caller decides their own request as the sole approver (ADR-0050). */
+    decideAsSoleApprover: z.boolean(),
     /** Whether the caller may execute now (approved, approver role or the human requester). */
     canExecute: z.boolean(),
     version: z.number().int().positive(),

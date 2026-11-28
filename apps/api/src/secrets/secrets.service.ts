@@ -82,7 +82,7 @@ export class SecretsService {
         .where('company_id', '=', companyId)
         .orderBy('name')
         .execute();
-      return { items: rows.map(toSecret) };
+      return { items: rows.map(toSecret), storeConfigured: this.store.keyring !== null };
     });
   }
 

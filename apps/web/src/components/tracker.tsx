@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import type { Repository, TrackerConflict, TrackerLink } from '@aicos/contracts';
 import { when } from './chrome';
-import { Mono, Section, StatusBadge } from './bits';
+import { Section, StatusBadge } from './bits';
 import { FormOverlay } from './overlay';
 import { ActionForm } from './action-form';
 import {
@@ -202,7 +202,7 @@ export function TrackerSection({
                       text={c.status === 'open' ? 'Open' : 'Resolved'}
                     />
                     <span>
-                      detected <Mono>{when(c.detectedAt)}</Mono>.{' '}
+                      detected <span className="tabular-nums">{when(c.detectedAt)}</span>.{' '}
                       {REASON[c.reason] ?? c.reason.replace(/_/g, ' ')}
                       {c.resolution &&
                         ` Kept the ${c.resolution === 'platform' ? 'task' : 'issue'} version.`}

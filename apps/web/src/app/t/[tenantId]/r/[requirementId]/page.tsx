@@ -162,7 +162,7 @@ export default async function RequirementRecord({
               Trace <StatusBadge status={tr.status} />
             </span>
             <span>
-              Changed <Mono>{when(r.updatedAt)}</Mono>
+              Changed <span className="tabular-nums">{when(r.updatedAt)}</span>
             </span>
             <span title="Record version. Edits must start from the latest version.">
               <Mono>v{r.version}</Mono>
@@ -503,7 +503,8 @@ export default async function RequirementRecord({
                 <li key={e.id} className={ROW}>
                   <span className="min-w-40 flex-1">
                     {e.evidenceType.replace(/_/g, ' ')} from {e.origin}, observed{' '}
-                    <Mono>{when(e.observedAt)}</Mono> (on {e.subjectType.replace(/_/g, ' ')})
+                    <span className="tabular-nums">{when(e.observedAt)}</span> (on{' '}
+                    {e.subjectType.replace(/_/g, ' ')})
                   </span>
                   {unlink(e.linkId, `${e.evidenceType.replace(/_/g, ' ')} from ${e.origin}`)}
                 </li>

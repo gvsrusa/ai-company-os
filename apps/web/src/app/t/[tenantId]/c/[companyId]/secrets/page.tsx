@@ -1,8 +1,9 @@
 import { Company, TenantSecretList } from '@aicos/contracts';
-import { Plus } from 'lucide-react';
+import { KeyRound, Plus } from 'lucide-react';
 import { when } from '@/components/chrome';
 import { Mono, Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
+import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import {
   Table,
   TableBody,
@@ -45,9 +46,42 @@ export default async function Secrets({
   ]);
   const manage = canManageCompanies(tenant.role);
   // Listing names is an owner/admin action too; others see why the page is empty.
-  const secrets = manage
-    ? must(await api(TenantSecretList, `/v1/companies/${c}/secrets`, t)).items
-    : null;
+  const list = manage ? must(await api(TenantSecretList, `/v1/companies/${c}/secrets`, t)) : null;
+  const secrets = list?.items ?? null;
+  // A server without a master key refuses every write: say so instead of offering the form.
+  const writable = list?.storeConfigured === true;
+  // The same dialog opens from the page head and from the empty state.
+  const addSecret = (text: string) => (
+    <FormOverlay
+      trigger={
+        <>
+          <Plus aria-hidden="true" />
+          {text}
+        </>
+      }
+      variant="default"
+      title="Add a secret"
+    >
+      <ActionForm
+        id="secret"
+        action={putSecretAction.bind(null, tenantId, companyId, null, null)}
+        submit="Store secret"
+        pending="Storing…"
+        fields={[
+          {
+            kind: 'text',
+            name: 'name',
+            label: 'Name',
+            help: '3 to 64 characters: A-Z, 0-9 and _, starting with a letter, e.g. OPENAI_API_KEY.',
+            required: true,
+            pattern: '[A-Z][A-Z0-9_]{2,63}',
+            maxLength: 64,
+          },
+          { kind: 'password', name: 'value', label: 'Value', help: VALUE_HELP },
+        ]}
+      />
+    </FormOverlay>
+  );
   return (
     <>
       <SectionTitle
@@ -67,46 +101,29 @@ export default async function Secrets({
             ? 'Read-only: only owners and admins can see or change the company’s secrets.'
             : undefined
         }
-        actions={
-          secrets !== null && (
-            <FormOverlay
-              trigger={
-                <>
-                  <Plus aria-hidden="true" />
-                  Add a secret
-                </>
-              }
-              variant="default"
-              title="Add a secret"
-            >
-              <ActionForm
-                id="secret"
-                action={putSecretAction.bind(null, tenantId, companyId, null, null)}
-                submit="Store secret"
-                pending="Storing…"
-                fields={[
-                  {
-                    kind: 'text',
-                    name: 'name',
-                    label: 'Name',
-                    help: '3 to 64 characters: A-Z, 0-9 and _, starting with a letter, e.g. OPENAI_API_KEY.',
-                    required: true,
-                    pattern: '[A-Z][A-Z0-9_]{2,63}',
-                    maxLength: 64,
-                  },
-                  { kind: 'password', name: 'value', label: 'Value', help: VALUE_HELP },
-                ]}
-              />
-            </FormOverlay>
-          )
-        }
+        actions={writable && secrets !== null && secrets.length > 0 && addSecret('Add a secret')}
       />
       {secrets !== null && (
         <Section id="secrets-h" title="Stored secrets">
-          {secrets.length === 0 ? (
-            <p className="m-0 px-4 py-5 text-muted-foreground">
-              No secrets stored yet. Add one with Add a secret.
-            </p>
+          {!writable && (
+            <div className={`grid gap-1 px-4 py-4 ${secrets.length ? 'border-b' : ''}`}>
+              <p className="m-0 font-medium">Secret storage is off</p>
+              <p className="m-0 text-muted-foreground">
+                An operator turns it on by setting <Mono>SECRET_STORE_MASTER_KEY_REF</Mono> on the
+                API.
+              </p>
+            </div>
+          )}
+          {secrets.length === 0 && !writable ? null : secrets.length === 0 ? (
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <KeyRound aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>No secrets stored yet.</EmptyTitle>
+              </EmptyHeader>
+              {writable && <EmptyContent>{addSecret('Add a secret')}</EmptyContent>}
+            </Empty>
           ) : (
             <Table>
               <TableHeader>
@@ -141,10 +158,14 @@ export default async function Secrets({
                       <Mono>{s.version}</Mono>
                     </TableCell>
                     <TableCell>
-                      <Mono>{when(s.updatedAt)}</Mono>
+                      <span className="tabular-nums">{when(s.updatedAt)}</span>
                     </TableCell>
                     <TableCell className={s.lastUsedAt ? '' : 'text-muted-foreground'}>
-                      {s.lastUsedAt ? <Mono>{when(s.lastUsedAt)}</Mono> : 'Never'}
+                      {s.lastUsedAt ? (
+                        <span className="tabular-nums">{when(s.lastUsedAt)}</span>
+                      ) : (
+                        'Never'
+                      )}
                     </TableCell>
                     <TableCell className="pr-4">
                       <div
@@ -152,41 +173,43 @@ export default async function Secrets({
                         aria-label={s.name}
                         className="flex flex-wrap items-start justify-end gap-2"
                       >
-                        <FormOverlay
-                          trigger={
-                            <>
-                              {s.status === 'active' ? 'Replace value' : 'Set value again'}
-                              <span className="sr-only"> of {s.name}</span>
-                            </>
-                          }
-                          size="sm"
-                          title={
-                            s.status === 'active'
-                              ? `Replace the value of ${s.name}`
-                              : `Set the value of ${s.name} again`
-                          }
-                        >
-                          <ActionForm
-                            id={`replace-${s.name}`}
-                            action={putSecretAction.bind(
-                              null,
-                              tenantId,
-                              companyId,
-                              s.name,
-                              s.version,
-                            )}
-                            submit={s.status === 'active' ? 'Replace value' : 'Set value again'}
-                            pending="Saving…"
-                            fields={[
-                              {
-                                kind: 'password',
-                                name: 'value',
-                                label: `New value for ${s.name}`,
-                                help: VALUE_HELP,
-                              },
-                            ]}
-                          />
-                        </FormOverlay>
+                        {writable && (
+                          <FormOverlay
+                            trigger={
+                              <>
+                                {s.status === 'active' ? 'Replace value' : 'Set value again'}
+                                <span className="sr-only"> of {s.name}</span>
+                              </>
+                            }
+                            size="sm"
+                            title={
+                              s.status === 'active'
+                                ? `Replace the value of ${s.name}`
+                                : `Set the value of ${s.name} again`
+                            }
+                          >
+                            <ActionForm
+                              id={`replace-${s.name}`}
+                              action={putSecretAction.bind(
+                                null,
+                                tenantId,
+                                companyId,
+                                s.name,
+                                s.version,
+                              )}
+                              submit={s.status === 'active' ? 'Replace value' : 'Set value again'}
+                              pending="Saving…"
+                              fields={[
+                                {
+                                  kind: 'password',
+                                  name: 'value',
+                                  label: `New value for ${s.name}`,
+                                  help: VALUE_HELP,
+                                },
+                              ]}
+                            />
+                          </FormOverlay>
+                        )}
                         {s.status === 'active' && (
                           <ActionForm
                             id={`revoke-${s.name}`}

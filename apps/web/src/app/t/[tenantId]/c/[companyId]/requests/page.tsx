@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
-import { Plus } from 'lucide-react';
+import { Inbox, Plus } from 'lucide-react';
 import {
   ApplicationPage,
   CapabilityRequestList,
@@ -10,8 +10,9 @@ import {
   ReuseProposalList,
 } from '@aicos/contracts';
 import { label as cap, when } from '@/components/chrome';
-import { Mono, Section, StatusBadge } from '@/components/bits';
+import { Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import {
   Table,
   TableBody,
@@ -172,22 +173,29 @@ export default async function Requests({
       <div className="grid gap-5">
         <Section id="cr-h" title="Capability requests" count={list.items.length}>
           {list.items.length === 0 ? (
-            <p className="m-0 px-4 py-5 text-muted-foreground">No requests yet.</p>
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Inbox aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>No requests yet.</EmptyTitle>
+              </EmptyHeader>
+            </Empty>
           ) : (
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead className="pl-4">Request</TableHead>
-                  <TableHead>From</TableHead>
-                  <TableHead>To</TableHead>
-                  <TableHead>State</TableHead>
-                  <TableHead className="pr-4">Opened</TableHead>
+                  <TableHead className="max-sm:hidden">From</TableHead>
+                  <TableHead className="max-sm:hidden">To</TableHead>
+                  <TableHead className="max-sm:pr-4">State</TableHead>
+                  <TableHead className="pr-4 max-sm:hidden">Opened</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {list.items.map((r) => (
                   <TableRow key={r.id}>
-                    <TableCell className="max-w-96 pl-4 font-semibold whitespace-normal">
+                    <TableCell className="max-w-96 pl-4 font-semibold sm:min-w-48 whitespace-normal">
                       <Link href={`/t/${tenantId}/cr/${r.id}`}>{r.title}</Link>
                       {r.escalatedAt && (
                         <>
@@ -195,14 +203,22 @@ export default async function Requests({
                           <StatusBadge status="blocked" text="Escalated" />
                         </>
                       )}
+                      <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
+                        {appName.get(r.consumerApplicationId) ?? 'Unknown'} →{' '}
+                        {appName.get(r.providerApplicationId) ?? 'Unknown'} · {when(r.createdAt)}
+                      </span>
                     </TableCell>
-                    <TableCell>{appName.get(r.consumerApplicationId) ?? 'Unknown'}</TableCell>
-                    <TableCell>{appName.get(r.providerApplicationId) ?? 'Unknown'}</TableCell>
-                    <TableCell>
+                    <TableCell className="max-sm:hidden">
+                      {appName.get(r.consumerApplicationId) ?? 'Unknown'}
+                    </TableCell>
+                    <TableCell className="max-sm:hidden">
+                      {appName.get(r.providerApplicationId) ?? 'Unknown'}
+                    </TableCell>
+                    <TableCell className="max-sm:pr-4">
                       <StatusBadge status={r.state} text={label(r.state)} />
                     </TableCell>
-                    <TableCell className="pr-4">
-                      <Mono>{when(r.createdAt)}</Mono>
+                    <TableCell className="pr-4 max-sm:hidden">
+                      <span className="tabular-nums">{when(r.createdAt)}</span>
                     </TableCell>
                   </TableRow>
                 ))}
@@ -213,9 +229,8 @@ export default async function Requests({
 
         <Section id="reuse-h" title="Recurring needs across applications">
           <p className="m-0 max-w-[80ch] px-4 py-3 text-muted-foreground">
-            Groups of three or more requests with similar outcomes (text similarity of{' '}
-            {candidates.threshold} or more) that went to two or more applications: the same
-            capability may be getting built more than once.
+            Groups of three or more requests with similar outcomes that went to two or more
+            applications: the same capability may be getting built more than once.
           </p>
           {candidates.groups.length === 0 ? (
             <p className="m-0 border-t px-4 py-5 text-muted-foreground">

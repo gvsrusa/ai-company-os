@@ -198,7 +198,7 @@ export class WorkerPoolsService {
         .orderBy('created_at')
         .limit(200)
         .execute();
-      return { items: rows.map((r) => toPool(r as PoolRow)) };
+      return { items: rows.map((r) => toPool(r as PoolRow)), poolsEnabled: this.enabled() };
     });
   }
 

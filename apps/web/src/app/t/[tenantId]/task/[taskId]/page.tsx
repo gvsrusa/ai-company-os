@@ -1,8 +1,11 @@
 import Link from 'next/link';
+import { runFailureText } from '@/components/messages';
 import { randomUUID } from 'node:crypto';
 import {
   AgentList,
   ApplicationDetail,
+  Company,
+  ObjectiveDetail,
   ApplicationPage,
   Project,
   TaskDetail,
@@ -12,7 +15,8 @@ import {
   TrackerLink,
 } from '@aicos/contracts';
 import { TrackerSection } from '@/components/tracker';
-import { Play } from 'lucide-react';
+import { CircleX, Pencil, Play, TriangleAlert } from 'lucide-react';
+import { buttonVariants } from '@/components/ui/button';
 import { label, when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge, TabNav } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
@@ -33,6 +37,7 @@ import {
   removeDependencyAction,
   setReviewerAction,
   transitionTaskAction,
+  updateTaskAction,
 } from '@/app/work-actions';
 import { refreshPullRequestAction } from '@/app/engineering-actions';
 import { requestMergeAction } from '@/app/approval-actions';
@@ -128,6 +133,12 @@ export default async function TaskRecord({
   const project = must(
     await api(Project, `/v1/projects/${encodeURIComponent(d.task.projectId)}`, t),
   );
+  const [company, objective] = await Promise.all([
+    api(Company, `/v1/companies/${encodeURIComponent(d.task.companyId)}`, t).then(must),
+    project.objectiveId
+      ? api(ObjectiveDetail, `/v1/objectives/${encodeURIComponent(project.objectiveId)}`, t)
+      : null,
+  ]);
   const agents = must(
     await api(AgentList, `/v1/companies/${encodeURIComponent(d.task.companyId)}/agents`, t),
   ).items.filter((a) => a.status === 'active');
@@ -173,11 +184,59 @@ export default async function TaskRecord({
   const live = d.runs.find((r) => r.state === 'queued' || r.state === 'running');
   const here = `/t/${tenantId}/task/${taskId}`;
   const closed = ['accepted', 'cancelled'].includes(d.task.state);
+  // The decide panel takes a tone only when work cannot go on: a failed run, or nobody to run it.
+  const failed = d.task.state === 'failed';
+  const blocked = d.task.state === 'ready' && !live && agents.length === 0;
   const stateTag = (state: string) => <StatusBadge status={state} />;
+  const lastRun = d.runs.reduce<(typeof d.runs)[number] | undefined>(
+    (a, r) => (!a || r.createdAt > a.createdAt ? r : a),
+    undefined,
+  );
+  const startRun = (
+    <FormOverlay
+      trigger={
+        <>
+          <Play aria-hidden="true" />
+          Start a run
+        </>
+      }
+      variant="default"
+      title="Start a run"
+      description="The AI employee works within the company's execution policy. Its output stays unverified until a person reviews it."
+    >
+      <ActionForm
+        id="run"
+        action={startRunAction.bind(null, tenantId, taskId)}
+        idempotencyKey={randomUUID()}
+        submit="Start run"
+        pending="Starting…"
+        fields={[
+          {
+            kind: 'select',
+            name: 'agentId',
+            label: 'AI employee',
+            options: agents.map((a) => ({
+              value: a.id,
+              label: `${a.name} (${a.roleTitle})`,
+            })),
+          },
+        ]}
+      />
+    </FormOverlay>
+  );
   return (
     <>
       <RailPlace companyId={d.task.companyId} label={project.name} />
       <nav aria-label="Breadcrumb" className="crumbs">
+        <Link href={`/t/${tenantId}/c/${company.id}`}>{company.name}</Link> ›{' '}
+        {objective?.ok && (
+          <>
+            <Link href={`/t/${tenantId}/o/${objective.data.objective.id}`}>
+              {objective.data.objective.title}
+            </Link>{' '}
+            ›{' '}
+          </>
+        )}
         <Link href={`/t/${tenantId}/p/${project.id}`}>{project.name}</Link> ›{' '}
         <span>{d.task.title}</span>
       </nav>
@@ -186,9 +245,13 @@ export default async function TaskRecord({
         meta={
           <>
             {stateTag(d.task.state)}
-            <span>Created by {personLabel(d.task.createdBy, people)}</span>
-            <span>
-              Changed <Mono>{when(d.task.updatedAt)}</Mono>
+            <span className="text-foreground">
+              <span className="text-muted-foreground">Created by</span>{' '}
+              {personLabel(d.task.createdBy, people)}
+            </span>
+            <span className="text-foreground">
+              <span className="text-muted-foreground">Changed</span>{' '}
+              <span className="tabular-nums">{when(d.task.updatedAt)}</span>
             </span>
             <span title="Record version. Edits must start from the latest version.">
               <Mono>v{d.task.version}</Mono>
@@ -197,35 +260,50 @@ export default async function TaskRecord({
         }
         readOnly={write ? undefined : 'Read-only: owners, admins and members make changes.'}
         actions={
+          // Not while a run works on it or a reviewer checks it against its criteria.
           write &&
-          d.task.state === 'ready' &&
+          !closed &&
           !live &&
-          agents.length > 0 && (
+          d.task.state !== 'in_review' && (
             <FormOverlay
+              kind="sheet"
               trigger={
                 <>
-                  <Play aria-hidden="true" />
-                  Start a run
+                  <Pencil aria-hidden="true" />
+                  Edit task
                 </>
               }
-              title="Start a run"
-              description="The AI employee works within the company's execution policy. Its output stays unverified until a person reviews it."
+              title="Edit task"
+              description={`You are editing version ${d.task.version}. If someone saves first, you will see their version and keep what you typed.`}
             >
               <ActionForm
-                id="run"
-                action={startRunAction.bind(null, tenantId, taskId)}
-                idempotencyKey={randomUUID()}
-                submit="Start run"
-                pending="Starting…"
+                id="task-edit"
+                action={updateTaskAction.bind(null, tenantId, taskId, d.task.version)}
+                submit="Save task"
+                pending="Saving…"
                 fields={[
                   {
-                    kind: 'select',
-                    name: 'agentId',
-                    label: 'AI employee',
-                    options: agents.map((a) => ({
-                      value: a.id,
-                      label: `${a.name} (${a.roleTitle})`,
-                    })),
+                    kind: 'text',
+                    name: 'title',
+                    label: 'Title',
+                    required: true,
+                    maxLength: 300,
+                    defaultValue: d.task.title,
+                  },
+                  {
+                    kind: 'textarea',
+                    name: 'description',
+                    label: 'What needs doing',
+                    maxLength: 10000,
+                    defaultValue: d.task.description,
+                  },
+                  {
+                    kind: 'textarea',
+                    name: 'acceptanceCriteria',
+                    label: 'Acceptance criteria',
+                    help: 'One per line, up to 20. A reviewer checks the result against these before accepting.',
+                    maxLength: 10000,
+                    defaultValue: d.task.acceptanceCriteria.join('\n'),
                   },
                 ]}
               />
@@ -245,28 +323,83 @@ export default async function TaskRecord({
       {write && moves.length > 0 && (
         <section
           aria-labelledby="decide-h"
-          className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-l-[3px] border-l-warning p-4"
+          className={`mb-5 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-lg border p-4 ${failed ? 'bg-destructive/5' : blocked ? 'bg-warning/5' : ''}`}
         >
           <div className="min-w-60 flex-1">
-            <h2 id="decide-h" className="m-0 text-sm font-semibold">
+            <h2 id="decide-h" className="m-0 flex items-start gap-1.5 text-sm font-semibold">
+              {failed && (
+                <CircleX aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
+              )}
+              {blocked && (
+                <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
+              )}
               {d.task.state === 'in_review'
                 ? 'This task is waiting for review'
-                : `This task is ${label(d.task.state.replace('_', ' ')).toLowerCase()}`}
+                : d.task.state === 'failed'
+                  ? lastRun?.failureReason
+                    ? runFailureText(lastRun.failureReason).replace(/\.$/, '')
+                    : 'The last run failed'
+                  : d.task.state === 'ready' && !live && agents.length === 0
+                    ? 'No active AI employee'
+                    : `This task is ${label(d.task.state.replace('_', ' ')).toLowerCase()}`}
             </h2>
             <p className="m-0 text-muted-foreground">
               {d.task.state === 'in_review'
                 ? `An agent finished the work. It stays unverified until a person checks it against the acceptance criteria.${reviewerIsOther ? ' Only the assigned reviewer can accept it.' : ''}`
                 : d.task.state === 'proposed'
                   ? 'Mark it ready once scope and criteria are agreed; an agent can work on it then.'
-                  : 'Choose what happens next. The decision and its reason go into the history.'}
+                  : d.task.state === 'ready' && live
+                    ? 'A run is working on this task now.'
+                    : d.task.state === 'ready' && agents.length === 0
+                      ? `This task is ready, but nobody in ${company.name} can run it yet.`
+                      : d.task.state === 'ready'
+                        ? 'Start a run to have an AI employee work on it, or choose what happens next.'
+                        : d.task.state === 'failed'
+                          ? null
+                          : 'Choose what happens next. The decision and its reason go into the history.'}
+              {d.task.state === 'failed' && (
+                <>
+                  {lastRun && (
+                    <>
+                      <Link href={`/t/${tenantId}/run/${lastRun.id}`}>Open the run</Link> to see
+                      what happened.{' '}
+                    </>
+                  )}
+                  Retry returns the task to Ready.
+                </>
+              )}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
+            {d.task.state === 'ready' &&
+              (live ? (
+                <Link
+                  href={`/t/${tenantId}/run/${live.id}`}
+                  className={buttonVariants({ variant: 'default', size: 'lg' })}
+                >
+                  Open the run
+                </Link>
+              ) : agents.length > 0 ? (
+                startRun
+              ) : (
+                <Link
+                  href={`/t/${tenantId}/c/${company.id}/agents`}
+                  className={buttonVariants({ variant: 'default', size: 'lg' })}
+                >
+                  Add or resume an AI employee
+                </Link>
+              ))}
             {moves.map((m, i) => (
               <FormOverlay
                 key={m.to}
                 trigger={m.short}
-                variant={m.to === 'cancelled' ? 'destructive' : i === 0 ? 'default' : 'outline'}
+                variant={
+                  m.to === 'cancelled'
+                    ? 'destructive'
+                    : i === 0 && d.task.state !== 'ready'
+                      ? 'default'
+                      : 'outline'
+                }
                 title={m.short}
                 description={
                   m.to === 'cancelled'
@@ -288,6 +421,7 @@ export default async function TaskRecord({
                       name: 'reason',
                       label: 'Reason',
                       help: 'Recorded in the task history.',
+                      required: true,
                       maxLength: 2000,
                     },
                   ]}
@@ -443,7 +577,7 @@ export default async function TaskRecord({
                       </Link>
                     </TableCell>
                     <TableCell>
-                      <Mono>{when(r.createdAt)}</Mono>
+                      <span className="tabular-nums">{when(r.createdAt)}</span>
                     </TableCell>
                     <TableCell>{stateTag(r.state)}</TableCell>
                     <TableCell className="pr-4 text-muted-foreground">
@@ -729,8 +863,8 @@ export default async function TaskRecord({
               <ol className="m-0 list-decimal pl-5">
                 {d.transitions.map((x) => (
                   <li key={x.id}>
-                    <Mono>{when(x.createdAt)}</Mono>: {label(x.fromState.replace('_', ' '))} to{' '}
-                    {x.toState.replace('_', ' ')} by{' '}
+                    <span className="tabular-nums">{when(x.createdAt)}</span>:{' '}
+                    {label(x.fromState.replace('_', ' '))} to {x.toState.replace('_', ' ')} by{' '}
                     {x.actorType === 'agent' ? 'an agent run' : 'a person'}, “{x.reason}”
                   </li>
                 ))}

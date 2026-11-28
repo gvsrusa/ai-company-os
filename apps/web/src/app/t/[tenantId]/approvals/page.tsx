@@ -11,9 +11,9 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { approvalHref, approvalKind, type Approval } from '@/components/approvals';
+import { approvalDetail, approvalHref, approvalKind, type Approval } from '@/components/approvals';
 import { api } from '@/server/api';
-import { loadTenant, must } from '@/server/data';
+import { loadMe, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
@@ -25,10 +25,11 @@ export const dynamic = 'force-dynamic';
 export default async function Approvals({ params }: { params: Promise<{ tenantId: string }> }) {
   const { tenantId } = await params;
   const t = encodeURIComponent(tenantId);
-  const [tenant, list, companies] = await Promise.all([
+  const [tenant, list, companies, me] = await Promise.all([
     loadTenant(tenantId),
     api(ApprovalList, `/v1/tenants/${t}/approvals`, { tenantId }).then(must),
     api(CompanyPage, `/v1/tenants/${t}/companies?limit=50`).then(must),
+    loadMe(),
   ]);
   const company = new Map(companies.items.map((c) => [c.id, c.name]));
   const missing = new Set(
@@ -51,26 +52,31 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
   const yours = list.items.filter((a) => a.canDecide);
   const others = list.items.filter((a) => !a.canDecide);
   const rows = (items: Approval[]) => (
-    <Table>
+    <Table className="sm:table-fixed">
       <TableHeader>
         <TableRow>
-          <TableHead className="pl-4">Request</TableHead>
-          <TableHead>Kind</TableHead>
-          <TableHead>Company</TableHead>
-          <TableHead className="pr-4">Waiting since</TableHead>
+          <TableHead className="pl-4 sm:w-[42%]">Request</TableHead>
+          <TableHead className="hidden sm:table-cell sm:w-[33%]">Status</TableHead>
+          <TableHead className="hidden sm:table-cell sm:w-[13%]">Company</TableHead>
+          <TableHead className="pr-4 sm:w-[12%]">Waiting since</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
         {items.map((a) => (
           <TableRow key={`${a.kind}-${a.id}`}>
-            <TableCell className="pl-4 font-semibold whitespace-normal">
+            <TableCell className="pl-4 whitespace-normal [overflow-wrap:anywhere]">
               <Link href={approvalHref(tenantId, a)}>{a.title}</Link>
+              <span className="block text-xs text-muted-foreground">{approvalKind(a)}</span>
+              {/* Narrow screens: status and company ride under the title. */}
+              <span className="block text-[13px] whitespace-normal text-muted-foreground sm:hidden">
+                {a.detail ? `${approvalDetail(a, me.id)} · ` : ''}
+                {company.get(a.companyId) ?? 'Company'}
+              </span>
             </TableCell>
-            <TableCell className="whitespace-normal text-muted-foreground">
-              {approvalKind(a)}
-              {a.detail ? ` · ${a.detail}` : ''}
+            <TableCell className="hidden whitespace-normal sm:table-cell">
+              {a.detail ? approvalDetail(a, me.id) : '—'}
             </TableCell>
-            <TableCell className="text-muted-foreground">
+            <TableCell className="hidden truncate text-muted-foreground sm:table-cell">
               <Link href={`/t/${tenantId}/c/${a.companyId}`}>
                 {company.get(a.companyId) ?? 'View company'}
               </Link>
@@ -97,12 +103,7 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
         }
       />
       <div className="grid gap-5">
-        <Section
-          id="yours-h"
-          title="Waiting for you"
-          count={yours.length}
-          className={yours.length ? 'border-l-[3px] border-l-warning' : ''}
-        >
+        <Section id="yours-h" title="Waiting for you" count={yours.length}>
           {yours.length === 0 ? (
             <p className="m-0 px-4 py-5 text-muted-foreground">
               Nothing is waiting for your decision.
@@ -122,8 +123,9 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
       <details className="mt-5 max-w-[68ch] text-muted-foreground">
         <summary className="cursor-pointer font-medium text-foreground">How approvals work</summary>
         <p className="mt-1.5 mb-0">
-          You never decide something you raised yourself. High-risk actions such as merging a pull
-          request run only after the approvals their policy requires.
+          You don’t decide something you raised yourself, unless the company allows a sole approver
+          and nobody else holds the approver role. High-risk actions such as merging a pull request
+          run only after the approvals their policy requires.
         </p>
       </details>
     </>

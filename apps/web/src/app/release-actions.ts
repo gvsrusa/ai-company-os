@@ -25,6 +25,8 @@ export async function promoteDeploymentAction(
     canWriteCookies: true,
   });
   revalidatePath(`/t/${tenantId}/a/${applicationId}`);
+  if (!r.ok && r.problem.code === 'approval_required')
+    return { error: 'This environment needs an approved request first. Use Request approval.' };
   if (!r.ok) return fromProblem(r.problem, {});
   return { done: `Promoted. The deployment is ${r.data.status.replace('_', ' ')}.` };
 }

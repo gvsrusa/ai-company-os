@@ -20,6 +20,12 @@ export const approvalKind = (a: Approval) => {
   return KIND[a.kind] ?? `${words[0]?.toUpperCase() ?? ''}${words.slice(1)}`;
 };
 
+/** The item's detail line, naming the caller as "you" when they raised the request. */
+export const approvalDetail = (a: Approval, meId: string) =>
+  a.detail && a.requestedBy === meId
+    ? a.detail.replace('requested by a person', 'requested by you')
+    : a.detail;
+
 /** Each decision is made on its own record, where the evidence is. */
 export function approvalHref(tenantId: string, a: Approval) {
   switch (a.kind) {
@@ -51,12 +57,7 @@ export function Waiting({
 }) {
   if (items.length === 0) return null;
   return (
-    <Section
-      id="waiting-h"
-      title="Waiting for you"
-      count={items.length}
-      className="mb-5 border-l-[3px] border-l-warning"
-    >
+    <Section id="waiting-h" title="Waiting for you" count={items.length} className="mb-5">
       <ul className="m-0 list-none divide-y p-0">
         {items.map((a) => {
           const company = companyName?.(a.companyId);

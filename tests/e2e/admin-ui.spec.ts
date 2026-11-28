@@ -274,7 +274,7 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
   await expect(page.getByRole('navigation', { name: 'Company sections' })).toContainText(
     'Worker pools',
   );
-  await expect(page.getByText('No worker pools.')).toBeVisible();
+  await expect(page.getByText('No worker pools yet.')).toBeVisible();
   await a11y(page, 'worker pools (empty)');
   await reflows(page, 'worker pools');
   // The form is a dialog behind the header button; the token stays in it until it is closed.
@@ -646,6 +646,53 @@ test('admin pages as a member: no write controls, and the API refuses the writes
   expect(await asDave(`/v1/companies/${company}/worker-pools`, 'POST', { name: 'Mine' })).toBe(403);
   expect(await asDave(`/v1/worker-pools/${pool}/revoke`, 'POST', {})).toBe(403);
   expect(await asDave(`/v1/companies/${company}/blueprints`, 'POST', { name: 'Mine' })).toBe(403);
+});
+
+test('company home as an auditor: outline readable, no write controls, API refuses', async ({
+  browser,
+}) => {
+  const alice = await token('alice@alpha.test');
+  const carol = await token('carol@alpha.test');
+  const tenant = (
+    await caller(alice)('/v1/tenants', { slug: `home-a-${run}`, name: `Home auditor ${run}` })
+  ).id;
+  const inv = await caller(alice)(`/v1/tenants/${tenant}/invitations`, { role: 'auditor' });
+  await caller(carol)('/v1/invitations/redeem', { code: inv.code });
+  const a = caller(alice, tenant);
+  const company = (await a(`/v1/tenants/${tenant}/companies`, { slug: 'acme', name: 'Acme' })).id;
+  const objective = (await a(`/v1/companies/${company}/objectives`, { title: 'Launch' })).id;
+  await a(`/v1/companies/${company}/projects`, {
+    slug: 'signup',
+    name: 'Signup',
+    objectiveId: objective,
+  });
+
+  const { context, page } = await login(browser, 'carol@alpha.test');
+  await page.goto(`/t/${tenant}/c/${company}`);
+  await expect(page.getByRole('heading', { name: 'Launch' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Signup' })).toBeVisible();
+  await expect(page.getByTestId('project-status-line')).toContainText('1 active');
+  await expect(page.getByText(/Read-only/)).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: /New project|New objective|New department|Edit company/ }),
+  ).toHaveCount(0);
+  await a11y(page, 'company home (auditor)');
+  await context.close();
+
+  const asCarol = (path: string, body: unknown) =>
+    fetch(`${API}${path}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${carol}`,
+        'content-type': 'application/json',
+        'x-tenant-id': tenant,
+      },
+      body: JSON.stringify(body),
+    }).then((r) => r.status);
+  expect(await asCarol(`/v1/companies/${company}/projects`, { slug: 'mine', name: 'Mine' })).toBe(
+    403,
+  );
+  expect(await asCarol(`/v1/companies/${company}/objectives`, { title: 'Mine' })).toBe(403);
 });
 
 test('company projects and project tasks remain reachable after the first hundred records', async ({

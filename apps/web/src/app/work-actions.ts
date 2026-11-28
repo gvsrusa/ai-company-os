@@ -7,15 +7,17 @@ import { z } from 'zod';
 import {
   Department,
   Objective,
+  ObjectiveDetail,
   Project,
   Requirement,
   RequirementLink,
   Task,
   TaskDependency,
+  TaskDetail,
   TaskTransitionResult,
 } from '@aicos/contracts';
 import { api } from '@/server/api';
-import { fromProblem, text, type FormState } from '@/server/forms';
+import { STALE as STALE_SHOWN, fromProblem, text, type FormState } from '@/server/forms';
 
 /** Organization, objectives, task dependencies and reviewers (ORG-002, ORG-003, WORK-002). */
 const values = (fd: FormData) => {
@@ -29,6 +31,37 @@ const opt = (s: string) => (s.trim() === '' ? null : s.trim());
 const person = (fd: FormData, name: string) => opt(text(fd, name));
 const STALE =
   'This record changed since you opened it. The page shows the current version; review it and try again.';
+/** A 412 keeps the person's draft and shows the record as it is now, so nothing typed is lost. */
+async function staleWithCurrent(
+  v: Record<string, string>,
+  current: () => Promise<FormState['current'] | undefined>,
+): Promise<FormState> {
+  const now = await current().catch(() => undefined);
+  return now ? { error: STALE_SHOWN, values: v, current: now } : { error: STALE, values: v };
+}
+const lines = (s: string) =>
+  s
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+async function currentTask(tenantId: string, taskId: string) {
+  const r = await api(TaskDetail, `/v1/tasks/${encodeURIComponent(taskId)}`, { tenantId });
+  if (!r.ok) return undefined;
+  const t = r.data.task;
+  return {
+    title: 'The task',
+    version: t.version,
+    fields: [
+      { label: 'State', value: t.state.replace('_', ' ') },
+      { label: 'Title', value: t.title },
+      { label: 'Description', value: t.description || 'None' },
+      {
+        label: 'Acceptance criteria',
+        value: t.acceptanceCriteria.length ? t.acceptanceCriteria.join('; ') : 'None',
+      },
+    ],
+  };
+}
 
 export async function createDepartmentAction(
   tenantId: string,
@@ -75,7 +108,10 @@ export async function updateDepartmentAction(
     canWriteCookies: true,
   });
   revalidatePath(`/t/${tenantId}/c/${companyId}`);
-  if (!r.ok) return r.status === 412 ? { error: STALE } : fromProblem(r.problem, values(fd));
+  if (!r.ok)
+    return r.status === 412
+      ? { error: STALE, values: values(fd) }
+      : fromProblem(r.problem, values(fd));
   return { done: `Saved ${r.data.name} (version ${r.data.version}).` };
 }
 
@@ -124,7 +160,30 @@ export async function updateObjectiveAction(
     canWriteCookies: true,
   });
   revalidatePath(`/t/${tenantId}/o/${objectiveId}`);
-  if (!r.ok) return r.status === 412 ? { error: STALE } : fromProblem(r.problem, values(fd));
+  if (!r.ok)
+    return r.status === 412
+      ? staleWithCurrent(values(fd), async () => {
+          const c = await api(
+            ObjectiveDetail,
+            `/v1/objectives/${encodeURIComponent(objectiveId)}`,
+            {
+              tenantId,
+            },
+          );
+          if (!c.ok) return undefined;
+          const o = c.data.objective;
+          return {
+            title: 'The objective',
+            version: o.version,
+            fields: [
+              { label: 'Title', value: o.title },
+              { label: 'Description', value: o.description || 'None' },
+              { label: 'Status', value: o.status },
+              { label: 'Target date', value: o.targetDate ?? 'None' },
+            ],
+          };
+        })
+      : fromProblem(r.problem, values(fd));
   return { done: `Saved (version ${r.data.version}).` };
 }
 
@@ -143,8 +202,41 @@ export async function linkObjectiveAction(
     canWriteCookies: true,
   });
   revalidatePath(`/t/${tenantId}/p/${projectId}`);
-  if (!r.ok) return r.status === 412 ? { error: STALE } : fromProblem(r.problem, values(fd));
+  if (!r.ok)
+    return r.status === 412
+      ? { error: STALE, values: values(fd) }
+      : fromProblem(r.problem, values(fd));
   return { done: r.data.objectiveId ? 'Linked to the objective.' : 'Objective link removed.' };
+}
+
+/**
+ * From an objective: link one of the company's projects to it. The option value carries the
+ * project version the person saw ("id:version"), so a concurrent edit is a 412, not an overwrite.
+ */
+export async function linkProjectToObjectiveAction(
+  tenantId: string,
+  objectiveId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const [projectId = '', v = ''] = text(fd, 'project').split(':');
+  const version = Number.parseInt(v, 10);
+  if (!projectId || !Number.isInteger(version))
+    return { error: 'Choose a project.', fieldErrors: { project: 'Choose a project.' } };
+  const r = await api(Project, `/v1/projects/${encodeURIComponent(projectId)}`, {
+    method: 'PATCH',
+    body: { objectiveId },
+    tenantId,
+    ifMatch: version,
+    canWriteCookies: true,
+  });
+  revalidatePath(`/t/${tenantId}/o/${objectiveId}`);
+  revalidatePath(`/t/${tenantId}/p/${projectId}`);
+  if (!r.ok)
+    return r.status === 412
+      ? { error: STALE, values: values(fd) }
+      : fromProblem(r.problem, values(fd));
+  return { done: `Linked ${r.data.name}.` };
 }
 
 export async function setReviewerAction(
@@ -162,8 +254,39 @@ export async function setReviewerAction(
     canWriteCookies: true,
   });
   revalidatePath(`/t/${tenantId}/task/${taskId}`);
-  if (!r.ok) return r.status === 412 ? { error: STALE } : fromProblem(r.problem, values(fd));
+  if (!r.ok)
+    return r.status === 412
+      ? { error: STALE, values: values(fd) }
+      : fromProblem(r.problem, values(fd));
   return { done: r.data.reviewerUserId ? 'Reviewer assigned.' : 'Reviewer removed.' };
+}
+
+/** Title, description and acceptance criteria of a task (WORK-002); If-Match guards the edit. */
+export async function updateTaskAction(
+  tenantId: string,
+  taskId: string,
+  version: number,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const body = {
+    title: text(fd, 'title'),
+    description: text(fd, 'description'),
+    acceptanceCriteria: lines(text(fd, 'acceptanceCriteria')),
+  };
+  const r = await api(Task, `/v1/tasks/${encodeURIComponent(taskId)}`, {
+    method: 'PATCH',
+    body,
+    tenantId,
+    ifMatch: version,
+    canWriteCookies: true,
+  });
+  revalidatePath(`/t/${tenantId}/task/${taskId}`);
+  if (!r.ok)
+    return r.status === 412
+      ? staleWithCurrent(values(fd), () => currentTask(tenantId, taskId))
+      : fromProblem(r.problem, values(fd));
+  return { done: `Saved (version ${r.data.version}).` };
 }
 
 export async function addDependencyAction(
@@ -221,7 +344,7 @@ export async function transitionTaskAction(
   });
   revalidatePath(`/t/${tenantId}/task/${taskId}`);
   if (!r.ok) {
-    if (r.status === 412) return { error: STALE };
+    if (r.status === 412) return staleWithCurrent(values(fd), () => currentTask(tenantId, taskId));
     return fromProblem(r.problem, values(fd));
   }
   if (r.data.unblockedDependents.length > 0)
@@ -277,7 +400,10 @@ export async function updateRequirementAction(
     canWriteCookies: true,
   });
   revalidatePath(`/t/${tenantId}/r/${requirementId}`);
-  if (!r.ok) return r.status === 412 ? { error: STALE } : fromProblem(r.problem, values(fd));
+  if (!r.ok)
+    return r.status === 412
+      ? { error: STALE, values: values(fd) }
+      : fromProblem(r.problem, values(fd));
   return { done: `Saved ${r.data.key} (version ${r.data.version}).` };
 }
 

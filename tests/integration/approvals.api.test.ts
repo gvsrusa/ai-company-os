@@ -292,6 +292,8 @@ describe('approval policies (ORG-005)', () => {
         version: 0,
         isDefault: true,
         updatedAt: null,
+        // Off by default (ADR-0050).
+        allowSoleApprover: false,
         // Only production promotion is gated by default (ADR-0038).
         ...(action === 'deployment.promote' ? { gatedEnvironments: ['production'] } : {}),
       })),
@@ -873,4 +875,95 @@ describe('agent tool request_pull_request_merge (NFR-002)', () => {
       expect(audit.rows).toEqual([{ actor_type: 'agent', actor_id: agentId }]);
     },
   );
+});
+
+describe('sole approver (ADR-0050)', () => {
+  const policyPath = () => `/v1/companies/${p.company}/approval-policies/pull_request.merge`;
+  const policy = async () =>
+    ApprovalPolicyList.parse(
+      (await alice.get(`/v1/companies/${p.company}/approval-policies`, h).expect(200)).body,
+    ).items.find((x) => x.action === 'pull_request.merge')!;
+  const setSole = async (allowSoleApprover: boolean) => {
+    const cur = await policy();
+    await alice
+      .put(
+        policyPath(),
+        { requiredApprovals: 1, approverRole: 'admin', expiresAfterHours: 72, allowSoleApprover },
+        ifm(cur.version),
+      )
+      .expect(200);
+  };
+  const setCarol = (state: 'active' | 'suspended') =>
+    db.su.query(`UPDATE memberships SET state = $2 WHERE tenant_id = $1 AND user_id = $3`, [
+      p.tenant,
+      state,
+      ids.carol,
+    ]);
+
+  it('lets the requester decide only while the policy allows it and nobody else can', async () => {
+    try {
+      // Policy off: alone or not, a self-decision is refused.
+      await setCarol('suspended');
+      await openPr(91);
+      const off = await ask(alice, 91);
+      expect(off).toMatchObject({ canDecide: false, decideAsSoleApprover: false });
+      await decide(alice, off.id, 'approve', 403);
+
+      // Policy on, but another admin is active: still refused.
+      await setSole(true);
+      expect((await policy()).allowSoleApprover).toBe(true);
+      await setCarol('active');
+      const busy = await get(off.id);
+      expect(busy).toMatchObject({ canDecide: false, decideAsSoleApprover: false });
+      await decide(alice, off.id, 'approve', 403);
+
+      // Policy on and alice is the only admin-or-higher member: allowed, and recorded as such.
+      await setCarol('suspended');
+      const alone = await get(off.id);
+      expect(alone).toMatchObject({ canDecide: true, decideAsSoleApprover: true });
+      const done = ApprovalRequest.parse((await decide(alice, off.id, 'approve')).body);
+      expect(done.status).toBe('approved');
+      expect(done.decisions).toEqual([
+        expect.objectContaining({ actorId: ids.alice, decision: 'approved', soleApprover: true }),
+      ]);
+      const audit = await db.su.query<{ m: { soleApprover?: boolean } }>(
+        `SELECT event_metadata AS m FROM audit_events WHERE resource_id = $1 AND action = 'approval_request.approved'`,
+        [off.id],
+      );
+      expect(audit.rows.map((r) => r.m.soleApprover)).toEqual([true]);
+
+      // A member below the approver role never gets the exception, even alone.
+      await openPr(92);
+      const member = await ask(dave, 92);
+      expect(member).toMatchObject({ canDecide: false, decideAsSoleApprover: false });
+      await decide(dave, member.id, 'approve', 403);
+    } finally {
+      await setCarol('active');
+      await setSole(false);
+    }
+  });
+
+  it('is enforced by the database: the flag needs a self-decision, a policy and no one else', async () => {
+    await openPr(93);
+    const r = await ask(alice, 93);
+    const insert = (actor: string, sole: boolean) =>
+      db.su.query(
+        `INSERT INTO approval_decisions (tenant_id, company_id, request_id, actor_id, decision, reason, policy_version, sole_approver)
+         VALUES ($1,$2,$3,$4,'approved','x',0,$5)`,
+        [p.tenant, p.company, r.id, actor, sole],
+      );
+    // Someone else's decision may not claim the flag.
+    await expect(insert(ids.carol!, true)).rejects.toThrow(/only for a decision on your own/);
+    // A self-decision with the flag, while the policy is off.
+    await expect(insert(ids.alice!, true)).rejects.toThrow(/does not allow a sole approver/);
+    // Without the flag, the original rule.
+    await expect(insert(ids.alice!, false)).rejects.toThrow(/cannot decide their own/);
+    await setSole(true);
+    try {
+      // Policy on but carol (admin) is active.
+      await expect(insert(ids.alice!, true)).rejects.toThrow(/another member can decide/);
+    } finally {
+      await setSole(false);
+    }
+  });
 });

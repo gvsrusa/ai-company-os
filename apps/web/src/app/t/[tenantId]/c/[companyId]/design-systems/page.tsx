@@ -112,7 +112,7 @@ export default async function DesignSystemsPage({
                     {s.latestVersion ? <Mono>{s.latestVersion}</Mono> : 'None published'}
                   </TableCell>
                   <TableCell className="pr-4">
-                    <Mono>{when(s.createdAt)}</Mono>
+                    <span className="tabular-nums">{when(s.createdAt)}</span>
                   </TableCell>
                 </TableRow>
               ))}

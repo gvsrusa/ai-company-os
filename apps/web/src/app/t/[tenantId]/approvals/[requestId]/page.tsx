@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { TriangleAlert } from 'lucide-react';
 import { ApprovalRequest } from '@aicos/contracts';
 import { when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
@@ -6,7 +7,7 @@ import { ActionForm } from '@/components/action-form';
 import { personLabel } from '@/components/person';
 import { decideApprovalAction, executeApprovalAction } from '@/app/approval-actions';
 import { api } from '@/server/api';
-import { loadPeople, loadTenant, must } from '@/server/data';
+import { canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2): the request's title; the root layout appends the product name. */
@@ -25,6 +26,46 @@ export async function generateMetadata({
 }
 
 export const dynamic = 'force-dynamic';
+
+/** Lower is more senior; an approver role admits itself and every role above it. */
+const RANK: Record<string, number> = { owner: 0, admin: 1, member: 2 };
+
+/** "artifactDigest" → "Artifact digest". */
+const humanize = (k: string) => {
+  const words = k
+    .replace(/([A-Z])/g, ' $1')
+    .replace(/_/g, ' ')
+    .toLowerCase();
+  return `${words[0]?.toUpperCase() ?? ''}${words.slice(1)}`;
+};
+const show = (v: unknown) =>
+  v === null || v === undefined ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+
+/** Any record as labelled facts, for actions without a dedicated rendering. */
+function Facts({ value }: { value: Record<string, unknown> }) {
+  return (
+    <dl className="kv">
+      {Object.entries(value).map(([k, v]) => (
+        <div key={k} style={{ display: 'contents' }}>
+          <dt>{humanize(k)}</dt>
+          <dd className="break-all">{show(v)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** The exact record as stored, for people who need to compare digests or ids. */
+function Technical({ value }: { value: Record<string, unknown> }) {
+  return (
+    <details className="mt-1.5">
+      <summary className="cursor-pointer text-muted-foreground">Technical details</summary>
+      <pre className="m-0 mt-1.5 overflow-x-auto text-xs whitespace-pre-wrap break-all">
+        {JSON.stringify(value, null, 2)}
+      </pre>
+    </details>
+  );
+}
 
 /** One gated high-risk action (ADR-0033): its exact target, the decisions, and execution. */
 export default async function ApprovalRequestPage({
@@ -45,6 +86,25 @@ export default async function ApprovalRequestPage({
     r.requestedBy.type === 'agent'
       ? 'An AI employee, from an agent run'
       : personLabel(r.requestedBy.id, people);
+  // Can anyone but the requester still give the approvals this request needs? Members, roles and
+  // decisions are all on the page; the API stays the authority on who may decide.
+  const mine = r.requestedBy.type === 'human' && r.requestedBy.id === people.me.id;
+  const decided = new Set(
+    r.decisions.filter((d) => d.policyVersion === r.policy.version).map((d) => d.actorId),
+  );
+  const approvers = people.members.filter(
+    (m) =>
+      m.state === 'active' &&
+      m.userId !== r.requestedBy.id &&
+      !decided.has(m.userId) &&
+      (RANK[m.role] ?? 9) <= (RANK[r.policy.approverRole] ?? 0),
+  ).length;
+  const needed = r.policy.requiredApprovals - r.approvals;
+  // When the API offers a sole-approver decision, the request is not stuck.
+  const stuck = mine && r.status === 'pending' && needed > approvers && !r.decideAsSoleApprover;
+  const invitee = r.policy.approverRole === 'owner' ? 'another owner' : 'an admin';
+  const promote = r.action === 'deployment.promote' && typeof t.deploymentId === 'string';
+  const result = r.execution?.result ?? null;
   return (
     <>
       <nav aria-label="Breadcrumb" className="crumbs">
@@ -56,9 +116,7 @@ export default async function ApprovalRequestPage({
         meta={
           <>
             <StatusBadge status={r.status} />
-            <span>
-              Expires <Mono>{when(r.expiresAt)}</Mono>
-            </span>
+            <span>Expires {when(r.expiresAt)}</span>
             <span title="Record version. Decisions must start from the latest version.">
               <Mono>v{r.version}</Mono>
             </span>
@@ -66,16 +124,55 @@ export default async function ApprovalRequestPage({
         }
       />
 
-      {r.canDecide && (
+      {stuck && (
         <section
-          aria-labelledby="decide-h"
-          className="mb-5 grid gap-3 rounded-xl border border-l-[3px] border-l-warning p-4"
+          aria-labelledby="stuck-h"
+          className="mb-5 grid gap-1 rounded-lg border bg-warning/5 p-4"
         >
+          <h2 id="stuck-h" className="m-0 flex items-start gap-1.5 text-sm font-semibold">
+            <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
+            {approvers === 0
+              ? 'No one else in this organization can approve this yet'
+              : `Needs ${needed} approval${needed > 1 ? 's' : ''} from people other than you; only ${approvers} can give one`}
+          </h2>
+          <p className="m-0 max-w-[68ch] text-muted-foreground">
+            You can’t approve a request you raised. It needs an {r.policy.approverRole} or higher
+            other than you.{' '}
+            {canManageCompanies(tenant.role) ? (
+              <>
+                <Link href={`/t/${tenantId}#people-h`}>Invite {invitee}</Link>
+                {approvers === 0 && (
+                  <>
+                    , or if you work alone, allow a sole approver in the company’s{' '}
+                    <Link href={`/t/${tenantId}/c/${r.companyId}/agents?tab=approvals`}>
+                      approval policies
+                    </Link>
+                  </>
+                )}
+                .
+              </>
+            ) : (
+              <>
+                Ask an owner or admin to{' '}
+                <Link href={`/t/${tenantId}#people-h`}>invite {invitee}</Link>.
+              </>
+            )}
+          </p>
+        </section>
+      )}
+
+      {r.canDecide && (
+        <section aria-labelledby="decide-h" className="mb-5 grid gap-3 rounded-lg border p-4">
           <div>
             <h2 id="decide-h" className="m-0 text-sm font-semibold">
-              This request is waiting for your decision
+              {r.decideAsSoleApprover
+                ? 'You can decide your own request as the sole approver'
+                : 'This request is waiting for your decision'}
             </h2>
             <p className="m-0 max-w-[68ch] text-muted-foreground">
+              {r.decideAsSoleApprover
+                ? 'Nobody else in this organization holds the approver role, and the company’s policy allows it. Your decision is marked “sole approver” on this request and in the audit trail. '
+                : ''}
               The approval binds the exact target shown below. The decision and its reason are
               recorded on this request.
             </p>
@@ -108,7 +205,7 @@ export default async function ApprovalRequestPage({
           <dl className="kv px-4 pt-3">
             <dt>Requested by</dt>
             <dd>
-              {requester}, <Mono>{when(r.createdAt)}</Mono>
+              {requester}, {when(r.createdAt)}
               {r.runId && (
                 <>
                   {' '}
@@ -125,9 +222,7 @@ export default async function ApprovalRequestPage({
               (policy version {r.policy.version}). Approved so far: {r.approvals}.
             </dd>
             <dt>Expires</dt>
-            <dd>
-              <Mono>{when(r.expiresAt)}</Mono>
-            </dd>
+            <dd>{when(r.expiresAt)}</dd>
             <dt>Target</dt>
             <dd>
               {r.action === 'pull_request.merge' ? (
@@ -144,8 +239,23 @@ export default async function ApprovalRequestPage({
                   </span>{' '}
                   into <code>{String(t.baseBranch)}</code>
                 </>
+              ) : promote ? (
+                <>
+                  Revision <Mono>{show(t.revision).slice(0, 12)}</Mono> → {show(t.environment)} (
+                  <Link href={`/t/${tenantId}/d/${show(t.deploymentId)}`}>deployment</Link>
+                  {typeof t.applicationId === 'string' && (
+                    <>
+                      , <Link href={`/t/${tenantId}/a/${t.applicationId}`}>application</Link>
+                    </>
+                  )}
+                  )
+                  <Technical value={t} />
+                </>
               ) : (
-                <code className="break-all">{JSON.stringify(t)}</code>
+                <>
+                  <Facts value={t} />
+                  <Technical value={t} />
+                </>
               )}
             </dd>
             <dt>Target digest</dt>
@@ -155,8 +265,9 @@ export default async function ApprovalRequestPage({
           </dl>
           <p className="m-0 max-w-[68ch] px-4 py-3 text-muted-foreground">
             The approval binds this exact target. If it changes before execution (for example a new
-            commit on the pull request), execution is refused and a new request is needed. You never
-            decide a request you raised, or one raised by an agent run you started.
+            commit on the pull request), execution is refused and a new request is needed. You don’t
+            decide a request you raised, or one raised by an agent run you started, unless the
+            company allows a sole approver and nobody else holds the approver role.
           </p>
         </Section>
 
@@ -168,7 +279,8 @@ export default async function ApprovalRequestPage({
               {r.decisions.map((d) => (
                 <li key={d.id} className="px-4 py-2">
                   <span className="font-semibold">{personLabel(d.actorId, people)}</span>{' '}
-                  {d.decision} <Mono>{when(d.createdAt)}</Mono>: {d.reason}
+                  {d.decision}
+                  {d.soleApprover && ' as the sole approver'} {when(d.createdAt)}: {d.reason}
                   {d.policyVersion !== r.policy.version &&
                     ' (under an earlier policy; not counted)'}
                 </li>
@@ -182,7 +294,7 @@ export default async function ApprovalRequestPage({
             <dl className="kv px-4 py-3">
               <dt>Attempted by</dt>
               <dd>
-                {personLabel(r.execution.by, people)}, <Mono>{when(r.execution.at)}</Mono>
+                {personLabel(r.execution.by, people)}, {when(r.execution.at)}
               </dd>
               {r.execution.error ? (
                 <>
@@ -193,7 +305,17 @@ export default async function ApprovalRequestPage({
                 <>
                   <dt>Result</dt>
                   <dd>
-                    <code className="break-all">{JSON.stringify(r.execution.result)}</code>
+                    {!result ? (
+                      'Done.'
+                    ) : promote && typeof result.deploymentId === 'string' ? (
+                      <>
+                        <Link href={`/t/${tenantId}/d/${result.deploymentId}`}>Deployment</Link>{' '}
+                        {show(result.status)} in {show(result.environment)}
+                      </>
+                    ) : (
+                      <Facts value={result} />
+                    )}
+                    {result && <Technical value={result} />}
                   </dd>
                 </>
               )}
@@ -208,7 +330,7 @@ export default async function ApprovalRequestPage({
                     'The target is checked again and the action runs once. It cannot be undone from here.',
                   action: 'Execute now',
                 }}
-                action={executeApprovalAction.bind(null, tenantId, r.id, r.version)}
+                action={executeApprovalAction.bind(null, tenantId, r.companyId, r.id, r.version)}
                 submit="Execute now"
                 pending="Re-checking the target and executing…"
                 fields={[]}

@@ -69,7 +69,8 @@ export async function verifyConnectionAction(
   revalidatePath(`/t/${tenantId}/c/${companyId}/integrations`);
   return r.data.status === 'active'
     ? { done: `Verified: signed in to GitHub as ${r.data.accountLogin}.` }
-    : { error: `Verification failed: ${r.data.lastError ?? 'unknown error'}` };
+    : // The reason is on the card as "Last error"; say only what happened, not the same text twice.
+      { error: 'Verification failed. The reason is shown under Last error.' };
 }
 
 export async function verifyRepositoryAction(

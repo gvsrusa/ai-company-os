@@ -265,3 +265,14 @@ request through later commits is not computed, so an unknown link means "not est
   403, production and other-environment reports 403, other tenant 404, human path unchanged.
 - `tests/migrations/service-credential-self.test.ts`: the 0033 definers.
 - `packages/integrations/src/integrations.test.ts`: workflow runs, deployments, statuses.
+
+## Amendment (2026-11-28): stable codes for two promotion refusals
+
+Two 409 refusals now carry their own codes instead of the generic `conflict`, so clients branch
+on the code rather than the English detail:
+
+- `approval_required`: a gated environment has no approved `deployment.promote` request.
+- `integration_not_connected`: the repository's GitHub connection is missing or not active.
+
+Both keep status 409; `conflict` remains the default code for any other 409
+(`packages/domain/src/errors.ts`). Covered in `tests/integration/releases.api.test.ts`.

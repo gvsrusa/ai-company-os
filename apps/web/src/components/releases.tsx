@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
-import { BuildList, DeploymentList } from '@aicos/contracts';
+import { ApprovalRequestList, BuildList, DeploymentList } from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
 import { Mono, Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
@@ -24,6 +24,9 @@ import { api } from '@/server/api';
 import { must } from '@/server/data';
 
 const statusText = (s: string) => label(s.replace('_', ' '));
+/** Where a build came from, as people say it. */
+export const sourceText = (s: string) =>
+  ({ github_actions: 'GitHub Actions', api: 'API', manual: 'Manual' })[s] ?? s;
 
 /**
  * Releases (LIF-009, OPS-003): recorded builds and their artifacts, deployments per environment,
@@ -45,13 +48,33 @@ export async function Releases({
   /** Owners and admins: abandon a stuck promotion. */
   manage: boolean;
 }) {
-  const [builds, deployments] = await Promise.all([
+  // Promotion requests for gated deployments: which are waiting for a decision, which approved.
+  const promotions = (status: 'pending' | 'approved') =>
+    api(
+      ApprovalRequestList,
+      `/v1/companies/${encodeURIComponent(companyId)}/approval-requests?status=${status}&limit=100`,
+      { tenantId },
+    ).then((r) =>
+      // null: the list could not be read, so the page falls back to offering every action and
+      // lets the API decide, rather than hiding Promote from someone who holds an approval.
+      // ponytail: first 100 per status; add a deploymentId filter to the API if that is reached.
+      r.ok
+        ? new Map(
+            r.data.items
+              .filter((a) => a.action === 'deployment.promote')
+              .map((a) => [String(a.target.deploymentId), a.id]),
+          )
+        : null,
+    );
+  const [builds, deployments, pendingFor, approvedFor] = await Promise.all([
     api(BuildList, `/v1/applications/${encodeURIComponent(applicationId)}/builds`, {
       tenantId,
     }).then(must),
     api(DeploymentList, `/v1/applications/${encodeURIComponent(applicationId)}/deployments`, {
       tenantId,
     }).then(must),
+    promotions('pending'),
+    promotions('approved'),
   ]);
   return (
     <div role="region" aria-label="Releases" className="grid gap-5">
@@ -62,7 +85,7 @@ export async function Releases({
           </p>
         ) : (
           <Table>
-            <TableHeader>
+            <TableHeader className="max-sm:hidden">
               <TableRow>
                 <TableHead className="pl-4">Environment</TableHead>
                 <TableHead className="hidden sm:table-cell">Revision</TableHead>
@@ -76,8 +99,11 @@ export async function Releases({
               {deployments.items.map((d) => {
                 const row = `${label(d.environment)} ${d.revision.slice(0, 12)}`;
                 return (
-                  <TableRow key={d.id}>
-                    <TableCell className="pl-4 font-semibold">
+                  <TableRow
+                    key={d.id}
+                    className="max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:items-start max-sm:gap-y-2 max-sm:py-3 max-sm:[&>td]:border-0"
+                  >
+                    <TableCell className="min-w-28 pl-4 font-semibold whitespace-normal max-sm:h-auto">
                       {label(d.environment)}
                       {d.requiresApproval ? ' (approval required)' : ''}
                       {/* Narrow screens: the revision rides under the environment; the artifact and
@@ -92,7 +118,7 @@ export async function Releases({
                     <TableCell className="hidden lg:table-cell">
                       <Mono>{shortDigest(d.artifactDigest)}</Mono>
                     </TableCell>
-                    <TableCell className="whitespace-normal">
+                    <TableCell className="whitespace-normal max-sm:h-auto max-sm:pr-4">
                       <StatusBadge status={d.status} text={statusText(d.status)} />
                       {d.statusDetail ? (
                         <p className="mt-1 mb-0 text-muted-foreground">{d.statusDetail}</p>
@@ -105,9 +131,12 @@ export async function Releases({
                           ? 'Platform only'
                           : '—'}
                     </TableCell>
-                    <TableCell className="pr-4 whitespace-normal">
+                    <TableCell className="pr-4 whitespace-normal max-sm:col-span-2 max-sm:h-auto max-sm:pl-4">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Link href={`/t/${tenantId}/d/${d.id}`}>
+                        <Link
+                          className="inline-flex items-center font-normal max-sm:min-h-11"
+                          href={`/t/${tenantId}/d/${d.id}`}
+                        >
                           Trace<span className="sr-only"> of {row}</span>
                         </Link>
                         {d.status === 'requested' && promote && !d.requiresApproval && (
@@ -128,59 +157,83 @@ export async function Releases({
                             )}
                             fields={[]}
                             submit="Promote"
+                            secondary
+                            compact
                             pending="Promoting…"
                           />
                         )}
-                        {d.status === 'requested' && d.requiresApproval && write && (
-                          <FormOverlay
-                            trigger={
-                              <>
-                                Request approval<span className="sr-only"> for {row}</span>
-                              </>
-                            }
-                            size="sm"
-                            title="Request approval"
-                            description={`Promotion of ${row} needs an approved request.`}
-                          >
+                        {d.status === 'requested' &&
+                          d.requiresApproval &&
+                          pendingFor?.has(d.id) && (
+                            <Link href={`/t/${tenantId}/approvals/${pendingFor?.get(d.id)}`}>
+                              Approval requested, waiting for a decision
+                              <span className="sr-only"> for {row}</span>
+                            </Link>
+                          )}
+                        {d.status === 'requested' &&
+                          d.requiresApproval &&
+                          write &&
+                          !pendingFor?.has(d.id) &&
+                          !approvedFor?.has(d.id) && (
+                            <FormOverlay
+                              trigger={
+                                <>
+                                  Request approval<span className="sr-only"> for {row}</span>
+                                </>
+                              }
+                              size="sm"
+                              title="Request approval"
+                              description={`Promotion of ${row} needs an approved request.`}
+                            >
+                              <ActionForm
+                                id={`ask-${d.id}`}
+                                action={requestPromotionAction.bind(
+                                  null,
+                                  tenantId,
+                                  companyId,
+                                  d.id,
+                                )}
+                                idempotencyKey={randomUUID()}
+                                fields={[
+                                  {
+                                    kind: 'text',
+                                    name: 'reason',
+                                    label: 'Why promote this artifact',
+                                    required: true,
+                                    maxLength: 2000,
+                                  },
+                                ]}
+                                submit="Request approval"
+                                pending="Requesting…"
+                              />
+                            </FormOverlay>
+                          )}
+                        {d.status === 'requested' &&
+                          d.requiresApproval &&
+                          promote &&
+                          (approvedFor === null || approvedFor.has(d.id)) && (
                             <ActionForm
-                              id={`ask-${d.id}`}
-                              action={requestPromotionAction.bind(null, tenantId, companyId, d.id)}
-                              idempotencyKey={randomUUID()}
-                              fields={[
-                                {
-                                  kind: 'text',
-                                  name: 'reason',
-                                  label: 'Why promote this artifact',
-                                  required: true,
-                                  maxLength: 2000,
-                                },
-                              ]}
-                              submit="Request approval"
-                              pending="Requesting…"
+                              id={`promote-${d.id}`}
+                              confirm={{
+                                title: 'Promote this deployment?',
+                                description:
+                                  'The promotion is recorded and the deployment moves forward. It cannot be taken back.',
+                                action: 'Promote',
+                              }}
+                              action={promoteDeploymentAction.bind(
+                                null,
+                                tenantId,
+                                applicationId,
+                                d.id,
+                                d.version,
+                              )}
+                              fields={[]}
+                              submit="Promote with approval"
+                              secondary
+                              compact
+                              pending="Checking approval…"
                             />
-                          </FormOverlay>
-                        )}
-                        {d.status === 'requested' && d.requiresApproval && promote && (
-                          <ActionForm
-                            id={`promote-${d.id}`}
-                            confirm={{
-                              title: 'Promote this deployment?',
-                              description:
-                                'The promotion is recorded and the deployment moves forward. It cannot be taken back.',
-                              action: 'Promote',
-                            }}
-                            action={promoteDeploymentAction.bind(
-                              null,
-                              tenantId,
-                              applicationId,
-                              d.id,
-                              d.version,
-                            )}
-                            fields={[]}
-                            submit="Promote with approval"
-                            pending="Checking approval…"
-                          />
-                        )}
+                          )}
                         {d.status === 'in_progress' && d.provider === 'github' && (
                           <span className="text-muted-foreground">
                             The outcome is read from GitHub.
@@ -292,10 +345,10 @@ export async function Releases({
             <TableHeader>
               <TableRow>
                 <TableHead className="pl-4">Revision</TableHead>
-                <TableHead>Source</TableHead>
+                <TableHead className="hidden sm:table-cell">Source</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead>Artifacts</TableHead>
-                <TableHead className="pr-4">Finished</TableHead>
+                <TableHead className="hidden lg:table-cell">Artifacts</TableHead>
+                <TableHead className="hidden pr-4 sm:table-cell">Finished</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -304,20 +357,20 @@ export async function Releases({
                   <TableCell className="pl-4 font-semibold">
                     <Mono>{b.revision.slice(0, 12)}</Mono>
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="hidden sm:table-cell">
                     {b.url ? (
                       <a href={b.url} rel="noreferrer noopener">
-                        {b.name ?? label(b.source.replace('_', ' '))}
+                        {b.name ?? sourceText(b.source)}
                       </a>
                     ) : (
-                      (b.name ?? label(b.source.replace('_', ' ')))
+                      (b.name ?? sourceText(b.source))
                     )}
                   </TableCell>
                   <TableCell>
                     <StatusBadge status={b.status} text={statusText(b.status)} />
                     {b.conclusion && b.conclusion !== 'success' ? ` (${b.conclusion})` : ''}
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="hidden lg:table-cell">
                     {b.artifacts.length === 0
                       ? 'None'
                       : b.artifacts.map((a) => (
@@ -326,8 +379,12 @@ export async function Releases({
                           </div>
                         ))}
                   </TableCell>
-                  <TableCell className="pr-4">
-                    {b.finishedAt ? <Mono>{when(b.finishedAt)}</Mono> : 'Not finished'}
+                  <TableCell className="hidden pr-4 sm:table-cell">
+                    {b.finishedAt ? (
+                      <span className="tabular-nums">{when(b.finishedAt)}</span>
+                    ) : (
+                      'Not finished'
+                    )}
                   </TableCell>
                 </TableRow>
               ))}

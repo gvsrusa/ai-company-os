@@ -40,6 +40,10 @@ export const TenantSecret = z
   .meta({ id: 'TenantSecret' });
 
 export const TenantSecretList = z
-  .object({ items: z.array(TenantSecret) })
+  .object({
+    items: z.array(TenantSecret),
+    /** False when the operator has not set SECRET_STORE_MASTER_KEY_REF: writes are refused. */
+    storeConfigured: z.boolean(),
+  })
   .strict()
   .meta({ id: 'TenantSecretList' });

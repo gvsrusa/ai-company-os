@@ -1252,6 +1252,7 @@ export interface ApprovalPoliciesTable {
   expires_after_hours: number;
   /** deployment.promote only: environments whose promotion needs approval (null: production). */
   gated_environments: ColumnType<Env[] | null, Env[] | null | undefined, Env[] | null>;
+  allow_sole_approver: Generated<boolean>;
   version: Generated<number>;
   updated_by: string;
   updated_at: Generated<Date>;
@@ -1299,6 +1300,7 @@ export interface ApprovalDecisionsTable {
   decision: 'approved' | 'rejected';
   reason: string;
   policy_version: number;
+  sole_approver: Generated<boolean>;
   created_at: CreatedAt;
 }
 

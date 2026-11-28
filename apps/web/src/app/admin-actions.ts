@@ -361,6 +361,7 @@ const describePolicy = (p: z.infer<typeof ApprovalPolicy>) => [
   ...(p.gatedEnvironments
     ? [{ label: 'Gated environments', value: p.gatedEnvironments.join(', ') }]
     : []),
+  { label: 'Sole approver', value: p.allowSoleApprover ? 'Allowed' : 'Not allowed' },
 ];
 
 export async function saveApprovalPolicyAction(
@@ -385,6 +386,7 @@ export async function saveApprovalPolicyAction(
         ...(action === 'deployment.promote'
           ? { gatedEnvironments: [...new Set(['production', ...gated])] }
           : {}),
+        allowSoleApprover: fd.get('allowSoleApprover') === 'true',
       },
       tenantId,
       ifMatch: version,

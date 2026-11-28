@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { ApplicationDetail, CapabilityRequest, Company } from '@aicos/contracts';
 import { label as cap, when } from '@/components/chrome';
-import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
+import { PageHead, Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import { Badge } from '@/components/ui/badge';
 import { ActionForm } from '@/components/action-form';
@@ -14,7 +14,7 @@ import {
 } from '@/app/reuse-actions';
 import { consolidateCapabilityAction, scheduleCapabilityAction } from '@/app/portfolio-actions';
 import { api } from '@/server/api';
-import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
+import { canCreateProjects, canManageCompanies, loadMe, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2): the request's title; the root layout appends the product name. */
@@ -73,8 +73,9 @@ export default async function CapabilityRequestPage({
 }) {
   const { tenantId, requestId } = await params;
   const t = { tenantId };
-  const [tenant, r] = await Promise.all([
+  const [tenant, me, r] = await Promise.all([
     loadTenant(tenantId),
+    loadMe(),
     api(CapabilityRequest, `/v1/capability-requests/${encodeURIComponent(requestId)}`, t).then(
       must,
     ),
@@ -101,7 +102,22 @@ export default async function CapabilityRequestPage({
   );
   const write = canCreateProjects(tenant.role);
   const manage = canManageCompanies(tenant.role);
-  const steps = STEPS[r.state] ?? [];
+  // The API's rule: provider steps need an owner/admin who did not ask; answering a
+  // clarification is the requester's; cancelling is the requester's or a manager's.
+  const requester = r.requestedBy === me.id;
+  const steps = (STEPS[r.state] ?? []).filter((s) =>
+    s.value === 'clarified'
+      ? requester
+      : s.value === 'cancel'
+        ? requester || manage
+        : manage && !requester,
+  );
+  const waitingOn =
+    r.state === 'needs_clarification' ? 'the requester' : 'the provider team’s owner or admin';
+  // Steps the API allows someone else to take here (provider decisions, or the clarification).
+  const othersDecide = (STEPS[r.state] ?? []).some(
+    (s) => !steps.includes(s) && s.value !== 'cancel',
+  );
   const open = r.state !== 'verified_closed' && r.state !== 'cancelled';
   const providerOpen = [
     'submitted',
@@ -120,7 +136,7 @@ export default async function CapabilityRequestPage({
   const companyHref = `/t/${tenantId}/c/${companyId}`;
   return (
     <>
-      <RailPlace companyId={companyId} label="Cross-team requests" />
+      <RailPlace companyId={companyId} label="Cross-team requests" section="requests" />
       <nav aria-label="Breadcrumb" className="crumbs">
         <Link href={companyHref}>{company.ok ? company.data.name : 'Company'}</Link> ›{' '}
         <Link href={`${companyHref}/requests`}>Cross-team requests</Link> › <span>{r.title}</span>
@@ -280,18 +296,20 @@ export default async function CapabilityRequestPage({
         </p>
       )}
 
+      {write && steps.length === 0 && (STEPS[r.state] ?? []).length > 0 && (
+        <p className="notice">Waiting for {waitingOn}.</p>
+      )}
+
       {write && steps.length > 0 && (
-        <section
-          aria-labelledby="step-h"
-          className="mb-5 grid gap-3 rounded-xl border border-l-[3px] border-l-warning p-4"
-        >
+        <section aria-labelledby="step-h" className="mb-5 grid gap-3 rounded-lg border p-4">
           <div>
             <h2 id="step-h" className="m-0 text-sm font-semibold">
               Next step
             </h2>
             <p className="m-0 text-muted-foreground">
-              Decisions on the provider side are made by the owning team’s owner or admin, never by
-              the person who asked.
+              {othersDecide
+                ? `Waiting for ${waitingOn}. You can still cancel the request.`
+                : 'Decisions on the provider side are made by the owning team’s owner or admin, never by the person who asked.'}
             </p>
           </div>
           <div className="max-w-xl">
@@ -395,78 +413,87 @@ export default async function CapabilityRequestPage({
           </div>
         </Section>
 
-        <Section id="blocked-h" title="Blocked work" count={r.blockedTasks.length}>
-          {r.blockedTasks.length === 0 ? (
-            <p className="m-0 px-4 py-5 text-muted-foreground">
-              No tasks are waiting on this request.
-            </p>
-          ) : (
-            <ul className="m-0 list-none divide-y p-0">
-              {r.blockedTasks.map((b) => (
-                <li key={b.id} className="px-4 py-2">
-                  <Link className="font-semibold" href={`/t/${tenantId}/task/${b.id}`}>
-                    {b.title}
-                  </Link>{' '}
-                  — {label(b.state)}
-                </li>
-              ))}
-            </ul>
-          )}
-        </Section>
-
-        <Section
-          id="dup-h"
-          title="Possible duplicates"
-          count={duplicates.length}
-          action={
-            manage &&
-            consolidatable &&
-            duplicates.length > 0 && (
-              <FormOverlay trigger="Consolidate" size="sm" title="Consolidate">
-                <ActionForm
-                  id="consolidate"
-                  action={consolidateCapabilityAction.bind(null, tenantId, r.id, r.version)}
-                  submit="Consolidate"
-                  pending="Consolidating…"
-                  fields={[
-                    {
-                      kind: 'select',
-                      name: 'intoRequestId',
-                      label: 'Serve this request through',
-                      options: duplicates.map((d) => ({ value: d.id, label: d.title })),
-                    },
-                    { kind: 'textarea', name: 'reason', label: 'Reason', maxLength: 2000 },
-                  ]}
-                />
-              </FormOverlay>
-            )
-          }
-        >
-          <p className="m-0 border-b px-4 py-3 text-muted-foreground">
-            Open requests to the same application with a similar title and outcome (text similarity
-            of 0.45 or more). A hint for the owning team, never merged automatically.
+        {r.blockedTasks.length === 0 && duplicates.length === 0 ? (
+          <p className="m-0 px-1 text-[13px] text-muted-foreground">
+            No tasks are waiting on this request, and there are no similar open requests.
           </p>
-          {duplicates.length === 0 ? (
-            <p className="m-0 px-4 py-5 text-muted-foreground">None found.</p>
-          ) : (
-            <ul className="m-0 list-none divide-y p-0">
-              {duplicates.map((d) => (
-                <li key={d.id} className="px-4 py-2">
-                  <Link className="font-semibold" href={`/t/${tenantId}/cr/${d.id}`}>
-                    {d.title}
-                  </Link>{' '}
-                  — {label(d.state)}, similarity {d.similarity.toFixed(2)}
-                </li>
-              ))}
-            </ul>
-          )}
-        </Section>
+        ) : (
+          <>
+            <Section id="blocked-h" title="Blocked work" count={r.blockedTasks.length}>
+              {r.blockedTasks.length === 0 ? (
+                <p className="m-0 px-4 py-5 text-muted-foreground">
+                  No tasks are waiting on this request.
+                </p>
+              ) : (
+                <ul className="m-0 list-none divide-y p-0">
+                  {r.blockedTasks.map((b) => (
+                    <li key={b.id} className="px-4 py-2">
+                      <Link className="font-semibold" href={`/t/${tenantId}/task/${b.id}`}>
+                        {b.title}
+                      </Link>{' '}
+                      — {label(b.state)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Section>
+
+            <Section
+              id="dup-h"
+              title="Possible duplicates"
+              count={duplicates.length}
+              action={
+                manage &&
+                consolidatable &&
+                duplicates.length > 0 && (
+                  <FormOverlay trigger="Consolidate" size="sm" title="Consolidate">
+                    <ActionForm
+                      id="consolidate"
+                      action={consolidateCapabilityAction.bind(null, tenantId, r.id, r.version)}
+                      submit="Consolidate"
+                      pending="Consolidating…"
+                      fields={[
+                        {
+                          kind: 'select',
+                          name: 'intoRequestId',
+                          label: 'Serve this request through',
+                          options: duplicates.map((d) => ({ value: d.id, label: d.title })),
+                        },
+                        { kind: 'textarea', name: 'reason', label: 'Reason', maxLength: 2000 },
+                      ]}
+                    />
+                  </FormOverlay>
+                )
+              }
+            >
+              <p className="m-0 border-b px-4 py-3 text-muted-foreground">
+                Open requests to the same application with a similar title and similar outcomes. A
+                hint for the owning team, never merged automatically.
+              </p>
+              {duplicates.length === 0 ? (
+                <p className="m-0 px-4 py-5 text-muted-foreground">None found.</p>
+              ) : (
+                <ul className="m-0 list-none divide-y p-0">
+                  {duplicates.map((d) => (
+                    <li key={d.id} className="px-4 py-2">
+                      <Link className="font-semibold" href={`/t/${tenantId}/cr/${d.id}`}>
+                        {d.title}
+                      </Link>{' '}
+                      — {label(d.state)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Section>
+          </>
+        )}
 
         <Section id="hist-h" title="History" className="md:col-span-2">
           <ol className="m-0 list-none divide-y p-0">
             {r.decisions.map((d) => (
               <li key={d.id} className="px-4 py-2">
-                <strong>{label(d.kind)}</strong> <Mono>{when(d.createdAt)}</Mono>: {d.reason}
+                <strong>{label(d.kind)}</strong>{' '}
+                <span className="tabular-nums">{when(d.createdAt)}</span>: {d.reason}
                 {d.kind === 'scheduled' &&
                   ` (priority ${d.providerPriority}${d.scheduledFor ? `, for ${d.scheduledFor}` : ''})`}
                 {d.relatedRequestId && (

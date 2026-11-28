@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { TopBar, label } from '@/components/chrome';
 import { CreateTenantForm } from '@/components/forms';
 import { loadMe } from '@/server/data';
+import { ListFilter } from '@/components/list-filter';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
@@ -40,7 +41,8 @@ export default async function Home() {
         </header>
         {active.length > 0 ? (
           <Section id="active-orgs" title="Active memberships" count={active.length}>
-            <ul className="tenant-list">
+            {active.length > 8 && <ListFilter listId="org-list" label="Filter organizations" />}
+            <ul className="tenant-list" id="org-list">
               {active.map((m) => (
                 <li key={m.tenantId}>
                   <Link href={`/t/${m.tenantId}`}>
@@ -49,7 +51,9 @@ export default async function Home() {
                     </span>
                     <span className="min-w-0 flex-1">
                       <strong className="block font-semibold">{m.tenantName}</strong>
-                      <span className="text-xs text-muted-foreground">{label(m.role)}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {label(m.role)} · {m.tenantSlug}
+                      </span>
                     </span>
                     <ChevronRight
                       aria-hidden="true"

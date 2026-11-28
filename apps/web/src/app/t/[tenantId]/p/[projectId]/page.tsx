@@ -235,7 +235,10 @@ export default async function ProjectRecord({
   };
   const taskRow = (x: (typeof tasks.items)[number]) => (
     <li key={x.id} className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5">
-      <Link className="min-w-40 flex-1 font-semibold" href={`${base}/task/${x.id}`}>
+      <Link
+        className="min-w-40 flex-1 font-medium text-foreground no-underline hover:underline focus-visible:underline"
+        href={`${base}/task/${x.id}`}
+      >
         {x.title}
       </Link>
       <span className="text-muted-foreground">{reasonLine(x.id, x.state, x.updatedAt)}</span>
@@ -311,7 +314,13 @@ export default async function ProjectRecord({
     <>
       <RailPlace companyId={company.id} label={project.name} />
       <nav aria-label="Breadcrumb" className="crumbs">
-        <Link href={`${base}/c/${company.id}`}>{company.name}</Link> › <span>{project.name}</span>
+        <Link href={`${base}/c/${company.id}`}>{company.name}</Link> ›{' '}
+        {objective && (
+          <>
+            <Link href={`${base}/o/${objective.id}`}>{objective.title}</Link> ›{' '}
+          </>
+        )}
+        <span>{project.name}</span>
       </nav>
       <PageHead
         title={project.name}
@@ -320,16 +329,17 @@ export default async function ProjectRecord({
         meta={
           <>
             <StatusBadge status={project.status} />
-            <span title="Record version. Edits must start from the latest version.">
-              <Mono>v{project.version}</Mono>
-            </span>
             {objective ? (
-              <span>
-                Objective <Link href={`${base}/o/${objective.id}`}>{objective.title}</Link>
+              <span className="text-foreground">
+                <span className="text-muted-foreground">Objective</span>{' '}
+                <Link href={`${base}/o/${objective.id}`}>{objective.title}</Link>
               </span>
             ) : (
               <span>No objective linked</span>
             )}
+            <span title="Record version. Edits must start from the latest version.">
+              <Mono>v{project.version}</Mono>
+            </span>
           </>
         }
         readOnly={
@@ -341,12 +351,7 @@ export default async function ProjectRecord({
       />
 
       {attention.length > 0 && (
-        <Section
-          id="att-h"
-          title="Needs your attention"
-          count={attention.length}
-          className="mb-5 border-l-[3px] border-l-warning"
-        >
+        <Section id="att-h" title="Needs your attention" count={attention.length} className="mb-5">
           <ol className="m-0 list-none divide-y p-0">{attention.map(row)}</ol>
         </Section>
       )}
@@ -383,16 +388,24 @@ export default async function ProjectRecord({
           </Section>
         ) : (
           <div className="grid gap-5">
-            <Section id="tasks-h" title="Active tasks" count={activeTotal}>
-              {(urgent.length > 0 || calm.length > 0) && (
-                <p className="m-0 border-b px-4 py-2 text-muted-foreground">
-                  {urgent.length > 0 && (
-                    <strong className="font-semibold text-destructive">{urgent.join(' · ')}</strong>
-                  )}
-                  {urgent.length > 0 && calm.length > 0 && ' · '}
-                  {calm.join(' · ')}
-                </p>
-              )}
+            <Section
+              id="tasks-h"
+              title="Active tasks"
+              count={activeTotal}
+              action={
+                (urgent.length > 0 || calm.length > 0) && (
+                  <p className="m-0 text-[13px] text-muted-foreground">
+                    {urgent.length > 0 && (
+                      <strong className="font-semibold text-destructive">
+                        {urgent.join(' · ')}
+                      </strong>
+                    )}
+                    {urgent.length > 0 && calm.length > 0 && ' · '}
+                    {calm.join(' · ')}
+                  </p>
+                )
+              }
+            >
               {active.length === 0 ? (
                 <p className="m-0 px-4 py-5 text-muted-foreground">
                   {activeTotal > 0 ? 'No active tasks on this page.' : 'No active tasks.'}
@@ -601,7 +614,7 @@ export default async function ProjectRecord({
                 </Link>
                 {adoption.adoptedAt && (
                   <>
-                    , adopted <Mono>{when(adoption.adoptedAt)}</Mono>
+                    , adopted <span className="tabular-nums">{when(adoption.adoptedAt)}</span>
                   </>
                 )}
                 . New design briefs render their concepts and implementation reviews with its
@@ -761,7 +774,7 @@ export default async function ProjectRecord({
                       </TableCell>
                       <TableCell>{n(r.usage.promptTokens + r.usage.completionTokens)}</TableCell>
                       <TableCell className="pr-4">
-                        <Mono>{when(r.createdAt)}</Mono>
+                        <span className="tabular-nums">{when(r.createdAt)}</span>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -815,7 +828,7 @@ export default async function ProjectRecord({
                   {timeline.items.map((i) => (
                     <li key={i.id} className="flex flex-wrap gap-x-3 gap-y-0.5 px-4 py-2">
                       <span className="text-muted-foreground">
-                        <Mono>{when(i.at)}</Mono>
+                        <span className="tabular-nums">{when(i.at)}</span>
                       </span>
                       <span className="min-w-52 flex-1">
                         {i.actorType === 'human' ? personLabel(i.actorId, people) : i.actorType}:{' '}

@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import { AccessGrantList, ChangeProposalList } from '@aicos/contracts';
 import { label as cap, when } from '@/components/chrome';
-import { Mono, Section, StatusBadge } from '@/components/bits';
+import { Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import { ActionForm } from '@/components/action-form';
 import {
@@ -15,7 +15,7 @@ import {
   revokeGrantAction,
 } from '@/app/reuse-actions';
 import { api } from '@/server/api';
-import { must } from '@/server/data';
+import { loadMe, must } from '@/server/data';
 
 const label = (s: string) => cap(s.replace(/_/g, ' '));
 const ENVIRONMENTS = [
@@ -40,6 +40,7 @@ export async function ChangeProposals({
   write: boolean;
   manage: boolean;
 }) {
+  const me = await loadMe();
   const list = must(
     await api(
       ChangeProposalList,
@@ -51,7 +52,7 @@ export async function ChangeProposals({
     <>
       <Section
         id="cp-h"
-        title="Change proposals"
+        title="Proposed contract changes"
         count={list.items.length}
         action={
           write && (
@@ -109,16 +110,14 @@ export async function ChangeProposals({
                     <dd>
                       <StatusBadge status={p.status} text={label(p.status)} />
                     </dd>
-                    <dt>Proposal id</dt>
-                    <dd>
-                      <Mono>{p.id}</Mono>
-                    </dd>
                     <dt>Proposed</dt>
                     <dd>
-                      <Mono>{when(p.createdAt)}</Mono>
+                      <span className="tabular-nums">{when(p.createdAt)}</span>
                     </dd>
-                    <dt>Rules</dt>
-                    <dd>{p.rulesVersion}</dd>
+                    <dt>Checked with</dt>
+                    <dd title={p.rulesVersion}>
+                      Contract diff rules, version {p.rulesVersion.split('@')[1] ?? p.rulesVersion}
+                    </dd>
                   </dl>
                   {findings.length > 0 && (
                     <ul className={LIST}>
@@ -177,7 +176,12 @@ export async function ChangeProposals({
                     <Link href={`/t/${tenantId}/cp/${p.id}`}>
                       Migration plan<span className="sr-only"> for {name}</span>
                     </Link>
-                    {manage && p.status === 'pending_review' && (
+                    {manage && p.status === 'pending_review' && p.proposedBy === me.id && (
+                      <span className="text-muted-foreground">
+                        You proposed this change, so someone else must decide it.
+                      </span>
+                    )}
+                    {manage && p.status === 'pending_review' && p.proposedBy !== me.id && (
                       <FormOverlay
                         trigger={
                           <>
@@ -352,7 +356,12 @@ export async function AccessGrants({
         for specific operations, using its own service credential.
       </p>
       {list.items.length === 0 ? (
-        <p className="m-0 px-4 py-5 text-muted-foreground">No access requested or granted.</p>
+        <p className="m-0 px-4 py-5 text-muted-foreground">
+          No access requested or granted.
+          {write &&
+            interfaces.length === 0 &&
+            ' To request access, first record that this application uses an interface: open the interface, then Record a consumer.'}
+        </p>
       ) : (
         <div className="divide-y">
           {list.items.map((g) => {
@@ -378,7 +387,7 @@ export async function AccessGrants({
                     <>
                       <dt>Expires</dt>
                       <dd>
-                        <Mono>{when(g.expiresAt)}</Mono>
+                        <span className="tabular-nums">{when(g.expiresAt)}</span>
                       </dd>
                     </>
                   )}

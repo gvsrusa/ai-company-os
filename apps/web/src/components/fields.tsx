@@ -3,7 +3,7 @@
 import { useFormStatus } from 'react-dom';
 import { useEffect, useRef, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
-import { REQUIRED_MESSAGE, requiredMessage } from './messages';
+import { REQUIRED_MESSAGE, requiredMessage, textareaMessage } from './messages';
 import { useCloseOverlay } from './overlay';
 
 interface FieldProps {
@@ -34,6 +34,7 @@ export function Field({
   multiline,
 }: FieldProps) {
   if (error === REQUIRED_MESSAGE) error = requiredMessage(label);
+  if (error && multiline) error = textareaMessage(error);
   const describedBy =
     [help ? `${id}-help` : '', error ? `${id}-error` : ''].filter(Boolean).join(' ') || undefined;
   const common = {
@@ -135,11 +136,16 @@ export function Submit({
   children,
   pending,
   destructive,
+  secondary,
+  compact,
   cancelLabel = 'Cancel',
 }: {
   children: ReactNode;
   pending: string;
   destructive?: boolean | undefined;
+  secondary?: boolean | undefined;
+  /** Small button, for an action inside a table row or list item. */
+  compact?: boolean | undefined;
   /** Inside a dialog or drawer: the Cancel button's label, or false for none. */
   cancelLabel?: string | false | undefined;
 }) {
@@ -148,8 +154,8 @@ export function Submit({
   const submit = (
     <Button
       type="submit"
-      size="lg"
-      variant={destructive ? 'destructive' : 'default'}
+      size={compact ? 'sm' : 'lg'}
+      variant={destructive ? 'destructive' : secondary ? 'outline' : 'default'}
       className="justify-self-start"
       disabled={isPending}
       aria-disabled={isPending}
@@ -172,7 +178,9 @@ export function Submit({
 
 export function FormError({ message }: { message?: string | undefined }) {
   return (
-    <div role="alert" aria-live="assertive" tabIndex={-1} className="outline-none">
+    // Empty, it stays mounted (a live region must exist before its message) but out of the
+    // grid flow, so a form without an error has no blank gap above its first field.
+    <div role="alert" aria-live="assertive" tabIndex={-1} className="outline-none empty:absolute">
       {message ? <p className="notice error">{message}</p> : null}
     </div>
   );

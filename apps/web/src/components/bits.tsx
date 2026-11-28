@@ -1,54 +1,72 @@
 import Link from 'next/link';
+import { FocusOnHash } from '@/components/keep-in-view';
 import type { ReactNode } from 'react';
-import { Check, Clock, Eye, X } from 'lucide-react';
+import { Check, Clock, Eye, LoaderCircle, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { label } from './chrome';
 import { KeepInView } from './keep-in-view';
 
+// Green only for outcomes; lifecycle states (active, draft, proposed, archived…) stay neutral so
+// colour marks what needs attention or what was achieved.
 const GOOD = new Set([
-  'active',
   'succeeded',
   'done',
   'accepted',
   'approved',
   'verified',
   'healthy',
+  'executed',
 ]);
-const WAIT = new Set(['in_review', 'paused', 'pending', 'blocked', 'draft', 'proposed', 'running']);
-const BAD = new Set(['failed', 'rejected', 'revoked', 'retired', 'cancelled', 'archived']);
+const RUN = new Set(['running', 'in_progress', 'queued']);
+const WAIT = new Set(['in_review', 'paused', 'pending', 'blocked', 'requested']);
+const BAD = new Set(['failed', 'rejected', 'revoked', 'expired']);
 
 /** A record status as a word plus an icon, so the state never rests on colour alone. */
 export function StatusBadge({ status, text }: { status: string; text?: string }) {
   const words = text ?? label(status.replace(/_/g, ' '));
+  // One shape for every state: a squared chip with a quiet tint; the word (and, for states that
+  // ask for attention, an icon) carries the meaning, never colour alone.
+  const base = 'rounded-md border-transparent px-1.5';
   if (GOOD.has(status))
     return (
-      <Badge variant="outline" className="border-success/40 bg-success/10 text-success">
+      <Badge variant="outline" className={`${base} bg-success/10 text-success`}>
         <Check aria-hidden="true" />
+        {words}
+      </Badge>
+    );
+  if (RUN.has(status))
+    return (
+      <Badge variant="outline" className={`${base} bg-info/10 text-info`}>
+        <LoaderCircle aria-hidden="true" />
         {words}
       </Badge>
     );
   if (WAIT.has(status))
     return (
-      <Badge variant="outline" className="border-warning/40 bg-warning/10 text-warning">
+      <Badge variant="outline" className={`${base} bg-warning/10 text-warning`}>
         <Clock aria-hidden="true" />
         {words}
       </Badge>
     );
   if (BAD.has(status))
     return (
-      <Badge variant="outline" className="border-destructive/40 bg-destructive/10 text-destructive">
+      <Badge variant="outline" className={`${base} bg-destructive/10 text-destructive`}>
         <X aria-hidden="true" />
         {words}
       </Badge>
     );
-  return <Badge variant="outline">{words}</Badge>;
+  return (
+    <Badge variant="outline" className={`${base} bg-muted text-muted-foreground`}>
+      {words}
+    </Badge>
+  );
 }
 
 /** Page title row: h1, a line of facts under it, and the page's actions on the right. */
 export function PageHead({
   title,
-  icon,
+  icon: _icon,
   meta,
   lede,
   actions,
@@ -63,21 +81,14 @@ export function PageHead({
   readOnly?: string | undefined;
 }) {
   return (
-    <header className="mb-6 flex flex-wrap items-start gap-x-4 gap-y-3 border-b pb-5">
+    <header className="mb-6 flex flex-wrap items-start gap-x-4 gap-y-3">
       <div className="min-w-[min(100%,15rem)] flex-1">
-        <div className="flex items-center gap-3">
-          {icon && (
-            <span className="directory-icon" aria-hidden="true">
-              {icon}
-            </span>
-          )}
-          <h1 className="m-0 min-w-0 text-[clamp(1.5rem,3vw,2rem)] leading-tight font-semibold tracking-tight">
-            {title}
-          </h1>
-        </div>
-        {lede && <p className="mt-1.5 mb-0 max-w-[68ch] text-muted-foreground">{lede}</p>}
+        {/* ponytail: `icon` is accepted and ignored; the title carries the page. */}
+        <h1 className="m-0 min-w-0 text-2xl leading-8 font-semibold tracking-tight [overflow-wrap:anywhere]">
+          {title}
+        </h1>
         {(meta || readOnly) && (
-          <p className="mt-1.5 mb-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-muted-foreground">
+          <p className="mt-1.5 mb-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] leading-5 text-muted-foreground">
             {meta}
             {readOnly && (
               <span className="inline-flex items-center gap-1.5">
@@ -86,6 +97,9 @@ export function PageHead({
               </span>
             )}
           </p>
+        )}
+        {lede && (
+          <p className="mt-1 mb-0 max-w-[68ch] text-sm leading-5 text-muted-foreground">{lede}</p>
         )}
       </div>
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
@@ -110,14 +124,17 @@ export function Section({
   className?: string;
 }) {
   return (
-    <Card className={`gap-0 py-0 ${className ?? ''}`} role="region" aria-labelledby={id}>
-      <CardHeader className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b py-3">
+    <Card
+      className={`gap-0 rounded-lg py-0 shadow-none ring-0 ring-transparent border ${className ?? ''}`}
+      role="region"
+      aria-labelledby={id}
+    >
+      <CardHeader className="flex min-h-11 flex-nowrap items-center justify-between gap-x-3 gap-y-2 border-b px-4 py-2 max-[480px]:flex-wrap [.border-b]:pb-2">
         <CardTitle>
-          <h2 id={id} className="m-0 text-lg font-semibold">
+          <h2 id={id} className="m-0 text-sm leading-5 font-semibold">
             {title}
             {count !== undefined && (
-              <span className="ml-2 inline-block rounded-md bg-muted px-1.5 py-0.5 align-middle text-xs font-medium text-muted-foreground tabular-nums">
-                {' '}
+              <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">
                 <span className="sr-only">(</span>
                 {count}
                 <span className="sr-only">)</span>
@@ -125,7 +142,7 @@ export function Section({
             )}
           </h2>
         </CardTitle>
-        {action && <CardAction className="max-w-full self-center">{action}</CardAction>}
+        {action && <CardAction className="max-w-full shrink-0 self-center">{action}</CardAction>}
       </CardHeader>
       <CardContent className="px-0">{children}</CardContent>
     </Card>
@@ -154,19 +171,19 @@ export function TabNav({
   return (
     <nav
       aria-label={name}
-      className="mb-5 flex max-w-full gap-1 overflow-x-auto rounded-lg border bg-muted/50 p-1"
+      className="mb-5 flex max-w-full scroll-px-8 gap-x-5 overflow-x-auto border-b [scrollbar-width:none] max-sm:pr-6 max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)] sm:flex-wrap"
     >
       {tabs.map((t) => (
         <Link
           key={t.key}
           href={href(t.key)}
           aria-current={t.key === current ? 'page' : undefined}
-          className="inline-flex h-9 items-center gap-1.5 rounded-md border border-transparent px-3 font-medium whitespace-nowrap text-muted-foreground no-underline hover:bg-card hover:text-foreground focus-visible:-outline-offset-2 aria-[current=page]:border-border aria-[current=page]:bg-card aria-[current=page]:text-primary max-lg:min-h-11"
+          className="-mb-px inline-flex h-10 items-center gap-1.5 border-b-2 border-transparent text-sm font-medium whitespace-nowrap text-muted-foreground no-underline hover:text-foreground focus-visible:-outline-offset-2 aria-[current=page]:border-primary aria-[current=page]:text-foreground max-lg:min-h-11"
         >
           {t.key === current && <KeepInView />}
           {t.text}
-          {t.count !== undefined && (
-            <span className="rounded-full bg-muted px-1.5 text-xs">{t.count}</span>
+          {t.count !== undefined && t.count > 0 && (
+            <span className="font-normal text-muted-foreground tabular-nums">{t.count}</span>
           )}
         </Link>
       ))}
@@ -194,6 +211,7 @@ export function ListPages({
       aria-label={label}
       className="flex flex-wrap items-center justify-end gap-4 border-t px-4 py-3"
     >
+      <FocusOnHash key={cursor ?? 'first'} id={anchor} />
       {cursor && <Link href={`${base}#${anchor}`}>First page</Link>}
       {nextCursor && (
         <Link href={`${base}?cursor=${encodeURIComponent(nextCursor)}#${anchor}`}>Next page</Link>

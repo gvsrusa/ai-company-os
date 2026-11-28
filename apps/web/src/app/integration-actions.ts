@@ -51,13 +51,13 @@ export async function createIntegrationAction(
     canWriteCookies: true,
   });
   if (!r.ok) {
-    const s = fromProblem(r.problem, values(fd));
     // Config errors are reported on the field the form shows.
-    if (s.fieldErrors)
-      for (const [k, v] of Object.entries(s.fieldErrors))
-        if (k.startsWith('config.'))
-          s.fieldErrors[k === 'config.allowedPaths' ? 'allowedPaths' : 'url'] = v;
-    return s;
+    const errors = r.problem.errors?.map((e) =>
+      e.path.startsWith('config')
+        ? { ...e, path: e.path.startsWith('config.allowedPaths') ? 'allowedPaths' : 'url' }
+        : e,
+    );
+    return fromProblem({ ...r.problem, ...(errors ? { errors } : {}) }, values(fd));
   }
   revalidatePath(page(tenantId, companyId));
   return { nextKey: randomUUID(), done: `Added ${r.data.displayName}. Verify it to check access.` };

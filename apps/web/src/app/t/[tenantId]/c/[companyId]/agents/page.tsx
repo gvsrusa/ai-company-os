@@ -8,10 +8,11 @@ import {
   ModelEndpointList,
 } from '@aicos/contracts';
 import Link from 'next/link';
-import { Plus } from 'lucide-react';
+import { Bot, Plus } from 'lucide-react';
 import { label, usd } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge, TabNav } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
+import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import {
   Table,
   TableBody,
@@ -135,6 +136,82 @@ export default async function Agents({
       Edit<span className="sr-only"> {name}</span>
     </>
   );
+  // The same sheet opens from the page head and from the empty state.
+  const newAgent = (text: string) => (
+    <FormOverlay kind="sheet" trigger={plus(text)} variant="default" title="New AI employee">
+      <ActionForm
+        id="agent"
+        action={createAgentAction.bind(null, tenantId, companyId)}
+        idempotencyKey={randomUUID()}
+        submit="Add AI employee"
+        pending="Adding…"
+        fields={[
+          { kind: 'text', name: 'name', label: 'Name', required: true, maxLength: 200 },
+          {
+            kind: 'text',
+            name: 'slug',
+            label: 'URL name',
+            help: SLUG_HELP,
+            required: true,
+            pattern: SLUG_PATTERN,
+            maxLength: 63,
+          },
+          {
+            kind: 'text',
+            name: 'roleTitle',
+            label: 'Role',
+            help: 'For people reading the org chart. It grants no permissions.',
+            required: true,
+            maxLength: 200,
+          },
+          {
+            kind: 'select',
+            name: 'designRole',
+            label: 'Design role',
+            defaultValue: 'none',
+            options: [
+              { value: 'none', label: 'None' },
+              {
+                value: 'product_designer',
+                label: 'Product designer: may submit design concepts',
+              },
+              {
+                value: 'creative_director',
+                label: 'Creative director: may submit design concepts',
+              },
+            ],
+          },
+          {
+            kind: 'textarea',
+            name: 'instructions',
+            label: 'Instructions',
+            help: 'How this employee should approach its work.',
+            maxLength: 20000,
+          },
+          {
+            kind: 'checkboxes',
+            name: 'allowedTools',
+            label: 'Granted tools',
+            options: TOOLS,
+            defaultValues: [],
+          },
+          {
+            kind: 'select',
+            name: 'modelRoute',
+            label: 'Model',
+            options: policy.allowedModelRoutes.map((r) => ({ value: r, label: r })),
+          },
+          {
+            kind: 'text',
+            name: 'fallbackRoutes',
+            label: 'Fallback routes',
+            help: 'Optional, in order, separated by spaces. Used only when the provider before is unavailable and the policy allows the route.',
+            maxLength: 500,
+          },
+        ]}
+      />
+    </FormOverlay>
+  );
   return (
     <>
       <nav aria-label="Breadcrumb" className="crumbs">
@@ -142,90 +219,10 @@ export default async function Agents({
       </nav>
       <PageHead
         title="AI employees"
-        lede="AI employees are configurations, not processes. Each run is bounded by the execution policy, and a tool works only if the employee is granted it and the policy allows it. A job title grants nothing."
+        lede="An employee can use a tool only when it is granted the tool and the execution policy allows it."
         readOnly={manage ? undefined : 'Read-only: owners and admins make changes.'}
         actions={
-          manage &&
-          tab === 'employees' && (
-            <FormOverlay
-              kind="sheet"
-              trigger={plus('New AI employee')}
-              variant="default"
-              title="New AI employee"
-            >
-              <ActionForm
-                id="agent"
-                action={createAgentAction.bind(null, tenantId, companyId)}
-                idempotencyKey={randomUUID()}
-                submit="Add AI employee"
-                pending="Adding…"
-                fields={[
-                  { kind: 'text', name: 'name', label: 'Name', required: true, maxLength: 200 },
-                  {
-                    kind: 'text',
-                    name: 'slug',
-                    label: 'URL name',
-                    help: SLUG_HELP,
-                    required: true,
-                    pattern: SLUG_PATTERN,
-                    maxLength: 63,
-                  },
-                  {
-                    kind: 'text',
-                    name: 'roleTitle',
-                    label: 'Role',
-                    help: 'For people reading the org chart. It grants no permissions.',
-                    required: true,
-                    maxLength: 200,
-                  },
-                  {
-                    kind: 'select',
-                    name: 'designRole',
-                    label: 'Design role',
-                    defaultValue: 'none',
-                    options: [
-                      { value: 'none', label: 'None' },
-                      {
-                        value: 'product_designer',
-                        label: 'Product designer: may submit design concepts',
-                      },
-                      {
-                        value: 'creative_director',
-                        label: 'Creative director: may submit design concepts',
-                      },
-                    ],
-                  },
-                  {
-                    kind: 'textarea',
-                    name: 'instructions',
-                    label: 'Instructions',
-                    help: 'How this employee should approach its work.',
-                    maxLength: 20000,
-                  },
-                  {
-                    kind: 'checkboxes',
-                    name: 'allowedTools',
-                    label: 'Granted tools',
-                    options: TOOLS,
-                    defaultValues: [],
-                  },
-                  {
-                    kind: 'select',
-                    name: 'modelRoute',
-                    label: 'Model',
-                    options: policy.allowedModelRoutes.map((r) => ({ value: r, label: r })),
-                  },
-                  {
-                    kind: 'text',
-                    name: 'fallbackRoutes',
-                    label: 'Fallback routes',
-                    help: 'Optional, in order, separated by spaces. Used only when the provider before is unavailable and the policy allows the route.',
-                    maxLength: 500,
-                  },
-                ]}
-              />
-            </FormOverlay>
-          )
+          manage && tab === 'employees' && agents.items.length > 0 && newAgent('New AI employee')
         }
       />
       <TabNav
@@ -241,20 +238,30 @@ export default async function Agents({
       />
 
       {tab === 'employees' && (
-        <Section id="agents-h" title="Employees" count={agents.items.length}>
+        <Section
+          id="agents-h"
+          title={`AI employees in ${company.name}`}
+          count={agents.items.length}
+        >
           {agents.items.length === 0 ? (
-            <p className="m-0 px-4 py-5 text-muted-foreground">
-              No AI employees yet.{manage ? ' Add the first with New AI employee.' : ''}
-            </p>
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Bot aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>No AI employees yet.</EmptyTitle>
+              </EmptyHeader>
+              {manage && <EmptyContent>{newAgent('New AI employee')}</EmptyContent>}
+            </Empty>
           ) : (
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead className="pl-4">Name</TableHead>
-                  <TableHead>Role</TableHead>
-                  <TableHead>Design role</TableHead>
-                  <TableHead>Granted tools</TableHead>
-                  <TableHead>Model</TableHead>
+                  <TableHead className="max-sm:hidden">Role</TableHead>
+                  <TableHead className="max-sm:hidden">Design role</TableHead>
+                  <TableHead className="max-sm:hidden">Granted tools</TableHead>
+                  <TableHead className="max-sm:hidden">Model</TableHead>
                   <TableHead>Status</TableHead>
                   {manage && (
                     <TableHead className="pr-4">
@@ -266,19 +273,27 @@ export default async function Agents({
               <TableBody>
                 {agents.items.map((a) => (
                   <TableRow key={a.id}>
-                    <TableCell className="pl-4 font-semibold">{a.name}</TableCell>
-                    <TableCell>{a.roleTitle}</TableCell>
-                    <TableCell className={a.designRole === 'none' ? 'text-muted-foreground' : ''}>
+                    <TableCell className="pl-4 font-semibold max-sm:whitespace-normal">
+                      {a.name}
+                      <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
+                        {a.roleTitle} · {a.allowedTools.length}{' '}
+                        {a.allowedTools.length === 1 ? 'tool' : 'tools'}
+                      </span>
+                    </TableCell>
+                    <TableCell className="max-sm:hidden">{a.roleTitle}</TableCell>
+                    <TableCell
+                      className={`max-sm:hidden ${a.designRole === 'none' ? 'text-muted-foreground' : ''}`}
+                    >
                       {a.designRole === 'none' ? 'None' : label(a.designRole.replace('_', ' '))}
                     </TableCell>
                     <TableCell
-                      className={`max-w-64 whitespace-normal ${a.allowedTools.length ? '' : 'text-muted-foreground'}`}
+                      className={`max-w-64 whitespace-normal max-sm:hidden ${a.allowedTools.length ? '' : 'text-muted-foreground'}`}
                     >
                       {a.allowedTools.length
                         ? a.allowedTools.map((x) => toolLabel.get(x) ?? x).join('; ')
                         : 'None'}
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="max-sm:hidden">
                       <ol className="m-0 list-none p-0">
                         {a.modelRoutes.map((r, i) => (
                           <li key={r}>
@@ -438,7 +453,7 @@ export default async function Agents({
       {tab === 'policy' && (
         <Section
           id="policy-h"
-          title="Execution policy"
+          title="Current policy"
           action={
             manage && (
               <FormOverlay
@@ -569,18 +584,19 @@ export default async function Agents({
       {tab === 'approvals' && (
         <>
           <p className="mt-0 mb-4 max-w-[68ch] text-muted-foreground">
-            High-risk actions wait for people to approve them. A requester never approves their own
-            request, whatever the policy says.
+            High-risk actions wait for people to approve them. A requester does not approve their
+            own request, unless a policy allows a sole approver and nobody else holds the approver
+            role.
           </p>
-          <Section id="approval-h" title="Approval policies">
+          <Section id="approval-h" title="Actions that need approval">
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead className="pl-4">Action</TableHead>
                   <TableHead>Approvals needed</TableHead>
-                  <TableHead>Who approves</TableHead>
-                  <TableHead>Expires after</TableHead>
-                  <TableHead>Source</TableHead>
+                  <TableHead className="max-sm:hidden">Who approves</TableHead>
+                  <TableHead className="max-sm:hidden">Expires after</TableHead>
+                  <TableHead className="max-sm:hidden">Source</TableHead>
                   {manage && (
                     <TableHead className="pr-4">
                       <span className="sr-only">Actions</span>
@@ -594,11 +610,22 @@ export default async function Agents({
                     <TableCell className="pl-4 font-semibold whitespace-normal">
                       {APPROVAL_ACTION[p.action] ?? p.action}
                       {p.gatedEnvironments ? ` (${p.gatedEnvironments.join(', ')})` : ''}
+                      {p.allowSoleApprover && (
+                        <span className="block font-normal text-muted-foreground">
+                          Sole approver allowed
+                        </span>
+                      )}
+                      <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
+                        {APPROVER[p.approverRole] ?? p.approverRole} · {p.expiresAfterHours} hours ·{' '}
+                        {p.isDefault ? 'Default' : `Version ${p.version}`}
+                      </span>
                     </TableCell>
                     <TableCell>{p.requiredApprovals}</TableCell>
-                    <TableCell>{APPROVER[p.approverRole] ?? p.approverRole}</TableCell>
-                    <TableCell>{p.expiresAfterHours} hours</TableCell>
-                    <TableCell className="text-muted-foreground">
+                    <TableCell className="max-sm:hidden">
+                      {APPROVER[p.approverRole] ?? p.approverRole}
+                    </TableCell>
+                    <TableCell className="max-sm:hidden">{p.expiresAfterHours} hours</TableCell>
+                    <TableCell className="text-muted-foreground max-sm:hidden">
                       {p.isDefault ? 'Default' : `Version ${p.version}`}
                     </TableCell>
                     {manage && (
@@ -669,6 +696,13 @@ export default async function Agents({
                                     },
                                   ]
                                 : []),
+                              {
+                                kind: 'checkbox',
+                                name: 'allowSoleApprover',
+                                label: 'Let the requester approve when no one else can',
+                                help: 'Only while nobody else in the organization holds the approver role, for example when you work alone. Each such decision is marked “sole approver” in the request and the audit trail.',
+                                defaultChecked: p.allowSoleApprover,
+                              },
                             ]}
                           />
                         </FormOverlay>
@@ -691,7 +725,7 @@ export default async function Agents({
           </p>
           <Section
             id="endpoints-h"
-            title="Model endpoints"
+            title="Registered endpoints"
             count={endpoints.items.length}
             action={
               manage && (
@@ -763,9 +797,11 @@ export default async function Agents({
                 <TableHeader>
                   <TableRow>
                     <TableHead className="pl-4">Alias</TableHead>
-                    <TableHead>Base URL</TableHead>
-                    <TableHead>Credential</TableHead>
-                    <TableHead>Price per 1k tokens (prompt / completion)</TableHead>
+                    <TableHead className="max-sm:hidden">Base URL</TableHead>
+                    <TableHead className="max-sm:hidden">Credential</TableHead>
+                    <TableHead className="max-sm:hidden">
+                      Price per 1k tokens (prompt / completion)
+                    </TableHead>
                     {manage && (
                       <TableHead className="pr-4">
                         <span className="sr-only">Actions</span>
@@ -776,16 +812,20 @@ export default async function Agents({
                 <TableBody>
                   {endpoints.items.map((e) => (
                     <TableRow key={e.id}>
-                      <TableCell className="pl-4">
+                      <TableCell className="pl-4 max-sm:whitespace-normal">
                         <Mono>{e.alias}</Mono>
+                        <span className="block text-[13px] whitespace-normal break-all text-muted-foreground sm:hidden">
+                          {e.baseUrl} · {usd(e.pricePer1kPromptMicros)} /{' '}
+                          {usd(e.pricePer1kCompletionMicros)} per 1k tokens
+                        </span>
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="max-sm:hidden">
                         <Mono>{e.baseUrl}</Mono>
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="max-sm:hidden">
                         {e.credentialRef ? <Mono>{e.credentialRef}</Mono> : 'None'}
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="max-sm:hidden">
                         {usd(e.pricePer1kPromptMicros)} / {usd(e.pricePer1kCompletionMicros)}
                       </TableCell>
                       {manage && (

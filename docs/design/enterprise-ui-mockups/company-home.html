@@ -1,0 +1,312 @@
+<!doctype html>
+<!-- MOCKUP — Company home, objective outline + status line (docs/design/company-home-outline.md).
+     Not production code. Sample content is illustrative mockup copy, not product data.
+     Query: ?state=empty|paged  &role=auditor  &theme=dark -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Northwind · Company (mockup)</title>
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="mock.css" />
+    <style>
+      /* Mockup-only layout for this spec; tokens from mock.css only. */
+      html[data-state='paged'] [data-when='empty'],
+      html[data-state='paged'] .statusline[data-when='full'],
+      html:not([data-state='paged']) [data-when='paged'] {
+        display: none !important;
+      }
+      .statusline {
+        margin: 0 0 12px;
+        color: var(--muted-fg);
+      }
+      .statusline strong {
+        color: var(--fg);
+        font-variant-numeric: tabular-nums;
+      }
+      .home {
+        display: grid;
+        gap: 16px;
+        align-items: start;
+      }
+      @media (min-width: 1024px) {
+        .home {
+          grid-template-columns: minmax(0, 1fr) 17rem;
+        }
+      }
+      .group-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 10px;
+        padding: 10px 16px;
+        border-top: 1px solid var(--border);
+        background: var(--muted);
+      }
+      .group-head:first-child {
+        border-top: 0;
+      }
+      .group-head h2 {
+        margin: 0;
+        font-size: var(--fs);
+      }
+      .home a {
+        text-underline-offset: 3px;
+        text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+      }
+      .home a:hover {
+        text-decoration-color: currentColor;
+      }
+      .outline .rows a.what {
+        font-weight: 500;
+      }
+      .group-head .muted {
+        white-space: nowrap;
+      }
+      .outline .rows li {
+        padding-left: 32px;
+      }
+      .outline .rows .what {
+        min-width: 0;
+        flex: 1 1 12rem;
+      }
+      .outline .rows .when {
+        display: inline-flex;
+        gap: 10px;
+        align-items: center;
+        white-space: nowrap;
+      }
+      .outline .rows time {
+        color: var(--muted-fg);
+        font-family: var(--mono);
+        font-size: 0.75rem;
+      }
+      @media (max-width: 639px) {
+        .outline .rows li {
+          padding-left: 16px;
+        }
+        .outline .rows .what,
+        .attn .rows .what {
+          flex-basis: 100%;
+        }
+        .attn .rows .btn {
+          margin-left: auto;
+        }
+      }
+      .pager {
+        display: flex;
+        justify-content: flex-end;
+        padding: 10px 16px;
+        border-top: 1px solid var(--border);
+      }
+      .aside h2 {
+        margin: 0;
+        font-size: var(--h2);
+      }
+      .aside dl {
+        margin: 0;
+        padding: 0 16px 12px;
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+      .aside dd li {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 2px 0;
+      }
+      .aside dt {
+        color: var(--muted-fg);
+        font-size: 0.75rem;
+      }
+      .aside dd {
+        margin: 0;
+      }
+      .aside ul {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+      .linkbtn {
+        background: none;
+        border: 0;
+        padding: 0;
+        color: var(--primary);
+        font: inherit;
+        cursor: pointer;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+      }
+      .outline-top {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 12px 16px;
+        border-bottom: 1px solid var(--border);
+      }
+      .outline-top h2 {
+        flex: 1;
+        margin: 0;
+        font-size: 0.75rem;
+        font-weight: 600;
+        color: var(--muted-fg);
+      }
+    </style>
+    <script src="shell.js"></script>
+  </head>
+  <body>
+    <div class="app">
+      <script>
+        shell(['Northwind', 'Overview'], 'Overview');
+      </script>
+      <main class="page">
+        <div class="page-head">
+          <div class="title">
+            <h1>Northwind</h1>
+            <p class="meta">
+              <span class="badge success"><i data-lucide="check"></i>Active</span>
+              <span class="mono">v1</span>
+              <span class="ro-note"><i data-lucide="eye"></i>Read-only: your role is Auditor</span>
+            </p>
+          </div>
+          <div class="actions" data-write>
+            <button class="btn outline"><i data-lucide="pencil"></i>Edit company</button>
+            <button class="btn" data-when="full"><i data-lucide="plus"></i>New project</button>
+          </div>
+        </div>
+
+        <section class="panel flush attn" aria-labelledby="wait-h" data-write data-when="full">
+          <div class="panel-head"><h2 id="wait-h">Waiting for you (2)</h2></div>
+          <ul class="rows">
+            <li>
+              <span class="what"
+                ><strong>Work review</strong> · Summarise the refund policy for support</span
+              >
+              <span class="muted">waiting 1 day</span>
+              <a class="btn outline sm" href="#">Review</a>
+            </li>
+            <li>
+              <span class="what"><strong>Work review</strong> · Name three invoice statuses</span>
+              <span class="muted">waiting 3 hours</span>
+              <a class="btn outline sm" href="#">Review</a>
+            </li>
+          </ul>
+        </section>
+
+        <p class="statusline" data-when="full">
+          Projects: <strong>1</strong> planned · <strong>3</strong> active ·
+          <strong>1</strong> paused · <strong>0</strong> archived
+        </p>
+        <p class="statusline" data-when="paged">
+          Projects: <strong>12</strong> planned · <strong>81</strong> active ·
+          <strong>7</strong> paused · <strong>0</strong> archived
+          <span>(first 100 shown)</span>
+        </p>
+
+        <div class="home">
+          <section class="panel flush outline" aria-labelledby="out-h">
+            <div class="outline-top">
+              <h2 id="out-h">Projects by objective</h2>
+              <button class="btn outline sm" data-write><i data-lucide="plus"></i>New objective</button>
+            </div>
+
+            <div data-when="full">
+              <div class="group-head">
+                <h2><a href="#">Launch self-serve onboarding</a></h2>
+                <span class="badge">Proposed</span>
+                <span class="muted">Due 2026-12-31 · 2 projects<span data-when="paged"> shown</span></span>
+              </div>
+              <ul class="rows">
+                <li>
+                  <a class="what" href="#">Signup flow</a>
+                  <span class="when"
+                    ><span class="badge success"><i data-lucide="check"></i>Active</span
+                    ><time datetime="2026-11-27T21:58">2 min ago</time></span
+                  >
+                </li>
+                <li>
+                  <a class="what" href="#">Billing rework: migrate legacy invoice templates and renegotiate vendor payment terms</a>
+                  <span class="when"
+                    ><span class="badge warning"><i data-lucide="pause"></i>Paused</span
+                    ><time datetime="2026-11-27T21:00">1 hour ago</time></span
+                  >
+                </li>
+              </ul>
+
+              <div class="group-head">
+                <h2><a href="#">Cut support response time to under 4 hours</a></h2>
+                <span class="badge success"><i data-lucide="check"></i>Active</span>
+                <span class="muted">No target date · 2 projects</span>
+              </div>
+              <ul class="rows">
+                <li>
+                  <a class="what" href="#">Support triage agent</a>
+                  <span class="when"
+                    ><span class="badge success"><i data-lucide="check"></i>Active</span
+                    ><time datetime="2026-11-26T10:00">1 day ago</time></span
+                  >
+                </li>
+                <li>
+                  <a class="what" href="#">Refund policy docs</a>
+                  <span class="when"
+                    ><span class="badge success"><i data-lucide="check"></i>Active</span
+                    ><time datetime="2026-11-24T10:00">3 days ago</time></span
+                  >
+                </li>
+              </ul>
+
+              <div class="group-head">
+                <h2>Not linked to an objective</h2>
+                <span class="muted">1 project<span data-when="paged"> shown</span></span>
+              </div>
+              <ul class="rows">
+                <li>
+                  <a class="what" href="#">Docs site</a>
+                  <span class="when"
+                    ><span class="badge"><i data-lucide="circle-dashed"></i>Planned</span
+                    ><time datetime="2026-11-24T09:00">3 days ago</time></span
+                  >
+                </li>
+              </ul>
+              <div class="pager" data-when="paged">
+                <a class="btn outline sm" href="#">Next page<i data-lucide="chevron-right"></i></a>
+              </div>
+            </div>
+
+            <div class="empty" data-when="empty">
+              <i data-lucide="folder-open"></i>
+              <h3>No projects yet</h3>
+              <p class="muted">A project holds the tasks your AI employees work on.</p>
+              <button class="btn" data-write>
+                <i data-lucide="plus"></i>Create the first project
+              </button>
+            </div>
+          </section>
+
+          <aside class="panel flush aside" aria-labelledby="org-h">
+            <div class="panel-head">
+              <h2 id="org-h">Departments <span class="muted">(2)</span></h2>
+              <button class="btn outline sm" data-write><i data-lucide="plus"></i>New department</button>
+            </div>
+            <ul class="rows">
+              <li><strong class="what">Platform</strong><span class="muted">Alice Alpha</span></li>
+              <li><strong class="what">Support</strong><span class="muted">No manager</span></li>
+            </ul>
+          </aside>
+        </div>
+      </main>
+      <script>
+        document.write('</div>');
+      </script>
+    </div>
+
+    <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+    <script>
+      finish();
+    </script>
+  </body>
+</html>

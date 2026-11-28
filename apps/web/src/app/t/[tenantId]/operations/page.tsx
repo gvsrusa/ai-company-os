@@ -1,4 +1,4 @@
-import { AuditEventPage, OperationsSummary } from '@aicos/contracts';
+import { ApprovalList, AuditEventPage, OperationsSummary } from '@aicos/contracts';
 import { Peek } from '@/components/peek';
 import { Activity } from 'lucide-react';
 import Link from 'next/link';
@@ -13,7 +13,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { api } from '@/server/api';
-import { loadTenant, must } from '@/server/data';
+import { personLabel } from '@/components/person';
+import { loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
@@ -22,6 +23,8 @@ export const metadata: Metadata = { title: 'Operations' };
 export const dynamic = 'force-dynamic';
 
 const label = (s: string) => cap(s.replace(/_/g, ' '));
+/** "approval_request.approved" → "Approval request approved". */
+const actionLabel = (s: string) => label(s.replace(/[._]/g, ' '));
 const n = (v: number) => v.toLocaleString('en-US');
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const;
 const SUBJECT: Record<string, string> = {
@@ -53,12 +56,9 @@ export default async function Operations({
   const t = { tenantId };
   const tenant = await loadTenant(tenantId);
   const canAudit = tenant.role !== 'member';
-  const [ops, audit] = await Promise.all([
-    tab !== 'audit'
-      ? api(OperationsSummary, `/v1/tenants/${encodeURIComponent(tenantId)}/operations`, t).then(
-          must,
-        )
-      : null,
+  const [ops, audit, approvals, people] = await Promise.all([
+    // Read on every tab so the page head (window, last update) stays put when switching tabs.
+    api(OperationsSummary, `/v1/tenants/${encodeURIComponent(tenantId)}/operations`, t).then(must),
     canAudit && tab === 'audit'
       ? api(
           AuditEventPage,
@@ -66,10 +66,18 @@ export default async function Operations({
           t,
         ).then(must)
       : Promise.resolve(null),
+    tab === 'health'
+      ? api(ApprovalList, `/v1/tenants/${encodeURIComponent(tenantId)}/approvals`, t).then(must)
+      : null,
+    canAudit && tab === 'audit' ? loadPeople(tenantId) : null,
   ]);
+  const forYou = approvals?.items.filter((a) => a.canDecide).length ?? 0;
   const states = Object.entries(ops?.runsByState ?? {});
   const here = `/t/${tenantId}/operations`;
   const num = 'text-right tabular-nums';
+  // Below 640px the last severity (info) moves under the table so the rest fit without scrolling.
+  const sev = (i: number) =>
+    `${num} max-sm:px-1 ${i === SEVERITIES.length - 1 ? 'pr-4 max-sm:hidden' : i === SEVERITIES.length - 2 ? 'max-sm:pr-3' : ''}`;
   return (
     <>
       <nav aria-label="Breadcrumb" className="crumbs">
@@ -98,7 +106,7 @@ export default async function Operations({
       />
 
       {ops && tab === 'health' && (
-        <div className="grid gap-5 md:grid-cols-2">
+        <div className="grid items-start gap-5 md:grid-cols-2">
           <Section id="runs-h" title="Agent runs">
             {states.length === 0 ? (
               <p className="m-0 px-4 py-5 text-muted-foreground">No runs in this period.</p>
@@ -123,7 +131,7 @@ export default async function Operations({
                       </Link>
                       {f.endedAt && (
                         <span className="text-muted-foreground">
-                          <Mono>{when(f.endedAt)}</Mono>
+                          <span className="tabular-nums">{when(f.endedAt)}</span>
                         </span>
                       )}
                       <Peek
@@ -145,7 +153,9 @@ export default async function Operations({
               <dt>Oldest open pull request observation</dt>
               <dd>
                 {ops.integrations.openPullRequestsOldestObservation ? (
-                  <Mono>{when(ops.integrations.openPullRequestsOldestObservation)}</Mono>
+                  <span className="tabular-nums">
+                    {when(ops.integrations.openPullRequestsOldestObservation)}
+                  </span>
                 ) : (
                   'No open pull requests'
                 )}
@@ -172,12 +182,9 @@ export default async function Operations({
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="pl-4">Open</TableHead>
+                    <TableHead className="pl-4 max-sm:pl-3 max-sm:pr-1">Open</TableHead>
                     {SEVERITIES.map((s, i) => (
-                      <TableHead
-                        key={s}
-                        className={`${num}${i === SEVERITIES.length - 1 ? ' pr-4' : ''}`}
-                      >
+                      <TableHead key={s} className={sev(i)}>
                         {label(s)}
                       </TableHead>
                     ))}
@@ -185,33 +192,37 @@ export default async function Operations({
                 </TableHeader>
                 <TableBody>
                   <TableRow>
-                    <TableHead scope="row" className="pl-4 font-semibold text-foreground">
+                    <TableHead
+                      scope="row"
+                      className="pl-4 max-sm:pl-3 max-sm:pr-1 font-semibold text-foreground"
+                    >
                       Incidents
                     </TableHead>
                     {SEVERITIES.map((s, i) => (
-                      <TableCell
-                        key={s}
-                        className={`${num}${i === SEVERITIES.length - 1 ? ' pr-4' : ''}`}
-                      >
+                      <TableCell key={s} className={sev(i)}>
                         {n(ops.reliability.openIncidentsBySeverity[s] ?? 0)}
                       </TableCell>
                     ))}
                   </TableRow>
                   <TableRow>
-                    <TableHead scope="row" className="pl-4 font-semibold text-foreground">
+                    <TableHead
+                      scope="row"
+                      className="pl-4 max-sm:pl-3 max-sm:pr-1 font-semibold text-foreground"
+                    >
                       Vulnerabilities
                     </TableHead>
                     {SEVERITIES.map((s, i) => (
-                      <TableCell
-                        key={s}
-                        className={`${num}${i === SEVERITIES.length - 1 ? ' pr-4' : ''}`}
-                      >
+                      <TableCell key={s} className={sev(i)}>
                         {n(ops.reliability.openVulnerabilitiesBySeverity[s] ?? 0)}
                       </TableCell>
                     ))}
                   </TableRow>
                 </TableBody>
               </Table>
+              <p className="m-0 border-t px-4 py-2 text-[13px] text-muted-foreground tabular-nums sm:hidden">
+                Info: {n(ops.reliability.openIncidentsBySeverity.info ?? 0)} incidents,{' '}
+                {n(ops.reliability.openVulnerabilitiesBySeverity.info ?? 0)} vulnerabilities
+              </p>
             </div>
             <dl className="kv px-4 py-3">
               <dt>Mean time to restore</dt>
@@ -242,7 +253,7 @@ export default async function Operations({
                   {ops.reliability.overdueAttestations.map((o) => (
                     <li key={`${o.companyId}-${o.subject}`} className="px-4 py-2">
                       <Link
-                        className="font-semibold"
+                        className="font-medium text-foreground no-underline hover:underline focus-visible:underline"
                         href={`/t/${tenantId}/c/${o.companyId}/incidents?tab=attestations`}
                       >
                         {o.companyName}
@@ -257,7 +268,9 @@ export default async function Operations({
           </Section>
           <Section id="pending-h" title="Pending approvals" className="md:col-span-2">
             <p className="m-0 px-4 py-3">
-              <Link href={`/t/${tenantId}/approvals`}>{n(ops.pendingApprovals)} waiting</Link>
+              <Link href={`/t/${tenantId}/approvals`}>
+                {n(ops.pendingApprovals)} pending · {n(forYou)} waiting for you
+              </Link>
             </p>
           </Section>
         </div>
@@ -276,10 +289,10 @@ export default async function Operations({
                 <TableRow>
                   <TableHead className="pl-4">Project</TableHead>
                   <TableHead className={num}>Runs</TableHead>
-                  <TableHead className={num}>Steps</TableHead>
-                  <TableHead className={num}>Tool calls</TableHead>
-                  <TableHead className={num}>Prompt tokens</TableHead>
-                  <TableHead className={num}>Completion tokens</TableHead>
+                  <TableHead className={`${num} max-sm:hidden`}>Steps</TableHead>
+                  <TableHead className={`${num} max-sm:hidden`}>Tool calls</TableHead>
+                  <TableHead className={`${num} max-sm:hidden`}>Prompt tokens</TableHead>
+                  <TableHead className={`${num} max-sm:hidden`}>Completion tokens</TableHead>
                   <TableHead className={`${num} pr-4`}>Model cost</TableHead>
                 </TableRow>
               </TableHeader>
@@ -288,12 +301,18 @@ export default async function Operations({
                   <TableRow key={u.projectId}>
                     <TableCell className="pl-4 font-semibold">
                       <Link href={`/t/${tenantId}/p/${u.projectId}`}>{u.projectName}</Link>
+                      <span className="block text-[13px] font-normal whitespace-normal text-muted-foreground tabular-nums sm:hidden">
+                        {n(u.steps)} steps · {n(u.toolCalls)} tool calls · {n(u.promptTokens)}{' '}
+                        prompt + {n(u.completionTokens)} completion tokens
+                      </span>
                     </TableCell>
                     <TableCell className={num}>{n(u.runs)}</TableCell>
-                    <TableCell className={num}>{n(u.steps)}</TableCell>
-                    <TableCell className={num}>{n(u.toolCalls)}</TableCell>
-                    <TableCell className={num}>{n(u.promptTokens)}</TableCell>
-                    <TableCell className={num}>{n(u.completionTokens)}</TableCell>
+                    <TableCell className={`${num} max-sm:hidden`}>{n(u.steps)}</TableCell>
+                    <TableCell className={`${num} max-sm:hidden`}>{n(u.toolCalls)}</TableCell>
+                    <TableCell className={`${num} max-sm:hidden`}>{n(u.promptTokens)}</TableCell>
+                    <TableCell className={`${num} max-sm:hidden`}>
+                      {n(u.completionTokens)}
+                    </TableCell>
                     <TableCell className={`${num} pr-4`}>{usd(u.costMicros)}</TableCell>
                   </TableRow>
                 ))}
@@ -304,7 +323,7 @@ export default async function Operations({
       )}
 
       {tab === 'audit' && (
-        <Section id="audit-h" title="Audit trail">
+        <Section id="audit-h" title="Latest events">
           {!audit ? (
             <p className="m-0 px-4 py-5 text-muted-foreground">
               Your role (member) cannot read the audit trail. Owners, admins and auditors can.
@@ -317,28 +336,48 @@ export default async function Operations({
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="pl-4">When</TableHead>
-                      <TableHead>Action</TableHead>
-                      <TableHead>Resource</TableHead>
-                      <TableHead>Actor</TableHead>
-                      <TableHead className="pr-4">Correlation</TableHead>
+                      <TableHead className="pl-4 max-sm:hidden">When</TableHead>
+                      <TableHead className="max-sm:pl-4">Action</TableHead>
+                      <TableHead className="max-sm:hidden">Resource</TableHead>
+                      <TableHead className="max-sm:hidden">Actor</TableHead>
+                      <TableHead className="pr-4 max-sm:hidden">Correlation</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {audit.items.map((e) => (
                       <TableRow key={e.id}>
-                        <TableCell className="pl-4">
-                          <Mono>{when(e.createdAt)}</Mono>
+                        <TableCell className="pl-4 max-sm:hidden">
+                          <span className="tabular-nums">{when(e.createdAt)}</span>
                         </TableCell>
-                        <TableCell>
-                          <Mono>{e.action}</Mono>
+                        <TableCell
+                          title={e.action}
+                          className="max-sm:pl-4 max-sm:whitespace-normal"
+                        >
+                          {actionLabel(e.action)}
+                          <span className="block text-[13px] whitespace-normal text-muted-foreground sm:hidden">
+                            {e.actorType === 'human' && people
+                              ? cap(personLabel(e.actorId, people))
+                              : e.actorType === 'agent'
+                                ? 'AI employee'
+                                : 'Service'}{' '}
+                            · {label(e.resourceType)} · {when(e.createdAt)}
+                          </span>
                         </TableCell>
-                        <TableCell>{label(e.resourceType)}</TableCell>
-                        <TableCell>
-                          {label(e.actorType)} <Mono>{e.actorId.slice(0, 8)}</Mono>
+                        <TableCell className="max-sm:hidden">{label(e.resourceType)}</TableCell>
+                        <TableCell className="max-sm:hidden">
+                          {e.actorType === 'human' && people ? (
+                            cap(personLabel(e.actorId, people))
+                          ) : (
+                            <>
+                              {e.actorType === 'agent' ? 'AI employee' : 'Service'}{' '}
+                              <Mono>{e.actorId.slice(0, 8)}</Mono>
+                            </>
+                          )}
                         </TableCell>
-                        <TableCell className="pr-4">
-                          <Mono>{e.correlationId}</Mono>
+                        <TableCell className="pr-4 max-sm:hidden">
+                          <span title={e.correlationId}>
+                            <Mono>{e.correlationId.slice(0, 8)}</Mono>
+                          </span>
                         </TableCell>
                       </TableRow>
                     ))}

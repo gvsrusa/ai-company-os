@@ -1,5 +1,6 @@
 import Link from 'next/link';
-import { AgentRun, RunEventList } from '@aicos/contracts';
+import { runFailureText } from '@/components/messages';
+import { AgentRun, Company, ObjectiveDetail, Project, RunEventList } from '@aicos/contracts';
 import { TriangleAlert } from 'lucide-react';
 import { usd, when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
@@ -13,6 +14,7 @@ import {
 } from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
 import { LiveRefresh } from '@/components/live-refresh';
+import { RailPlace } from '@/components/rail';
 import { cancelRunAction } from '@/app/runtime-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
@@ -90,23 +92,25 @@ function detail(type: string, p: Record<string, unknown>): string {
   }
 }
 
+/** A limit meter whose empty track (muted, bordered) reads apart from its fill (primary). */
+const METER =
+  'h-2 w-full appearance-none overflow-hidden rounded-full border border-border bg-muted [&::-moz-progress-bar]:bg-primary [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary';
+
 const BUDGET =
-  'grid grid-cols-[7rem_1fr] items-center gap-x-3 gap-y-0.5 sm:grid-cols-[7rem_1fr_auto]';
+  'grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-x-3 gap-y-0.5 sm:grid-cols-[7rem_minmax(0,1fr)_7.5rem]';
 
 function Budget({ name, used, limit }: { name: string; used: number; limit: number }) {
   return (
     <div className={BUDGET}>
       <span>{name}</span>
       <progress
-        className="h-2 w-full accent-primary"
+        className={METER}
         max={limit}
         value={Math.min(used, limit)}
         aria-label={`${name}: ${used} of ${limit}`}
       />
-      <span className="text-muted-foreground max-sm:col-start-2">
-        <Mono>
-          {used.toLocaleString('en')} / {limit.toLocaleString('en')}
-        </Mono>
+      <span className="text-right text-muted-foreground tabular-nums max-sm:col-start-2">
+        {used.toLocaleString('en')} / {limit.toLocaleString('en')}
       </span>
     </div>
   );
@@ -133,12 +137,50 @@ export default async function RunInspector({
     api(AgentRun, `/v1/agent-runs/${encodeURIComponent(runId)}`, t).then(must),
     api(RunEventList, `/v1/agent-runs/${encodeURIComponent(runId)}/events`, t).then(must),
   ]);
+  // Breadcrumb trail: company › objective (when linked) › project › task › run.
+  const project = await api(Project, `/v1/projects/${encodeURIComponent(run.projectId)}`, t);
+  const [company, objective] = project.ok
+    ? await Promise.all([
+        api(Company, `/v1/companies/${encodeURIComponent(project.data.companyId)}`, t),
+        project.data.objectiveId
+          ? api(
+              ObjectiveDetail,
+              `/v1/objectives/${encodeURIComponent(project.data.objectiveId)}`,
+              t,
+            )
+          : null,
+      ])
+    : [null, null];
   const live = run.state === 'queued' || run.state === 'running';
   const write = canCreateProjects(tenant.role);
   return (
     <>
       <LiveRefresh active={live} />
+      {company?.ok && (
+        <RailPlace
+          companyId={company.data.id}
+          label={project.ok ? project.data.name : run.taskTitle}
+        />
+      )}
       <nav aria-label="Breadcrumb" className="crumbs">
+        {company?.ok && (
+          <>
+            <Link href={`/t/${tenantId}/c/${company.data.id}`}>{company.data.name}</Link> ›{' '}
+          </>
+        )}
+        {objective?.ok && (
+          <>
+            <Link href={`/t/${tenantId}/o/${objective.data.objective.id}`}>
+              {objective.data.objective.title}
+            </Link>{' '}
+            ›{' '}
+          </>
+        )}
+        {project.ok && (
+          <>
+            <Link href={`/t/${tenantId}/p/${project.data.id}`}>{project.data.name}</Link> ›{' '}
+          </>
+        )}
         <Link href={`/t/${tenantId}/task/${run.taskId}`}>{run.taskTitle}</Link> ›{' '}
         <span>Run by {run.agentName}</span>
       </nav>
@@ -153,10 +195,10 @@ export default async function RunInspector({
                 : live
                   ? 'In progress; this page updates by itself. '
                   : ''}
-              Queued <Mono>{when(run.createdAt)}</Mono>
+              Queued <span className="tabular-nums">{when(run.createdAt)}</span>
               {run.endedAt && (
                 <>
-                  , ended <Mono>{when(run.endedAt)}</Mono>
+                  , ended <span className="tabular-nums">{when(run.endedAt)}</span>
                 </>
               )}
               .
@@ -191,7 +233,49 @@ export default async function RunInspector({
         <p className="notice ok">Cancellation requested {when(run.cancelRequestedAt)}.</p>
       )}
 
-      <div className="grid gap-5 md:grid-cols-2">
+      {/* Why it stopped (or what it wrote) comes first: it is what the reader came for. */}
+      <div className="mb-5">
+        {(run.output || run.failureReason) && (
+          <Section
+            id="output-h"
+            title={run.output ? 'Agent output (unverified)' : 'Why it stopped'}
+          >
+            {run.output && (
+              <p className="m-0 border-b px-4 py-2 text-muted-foreground">
+                Written by the agent. It has no authority until a person reviews the task and
+                accepts it.
+              </p>
+            )}
+            {run.output ? (
+              <p className="m-0 px-4 py-3 whitespace-pre-wrap">{run.output}</p>
+            ) : (
+              <div className="grid gap-2 px-4 py-3">
+                <p className="m-0">
+                  {runFailureText(run.failureReason ?? '')}{' '}
+                  {/model endpoint/.test(run.failureReason ?? '') && company?.ok && (
+                    <Link href={`/t/${tenantId}/c/${company.data.id}/agents`}>
+                      Check the model endpoints on AI employees
+                    </Link>
+                  )}
+                </p>
+                <p className="m-0">
+                  <Link href={`/t/${tenantId}/task/${run.taskId}`}>Back to the task</Link> to retry
+                  it.
+                </p>
+                <details>
+                  <summary className="cursor-pointer text-muted-foreground">
+                    Technical details
+                  </summary>
+                  <pre className="m-0 mt-1.5 text-xs whitespace-pre-wrap break-all">
+                    {run.failureReason}
+                  </pre>
+                </details>
+              </div>
+            )}
+          </Section>
+        )}
+      </div>
+      <div className="grid items-start gap-5 md:grid-cols-2">
         <Section id="config-h" title="Configuration">
           <dl className="kv px-4 py-3">
             <dt>Model</dt>
@@ -258,15 +342,13 @@ export default async function RunInspector({
               <div className={BUDGET}>
                 <span>Cost</span>
                 <progress
-                  className="h-2 w-full accent-primary"
+                  className={METER}
                   max={Math.max(run.limits.maxCostMicros, 1)}
                   value={Math.min(run.usage.costMicros, run.limits.maxCostMicros)}
                   aria-label={`Cost: ${usd(run.usage.costMicros)} of ${usd(run.limits.maxCostMicros)}`}
                 />
-                <span className="text-muted-foreground max-sm:col-start-2">
-                  <Mono>
-                    {usd(run.usage.costMicros)} / {usd(run.limits.maxCostMicros)}
-                  </Mono>
+                <span className="text-right text-muted-foreground tabular-nums max-sm:col-start-2">
+                  {usd(run.usage.costMicros)} / {usd(run.limits.maxCostMicros)}
                 </span>
               </div>
             )}
@@ -276,34 +358,18 @@ export default async function RunInspector({
           </div>
         </Section>
 
-        {(run.output || run.failureReason) && (
-          <Section
-            id="output-h"
-            title={run.output ? 'Agent output (unverified)' : 'Why it stopped'}
-            className="md:col-span-2"
-          >
-            {run.output && (
-              <p className="m-0 border-b px-4 py-2 text-muted-foreground">
-                Written by the agent. It has no authority until a person reviews the task and
-                accepts it.
-              </p>
-            )}
-            <p className="m-0 px-4 py-3 whitespace-pre-wrap">{run.output ?? run.failureReason}</p>
-          </Section>
-        )}
-
         <Section id="events-h" title="What happened" className="md:col-span-2">
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="pl-4">#</TableHead>
-                <TableHead>Time (UTC)</TableHead>
-                <TableHead>Event</TableHead>
-                <TableHead className="pr-4">Detail</TableHead>
+                <TableHead className="pl-4 max-sm:hidden">#</TableHead>
+                <TableHead className="max-sm:hidden">Time (UTC)</TableHead>
+                <TableHead className="max-sm:px-4">Event</TableHead>
+                <TableHead className="pr-4 max-sm:hidden">Detail</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {ev.items.map((e) => {
+              {ev.items.map((e, i) => {
                 const alert =
                   e.type === 'TOOL_REJECTED' ||
                   e.type === 'MODEL_FALLBACK' ||
@@ -311,13 +377,13 @@ export default async function RunInspector({
                   e.type === 'BUDGET_EXHAUSTED';
                 return (
                   <TableRow key={e.seq}>
-                    <TableCell className="pl-4">
-                      <Mono>{e.seq}</Mono>
+                    <TableCell className="pl-4 max-sm:hidden" title={`Event sequence ${e.seq}`}>
+                      <Mono>{i + 1}</Mono>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="max-sm:hidden">
                       <Mono>{new Date(e.createdAt).toISOString().slice(11, 19)}</Mono>
                     </TableCell>
-                    <TableCell className="font-semibold">
+                    <TableCell className="font-semibold max-sm:px-4 max-sm:whitespace-normal">
                       {alert ? (
                         <span className="inline-flex items-center gap-1.5 text-destructive">
                           <TriangleAlert aria-hidden="true" className="size-4" />
@@ -326,8 +392,15 @@ export default async function RunInspector({
                       ) : (
                         (EVENT_TEXT[e.type] ?? e.type)
                       )}
+                      <span className="block text-[13px] font-normal break-words whitespace-normal text-muted-foreground sm:hidden">
+                        <span className="tabular-nums">
+                          {new Date(e.createdAt).toISOString().slice(11, 19)} UTC
+                        </span>
+                        {detail(e.type, e.payload) ? ` · ` : ''}
+                        {detail(e.type, e.payload)}
+                      </span>
                     </TableCell>
-                    <TableCell className="min-w-60 pr-4 break-words whitespace-normal">
+                    <TableCell className="min-w-60 max-sm:hidden pr-4 break-words whitespace-normal">
                       {detail(e.type, e.payload)}
                     </TableCell>
                   </TableRow>

@@ -78,6 +78,8 @@ interface PolicyView {
   updatedAt: Date | null;
   /** deployment.promote only. */
   gatedEnvironments?: string[];
+  /** ADR-0050: the requester may decide while no one else holds the approver role. */
+  allowSoleApprover: boolean;
 }
 
 /**
@@ -160,10 +162,18 @@ export class ApprovalsService {
         version: row.version,
         isDefault: false,
         updatedAt: row.updated_at,
+        allowSoleApprover: row.allow_sole_approver,
         ...gated,
       };
     const d = this.def(action).defaultPolicy;
-    return { ...d, version: DEFAULT_POLICY_VERSION, isDefault: true, updatedAt: null, ...gated };
+    return {
+      ...d,
+      version: DEFAULT_POLICY_VERSION,
+      isDefault: true,
+      updatedAt: null,
+      allowSoleApprover: false,
+      ...gated,
+    };
   }
 
   private toPolicy(action: string, p: PolicyView): In<typeof ApprovalPolicy> {
@@ -175,6 +185,7 @@ export class ApprovalsService {
       version: p.version,
       isDefault: p.isDefault,
       updatedAt: p.updatedAt ? iso(p.updatedAt) : null,
+      allowSoleApprover: p.allowSoleApprover,
       ...(p.gatedEnvironments
         ? { gatedEnvironments: p.gatedEnvironments as ('development' | 'staging' | 'production')[] }
         : {}),
@@ -219,6 +230,7 @@ export class ApprovalsService {
         // Omitted for deployment.promote: production only (the default).
         gated_environments:
           action === 'deployment.promote' ? (input.gatedEnvironments ?? null) : null,
+        allow_sole_approver: input.allowSoleApprover ?? false,
         updated_by: ctx.scope.userId,
         updated_at: new Date(),
       };
@@ -279,6 +291,16 @@ export class ApprovalsService {
     );
     const now = Date.now();
     const me = ctx.scope.userId;
+    // ADR-0050: which of the caller's own pending requests they may decide as the sole approver.
+    const sole = new Set<string>();
+    for (const r of rows) {
+      const own =
+        (r.requested_by_type === 'human' && r.requested_by_id === me) ||
+        (r.run_id !== null && initiators.get(r.run_id) === me);
+      if (!own || r.status !== 'pending' || !roleMeets(ctx.role, r.approver_role)) continue;
+      const policy = await this.policyFor(trx, r.company_id, r.action);
+      if (policy.allowSoleApprover && (await this.otherApprovers(trx, r, me)) === 0) sole.add(r.id);
+    }
     return rows.map((r): In<typeof ApprovalRequest> => {
       const mine = decisions.filter((d) => d.request_id === r.id);
       const counting = mine.filter((d) => d.policy_version === r.policy_version);
@@ -311,6 +333,7 @@ export class ApprovalsService {
           actorId: d.actor_id,
           decision: d.decision,
           reason: d.reason,
+          soleApprover: d.sole_approver,
           policyVersion: d.policy_version,
           createdAt: iso(d.created_at),
         })),
@@ -327,9 +350,9 @@ export class ApprovalsService {
           r.status === 'pending' &&
           live &&
           roleMeets(ctx.role, r.approver_role) &&
-          !requester &&
-          !starter &&
+          ((!requester && !starter) || sole.has(r.id)) &&
           !counting.some((d) => d.actor_id === me),
+        decideAsSoleApprover: sole.has(r.id),
         canExecute:
           r.status === 'approved' && live && (roleMeets(ctx.role, r.approver_role) || requester),
         version: r.version,
@@ -598,6 +621,24 @@ export class ApprovalsService {
     return rows.map((x) => x.actor_id);
   }
 
+  /**
+   * Active members other than `me` who hold the request's approver role. The sole-approver
+   * exception (ADR-0050) applies only while this is zero; the database trigger re-checks it.
+   */
+  private async otherApprovers(trx: Trx, r: Row, me: string): Promise<number> {
+    const roles = (['owner', 'admin', 'member'] as const).filter((x) =>
+      roleMeets(x, r.approver_role),
+    );
+    const row = await trx
+      .selectFrom('memberships')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('state', '=', 'active')
+      .where('role', 'in', roles)
+      .where('user_id', '<>', me)
+      .executeTakeFirstOrThrow();
+    return Number(row.n);
+  }
+
   private async approvals(trx: Trx, r: Row) {
     return (await this.approvers(trx, r)).length;
   }
@@ -626,9 +667,16 @@ export class ApprovalsService {
       const policy = await this.policyFor(trx, r.company_id, r.action);
       if (this.drifted(r, policy)) r = await this.rebaseline(trx, ctx, r, policy);
       const me = ctx.scope.userId;
-      if (r.requested_by_type === 'human' && r.requested_by_id === me)
+      const requester = r.requested_by_type === 'human' && r.requested_by_id === me;
+      const starter = !requester && (await this.runStarter(trx, r)) === me;
+      // ADR-0050: a self-decision only when the policy allows it and nobody else could decide.
+      const sole =
+        (requester || starter) &&
+        policy.allowSoleApprover &&
+        (await this.otherApprovers(trx, r, me)) === 0;
+      if (requester && !sole)
         throw new DomainError('forbidden', 'You raised this request; someone else must decide it.');
-      if ((await this.runStarter(trx, r)) === me)
+      if (starter && !sole)
         throw new DomainError(
           'forbidden',
           'You started the run that asked for this; someone else must decide it.',
@@ -656,6 +704,7 @@ export class ApprovalsService {
           decision: decision === 'approve' ? 'approved' : 'rejected',
           reason,
           policy_version: r.policy_version,
+          sole_approver: sole,
         })
         .execute();
       const count = decision === 'approve' ? await this.approvals(trx, r) : 0;
@@ -680,6 +729,7 @@ export class ApprovalsService {
           required: r.required_approvals,
           policyVersion: r.policy_version,
           reason,
+          soleApprover: sole,
         },
         decision === 'approve' ? 'ApprovalGranted' : 'ApprovalRejected',
       );

@@ -1,6 +1,7 @@
 'use client';
 
 import { type ReactNode, useActionState, useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { toast } from 'sonner';
 import type { FormState } from '@/server/forms';
 import {
@@ -34,6 +35,7 @@ export type FieldSpec =
       name: string;
       label: string;
       help?: string;
+      required?: boolean;
       maxLength?: number;
       code?: boolean;
       defaultValue?: string;
@@ -70,6 +72,8 @@ export function ActionForm({
   confirmSubmit,
   confirm,
   destructive,
+  secondary,
+  compact,
   cancelLabel,
 }: {
   id: string;
@@ -82,6 +86,11 @@ export function ActionForm({
   confirmSubmit?: string;
   /** Always ask before submitting: an irreversible action with no server-side question. */
   confirm?: { title: string; description: string; action: ReactNode };
+  /** Style the submit button as a secondary (outline) action, for a form that is not the
+   *  page's main task. */
+  secondary?: boolean;
+  /** Small submit button, for an action inside a table row or list item. */
+  compact?: boolean;
   /** Style the submit button as destructive. */
   destructive?: boolean;
   /** Inside a dialog or drawer: the Cancel button's label, or false for none. */
@@ -162,7 +171,12 @@ export function ActionForm({
       }}
     >
       <FormError message={state.error} />
-      <div role="status" aria-live="polite">
+      {state.error && state.fix && (
+        <p className="m-0">
+          <Link href={state.fix.href}>{state.fix.label}</Link>
+        </p>
+      )}
+      <div role="status" aria-live="polite" className="empty:absolute">
         {state.done && (!close || state.once) ? <p className="notice ok">{state.done}</p> : null}
       </div>
       {ask && (
@@ -218,6 +232,7 @@ export function ActionForm({
           <span className="help" id={`${id}-once-help`}>
             {state.once.help}
           </span>
+          <CopyValue value={state.once.value} label={state.once.label} />
         </div>
       )}
       {state.current && (
@@ -270,6 +285,7 @@ export function ActionForm({
                     label={f.label}
                     help={f.help}
                     maxLength={f.maxLength}
+                    required={f.required}
                     multiline
                     defaultValue={v[f.name] ?? f.defaultValue}
                     error={err}
@@ -403,10 +419,45 @@ export function ActionForm({
           </Button>
         </div>
       ) : (
-        <Submit pending={pending} destructive={destructive} cancelLabel={cancelLabel}>
+        <Submit
+          pending={pending}
+          destructive={destructive}
+          secondary={secondary}
+          compact={compact}
+          cancelLabel={cancelLabel}
+        >
           {submit}
         </Submit>
       )}
     </form>
+  );
+}
+
+/** Copies a one-time value; the result is announced politely next to the button. */
+function CopyValue({ value, label }: { value: string; label: string }) {
+  const [copied, setCopied] = useState<'yes' | 'no' | null>(null);
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          navigator.clipboard.writeText(value).then(
+            () => setCopied('yes'),
+            () => setCopied('no'),
+          );
+        }}
+      >
+        Copy <span className="sr-only">{label.toLowerCase()}</span>
+      </Button>
+      <span role="status" aria-live="polite" className="text-muted-foreground">
+        {copied === 'yes'
+          ? 'Copied'
+          : copied === 'no'
+            ? 'Could not copy. Select the field and copy it yourself.'
+            : ''}
+      </span>
+    </div>
   );
 }

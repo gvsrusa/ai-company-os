@@ -9,6 +9,11 @@ export const ERROR_CODES = {
   unauthenticated: 401,
   forbidden: 403,
   not_found: 404,
+  /** A gated action has no approved request yet (ADR-0033). Listed before conflict so that a
+   * generic 409 still maps to conflict. */
+  approval_required: 409,
+  /** The action needs an integration connection that is missing or not active. */
+  integration_not_connected: 409,
   conflict: 409,
   precondition_failed: 412,
   payload_too_large: 413,

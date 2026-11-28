@@ -70,7 +70,7 @@ export default async function SignalPage({
   const closable = !(s.kind === 'incident' && verified.length === 0);
   return (
     <>
-      <RailPlace companyId={s.companyId} label="Incidents" />
+      <RailPlace companyId={s.companyId} label="Incidents" section="incidents" />
       <nav aria-label="Breadcrumb" className="crumbs">
         <Link href={companyHref}>{company.ok ? company.data.name : 'Company'}</Link> ›{' '}
         <Link href={`${companyHref}/incidents`}>Incidents</Link> › <span>{title}</span>
@@ -125,32 +125,36 @@ export default async function SignalPage({
       )}
 
       {write && open && !s.applicationId && (
-        <section
-          aria-labelledby="triage-h"
-          className="mb-5 grid gap-3 rounded-xl border border-l-[3px] border-l-warning p-4"
-        >
+        <section aria-labelledby="triage-h" className="mb-5 grid gap-3 rounded-lg border p-4">
           <h2 id="triage-h" className="m-0 text-sm font-semibold">
             Triage
           </h2>
-          <div className="max-w-xl">
-            <ActionForm
-              id="triage"
-              action={triageSignalAction.bind(null, tenantId, s.id, s.version)}
-              submit="Assign application"
-              pending="Assigning…"
-              fields={[
-                {
-                  kind: 'select',
-                  name: 'applicationId',
-                  label: 'Application',
-                  options: owners.map((o) => ({
-                    value: o.applicationId,
-                    label: o.applicationName,
-                  })),
-                },
-              ]}
-            />
-          </div>
+          {owners.length === 0 ? (
+            <p className="m-0 text-muted-foreground">
+              No applications are registered in this company.{' '}
+              <Link href={`${companyHref}/portfolio`}>Register one in Portfolio</Link>.
+            </p>
+          ) : (
+            <div className="max-w-xl">
+              <ActionForm
+                id="triage"
+                action={triageSignalAction.bind(null, tenantId, s.id, s.version)}
+                submit="Assign application"
+                pending="Assigning…"
+                fields={[
+                  {
+                    kind: 'select',
+                    name: 'applicationId',
+                    label: 'Application',
+                    options: owners.map((o) => ({
+                      value: o.applicationId,
+                      label: o.applicationName,
+                    })),
+                  },
+                ]}
+              />
+            </div>
+          )}
         </section>
       )}
 
@@ -159,7 +163,17 @@ export default async function SignalPage({
           <dl className="kv px-4 py-3">
             <dt>Severity</dt>
             <dd>
-              <span className={`tag tag-${s.severity}`}>{s.severity}</span>
+              {/* Severity borrows the status tones: critical/high read as bad, medium as caution. */}
+              <StatusBadge
+                status={
+                  s.severity === 'critical' || s.severity === 'high'
+                    ? 'failed'
+                    : s.severity === 'medium'
+                      ? 'pending'
+                      : s.severity
+                }
+                text={label(s.severity)}
+              />
             </dd>
             <dt>Status</dt>
             <dd>

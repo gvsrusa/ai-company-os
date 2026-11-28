@@ -8,6 +8,13 @@
 /** Marker for "nothing entered"; fields replace it with "Enter a <label>." */
 export const REQUIRED_MESSAGE = 'This field is required.';
 
+/** An empty list: right for checkboxes; a textarea (one item per line) says so instead. */
+export const AT_LEAST_ONE = 'Choose or add at least one.';
+
+/** A list-field message as it reads under a textarea, where each line is one item. */
+export const textareaMessage = (message: string) =>
+  message === AT_LEAST_ONE ? 'Add at least one line.' : message;
+
 const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^Too small: expected string to have >=1 characters?$/, () => REQUIRED_MESSAGE],
   [/^Invalid input: expected \w+, received undefined$/, () => REQUIRED_MESSAGE],
@@ -26,8 +33,16 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
     /^must be 3-63 chars: lowercase letters, digits, hyphen; not starting with hyphen$/,
     () => 'Use 3 to 63 lowercase letters, numbers or hyphens, not starting with a hyphen.',
   ],
-  [/^Too small: expected array to have >=1 items?$/, () => 'Choose or add at least one.'],
+  [/^Too small: expected array to have >=1 items?$/, () => AT_LEAST_ONE],
   [/^Too small: expected array to have >=(\d+) items?$/, (m) => `Choose or add at least ${m[1]}.`],
+  [
+    /^must be an http\(s\) URL without credentials, query or fragment$/,
+    () => 'Enter an https address without a username, password, query or #fragment.',
+  ],
+  [
+    /^must be https:\/\/github\.com\/<owner>\/<repository> or file:\/\/\/<path>$/,
+    () => 'Enter a GitHub address like https://github.com/acme/commerce-api.',
+  ],
   [
     /^must be (\d+)-(\d+) chars: lowercase\b.*$/,
     (m) => `Use ${m[1]} to ${m[2]} lowercase letters, numbers or hyphens.`,
@@ -54,3 +69,14 @@ export function requiredMessage(label: string): string {
 }
 const UNCOUNTABLE =
   /^(content|instructions|evidence|information|guidance|who|what|why|when|where|how)\b/i;
+
+/** A run's stop reason in plain words; the raw text stays on the run page's technical details. */
+export function runFailureText(reason: string): string {
+  const r = reason.replace(/^[A-Za-z]*Error:\s*/, '').trim();
+  if (/^model endpoint unreachable/.test(r)) return 'The model endpoint could not be reached.';
+  const status = /^model endpoint returned (\d{3})$/.exec(r)?.[1];
+  if (status) return `The model endpoint answered with HTTP ${status}.`;
+  if (/^model endpoint returned (a malformed response|no choice)/.test(r))
+    return 'The model endpoint sent a response the run could not use.';
+  return r ? r.charAt(0).toUpperCase() + r.slice(1) : reason;
+}

@@ -79,7 +79,9 @@ function Branch({ t, direction }: { t: TreeNode; direction: 'up' | 'down' }) {
     <li>
       {rel && <span className="text-muted-foreground">{rel} </span>}
       <strong>{t.node.name}</strong>{' '}
-      <Badge variant="outline">{TYPE[t.node.type] ?? t.node.type}</Badge>
+      <Badge variant="outline" className="rounded-md px-1.5 text-muted-foreground">
+        {TYPE[t.node.type] ?? t.node.type}
+      </Badge>
       {t.origin === 'declared' && (
         <span className="text-muted-foreground"> (declared by a person)</span>
       )}
@@ -154,7 +156,11 @@ export function AssetGraphView({
               <option value="production">Production</option>
             </select>
           </div>
-          <button type="submit" className={buttonVariants({ variant: 'outline', size: 'lg' })}>
+          <button
+            type="submit"
+            data-slot="button"
+            className={buttonVariants({ variant: 'outline', size: 'lg' })}
+          >
             Show graph
           </button>
         </form>

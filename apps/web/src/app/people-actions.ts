@@ -4,6 +4,7 @@ import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { InvitationCreated, InvitationRedeemed } from '@aicos/contracts';
 import { api } from '@/server/api';
+import { when } from '@/components/chrome';
 import { webEnv } from '@/server/env';
 import { fromProblem, text, type FormState } from '@/server/forms';
 
@@ -35,7 +36,7 @@ export async function inviteAction(
     once: {
       label: 'Invitation link',
       value: link,
-      help: `Share it with the person you are inviting. It works once, expires ${new Date(r.data.expiresAt).toUTCString()} and will not be shown again.`,
+      help: `Share it with the person you are inviting. It works once, expires ${when(r.data.expiresAt)} and will not be shown again.`,
     },
   };
 }
@@ -48,5 +49,5 @@ export async function joinAction(_p: FormState, fd: FormData): Promise<FormState
   });
   if (!r.ok) return fromProblem(r.problem, { code: text(fd, 'code') });
   revalidatePath('/');
-  redirect(`/t/${r.data.tenantId}`);
+  redirect(`/t/${r.data.tenantId}?joined`);
 }

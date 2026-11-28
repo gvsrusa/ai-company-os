@@ -392,6 +392,22 @@ describe('objectives (ORG-003)', () => {
         ifm(linked.version),
       )
       .expect(404);
+    // Same tenant, another company: the composite (tenant, company, objective) key refuses it.
+    const sibling = (
+      await alice
+        .post(`/v1/tenants/${h['X-Tenant-Id']}/companies`, { slug: 'sibling', name: 'Sibling' })
+        .expect(201)
+    ).body.id as string;
+    const siblingObjective = (
+      await alice.post(`/v1/companies/${sibling}/objectives`, { title: 'Not yours' }, h).expect(201)
+    ).body.id as string;
+    await dave
+      .patch(
+        `/v1/projects/${p.analyticsProject}`,
+        { objectiveId: siblingObjective },
+        ifm(linked.version),
+      )
+      .expect(404);
     await task('Analytics task 1', dave, p.analyticsProject);
     await task('Analytics task 2', dave, p.analyticsProject);
     const d = ObjectiveDetail.parse(

@@ -705,7 +705,11 @@ describe('integrity', () => {
     expect(r.body.detail).toMatch(/SECRET_STORE_MASTER_KEY_REF/);
     expect(await secretRow('OFF_SECRET')).toBeUndefined();
     // Metadata stays readable; vault: references are refused, at creation and at use.
-    expect((await rec(offAlice.get(secretsPath(), h))).status).toBe(200);
+    const offList = await rec(offAlice.get(secretsPath(), h));
+    expect(offList.status).toBe(200);
+    // The list tells the page up front, so it can explain instead of offering a doomed form.
+    expect(TenantSecretList.parse(offList.body).storeConfigured).toBe(false);
+    expect((await list()).storeConfigured).toBe(true);
     const c = await httpConnection(offAlice, 'off', 'vault:HOOK_SECRET');
     expect(c.status).toBe(503);
     const v = await rec(offAlice.post(`/v1/connections/${ids.connection}/verify`, {}, h));

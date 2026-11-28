@@ -41,6 +41,7 @@ revoked | pending` (policy changed). One open request per action and target (par
 4. **Decisions are append-only** (`approval_decisions`), one per person per policy version.
    Separation of duties, in the API and in a `BEFORE INSERT` trigger: a requester never decides
    their own request, and for an agent's request the person who started the run cannot decide it.
+   (Amended by ADR-0050: an opt-in sole-approver exception while nobody else holds the role.)
    Approvals are counted as distinct people under the request's current policy version.
 5. **Expiry** is checked when deciding and when executing; an expired request is closed
    (`expired`, audited) and the call answers 409.

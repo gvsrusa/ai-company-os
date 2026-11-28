@@ -4,6 +4,8 @@ import { label, when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
 import { shortDigest } from '@/components/catalog-bits';
 import { RailPlace } from '@/components/rail';
+import { buttonVariants } from '@/components/ui/button';
+import { sourceText } from '@/components/releases';
 import { api } from '@/server/api';
 import { must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -26,7 +28,7 @@ export async function generateMetadata({
   );
   return {
     title: r.ok
-      ? `Deployment to ${r.data.deployment.environment}: ${r.data.deployment.revision.slice(0, 12)}`
+      ? `Deployment to ${label(r.data.deployment.environment)}: ${r.data.deployment.revision.slice(0, 12)}`
       : 'Deployment',
   };
 }
@@ -70,10 +72,10 @@ export default async function DeploymentTracePage({
   ]);
   const applicationName = application.ok ? application.data.application.name : 'Application';
   const companyHref = `/t/${tenantId}/c/${d.companyId}`;
-  const title = `Deployment to ${d.environment}: ${d.revision.slice(0, 12)}`;
+  const title = `Deployment to ${label(d.environment)}: ${d.revision.slice(0, 12)}`;
   return (
     <>
-      <RailPlace companyId={d.companyId} label={applicationName} />
+      <RailPlace companyId={d.companyId} label={applicationName} section="portfolio" />
       <nav aria-label="Breadcrumb" className="crumbs">
         <Link href={companyHref}>{company.ok ? company.data.name : 'Company'}</Link> ›{' '}
         <Link href={`${companyHref}/portfolio`}>Portfolio</Link> ›{' '}
@@ -83,6 +85,17 @@ export default async function DeploymentTracePage({
       <PageHead
         title={title}
         meta={<StatusBadge status={d.status} text={label(d.status.replace('_', ' '))} />}
+        actions={
+          (d.status === 'requested' || d.status === 'in_progress') && (
+            <Link
+              data-slot="button"
+              className={buttonVariants({ variant: 'outline', size: 'lg' })}
+              href={`/t/${tenantId}/a/${d.applicationId}?tab=releases#deployments-h`}
+            >
+              {d.status === 'requested' ? 'Promote or request approval' : 'Report the outcome'}
+            </Link>
+          )
+        }
       />
       {d.statusDetail && <p className="notice">{d.statusDetail}</p>}
 
@@ -93,13 +106,13 @@ export default async function DeploymentTracePage({
             <dd>
               <Mono>{shortDigest(d.artifactDigest)}</Mono>
             </dd>
-            <dt>Recorded on</dt>
+            <dt>External record</dt>
             <dd>
               {d.provider === 'github'
                 ? `GitHub deployment ${d.externalId ?? '(not created)'}`
                 : d.provider === 'none'
                   ? 'The platform only (no external deployment record)'
-                  : 'Not promoted yet'}
+                  : 'None yet'}
             </dd>
             <dt>Approval</dt>
             <dd>
@@ -108,7 +121,7 @@ export default async function DeploymentTracePage({
                   Approved request
                 </Link>
               ) : d.requiresApproval ? (
-                'Required, not yet bound'
+                'Required; no approved request yet'
               ) : (
                 'Not required for this environment'
               )}
@@ -117,7 +130,7 @@ export default async function DeploymentTracePage({
               <>
                 <dt>Started</dt>
                 <dd>
-                  <Mono>{when(d.startedAt)}</Mono>
+                  <span className="tabular-nums">{when(d.startedAt)}</span>
                 </dd>
               </>
             )}
@@ -131,8 +144,8 @@ export default async function DeploymentTracePage({
             ) : (
               <p className="m-0">
                 {t.artifact.value.name} <Mono>{shortDigest(t.artifact.value.digest)}</Mono> (
-                {t.artifact.value.kind}), from a {t.artifact.value.build.source.replace('_', ' ')}{' '}
-                build that {t.artifact.value.build.status}.
+                {t.artifact.value.kind}), from a build by{' '}
+                {sourceText(t.artifact.value.build.source)} that {t.artifact.value.build.status}.
               </p>
             )}
             {t.repository.status === 'unknown' ? (
@@ -178,7 +191,7 @@ export default async function DeploymentTracePage({
                       {pr.task.tests.map((e) => (
                         <li key={e.id}>
                           {e.evidenceType.replace('_', ' ')} from {e.origin},{' '}
-                          <Mono>{when(e.observedAt)}</Mono>
+                          <span className="tabular-nums">{when(e.observedAt)}</span>
                         </li>
                       ))}
                     </ul>
@@ -191,7 +204,7 @@ export default async function DeploymentTracePage({
                       {pr.task.evidence.map((e) => (
                         <li key={e.id}>
                           {e.evidenceType.replace('_', ' ')} from {e.origin},{' '}
-                          <Mono>{when(e.observedAt)}</Mono>
+                          <span className="tabular-nums">{when(e.observedAt)}</span>
                         </li>
                       ))}
                     </ul>

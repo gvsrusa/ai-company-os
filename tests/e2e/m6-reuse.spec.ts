@@ -140,16 +140,12 @@ test('M5/M6: capability request raised by a consumer, decided by the owner throu
   await a11y(dp, 'request');
   await dp.screenshot({ path: `${shots}/capability-request-submitted.png`, fullPage: true });
 
-  // Dave cannot take the provider's decisions.
-  await dp
-    .getByRole('region', { name: 'Next step' })
-    .getByLabel('Step', { exact: true })
-    .selectOption({ label: 'Start triage' });
-  await dp.getByRole('region', { name: 'Next step' }).getByLabel('Reason').fill('self-triage');
-  await dp.getByRole('button', { name: 'Record step' }).click();
-  await expect(dp.getByRole('region', { name: 'Next step' }).getByRole('alert')).toContainText(
-    /owner or admin/i,
-  );
+  // Dave cannot take the provider's decisions: they are not offered, only cancel is.
+  const next = dp.getByRole('region', { name: 'Next step' });
+  await expect(next).toContainText(/Waiting for the provider team’s owner or admin/);
+  await expect(next.getByLabel('Step', { exact: true }).locator('option')).toHaveText([
+    'Cancel request',
+  ]);
 
   // ---- Alice finds it in the approval center and decides.
   const { context: aliceCtx, page: ap } = await login(browser, 'alice@alpha.test');
@@ -183,8 +179,8 @@ test('M5/M6: capability request raised by a consumer, decided by the owner throu
 
   // ---- Operations: the audit trail records each step.
   await ap.goto(`${base}/operations?tab=audit`);
-  await expect(ap.getByRole('region', { name: 'Audit trail' })).toContainText(
-    'capability_request.accepted',
+  await expect(ap.getByRole('region', { name: 'Latest events' })).toContainText(
+    'Capability request accepted',
   );
   await a11y(ap, 'operations');
   await ap.setViewportSize({ width: 390, height: 844 });

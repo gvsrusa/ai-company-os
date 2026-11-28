@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { REQUIRED_MESSAGE, plainMessage, requiredMessage } from './messages';
+import {
+  REQUIRED_MESSAGE,
+  plainMessage,
+  requiredMessage,
+  textareaMessage,
+  runFailureText,
+} from './messages';
 
 describe('plain-language field errors', () => {
   it('turns raw schema wording into instructions', () => {
@@ -19,6 +25,19 @@ describe('plain-language field errors', () => {
     );
   });
 
+  it('rewrites URL rules and list minimums people can act on', () => {
+    expect(plainMessage('must be an http(s) URL without credentials, query or fragment')).toBe(
+      'Enter an https address without a username, password, query or #fragment.',
+    );
+    expect(plainMessage('must be https://github.com/<owner>/<repository> or file:///<path>')).toBe(
+      'Enter a GitHub address like https://github.com/acme/commerce-api.',
+    );
+    const empty = plainMessage('Too small: expected array to have >=1 items');
+    expect(empty).toBe('Choose or add at least one.');
+    expect(textareaMessage(empty)).toBe('Add at least one line.');
+    expect(textareaMessage('Use at most 3 characters.')).toBe('Use at most 3 characters.');
+  });
+
   it('leaves messages it does not know unchanged', () => {
     expect(plainMessage('not valid JSON')).toBe('not valid JSON');
   });
@@ -27,5 +46,17 @@ describe('plain-language field errors', () => {
     expect(requiredMessage('Title')).toBe('Enter a title.');
     expect(requiredMessage('Organization name')).toBe('Enter an organization name.');
     expect(requiredMessage('URL name')).toBe('Enter a URL name.');
+  });
+});
+
+describe('runFailureText', () => {
+  it('turns model errors into plain words', () => {
+    expect(runFailureText('ModelError: model endpoint unreachable: TypeError')).toBe(
+      'The model endpoint could not be reached.',
+    );
+    expect(runFailureText('ModelError: model endpoint returned 503')).toBe(
+      'The model endpoint answered with HTTP 503.',
+    );
+    expect(runFailureText('budget exhausted')).toBe('Budget exhausted');
   });
 });

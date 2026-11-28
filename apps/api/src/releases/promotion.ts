@@ -159,7 +159,7 @@ export async function promoteDeployment(
       repo.connection_provider !== 'github'
     )
       throw new DomainError(
-        'conflict',
+        'integration_not_connected',
         'The repository has no active GitHub connection, so the deployment cannot be recorded on GitHub.',
       );
     gh = await github(

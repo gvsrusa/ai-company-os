@@ -327,7 +327,10 @@ export class ReleasesService {
               .executeTakeFirst()
           : undefined;
         if (!conn?.credential_ref || conn.provider !== 'github' || conn.status !== 'active')
-          throw new DomainError('conflict', 'The repository has no active GitHub connection.');
+          throw new DomainError(
+            'integration_not_connected',
+            'The repository has no active GitHub connection.',
+          );
         const prs = await trx
           .selectFrom('pull_requests')
           .select(['id', 'head_sha', 'merge_commit_sha'])
@@ -699,7 +702,7 @@ export class ReleasesService {
       const target = exact ?? approved[0];
       if (!target)
         throw new DomainError(
-          'conflict',
+          'approval_required',
           `Promotion to ${d.environment} needs an approved deployment.promote request for this deployment, revision and artifact. Raise one with POST /v1/companies/${d.company_id}/approval-requests.`,
         );
       return target;
@@ -715,7 +718,7 @@ export class ReleasesService {
       // Re-checked under the lock: the gate may have changed since it was read.
       if ((await gatedEnvironments(trx, d.company_id)).includes(d.environment))
         throw new DomainError(
-          'conflict',
+          'approval_required',
           `Promotion to ${d.environment} needs an approved deployment.promote request.`,
         );
       return promoteDeployment(trx, ctx, this.githubClient, this.secrets, d, null);
@@ -806,7 +809,10 @@ export class ReleasesService {
         .where('r.id', '=', d.repository_id)
         .executeTakeFirstOrThrow();
       if (!repo.credential_ref || repo.status !== 'active' || repo.connection_provider !== 'github')
-        throw new DomainError('conflict', 'The repository has no active GitHub connection.');
+        throw new DomainError(
+          'integration_not_connected',
+          'The repository has no active GitHub connection.',
+        );
       return { d, repo, credentialRef: repo.credential_ref };
     });
     const { gh, token } = await github(

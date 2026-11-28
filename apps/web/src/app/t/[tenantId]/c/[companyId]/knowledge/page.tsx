@@ -66,11 +66,24 @@ const AUTHOR: Record<string, string> = {
   service: 'Written by a service',
 };
 
+/** Border style tells the kinds apart alongside the word: solid, strong, dashed, dotted. */
+const KIND_BORDER: Record<Hit['kind'], string> = {
+  fact: 'border-border',
+  decision: 'border-foreground',
+  summary: 'border-dashed border-muted-foreground',
+  inference: 'border-dotted border-muted-foreground italic',
+};
+
 function KindBadge({ kind }: { kind: Hit['kind'] }) {
   return (
-    <span className={`kind kind-${kind}`} title={KIND[kind].meaning}>
+    <Badge
+      variant="outline"
+      data-kind={kind}
+      className={`rounded-md px-1.5 ${KIND_BORDER[kind]}`}
+      title={KIND[kind].meaning}
+    >
       {KIND[kind].name}
-    </span>
+    </Badge>
   );
 }
 
@@ -84,12 +97,12 @@ function Freshness({ f }: { f: Hit['freshness'] }) {
       <StatusBadge status={f.status} text={STATUS[f.status] ?? f.status} />
       {f.isExpired && f.validUntil && (
         <Badge variant="outline">
-          Expired <Mono>{when(f.validUntil)}</Mono>
+          Expired <span className="tabular-nums">{when(f.validUntil)}</span>
         </Badge>
       )}
       {!f.isExpired && f.validUntil && (
         <Badge variant="outline">
-          Valid until <Mono>{when(f.validUntil)}</Mono>
+          Valid until <span className="tabular-nums">{when(f.validUntil)}</span>
         </Badge>
       )}
       <span className="text-muted-foreground">{age}</span>
@@ -287,7 +300,9 @@ export default async function Knowledge({
             ))}
           </select>
         </div>
-        <Button type="submit">Search</Button>
+        <Button type="submit" size="lg">
+          Search
+        </Button>
       </form>
       {q.length === 1 && <p className="notice error">Enter at least 2 characters.</p>}
 
@@ -451,6 +466,7 @@ export default async function Knowledge({
                             {': '}
                             {/^https?:\/\//.test(h.provenance.sourceUri) ? (
                               <a
+                                className="break-all"
                                 href={h.provenance.sourceUri}
                                 rel="noreferrer noopener"
                                 target="_blank"
@@ -459,18 +475,22 @@ export default async function Knowledge({
                               </a>
                             ) : (
                               // Platform records (an API path such as /v1/interface-versions/…).
-                              <Mono>{h.provenance.sourceUri}</Mono>
+                              <span className="break-all">
+                                <Mono>{h.provenance.sourceUri}</Mono>
+                              </span>
                             )}
                           </>
                         )}
                         {h.provenance.sourceRevision && (
                           <>
                             {' at '}
-                            <Mono>{h.provenance.sourceRevision}</Mono>
+                            <span className="break-all">
+                              <Mono>{h.provenance.sourceRevision}</Mono>
+                            </span>
                           </>
                         )}
                         {', captured '}
-                        <Mono>{when(h.provenance.capturedAt)}</Mono>
+                        <span className="tabular-nums">{when(h.provenance.capturedAt)}</span>
                       </dd>
                     </div>
                     <div>
@@ -524,7 +544,7 @@ export default async function Knowledge({
               <TableHeader>
                 <TableRow>
                   <TableHead className="pl-4">When</TableHead>
-                  <TableHead>From</TableHead>
+                  <TableHead className="max-sm:hidden">From</TableHead>
                   <TableHead className="pr-4">Error</TableHead>
                 </TableRow>
               </TableHeader>
@@ -532,9 +552,12 @@ export default async function Knowledge({
                 {failures.data.items.map((f) => (
                   <TableRow key={f.id}>
                     <TableCell className="pl-4">
-                      <Mono>{when(f.at)}</Mono>
+                      <span className="tabular-nums">{when(f.at)}</span>
+                      <span className="block text-[13px] whitespace-normal text-muted-foreground sm:hidden">
+                        {label(f.subjectType.replace('_', ' '))}
+                      </span>
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="max-sm:hidden">
                       {f.subjectType === 'task' ? (
                         <Link href={`/t/${tenantId}/task/${f.subjectId}`}>Task</Link>
                       ) : (

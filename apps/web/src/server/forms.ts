@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Problem } from '@aicos/contracts';
-import { plainMessage } from '@/components/messages';
+import { plainMessage } from '../components/messages';
 
 export interface FormState {
   error?: string;
@@ -21,6 +21,8 @@ export interface FormState {
   confirm?: string;
   /** A value the server returns exactly once (a token); shown now and never again. */
   once?: { label: string; value: string; help: string };
+  /** With `error`: where the person fixes its cause (for example, connecting an integration). */
+  fix?: { href: string; label: string };
 }
 
 export const STALE =
@@ -48,9 +50,17 @@ export const text = (fd: FormData, k: string) => {
 };
 
 export function fromProblem(p: Problem, values: Record<string, string>): FormState {
+  // The API reports nested paths ("blockedTaskIds.0", "config.baseUrl"); forms name fields by
+  // the first segment. An error no submitted field can show is reported at the form level, so
+  // nothing is silently dropped and focus lands on the message instead of nowhere.
   const fieldErrors: Record<string, string> = {};
-  for (const e of p.errors ?? [])
-    if (!fieldErrors[e.path]) fieldErrors[e.path] = plainMessage(e.message);
+  const unmatched: string[] = [];
+  for (const e of p.errors ?? []) {
+    const message = plainMessage(e.message);
+    const field = e.path.split('.')[0] ?? '';
+    if (field && Object.hasOwn(values, field)) fieldErrors[field] ??= message;
+    else if (!unmatched.includes(message)) unmatched.push(message);
+  }
   if (p.code === 'idempotency_key_reuse') {
     return {
       error:
@@ -59,10 +69,10 @@ export function fromProblem(p: Problem, values: Record<string, string>): FormSta
       values,
     };
   }
+  const parts = [...unmatched];
+  if (Object.keys(fieldErrors).length) parts.push('Fix the highlighted fields and try again.');
   return {
-    error: Object.keys(fieldErrors).length
-      ? 'Fix the highlighted fields and try again.'
-      : (GENERAL[p.code] ?? p.detail),
+    error: parts.length ? parts.join(' ') : (GENERAL[p.code] ?? p.detail),
     fieldErrors,
     nextKey: randomUUID(),
     values,
