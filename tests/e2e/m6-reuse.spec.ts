@@ -11,7 +11,8 @@ import { OIDC } from '../support/env.js';
  */
 const API = 'http://127.0.0.1:4000';
 const run = Date.now().toString(36);
-const shots = 'docs/design/m6-screens';
+// Screenshots are test output (gitignored), refreshed on every run.
+const shots = 'test-results/screens/m6';
 
 async function token(user: string) {
   const r = await fetch(OIDC.tokenUrl, {

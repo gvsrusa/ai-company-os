@@ -29,7 +29,7 @@ simulated agent work exists anywhere in the code or UI.
 | M1-13  | Company CRUD + concurrency + audit/outbox | Done                                                         | `m1-api.test.ts`                                                               |
 | M1-14  | Project CRUD                              | Done                                                         | `m1-api.test.ts`                                                               |
 | M1-15  | Contracts + OpenAPI 3.1                   | Done                                                         | `tests/contracts/openapi.test.ts` (served routes = documented routes)          |
-| M1-16  | Web BFF + UI                              | Done; design approval pending                                | `docs/design/m1-concepts.md`, `docs/design/m1-screens/`                        |
+| M1-16  | Web BFF + UI                              | Done; design approval pending                                | `docs/design/m1-concepts.md`, `docs/design/m1-screens/` (at `0890052`)         |
 | M1-17  | Automated suites + browser acceptance     | Done                                                         | `tests/e2e/m1-journey.spec.ts`                                                 |
 | M1-18  | CI + quality gates                        | Done locally; **CI not yet executed** (no remote)            | `scripts/verify.sh`, `.github/workflows/ci.yml`                                |
 | M1-19  | Backup/restore, runbooks                  | Done                                                         | `scripts/restore-test.sh` PASS, `docs/runbooks/`                               |

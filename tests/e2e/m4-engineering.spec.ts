@@ -14,7 +14,8 @@ const DEMO = process.env.AICOS_DEMO_REPO;
 const TOKEN = process.env.GITHUB_TOKEN;
 const CODER_MODEL = process.env.AICOS_E2E_CODER_MODEL ?? 'qwen3:30b-a3b';
 const run = Date.now().toString(36);
-const shots = 'docs/design/m4-screens';
+// Screenshots are test output (gitignored), refreshed on every run.
+const shots = 'test-results/screens/m4';
 
 async function a11y(page: Page, where: string) {
   const r = await new AxeBuilder({ page })

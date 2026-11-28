@@ -3,7 +3,8 @@ import AxeBuilder from '@axe-core/playwright';
 
 const PASSWORD = 'dev-only-Password1!';
 const run = Date.now().toString(36);
-const shots = 'docs/design/m1-screens';
+// Screenshots are test output (gitignored), refreshed on every run.
+const shots = 'test-results/screens/m1';
 
 async function login(page: Page, user: string) {
   await page.goto('/');

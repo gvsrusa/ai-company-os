@@ -4,7 +4,8 @@ import AxeBuilder from '@axe-core/playwright';
 
 const run = Date.now().toString(36);
 const contract = readFileSync('tests/fixtures/commerce-orders.v1.openapi.json', 'utf8');
-const shots = 'docs/design/m2-screens';
+// Screenshots are test output (gitignored), refreshed on every run.
+const shots = 'test-results/screens/m2';
 
 async function a11y(page: Page, where: string) {
   const r = await new AxeBuilder({ page })

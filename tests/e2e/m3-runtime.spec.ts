@@ -3,7 +3,8 @@ import AxeBuilder from '@axe-core/playwright';
 
 /** M3 browser journey with the real worker and a real local model (Ollama, qwen3:4b). */
 const run = Date.now().toString(36);
-const shots = 'docs/design/m3-screens';
+// Screenshots are test output (gitignored), refreshed on every run.
+const shots = 'test-results/screens/m3';
 
 async function a11y(page: Page, where: string) {
   const r = await new AxeBuilder({ page })
