@@ -124,6 +124,13 @@ export class EngineeringController {
    * Checks the pull request's contracts at its head against the published baselines and their
    * registered consumers (ADR-0060). 412 when the head is no longer `expectedHeadSha`.
    */
+  /** ADR-0071: the pull request as last read, with the head and coverage of its checks. */
+  @Get('pull-requests/:pullRequestId')
+  @RequireAction('project.read')
+  pullRequest(@Req() req: AppRequest, @Param('pullRequestId') id: string) {
+    return this.eng.pullRequest(this.ctx(req).scope, uuidParam('pullRequestId', id));
+  }
+
   @Post('pull-requests/:pullRequestId/impact-checks')
   @HttpCode(201)
   @RequireAction('task.write')

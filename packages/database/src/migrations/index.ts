@@ -53,6 +53,11 @@ import * as m0051 from './0051_run_dispatches.js';
 import * as m0052 from './0052_impact_check_version_results.js';
 import * as m0053 from './0053_verification_link_withdrawals.js';
 import * as m0054 from './0054_planning_vault_credentials.js';
+import * as m0055 from './0055_project_spend_limits.js';
+import * as m0056 from './0056_change_proposal_version_evidence.js';
+import * as m0057 from './0057_ci_check_coverage.js';
+import * as m0058 from './0058_verification_due_push.js';
+import * as m0059 from './0059_spend_limit_put_lock.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -110,4 +115,9 @@ export const migrations: Record<string, Migration> = {
   '0052_impact_check_version_results': m0052,
   '0053_verification_link_withdrawals': m0053,
   '0054_planning_vault_credentials': m0054,
+  '0055_project_spend_limits': m0055,
+  '0056_change_proposal_version_evidence': m0056,
+  '0057_ci_check_coverage': m0057,
+  '0058_verification_due_push': m0058,
+  '0059_spend_limit_put_lock': m0059,
 };

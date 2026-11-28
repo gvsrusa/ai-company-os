@@ -61,6 +61,23 @@ function parseArguments(raw: unknown): { args: Record<string, unknown>; invalid?
     : { args: {}, invalid: 'the tool-call arguments are not a JSON object' };
 }
 
+/**
+ * The request provably never left this host: the connection was never established (refused,
+ * unresolvable or unreachable host). A timeout or a reset after connecting proves nothing.
+ */
+const NOT_SENT = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+function notSent(e: unknown): boolean {
+  const cause = (e as { cause?: { code?: unknown } } | null)?.cause;
+  return typeof cause?.code === 'string' && NOT_SENT.has(cause.code);
+}
+
 const isCount = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
 
 /**
@@ -72,6 +89,8 @@ const isCount = (n: unknown): n is number => typeof n === 'number' && Number.isI
 export class OpenAICompatibleAdapter implements ModelAdapter {
   readonly id = 'openai-compatible-chat@1';
   readonly provider = 'openai-compatible';
+  /** `max_tokens` is sent with every call that sets maxOutputTokens (ADR-0069). */
+  readonly boundsOutput = true;
 
   constructor(
     readonly model: string,
@@ -80,6 +99,21 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
     private readonly apiKey?: string,
     private readonly fetchImpl: typeof fetch = fetch,
   ) {}
+
+  /** The exact JSON body of a call (the input bound is computed from it, ADR-0069). */
+  serializeRequest(req: ModelRequest): string {
+    return JSON.stringify({
+      model: this.model,
+      stream: false,
+      temperature: 0,
+      seed: 7,
+      ...(req.maxOutputTokens !== undefined ? { max_tokens: req.maxOutputTokens } : {}),
+      messages: req.messages.map(toOpenAI),
+      ...(req.tools.length
+        ? { tools: req.tools.map((t) => ({ type: 'function', function: t })) }
+        : {}),
+    });
+  }
 
   async chat(req: ModelRequest): Promise<ModelResponse> {
     const url = new URL(
@@ -95,16 +129,7 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
           'content-type': 'application/json',
           ...(this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}),
         },
-        body: JSON.stringify({
-          model: this.model,
-          stream: false,
-          temperature: 0,
-          seed: 7,
-          messages: req.messages.map(toOpenAI),
-          ...(req.tools.length
-            ? { tools: req.tools.map((t) => ({ type: 'function', function: t })) }
-            : {}),
-        }),
+        body: this.serializeRequest(req),
         // Never follow a redirect: the configured URL is the only host the key and prompt may
         // reach (SSRF). A 3xx is a permanent misconfiguration, not an outage.
         redirect: 'manual',
@@ -113,16 +138,26 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
           : AbortSignal.timeout(req.timeoutMs),
       });
     } catch (e) {
-      throw new ModelError(`model endpoint unreachable: ${(e as Error).name}`, true);
+      throw new ModelError(
+        `model endpoint unreachable: ${(e as Error).name}`,
+        true,
+        notSent(e) ? 'not_sent' : 'unknown',
+      );
     }
     if (res.status >= 300 && res.status < 400)
       throw new ModelError(
         `model endpoint redirected (${res.status}); redirects are not followed`,
         false,
+        'refused',
       );
     if (!res.ok) {
       const transient = res.status >= 500 || res.status === 429;
-      throw new ModelError(`model endpoint returned ${res.status}`, transient);
+      // A 4xx (429 included) is a refusal before any work; a 5xx may have done (billed) work.
+      throw new ModelError(
+        `model endpoint returned ${res.status}`,
+        transient,
+        res.status < 500 ? 'refused' : 'unknown',
+      );
     }
     let body: ChatCompletionResponse;
     try {

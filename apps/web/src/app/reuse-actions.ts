@@ -186,7 +186,7 @@ export async function proposeChangeAction(
   revalidatePath(`/t/${tenantId}/i/${interfaceId}`);
   return {
     nextKey: randomUUID(),
-    done: `Assessed as ${r.data.compatibility.replace(/_/g, ' ')} with ${r.data.knownConsumers.length} known consumer(s). Proposal id ${r.data.id}.`,
+    done: `Assessed as ${(r.data.worstAcrossVersions ?? r.data.compatibility).replace(/_/g, ' ')} across ${r.data.versionComparisons?.length ?? 1} version(s) with ${r.data.knownConsumers.length} known consumer(s). Proposal id ${r.data.id}.`,
   };
 }
 
@@ -214,6 +214,7 @@ export async function simulateChangeAction(
   );
   if (!r.ok) return fromProblem(r.problem, values(fd));
   const s = r.data;
+  const older = s.versionComparisons.filter((v) => !v.latest).length;
   const perEnv = s.consumersByEnvironment
     .map((e) => `${e.environment}: ${e.consumerApplicationIds.length}`)
     .join(', ');
@@ -221,12 +222,16 @@ export async function simulateChangeAction(
     values: values(fd),
     done: [
       `Simulation only, nothing was recorded. ${s.compatibility.replace(/_/g, ' ')} versus ${s.baselineSemanticVersion} (${s.findings.filter((f) => f.severity !== 'info').length} finding(s), ${s.rulesVersion}).`,
+      older > 0
+        ? `Across the latest and ${older} pinned older version(s): ${s.worstAcrossVersions.replace(/_/g, ' ')}.`
+        : 'No consumer pins an older version.',
       `${s.knownConsumers.length} known consumer(s)${perEnv ? ` (${perEnv})` : ''}, ${s.indirectConsumers.length} indirect, ${s.affectedGrants.length} affected grant(s), ${s.affectedCapabilityRequests.length} affected capability request(s).`,
       s.requiresApprovedProposal
         ? 'Publishing it needs an approved change proposal.'
         : 'Publishing it does not need a change proposal.',
       s.coverageNote,
     ].join(' '),
+    versions: { caption: 'Simulated impact by version', rows: s.versionComparisons },
   };
 }
 

@@ -15,6 +15,7 @@ import { DB } from '../tokens.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { reviewBasis } from '../common/review-authority.js';
 import { OperationsService } from './operations.service.js';
+import { DeploymentVerificationService } from '../releases/verification.service.js';
 
 type Item = z.infer<typeof WorkQueueItem>;
 type Actor = z.infer<typeof WorkQueueActor>;
@@ -39,6 +40,11 @@ const role = (r: 'owner' | 'admin' | 'member'): Actor => ({ type: 'role', role: 
  *   latest run intent failed, nothing has started since it was authorized, no newer intent
  *   replaced it and the task is still open. Its author decides while they hold `run.start`;
  *   once they no longer do (or left), anyone with `run.start` may. Shown once per task.
+ * - Verification due (ADR-0072): the live production deployment of an application (its latest
+ *   succeeded one, as on the Portfolio) whose remediation link awaits a first post-release check,
+ *   or whose deciding check relied on a withdrawn link — the verification service's own status
+ *   calculation decides. It goes to the application's on-call person while they are an active
+ *   member who may record checks (`signal.write`); otherwise to admins and owners.
  *
  * Nothing is stored: every item is read from the authoritative records on each call.
  */
@@ -47,6 +53,8 @@ export class WorkQueueService {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(OperationsService) private readonly ops: OperationsService,
+    @Inject(DeploymentVerificationService)
+    private readonly verification: DeploymentVerificationService,
   ) {}
 
   async list(
@@ -131,6 +139,86 @@ export class WorkQueueService {
                 ? (owning.get(a.subject.applicationId) ?? null)
                 : null;
           add(approvalItem(a, g?.approver_role), a.companyId, projectId);
+        }
+      }
+
+      // ---- production deployments whose post-release check is due (ADR-0072)
+      if ((!q.kind || q.kind === 'verification_due') && can(callerRole, 'signal.write')) {
+        const live = await trx
+          .selectFrom('deployments')
+          .selectAll()
+          .where('environment', '=', 'production')
+          .where('status', '=', 'succeeded')
+          .distinctOn('application_id')
+          .orderBy('application_id')
+          .orderBy(sql`finished_at DESC NULLS LAST`)
+          .orderBy('created_at', 'desc')
+          .orderBy('id', 'desc')
+          .execute();
+        const due = await this.verification.followUps(trx, live);
+        const appIds = [...new Set(live.filter((d) => due.has(d.id)).map((d) => d.application_id))];
+        const apps = new Map(
+          appIds.length
+            ? (
+                await trx
+                  .selectFrom('applications as a')
+                  .leftJoin('memberships as m', (j) =>
+                    j
+                      .onRef('m.tenant_id', '=', 'a.tenant_id')
+                      .onRef('m.user_id', '=', 'a.on_call_user_id'),
+                  )
+                  .select([
+                    'a.id',
+                    'a.name',
+                    'a.owning_project_id',
+                    'a.on_call_user_id',
+                    'm.role as on_call_role',
+                    'm.state as on_call_state',
+                  ])
+                  .where('a.id', 'in', appIds)
+                  .execute()
+              ).map((a) => [a.id, a])
+            : [],
+        );
+        for (const d of live) {
+          const f = due.get(d.id);
+          const a = apps.get(d.application_id);
+          if (!f || !a) continue;
+          const onCall =
+            !!a.on_call_user_id &&
+            a.on_call_state === 'active' &&
+            isRole(a.on_call_role) &&
+            can(a.on_call_role, 'signal.write');
+          if (
+            onCall
+              ? a.on_call_user_id !== scope.userId
+              : callerRole !== 'owner' && callerRole !== 'admin'
+          )
+            continue;
+          const rev = d.revision.slice(0, 12);
+          const what =
+            f.reason === 'awaiting_first_check'
+              ? 'Went live with a linked remediation and no post-release check yet. Record what you observed.'
+              : 'The check that decided it relied on a withdrawn link, so its status is unknown. Record a correction.';
+          const who = onCall
+            ? ' You are on call for this application.'
+            : a.on_call_user_id
+              ? ' Its on-call person can no longer record checks, so it falls to admins and owners.'
+              : ' No on-call person is set for this application, so it falls to admins and owners.';
+          add(
+            {
+              kind: 'verification_due',
+              approvalKind: null,
+              record: { type: 'deployment', id: d.id, title: `${a.name} · ${rev} in production` },
+              detail: what + who,
+              actor: onCall ? you : role('admin'),
+              runId: null,
+              waitingSince: iso(f.since),
+              link: { resource: 'deployment', id: d.id, tab: null, anchor: 'verification' },
+            },
+            d.company_id,
+            a.owning_project_id,
+          );
         }
       }
 

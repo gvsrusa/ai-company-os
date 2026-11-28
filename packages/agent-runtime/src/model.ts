@@ -28,6 +28,11 @@ export interface ModelRequest {
   timeoutMs: number;
   /** Aborts the call early (e.g. the run was cancelled). */
   signal?: AbortSignal;
+  /**
+   * Ceiling on all billable output of this call (reasoning included), sent to the provider so it
+   * enforces it (ADR-0069). Adapters that cannot enforce one leave `boundsOutput` unset.
+   */
+  maxOutputTokens?: number;
 }
 
 export interface ModelResponse {
@@ -54,6 +59,13 @@ export interface ModelAdapter {
   /** Explicit, never implied: local inference declares zero. */
   readonly pricing: ModelPricing;
   chat(req: ModelRequest): Promise<ModelResponse>;
+  /** True when `chat` sends `maxOutputTokens` as a provider-enforced output ceiling. */
+  readonly boundsOutput?: boolean;
+  /**
+   * The exact request body `chat` sends for `req` (history, tool schemas and settings), used to
+   * bound the call's input tokens before it is authorized (ADR-0069).
+   */
+  serializeRequest?(req: ModelRequest): string;
 }
 
 /** Cost of one call in integer micro-dollars, rounded up. */
@@ -77,6 +89,13 @@ export class ModelError extends Error {
   constructor(
     message: string,
     readonly transient: boolean,
+    /**
+     * What is known about billing (ADR-0069): `not_sent` — the request never left this host
+     * (no connection was established); `refused` — the provider answered with a refusal before
+     * doing the work (HTTP 3xx/4xx); `unknown` — it may have been processed and billed (timeout,
+     * dropped connection, 5xx, malformed or unmetered answer).
+     */
+    readonly delivery: 'not_sent' | 'refused' | 'unknown' = 'unknown',
   ) {
     super(message);
   }

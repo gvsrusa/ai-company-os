@@ -89,7 +89,7 @@ export function VersionTable({
   versions,
   caption,
 }: {
-  versions: (Version & { interfaceName: string })[];
+  versions: (Version & { interfaceName?: string })[];
   caption: string;
 }) {
   return (
@@ -105,11 +105,13 @@ export function VersionTable({
       <TableBody>
         {versions.map((v) => (
           <TableRow
-            key={`${v.interfaceName}-${v.versionId}`}
+            key={`${v.interfaceName ?? ''}-${v.versionId}`}
             className="max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-y-1 max-sm:py-2 max-sm:[&>td]:border-0"
           >
             <TableCell className="pl-0 whitespace-normal max-sm:h-auto">
-              <span className="block text-muted-foreground">{v.interfaceName}</span>
+              {v.interfaceName && (
+                <span className="block text-muted-foreground">{v.interfaceName}</span>
+              )}
               <VersionLabel v={v} />
               <span className="block text-muted-foreground sm:hidden">{pinnedText(v)}</span>
               <VersionDetail v={v} className="sm:hidden" />

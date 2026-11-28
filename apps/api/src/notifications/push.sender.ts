@@ -14,6 +14,7 @@ import {
 import {
   membershipRole,
   withServiceTx,
+  withTenantTx,
   withUserTx,
   type DB as Schema,
   type PushKind,
@@ -23,6 +24,7 @@ import { CURSORS, DB, ENV, LOGGER } from '../tokens.js';
 import type { Env } from '../config/env.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { WorkQueueService } from '../operations/work-queue.service.js';
+import { DeploymentVerificationService } from '../releases/verification.service.js';
 import { pushRequest } from './web-push.js';
 
 type Item = z.infer<typeof WorkQueueItem>;
@@ -52,6 +54,7 @@ const TEXT: Record<QueueKind, string> = {
   failed_run: 'A run you started failed in',
   blocked_task: 'A blocked task is waiting for you in',
   failed_handoff: 'An authorized run did not start in',
+  verification_due: 'A production release needs a post-release check in',
 };
 
 /**
@@ -75,7 +78,9 @@ export function itemPath(tenantId: string, link: Item['link']): string {
           ? `${base}/a/${link.id}`
           : link.resource === 'approval_request'
             ? `${base}/approvals/${link.id}`
-            : `${base}/cr/${link.id}`;
+            : link.resource === 'deployment'
+              ? `${base}/d/${link.id}`
+              : `${base}/cr/${link.id}`;
   return link.tab ? `${path}?tab=${link.tab}` : path;
 }
 
@@ -121,7 +126,9 @@ type Outcome =
  *    would not show the item to is never notified (approval separation of duties, the task
  *    creator never reviewing their own work, the failed run's starter, the blocker, a failed
  *    handoff's author while they may still start runs). A `failed_run` delivery whose episode
- *    names a run intent is looked up as a `failed_handoff` item (`queueKindOf`).
+ *    names a run intent is looked up as a `failed_handoff` item (`queueKindOf`). A
+ *    `verification_due` delivery is sent only while its episode is still the deployment's
+ *    current one (ADR-0072).
  * 3. The message is generic text plus a same-origin app path, encrypted to the browser; the
  *    request goes through the guarded HTTP client (public addresses only). A 404/410 from the
  *    push service removes the subscription. Failures are recorded, not retried: the item stays
@@ -134,6 +141,8 @@ export class PushSender {
     @Inject(ENV) private readonly env: Env,
     @Inject(CURSORS) private readonly cursors: CursorCodec,
     @Inject(WorkQueueService) private readonly queue: WorkQueueService,
+    @Inject(DeploymentVerificationService)
+    private readonly verification: DeploymentVerificationService,
     @Inject(LOGGER) private readonly log: Logger,
   ) {}
 
@@ -157,6 +166,23 @@ export class PushSender {
       cursor = page.nextCursor;
     }
     return null;
+  }
+
+  /**
+   * Whether a verification follow-up's episode is still the deployment's current one (ADR-0072):
+   * a delivery planned for a check that has since been corrected is not sent, even when the
+   * correction is itself due again (that is its own episode, with its own delivery).
+   */
+  private async currentEpisode(scope: TenantScope, deploymentId: string, episode: string) {
+    return withTenantTx(this.db, scope, async (trx) => {
+      const d = await trx
+        .selectFrom('deployments')
+        .selectAll()
+        .where('id', '=', deploymentId)
+        .executeTakeFirst();
+      if (!d) return false;
+      return (await this.verification.followUps(trx, [d])).get(d.id)?.episode === episode;
+    });
   }
 
   private async send(d: Claimed, payload: string): Promise<Outcome> {
@@ -225,6 +251,15 @@ export class PushSender {
           : null;
       if (!role || !isRole(role)) outcome = { status: 'skipped', reason: 'not an active member' };
       else if (!item) outcome = { status: 'skipped', reason: 'not actionable by the subscriber' };
+      else if (
+        d.kind === 'verification_due' &&
+        !(await this.currentEpisode(
+          { tenantId: c.tenant_id, userId: d.user_id },
+          d.record_id,
+          d.episode,
+        ))
+      )
+        outcome = { status: 'skipped', reason: 'a later verification episode replaced it' };
       else outcome = await this.send(d, JSON.stringify(payloadFor(c.tenant_id, item)));
     }
     await withServiceTx(this.db, c.tenant_id, async (trx) => {

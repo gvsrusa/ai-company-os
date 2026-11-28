@@ -283,20 +283,46 @@ describe('M6 acceptance: breaking change and missing capability across two teams
   }, 60_000);
 
   it('4. delivery needs a published version and evidence; only then is the consumer released', async () => {
-    const published = (
-      await alice
-        .post(
-          `/v1/interfaces/${p.ordersInterface}/versions`,
-          {
-            semanticVersion: '2.1.0',
-            environments: ['staging'],
-            requiredScopes: [],
-            contract: v21(),
-          },
-          h,
-        )
-        .expect(201)
-    ).body.id as string;
+    // Analytics still pins 1.0.0, which 2.1.0 breaks: publication needs an independently
+    // approved proposal even though 2.1.0 is compatible with 2.0.0 (ADR-0070).
+    const publish21 = (changeProposalId?: string) =>
+      alice.post(
+        `/v1/interfaces/${p.ordersInterface}/versions`,
+        {
+          semanticVersion: '2.1.0',
+          environments: ['staging'],
+          requiredScopes: [],
+          contract: v21(),
+          ...(changeProposalId ? { changeProposalId } : {}),
+        },
+        h,
+      );
+    expect((await publish21().expect(409)).body.detail).toContain(
+      '1.0.0, which consumers still pin',
+    );
+    const delivery = ChangeProposal.parse(
+      (
+        await carol
+          .post(
+            `/v1/interfaces/${p.ordersInterface}/change-proposals`,
+            { semanticVersion: '2.1.0', contract: v21() },
+            h,
+          )
+          .expect(201)
+      ).body,
+    );
+    expect(delivery).toMatchObject({
+      compatibility: 'compatible',
+      worstAcrossVersions: 'breaking',
+    });
+    await alice
+      .post(
+        `/v1/change-proposals/${delivery.id}/decision`,
+        { decision: 'approved', reason: 'Analytics is migrating with the delivered capability' },
+        ifm(delivery.version),
+      )
+      .expect(200);
+    const published = (await publish21(delivery.id).expect(201)).body.id as string;
     for (const action of ['start', 'submit_review'])
       cr = CapabilityRequest.parse(
         (

@@ -284,8 +284,11 @@ export default async function RequirementRecord({
                       #{x.number}
                     </a>{' '}
                     <span className="text-muted-foreground">
-                      ({x.state}, checks {x.checksStatus})
-                      {x.linkId ? ' linked directly' : ' through a linked task'}
+                      ({x.state}, checks {x.checksStatus}
+                      {x.checksCompleteness && x.checksCompleteness !== 'complete'
+                        ? ', partial read'
+                        : ''}
+                      ){x.linkId ? ' linked directly' : ' through a linked task'}
                     </span>
                   </span>
                   {unlink(x.linkId, `pull request #${x.number}`)}

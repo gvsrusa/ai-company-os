@@ -289,8 +289,25 @@ export const RepositoryVerify = z
   .strict()
   .meta({ id: 'RepositoryVerify' });
 
+/**
+ * CI status of a pull request head (ADR-0071). `incomplete`: the last read did not cover every
+ * check run and observed no failure, so it cannot establish green.
+ */
+export const ChecksStatus = z.enum([
+  'unknown',
+  'pending',
+  'success',
+  'failure',
+  'neutral',
+  'incomplete',
+]);
+/** How much of the head's check runs the last read covered (null while never read). */
+export const ChecksCompleteness = z.enum(['complete', 'truncated', 'unavailable']);
+
 export const CheckRun = z
   .object({
+    /** GitHub's check-run id (null for reads recorded before ADR-0071). */
+    id: z.string().nullable(),
     name: z.string(),
     status: z.string(),
     conclusion: z.string().nullable(),
@@ -310,8 +327,13 @@ export const PullRequest = z
     baseBranch: z.string(),
     baseSha: z.string(),
     state: z.enum(['open', 'closed', 'merged']),
-    checksStatus: z.enum(['unknown', 'pending', 'success', 'failure', 'neutral']),
+    checksStatus: ChecksStatus,
     checks: z.array(CheckRun),
+    /** The commit the checks were read for; compare with `headSha` before trusting them. */
+    checksHeadSha: z.string().nullable(),
+    checksCompleteness: ChecksCompleteness.nullable(),
+    /** The number of check runs GitHub reported for that commit, when it reported one. */
+    checksTotal: z.number().int().nullable(),
     /** When GitHub was last read. Older observations are shown as such, never as current. */
     observedAt: Timestamp,
     needsRefresh: z.boolean(),

@@ -1,8 +1,8 @@
 import { ApplicationFailure } from '@temporalio/common';
 import type { Transaction } from 'kysely';
 import {
-  callCostMicros,
   EnvelopeRejected,
+  outputCeiling,
   ModelError,
   parseOpenAICompatibleRoute,
   verifyEnvelope,
@@ -16,6 +16,7 @@ import { SecretRevoked, SecretStoreNotConfigured, SecretUnavailable } from '@aic
 import type { Selectable } from 'kysely';
 import type { Deps } from './activities.js';
 import { resolveInTx } from './vault.js';
+import { authorizedChat, closeRunHolds, isSpendRefusal } from './spend.js';
 
 /**
  * Planning run (ADR-0059): one bounded model call that proposes tasks for an objective. The
@@ -121,7 +122,11 @@ async function adapterFor(
   env: WorkEnvelope,
   d: Draft,
   route: string,
-): Promise<{ adapter: ModelAdapter; pricing: ModelAdapter['pricing'] }> {
+): Promise<{
+  adapter: ModelAdapter;
+  pricing: ModelAdapter['pricing'];
+  endpointVersion: number | null;
+}> {
   const compatible = parseOpenAICompatibleRoute(route);
   const e = compatible
     ? await trx
@@ -158,7 +163,11 @@ async function adapterFor(
       throw err;
     }
   const adapter = deps.modelFor(route, { tenantId: env.tenantId, endpoint, credential });
-  return { adapter, pricing: endpoint?.pricing ?? adapter.pricing };
+  return {
+    adapter,
+    pricing: endpoint?.pricing ?? adapter.pricing,
+    endpointVersion: e?.version ?? null,
+  };
 }
 
 const short = (s: string, n = 300) => (s.length > n ? `${s.slice(0, n)}…` : s);
@@ -175,6 +184,8 @@ export function createPlanningActivities(deps: Deps) {
     /** Every model call made reported its usage (ADR-0062); false records the usage as unknown. */
     measured: boolean,
   ): Promise<PlanningOutcome> {
+    // ADR-0069: a hold still open now may have been sent (the call ended without settling).
+    await closeRunHolds(db, env, 'the planning run ended with this call unsettled');
     return withRunTx(db, env, async (trx) => {
       const d = await draftRow(trx, env);
       if (d.status !== 'generating') return 'already-finished';
@@ -226,7 +237,7 @@ export function createPlanningActivities(deps: Deps) {
       let lastError = 'no model route was tried';
       // A credential the founder must fix; reported as is, not as an unreachable planner.
       let credentialProblem: string | null = null;
-      for (const route of d.model_routes) {
+      for (const [i, route] of d.model_routes.entries()) {
         let chosen;
         try {
           chosen = await withRunTx(db, env, (trx) => adapterFor(trx, deps, env, d, route));
@@ -247,10 +258,26 @@ export function createPlanningActivities(deps: Deps) {
           break;
         }
         try {
-          const r = await chosen.adapter.chat({ messages, tools: [], timeoutMs });
+          // ADR-0069: each route attempt is authorized against the project's monthly ledger
+          // first, and settled from its usage even when the answer is then rejected.
+          const { res: r, costMicros } = await authorizedChat(db, env, deps.log, {
+            key: `plan:1:${i + 1}`,
+            step: 'plan',
+            attempt: 1,
+            route,
+            endpointVersion: chosen.endpointVersion,
+            pricing: chosen.pricing,
+            adapter: chosen.adapter,
+            request: {
+              messages,
+              tools: [],
+              timeoutMs,
+              maxOutputTokens: outputCeiling(d.limits.maxTotalTokens, 0),
+            },
+          });
           usage.promptTokens += r.promptTokens;
           usage.completionTokens += r.completionTokens;
-          usage.costMicros += callCostMicros(r, chosen.pricing);
+          usage.costMicros += costMicros;
           if (r.toolCalls.length)
             return finish(
               env,
@@ -295,8 +322,21 @@ export function createPlanningActivities(deps: Deps) {
             measured,
           );
         } catch (e) {
+          if (isSpendRefusal(e))
+            // Refused before anything was sent: no call, so nothing unknown was spent.
+            return finish(
+              env,
+              {
+                status: 'failed',
+                reason: `The planning run was not started on ${route}: ${(e as Error).message}.`,
+              },
+              usage,
+              null,
+              measured,
+            );
           const transient = e instanceof ModelError && e.transient;
-          measured = false;
+          // Only a call that provably never reached the provider (or was refused) is unbilled.
+          if (!(e instanceof ModelError && e.delivery !== 'unknown')) measured = false;
           lastError = `model route ${route} failed: ${short((e as Error).message)}`;
           deps.log.warn({ err: e, planningRunId: env.runId, route }, 'planning model call failed');
           if (!transient) break;

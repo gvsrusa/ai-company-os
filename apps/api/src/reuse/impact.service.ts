@@ -11,6 +11,7 @@ import type {
   EnvironmentConsumers,
   VersionComparison,
 } from '@aicos/contracts';
+import { ImpactVersionResult } from '@aicos/contracts';
 import {
   affectedOperations,
   contractDigest,
@@ -221,18 +222,64 @@ export const COVERAGE_NOTE =
  * projects, and records a proposal that must be approved by someone other than the proposer
  * before a breaking or unknown change can be published.
  */
-function requiredChecks(diff: DiffResult): string[] {
-  const breakingish = diff.compatibility !== 'compatible';
+function requiredChecks(compatibility: Compat): string[] {
+  const breakingish = compatibility !== 'compatible';
   return [
     ...(breakingish
       ? ['Consumer contract tests for every known consumer pass against the candidate']
       : []),
-    ...(diff.compatibility === 'unknown'
+    ...(compatibility === 'unknown'
       ? ['Manual compatibility review of the changes the rules could not decide']
       : []),
     'Provider tests pass for the candidate',
   ];
 }
+
+/** Outcomes that need an independently approved change proposal before publication. */
+export const GATED: ReadonlySet<Compat> = new Set<Compat>(['breaking', 'unknown']);
+
+/**
+ * The evidence an approval approves (ADR-0070): the candidate, the rules, the baseline, every
+ * version that matters with its digest, outcome and reason, and every consumer pin. Computed
+ * the same way when a proposal is recorded and when a gated publication is revalidated.
+ */
+export function impactEvidenceDigest(e: {
+  candidateDigest: string;
+  rulesVersion: string;
+  baselineId: string;
+  baselineDigest: string;
+  versions: In<typeof VersionComparison>[];
+  pins: { edgeId: string; versionId: string; environment: string; consumerId: string }[];
+}): string {
+  const canon = {
+    candidate: e.candidateDigest,
+    rules: e.rulesVersion,
+    baseline: [e.baselineId, e.baselineDigest],
+    versions: e.versions
+      .map((v) => [v.versionId, v.digest, v.latest, v.compatibility, v.reason] as const)
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
+    pins: e.pins
+      .map((p) => [p.edgeId, p.versionId, p.environment, p.consumerId] as const)
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
+  };
+  return `sha256:${createHash('sha256').update(JSON.stringify(canon)).digest('hex')}`;
+}
+/** Stored per-version results, parsed strictly (ADR-0070); null before migration 0056. */
+function versionComparisons(raw: unknown[] | null): In<typeof VersionComparison>[] | null {
+  if (!raw) return null;
+  return raw.map((r) => {
+    const v: Partial<In<typeof ImpactVersionResult>> = ImpactVersionResult.parse(r);
+    delete v.interfaceId;
+    return v as In<typeof VersionComparison>;
+  });
+}
+const pinsOf = (edges: Edge[]) =>
+  edges.map((e) => ({
+    edgeId: e.id,
+    versionId: e.interface_version_id,
+    environment: e.environment,
+    consumerId: e.consumer_application_id,
+  }));
 
 @Injectable()
 export class ImpactService {
@@ -252,6 +299,7 @@ export class ImpactService {
       .select('semantic_version')
       .where('id', '=', p.baseline_version_id)
       .executeTakeFirstOrThrow();
+    const recorded = versionComparisons(p.version_results);
     return {
       id: p.id,
       interfaceId: p.interface_id,
@@ -268,6 +316,11 @@ export class ImpactService {
       indirectConsumers: p.indirect_consumers,
       coverageNote: p.coverage_note,
       requiredChecks: p.required_checks,
+      versionComparisons: recorded,
+      worstAcrossVersions: recorded
+        ? worstCompatibility(recorded.map((v) => v.compatibility))
+        : null,
+      evidenceDigest: p.evidence_digest ?? null,
       status: p.status,
       proposedBy: p.proposed_by,
       decidedBy: p.decided_by,
@@ -310,7 +363,7 @@ export class ImpactService {
     trx: Trx,
     interfaceId: string,
     contract: unknown,
-    budget?: ComparisonBudget,
+    budget: ComparisonBudget,
   ) {
     // Diffing an unvalidated (unbounded) document is never allowed, whoever the caller is.
     if (typeof contract !== 'object' || contract === null || !this.prechecked.has(contract))
@@ -339,9 +392,17 @@ export class ImpactService {
       interfaceId,
       new Set(edges.map((e) => e.consumer_application_id)),
     );
-    const versions = budget
-      ? await this.compareVersions(trx, iface.protocol, baseline.id, diff, contract, edges, budget)
-      : [];
+    // One bounded comparison (ADR-0066) shared by simulations, proposals and the gate (ADR-0070).
+    const versions = await this.compareVersions(
+      trx,
+      iface.protocol,
+      baseline.id,
+      diff,
+      contract,
+      edges,
+      budget,
+    );
+    const worst = worstCompatibility(versions.map((v) => v.compatibility));
     return {
       iface,
       baseline,
@@ -349,7 +410,8 @@ export class ImpactService {
       edges,
       indirect,
       versions,
-      requiredChecks: requiredChecks(diff),
+      worst,
+      requiredChecks: requiredChecks(worst),
     };
   }
 
@@ -425,18 +487,24 @@ export class ImpactService {
     // The controller prechecks before opening its idempotent transaction; direct callers here.
     if (!outer) await this.precheck(ctx.scope, interfaceId, input.contract);
     const run = async (trx: Trx) => {
-      const { iface, baseline, diff, edges, indirect, requiredChecks } = await this.analyse(
-        trx,
-        interfaceId,
-        input.contract,
-      );
-      const breakingish = diff.compatibility !== 'compatible';
+      const { iface, baseline, diff, edges, indirect, versions, worst, requiredChecks } =
+        await this.analyse(trx, interfaceId, input.contract, comparisonBudget());
+      // Worst across every version that matters: an older pin can make it breaking (ADR-0070).
+      const breakingish = worst !== 'compatible';
       // Known up front so migration tasks can name the proposal they come from (WORK-002).
       const proposalId = randomUUID();
       const consumers = [];
       for (const e of edges) {
         let migrationTaskId: string | null = null;
         if (breakingish) {
+          // The findings for the version this consumer pins, else those versus the latest.
+          const own = versions.find((v) => v.versionId === e.interface_version_id);
+          const outcome = own && own.compatibility !== 'compatible' ? own : null;
+          const lines = outcome
+            ? outcome.findings.map((f) => `- ${f.location}: ${f.message}`)
+            : diff.findings
+                .filter((f) => f.severity !== 'info')
+                .map((f) => `- ${f.location}: ${f.message}`);
           const t = await trx
             .insertInto('tasks')
             .values({
@@ -444,10 +512,7 @@ export class ImpactService {
               company_id: iface.company_id,
               project_id: e.owning_project_id,
               title: `Migrate ${e.name} for ${iface.name} ${input.semanticVersion}`,
-              description: `A ${diff.compatibility.replace('_', ' ')} change to ${iface.name} is proposed (${baseline.semantic_version} → ${input.semanticVersion}). Findings:\n${diff.findings
-                .filter((f) => f.severity !== 'info')
-                .map((f) => `- ${f.location}: ${f.message}`)
-                .join('\n')}`,
+              description: `A ${(outcome?.compatibility ?? worst).replace('_', ' ')} change to ${iface.name} is proposed (${baseline.semantic_version} → ${input.semanticVersion}; ${e.name} is on ${e.semantic_version}). ${outcome?.reason ? 'Not compared within the comparison limit.' : `Findings:\n${lines.join('\n')}`}`,
               acceptance_criteria: JSON.stringify([
                 `${e.name} works against ${iface.name} ${input.semanticVersion}`,
                 'Consumer contract tests pass against the candidate contract',
@@ -506,6 +571,15 @@ export class ImpactService {
           indirect_consumers: JSON.stringify(indirect),
           coverage_note: COVERAGE_NOTE,
           required_checks: JSON.stringify(requiredChecks),
+          version_results: JSON.stringify(versions.map((v) => ({ interfaceId, ...v }))),
+          evidence_digest: impactEvidenceDigest({
+            candidateDigest: contractDigest(input.contract),
+            rulesVersion: diff.rulesVersion,
+            baselineId: baseline.id,
+            baselineDigest: baseline.contract_digest,
+            versions,
+            pins: pinsOf(edges),
+          }),
           proposed_by: ctx.scope.userId,
         })
         .returningAll()
@@ -520,6 +594,7 @@ export class ImpactService {
         metadata: {
           interfaceId,
           compatibility: diff.compatibility,
+          worstAcrossVersions: worst,
           knownConsumers: consumers.length,
           indirectConsumers: indirect.length,
           migrationTasks: consumers.filter((c) => c.migrationTaskId).length,
@@ -550,7 +625,7 @@ export class ImpactService {
     await this.precheck(scope, interfaceId, input.contract);
     return withTenantTx(this.db, scope, async (trx) => {
       await sql`SET TRANSACTION READ ONLY`.execute(trx);
-      const { iface, baseline, diff, edges, indirect, versions, requiredChecks } =
+      const { iface, baseline, diff, edges, indirect, versions, worst, requiredChecks } =
         await this.analyse(trx, interfaceId, input.contract, budget);
       const grants = await trx
         .selectFrom('access_grants')
@@ -652,10 +727,10 @@ export class ImpactService {
         })),
         coverageNote: COVERAGE_NOTE,
         requiredChecks,
-        requiresApprovedProposal:
-          diff.compatibility === 'breaking' || diff.compatibility === 'unknown',
+        // The publication gate decides on the worst across versions (ADR-0070).
+        requiresApprovedProposal: GATED.has(worst),
         versionComparisons: versions,
-        worstAcrossVersions: worstCompatibility(versions.map((v) => v.compatibility)),
+        worstAcrossVersions: worst,
       };
     });
   }
@@ -739,9 +814,40 @@ export class ImpactService {
   }
 
   /**
-   * Release gate used by version publication (SAD §13.3): a breaking/unknown change versus the
-   * latest version needs an approved proposal for exactly this content. Returns the proposal id
-   * to mark as published, or null when the change is compatible.
+   * Serialises publication of one interface with everything its gate reads (ADR-0070), for the
+   * rest of the publishing transaction: other publications of the interface (advisory lock),
+   * consumers pinning or re-pinning one of its versions (FOR UPDATE on the versions conflicts
+   * with the FK check of a dependency edge insert), and retirement of a current pin (FOR SHARE
+   * on the active edges). The gate's comparison and evidence check therefore hold at commit.
+   */
+  async lockForPublication(trx: Trx, interfaceId: string): Promise<void> {
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`interface_publication:${interfaceId}`}, 0))`.execute(
+      trx,
+    );
+    await trx
+      .selectFrom('interface_versions')
+      .select('id')
+      .where('interface_id', '=', interfaceId)
+      .forUpdate()
+      .execute();
+    await trx
+      .selectFrom('dependency_edges as e')
+      .innerJoin('interface_versions as v', 'v.id', 'e.interface_version_id')
+      .select('e.id')
+      .where('v.interface_id', '=', interfaceId)
+      .where('e.retired_at', 'is', null)
+      .forShare('e')
+      .execute();
+  }
+
+  /**
+   * Release gate used by version publication (SAD §13.3, ADR-0070). The candidate is compared
+   * with the latest version and every version an active registered consumer pins, with the same
+   * bounded comparison simulations and proposals make. A breaking or unknown outcome on ANY of
+   * them (a comparison-limit unknown included) needs a proposal for exactly this content,
+   * approved by someone other than its proposer, whose recorded evidence (baseline, versions,
+   * outcomes, pins) still matches now. Call `lockForPublication` first in the same transaction.
+   * Returns the proposal id to mark as published, or null when the change is not gated.
    */
   async gate(
     trx: Trx,
@@ -752,14 +858,25 @@ export class ImpactService {
     const latest = await trx
       .selectFrom('interface_versions as v')
       .innerJoin('interfaces as i', 'i.id', 'v.interface_id')
-      .select(['v.contract', 'v.semantic_version', 'i.protocol'])
+      .select(['v.id', 'v.contract', 'v.contract_digest', 'v.semantic_version', 'i.protocol'])
       .where('v.interface_id', '=', interfaceId)
       .orderBy('v.published_at', 'desc')
       .executeTakeFirst();
     if (!latest) return null;
     const diff = diffForProtocol(latest.protocol, latest.contract, contract);
     const digest = contractDigest(contract);
-    if (diff.compatibility === 'compatible' || diff.compatibility === 'potentially_breaking') {
+    const edges = await knownConsumerEdges(trx, interfaceId);
+    const versions = await this.compareVersions(
+      trx,
+      latest.protocol,
+      latest.id,
+      diff,
+      contract,
+      edges,
+      comparisonBudget(),
+    );
+    const worst = worstCompatibility(versions.map((v) => v.compatibility));
+    if (!GATED.has(worst)) {
       if (!changeProposalId) return null;
       // A proposal named on an ungated change is recorded only when it is exactly this change.
       const own = await trx
@@ -777,15 +894,23 @@ export class ImpactService {
       return own.id;
     }
     if (!changeProposalId) {
+      // GATED: at least one version has the worst (breaking or unknown) outcome.
+      const worstV = versions.find((v) => v.compatibility === worst) ?? versions[0];
+      const why = !worstV
+        ? worst
+        : worstV.reason
+          ? `${worstV.semanticVersion} could not be compared within the comparison limit`
+          : `${worst} versus ${worstV.semanticVersion}${worstV.latest ? '' : ', which consumers still pin'} (${worstV.findings.filter((f) => f.severity === 'breaking' || f.severity === 'unknown').length} findings)`;
       throw new DomainError(
         'conflict',
-        `This change is ${diff.compatibility} versus ${latest.semantic_version} (${diff.findings.filter((f) => f.severity === 'breaking' || f.severity === 'unknown').length} findings). Create a change proposal and get it approved before publishing.`,
+        `This change is ${why}. Create a change proposal and get it approved before publishing.`,
       );
     }
     const p = await trx
       .selectFrom('change_proposals')
-      .select(['status', 'candidate_digest', 'interface_id'])
+      .selectAll()
       .where('id', '=', changeProposalId)
+      .forUpdate()
       .executeTakeFirst();
     if (!p || p.interface_id !== interfaceId)
       throw new DomainError('not_found', 'The change proposal was not found for this interface.');
@@ -799,6 +924,46 @@ export class ImpactService {
         'conflict',
         `The change proposal is ${p.status.replace('_', ' ')}, not approved.`,
       );
+    // Defence in depth: the table CHECK already forbids self-approval.
+    if (!p.decided_by || p.decided_by === p.proposed_by)
+      throw new DomainError('conflict', 'The change proposal was not independently approved.');
+    const recorded = versionComparisons(p.version_results);
+    if (!recorded || !p.evidence_digest)
+      throw new DomainError(
+        'publication_evidence_stale',
+        'The change proposal was approved before impact on pinned versions was recorded. Propose the change again for a fresh review.',
+        { staleReasons: ['versions_not_checked'] },
+      );
+    const now = impactEvidenceDigest({
+      candidateDigest: digest,
+      rulesVersion: diff.rulesVersion,
+      baselineId: latest.id,
+      baselineDigest: latest.contract_digest,
+      versions,
+      pins: pinsOf(edges),
+    });
+    if (now !== p.evidence_digest) {
+      const set = (xs: string[]) => [...new Set(xs)].sort().join('|');
+      const reasons: string[] = [];
+      if (p.baseline_version_id !== latest.id) reasons.push('baseline_changed');
+      if (
+        set(recorded.map((v) => `${v.versionId}:${v.digest}`)) !==
+        set(versions.map((v) => `${v.versionId}:${v.digest}`))
+      )
+        reasons.push('versions_changed');
+      if (
+        set(p.known_consumers.map((c) => `${c.edgeId}:${c.semanticVersion}:${c.environment}`)) !==
+        set(edges.map((e) => `${e.id}:${e.semantic_version}:${e.environment}`))
+      )
+        reasons.push('consumers_changed');
+      if (p.rules_version !== diff.rulesVersion) reasons.push('rules_changed');
+      if (reasons.length === 0) reasons.push('outcomes_changed');
+      throw new DomainError(
+        'publication_evidence_stale',
+        `The approved change proposal no longer describes this publication (${reasons.map((r) => r.replace('_', ' ')).join(', ')}). Propose the change again for a fresh review.`,
+        { staleReasons: reasons },
+      );
+    }
     return changeProposalId;
   }
 

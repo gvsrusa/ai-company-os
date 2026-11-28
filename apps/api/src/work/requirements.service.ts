@@ -382,7 +382,15 @@ export class RequirementsService {
         ids('pull_request').length || taskIds.length
           ? await trx
               .selectFrom('pull_requests')
-              .select(['id', 'task_id', 'number', 'url', 'state', 'checks_status'])
+              .select([
+                'id',
+                'task_id',
+                'number',
+                'url',
+                'state',
+                'checks_status',
+                'checks_completeness',
+              ])
               .where((eb) =>
                 eb.or([
                   ...(ids('pull_request').length ? [eb('id', 'in', ids('pull_request'))] : []),
@@ -462,6 +470,7 @@ export class RequirementsService {
           url: p.url,
           state: p.state,
           checksStatus: p.checks_status,
+          checksCompleteness: p.checks_completeness,
         })),
         interfaceVersions: byId(versions, ids('interface_version')).map((v) => ({
           linkId: linkFor('interface_version', v.id) as string,

@@ -133,7 +133,7 @@ export const ExecutionPolicyUpdate = z
     maxToolCalls: z.number().int().min(0).max(100),
     maxTotalTokens: z.number().int().min(1000).max(2_000_000),
     maxDurationSeconds: z.number().int().min(10).max(7200),
-    /** Cost budget per run in integer micro-dollars (RUN-003). At 0 a run may still make one paid step (checked before each step). */
+    /** Cost budget per run in integer micro-dollars (RUN-003). At 0 a run may still make one paid step (checked before each step), except on a project with a hard spend limit, where each call must fit the budget before it is sent (ADR-0069). */
     maxCostMicros: z.number().int().min(0).max(1_000_000_000_000).default(DEFAULT_MAX_COST_MICROS),
     /** `observed` ranks allowed routes by measured success, latency and cost (RUN-009). */
     routing: z.enum(ROUTING_MODES).default('ordered'),
@@ -510,6 +510,12 @@ export const RUN_READINESS_CODES = [
   'policy_denies_tool',
   /** Not blocking: a granted tool needs a repository or design brief the task does not have. */
   'tool_needs_context',
+  /** The project's hard monthly spend limit has nothing left for a paid call (ADR-0069). */
+  'spend_limit_exhausted',
+  /** A private-pool employee with a paid route on a project with a hard limit (ADR-0069). */
+  'pool_paid_route_capped',
+  /** Not blocking: a hard limit binds the project; each call reserves its bound first. */
+  'spend_limit_active',
 ] as const;
 export const RunReadinessReason = z
   .object({

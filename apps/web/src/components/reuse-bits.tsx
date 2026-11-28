@@ -4,6 +4,7 @@ import { AccessGrantList, ChangeProposalList } from '@aicos/contracts';
 import { label as cap, when } from '@/components/chrome';
 import { Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
+import { VersionTable } from '@/components/impact-versions';
 import { ActionForm } from '@/components/action-form';
 import {
   decideChangeAction,
@@ -90,8 +91,9 @@ export async function ChangeProposals({
         }
       >
         <p className="m-0 border-b px-4 py-3 text-muted-foreground">
-          Breaking or unclassifiable changes are published only with an approved proposal for
-          exactly the reviewed contract. Approval is by someone other than the proposer.
+          A change that breaks, or cannot be classified against, the latest version or any version a
+          consumer pins is published only with an approved proposal for exactly the reviewed
+          contract, versions and pins. Approval is by someone other than the proposer.
         </p>
         {list.items.length === 0 ? (
           <p className="m-0 px-4 py-5 text-muted-foreground">No proposals.</p>
@@ -103,7 +105,7 @@ export async function ChangeProposals({
               return (
                 <article key={p.id} className="grid gap-3 px-4 py-4" aria-labelledby={`cp-${p.id}`}>
                   <h3 id={`cp-${p.id}`} className={H3}>
-                    {name}: {label(p.compatibility)}
+                    {name}: {label(p.worstAcrossVersions ?? p.compatibility)}
                   </h3>
                   <dl className="kv">
                     <dt>Status</dt>
@@ -128,6 +130,18 @@ export async function ChangeProposals({
                         </li>
                       ))}
                     </ul>
+                  )}
+                  <h4 className={H4}>Impact by version</h4>
+                  {p.versionComparisons ? (
+                    <VersionTable
+                      versions={p.versionComparisons}
+                      caption={`Impact of ${name} by version`}
+                    />
+                  ) : (
+                    <p className={NONE}>
+                      Recorded before pinned versions were compared. Publishing a breaking or
+                      unknown change needs a new proposal and a fresh review.
+                    </p>
                   )}
                   <h4 className={H4}>Known consumers</h4>
                   {p.knownConsumers.length === 0 ? (

@@ -18,6 +18,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { shortDigest } from '@/components/catalog-bits';
+import { ChecksBadge, checksCoverage } from '@/components/ci-checks';
 import { ActionForm } from '@/components/action-form';
 import {
   abandonDeploymentAction,
@@ -409,14 +410,6 @@ export async function Releases({
   );
 }
 
-const CHECKS: Record<string, string> = {
-  success: 'succeeded',
-  failure: 'failed',
-  pending: 'pending',
-  neutral: 'neutral',
-  unknown: 'unknown',
-};
-
 /**
  * "What's in this release": the commit range between a deployment and its base (the live
  * deployment of its environment unless one is named), and the tracked pull requests whose head
@@ -534,18 +527,16 @@ export async function ReleaseContents({
                   <span className="text-muted-foreground">({pr.task.state.replace('_', ' ')})</span>
                 </TableCell>
                 <TableCell className="pr-4 whitespace-normal max-sm:h-auto">
-                  <StatusBadge
-                    status={
-                      pr.checksStatus === 'success'
-                        ? 'succeeded'
-                        : pr.checksStatus === 'failure'
-                          ? 'failed'
-                          : pr.checksStatus === 'pending'
-                            ? 'pending'
-                            : 'none'
-                    }
-                    text={`Checks ${CHECKS[pr.checksStatus] ?? pr.checksStatus}`}
-                  />
+                  <ChecksBadge status={pr.checksStatus} />
+                  {pr.checksCompleteness && pr.checksCompleteness !== 'complete' && (
+                    <span className="block text-muted-foreground">
+                      {checksCoverage({
+                        status: pr.checksStatus,
+                        completeness: pr.checksCompleteness,
+                        runs: pr.checks.length,
+                      })}
+                    </span>
+                  )}
                   <span className="block text-muted-foreground">
                     read <span className="tabular-nums">{when(pr.observedAt)}</span>
                   </span>

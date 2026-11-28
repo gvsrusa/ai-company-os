@@ -100,6 +100,54 @@ export function summarize(d: DeploymentRow, checks: CheckRow[], flags: Flags = n
 }
 
 /**
+ * Why a live production deployment needs a person to come back to it (ADR-0072), or null. Built
+ * on the same status calculation as the trace and the Portfolio (`summarize`): only an `unknown`
+ * status is followed up, and then only when
+ *
+ * - no check is recorded although an active (non-withdrawn) remediation link says what the
+ *   deployment is meant to fix (`awaiting_first_check`), or
+ * - the deciding check relied on a withdrawn link (`check_invalidated`, ADR-0068).
+ *
+ * The episode names the deployment and, for an invalidated check, that check: correcting it ends
+ * the episode, and a later invalidation of the correction is a new one. `since` is when it became
+ * due: the first active link (or the deployment going live, if later), or the withdrawal.
+ * Whether the deployment is still the live one is the caller's question.
+ */
+export type FollowUp =
+  | { reason: 'awaiting_first_check'; episode: string; since: Date }
+  | { reason: 'check_invalidated'; checkId: string; episode: string; since: Date };
+export function verificationFollowUp(
+  d: DeploymentRow,
+  checks: CheckRow[],
+  flags: Flags,
+  links: { created_at: Date; withdrawn_at: Date | null; id: string }[],
+): FollowUp | null {
+  if (d.environment !== 'production' || d.status !== 'succeeded') return null;
+  if (summarize(d, checks, flags).status !== 'unknown') return null;
+  const latest = latestUncorrected(checks);
+  if (!latest) {
+    const active = links.filter((l) => !l.withdrawn_at);
+    if (!active.length) return null;
+    const first = Math.min(...active.map((l) => l.created_at.getTime()));
+    return {
+      reason: 'awaiting_first_check',
+      episode: `verification:${d.id}:unchecked`,
+      since: new Date(Math.max(first, d.finished_at?.getTime() ?? first)),
+    };
+  }
+  const flagged = new Set(flags.get(latest.id) ?? []);
+  const withdrawn = links.flatMap((l) =>
+    flagged.has(l.id) && l.withdrawn_at ? [l.withdrawn_at.getTime()] : [],
+  );
+  return {
+    reason: 'check_invalidated',
+    checkId: latest.id,
+    episode: `verification:${d.id}:check:${latest.id}`,
+    since: new Date(withdrawn.length ? Math.max(...withdrawn) : latest.created_at.getTime()),
+  };
+}
+
+/**
  * Post-release verification of a deployment (ADR-0064): signals and remediation change records
  * linked to the exact deployment meant to fix them, immutable post-release checks (corrections
  * are new rows) and, as context only, unlinked signals near the deployment. A deployment with no
@@ -171,6 +219,42 @@ export class DeploymentVerificationService {
         ),
       ]),
     );
+  }
+
+  /** Follow-ups of deployments (ADR-0072): the work queue's `verification_due` items. */
+  async followUps(trx: Trx, deployments: DeploymentRow[]): Promise<Map<string, FollowUp>> {
+    const ids = deployments.map((d) => d.id);
+    if (!ids.length) return new Map();
+    const [checks, links] = await Promise.all([
+      trx
+        .selectFrom('deployment_verifications')
+        .selectAll()
+        .where('deployment_id', 'in', ids)
+        .execute(),
+      trx
+        .selectFrom('deployment_verification_links as l')
+        .leftJoin('deployment_verification_link_withdrawals as w', (j) =>
+          j.onRef('w.tenant_id', '=', 'l.tenant_id').onRef('w.link_id', '=', 'l.id'),
+        )
+        .select(['l.id', 'l.deployment_id', 'l.created_at', 'w.created_at as withdrawn_at'])
+        .where('l.deployment_id', 'in', ids)
+        .execute(),
+    ]);
+    const flags = await this.flags(
+      trx,
+      checks.map((c) => c.id),
+    );
+    const out = new Map<string, FollowUp>();
+    for (const d of deployments) {
+      const f = verificationFollowUp(
+        d,
+        checks.filter((c) => c.deployment_id === d.id),
+        flags,
+        links.filter((l) => l.deployment_id === d.id),
+      );
+      if (f) out.set(d.id, f);
+    }
+    return out;
   }
 
   /** The verification section of a deployment's trace. */

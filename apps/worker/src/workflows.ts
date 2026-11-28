@@ -337,6 +337,13 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       await finish('cancelled', { reason: 'cancelled by a person' });
       throw e;
     }
+    // ADR-0069: the project's monthly limit (or this run's budget) refused the next call before
+    // anything was sent: the run stopped at a budget, it did not fail.
+    const cause = e instanceof ActivityFailure ? e.cause : e;
+    if (cause instanceof ApplicationFailure && cause.type === 'ProjectSpendLimitExceeded') {
+      await finish('budget_exhausted', { reason: cause.message });
+      return 'budget_exhausted';
+    }
     await finish('failed', { reason: failureMessage(e) });
     return 'failed';
   }

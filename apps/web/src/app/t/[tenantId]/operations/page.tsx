@@ -25,7 +25,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { FormOverlay } from '@/components/overlay';
 import { ActionForm } from '@/components/action-form';
-import { setSpendTargetAction } from './actions';
+import { setSpendLimitAction, setSpendTargetAction } from './actions';
 import { monthLabel, recentMonths, spendStatus, usdInput } from './spend';
 import { DeliveryCostSection } from './delivery-cost';
 import type { Metadata } from 'next';
@@ -514,7 +514,9 @@ function MonthlySpend({
           {usage.inProgress ? 'Month to date. ' : ''}Recorded model cost of execution runs and
           planning runs (task plans drafted from objectives) started in this UTC calendar month.
           Targets are advisory and compared with the total: nothing stops or slows runs when a
-          project goes over.
+          project goes over. A hard limit is enforced: every paid model call reserves its upper
+          bound first and is refused if the month’s settled and held amounts leave too little. Hard
+          limits count each call in the UTC month it was authorized.
           {usage.totals.runsWithoutCost === 1 &&
             ' 1 run recorded no cost; it is not counted as spend.'}
           {usage.totals.runsWithoutCost > 1 &&
@@ -537,6 +539,7 @@ function MonthlySpend({
               <TableHead className={num}>Total</TableHead>
               <TableHead className={`${num} max-sm:hidden`}>Target</TableHead>
               <TableHead className="max-sm:hidden">Used</TableHead>
+              <TableHead className={`${num} max-sm:hidden`}>Hard limit</TableHead>
               <TableHead className={`${num} max-sm:hidden`}>Runs</TableHead>
               <TableHead className={`${num} max-sm:hidden`}>Without cost</TableHead>
               {manage && (
@@ -564,6 +567,12 @@ function MonthlySpend({
                     {u.monthlyTargetMicros === null
                       ? 'No target'
                       : `Target ${usd(u.monthlyTargetMicros)}`}{' '}
+                    ·{' '}
+                    {u.hardLimitMicros === null
+                      ? u.pendingHardLimit
+                        ? `hard limit ${usd(u.pendingHardLimit.limitMicros)} from ${monthLabel(u.pendingHardLimit.effectiveMonth)}`
+                        : 'no hard limit'
+                      : `hard limit ${usd(u.hardLimitMicros)}, ${usd(Math.max(0, u.hardLimitMicros - u.ledgerSettledMicros - u.ledgerHeldMicros))} left`}{' '}
                     · {n(u.runs)} runs, {n(u.planningRuns)} plans
                     {u.runsWithoutCost + u.planningRunsWithoutCost > 0
                       ? ` (${n(u.runsWithoutCost + u.planningRunsWithoutCost)} without cost)`
@@ -591,6 +600,32 @@ function MonthlySpend({
                   <SpendLevel spent={u.totalCostMicros} target={u.monthlyTargetMicros} />
                 </TableCell>
                 <TableCell className={`${num} max-sm:hidden`}>
+                  {u.hardLimitMicros !== null ? (
+                    <>
+                      {usd(u.hardLimitMicros)}
+                      <span className="block text-[13px] text-muted-foreground">
+                        {usd(
+                          Math.max(
+                            0,
+                            u.hardLimitMicros - u.ledgerSettledMicros - u.ledgerHeldMicros,
+                          ),
+                        )}{' '}
+                        left
+                        {u.ledgerHeldMicros > 0 ? ` · ${usd(u.ledgerHeldMicros)} held` : ''}
+                      </span>
+                    </>
+                  ) : u.pendingHardLimit ? (
+                    <>
+                      {usd(u.pendingHardLimit.limitMicros)}
+                      <span className="block text-[13px] text-muted-foreground">
+                        from {monthLabel(u.pendingHardLimit.effectiveMonth)}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-muted-foreground">None</span>
+                  )}
+                </TableCell>
+                <TableCell className={`${num} max-sm:hidden`}>
                   {n(u.runs)}
                   <span className="block text-[13px] text-muted-foreground">
                     {n(u.planningRuns)} {u.planningRuns === 1 ? 'plan' : 'plans'}
@@ -601,40 +636,78 @@ function MonthlySpend({
                 </TableCell>
                 {manage && (
                   <TableCell className="pr-4 text-right">
-                    <FormOverlay
-                      trigger={
-                        <>
-                          {u.monthlyTargetMicros === null ? 'Set target' : 'Edit target'}
-                          <span className="sr-only">: {u.projectName}</span>
-                        </>
-                      }
-                      size="sm"
-                      title={`Monthly target for ${u.projectName}`}
-                      description="Advisory: the Usage tab marks the project near target from 80% and over target from 100% of it. Nothing blocks runs. Months are UTC calendar months."
-                    >
-                      <ActionForm
-                        id={`target-${u.projectId}`}
-                        action={setSpendTargetAction.bind(
-                          null,
-                          tenantId,
-                          u.projectId,
-                          u.projectName,
-                          u.targetVersion,
-                        )}
-                        submit="Save target"
-                        pending="Saving…"
-                        fields={[
-                          {
-                            kind: 'text',
-                            name: 'monthlyTarget',
-                            label: 'Monthly target (US dollars)',
-                            help: 'For example 250 or 99.50. Leave empty to remove the target.',
-                            maxLength: 16,
-                            defaultValue: usdInput(u.monthlyTargetMicros),
-                          },
-                        ]}
-                      />
-                    </FormOverlay>
+                    <span className="inline-flex flex-wrap justify-end gap-x-3 gap-y-1">
+                      <FormOverlay
+                        trigger={
+                          <>
+                            {u.monthlyTargetMicros === null ? 'Set target' : 'Edit target'}
+                            <span className="sr-only">: {u.projectName}</span>
+                          </>
+                        }
+                        size="sm"
+                        title={`Monthly target for ${u.projectName}`}
+                        description="Advisory: the Usage tab marks the project near target from 80% and over target from 100% of it. Nothing blocks runs. Months are UTC calendar months."
+                      >
+                        <ActionForm
+                          id={`target-${u.projectId}`}
+                          action={setSpendTargetAction.bind(
+                            null,
+                            tenantId,
+                            u.projectId,
+                            u.projectName,
+                            u.targetVersion,
+                          )}
+                          submit="Save target"
+                          pending="Saving…"
+                          fields={[
+                            {
+                              kind: 'text',
+                              name: 'monthlyTarget',
+                              label: 'Monthly target (US dollars)',
+                              help: 'For example 250 or 99.50. Leave empty to remove the target.',
+                              maxLength: 16,
+                              defaultValue: usdInput(u.monthlyTargetMicros),
+                            },
+                          ]}
+                        />
+                      </FormOverlay>
+                      <FormOverlay
+                        trigger={
+                          <>
+                            {u.hardLimitVersion === 0 ? 'Set limit' : 'Edit limit'}
+                            <span className="sr-only">: {u.projectName}</span>
+                          </>
+                        }
+                        size="sm"
+                        title={`Hard monthly limit for ${u.projectName}`}
+                        description="Enforced: a paid model call that does not fit what is left this UTC month is refused before it is sent, for task runs and planning. A new limit applies now only when this month’s spend is fully accounted for; otherwise from next month. It cannot be set below what this month already settled and holds."
+                      >
+                        <ActionForm
+                          id={`limit-${u.projectId}`}
+                          action={setSpendLimitAction.bind(
+                            null,
+                            tenantId,
+                            u.projectId,
+                            u.projectName,
+                            u.hardLimitVersion,
+                          )}
+                          submit="Save limit"
+                          pending="Saving…"
+                          fields={[
+                            {
+                              kind: 'text',
+                              name: 'hardLimit',
+                              label: 'Hard monthly limit (US dollars)',
+                              help: 'For example 50 or 12.50; 0 allows only free local models. Leave empty to remove the limit.',
+                              maxLength: 16,
+                              defaultValue: usdInput(
+                                u.hardLimitMicros ?? u.pendingHardLimit?.limitMicros ?? null,
+                              ),
+                            },
+                          ]}
+                        />
+                      </FormOverlay>
+                    </span>
                   </TableCell>
                 )}
               </TableRow>

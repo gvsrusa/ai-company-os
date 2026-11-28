@@ -1403,6 +1403,7 @@ export class ReleasesService {
       mergeCommitSha: pr.merge_commit_sha,
       matchedBy: pr.head_sha === revision ? ('head_sha' as const) : ('merge_commit_sha' as const),
       checksStatus: pr.checks_status,
+      checksCompleteness: pr.checks_completeness,
       task: {
         id: task.id,
         projectId: task.project_id,

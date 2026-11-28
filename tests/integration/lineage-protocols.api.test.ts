@@ -553,6 +553,16 @@ describe('event schema evolution gates publication (LIF-006 for events)', () => 
       type: 'string',
     };
     additive.components.schemas.Order.required = ['id', 'currency'];
+    // While consumers still pin 1.0.0 it breaks them, so it is gated (ADR-0070)…
+    expect((await publish(additive, '2.1.0').expect(409)).body.detail).toContain(
+      '1.0.0, which consumers still pin',
+    );
+    // …and once they have moved off 1.0.0 it publishes without a proposal.
+    await db.su.query(
+      `UPDATE dependency_edges e SET retired_at = now() FROM interface_versions v
+        WHERE v.id = e.interface_version_id AND v.interface_id = $1 AND v.semantic_version = '1.0.0'`,
+      [events],
+    );
     await publish(additive, '2.1.0').expect(201);
   });
 });

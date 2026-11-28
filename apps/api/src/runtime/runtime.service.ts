@@ -50,12 +50,14 @@ import {
   type PrincipalRole,
   type Role,
   type TaskState,
+  usdFromMicros,
 } from '@aicos/domain';
 import {
   DESIGN_TOOLS,
   effectiveTools,
   IMPLEMENTED_TOOLS,
   orderRoutes,
+  parseOpenAICompatibleRoute,
   PULL_REQUEST_TOOLS,
   STATS_WINDOW,
   signEnvelope,
@@ -1701,6 +1703,32 @@ export class RuntimeService {
         e,
       );
     }
+    // ADR-0069: a hard monthly limit. The worker's reservation per call is authoritative; this
+    // only diagnoses what would certainly be refused.
+    const spend = await this.spendLimitNow(trx, task.project_id);
+    if (spend) {
+      const paid = await this.paidRoutes(
+        trx,
+        task.company_id,
+        routes.filter((r) => policy.allowedModelRoutes.includes(r)),
+      );
+      if (agent.worker_pool_id && paid.length) {
+        const message = `This project has a hard spend limit, and ${agent.name} runs on a private worker pool with the paid model ${paid.join(', ')}. Paid calls on a private pool cannot be bounded in advance, so they are refused; use a free local model on the pool, or the platform worker.`;
+        block('pool_paid_route_capped', message, new DomainError('model_cost_unbounded', message));
+      } else if (paid.length && spend.available <= 0) {
+        const message = `This project's hard spend limit of ${usdFromMicros(spend.limit)} for ${spend.month} is used up (${usdFromMicros(spend.settled)} settled, ${usdFromMicros(spend.held)} held). Raise the limit on the Usage page or wait for the next month.`;
+        block(
+          'spend_limit_exhausted',
+          message,
+          new DomainError('project_spend_limit_exceeded', message),
+        );
+      } else
+        reasons.push({
+          code: 'spend_limit_active',
+          blocking: false,
+          message: `This project has a hard spend limit: ${usdFromMicros(spend.available)} of ${usdFromMicros(spend.limit)} is left for ${spend.month}. Each paid call reserves its upper bound first and is refused if it does not fit.`,
+        });
+    }
     // Context-dependent tools exist only when the task has the context they act on.
     const needsContext = (t: string) =>
       (!task.repository_id && (WORKSPACE_TOOLS.includes(t) || PULL_REQUEST_TOOLS.includes(t))) ||
@@ -1727,6 +1755,54 @@ export class RuntimeService {
         message: `${missing.join(', ')} ${missing.length === 1 ? 'needs' : 'need'} a repository or design brief this task does not have; the run will not have ${missing.length === 1 ? 'it' : 'them'}.`,
       });
     return { reasons, errors, policy, routes, tools, pool };
+  }
+
+  /** The hard limit binding the project this UTC month, with the ledger (ADR-0069). */
+  private async spendLimitNow(trx: Trx, projectId: string) {
+    const r = await sql<{ month: string; limit: string; settled: string; held: string }>`
+      SELECT to_char(date_trunc('month', now() AT TIME ZONE 'UTC'), 'YYYY-MM') AS month,
+             l.limit_micros::text AS limit,
+             coalesce(m.settled_micros, 0)::text AS settled,
+             coalesce(m.held_micros, 0)::text AS held
+        FROM project_spend_limits l
+        LEFT JOIN project_spend_months m
+          ON m.project_id = l.project_id
+         AND m.month = date_trunc('month', now() AT TIME ZONE 'UTC')::date
+       WHERE l.project_id = ${projectId}
+         AND l.effective_month <= date_trunc('month', now() AT TIME ZONE 'UTC')::date`.execute(trx);
+    const row = r.rows[0];
+    if (!row) return null;
+    const limit = Number(row.limit);
+    const settled = Number(row.settled);
+    const held = Number(row.held);
+    return { month: row.month, limit, settled, held, available: limit - settled - held };
+  }
+
+  /** Routes priced above zero: an `openai-compatible` route at its endpoint's price. */
+  private async paidRoutes(trx: Trx, companyId: string, routes: string[]): Promise<string[]> {
+    const aliases = routes.flatMap((r) => {
+      const c = parseOpenAICompatibleRoute(r);
+      return c ? [{ route: r, alias: c.alias }] : [];
+    });
+    if (!aliases.length) return [];
+    const priced = await trx
+      .selectFrom('model_endpoints')
+      .select('alias')
+      .where('company_id', '=', companyId)
+      .where(
+        'alias',
+        'in',
+        aliases.map((a) => a.alias),
+      )
+      .where((eb) =>
+        eb.or([
+          eb('price_per_1k_prompt_micros', '>', 0),
+          eb('price_per_1k_completion_micros', '>', 0),
+        ]),
+      )
+      .execute();
+    const paid = new Set(priced.map((p) => p.alias));
+    return aliases.filter((a) => paid.has(a.alias)).map((a) => a.route);
   }
 
   /** What a run of `agentId` on the task would get, and what would stop it (RUN-013). */

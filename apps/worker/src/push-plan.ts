@@ -17,7 +17,12 @@ export interface PlannedEvent {
 interface Candidate {
   kind: PushKind;
   recordType:
-    'task' | 'change_proposal' | 'access_grant' | 'capability_request' | 'approval_request';
+    | 'task'
+    | 'change_proposal'
+    | 'access_grant'
+    | 'capability_request'
+    | 'approval_request'
+    | 'deployment';
   recordId: string;
   companyId: string;
   /** The queue item's episode: the same item becoming actionable again is a new episode. */
@@ -34,6 +39,15 @@ export const PUSH_EVENT_TYPES = new Set([
   'TaskTransitioned',
   'AgentRunFinished',
   'TaskRunIntentFailed',
+  // A production deployment's post-release check may have become due (ADR-0072).
+  'DeploymentSucceeded',
+  'DeploymentVerificationLinked',
+  'DeploymentVerificationLinkWithdrawn',
+]);
+const DEPLOYMENT_EVENTS = new Set([
+  'DeploymentSucceeded',
+  'DeploymentVerificationLinked',
+  'DeploymentVerificationLinkWithdrawn',
 ]);
 
 const TASK_KIND: Partial<Record<string, PushKind>> = {
@@ -85,10 +99,104 @@ async function handoffCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidate |
   };
 }
 
+/**
+ * A `verification_due` item (ADR-0072) for a succeeded production deployment, with the same
+ * episode the API's verification service names (`verificationFollowUp`):
+ *
+ * - no check recorded and an active remediation link → `verification:<id>:unchecked`, planned
+ *   when the deployment goes live or a link is added;
+ * - the deciding check (latest uncorrected observation) cites evidence of a change record whose
+ *   link to this deployment is withdrawn → `verification:<id>:check:<check id>`, planned on a
+ *   withdrawal. Several withdrawals invalidating the same check are one episode.
+ *
+ * Whether the deployment is still the live one, who is on call and whether the item is in the
+ * subscriber's queue are decided by the API at send time.
+ */
+async function verificationCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> {
+  if (ev.aggregate_type !== 'deployment' || !UUID.test(ev.aggregate_id)) return null;
+  const d = await trx
+    .selectFrom('deployments')
+    .select(['id', 'company_id', 'environment', 'status'])
+    .where('id', '=', ev.aggregate_id)
+    .executeTakeFirst();
+  if (!d || d.environment !== 'production' || d.status !== 'succeeded') return null;
+  const deciding = await trx
+    .selectFrom('deployment_verifications as v')
+    .select('v.id')
+    .where('v.deployment_id', '=', d.id)
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('deployment_verifications as c')
+            .select('c.id')
+            .whereRef('c.tenant_id', '=', 'v.tenant_id')
+            .whereRef('c.corrects_id', '=', 'v.id'),
+        ),
+      ),
+    )
+    .orderBy('v.observed_at', 'desc')
+    .orderBy('v.created_at', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  const base = { kind: 'verification_due' as const, recordType: 'deployment' as const };
+  if (!deciding) {
+    if (ev.event_type === 'DeploymentVerificationLinkWithdrawn') return null;
+    const active = await trx
+      .selectFrom('deployment_verification_links as l')
+      .select('l.id')
+      .where('l.deployment_id', '=', d.id)
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom('deployment_verification_link_withdrawals as w')
+              .select('w.link_id')
+              .whereRef('w.tenant_id', '=', 'l.tenant_id')
+              .whereRef('w.link_id', '=', 'l.id'),
+          ),
+        ),
+      )
+      .limit(1)
+      .executeTakeFirst();
+    if (!active) return null;
+    return {
+      ...base,
+      recordId: d.id,
+      companyId: d.company_id,
+      episode: `verification:${d.id}:unchecked`,
+    };
+  }
+  if (ev.event_type !== 'DeploymentVerificationLinkWithdrawn') return null;
+  const invalidated = await trx
+    .selectFrom('deployment_verification_evidence as ev')
+    .innerJoin('evidence_records as r', (j) =>
+      j.onRef('r.tenant_id', '=', 'ev.tenant_id').onRef('r.id', '=', 'ev.evidence_id'),
+    )
+    .innerJoin('deployment_verification_links as l', (j) =>
+      j.onRef('l.tenant_id', '=', 'ev.tenant_id').onRef('l.change_record_id', '=', 'r.subject_id'),
+    )
+    .innerJoin('deployment_verification_link_withdrawals as w', (j) =>
+      j.onRef('w.tenant_id', '=', 'l.tenant_id').onRef('w.link_id', '=', 'l.id'),
+    )
+    .select('ev.verification_id')
+    .where('ev.verification_id', '=', deciding.id)
+    .where('r.subject_type', '=', 'change_record')
+    .where('l.deployment_id', '=', d.id)
+    .limit(1)
+    .executeTakeFirst();
+  if (!invalidated) return null;
+  return {
+    ...base,
+    recordId: d.id,
+    companyId: d.company_id,
+    episode: `verification:${d.id}:check:${deciding.id}`,
+  };
+}
+
 /** The queue item the event points at, as it stands now; null when nothing is actionable. */
 async function candidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> {
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return null;
   if (ev.event_type === 'TaskRunIntentFailed') return handoffCandidate(trx, ev);
+  if (DEPLOYMENT_EVENTS.has(ev.event_type)) return verificationCandidate(trx, ev);
   if (ev.event_type === 'TaskTransitioned' || ev.event_type === 'AgentRunFinished') {
     const taskId = ev.aggregate_type === 'task' ? ev.aggregate_id : taskIdOf(ev.payload);
     if (!taskId) return null;

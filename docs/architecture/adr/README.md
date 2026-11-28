@@ -59,6 +59,10 @@
 | [0066](0066-impact-checks-against-pinned-versions.md) | Impact checks compare the candidate with the latest and every consumer-pinned version (bounded); per-version results bound into merge evidence | Accepted (amends 0060, 0063) |
 | [0067](0067-planning-runs-use-stored-model-credentials.md) | Planning runs resolve vault: model credentials; run-bound read of only the routed endpoint's secret while generating | Accepted |
 | [0068](0068-withdrawing-a-deployment-verification-link.md) | Append-only withdrawal of a verification link; flagged checks stop deciding status; signal environment on the web form | Accepted |
+| [0069](0069-enforced-monthly-project-spend-limits.md) | Opt-in hard monthly project limit; per-call reservation ledger (migration 0055) admitted under a project/month lock before any provider I/O for task and planning runs; settle once, release only on proof of not-sent, ambiguous holds kept; paid private-pool routes refused on capped projects; activation deferred while the month's history is unresolved | Accepted (amends 0051, 0062) |
+| [0070](0070-pinned-version-impact-through-publication.md) | Proposals and the publication gate share the bounded pinned-version comparison; approval bound to an evidence digest, revalidated under lock at publish | Accepted (amends 0066 §4, 0026) |
+| [0071](0071-ci-evidence-at-the-reviewed-revision.md) | Check runs paged for the exact head within a budget; coverage recorded; a partial read is never green; head in the evidence digest | Accepted |
+| [0072](0072-production-verification-follow-up-in-the-work-queue.md) | `verification_due` queue item for a live production deployment awaiting its first check or with an invalidated deciding check; on-call routing with admin/owner fallback; own push opt-in (migration 0058) | Accepted (amends 0051, 0058) |
 
 Numbers 0007–0012 and 0015 (adapters, object store, graph, product communication, sandboxes,
 Paperclip spike, capability requests) are proposals recorded only in SAD §21. No separate file

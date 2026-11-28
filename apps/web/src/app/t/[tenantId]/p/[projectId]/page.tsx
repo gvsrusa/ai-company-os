@@ -51,6 +51,7 @@ import { api } from '@/server/api';
 import { canCreateProjects, canSelfReview, loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 import { CodingSetupPanel } from './coding-setup';
+import { SpendLimitSection } from './spend-limit';
 
 /** Page title (WCAG 2.4.2): the project's name; the root layout appends the product name. */
 export async function generateMetadata({
@@ -744,6 +745,8 @@ export default async function ProjectRecord({
               Agent activity, requests between teams and the timeline appear here once work starts.
             </p>
           )}
+
+          <SpendLimitSection tenantId={tenantId} projectId={projectId} />
 
           {dash.counts.runs > 0 && (
             <Section id="runs-h" title="Agent activity" count={dash.counts.runs}>

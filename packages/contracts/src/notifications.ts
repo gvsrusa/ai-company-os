@@ -8,9 +8,16 @@ import { Timestamp, Uuid } from './common.js';
 
 /**
  * The kinds a browser can opt in to. Narrower than the work-queue kinds: a failed handoff
- * (`failed_handoff`, ADR-0056) is delivered to those who opted in to `failed_run`.
+ * (`failed_handoff`, ADR-0056) is delivered to those who opted in to `failed_run`. A production
+ * verification follow-up (`verification_due`, ADR-0072) is its own opt-in.
  */
-export const PushKind = z.enum(['approval', 'task_review', 'failed_run', 'blocked_task']);
+export const PushKind = z.enum([
+  'approval',
+  'task_review',
+  'failed_run',
+  'blocked_task',
+  'verification_due',
+]);
 
 const B64URL = /^[A-Za-z0-9_-]+={0,2}$/;
 
@@ -56,7 +63,7 @@ export const PushSubscriptionCreate = z
     kinds: z
       .array(PushKind)
       .min(1)
-      .max(4)
+      .max(5)
       .refine((k) => new Set(k).size === k.length, 'kinds must not repeat'),
   })
   .strict()

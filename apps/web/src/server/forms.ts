@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { Problem } from '@aicos/contracts';
+import type { z } from 'zod';
+import type { Problem, VersionComparison } from '@aicos/contracts';
 import { plainMessage } from '../components/messages';
 
 export interface FormState {
@@ -21,6 +22,8 @@ export interface FormState {
   confirm?: string;
   /** A value the server returns exactly once (a token); shown now and never again. */
   once?: { label: string; value: string; help: string };
+  /** With `done`: per-version impact rows shown under the message (ADR-0066, ADR-0070). */
+  versions?: { caption: string; rows: z.infer<typeof VersionComparison>[] };
   /** With `error`: where the person fixes its cause (for example, connecting an integration). */
   fix?: { href: string; label: string };
 }

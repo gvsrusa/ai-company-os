@@ -112,16 +112,43 @@ export interface MergeResult {
 }
 
 export interface CheckRunInfo {
+  /** The provider's check-run id (null when the provider gave none). */
+  id: string | null;
   name: string;
   status: string;
   conclusion: string | null;
   url: string | null;
 }
 
+/**
+ * How much of a commit's check runs a read covered: `complete` (every run the provider listed),
+ * `truncated` (more runs exist than were read: read budget reached, the listing ended short of
+ * the reported total, or the total changed mid-read) or `unavailable` (a page could not be read).
+ */
+export type ChecksCompleteness = 'complete' | 'truncated' | 'unavailable';
+
 export interface ChecksSummary {
-  status: 'unknown' | 'pending' | 'success' | 'failure' | 'neutral';
+  /**
+   * `incomplete`: a partial read with no observed failure. A partial read can report an observed
+   * failure, but never success or neutral (ADR-0071).
+   */
+  status: 'unknown' | 'pending' | 'success' | 'failure' | 'neutral' | 'incomplete';
   runs: CheckRunInfo[];
+  /** The exact commit the runs were read for. */
+  headSha: string;
+  completeness: ChecksCompleteness;
+  /** The number of runs the provider reported for the commit, when it reported one. */
+  reportedTotal: number | null;
 }
+
+/** Bounds for reading a commit's check runs (`getChecks`). */
+export interface CheckReadBudget {
+  /** Most pages (100 runs each) read. */
+  maxPages: number;
+  /** Wall-clock budget in milliseconds; no further page starts once it is spent. */
+  maxMillis: number;
+}
+export const DEFAULT_CHECK_READ_BUDGET: CheckReadBudget = { maxPages: 10, maxMillis: 20_000 };
 
 /** One file read from a repository at a revision (`getFile`). */
 export interface RepositoryFile {
@@ -207,7 +234,16 @@ export interface RepositoryService {
   ): Promise<PullRequestInfo>;
   findPullRequest(owner: string, name: string, head: string): Promise<PullRequestInfo | null>;
   getPullRequest(owner: string, name: string, number: number): Promise<PullRequestInfo>;
-  getChecks(owner: string, name: string, sha: string): Promise<ChecksSummary>;
+  /**
+   * The check runs of exactly `sha`, page by page within `budget`. A read that could not cover
+   * every run says so (`completeness`) and is never summarised as success or neutral.
+   */
+  getChecks(
+    owner: string,
+    name: string,
+    sha: string,
+    budget?: CheckReadBudget,
+  ): Promise<ChecksSummary>;
   /**
    * Compares two commits (capability `compare`): `base..head`, bounded by MAX_COMPARE_COMMITS.
    * Unknown commits are ProviderError 404.
@@ -228,17 +264,34 @@ export interface RepositoryService {
   ): Promise<MergeResult>;
 }
 
-export function summarizeChecks(runs: CheckRunInfo[]): ChecksSummary['status'] {
+const FAILED_CONCLUSIONS = [
+  'failure',
+  'timed_out',
+  'cancelled',
+  'action_required',
+  'startup_failure',
+];
+
+/**
+ * The status of a read with the given coverage: a complete read is summarised normally; a
+ * partial one reports an observed failure, otherwise `incomplete` (never green).
+ */
+export function summarizeCheckRead(
+  runs: CheckRunInfo[],
+  completeness: ChecksCompleteness,
+): ChecksSummary['status'] {
+  if (completeness === 'complete') return summarizeChecks(runs);
+  return runs.some((r) => FAILED_CONCLUSIONS.includes(r.conclusion ?? ''))
+    ? 'failure'
+    : 'incomplete';
+}
+
+export function summarizeChecks(
+  runs: CheckRunInfo[],
+): Exclude<ChecksSummary['status'], 'incomplete'> {
   if (runs.length === 0) return 'unknown';
   if (runs.some((r) => r.status !== 'completed')) return 'pending';
-  if (
-    runs.some((r) =>
-      ['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure'].includes(
-        r.conclusion ?? '',
-      ),
-    )
-  )
-    return 'failure';
+  if (runs.some((r) => FAILED_CONCLUSIONS.includes(r.conclusion ?? ''))) return 'failure';
   if (runs.every((r) => ['success', 'skipped', 'neutral'].includes(r.conclusion ?? '')))
     return runs.some((r) => r.conclusion === 'success') ? 'success' : 'neutral';
   return 'neutral';

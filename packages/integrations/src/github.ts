@@ -2,7 +2,11 @@ import {
   MAX_COMPARE_COMMITS,
   MAX_REPOSITORY_FILE_BYTES,
   repositoryPathProblem,
-  summarizeChecks,
+  DEFAULT_CHECK_READ_BUDGET,
+  summarizeCheckRead,
+  type CheckReadBudget,
+  type CheckRunInfo,
+  type ChecksCompleteness,
   type ChecksSummary,
   type CommitAuthor,
   type CommitComparison,
@@ -402,23 +406,111 @@ export class GitHubRepositoryService implements RepositoryService {
     }
   }
 
-  async getChecks(owner: string, name: string, sha: string): Promise<ChecksSummary> {
+  /**
+   * Check runs of exactly `sha` (`GET /repos/{o}/{r}/commits/{sha}/check-runs`), read page by
+   * page (100 each) within `budget` (ADR-0071). The read is `complete` only when every run
+   * GitHub reported was read and the reported total did not change between pages; otherwise
+   * `truncated` (budget spent, listing short of the total, or runs added mid-read) or
+   * `unavailable` (a page failed or was malformed). Runs GitHub attributes to another commit are
+   * dropped; a run seen on two pages (the list shifted) is counted once. A partial read reports
+   * an observed failure but never success (`summarizeCheckRead`). Bad credentials still throw.
+   */
+  async getChecks(
+    owner: string,
+    name: string,
+    sha: string,
+    budget: CheckReadBudget = DEFAULT_CHECK_READ_BUDGET,
+  ): Promise<ChecksSummary> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
     check('sha', sha, SHA);
-    const r = await this.call<{
-      check_runs: {
-        name: string;
-        status: string;
-        conclusion: string | null;
-        html_url: string | null;
+    type Page = {
+      total_count?: unknown;
+      check_runs?: {
+        id?: unknown;
+        head_sha?: unknown;
+        name?: unknown;
+        status?: unknown;
+        conclusion?: unknown;
+        html_url?: unknown;
       }[];
-    }>('GET', `/repos/${enc(owner)}/${enc(name)}/commits/${sha}/check-runs?per_page=100`);
-    const runs = r.check_runs.map((c) => ({
-      name: c.name,
-      status: c.status,
-      conclusion: c.conclusion,
-      url: c.html_url,
-    }));
-    return { status: summarizeChecks(runs), runs };
+    };
+    const PER_PAGE = 100;
+    const path = `/repos/${enc(owner)}/${enc(name)}/commits/${sha}/check-runs`;
+    const started = Date.now();
+    const runs: CheckRunInfo[] = [];
+    const seen = new Set<string>();
+    let completeness: ChecksCompleteness = 'complete';
+    let reportedTotal: number | null = null;
+    let listed = 0;
+    for (let page = 1; ; page += 1) {
+      if (page > budget.maxPages || (page > 1 && Date.now() - started >= budget.maxMillis)) {
+        completeness = 'truncated';
+        break;
+      }
+      let r: Page;
+      try {
+        r = await this.call<Page>('GET', `${path}?per_page=${PER_PAGE}&page=${page}`);
+      } catch (e) {
+        if (e instanceof ProviderError && e.status !== 401) {
+          completeness = 'unavailable';
+          break;
+        }
+        throw e;
+      }
+      const list = Array.isArray(r.check_runs) ? r.check_runs : null;
+      const total =
+        typeof r.total_count === 'number' &&
+        Number.isSafeInteger(r.total_count) &&
+        r.total_count >= 0
+          ? r.total_count
+          : null;
+      if (!list) {
+        completeness = 'unavailable';
+        break;
+      }
+      if (page === 1) reportedTotal = total;
+      else if (total !== reportedTotal) {
+        // Runs were added or removed while paging: what was read may have skipped some.
+        completeness = 'truncated';
+        reportedTotal = total;
+      }
+      listed += list.length;
+      for (const c of list) {
+        if (typeof c.head_sha === 'string' && c.head_sha !== sha) continue;
+        const id =
+          typeof c.id === 'number' || (typeof c.id === 'string' && c.id.length > 0)
+            ? String(c.id)
+            : null;
+        if (id !== null) {
+          if (seen.has(id)) {
+            // The list shifted between pages, so another run may have been skipped.
+            completeness = 'truncated';
+            continue;
+          }
+          seen.add(id);
+        }
+        runs.push({
+          id,
+          name: typeof c.name === 'string' ? c.name.slice(0, 200) : '',
+          status: typeof c.status === 'string' ? c.status.slice(0, 50) : 'unknown',
+          conclusion: typeof c.conclusion === 'string' ? c.conclusion.slice(0, 50) : null,
+          url: typeof c.html_url === 'string' ? c.html_url.slice(0, 2000) : null,
+        });
+      }
+      if (list.length < PER_PAGE) {
+        if (reportedTotal !== null && listed < reportedTotal) completeness = 'truncated';
+        break;
+      }
+      if (reportedTotal !== null && listed >= reportedTotal) break;
+    }
+    return {
+      status: summarizeCheckRead(runs, completeness),
+      runs,
+      headSha: sha,
+      completeness,
+      reportedTotal,
+    };
   }
 
   /**

@@ -245,6 +245,11 @@ export const WorkQueueKind = z.enum([
   'blocked_task',
   /** A run authorized in advance (ADR-0056) that did not start: the latest unresolved failure. */
   'failed_handoff',
+  /**
+   * A live production deployment whose remediation link awaits its first post-release check, or
+   * whose deciding check relied on a withdrawn link (ADR-0072).
+   */
+  'verification_due',
 ]);
 /** Who may act on an item: the caller in person, or anyone holding at least this role. */
 export const WorkQueueActor = z.discriminatedUnion('type', [
@@ -260,11 +265,15 @@ export const WorkQueueLink = z
       'application',
       'capability_request',
       'approval_request',
+      'deployment',
     ]),
     id: Uuid,
     tab: z.enum(['proposals', 'access']).nullable(),
-    /** A section of the record's page to land on (`handoff`: the task's start/authorize action). */
-    anchor: z.enum(['handoff']).nullable(),
+    /**
+     * A section of the record's page to land on (`handoff`: the task's start/authorize action;
+     * `verification`: the deployment's post-release checks, where a check is recorded or corrected).
+     */
+    anchor: z.enum(['handoff', 'verification']).nullable(),
   })
   .strict();
 /** One thing the caller can act on now, across every company of the tenant. */
@@ -281,6 +290,7 @@ export const WorkQueueItem = z
           'access_grant',
           'capability_request',
           'approval_request',
+          'deployment',
         ]),
         id: Uuid,
         title: z.string(),
@@ -344,6 +354,23 @@ export const ProjectMonthUsage = z
     monthlyTargetMicros: Micros.nullable(),
     /** Version of the stored target, 0 when none was ever stored (If-Match "0" creates it). */
     targetVersion: z.number().int().min(0),
+    /**
+     * Hard limit binding this month (ADR-0069); null when none binds it. Unlike the figures
+     * above (runs by creation month), the ledger charges each call to the UTC month it was
+     * authorized in.
+     */
+    hardLimitMicros: Micros.nullable(),
+    /** Version of the stored hard limit, 0 when none was ever stored. */
+    hardLimitVersion: z.number().int().min(0),
+    /** A stored hard limit that binds only from a later month (a deferred activation). */
+    pendingHardLimit: z
+      .object({ limitMicros: Micros, effectiveMonth: UsageMonthParam })
+      .strict()
+      .nullable(),
+    /** Ledger: settled charges of calls authorized in the month. */
+    ledgerSettledMicros: Micros,
+    /** Ledger: outstanding holds (in flight or ambiguous) of calls authorized in the month. */
+    ledgerHeldMicros: Micros,
   })
   .strict();
 export const MonthlyUsage = z
@@ -385,6 +412,69 @@ export const ProjectSpendTarget = z
   })
   .strict()
   .meta({ id: 'ProjectSpendTarget' });
+
+// ------------------------------------------------------------------ hard spend limits (ADR-0069)
+export const SpendLimitUpdate = z
+  .object({ limitMicros: Micros.nullable() })
+  .strict()
+  .meta({ id: 'SpendLimitUpdate' });
+export const SpendHold = z
+  .object({
+    reservationId: Uuid,
+    state: z.enum(['held', 'ambiguous']),
+    reservedMicros: Micros,
+    route: z.string(),
+    createdAt: Timestamp,
+    /** Why an ambiguous hold is kept in full (the call may have been sent and billed). */
+    note: z.string().nullable(),
+    /** The work behind the hold: a task run or a plan draft's planning run. */
+    source: z.discriminatedUnion('kind', [
+      z
+        .object({ kind: z.literal('task_run'), runId: Uuid, taskId: Uuid, taskTitle: z.string() })
+        .strict(),
+      z
+        .object({
+          kind: z.literal('planning_run'),
+          draftId: Uuid,
+          objectiveId: Uuid,
+          objectiveTitle: z.string(),
+        })
+        .strict(),
+    ]),
+  })
+  .strict();
+export const ProjectSpendLimit = z
+  .object({
+    projectId: Uuid,
+    companyId: Uuid,
+    /** Stored hard limit; null when none is set. */
+    limitMicros: Micros.nullable(),
+    /** First UTC month the limit binds; null when none is set. */
+    effectiveMonth: UsageMonthParam.nullable(),
+    /** True when the limit binds the current UTC month. */
+    activeThisMonth: z.boolean(),
+    /**
+     * Why a new limit starts next month instead of now: this month has spend the ledger cannot
+     * account for (code `spend_history_unresolved`).
+     */
+    deferral: z
+      .object({ code: z.literal('spend_history_unresolved'), message: z.string() })
+      .strict()
+      .nullable(),
+    /** 0 when none was ever stored (If-Match "0" creates it). */
+    version: z.number().int().min(0),
+    /** The current UTC month the figures below cover (month of call authorization). */
+    month: UsageMonthParam,
+    settledMicros: Micros,
+    heldMicros: Micros,
+    /** limit − settled − held, never below zero; null while no limit binds the month. */
+    availableMicros: Micros.nullable(),
+    /** Outstanding holds of the month, newest first (at most 100). */
+    holds: z.array(SpendHold),
+    updatedAt: Timestamp.nullable(),
+  })
+  .strict()
+  .meta({ id: 'ProjectSpendLimit' });
 
 // ------------------------------------------------------------------ cost per accepted task (OPS-002)
 export const DeliveryCostQuery = z

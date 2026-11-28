@@ -197,6 +197,8 @@ export const RequirementTrace = z
           url: z.string(),
           state: z.string(),
           checksStatus: z.string(),
+          /** Coverage of the last check read (ADR-0071); null while never read. */
+          checksCompleteness: z.enum(['complete', 'truncated', 'unavailable']).nullable(),
         })
         .strict(),
     ),

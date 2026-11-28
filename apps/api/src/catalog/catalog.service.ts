@@ -837,6 +837,8 @@ export class CatalogService {
       );
     }
     const digest = contractDigest(input.contract);
+    // Concurrent publications and consumer pin changes wait until this one commits (ADR-0070).
+    await this.impact.lockForPublication(trx, interfaceId);
     const same = await trx
       .selectFrom('interface_versions')
       .select('semantic_version')
@@ -847,7 +849,8 @@ export class CatalogService {
       throw conflict(
         `This exact contract is already published as version ${same.semantic_version}.`,
       );
-    // Release gate (SAD §13.3): breaking/unknown changes need an approved change proposal.
+    // Release gate (SAD §13.3, ADR-0070): breaking/unknown across pinned versions needs an
+    // independently approved change proposal whose evidence still holds.
     const proposalId = await this.impact.gate(
       trx,
       interfaceId,

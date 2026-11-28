@@ -62,7 +62,16 @@ const toPr = (p: Selectable<PullRequestsTable>): In<typeof PullRequest> => ({
   baseSha: p.base_sha,
   state: p.state,
   checksStatus: p.checks_status,
-  checks: p.checks,
+  checks: p.checks.map((c) => ({
+    id: c.id ?? null,
+    name: c.name,
+    status: c.status,
+    conclusion: c.conclusion,
+    url: c.url,
+  })),
+  checksHeadSha: p.checks_head_sha,
+  checksCompleteness: p.checks_completeness,
+  checksTotal: p.checks_total,
   observedAt: iso(p.observed_at),
   needsRefresh: p.needs_refresh,
   mergeCommitSha: p.merge_commit_sha,
@@ -500,12 +509,37 @@ export class EngineeringService {
       { tenantId: ctx.scope.tenantId, companyId: repo.company_id, at: atFor(ctx) },
       this.githubClient,
     );
-    const live = await gh
+    // ADR-0071: reads are ordered by when they started; an older read never overwrites a newer.
+    const readStartedAt = new Date();
+    let live = await gh
       .getPullRequest(repo.owner_name, repo.repo_name, pr.number)
       .catch((e: unknown) => providerError(e, token));
-    const checks = await gh
+    let checks = await gh
       .getChecks(repo.owner_name, repo.repo_name, live.headSha)
       .catch((e: unknown) => providerError(e, token));
+    // The head may move (a push or force-push) while checks are paged. Checks are attributed
+    // only to the head they were read for: re-read the pull request, and if it moved, read the
+    // new head's checks once more; if it keeps moving, nothing is attributed to any head.
+    for (let attempt = 1; ; attempt += 1) {
+      const after = await gh
+        .getPullRequest(repo.owner_name, repo.repo_name, pr.number)
+        .catch((e: unknown) => providerError(e, token));
+      live = after;
+      if (after.headSha === checks.headSha) break;
+      if (attempt >= 2) {
+        checks = {
+          status: 'incomplete',
+          runs: [],
+          headSha: after.headSha,
+          completeness: 'unavailable',
+          reportedTotal: null,
+        };
+        break;
+      }
+      checks = await gh
+        .getChecks(repo.owner_name, repo.repo_name, after.headSha)
+        .catch((e: unknown) => providerError(e, token));
+    }
     // KNW-010: after a merge the default branch head is the revision current knowledge should
     // cite. A squash or rebase merge leaves it at a commit other than the PR head, so read it.
     // If GitHub cannot say, the time guard alone decides (nothing captured after the merge).
@@ -530,12 +564,25 @@ export class EngineeringService {
           ...(live.mergeCommitSha ? { merge_commit_sha: live.mergeCommitSha } : {}),
           checks_status: checks.status,
           checks: JSON.stringify(checks.runs),
-          observed_at: observedAt,
+          checks_head_sha: checks.headSha,
+          checks_completeness: checks.completeness,
+          checks_total: checks.reportedTotal,
+          observed_at: readStartedAt,
           needs_refresh: false,
         })
         .where('id', '=', id)
+        .where('observed_at', '<=', readStartedAt)
         .returningAll()
-        .executeTakeFirstOrThrow();
+        .executeTakeFirst();
+      // A refresh that started later already recorded a newer read: keep it, attribute nothing.
+      if (!row)
+        return toPr(
+          await trx
+            .selectFrom('pull_requests')
+            .selectAll()
+            .where('id', '=', id)
+            .executeTakeFirstOrThrow(),
+        );
       // KNW-010: knowledge read from this repository before the merge, at a revision other than
       // the default branch head, may be outdated. (Webhooks only flag the pull request for
       // refresh; this runs in the refreshing member's context.)
@@ -550,8 +597,19 @@ export class EngineeringService {
           },
           { type: 'pull_request', id },
         );
+      // ADR-0071: evidence of a pull request's checks names the head it was read for and how
+      // much of it was read; the digest covers both, so identical runs on different heads (or
+      // with different coverage) are separate evidence. Only complete reads can be green.
       if (checks.status === 'success' || checks.status === 'failure') {
-        const digest = `sha256:${createHash('sha256').update(JSON.stringify(checks.runs)).digest('hex')}`;
+        const observed = {
+          status: checks.status,
+          headSha: checks.headSha,
+          completeness: checks.completeness,
+          observedRuns: checks.runs.length,
+          reportedTotal: checks.reportedTotal,
+          runs: checks.runs,
+        };
+        const digest = `sha256:${createHash('sha256').update(JSON.stringify(observed)).digest('hex')}`;
         const already = await trx
           .selectFrom('evidence_records')
           .select('id')
@@ -560,7 +618,7 @@ export class EngineeringService {
           .where('content_sha256', '=', digest)
           .executeTakeFirst();
         if (!already) {
-          await trx
+          const ev = await trx
             .insertInto('evidence_records')
             .values({
               tenant_id: ctx.scope.tenantId,
@@ -571,16 +629,42 @@ export class EngineeringService {
               origin: 'github:check-runs',
               artifact_uri: live.url,
               content_sha256: digest,
-              summary: JSON.stringify({
-                status: checks.status,
-                headSha: live.headSha,
-                runs: checks.runs,
-              }),
+              summary: JSON.stringify(observed),
               verifier_id: ctx.scope.userId,
+            })
+            .returning('id')
+            .executeTakeFirstOrThrow();
+          await trx
+            .insertInto('ci_check_observations')
+            .values({
+              tenant_id: ctx.scope.tenantId,
+              company_id: row.company_id,
+              evidence_id: ev.id,
+              pull_request_id: id,
+              head_sha: checks.headSha,
+              status: checks.status,
+              completeness: checks.completeness,
+              observed_runs: checks.runs.length,
+              reported_total: checks.reportedTotal,
+              check_run_ids: checks.runs.flatMap((r) => (r.id === null ? [] : [r.id])),
+              content_sha256: digest,
             })
             .execute();
         }
       }
+      return toPr(row);
+    });
+  }
+
+  /** One pull request as last read from GitHub (ADR-0071: with its check coverage). */
+  async pullRequest(scope: TenantScope, id: string) {
+    return withTenantTx(this.db, scope, async (trx) => {
+      const row = await trx
+        .selectFrom('pull_requests')
+        .selectAll()
+        .where('id', '=', id)
+        .executeTakeFirst();
+      if (!row) throw notFound();
       return toPr(row);
     });
   }

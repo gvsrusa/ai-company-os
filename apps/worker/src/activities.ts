@@ -10,6 +10,7 @@ import {
   ModelError,
   modelStepSeqs,
   nextFallback,
+  outputCeiling,
   parseOpenAICompatibleRoute,
   systemPrompt,
   taskMessage,
@@ -81,6 +82,15 @@ import {
   type PoolRepo,
 } from './pool-contract.js';
 import { requestPullRequestMerge } from './approvals.js';
+import {
+  authorizedChat,
+  closeRunHolds,
+  isSpendRefusal,
+  keepAmbiguous,
+  refusalFailure,
+  reserveCall,
+  settleCall,
+} from './spend.js';
 import { integrationCatalog, runIntegrationTool } from './integration-tools.js';
 
 export type Outcome = 'completed_unverified' | 'failed' | 'cancelled' | 'budget_exhausted';
@@ -138,6 +148,8 @@ export interface Deps {
    * pool_offline (ADR-0046). Default POOL_JOB_PICKUP_SECONDS; shorter only in tests.
    */
   poolPickupSeconds?: number;
+  /** Deadline of one model call (default 150 s); shorter only in tests. */
+  modelTimeoutMs?: number;
 }
 
 const PREVIEW = 500;
@@ -328,7 +340,11 @@ async function adapterFor(
   env: WorkEnvelope,
   companyId: string,
   route: string,
-): Promise<{ adapter: ModelAdapter; pricing: ModelAdapter['pricing'] }> {
+): Promise<{
+  adapter: ModelAdapter;
+  pricing: ModelAdapter['pricing'];
+  endpointVersion: number | null;
+}> {
   try {
     const compatible = parseOpenAICompatibleRoute(route);
     const e = compatible
@@ -361,7 +377,11 @@ async function adapterFor(
         )
       : null;
     const adapter = deps.modelFor(route, { tenantId: env.tenantId, endpoint, credential });
-    return { adapter, pricing: endpoint?.pricing ?? adapter.pricing };
+    return {
+      adapter,
+      pricing: endpoint?.pricing ?? adapter.pricing,
+      endpointVersion: e?.version ?? null,
+    };
   } catch (e) {
     throw ApplicationFailure.nonRetryable(
       `model route ${route} is unavailable: ${(e as Error).message}`,
@@ -400,6 +420,39 @@ export function createActivities(deps: Deps) {
     } catch (e) {
       deps.log.warn({ err: e, runId: env.runId, route }, 'model call statistics not recorded');
     }
+  }
+
+  /**
+   * Private-pool calls (ADR-0069): the lease protocol may run a job more than once, so a pool
+   * call has no enforceable bound. It is recorded with a zero hold and settled from the pool's
+   * usage; a paid route is refused when a hard limit binds the project (MODEL_FAILED, no job).
+   */
+  async function reservePoolCall(
+    env: WorkEnvelope,
+    companyId: string,
+    failedSeq: number,
+    c: { key: string; seq: number; attempt: number; route: string; endpoint: PoolEndpoint },
+  ) {
+    const auth = await reserveCall(db, env, {
+      key: c.key,
+      step: String(c.seq),
+      attempt: c.attempt,
+      route: c.route,
+      endpointVersion: null,
+      pricing: c.endpoint?.pricing ?? { promptPer1kMicros: 0, completionPer1kMicros: 0 },
+      adapter: null,
+      request: null,
+      pool: true,
+    });
+    if (auth.result.outcome === 'reserved' || auth.result.outcome === 'existing') return;
+    const failure = refusalFailure(auth.result, c.route);
+    await withRunTx(db, env, (trx) =>
+      emit(trx, env, companyId, failedSeq, 'MODEL_FAILED', {
+        route: c.route,
+        error: failure.message,
+      }),
+    );
+    throw failure;
   }
 
   return {
@@ -535,7 +588,13 @@ export function createActivities(deps: Deps) {
         const run = await runRow(trx, env);
         const routes = routesOf(run);
         const route = routes[input.routeIndex] ?? routes[0] ?? '';
-        const { adapter, pricing } = await adapterFor(trx, deps, env, run.company_id, route);
+        const { adapter, pricing, endpointVersion } = await adapterFor(
+          trx,
+          deps,
+          env,
+          run.company_id,
+          route,
+        );
         await emit(trx, env, run.company_id, seqs.requested, 'MODEL_REQUESTED', {
           route,
           provider: adapter.provider,
@@ -543,9 +602,28 @@ export function createActivities(deps: Deps) {
           adapter: adapter.id,
           messages: input.messages.length,
         });
-        return { companyId: run.company_id, routes, route, adapter, pricing };
+        return {
+          companyId: run.company_id,
+          routes,
+          route,
+          adapter,
+          pricing,
+          endpointVersion,
+          maxTotalTokens: run.limits.maxTotalTokens,
+        };
       });
       const { companyId, routes } = first;
+      // ADR-0069: every physical call is authorized against the project's monthly ledger first.
+      const request = {
+        messages: input.messages,
+        tools: input.tools,
+        timeoutMs: deps.modelTimeoutMs ?? 150_000,
+        signal: activity.cancellationSignal,
+        maxOutputTokens: outputCeiling(
+          first.maxTotalTokens,
+          input.usage.promptTokens + input.usage.completionTokens,
+        ),
+      };
       const failed = (seq: number, payload: Record<string, unknown>) =>
         withRunTx(db, env, (trx) => emit(trx, env, companyId, seq, 'MODEL_FAILED', payload));
       const reasonOf = (e: unknown) =>
@@ -553,29 +631,30 @@ export function createActivities(deps: Deps) {
           ? e.message
           : 'model call failed';
 
-      const attempt = async (a: {
-        route: string;
-        adapter: ModelAdapter;
-        pricing: ModelAdapter['pricing'];
-      }) => {
+      const attempt = async (
+        a: {
+          route: string;
+          adapter: ModelAdapter;
+          pricing: ModelAdapter['pricing'];
+          endpointVersion: number | null;
+        },
+        routeAttempt: 1 | 2,
+      ) => {
         const started = Date.now();
         // Heartbeats let Temporal detect a dead worker quickly and deliver cancellation, which
         // aborts the in-flight model request.
         const beat = setInterval(() => activity.heartbeat(), 5000);
         try {
-          const res = await a.adapter.chat({
-            messages: input.messages,
-            tools: input.tools,
-            timeoutMs: 150_000,
-            signal: activity.cancellationSignal,
+          const { res, costMicros } = await authorizedChat(db, env, deps.log, {
+            key: `${input.seq}:${activity.info.attempt}:${routeAttempt}`,
+            step: String(input.seq),
+            attempt: activity.info.attempt,
+            route: a.route,
+            endpointVersion: a.endpointVersion,
+            pricing: a.pricing,
+            adapter: a.adapter,
+            request,
           });
-          const priced = a.pricing.promptPer1kMicros > 0 || a.pricing.completionPer1kMicros > 0;
-          if (priced && res.usageReported === false)
-            throw new ModelError(
-              'model endpoint reported no token usage, so a priced route cannot be metered',
-              false,
-            );
-          const costMicros = callCostMicros(res, a.pricing);
           await recordCall(env, companyId, a.route, {
             ok: true,
             latencyMs: Date.now() - started,
@@ -583,7 +662,8 @@ export function createActivities(deps: Deps) {
           });
           return { res, costMicros };
         } catch (e) {
-          if (!activity.cancellationSignal.aborted)
+          // A ledger refusal made no call: it is not a statistic of the route.
+          if (!activity.cancellationSignal.aborted && !isSpendRefusal(e))
             await recordCall(env, companyId, a.route, {
               ok: false,
               latencyMs: Date.now() - started,
@@ -605,7 +685,7 @@ export function createActivities(deps: Deps) {
       let served = first.route;
       let out: { res: ModelResponse; costMicros: number };
       try {
-        out = await attempt(first);
+        out = await attempt(first, 1);
       } catch (e) {
         if (activity.cancellationSignal.aborted) throw e;
         if (!(e instanceof ModelError) || !e.transient) {
@@ -654,7 +734,7 @@ export function createActivities(deps: Deps) {
         if ('retry' in next) throw e; // transient: Temporal retries the step from its route
         if ('failure' in next) throw next.failure;
         try {
-          out = await attempt(next.next);
+          out = await attempt(next.next, 2);
         } catch (e2) {
           if (!activity.cancellationSignal.aborted)
             await failed(seqs.second, { route: next.next.route, error: reasonOf(e2) });
@@ -973,7 +1053,7 @@ export function createActivities(deps: Deps) {
     }> {
       const env = envelope(input.token, envelopeKey);
       const seqs = modelStepSeqs(input.seq, input.attempt);
-      return withRunTx(db, env, async (trx) => {
+      const plan = await withRunTx(db, env, async (trx) => {
         const run = await runRow(trx, env);
         const pool = await poolOf(trx, deps, run);
         const routes = routesOf(run);
@@ -985,8 +1065,19 @@ export function createActivities(deps: Deps) {
           workerPool: pool?.task_queue,
           messages: input.messages,
         });
-        return { tenantId: env.tenantId, runId: env.runId, route, routeIndex: index, endpoint };
+        return {
+          companyId: run.company_id,
+          out: { tenantId: env.tenantId, runId: env.runId, route, routeIndex: index, endpoint },
+        };
       });
+      await reservePoolCall(env, plan.companyId, seqs.first, {
+        key: `${input.seq}:${input.attempt}:1`,
+        seq: input.seq,
+        attempt: input.attempt,
+        route: plan.out.route,
+        endpoint: plan.out.endpoint,
+      });
+      return plan.out;
     },
 
     /**
@@ -1150,6 +1241,14 @@ export function createActivities(deps: Deps) {
         };
         return { companyId: run.company_id, next: { done: step }, stat: { ok: true, costMicros } };
       });
+      // ADR-0069: the call's hold settles from the re-validated usage, or stays in full (a pool
+      // cannot prove a failed call was never sent).
+      const key = `${input.seq}:${input.attempt}:${input.call}`;
+      if (decided.next && 'done' in decided.next) {
+        const settled = await settleCall(db, env, key, decided.next.done);
+        if (settled.outcome === 'settled' || settled.outcome === 'already_settled')
+          decided.next.done.costMicros = settled.settledMicros;
+      } else await keepAmbiguous(db, env, key, 'the private worker pool call did not complete');
       if (parsed.success && decided.stat)
         await recordCall(env, decided.companyId, input.route, {
           latencyMs: parsed.data.latencyMs,
@@ -1158,6 +1257,14 @@ export function createActivities(deps: Deps) {
         });
       if (decided.fail) throw decided.fail;
       if (!decided.next) throw poolFailure('no decision');
+      if ('fallback' in decided.next)
+        await reservePoolCall(env, decided.companyId, seqs.second, {
+          key: `${input.seq}:${input.attempt}:2`,
+          seq: input.seq,
+          attempt: input.attempt,
+          route: decided.next.fallback.route,
+          endpoint: decided.next.fallback.endpoint,
+        });
       return decided.next;
     },
 
@@ -1512,6 +1619,8 @@ export function createActivities(deps: Deps) {
       reason?: string;
     }): Promise<void> {
       const env = envelope(input.token, envelopeKey);
+      // ADR-0069: a hold still open at the end may have been sent (a crash after authorization).
+      await closeRunHolds(db, env, 'the run ended with this call unsettled; it may have been sent');
       await withRunTx(db, env, async (trx) => {
         const run = await runRow(trx, env);
         if (run.state !== 'queued' && run.state !== 'running') return; // already finished (retry)

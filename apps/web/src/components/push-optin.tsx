@@ -5,12 +5,13 @@ import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { subscribePushAction, unsubscribePushAction } from '@/app/notification-actions';
 
-type Kind = 'approval' | 'task_review' | 'failed_run' | 'blocked_task';
+type Kind = 'approval' | 'task_review' | 'failed_run' | 'blocked_task' | 'verification_due';
 const KINDS: { value: Kind; label: string }[] = [
   { value: 'approval', label: 'Approvals' },
   { value: 'task_review', label: 'Reviews' },
   { value: 'failed_run', label: 'Failed runs and handoffs' },
   { value: 'blocked_task', label: 'Blocked tasks' },
+  { value: 'verification_due', label: 'Production checks' },
 ];
 
 export interface PushState {

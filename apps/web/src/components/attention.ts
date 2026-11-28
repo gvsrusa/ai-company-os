@@ -136,6 +136,7 @@ export const QUEUE_KINDS = [
   { value: 'failed_run', label: 'Failed runs' },
   { value: 'blocked_task', label: 'Blocked tasks' },
   { value: 'failed_handoff', label: 'Failed handoffs' },
+  { value: 'verification_due', label: 'Production checks' },
 ] as const;
 
 const APPROVAL_KIND: Record<string, string> = {
@@ -151,6 +152,7 @@ const TASK_KIND: Record<Exclude<QueueItem['kind'], 'approval'>, string> = {
   failed_run: 'Failed run',
   blocked_task: 'Blocked',
   failed_handoff: 'Failed handoff',
+  verification_due: 'Production check due',
 };
 
 /** "Review", "Failed run", or the approval's own kind ("Access request"…). */
@@ -165,6 +167,12 @@ export function queueActorLabel(i: QueueItem): string {
   return { member: 'Any member', admin: 'Admins and owners', owner: 'Owners' }[i.actor.role];
 }
 
+/** The element id each link anchor lands on. */
+const ANCHOR: Record<NonNullable<QueueItem['link']['anchor']>, string> = {
+  handoff: 'handoff',
+  verification: 'verification-h',
+};
+
 /** The page where the decision is taken. */
 export function queueHref(tenantId: string, i: QueueItem): string {
   const base = `/t/${tenantId}`;
@@ -178,6 +186,8 @@ export function queueHref(tenantId: string, i: QueueItem): string {
           ? `${base}/a/${id}`
           : resource === 'approval_request'
             ? `${base}/approvals/${id}`
-            : `${base}/cr/${id}`;
-  return `${tab ? `${path}?tab=${tab}` : path}${anchor ? `#${anchor}` : ''}`;
+            : resource === 'deployment'
+              ? `${base}/d/${id}`
+              : `${base}/cr/${id}`;
+  return `${tab ? `${path}?tab=${tab}` : path}${anchor ? `#${ANCHOR[anchor]}` : ''}`;
 }

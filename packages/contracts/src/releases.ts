@@ -298,6 +298,11 @@ const TraceTask = z
   })
   .strict();
 
+// ADR-0071 (the same values as ChecksStatus / ChecksCompleteness in engineering.ts, which
+// imports this module).
+const ChecksStatus = z.enum(['unknown', 'pending', 'success', 'failure', 'neutral', 'incomplete']);
+const ChecksCompleteness = z.enum(['complete', 'truncated', 'unavailable']);
+
 const TracePullRequest = z
   .object({
     id: Uuid,
@@ -309,6 +314,8 @@ const TracePullRequest = z
     /** How the pull request was matched to the revision. */
     matchedBy: z.enum(['head_sha', 'merge_commit_sha']),
     checksStatus: z.string(),
+    /** Coverage of the last check read (ADR-0071); null while never read. */
+    checksCompleteness: ChecksCompleteness.nullable(),
     task: TraceTask,
   })
   .strict();
@@ -607,10 +614,13 @@ const ComparedPullRequest = z
     mergeCommitSha: z.string().nullable(),
     /** Which of the pull request's recorded commits is one of the range's commits. */
     matchedBy: z.enum(['merge_commit_sha', 'head_sha']),
-    checksStatus: z.enum(['unknown', 'pending', 'success', 'failure', 'neutral']),
+    checksStatus: ChecksStatus,
+    /** Coverage of the last check read (ADR-0071); null while never read. */
+    checksCompleteness: ChecksCompleteness.nullable(),
     checks: z.array(
       z
         .object({
+          id: z.string().nullable(),
           name: z.string(),
           status: z.string(),
           conclusion: z.string().nullable(),

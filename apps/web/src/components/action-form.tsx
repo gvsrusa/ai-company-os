@@ -17,6 +17,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Field, FormError, SelectField, Submit, useFocusInvalid } from './fields';
 import { useCloseOverlay } from './overlay';
+import { VersionTable } from './impact-versions';
 
 type Option = { value: string; label: string };
 export type FieldSpec =
@@ -179,6 +180,9 @@ export function ActionForm({
       <div role="status" aria-live="polite" className="empty:absolute">
         {state.done && (!close || state.once) ? <p className="notice ok">{state.done}</p> : null}
       </div>
+      {state.done && !close && state.versions && state.versions.rows.length > 0 && (
+        <VersionTable versions={state.versions.rows} caption={state.versions.caption} />
+      )}
       {ask && (
         <AlertDialog
           open={asking || serverAsks}

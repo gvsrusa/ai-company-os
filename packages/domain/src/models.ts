@@ -14,6 +14,17 @@ export const DEFAULT_ALLOWED_MODEL_ROUTES: readonly string[] = ['ollama:qwen3:4b
 /** Default run cost budget: one US dollar, in integer micro-dollars. */
 export const DEFAULT_MAX_COST_MICROS = 1_000_000;
 
+/** Integer micro-dollars as US dollars in plain words: 4096 → "$0.004096", 10_000_000 → "$10". */
+export function usdFromMicros(micros: number): string {
+  const sign = micros < 0 ? '-' : '';
+  const abs = Math.abs(Math.trunc(micros));
+  const whole = Math.floor(abs / 1_000_000);
+  const frac = String(abs % 1_000_000)
+    .padStart(6, '0')
+    .replace(/0+$/, '');
+  return `${sign}$${whole}${frac ? `.${frac}` : ''}`;
+}
+
 const LOOPBACK = ['127.0.0.1', 'localhost', '[::1]'];
 // The exact rules of the model_endpoints.base_url CHECK (migration 0015), applied to the text as
 // stored, so input the URL parser would normalize (e.g. an upper-case host) is refused with 400.

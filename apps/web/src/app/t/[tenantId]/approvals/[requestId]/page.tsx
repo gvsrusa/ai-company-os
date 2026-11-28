@@ -1,12 +1,13 @@
 import Link from 'next/link';
 import { TriangleAlert } from 'lucide-react';
-import { ApprovalRequest } from '@aicos/contracts';
+import { ApprovalRequest, PullRequest } from '@aicos/contracts';
 import { when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
 import { ActionForm } from '@/components/action-form';
 import { personLabel } from '@/components/person';
 import { decideApprovalAction, executeApprovalAction } from '@/app/approval-actions';
 import { MergeEvidence } from '@/components/contract-evidence';
+import { ChecksSummary } from '@/components/ci-checks';
 import { api } from '@/server/api';
 import { canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -105,6 +106,13 @@ export default async function ApprovalRequestPage({
   const stuck = mine && r.status === 'pending' && needed > approvers && !r.decideAsSoleApprover;
   const invitee = r.policy.approverRole === 'owner' ? 'another owner' : 'an admin';
   const promote = r.action === 'deployment.promote' && typeof t.deploymentId === 'string';
+  // ADR-0071: the CI status a merge approver sees is that of the approved head, with coverage.
+  const mergePr =
+    r.action === 'pull_request.merge' && typeof t.pullRequestId === 'string'
+      ? await api(PullRequest, `/v1/pull-requests/${encodeURIComponent(t.pullRequestId)}`, {
+          tenantId,
+        })
+      : null;
   const result = r.execution?.result ?? null;
   return (
     <>
@@ -259,6 +267,33 @@ export default async function ApprovalRequestPage({
                 </>
               )}
             </dd>
+            {mergePr && (
+              <>
+                <dt>CI checks</dt>
+                <dd>
+                  {mergePr.ok ? (
+                    <>
+                      <ChecksSummary
+                        status={mergePr.data.checksStatus}
+                        completeness={mergePr.data.checksCompleteness}
+                        runs={mergePr.data.checks.length}
+                        total={mergePr.data.checksTotal}
+                        checksHeadSha={mergePr.data.checksHeadSha}
+                        headSha={String(t.headSha)}
+                        headLabel="approved head"
+                      />
+                      <span className="block text-muted-foreground">
+                        Read from GitHub {when(mergePr.data.observedAt)}.
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-muted-foreground">
+                      The pull request’s checks could not be loaded.
+                    </span>
+                  )}
+                </dd>
+              </>
+            )}
             <dt>Target digest</dt>
             <dd className="break-all">
               <Mono>{r.targetDigest}</Mono>

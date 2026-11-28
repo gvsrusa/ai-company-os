@@ -169,6 +169,43 @@ export const ChangeProposalDecision = z
   .object({ decision: z.enum(['approved', 'rejected']), reason: Reason })
   .strict()
   .meta({ id: 'ChangeProposalDecision' });
+/**
+ * One comparison of a candidate with a published version that matters (ADR-0066): the latest
+ * version, and every distinct version an active registered consumer pins. Consumers are those
+ * pinned to exactly this version, with the environment of their dependency.
+ */
+export const VersionComparison = z
+  .object({
+    versionId: Uuid,
+    semanticVersion: z.string(),
+    /** The version's canonical contract digest. */
+    digest: z.string(),
+    /** The latest published version (what the provider would publish over). */
+    latest: z.boolean(),
+    /** Never `compatible` unless the candidate was compared with this version. */
+    compatibility: z.enum(['compatible', 'potentially_breaking', 'breaking', 'unknown']),
+    /**
+     * Why there was no comparison: comparison_limit (the bounded comparison budget was used up
+     * before this version), not_compared (the candidate itself could not be compared). Null when
+     * compared.
+     */
+    reason: z.enum(['comparison_limit', 'not_compared']).nullable(),
+    /** Breaking, unknown and potentially breaking findings (at most 20). */
+    findings: z.array(ContractFinding).max(20),
+    /** Total findings of every severity. */
+    findingCount: z.number().int().min(0),
+    consumers: z.array(
+      z
+        .object({
+          consumerApplicationId: Uuid,
+          consumerName: z.string(),
+          environment: Environment,
+        })
+        .strict(),
+    ),
+  })
+  .strict()
+  .meta({ id: 'VersionComparison' });
 export const ChangeProposal = z
   .object({
     id: Uuid,
@@ -189,6 +226,21 @@ export const ChangeProposal = z
     /** Never "safe": states that only registered consumers are known. */
     coverageNote: z.string(),
     requiredChecks: z.array(z.string()),
+    /**
+     * The candidate compared with the latest version and every distinct version an active
+     * registered consumer pins (ADR-0066, ADR-0070), latest first. Null on proposals recorded
+     * before per-version evidence: those cannot authorise a gated publication.
+     */
+    versionComparisons: z.array(VersionComparison).nullable(),
+    /** Worst outcome across `versionComparisons`; what the publication gate decides on. */
+    worstAcrossVersions: z
+      .enum(['compatible', 'potentially_breaking', 'breaking', 'unknown'])
+      .nullable(),
+    /**
+     * sha256 of the evidence an approval approves: candidate, baseline, compared versions with
+     * their outcomes, and consumer pins. Publication recomputes it (ADR-0070).
+     */
+    evidenceDigest: z.string().nullable(),
     status: z.enum(['pending_review', 'approved', 'rejected', 'superseded', 'published']),
     proposedBy: Uuid,
     decidedBy: Uuid.nullable(),
@@ -590,43 +642,6 @@ export const AffectedCapabilityRequest = z
     reason: z.enum(['open_request', 'delivered_on_interface']),
   })
   .strict();
-/**
- * One comparison of a candidate with a published version that matters (ADR-0066): the latest
- * version, and every distinct version an active registered consumer pins. Consumers are those
- * pinned to exactly this version, with the environment of their dependency.
- */
-export const VersionComparison = z
-  .object({
-    versionId: Uuid,
-    semanticVersion: z.string(),
-    /** The version's canonical contract digest. */
-    digest: z.string(),
-    /** The latest published version (what the provider would publish over). */
-    latest: z.boolean(),
-    /** Never `compatible` unless the candidate was compared with this version. */
-    compatibility: z.enum(['compatible', 'potentially_breaking', 'breaking', 'unknown']),
-    /**
-     * Why there was no comparison: comparison_limit (the bounded comparison budget was used up
-     * before this version), not_compared (the candidate itself could not be compared). Null when
-     * compared.
-     */
-    reason: z.enum(['comparison_limit', 'not_compared']).nullable(),
-    /** Breaking, unknown and potentially breaking findings (at most 20). */
-    findings: z.array(ContractFinding).max(20),
-    /** Total findings of every severity. */
-    findingCount: z.number().int().min(0),
-    consumers: z.array(
-      z
-        .object({
-          consumerApplicationId: Uuid,
-          consumerName: z.string(),
-          environment: Environment,
-        })
-        .strict(),
-    ),
-  })
-  .strict()
-  .meta({ id: 'VersionComparison' });
 
 /**
  * The impact report a change proposal would carry, computed and returned without writing
@@ -652,7 +667,10 @@ export const ChangeSimulation = z
     affectedCapabilityRequests: z.array(AffectedCapabilityRequest),
     coverageNote: z.string(),
     requiredChecks: z.array(z.string()),
-    /** Whether publishing this candidate would need an approved change proposal (SAD §13.3). */
+    /**
+     * Whether publishing this candidate would need an approved change proposal (SAD §13.3): the
+     * worst outcome across every version that matters is breaking or unknown (ADR-0070).
+     */
     requiresApprovedProposal: z.boolean(),
     /**
      * The candidate compared with the latest version and with every distinct version an active

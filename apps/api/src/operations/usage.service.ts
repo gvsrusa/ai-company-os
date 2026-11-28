@@ -1,13 +1,15 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { sql, type Kysely } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type {
   DeliveryCost,
   MonthlyUsage,
+  ProjectSpendLimit,
   ProjectSpendTarget,
+  SpendLimitUpdate,
   SpendTargetUpdate,
 } from '@aicos/contracts';
-import { DomainError } from '@aicos/domain';
+import { DomainError, usdFromMicros } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
@@ -101,6 +103,12 @@ export class UsageService {
         .leftJoin(runs, 'u.project_id', 'p.id')
         .leftJoin(plans, 'pl.project_id', 'p.id')
         .leftJoin('project_spend_targets as s', 's.project_id', 'p.id')
+        .leftJoin('project_spend_limits as hl', 'hl.project_id', 'p.id')
+        .leftJoin('project_spend_months as lm', (j) =>
+          j
+            .onRef('lm.project_id', '=', 'p.id')
+            .on('lm.month', '=', sql<string>`${period.month + '-01'}::date`),
+        )
         .select([
           'p.id',
           'p.name',
@@ -114,6 +122,13 @@ export class UsageService {
           'pl.plan_no_cost',
           's.monthly_target_micros',
           's.version',
+          sql<string | null>`CASE WHEN hl.effective_month <= ${period.month + '-01'}::date
+                               THEN hl.limit_micros::text END`.as('hard_limit'),
+          'hl.version as hard_limit_version',
+          sql<string | null>`hl.limit_micros::text`.as('stored_limit'),
+          sql<string | null>`to_char(hl.effective_month, 'YYYY-MM')`.as('limit_from'),
+          sql<string>`coalesce(lm.settled_micros, 0)::text`.as('ledger_settled'),
+          sql<string>`coalesce(lm.held_micros, 0)::text`.as('ledger_held'),
         ])
         // Archived projects show only when they spent in the month or still carry a target.
         .where((eb) =>
@@ -122,6 +137,7 @@ export class UsageService {
             eb('u.runs', '>', 0),
             eb('pl.plans', '>', 0),
             eb('s.monthly_target_micros', 'is not', null),
+            eb('hl.limit_micros', 'is not', null),
           ]),
         )
         .orderBy('c.name')
@@ -145,6 +161,14 @@ export class UsageService {
           totalCostMicros: costMicros + planningCostMicros,
           monthlyTargetMicros: micros(r.monthly_target_micros),
           targetVersion: r.version ?? 0,
+          hardLimitMicros: micros(r.hard_limit),
+          hardLimitVersion: r.hard_limit_version ?? 0,
+          pendingHardLimit:
+            r.stored_limit !== null && r.limit_from !== null && r.limit_from > period.month
+              ? { limitMicros: Number(r.stored_limit), effectiveMonth: r.limit_from }
+              : null,
+          ledgerSettledMicros: Number(r.ledger_settled),
+          ledgerHeldMicros: Number(r.ledger_held),
         };
       });
       const sum = (f: (i: (typeof items)[number]) => number) => items.reduce((n, i) => n + f(i), 0);
@@ -403,4 +427,333 @@ export class UsageService {
       return view;
     });
   }
+
+  // ------------------------------------------------------------------ hard limits (ADR-0069)
+
+  /** The project's hard limit, this UTC month's ledger and the work behind each hold. */
+  async getLimit(
+    scope: TenantScope,
+    projectId: string,
+  ): Promise<z.infer<typeof ProjectSpendLimit>> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      const project = await trx
+        .selectFrom('projects')
+        .select(['id', 'company_id'])
+        .where('id', '=', projectId)
+        .executeTakeFirst();
+      if (!project) throw notFound();
+      return this.limitView(trx, project.id, project.company_id);
+    });
+  }
+
+  /**
+   * Sets, changes or clears a project's hard monthly limit (If-Match; "0" creates). Changing a
+   * limit that already binds this month applies now. A new limit applies now only when this
+   * month's history is fully in the ledger; otherwise it applies from the next UTC month and
+   * says why (`spend_history_unresolved`). A limit that applies now may not be below what the
+   * month already settled plus what it holds (`spend_limit_below_obligations`).
+   */
+  async putLimit(
+    ctx: ActorCtx,
+    projectId: string,
+    expected: number,
+    input: z.infer<typeof SpendLimitUpdate>,
+  ): Promise<z.infer<typeof ProjectSpendLimit>> {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const project = await trx
+        .selectFrom('projects')
+        .select(['id', 'company_id'])
+        .where('id', '=', projectId)
+        .executeTakeFirst();
+      if (!project) throw notFound();
+      const month = await currentMonth(trx);
+      // Serialize with reservations, including when the limit or month's head does not exist.
+      // Always acquire the month lock before the limit row lock.
+      await sql`SELECT auth.lock_project_spend_month(${project.company_id}, ${projectId})`.execute(
+        trx,
+      );
+      const cur = await trx
+        .selectFrom('project_spend_limits')
+        .select([
+          'id',
+          'version',
+          'limit_micros',
+          sql<string | null>`to_char(effective_month, 'YYYY-MM')`.as('effective'),
+        ])
+        .where('project_id', '=', projectId)
+        .forUpdate()
+        .executeTakeFirst();
+      if ((cur?.version ?? 0) !== expected)
+        throw new DomainError(
+          'precondition_failed',
+          'If-Match does not match the current version.',
+        );
+      let effective: string | null = null;
+      if (input.limitMicros !== null) {
+        const bound = cur?.limit_micros != null ? cur.effective : null;
+        if (bound !== null && bound !== undefined && bound <= month) effective = bound;
+        else
+          effective =
+            (await unresolvedHistory(trx, projectId, month)).length === 0
+              ? month
+              : nextMonth(month);
+        if (effective <= month) {
+          const head = await ledgerHead(trx, projectId, month);
+          if (head.settled + head.held > input.limitMicros)
+            throw new DomainError(
+              'spend_limit_below_obligations',
+              `This month already has ${usdFromMicros(head.settled)} settled and ${usdFromMicros(head.held)} held; a hard limit below ${usdFromMicros(head.settled + head.held)} cannot apply now.`,
+              { settledMicros: head.settled, heldMicros: head.held },
+            );
+        }
+      }
+      const values = {
+        limit_micros: input.limitMicros,
+        effective_month: effective === null ? null : `${effective}-01`,
+        updated_by: ctx.scope.userId,
+      };
+      const row = cur
+        ? await trx
+            .updateTable('project_spend_limits')
+            .set(values)
+            .where('id', '=', cur.id)
+            .where('version', '=', expected)
+            .returning(['version', 'company_id'])
+            .executeTakeFirst()
+        : await trx
+            .insertInto('project_spend_limits')
+            .values({
+              ...values,
+              tenant_id: ctx.scope.tenantId,
+              company_id: project.company_id,
+              project_id: projectId,
+              created_by: ctx.scope.userId,
+            })
+            .returning(['version', 'company_id'])
+            .executeTakeFirst();
+      if (!row)
+        throw new DomainError(
+          'precondition_failed',
+          'If-Match does not match the current version.',
+        );
+      const view = await this.limitView(trx, projectId, project.company_id);
+      await recordChange(trx, {
+        tenantId: ctx.scope.tenantId,
+        actorId: ctx.scope.userId,
+        correlationId: ctx.correlationId,
+        action: 'project_spend_limit.updated',
+        resourceType: 'project',
+        resourceId: projectId,
+        metadata: {
+          from: cur?.version ?? 0,
+          to: view.version,
+          previousLimitMicros: cur ? micros(cur.limit_micros) : null,
+          previousEffectiveMonth: cur?.effective ?? null,
+          limitMicros: view.limitMicros,
+          effectiveMonth: view.effectiveMonth,
+          deferral: view.deferral?.code ?? null,
+        },
+        event: {
+          type: 'ProjectSpendLimitUpdated',
+          version: 1,
+          payload: {
+            companyId: row.company_id,
+            projectId,
+            limitMicros: view.limitMicros,
+            effectiveMonth: view.effectiveMonth,
+          },
+        },
+      });
+      return view;
+    });
+  }
+
+  private async limitView(
+    trx: Transaction<Schema>,
+    projectId: string,
+    companyId: string,
+  ): Promise<z.infer<typeof ProjectSpendLimit>> {
+    const month = await currentMonth(trx);
+    const limit = await trx
+      .selectFrom('project_spend_limits')
+      .select([
+        'version',
+        'limit_micros',
+        'updated_at',
+        sql<string | null>`to_char(effective_month, 'YYYY-MM')`.as('effective'),
+      ])
+      .where('project_id', '=', projectId)
+      .executeTakeFirst();
+    const head = await ledgerHead(trx, projectId, month);
+    const holds = await sql<{
+      id: string;
+      state: 'held' | 'ambiguous';
+      reserved: string;
+      route: string;
+      created_at: Date;
+      note: string | null;
+      run_kind: 'task_run' | 'planning_run';
+      agent_run_id: string | null;
+      task_id: string | null;
+      task_title: string | null;
+      plan_draft_id: string | null;
+      objective_id: string | null;
+      objective_title: string | null;
+    }>`
+      SELECT x.id, x.state, x.reserved_micros::text AS reserved, x.route, x.created_at, x.note,
+             x.run_kind, x.agent_run_id, r.task_id, t.title AS task_title, x.plan_draft_id,
+             d.objective_id, d.objective_title
+        FROM model_spend_reservations x
+        LEFT JOIN agent_runs r ON r.id = x.agent_run_id
+        LEFT JOIN tasks t ON t.id = r.task_id
+        LEFT JOIN plan_drafts d ON d.id = x.plan_draft_id
+       WHERE x.project_id = ${projectId} AND x.month = ${`${month}-01`}::date
+         AND x.state IN ('held','ambiguous') AND x.reserved_micros > 0
+       ORDER BY x.created_at DESC, x.id
+       LIMIT 100`.execute(trx);
+    const limitMicros = limit ? micros(limit.limit_micros) : null;
+    const effectiveMonth = limitMicros === null ? null : (limit?.effective ?? null);
+    const active = effectiveMonth !== null && effectiveMonth <= month;
+    let deferral: z.infer<typeof ProjectSpendLimit>['deferral'] = null;
+    if (limitMicros !== null && !active && limit?.effective) {
+      const open = await unresolvedHistory(trx, projectId, month);
+      deferral = {
+        code: 'spend_history_unresolved',
+        message: open.length
+          ? `This limit applies from ${monthWords(limit.effective)}: ${monthWords(month)} has spend the ledger cannot account for (${open.join('; ')}).`
+          : `This limit applies from ${monthWords(limit.effective)}. ${monthWords(month)} is now fully accounted for; save the limit again to apply it now.`,
+      };
+    }
+    return {
+      projectId,
+      companyId,
+      limitMicros,
+      effectiveMonth,
+      activeThisMonth: active,
+      deferral,
+      version: limit?.version ?? 0,
+      month,
+      settledMicros: head.settled,
+      heldMicros: head.held,
+      availableMicros:
+        active && limitMicros !== null ? Math.max(0, limitMicros - head.settled - head.held) : null,
+      holds: holds.rows.flatMap((h) => {
+        const source =
+          h.run_kind === 'task_run' && h.agent_run_id && h.task_id
+            ? {
+                kind: 'task_run' as const,
+                runId: h.agent_run_id,
+                taskId: h.task_id,
+                taskTitle: h.task_title ?? '',
+              }
+            : h.run_kind === 'planning_run' && h.plan_draft_id && h.objective_id
+              ? {
+                  kind: 'planning_run' as const,
+                  draftId: h.plan_draft_id,
+                  objectiveId: h.objective_id,
+                  objectiveTitle: h.objective_title ?? '',
+                }
+              : null;
+        return source
+          ? [
+              {
+                reservationId: h.id,
+                state: h.state,
+                reservedMicros: Number(h.reserved),
+                route: h.route,
+                createdAt: iso(new Date(h.created_at)),
+                note: h.note,
+                source,
+              },
+            ]
+          : [];
+      }),
+      updatedAt: limit ? iso(limit.updated_at) : null,
+    };
+  }
+}
+
+const MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+const monthWords = (m: string) => `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
+
+/** The database's current UTC month (the ledger's clock), as YYYY-MM. */
+async function currentMonth(trx: Transaction<Schema>): Promise<string> {
+  const r = await sql<{ m: string }>`
+    SELECT to_char(date_trunc('month', now() AT TIME ZONE 'UTC'), 'YYYY-MM') AS m`.execute(trx);
+  const m = r.rows[0]?.m;
+  if (!m) throw new Error('the database returned no month');
+  return m;
+}
+
+export function nextMonth(m: string): string {
+  const y = Number(m.slice(0, 4));
+  const mo = Number(m.slice(5, 7));
+  return mo === 12
+    ? `${String(y + 1).padStart(4, '0')}-01`
+    : `${m.slice(0, 4)}-${String(mo + 1).padStart(2, '0')}`;
+}
+
+async function ledgerHead(trx: Transaction<Schema>, projectId: string, month: string) {
+  const r = await trx
+    .selectFrom('project_spend_months')
+    .select([sql<string>`settled_micros::text`.as('s'), sql<string>`held_micros::text`.as('h')])
+    .where('project_id', '=', projectId)
+    .where(sql<boolean>`month = ${`${month}-01`}::date`)
+    .executeTakeFirst();
+  return { settled: Number(r?.s ?? 0), held: Number(r?.h ?? 0) };
+}
+
+/**
+ * What keeps this UTC month's spend from being fully known (ADR-0069): work from before the
+ * ledger existed that could have spent in the month (historical zero backfills included,
+ * ADR-0062), and paid calls of the month whose cost is unknown (ambiguous holds, or paid calls
+ * in flight without a bound). Empty when the ledger accounts for every call of the month.
+ */
+export async function unresolvedHistory(
+  trx: Transaction<Schema>,
+  projectId: string,
+  month: string,
+): Promise<string[]> {
+  const start = `${month}-01`;
+  const r = await sql<{ runs: number; plans: number; uncertain: number }>`
+    SELECT
+      (SELECT count(*)::int FROM agent_runs a
+        WHERE a.project_id = ${projectId} AND a.created_at < model_spend_ledger_since()
+          AND (a.ended_at IS NULL OR a.ended_at >= ${start}::date::timestamp AT TIME ZONE 'UTC')) AS runs,
+      (SELECT count(*)::int FROM plan_drafts d
+        WHERE d.project_id = ${projectId} AND d.status <> 'draft'
+          AND d.created_at < model_spend_ledger_since()
+          AND (d.generated_at IS NULL OR d.generated_at >= ${start}::date::timestamp AT TIME ZONE 'UTC')) AS plans,
+      (SELECT count(*)::int FROM model_spend_reservations x
+        WHERE x.project_id = ${projectId} AND x.month = ${start}::date
+          AND (x.prompt_per_1k_micros > 0 OR x.completion_per_1k_micros > 0)
+          AND (x.state = 'ambiguous' OR (x.state = 'held' AND x.prompt_token_bound IS NULL))) AS uncertain`.execute(
+    trx,
+  );
+  const row = r.rows[0] ?? { runs: 0, plans: 0, uncertain: 0 };
+  const out: string[] = [];
+  const n = (k: number, one: string, many: string) => (k === 1 ? one : `${k} ${many}`);
+  if (row.runs) out.push(`${n(row.runs, '1 run', 'runs')} from before spend was reserved per call`);
+  if (row.plans)
+    out.push(
+      `${n(row.plans, '1 planning run', 'planning runs')} from before spend was reserved per call`,
+    );
+  if (row.uncertain)
+    out.push(
+      `${n(row.uncertain, '1 paid call', 'paid calls')} whose cost is unknown (it may have been billed)`,
+    );
+  return out;
 }

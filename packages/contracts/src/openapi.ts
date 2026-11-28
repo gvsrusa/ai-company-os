@@ -160,6 +160,8 @@ import {
   MonthlyUsage,
   ProjectSpendTarget,
   SpendTargetUpdate,
+  ProjectSpendLimit,
+  SpendLimitUpdate,
   UsageQuery,
   WorkQueuePage,
   WorkQueueQuery,
@@ -425,6 +427,7 @@ export const API_ROUTES = [
   ['post', '/v1/event-subscriptions/:subscriptionId/redeliveries'],
   ['post', '/v1/repositories/:repositoryId/verify'],
   ['post', '/v1/pull-requests/:pullRequestId/refresh'],
+  ['get', '/v1/pull-requests/:pullRequestId'],
   ['post', '/v1/pull-requests/:pullRequestId/impact-checks'],
   ['get', '/v1/pull-requests/:pullRequestId/impact-checks/latest'],
   ['get', '/v1/repositories/:repositoryId/merge-policy'],
@@ -496,6 +499,8 @@ export const API_ROUTES = [
   ['get', '/v1/tenants/:tenantId/usage'],
   ['get', '/v1/tenants/:tenantId/delivery-cost'],
   ['put', '/v1/projects/:projectId/spend-target'],
+  ['get', '/v1/projects/:projectId/spend-limit'],
+  ['put', '/v1/projects/:projectId/spend-limit'],
   ['post', '/v1/companies/:companyId/reconciliation'],
   ['patch', '/v1/departments/:departmentId'],
   ['patch', '/v1/agents/:agentId'],
@@ -1277,6 +1282,10 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/pull-requests/{pullRequestId}/refresh': {
         post: tenantPost({ pullRequestId: Uuid }, null, PullRequest),
       },
+      // ADR-0071: the pull request as last read, with the head and coverage of its checks.
+      '/v1/pull-requests/{pullRequestId}': {
+        get: tenantGet({ pullRequestId: Uuid }, PullRequest),
+      },
       '/v1/pull-requests/{pullRequestId}/impact-checks': {
         // task.write. 412 when the pull request head is no longer expectedHeadSha.
         post: tenantPost(
@@ -1657,6 +1666,35 @@ export function buildOpenApi(): OpenApiDocument {
             '200': { description: 'Stored target', headers: etag, ...json(ProjectSpendTarget) },
             ...errors,
             '412': problem('Stale version ("0" while no target is stored)'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/projects/{projectId}/spend-limit': {
+        get: op({
+          requestParams: { path: z.object({ projectId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': {
+              description: 'Hard monthly limit, this month’s ledger and the holds behind it',
+              headers: etag,
+              ...json(ProjectSpendLimit),
+            },
+            ...errors,
+          },
+        }),
+        put: op({
+          requestParams: {
+            path: z.object({ projectId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(SpendLimitUpdate),
+          responses: {
+            '200': { description: 'Stored limit', headers: etag, ...json(ProjectSpendLimit) },
+            ...errors,
+            '409': problem(
+              'spend_limit_below_obligations: below what the month already settled or holds',
+            ),
+            '412': problem('Stale version ("0" while no limit is stored)'),
             '428': problem('If-Match required'),
           },
         }),

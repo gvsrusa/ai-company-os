@@ -18,6 +18,7 @@ import {
   DriftFindingResolve,
   ListQuery,
   ReconciliationScheduleUpdate,
+  SpendLimitUpdate,
   SpendTargetUpdate,
   UsageQuery,
   WorkQueueQuery,
@@ -110,6 +111,41 @@ export class OperationsController {
     );
     res.setHeader('ETag', etagFor(t.version));
     return t;
+  }
+
+  /** A project's hard monthly limit, this month's ledger and the holds behind it (ADR-0069). */
+  @Get('projects/:projectId/spend-limit')
+  @RequireAction('run.read')
+  async getSpendLimit(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('projectId') id: string,
+  ) {
+    const l = await this.usage.getLimit(scope(req), uuidParam('projectId', id));
+    res.setHeader('ETag', etagFor(l.version));
+    return l;
+  }
+
+  /** Owners and admins set, change or clear a project's hard monthly limit (ADR-0069). */
+  @Put('projects/:projectId/spend-limit')
+  @RequireAction('policy.manage')
+  async putSpendLimit(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('projectId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const projectId = uuidParam('projectId', id);
+    const expected = versionOrZero(req.header('if-match'));
+    const input = parse(SpendLimitUpdate, raw);
+    const l = await this.usage.putLimit(
+      { scope: scope(req), correlationId: req.correlationId },
+      projectId,
+      expected,
+      input,
+    );
+    res.setHeader('ETag', etagFor(l.version));
+    return l;
   }
 
   @Get('tenants/:tenantId/approvals')

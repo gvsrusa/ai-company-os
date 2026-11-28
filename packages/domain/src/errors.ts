@@ -18,6 +18,16 @@ export const ERROR_CODES = {
   contract_evidence_required: 409,
   /** The impact check a merge is bound to no longer describes the pull request (ADR-0063). */
   contract_evidence_stale: 409,
+  /** The approved change proposal no longer describes what a gated publication would change:
+   * versions, pins, consumers or outcomes moved, or it predates per-version evidence (ADR-0070). */
+  publication_evidence_stale: 409,
+  /** The project's hard monthly model-spend limit has nothing left for this work (ADR-0069). */
+  project_spend_limit_exceeded: 409,
+  /** A paid model call whose cost cannot be bounded before it is sent, on a capped project
+   * (ADR-0069): no enforced output ceiling, or a paid private-pool route. */
+  model_cost_unbounded: 409,
+  /** A hard limit below what the month already settled or holds (ADR-0069). */
+  spend_limit_below_obligations: 409,
   conflict: 409,
   precondition_failed: 412,
   payload_too_large: 413,

@@ -169,6 +169,23 @@ describe('change impact and release gate (LIF-006, NFR-012)', () => {
   });
 
   it('the proposer cannot approve even as owner; compatible additions publish without a proposal', async () => {
+    // Analytics migrates from 1.0.0 to 2.0.0 first: while it still pinned 1.0.0, an addition to
+    // 2.0.0 would break it and be gated (ADR-0070).
+    const v2 = await db.su.query<{ id: string }>(
+      `SELECT id FROM interface_versions WHERE interface_id = $1 AND semantic_version = '2.0.0'`,
+      [p.ordersInterface],
+    );
+    await db.su.query(
+      `UPDATE dependency_edges SET retired_at = now() WHERE consumer_application_id = $1 AND interface_version_id = $2`,
+      [p.analyticsApp, p.ordersV1],
+    );
+    await alice
+      .post(
+        `/v1/applications/${p.analyticsApp}/dependencies`,
+        { interfaceVersionId: v2.rows[0]!.id, environment: 'staging' },
+        h,
+      )
+      .expect(201);
     const add = ordersV2Breaking() as { paths: Record<string, unknown> };
     add.paths['/health'] = { get: { responses: { '200': { description: 'ok' } } } };
     const own = ChangeProposal.parse(

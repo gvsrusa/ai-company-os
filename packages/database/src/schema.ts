@@ -257,6 +257,23 @@ export interface EvidenceRecordsTable {
   created_at: CreatedAt;
 }
 
+/** What one ci_check evidence record of a pull request covered (ADR-0071). Immutable. */
+export interface CiCheckObservationsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  evidence_id: string;
+  pull_request_id: string;
+  head_sha: string;
+  status: 'success' | 'failure';
+  completeness: 'complete' | 'truncated' | 'unavailable';
+  observed_runs: number;
+  reported_total: number | null;
+  check_run_ids: string[];
+  content_sha256: string;
+  created_at: CreatedAt;
+}
+
 export interface DependencyEdgesTable {
   id: Generated<string>;
   tenant_id: string;
@@ -890,12 +907,30 @@ export interface PullRequestsTable {
   base_branch: string;
   base_sha: string;
   state: 'open' | 'closed' | 'merged';
-  checks_status: Generated<'unknown' | 'pending' | 'success' | 'failure' | 'neutral'>;
+  checks_status: Generated<
+    'unknown' | 'pending' | 'success' | 'failure' | 'neutral' | 'incomplete'
+  >;
   checks: ColumnType<
-    { name: string; status: string; conclusion: string | null; url: string | null }[],
+    {
+      /** GitHub check-run id (absent on reads before ADR-0071). */
+      id?: string | null;
+      name: string;
+      status: string;
+      conclusion: string | null;
+      url: string | null;
+    }[],
     string | undefined,
     string
   >;
+  /** The commit the last check read was for (ADR-0071; null while never read). */
+  checks_head_sha: ColumnType<string | null, string | null | undefined, string | null>;
+  checks_completeness: ColumnType<
+    'complete' | 'truncated' | 'unavailable' | null,
+    'complete' | 'truncated' | 'unavailable' | null | undefined,
+    'complete' | 'truncated' | 'unavailable' | null
+  >;
+  /** The number of check runs GitHub reported for that commit, if it reported one. */
+  checks_total: ColumnType<number | null, number | null | undefined, number | null>;
   observed_at: Date;
   needs_refresh: Generated<boolean>;
   /** The commit a merge produced (null unless merged and observed). */
@@ -1024,6 +1059,10 @@ export interface ChangeProposalsTable {
   plan_approved_by: ColumnType<string | null, never, string>;
   plan_approved_at: ColumnType<Date | null, never, Date>;
   plan_approval_reason: ColumnType<string | null, never, string>;
+  /** Per-version comparison (ADR-0070, migration 0056); NULL before it. Insert-only. */
+  version_results: ColumnType<unknown[] | null, string | null, never>;
+  /** sha256 of the evidence an approval approves (ADR-0070); NULL before 0056. Insert-only. */
+  evidence_digest: ColumnType<string | null, string | null, never>;
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
@@ -1389,6 +1428,7 @@ export interface DB {
   design_impl_reviews: DesignImplReviewsTable;
   design_impl_renders: DesignImplRendersTable;
   pull_requests: PullRequestsTable;
+  ci_check_observations: CiCheckObservationsTable;
   webhook_deliveries: WebhookDeliveriesTable;
   invitations: InvitationsTable;
   access_grants: AccessGrantsTable;
@@ -1421,6 +1461,9 @@ export interface DB {
   event_redeliveries: EventRedeliveriesTable;
   reconciliation_schedules: ReconciliationSchedulesTable;
   project_spend_targets: ProjectSpendTargetsTable;
+  project_spend_limits: ProjectSpendLimitsTable;
+  project_spend_months: ProjectSpendMonthsTable;
+  model_spend_reservations: ModelSpendReservationsTable;
   task_transition_evidence: TaskTransitionEvidenceTable;
   task_run_intents: TaskRunIntentsTable;
   plan_drafts: PlanDraftsTable;
@@ -1937,7 +1980,9 @@ export interface PushSubscriptionsTable {
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
 }
-export type PushKind = 'approval' | 'task_review' | 'failed_run' | 'blocked_task';
+/** `verification_due` is its own opt-in (ADR-0072, migration 0058). */
+export type PushKind =
+  'approval' | 'task_review' | 'failed_run' | 'blocked_task' | 'verification_due';
 
 /** One push per (subscription, queue-item episode), planned by the relay (ADR-0058). */
 export interface PushDeliveriesTable {
@@ -1947,7 +1992,12 @@ export interface PushDeliveriesTable {
   company_id: string;
   kind: PushKind;
   record_type:
-    'task' | 'change_proposal' | 'access_grant' | 'capability_request' | 'approval_request';
+    | 'task'
+    | 'change_proposal'
+    | 'access_grant'
+    | 'capability_request'
+    | 'approval_request'
+    | 'deployment';
   record_id: string;
   episode: string;
   event_id: string;
@@ -2029,4 +2079,66 @@ export interface RunDispatchesTable {
   created_by: string;
   created_at: CreatedAt;
   settled_at: Date | null;
+}
+
+/** Opt-in hard monthly model-spend limit of one project (ADR-0069); NULL = no limit. */
+export interface ProjectSpendLimitsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  /** Integer micro-dollars (bigint; read back as a string). */
+  limit_micros: ColumnType<string | null, number | null, number | null>;
+  /** First UTC month the limit binds (first day of the month). */
+  effective_month: ColumnType<string | null, string | null, string | null>;
+  version: ColumnType<number, never, never>;
+  created_by: string;
+  updated_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+/** Ledger head per project and UTC month of call authorization (ADR-0069); definer-written. */
+export interface ProjectSpendMonthsTable {
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  month: ColumnType<string, never, never>;
+  settled_micros: ColumnType<string, never, never>;
+  held_micros: ColumnType<string, never, never>;
+  calls: ColumnType<number, never, never>;
+  updated_at: ColumnType<Date, never, never>;
+}
+
+/** One authorized provider call attempt (ADR-0069); definer-written. */
+export interface ModelSpendReservationsTable {
+  id: ColumnType<string, never, never>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  month: ColumnType<string, never, never>;
+  run_kind: 'task_run' | 'planning_run';
+  run_id: string;
+  agent_run_id: string | null;
+  plan_draft_id: string | null;
+  attempt_key: string;
+  step: string;
+  attempt: number;
+  route: string;
+  endpoint_version: number | null;
+  prompt_per_1k_micros: ColumnType<string, never, never>;
+  completion_per_1k_micros: ColumnType<string, never, never>;
+  prompt_token_bound: ColumnType<string | null, never, never>;
+  output_token_bound: ColumnType<string | null, never, never>;
+  request_digest: string | null;
+  private_pool: boolean;
+  reserved_micros: ColumnType<string, never, never>;
+  state: 'held' | 'settled' | 'released' | 'ambiguous';
+  prompt_tokens: ColumnType<string | null, never, never>;
+  completion_tokens: ColumnType<string | null, never, never>;
+  settled_micros: ColumnType<string | null, never, never>;
+  exceeded_bound: boolean;
+  note: string | null;
+  created_at: ColumnType<Date, never, never>;
+  resolved_at: ColumnType<Date | null, never, never>;
 }

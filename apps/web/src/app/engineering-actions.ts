@@ -200,7 +200,11 @@ export async function refreshPullRequestAction(
   );
   if (!r.ok) return fromProblem(r.problem, {});
   revalidatePath(`/t/${tenantId}/task/${taskId}`);
-  return { done: `Read from GitHub: ${r.data.state}, checks ${r.data.checksStatus}.` };
+  const partial =
+    r.data.checksCompleteness && r.data.checksCompleteness !== 'complete'
+      ? ' (partial read: success cannot be established)'
+      : '';
+  return { done: `Read from GitHub: ${r.data.state}, checks ${r.data.checksStatus}${partial}.` };
 }
 
 export async function reconcileAction(

@@ -150,11 +150,17 @@ describe('push contracts', () => {
     expect(itemPath(t, { resource: 'task', id, tab: null, anchor: 'handoff' })).toBe(
       `/t/${t}/task/${id}`,
     );
+    expect(itemPath(t, { resource: 'deployment', id, tab: null, anchor: 'verification' })).toBe(
+      `/t/${t}/d/${id}`,
+    );
   });
   it('delivers a failed handoff under the failed-run opt-in', () => {
     expect(queueKindOf('failed_run', `run_intent:${id}`)).toBe('failed_handoff');
     expect(queueKindOf('failed_run', `task:${id}:x`)).toBe('failed_run');
     expect(queueKindOf('blocked_task', `run_intent:${id}`)).toBe('blocked_task');
+    expect(queueKindOf('verification_due', `verification:${id}:unchecked`)).toBe(
+      'verification_due',
+    );
   });
   it('accepts only https endpoints and well-formed keys', () => {
     const ok = {

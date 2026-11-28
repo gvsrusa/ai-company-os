@@ -10,6 +10,7 @@ import {
   tenantSecretPrefix,
   SecretUnavailable,
   signGitHubPayload,
+  summarizeCheckRead,
   summarizeChecks,
   verifyGitHubSignature,
 } from './index.js';
@@ -66,6 +67,7 @@ describe('GitHub webhook signatures', () => {
 
 describe('checks summary', () => {
   const run = (status: string, conclusion: string | null) => ({
+    id: null,
     name: 'ci',
     status,
     conclusion,
@@ -79,6 +81,131 @@ describe('checks summary', () => {
       'failure',
     );
     expect(summarizeChecks([run('completed', 'skipped')])).toBe('neutral');
+  });
+  it('never summarises a partial read as green (ADR-0071)', () => {
+    expect(summarizeCheckRead([run('completed', 'success')], 'truncated')).toBe('incomplete');
+    expect(summarizeCheckRead([run('completed', 'skipped')], 'unavailable')).toBe('incomplete');
+    expect(summarizeCheckRead([], 'unavailable')).toBe('incomplete');
+    expect(summarizeCheckRead([run('completed', 'timed_out')], 'truncated')).toBe('failure');
+    expect(summarizeCheckRead([run('completed', 'success')], 'complete')).toBe('success');
+  });
+});
+
+describe('GitHub check-run reads (ADR-0071)', () => {
+  const SHA = 'a'.repeat(40);
+  const runs = (from: number, n: number, conclusion = 'success', head = SHA) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: from + i,
+      head_sha: head,
+      name: `job-${from + i}`,
+      status: 'completed',
+      conclusion,
+      html_url: null,
+    }));
+  /** A fake GitHub serving `pages[n-1]` for page n (a number answers that HTTP status). */
+  const fake = (
+    pages: ({ total_count: number; check_runs: unknown[] } | number)[],
+    log: string[] = [],
+  ) =>
+    (async (url: string | URL) => {
+      const u = new URL(String(url));
+      log.push(u.search);
+      const p = pages[Number(u.searchParams.get('page')) - 1];
+      if (p === undefined) return new Response('{"message":"x"}', { status: 404 });
+      if (typeof p === 'number') return new Response('{"message":"x"}', { status: p });
+      return new Response(JSON.stringify(p), { status: 200 });
+    }) as typeof fetch;
+
+  it('pages to the failure on page two and reads it as complete', async () => {
+    const log: string[] = [];
+    const r = await new GitHubRepositoryService(
+      't',
+      fake(
+        [
+          { total_count: 101, check_runs: runs(1, 100) },
+          { total_count: 101, check_runs: runs(101, 1, 'failure') },
+        ],
+        log,
+      ),
+    ).getChecks('acme', 'orders', SHA);
+    expect(r).toMatchObject({ status: 'failure', completeness: 'complete', reportedTotal: 101 });
+    expect(r.headSha).toBe(SHA);
+    expect(r.runs).toHaveLength(101);
+    expect(r.runs[100]).toMatchObject({ id: '101', conclusion: 'failure' });
+    expect(log).toEqual(['?per_page=100&page=1', '?per_page=100&page=2']);
+  });
+
+  it('stops at the page budget: truncated, never green', async () => {
+    const r = await new GitHubRepositoryService(
+      't',
+      fake([
+        { total_count: 150, check_runs: runs(1, 100) },
+        { total_count: 150, check_runs: runs(101, 50) },
+      ]),
+    ).getChecks('acme', 'orders', SHA, { maxPages: 1, maxMillis: 10_000 });
+    expect(r).toMatchObject({ status: 'incomplete', completeness: 'truncated' });
+    expect(r.runs).toHaveLength(100);
+  });
+
+  it('a failed later page is unavailable; an observed failure is still reported', async () => {
+    const ok = await new GitHubRepositoryService(
+      't',
+      fake([{ total_count: 120, check_runs: runs(1, 100) }, 502]),
+    ).getChecks('acme', 'orders', SHA);
+    expect(ok).toMatchObject({ status: 'incomplete', completeness: 'unavailable' });
+    const failed = await new GitHubRepositoryService(
+      't',
+      fake([{ total_count: 120, check_runs: [...runs(1, 99), ...runs(100, 1, 'failure')] }, 503]),
+    ).getChecks('acme', 'orders', SHA);
+    expect(failed).toMatchObject({ status: 'failure', completeness: 'unavailable' });
+  });
+
+  it('a listing short of its total, a total that moves, or a shifted list is truncated', async () => {
+    const short = await new GitHubRepositoryService(
+      't',
+      fake([
+        { total_count: 140, check_runs: runs(1, 100) },
+        { total_count: 140, check_runs: runs(101, 10) },
+      ]),
+    ).getChecks('acme', 'orders', SHA);
+    expect(short).toMatchObject({ status: 'incomplete', completeness: 'truncated' });
+    const moved = await new GitHubRepositoryService(
+      't',
+      fake([
+        { total_count: 101, check_runs: runs(1, 100) },
+        { total_count: 102, check_runs: runs(101, 2) },
+      ]),
+    ).getChecks('acme', 'orders', SHA);
+    expect(moved).toMatchObject({ status: 'incomplete', completeness: 'truncated' });
+    const shifted = await new GitHubRepositoryService(
+      't',
+      fake([
+        { total_count: 101, check_runs: runs(1, 100) },
+        { total_count: 101, check_runs: runs(100, 1) },
+      ]),
+    ).getChecks('acme', 'orders', SHA);
+    expect(shifted).toMatchObject({ status: 'incomplete', completeness: 'truncated' });
+    expect(shifted.runs).toHaveLength(100);
+  });
+
+  it('drops runs of another commit and keeps bad credentials an error', async () => {
+    const r = await new GitHubRepositoryService(
+      't',
+      fake([
+        { total_count: 2, check_runs: [...runs(1, 1), ...runs(2, 1, 'failure', 'b'.repeat(40))] },
+      ]),
+    ).getChecks('acme', 'orders', SHA);
+    expect(r).toMatchObject({ status: 'success', completeness: 'complete' });
+    expect(r.runs.map((x) => x.id)).toEqual(['1']);
+    await expect(
+      new GitHubRepositoryService('t', fake([401])).getChecks('acme', 'orders', SHA),
+    ).rejects.toBeInstanceOf(ProviderError);
+    const first = await new GitHubRepositoryService('t', fake([500])).getChecks(
+      'acme',
+      'orders',
+      SHA,
+    );
+    expect(first).toMatchObject({ status: 'incomplete', completeness: 'unavailable', runs: [] });
   });
 });
 

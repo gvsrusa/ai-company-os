@@ -17,6 +17,7 @@ import {
 } from '@aicos/contracts';
 import { TrackerSection } from '@/components/tracker';
 import { PullRequestImpact } from '@/components/pr-impact';
+import { ChecksSummary, ciEvidenceCoverage } from '@/components/ci-checks';
 import { CircleX, Pencil, Play, TriangleAlert } from 'lucide-react';
 import { buttonVariants } from '@/components/ui/button';
 import { label, when } from '@/components/chrome';
@@ -995,13 +996,28 @@ export default async function TaskRecord({
                     </dd>
                     <dt>Checks</dt>
                     <dd>
-                      <span
-                        className={`tag ${pr.checksStatus === 'success' ? 'tag-verified' : pr.checksStatus === 'failure' ? 'tag-stale' : ''}`}
-                      >
-                        {pr.checksStatus}
-                      </span>
-                      {pr.checks.length > 0 &&
-                        ` (${pr.checks.map((c) => `${c.name}: ${c.conclusion ?? c.status}`).join(', ')})`}
+                      <ChecksSummary
+                        status={pr.checksStatus}
+                        completeness={pr.checksCompleteness}
+                        runs={pr.checks.length}
+                        total={pr.checksTotal}
+                        checksHeadSha={pr.checksHeadSha}
+                        headSha={pr.headSha}
+                      />
+                      {pr.checks.length > 0 && (
+                        <details className="mt-1">
+                          <summary className="cursor-pointer text-muted-foreground">
+                            {pr.checks.length} check run{pr.checks.length === 1 ? '' : 's'} read
+                          </summary>
+                          <ul className="m-0 mt-1 list-none p-0">
+                            {pr.checks.map((c, i) => (
+                              <li key={c.id ?? `${c.name}-${i}`}>
+                                {c.name}: {c.conclusion ?? c.status}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
                     </dd>
                     <dt>Read from GitHub</dt>
                     <dd>
@@ -1064,7 +1080,14 @@ export default async function TaskRecord({
                     <tbody>
                       {evidence.evidence.map((e) => (
                         <tr key={e.id}>
-                          <td>{e.evidenceType.replace('_', ' ')}</td>
+                          <td>
+                            {e.evidenceType.replace('_', ' ')}
+                            {e.evidenceType === 'ci_check' && (
+                              <span className="block text-muted-foreground">
+                                {ciEvidenceCoverage(e.summary)}
+                              </span>
+                            )}
+                          </td>
                           <td>
                             {e.artifactUri?.startsWith('https://') ? (
                               <a href={e.artifactUri} rel="noreferrer noopener">

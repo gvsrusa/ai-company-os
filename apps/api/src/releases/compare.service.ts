@@ -225,7 +225,14 @@ export class ReleaseCompareService {
               ? ('merge_commit_sha' as const)
               : ('head_sha' as const),
           checksStatus: p.checks_status,
-          checks: p.checks,
+          checksCompleteness: p.checks_completeness,
+          checks: p.checks.map((c) => ({
+            id: c.id ?? null,
+            name: c.name,
+            status: c.status,
+            conclusion: c.conclusion,
+            url: c.url,
+          })),
           observedAt: p.observed_at.toISOString(),
           task: {
             id: p.task_id_,

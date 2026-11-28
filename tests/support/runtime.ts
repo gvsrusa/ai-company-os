@@ -67,6 +67,8 @@ export async function startTestWorker(
     loopbackIntegrations?: boolean;
     secretKeyring?: MasterKeyring | null;
     poolPickupSeconds?: number;
+    /** Deadline of one model call (ADR-0069 tests of timeouts). */
+    modelTimeoutMs?: number;
     /** Where the worker logs; silent by default. */
     log?: Logger;
   } = {},
@@ -84,6 +86,7 @@ export async function startTestWorker(
       loopbackIntegrations: opts.loopbackIntegrations ?? true,
       secretKeyring: opts.secretKeyring ?? null,
       ...(opts.poolPickupSeconds ? { poolPickupSeconds: opts.poolPickupSeconds } : {}),
+      ...(opts.modelTimeoutMs ? { modelTimeoutMs: opts.modelTimeoutMs } : {}),
     },
   });
   const running = worker.run();

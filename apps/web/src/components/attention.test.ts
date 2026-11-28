@@ -119,4 +119,24 @@ describe('work-queue rows (ADR-0051)', () => {
       `/t/${TENANT}/task/${TASK}`,
     );
   });
+  it('labels a production check and links to the deployment’s verification section', () => {
+    const DEP = '00000000-0000-4000-8000-0000000000e2';
+    const due = {
+      ...handoff,
+      kind: 'verification_due' as const,
+      record: {
+        type: 'deployment' as const,
+        id: DEP,
+        title: 'Orders · aaaaaaaaaaaa in production',
+      },
+      link: {
+        resource: 'deployment' as const,
+        id: DEP,
+        tab: null,
+        anchor: 'verification' as const,
+      },
+    };
+    expect(queueKindLabel(due)).toBe('Production check due');
+    expect(queueHref(TENANT, due)).toBe(`/t/${TENANT}/d/${DEP}#verification-h`);
+  });
 });

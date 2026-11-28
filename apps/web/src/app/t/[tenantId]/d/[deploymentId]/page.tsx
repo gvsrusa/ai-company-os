@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { ChecksBadge } from '@/components/ci-checks';
 import { ApplicationDetail, Company, DeploymentTrace } from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
@@ -198,6 +199,14 @@ export default async function DeploymentTracePage({
                   <p className="m-0">
                     Task: <Link href={`/t/${tenantId}/task/${pr.task.id}`}>{pr.task.title}</Link> (
                     {pr.task.state.replace('_', ' ')})
+                  </p>
+                  <p className="m-0">
+                    <ChecksBadge status={pr.checksStatus} />
+                    {pr.checksCompleteness && pr.checksCompleteness !== 'complete' && (
+                      <span className="block text-muted-foreground">
+                        The last check read was partial; success cannot be established.
+                      </span>
+                    )}
                   </p>
                   <h4 className={H4}>Tests and checks</h4>
                   {pr.task.tests.length === 0 ? (
