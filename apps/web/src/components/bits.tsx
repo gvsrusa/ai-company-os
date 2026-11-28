@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { FocusOnHash } from '@/components/keep-in-view';
 import type { ReactNode } from 'react';
 import { Check, Clock, Eye, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -194,6 +195,7 @@ export function ListPages({
       aria-label={label}
       className="flex flex-wrap items-center justify-end gap-4 border-t px-4 py-3"
     >
+      <FocusOnHash key={cursor ?? 'first'} id={anchor} />
       {cursor && <Link href={`${base}#${anchor}`}>First page</Link>}
       {nextCursor && (
         <Link href={`${base}?cursor=${encodeURIComponent(nextCursor)}#${anchor}`}>Next page</Link>
