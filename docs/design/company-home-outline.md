@@ -19,7 +19,7 @@ carried over from `visual-refresh.md`; no interviews or analytics exist.
   objectives and departments.
 - Risks and constraints: every number comes from data the page already loads; counts must never
   present a page size as a total (DESIGN_SYSTEM principle 3); existing tokens and components
-  only; one primary action; auditor/member sees no write controls.
+  only; one primary action; auditor sees no write controls (members may create projects, objectives and departments but not edit the company).
 
 ## Journey
 
@@ -77,7 +77,8 @@ Planned 2 · Active 5 · Paused 1 · Archived 0   (first 100 shown)   ← status
 - Partial / paged: "(N on this page)" on status line and group counts; `ListPages` visible.
 - Validation error / stale version: existing form patterns, unchanged.
 - Network error / offline: existing `error.tsx`.
-- Permission denial (auditor/member): no New project, no New objective link, read-only note.
+- Permission denial (auditor): no New project, New objective or New department, read-only note.
+  Members keep create controls (authz `project.create`, `objective.write`, `catalog.write`).
 - Long content: titles and names wrap; badges, counts and times never wrap; no horizontal
   page scroll at 375 px or 200% zoom.
 - Destructive confirmation: N/A — no destructive action on this screen.
@@ -115,7 +116,8 @@ Planned 2 · Active 5 · Paused 1 · Archived 0   (first 100 shown)   ← status
 - [ ] Empty "Not linked" group never rendered
 - [ ] No horizontal page scroll at 375 / 768 / 1440 and 200% zoom
 - [x] Department create/edit kept in the aside
-- [ ] Viewer role sees no write controls (negative e2e test)
+- [ ] Auditor sees no write controls (negative e2e test)
+- [x] New project dialog offers an optional Objective select (contract `ProjectCreate.objectiveId`)
 - [ ] Screenshots of running app at 375 / 768 / 1440, light + dark
 - [ ] Keyboard walk + axe 0 violations; independent `/ux-audit` pass
 - [ ] Human approval recorded

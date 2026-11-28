@@ -100,7 +100,16 @@ export default async function CompanyRecord({
     },
   ].filter((g) => g.objective || g.items.length > 0);
   const newObjective = write && (
-    <FormOverlay trigger="New objective" variant="link" size="sm" title="New objective">
+    <FormOverlay
+      trigger={
+        <>
+          <Plus aria-hidden="true" />
+          New objective
+        </>
+      }
+      size="sm"
+      title="New objective"
+    >
       <ActionForm
         id="objective"
         action={createObjectiveAction.bind(null, tenantId, companyId)}
@@ -205,7 +214,12 @@ export default async function CompanyRecord({
       title={empty ? 'Create the first project' : 'New project'}
       description={`Created in ${company.name}.`}
     >
-      <CreateProjectForm tenantId={tenantId} companyId={companyId} idempotencyKey={randomUUID()} />
+      <CreateProjectForm
+        tenantId={tenantId}
+        companyId={companyId}
+        idempotencyKey={randomUUID()}
+        objectives={objectives.items}
+      />
     </FormOverlay>
   );
   return (
@@ -261,7 +275,7 @@ export default async function CompanyRecord({
         <p className="mt-0 mb-4 text-muted-foreground" data-testid="project-status-line">
           Projects:{' '}
           {ProjectStatus.options.map((st, i) => (
-            <span key={st}>
+            <span key={st} className="whitespace-nowrap">
               {i > 0 && ' · '}
               <strong className="text-foreground tabular-nums">
                 {projects.items.filter((p) => p.status === st).length}
@@ -269,7 +283,9 @@ export default async function CompanyRecord({
               {st}
             </span>
           ))}
-          {paged && ` (${projects.items.length} on this page)`}
+          {paged && (
+            <span className="whitespace-nowrap"> ({projects.items.length} on this page)</span>
+          )}
         </p>
       )}
 
@@ -344,7 +360,7 @@ export default async function CompanyRecord({
                           <StatusBadge status={p.status} />
                           <time
                             dateTime={p.updatedAt}
-                            className="font-mono text-xs text-muted-foreground"
+                            className="font-mono text-xs text-muted-foreground sm:min-w-[8.5rem] sm:text-right"
                           >
                             {ago(p.updatedAt)}
                           </time>

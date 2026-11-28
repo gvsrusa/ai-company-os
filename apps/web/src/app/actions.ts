@@ -95,10 +95,11 @@ export async function createProjectAction(
     slug: text(fd, 'slug').trim(),
     name: text(fd, 'name'),
     description: text(fd, 'description'),
+    objectiveId: text(fd, 'objectiveId'),
   };
   const r = await api(Project, `/v1/companies/${encodeURIComponent(companyId)}/projects`, {
     method: 'POST',
-    body: values,
+    body: { ...values, objectiveId: values.objectiveId || null },
     tenantId,
     idempotencyKey: text(fd, 'idempotencyKey'),
     canWriteCookies: true,

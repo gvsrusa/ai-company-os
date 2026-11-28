@@ -175,10 +175,12 @@ export function CreateProjectForm({
   tenantId,
   companyId,
   idempotencyKey,
+  objectives = [],
 }: {
   tenantId: string;
   companyId: string;
   idempotencyKey: string;
+  objectives?: { id: string; title: string }[];
 }) {
   const [state, action] = useActionState(
     createProjectAction.bind(null, tenantId, companyId),
@@ -219,6 +221,19 @@ export function CreateProjectForm({
         defaultValue={state.values?.description}
         error={state.fieldErrors?.description}
       />
+      {objectives.length > 0 && (
+        <SelectField
+          id="project-objective"
+          name="objectiveId"
+          label="Objective"
+          options={[
+            { value: '', label: 'No objective' },
+            ...objectives.map((o) => ({ value: o.id, label: o.title })),
+          ]}
+          defaultValue={state.values?.objectiveId ?? ''}
+          error={state.fieldErrors?.objectiveId}
+        />
+      )}
       <Submit pending="Creating project…">Create project</Submit>
     </form>
   );

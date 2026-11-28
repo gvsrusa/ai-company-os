@@ -211,7 +211,7 @@
           <section class="panel flush outline" aria-labelledby="out-h">
             <div class="outline-top">
               <h2 id="out-h">Projects by objective</h2>
-              <button class="linkbtn" data-write data-when="full">New objective</button>
+              <button class="btn outline sm" data-write><i data-lucide="plus"></i>New objective</button>
             </div>
 
             <div data-when="full">
@@ -288,23 +288,14 @@
           </section>
 
           <aside class="panel flush aside" aria-labelledby="org-h">
-            <div class="panel-head"><h2 id="org-h">Organisation</h2></div>
-            <dl>
-              <div>
-                <dt>Departments</dt>
-                <dd>
-                  <ul>
-                    <li><a href="#">Platform</a> <span class="muted">Alice Alpha</span></li>
-                    <li><a href="#">Support</a> <span class="muted">No manager</span></li>
-                  </ul>
-                </dd>
-              </div>
-              <div>
-                <dt>People</dt>
-                <dd>1 member</dd>
-              </div>
-            </dl>
-            <p class="pager" data-write><a href="#">Manage in Settings</a></p>
+            <div class="panel-head">
+              <h2 id="org-h">Departments <span class="muted">(2)</span></h2>
+              <button class="btn outline sm" data-write><i data-lucide="plus"></i>New department</button>
+            </div>
+            <ul class="rows">
+              <li><strong class="what">Platform</strong><span class="muted">Alice Alpha</span></li>
+              <li><strong class="what">Support</strong><span class="muted">No manager</span></li>
+            </ul>
           </aside>
         </div>
       </main>
