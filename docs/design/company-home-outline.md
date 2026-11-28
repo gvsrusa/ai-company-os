@@ -116,7 +116,7 @@ Planned 2 · Active 5 · Paused 1 · Archived 0   (first 100 shown)   ← status
 - [ ] Empty "Not linked" group never rendered
 - [ ] No horizontal page scroll at 375 / 768 / 1440 and 200% zoom
 - [x] Department create/edit kept in the aside
-- [ ] Auditor sees no write controls (negative e2e test)
+- [x] Auditor sees no write controls (negative e2e test, admin-ui.spec.ts)
 - [x] New project dialog offers an optional Objective select (contract `ProjectCreate.objectiveId`)
 - [ ] Screenshots of running app at 375 / 768 / 1440, light + dark
 - [ ] Keyboard walk + axe 0 violations; independent `/ux-audit` pass
