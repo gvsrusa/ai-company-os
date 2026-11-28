@@ -129,7 +129,7 @@ export function Section({
       role="region"
       aria-labelledby={id}
     >
-      <CardHeader className="flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b px-4 py-2 [.border-b]:pb-2">
+      <CardHeader className="flex min-h-11 flex-nowrap items-center justify-between gap-x-3 gap-y-2 border-b px-4 py-2 max-[480px]:flex-wrap [.border-b]:pb-2">
         <CardTitle>
           <h2 id={id} className="m-0 text-sm leading-5 font-semibold">
             {title}
@@ -142,7 +142,7 @@ export function Section({
             )}
           </h2>
         </CardTitle>
-        {action && <CardAction className="max-w-full self-center">{action}</CardAction>}
+        {action && <CardAction className="max-w-full shrink-0 self-center">{action}</CardAction>}
       </CardHeader>
       <CardContent className="px-0">{children}</CardContent>
     </Card>

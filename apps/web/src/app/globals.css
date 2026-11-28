@@ -564,6 +564,25 @@
     padding: 0.5rem 0.65rem;
     width: 100%;
   }
+  /* One control height, and a select that matches the rest of the system. */
+  input:where(:not([data-slot], [type='checkbox'], [type='radio'], [type='hidden'])),
+  select:where(:not([data-slot])) {
+    min-height: 2.25rem;
+    padding-block: 0.375rem;
+  }
+  select:where(:not([data-slot], [multiple])) {
+    appearance: none;
+    padding-right: 2rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.6rem center;
+  }
+  input[type='checkbox']:where(:not([data-slot])),
+  input[type='radio']:where(:not([data-slot])) {
+    width: 1rem;
+    height: 1rem;
+    accent-color: var(--primary);
+  }
   input[aria-invalid='true'],
   textarea[aria-invalid='true'] {
     border-color: var(--alert);
@@ -851,6 +870,7 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
     gap: 1.25rem;
+    align-items: start;
   }
   .kv {
     display: grid;
@@ -862,10 +882,23 @@
   .kv dt {
     color: var(--slate);
   }
-  /* One label column across panels, so values line up from card to card. */
+  /* Phones: the label sits above its value. From 640 px: one label column that grows to fit
+     labels up to 16rem, so values line up and labels do not wrap. */
+  @media (max-width: 639px) {
+    .kv {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: 0.125rem;
+    }
+    .kv dd {
+      margin-bottom: 0.5rem;
+    }
+  }
   @media (min-width: 640px) {
     .kv {
-      grid-template-columns: 9rem minmax(0, 1fr);
+      grid-template-columns: fit-content(16rem) minmax(0, 1fr);
+    }
+    .kv dt {
+      min-width: 9rem;
     }
   }
   .kv dd {
@@ -1692,12 +1725,42 @@
     min-height: 2rem;
     padding: 0.15rem 0.5rem;
   }
-  .rail li a:hover,
-  .rail li a[aria-current] {
+  .rail li a:hover {
     background: color-mix(in srgb, var(--ink) 7%, transparent);
   }
+  /* Ancestors (the open company, a record's section) read as foreground at 500; only the
+     current page gets the tint and the bar. */
   .rail li a[aria-current] {
     font-weight: 500;
+    color: var(--ink);
+  }
+  .rail-more > summary {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-height: 2rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: var(--radius-control);
+    color: color-mix(in srgb, var(--ink) 65%, transparent);
+    cursor: pointer;
+  }
+  .rail-more > summary:hover {
+    background: color-mix(in srgb, var(--ink) 7%, transparent);
+  }
+  /* A chevron right after the words, not a tiny triangle at the far edge. */
+  .rail-more > summary::after {
+    content: '' / '';
+    margin-left: 0;
+    width: 0.4rem;
+    height: 0.4rem;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: rotate(-45deg);
+    transition: transform 0.15s;
+  }
+  .rail-more[open] > summary::after {
+    content: '' / '';
+    transform: rotate(45deg);
   }
   .rail li a[aria-current='page'] {
     background: var(--teal-wash);
@@ -1946,6 +2009,20 @@
     }
     .main .crumbs > a:last-of-type::before {
       content: '‹\00a0' / '';
+    }
+  }
+  /* Below 1024 px the search icon sits in the top bar, left of Menu, instead of on its own row.
+     Hidden while the menu is open so it never covers the menu. */
+  @media (max-width: 1023px) {
+    .workspace-bar {
+      top: calc(-1 * var(--topbar-h, 4.25rem) + 0.75rem);
+      right: 5.5rem;
+    }
+    .workbench:has(.rail-toggle[open]) .workspace-bar {
+      display: none;
+    }
+    .main .crumbs {
+      padding-right: 0;
     }
   }
 } /* end @layer legacy */
