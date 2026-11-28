@@ -396,7 +396,7 @@ export default async function RunInspector({
                         <span className="tabular-nums">
                           {new Date(e.createdAt).toISOString().slice(11, 19)} UTC
                         </span>
-                        {' · '}
+                        {detail(e.type, e.payload) ? ` · ` : ''}
                         {detail(e.type, e.payload)}
                       </span>
                     </TableCell>

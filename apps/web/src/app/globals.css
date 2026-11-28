@@ -895,10 +895,11 @@
   }
   @media (min-width: 640px) {
     .kv {
-      grid-template-columns: fit-content(16rem) minmax(0, 1fr);
+      /* Never more than 45% for labels, so narrow (half-width) panels keep room for values. */
+      grid-template-columns: fit-content(min(16rem, 45%)) minmax(0, 1fr);
     }
-    .kv dt {
-      min-width: 9rem;
+    .kv dd {
+      overflow-wrap: break-word;
     }
   }
   .kv dd {
