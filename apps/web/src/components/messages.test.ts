@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { REQUIRED_MESSAGE, plainMessage, requiredMessage } from './messages';
+import { REQUIRED_MESSAGE, plainMessage, requiredMessage, textareaMessage } from './messages';
 
 describe('plain-language field errors', () => {
   it('turns raw schema wording into instructions', () => {
@@ -17,6 +17,19 @@ describe('plain-language field errors', () => {
     expect(plainMessage('Invalid input: expected string, received number')).toBe(
       'Enter a valid value.',
     );
+  });
+
+  it('rewrites URL rules and list minimums people can act on', () => {
+    expect(plainMessage('must be an http(s) URL without credentials, query or fragment')).toBe(
+      'Enter an https address without a username, password, query or #fragment.',
+    );
+    expect(plainMessage('must be https://github.com/<owner>/<repository> or file:///<path>')).toBe(
+      'Enter a GitHub address like https://github.com/acme/commerce-api.',
+    );
+    const empty = plainMessage('Too small: expected array to have >=1 items');
+    expect(empty).toBe('Choose or add at least one.');
+    expect(textareaMessage(empty)).toBe('Add at least one line.');
+    expect(textareaMessage('Use at most 3 characters.')).toBe('Use at most 3 characters.');
   });
 
   it('leaves messages it does not know unchanged', () => {

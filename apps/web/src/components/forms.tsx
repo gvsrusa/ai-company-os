@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useEffect } from 'react';
+import { useActionState, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 import {
   createCompanyAction,
@@ -23,11 +23,35 @@ import { useCloseOverlay } from './overlay';
 const COMPANY_STATUSES = ['draft', 'active', 'paused', 'archived'] as const;
 const initial: FormState = {};
 
+/** A URL name suggested from a display name: lowercase ASCII words joined by hyphens. */
+const slugify = (s: string) =>
+  s
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 63);
+
 export function CreateTenantForm({ idempotencyKey }: { idempotencyKey: string }) {
   const [state, action] = useActionState(createTenantAction, initial);
   const formRef = useFocusInvalid(state);
+  // The URL name follows the organization name until the person edits it themselves.
+  const slugEdited = useRef(Boolean(state.values?.slug));
   return (
-    <form ref={formRef} action={action} className="stack" noValidate>
+    <form
+      ref={formRef}
+      action={action}
+      className="stack"
+      noValidate
+      onInput={(e) => {
+        const el = e.target as HTMLInputElement;
+        const slug = e.currentTarget.elements.namedItem('slug');
+        if (el.name === 'slug') slugEdited.current = el.value !== '';
+        else if (el.name === 'name' && !slugEdited.current && slug instanceof HTMLInputElement)
+          slug.value = slugify(el.value);
+      }}
+    >
       <FormError message={state.error} />
       <input type="hidden" name="idempotencyKey" value={state.nextKey ?? idempotencyKey} />
       <Field

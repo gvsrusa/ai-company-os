@@ -8,10 +8,11 @@ import {
   ModelEndpointList,
 } from '@aicos/contracts';
 import Link from 'next/link';
-import { Plus } from 'lucide-react';
+import { Bot, Plus } from 'lucide-react';
 import { label, usd } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge, TabNav } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
+import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import {
   Table,
   TableBody,
@@ -135,6 +136,82 @@ export default async function Agents({
       Edit<span className="sr-only"> {name}</span>
     </>
   );
+  // The same sheet opens from the page head and from the empty state.
+  const newAgent = (text: string) => (
+    <FormOverlay kind="sheet" trigger={plus(text)} variant="default" title="New AI employee">
+      <ActionForm
+        id="agent"
+        action={createAgentAction.bind(null, tenantId, companyId)}
+        idempotencyKey={randomUUID()}
+        submit="Add AI employee"
+        pending="Adding…"
+        fields={[
+          { kind: 'text', name: 'name', label: 'Name', required: true, maxLength: 200 },
+          {
+            kind: 'text',
+            name: 'slug',
+            label: 'URL name',
+            help: SLUG_HELP,
+            required: true,
+            pattern: SLUG_PATTERN,
+            maxLength: 63,
+          },
+          {
+            kind: 'text',
+            name: 'roleTitle',
+            label: 'Role',
+            help: 'For people reading the org chart. It grants no permissions.',
+            required: true,
+            maxLength: 200,
+          },
+          {
+            kind: 'select',
+            name: 'designRole',
+            label: 'Design role',
+            defaultValue: 'none',
+            options: [
+              { value: 'none', label: 'None' },
+              {
+                value: 'product_designer',
+                label: 'Product designer: may submit design concepts',
+              },
+              {
+                value: 'creative_director',
+                label: 'Creative director: may submit design concepts',
+              },
+            ],
+          },
+          {
+            kind: 'textarea',
+            name: 'instructions',
+            label: 'Instructions',
+            help: 'How this employee should approach its work.',
+            maxLength: 20000,
+          },
+          {
+            kind: 'checkboxes',
+            name: 'allowedTools',
+            label: 'Granted tools',
+            options: TOOLS,
+            defaultValues: [],
+          },
+          {
+            kind: 'select',
+            name: 'modelRoute',
+            label: 'Model',
+            options: policy.allowedModelRoutes.map((r) => ({ value: r, label: r })),
+          },
+          {
+            kind: 'text',
+            name: 'fallbackRoutes',
+            label: 'Fallback routes',
+            help: 'Optional, in order, separated by spaces. Used only when the provider before is unavailable and the policy allows the route.',
+            maxLength: 500,
+          },
+        ]}
+      />
+    </FormOverlay>
+  );
   return (
     <>
       <nav aria-label="Breadcrumb" className="crumbs">
@@ -145,87 +222,7 @@ export default async function Agents({
         lede="AI employees are configurations, not processes. Each run is bounded by the execution policy, and a tool works only if the employee is granted it and the policy allows it. A job title grants nothing."
         readOnly={manage ? undefined : 'Read-only: owners and admins make changes.'}
         actions={
-          manage &&
-          tab === 'employees' && (
-            <FormOverlay
-              kind="sheet"
-              trigger={plus('New AI employee')}
-              variant="default"
-              title="New AI employee"
-            >
-              <ActionForm
-                id="agent"
-                action={createAgentAction.bind(null, tenantId, companyId)}
-                idempotencyKey={randomUUID()}
-                submit="Add AI employee"
-                pending="Adding…"
-                fields={[
-                  { kind: 'text', name: 'name', label: 'Name', required: true, maxLength: 200 },
-                  {
-                    kind: 'text',
-                    name: 'slug',
-                    label: 'URL name',
-                    help: SLUG_HELP,
-                    required: true,
-                    pattern: SLUG_PATTERN,
-                    maxLength: 63,
-                  },
-                  {
-                    kind: 'text',
-                    name: 'roleTitle',
-                    label: 'Role',
-                    help: 'For people reading the org chart. It grants no permissions.',
-                    required: true,
-                    maxLength: 200,
-                  },
-                  {
-                    kind: 'select',
-                    name: 'designRole',
-                    label: 'Design role',
-                    defaultValue: 'none',
-                    options: [
-                      { value: 'none', label: 'None' },
-                      {
-                        value: 'product_designer',
-                        label: 'Product designer: may submit design concepts',
-                      },
-                      {
-                        value: 'creative_director',
-                        label: 'Creative director: may submit design concepts',
-                      },
-                    ],
-                  },
-                  {
-                    kind: 'textarea',
-                    name: 'instructions',
-                    label: 'Instructions',
-                    help: 'How this employee should approach its work.',
-                    maxLength: 20000,
-                  },
-                  {
-                    kind: 'checkboxes',
-                    name: 'allowedTools',
-                    label: 'Granted tools',
-                    options: TOOLS,
-                    defaultValues: [],
-                  },
-                  {
-                    kind: 'select',
-                    name: 'modelRoute',
-                    label: 'Model',
-                    options: policy.allowedModelRoutes.map((r) => ({ value: r, label: r })),
-                  },
-                  {
-                    kind: 'text',
-                    name: 'fallbackRoutes',
-                    label: 'Fallback routes',
-                    help: 'Optional, in order, separated by spaces. Used only when the provider before is unavailable and the policy allows the route.',
-                    maxLength: 500,
-                  },
-                ]}
-              />
-            </FormOverlay>
-          )
+          manage && tab === 'employees' && agents.items.length > 0 && newAgent('New AI employee')
         }
       />
       <TabNav
@@ -243,9 +240,15 @@ export default async function Agents({
       {tab === 'employees' && (
         <Section id="agents-h" title="Employees" count={agents.items.length}>
           {agents.items.length === 0 ? (
-            <p className="m-0 px-4 py-5 text-muted-foreground">
-              No AI employees yet.{manage ? ' Add the first with New AI employee.' : ''}
-            </p>
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Bot aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>No AI employees yet.</EmptyTitle>
+              </EmptyHeader>
+              {manage && <EmptyContent>{newAgent('New AI employee')}</EmptyContent>}
+            </Empty>
           ) : (
             <Table>
               <TableHeader>

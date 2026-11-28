@@ -274,7 +274,7 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
   await expect(page.getByRole('navigation', { name: 'Company sections' })).toContainText(
     'Worker pools',
   );
-  await expect(page.getByText('No worker pools.')).toBeVisible();
+  await expect(page.getByText('No worker pools yet.')).toBeVisible();
   await a11y(page, 'worker pools (empty)');
   await reflows(page, 'worker pools');
   // The form is a dialog behind the header button; the token stays in it until it is closed.

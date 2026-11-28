@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { Peek } from '@/components/peek';
 import { randomUUID } from 'node:crypto';
-import { Plus } from 'lucide-react';
+import { Plus, Siren } from 'lucide-react';
 import {
   Company,
   OperationsSettings,
@@ -15,6 +15,7 @@ import {
 import { label as cap, when } from '@/components/chrome';
 import { Mono, Section, StatusBadge, TabNav } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
+import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Badge } from '@/components/ui/badge';
 import {
   Table,
@@ -40,7 +41,7 @@ import { canCreateProjects, canManageCompanies, loadPeople, loadTenant, must } f
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
-export const metadata: Metadata = { title: 'Incidents and operations' };
+export const metadata: Metadata = { title: 'Incidents' };
 
 export const dynamic = 'force-dynamic';
 
@@ -92,13 +93,57 @@ export default async function Incidents({
   const appName = (id: string | null) =>
     owners.items.find((o) => o.applicationId === id)?.applicationName ?? '—';
   const here = `/t/${tenantId}/c/${companyId}/incidents`;
+  // The same dialog opens from the page head and from the empty state.
+  const reportSignal = (text: string) => (
+    <FormOverlay
+      trigger={
+        <>
+          <Plus aria-hidden="true" />
+          {text}
+        </>
+      }
+      variant="default"
+      title="Report a signal"
+    >
+      <ActionForm
+        id="report"
+        action={reportSignalAction.bind(null, tenantId, companyId)}
+        idempotencyKey={randomUUID()}
+        submit="Report signal"
+        pending="Reporting…"
+        fields={[
+          {
+            kind: 'select',
+            name: 'kind',
+            label: 'Kind',
+            options: SignalKind.options.map((k) => ({ value: k, label: label(k) })),
+          },
+          {
+            kind: 'select',
+            name: 'severity',
+            label: 'Severity',
+            defaultValue: 'high',
+            options: Severity.options.map((s) => ({ value: s, label: cap(s) })),
+          },
+          { kind: 'text', name: 'title', label: 'Title', required: true, maxLength: 300 },
+          { kind: 'textarea', name: 'details', label: 'Details', maxLength: 10000 },
+          {
+            kind: 'select',
+            name: 'applicationId',
+            label: 'Application',
+            options: [{ value: '', label: 'Not known yet (triage later)' }, ...apps],
+          },
+        ]}
+      />
+    </FormOverlay>
+  );
   return (
     <>
       <SectionTitle
         tenantId={tenantId}
         companyId={companyId}
         companyName={company.name}
-        title="Incidents and operations"
+        title="Incidents"
         lede={
           <>
             Signals at or above <strong>{settings.severityThreshold}</strong> severity that name an
@@ -108,50 +153,7 @@ export default async function Incidents({
         }
         readOnly={write ? undefined : 'Read-only: owners, admins and members make changes.'}
         actions={
-          write &&
-          tab === 'signals' && (
-            <FormOverlay
-              trigger={
-                <>
-                  <Plus aria-hidden="true" />
-                  Report a signal
-                </>
-              }
-              variant="default"
-              title="Report a signal"
-            >
-              <ActionForm
-                id="report"
-                action={reportSignalAction.bind(null, tenantId, companyId)}
-                idempotencyKey={randomUUID()}
-                submit="Report signal"
-                pending="Reporting…"
-                fields={[
-                  {
-                    kind: 'select',
-                    name: 'kind',
-                    label: 'Kind',
-                    options: SignalKind.options.map((k) => ({ value: k, label: label(k) })),
-                  },
-                  {
-                    kind: 'select',
-                    name: 'severity',
-                    label: 'Severity',
-                    defaultValue: 'high',
-                    options: Severity.options.map((s) => ({ value: s, label: cap(s) })),
-                  },
-                  { kind: 'text', name: 'title', label: 'Title', required: true, maxLength: 300 },
-                  { kind: 'textarea', name: 'details', label: 'Details', maxLength: 10000 },
-                  {
-                    kind: 'select',
-                    name: 'applicationId',
-                    label: 'Application',
-                    options: [{ value: '', label: 'Not known yet (triage later)' }, ...apps],
-                  },
-                ]}
-              />
-            </FormOverlay>
-          )
+          write && tab === 'signals' && open.items.length > 0 && reportSignal('Report a signal')
         }
       />
       <TabNav
@@ -170,7 +172,15 @@ export default async function Incidents({
         <div className="grid gap-5">
           <Section id="open-h" title="Open signals" count={open.items.length}>
             {open.items.length === 0 ? (
-              <p className="m-0 px-4 py-5 text-muted-foreground">No open signals.</p>
+              <Empty>
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <Siren aria-hidden="true" />
+                  </EmptyMedia>
+                  <EmptyTitle>No open signals.</EmptyTitle>
+                </EmptyHeader>
+                {write && <EmptyContent>{reportSignal('Report a signal')}</EmptyContent>}
+              </Empty>
             ) : (
               <Table>
                 <TableHeader>
@@ -406,11 +416,20 @@ export default async function Incidents({
                 <div key={s.subject}>
                   <dt>{SUBJECT[s.subject]}</dt>
                   <dd>
-                    {s.overdue ? <strong>Overdue</strong> : 'Current'}
+                    <StatusBadge
+                      status={s.overdue ? 'pending' : 'active'}
+                      text={
+                        !s.latest
+                          ? 'Never attested'
+                          : s.overdue
+                            ? `Overdue since ${when(s.latest.expiresAt)}`
+                            : 'Current'
+                      }
+                    />
                     {s.latest &&
-                      `: attested by ${personLabel(s.latest.attestedBy, people)} on ${when(s.latest.attestedAt)}, ${
-                        s.overdue ? 'expired' : 'expires'
-                      } ${when(s.latest.expiresAt)}`}
+                      ` Attested by ${personLabel(s.latest.attestedBy, people)} on ${when(s.latest.attestedAt)}${
+                        s.overdue ? '.' : `, expires ${when(s.latest.expiresAt)}.`
+                      }`}
                   </dd>
                 </div>
               ))}

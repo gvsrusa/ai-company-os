@@ -62,17 +62,22 @@ export interface Ctx {
 
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 const conflict = (detail: string) => new DomainError('conflict', detail);
+/** A taken slug: a 409 that also names the field, so the form can mark "URL name". */
+const slugTaken = (detail: string) =>
+  new DomainError('conflict', detail, {
+    errors: [{ path: 'slug', message: 'This URL name is already taken. Choose another.' }],
+  });
 
 /** Maps constraint failures to stable API errors; FK failures mean a referenced id is not visible. */
 async function guarded<T>(
   fn: () => Promise<T>,
-  onUnique: string,
+  onUnique: string | DomainError,
   onFk = 'A referenced resource was not found in this company.',
 ): Promise<T> {
   try {
     return await fn();
   } catch (e) {
-    if (isUniqueViolation(e)) throw conflict(onUnique);
+    if (isUniqueViolation(e)) throw onUnique instanceof DomainError ? onUnique : conflict(onUnique);
     if (isForeignKeyViolation(e)) throw new DomainError('not_found', onFk);
     throw e;
   }
@@ -155,7 +160,7 @@ export class CatalogService {
           })
           .returningAll()
           .executeTakeFirstOrThrow(),
-      'A department with this slug already exists in the company.',
+      slugTaken('A department with this URL name already exists in the company.'),
       'The parent department was not found in this company.',
     );
     await this.audit(
@@ -276,7 +281,7 @@ export class CatalogService {
           })
           .returningAll()
           .executeTakeFirstOrThrow(),
-      'A product with this slug already exists in the company.',
+      slugTaken('A product with this URL name already exists in the company.'),
       'The owner department was not found in this company.',
     );
     await this.audit(
@@ -360,7 +365,7 @@ export class CatalogService {
           })
           .returningAll()
           .executeTakeFirstOrThrow(),
-      'An application with this slug already exists in the company.',
+      slugTaken('An application with this URL name already exists in the company.'),
       'The product, owning project or department was not found in this company.',
     );
     await this.assets.derive(trx, ctx, {
@@ -742,7 +747,7 @@ export class CatalogService {
           })
           .returningAll()
           .executeTakeFirstOrThrow(),
-      'An interface with this slug already exists for the application.',
+      slugTaken('An interface with this URL name already exists for the application.'),
     );
     await this.assets.derive(trx, ctx, {
       companyId: row.company_id,
@@ -981,7 +986,7 @@ export class CatalogService {
           })
           .returningAll()
           .executeTakeFirstOrThrow(),
-      'A data asset with this slug already exists for the application.',
+      slugTaken('A data asset with this URL name already exists for the application.'),
     );
     await this.assets.derive(trx, ctx, {
       companyId: row.company_id,

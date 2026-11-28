@@ -38,7 +38,11 @@ export const WorkerPoolIssued = WorkerPool.extend({ token: z.string().nullable()
   .strict()
   .meta({ id: 'WorkerPoolIssued' });
 export const WorkerPoolList = z
-  .object({ items: z.array(WorkerPool) })
+  .object({
+    items: z.array(WorkerPool),
+    /** False unless the operator set WORKER_POOLS_ENABLED=true: creating a pool is refused. */
+    poolsEnabled: z.boolean(),
+  })
   .strict()
   .meta({ id: 'WorkerPoolList' });
 /** Sent by a private worker with `Authorization: Bearer <pool token>`. */

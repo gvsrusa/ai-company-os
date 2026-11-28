@@ -806,6 +806,18 @@
   fieldset.checks input {
     width: auto;
   }
+  /* Touch layouts: each option is a 44px target with a larger box (WCAG 2.5.5). */
+  @media (max-width: 1023px) {
+    fieldset.checks label {
+      min-height: 44px;
+      align-items: center;
+    }
+    fieldset.checks input {
+      width: 1.125rem;
+      height: 1.125rem;
+      flex-shrink: 0;
+    }
+  }
   .code-field textarea,
   code,
   .digest {
@@ -986,6 +998,18 @@
   .field.check input {
     width: auto;
     margin-top: 0.3rem;
+  }
+  @media (max-width: 1023px) {
+    .field.check label {
+      min-height: 44px;
+      align-items: center;
+    }
+    .field.check input {
+      width: 1.125rem;
+      height: 1.125rem;
+      flex-shrink: 0;
+      margin-top: 0;
+    }
   }
   .once {
     display: grid;

@@ -5,10 +5,11 @@ import {
   EventDeliveryList,
   EventSubscriptionList,
 } from '@aicos/contracts';
-import { Plus } from 'lucide-react';
+import { GitBranch, Plug, Plus, Webhook } from 'lucide-react';
 import { when } from '@/components/chrome';
 import { Mono, Section, StatusBadge, TabNav } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
+import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { DeliveryLog } from '@/components/deliveries';
 import { ActionForm } from '@/components/action-form';
 import {
@@ -89,6 +90,165 @@ export default async function Integrations({
       {text}
     </>
   );
+  // Each dialog opens from its section head and from the section's empty state.
+  const newGithub = (text: string) => (
+    <FormOverlay kind="sheet" trigger={plus(text)} size="sm" title="New GitHub connection">
+      <ActionForm
+        id="conn"
+        action={createConnectionAction.bind(null, tenantId, companyId)}
+        idempotencyKey={randomUUID()}
+        submit="Add connection"
+        pending="Adding…"
+        fields={[
+          {
+            kind: 'text',
+            name: 'displayName',
+            label: 'Name',
+            required: true,
+            maxLength: 200,
+            defaultValue: 'GitHub',
+          },
+          {
+            kind: 'text',
+            name: 'credentialRef',
+            label: 'Credential reference',
+            help: 'env:NAME of a variable that holds a GitHub token on the API and worker servers. Never paste the token itself.',
+            required: true,
+            maxLength: 70,
+            defaultValue: 'env:GITHUB_TOKEN',
+          },
+          {
+            kind: 'text',
+            name: 'webhookSecretRef',
+            label: 'Webhook secret reference',
+            help: 'Optional. env:NAME of the webhook signing secret.',
+            maxLength: 70,
+          },
+        ]}
+      />
+    </FormOverlay>
+  );
+  const newIntegration = (text: string) => (
+    <FormOverlay
+      kind="sheet"
+      trigger={
+        <>
+          <Plus aria-hidden="true" />
+          {text}
+          <span className="sr-only">: REST, MCP or database</span>
+        </>
+      }
+      size="sm"
+      title="New REST, MCP or database connection"
+    >
+      <ActionForm
+        id="integration"
+        action={createIntegrationAction.bind(null, tenantId, companyId)}
+        idempotencyKey={randomUUID()}
+        submit="Add integration"
+        pending="Adding…"
+        fields={[
+          {
+            kind: 'select',
+            name: 'provider',
+            label: 'Kind',
+            options: [
+              { value: 'http', label: 'REST API' },
+              { value: 'mcp', label: 'MCP server' },
+              { value: 'postgres', label: 'PostgreSQL (read-only)' },
+            ],
+          },
+          {
+            kind: 'text',
+            name: 'alias',
+            label: 'Alias',
+            help: 'Lowercase letters, digits and dashes; names the tools, e.g. http:orders.',
+            required: true,
+            maxLength: 31,
+          },
+          {
+            kind: 'text',
+            name: 'displayName',
+            label: 'Name',
+            required: true,
+            maxLength: 200,
+          },
+          {
+            kind: 'text',
+            name: 'url',
+            label: 'Base URL or MCP endpoint',
+            help: 'https. Not used for PostgreSQL (the connection string is the credential).',
+            maxLength: 500,
+          },
+          {
+            kind: 'textarea',
+            name: 'allowedPaths',
+            label: 'Allowed paths (REST)',
+            help: 'One per line, below the base URL: * is one segment, a trailing ** the rest.',
+            maxLength: 4000,
+          },
+          {
+            kind: 'text',
+            name: 'credentialRef',
+            label: 'Credential reference',
+            help: 'env:NAME holding a bearer token, or the PostgreSQL connection string. Required for PostgreSQL.',
+            maxLength: 70,
+          },
+          ...(owner
+            ? [
+                {
+                  kind: 'checkboxes' as const,
+                  name: 'allowPrivateNetwork',
+                  label: 'Network',
+                  options: [
+                    {
+                      value: 'yes',
+                      label: 'Allow private and loopback addresses (owners only)',
+                    },
+                  ],
+                },
+              ]
+            : []),
+        ]}
+      />
+    </FormOverlay>
+  );
+  const newSubscription = (text: string) => (
+    <FormOverlay kind="sheet" trigger={plus(text)} size="sm" title="New event subscription">
+      <ActionForm
+        id="subscription"
+        action={createSubscriptionAction.bind(null, tenantId, companyId)}
+        idempotencyKey={randomUUID()}
+        submit="Subscribe"
+        pending="Subscribing…"
+        fields={[
+          { kind: 'text', name: 'name', label: 'Name', required: true, maxLength: 100 },
+          {
+            kind: 'textarea',
+            name: 'eventTypes',
+            label: 'Event types',
+            help: 'One per line, e.g. ConnectionCreated, ApprovalRequested.',
+            maxLength: 3000,
+          },
+          {
+            kind: 'text',
+            name: 'targetUrl',
+            label: 'Target URL (https)',
+            required: true,
+            maxLength: 500,
+          },
+          {
+            kind: 'text',
+            name: 'secretRef',
+            label: 'Signing secret reference',
+            help: 'vault:NAME for a secret on the Secrets page, or env:NAME in this organization’s namespace.',
+            required: true,
+            maxLength: 70,
+          },
+        ]}
+      />
+    </FormOverlay>
+  );
   return (
     <>
       <SectionTitle
@@ -124,53 +284,18 @@ export default async function Integrations({
           <Section
             id="conns-h"
             title="GitHub connections"
-            action={
-              manage && (
-                <FormOverlay
-                  kind="sheet"
-                  trigger={plus('New GitHub connection')}
-                  size="sm"
-                  title="New GitHub connection"
-                >
-                  <ActionForm
-                    id="conn"
-                    action={createConnectionAction.bind(null, tenantId, companyId)}
-                    idempotencyKey={randomUUID()}
-                    submit="Add connection"
-                    pending="Adding…"
-                    fields={[
-                      {
-                        kind: 'text',
-                        name: 'displayName',
-                        label: 'Name',
-                        required: true,
-                        maxLength: 200,
-                        defaultValue: 'GitHub',
-                      },
-                      {
-                        kind: 'text',
-                        name: 'credentialRef',
-                        label: 'Credential reference',
-                        help: 'env:NAME of a variable that holds a GitHub token on the API and worker servers. Never paste the token itself.',
-                        required: true,
-                        maxLength: 70,
-                        defaultValue: 'env:GITHUB_TOKEN',
-                      },
-                      {
-                        kind: 'text',
-                        name: 'webhookSecretRef',
-                        label: 'Webhook secret reference',
-                        help: 'Optional. env:NAME of the webhook signing secret.',
-                        maxLength: 70,
-                      },
-                    ]}
-                  />
-                </FormOverlay>
-              )
-            }
+            action={manage && github.length > 0 && newGithub('New GitHub connection')}
           >
             {github.length === 0 ? (
-              <p className="m-0 px-4 py-5 text-muted-foreground">No connections yet.</p>
+              <Empty>
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <GitBranch aria-hidden="true" />
+                  </EmptyMedia>
+                  <EmptyTitle>No GitHub connections yet.</EmptyTitle>
+                </EmptyHeader>
+                {manage && <EmptyContent>{newGithub('New GitHub connection')}</EmptyContent>}
+              </Empty>
             ) : (
               <ul className="m-0 list-none divide-y p-0">
                 {github.map((c) => (
@@ -206,7 +331,7 @@ export default async function Integrations({
                         )}
                       </dd>
                     </dl>
-                    {manage && (
+                    {manage && c.status !== 'revoked' && (
                       <div
                         role="group"
                         aria-label={`Actions for ${c.displayName}`}
@@ -223,6 +348,30 @@ export default async function Integrations({
                           pending="Checking…"
                           fields={[]}
                         />
+                        <ActionForm
+                          id={`revoke-${c.id}`}
+                          confirm={{
+                            title: 'Revoke this connection?',
+                            description:
+                              'Anything that uses it stops working at once. A revoked connection cannot be restored.',
+                            action: 'Revoke connection',
+                          }}
+                          destructive
+                          action={revokeConnectionAction.bind(
+                            null,
+                            tenantId,
+                            companyId,
+                            c.id,
+                            c.version,
+                          )}
+                          submit={
+                            <>
+                              Revoke<span className="sr-only">: {c.displayName}</span>
+                            </>
+                          }
+                          pending="Revoking…"
+                          fields={[]}
+                        />
                       </div>
                     )}
                   </li>
@@ -231,7 +380,7 @@ export default async function Integrations({
             )}
           </Section>
 
-          {manage && github.length > 0 && (
+          {manage && github.some((c) => c.status === 'active') && (
             <Section id="recon-h" title="Refresh from GitHub">
               <div className="px-4 py-4">
                 <p className="mt-0 mb-3 max-w-[68ch] text-muted-foreground">
@@ -252,92 +401,7 @@ export default async function Integrations({
           <Section
             id="int-h"
             title="REST, MCP and database connections"
-            action={
-              manage && (
-                <FormOverlay
-                  kind="sheet"
-                  trigger={
-                    <>
-                      <Plus aria-hidden="true" />
-                      New connection<span className="sr-only">: REST, MCP or database</span>
-                    </>
-                  }
-                  size="sm"
-                  title="New REST, MCP or database connection"
-                >
-                  <ActionForm
-                    id="integration"
-                    action={createIntegrationAction.bind(null, tenantId, companyId)}
-                    idempotencyKey={randomUUID()}
-                    submit="Add integration"
-                    pending="Adding…"
-                    fields={[
-                      {
-                        kind: 'select',
-                        name: 'provider',
-                        label: 'Kind',
-                        options: [
-                          { value: 'http', label: 'REST API' },
-                          { value: 'mcp', label: 'MCP server' },
-                          { value: 'postgres', label: 'PostgreSQL (read-only)' },
-                        ],
-                      },
-                      {
-                        kind: 'text',
-                        name: 'alias',
-                        label: 'Alias',
-                        help: 'Lowercase letters, digits and dashes; names the tools, e.g. http:orders.',
-                        required: true,
-                        maxLength: 31,
-                      },
-                      {
-                        kind: 'text',
-                        name: 'displayName',
-                        label: 'Name',
-                        required: true,
-                        maxLength: 200,
-                      },
-                      {
-                        kind: 'text',
-                        name: 'url',
-                        label: 'Base URL or MCP endpoint',
-                        help: 'https. Not used for PostgreSQL (the connection string is the credential).',
-                        maxLength: 500,
-                      },
-                      {
-                        kind: 'textarea',
-                        name: 'allowedPaths',
-                        label: 'Allowed paths (REST)',
-                        help: 'One per line, below the base URL: * is one segment, a trailing ** the rest.',
-                        maxLength: 4000,
-                      },
-                      {
-                        kind: 'text',
-                        name: 'credentialRef',
-                        label: 'Credential reference',
-                        help: 'env:NAME holding a bearer token, or the PostgreSQL connection string. Required for PostgreSQL.',
-                        maxLength: 70,
-                      },
-                      ...(owner
-                        ? [
-                            {
-                              kind: 'checkboxes' as const,
-                              name: 'allowPrivateNetwork',
-                              label: 'Network',
-                              options: [
-                                {
-                                  value: 'yes',
-                                  label: 'Allow private and loopback addresses (owners only)',
-                                },
-                              ],
-                            },
-                          ]
-                        : []),
-                    ]}
-                  />
-                </FormOverlay>
-              )
-            }
+            action={manage && others.length > 0 && newIntegration('New connection')}
           >
             <p className="m-0 border-b px-4 py-3 text-muted-foreground">
               Agents may use a connection only when it is granted to them (tool ids{' '}
@@ -346,9 +410,15 @@ export default async function Integrations({
               requests. Database connections run read-only queries; exports need an approval.
             </p>
             {others.length === 0 ? (
-              <p className="m-0 px-4 py-5 text-muted-foreground">
-                No REST, MCP or database connections yet.
-              </p>
+              <Empty>
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <Plug aria-hidden="true" />
+                  </EmptyMedia>
+                  <EmptyTitle>No REST, MCP or database connections yet.</EmptyTitle>
+                </EmptyHeader>
+                {manage && <EmptyContent>{newIntegration('New connection')}</EmptyContent>}
+              </Empty>
             ) : (
               <ul className="m-0 list-none divide-y p-0">
                 {others.map((c) => {
@@ -537,49 +607,7 @@ export default async function Integrations({
         <Section
           id="subs-h"
           title="Event subscriptions"
-          action={
-            manage && (
-              <FormOverlay
-                kind="sheet"
-                trigger={plus('New event subscription')}
-                size="sm"
-                title="New event subscription"
-              >
-                <ActionForm
-                  id="subscription"
-                  action={createSubscriptionAction.bind(null, tenantId, companyId)}
-                  idempotencyKey={randomUUID()}
-                  submit="Subscribe"
-                  pending="Subscribing…"
-                  fields={[
-                    { kind: 'text', name: 'name', label: 'Name', required: true, maxLength: 100 },
-                    {
-                      kind: 'textarea',
-                      name: 'eventTypes',
-                      label: 'Event types',
-                      help: 'One per line, e.g. ConnectionCreated, ApprovalRequested.',
-                      maxLength: 3000,
-                    },
-                    {
-                      kind: 'text',
-                      name: 'targetUrl',
-                      label: 'Target URL (https)',
-                      required: true,
-                      maxLength: 500,
-                    },
-                    {
-                      kind: 'text',
-                      name: 'secretRef',
-                      label: 'Signing secret reference',
-                      help: 'vault:NAME for a secret on the Secrets page, or env:NAME in this organization’s namespace.',
-                      required: true,
-                      maxLength: 70,
-                    },
-                  ]}
-                />
-              </FormOverlay>
-            )
-          }
+          action={manage && subs.items.length > 0 && newSubscription('New event subscription')}
         >
           <p className="m-0 border-b px-4 py-3 text-muted-foreground">
             Events of this company are sent as signed HTTPS POSTs (header{' '}
@@ -588,7 +616,15 @@ export default async function Integrations({
             dead-lettered event from its delivery log once the receiver is fixed.
           </p>
           {subs.items.length === 0 ? (
-            <p className="m-0 px-4 py-5 text-muted-foreground">No event subscriptions.</p>
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Webhook aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>No event subscriptions yet.</EmptyTitle>
+              </EmptyHeader>
+              {manage && <EmptyContent>{newSubscription('New event subscription')}</EmptyContent>}
+            </Empty>
           ) : (
             <ul className="m-0 list-none divide-y p-0">
               {subs.items.map((s) => {

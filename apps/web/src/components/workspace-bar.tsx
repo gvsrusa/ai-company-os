@@ -68,7 +68,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
       <Button
         variant="ghost"
         size="icon"
-        className="rail-switch"
+        className="rail-switch hidden lg:inline-flex"
         aria-label={railHidden ? 'Show sidebar' : 'Hide sidebar'}
         aria-expanded={!railHidden}
         aria-controls="workspace-navigation"

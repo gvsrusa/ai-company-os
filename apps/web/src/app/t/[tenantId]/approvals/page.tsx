@@ -11,9 +11,9 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { approvalHref, approvalKind, type Approval } from '@/components/approvals';
+import { approvalDetail, approvalHref, approvalKind, type Approval } from '@/components/approvals';
 import { api } from '@/server/api';
-import { loadTenant, must } from '@/server/data';
+import { loadMe, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
@@ -25,10 +25,11 @@ export const dynamic = 'force-dynamic';
 export default async function Approvals({ params }: { params: Promise<{ tenantId: string }> }) {
   const { tenantId } = await params;
   const t = encodeURIComponent(tenantId);
-  const [tenant, list, companies] = await Promise.all([
+  const [tenant, list, companies, me] = await Promise.all([
     loadTenant(tenantId),
     api(ApprovalList, `/v1/tenants/${t}/approvals`, { tenantId }).then(must),
     api(CompanyPage, `/v1/tenants/${t}/companies?limit=50`).then(must),
+    loadMe(),
   ]);
   const company = new Map(companies.items.map((c) => [c.id, c.name]));
   const missing = new Set(
@@ -55,8 +56,8 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
       <TableHeader>
         <TableRow>
           <TableHead className="pl-4">Request</TableHead>
-          <TableHead>Kind</TableHead>
-          <TableHead>Company</TableHead>
+          <TableHead className="hidden sm:table-cell">Kind</TableHead>
+          <TableHead className="hidden sm:table-cell">Company</TableHead>
           <TableHead className="pr-4">Waiting since</TableHead>
         </TableRow>
       </TableHeader>
@@ -65,12 +66,16 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
           <TableRow key={`${a.kind}-${a.id}`}>
             <TableCell className="pl-4 font-semibold whitespace-normal">
               <Link href={approvalHref(tenantId, a)}>{a.title}</Link>
+              {/* Narrow screens: kind and company ride under the title. */}
+              <span className="block font-normal text-muted-foreground sm:hidden">
+                {approvalKind(a)} · {company.get(a.companyId) ?? 'Company'}
+              </span>
             </TableCell>
-            <TableCell className="whitespace-normal text-muted-foreground">
+            <TableCell className="hidden whitespace-normal text-muted-foreground sm:table-cell">
               {approvalKind(a)}
-              {a.detail ? ` · ${a.detail}` : ''}
+              {a.detail ? ` · ${approvalDetail(a, me.id)}` : ''}
             </TableCell>
-            <TableCell className="text-muted-foreground">
+            <TableCell className="hidden text-muted-foreground sm:table-cell">
               <Link href={`/t/${tenantId}/c/${a.companyId}`}>
                 {company.get(a.companyId) ?? 'View company'}
               </Link>

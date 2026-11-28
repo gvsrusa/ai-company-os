@@ -294,6 +294,13 @@ describe('products and departments', () => {
         h,
       )
       .expect(404);
+    // A taken slug is a 409 that names the field, so forms can mark "URL name".
+    const taken = await alice
+      .post(`/v1/companies/${p.company}/departments`, { slug: 'platform', name: 'Again' }, h)
+      .expect(409);
+    expect(taken.body.code).toBe('conflict');
+    expect(taken.body.detail).toMatch(/URL name already exists/);
+    expect(taken.body.errors).toEqual([{ path: 'slug', message: expect.any(String) }]);
     const depts = await alice.get(`/v1/companies/${p.company}/departments`, h).expect(200);
     expect(depts.body.items.map((d: { slug: string }) => d.slug)).toEqual(['platform']);
   });

@@ -1,4 +1,4 @@
-import { AuditEventPage, OperationsSummary } from '@aicos/contracts';
+import { ApprovalList, AuditEventPage, OperationsSummary } from '@aicos/contracts';
 import { Peek } from '@/components/peek';
 import { Activity } from 'lucide-react';
 import Link from 'next/link';
@@ -13,7 +13,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { api } from '@/server/api';
-import { loadTenant, must } from '@/server/data';
+import { personLabel } from '@/components/person';
+import { loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
@@ -22,6 +23,8 @@ export const metadata: Metadata = { title: 'Operations' };
 export const dynamic = 'force-dynamic';
 
 const label = (s: string) => cap(s.replace(/_/g, ' '));
+/** "approval_request.approved" → "Approval request approved". */
+const actionLabel = (s: string) => label(s.replace(/[._]/g, ' '));
 const n = (v: number) => v.toLocaleString('en-US');
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const;
 const SUBJECT: Record<string, string> = {
@@ -53,7 +56,7 @@ export default async function Operations({
   const t = { tenantId };
   const tenant = await loadTenant(tenantId);
   const canAudit = tenant.role !== 'member';
-  const [ops, audit] = await Promise.all([
+  const [ops, audit, approvals, people] = await Promise.all([
     tab !== 'audit'
       ? api(OperationsSummary, `/v1/tenants/${encodeURIComponent(tenantId)}/operations`, t).then(
           must,
@@ -66,7 +69,12 @@ export default async function Operations({
           t,
         ).then(must)
       : Promise.resolve(null),
+    tab === 'health'
+      ? api(ApprovalList, `/v1/tenants/${encodeURIComponent(tenantId)}/approvals`, t).then(must)
+      : null,
+    canAudit && tab === 'audit' ? loadPeople(tenantId) : null,
   ]);
+  const forYou = approvals?.items.filter((a) => a.canDecide).length ?? 0;
   const states = Object.entries(ops?.runsByState ?? {});
   const here = `/t/${tenantId}/operations`;
   const num = 'text-right tabular-nums';
@@ -257,7 +265,9 @@ export default async function Operations({
           </Section>
           <Section id="pending-h" title="Pending approvals" className="md:col-span-2">
             <p className="m-0 px-4 py-3">
-              <Link href={`/t/${tenantId}/approvals`}>{n(ops.pendingApprovals)} waiting</Link>
+              <Link href={`/t/${tenantId}/approvals`}>
+                {n(ops.pendingApprovals)} pending · {n(forYou)} waiting for you
+              </Link>
             </p>
           </Section>
         </div>
@@ -330,15 +340,22 @@ export default async function Operations({
                         <TableCell className="pl-4">
                           <Mono>{when(e.createdAt)}</Mono>
                         </TableCell>
-                        <TableCell>
-                          <Mono>{e.action}</Mono>
-                        </TableCell>
+                        <TableCell title={e.action}>{actionLabel(e.action)}</TableCell>
                         <TableCell>{label(e.resourceType)}</TableCell>
                         <TableCell>
-                          {label(e.actorType)} <Mono>{e.actorId.slice(0, 8)}</Mono>
+                          {e.actorType === 'human' && people ? (
+                            cap(personLabel(e.actorId, people))
+                          ) : (
+                            <>
+                              {e.actorType === 'agent' ? 'AI employee' : 'Service'}{' '}
+                              <Mono>{e.actorId.slice(0, 8)}</Mono>
+                            </>
+                          )}
                         </TableCell>
                         <TableCell className="pr-4">
-                          <Mono>{e.correlationId}</Mono>
+                          <span title={e.correlationId}>
+                            <Mono>{e.correlationId.slice(0, 8)}</Mono>
+                          </span>
                         </TableCell>
                       </TableRow>
                     ))}

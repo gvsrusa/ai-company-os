@@ -451,6 +451,7 @@ export default async function Knowledge({
                             {': '}
                             {/^https?:\/\//.test(h.provenance.sourceUri) ? (
                               <a
+                                className="break-all"
                                 href={h.provenance.sourceUri}
                                 rel="noreferrer noopener"
                                 target="_blank"
@@ -459,14 +460,18 @@ export default async function Knowledge({
                               </a>
                             ) : (
                               // Platform records (an API path such as /v1/interface-versions/…).
-                              <Mono>{h.provenance.sourceUri}</Mono>
+                              <span className="break-all">
+                                <Mono>{h.provenance.sourceUri}</Mono>
+                              </span>
                             )}
                           </>
                         )}
                         {h.provenance.sourceRevision && (
                           <>
                             {' at '}
-                            <Mono>{h.provenance.sourceRevision}</Mono>
+                            <span className="break-all">
+                              <Mono>{h.provenance.sourceRevision}</Mono>
+                            </span>
                           </>
                         )}
                         {', captured '}

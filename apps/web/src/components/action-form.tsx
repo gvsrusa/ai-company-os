@@ -1,6 +1,7 @@
 'use client';
 
 import { type ReactNode, useActionState, useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { toast } from 'sonner';
 import type { FormState } from '@/server/forms';
 import {
@@ -162,7 +163,12 @@ export function ActionForm({
       }}
     >
       <FormError message={state.error} />
-      <div role="status" aria-live="polite">
+      {state.error && state.fix && (
+        <p className="m-0">
+          <Link href={state.fix.href}>{state.fix.label}</Link>
+        </p>
+      )}
+      <div role="status" aria-live="polite" className="empty:absolute">
         {state.done && (!close || state.once) ? <p className="notice ok">{state.done}</p> : null}
       </div>
       {ask && (
@@ -218,6 +224,7 @@ export function ActionForm({
           <span className="help" id={`${id}-once-help`}>
             {state.once.help}
           </span>
+          <CopyValue value={state.once.value} label={state.once.label} />
         </div>
       )}
       {state.current && (
@@ -408,5 +415,34 @@ export function ActionForm({
         </Submit>
       )}
     </form>
+  );
+}
+
+/** Copies a one-time value; the result is announced politely next to the button. */
+function CopyValue({ value, label }: { value: string; label: string }) {
+  const [copied, setCopied] = useState<'yes' | 'no' | null>(null);
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          navigator.clipboard.writeText(value).then(
+            () => setCopied('yes'),
+            () => setCopied('no'),
+          );
+        }}
+      >
+        Copy <span className="sr-only">{label.toLowerCase()}</span>
+      </Button>
+      <span role="status" aria-live="polite" className="text-muted-foreground">
+        {copied === 'yes'
+          ? 'Copied'
+          : copied === 'no'
+            ? 'Could not copy. Select the field and copy it yourself.'
+            : ''}
+      </span>
+    </div>
   );
 }

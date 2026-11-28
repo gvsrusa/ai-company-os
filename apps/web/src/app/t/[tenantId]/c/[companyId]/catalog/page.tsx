@@ -96,7 +96,8 @@ export default async function CatalogSearch({
           {result.items.length === 0 ? (
             <p className="m-0 px-4 py-5 text-muted-foreground">
               Nothing registered matches. If you need this capability, ask the team that owns the
-              closest application.
+              closest application.{' '}
+              <Link href={`/t/${tenantId}/c/${companyId}/requests`}>Ask another team</Link>
             </p>
           ) : (
             <Table>

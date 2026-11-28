@@ -49,7 +49,9 @@ export default async function Home() {
                     </span>
                     <span className="min-w-0 flex-1">
                       <strong className="block font-semibold">{m.tenantName}</strong>
-                      <span className="text-xs text-muted-foreground">{label(m.role)}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {label(m.role)} · {m.tenantSlug}
+                      </span>
                     </span>
                     <ChevronRight
                       aria-hidden="true"

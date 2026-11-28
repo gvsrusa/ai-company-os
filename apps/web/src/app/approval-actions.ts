@@ -62,6 +62,7 @@ export async function decideApprovalAction(
 /** Executes an approved request: the API re-reads the live target first and runs it once. */
 export async function executeApprovalAction(
   tenantId: string,
+  companyId: string,
   requestId: string,
   version: number,
   _p: FormState,
@@ -72,6 +73,16 @@ export async function executeApprovalAction(
     { method: 'POST', body: {}, tenantId, ifMatch: version, canWriteCookies: true },
   );
   revalidatePath(`/t/${tenantId}/approvals/${requestId}`);
-  if (!r.ok) return fromProblem(r.problem, {});
+  if (!r.ok) {
+    const state = fromProblem(r.problem, {});
+    // The API reports a missing connection as a plain conflict (no dedicated code), and leaves
+    // the request approved: connect GitHub, then execute again.
+    if (r.problem.code === 'conflict' && /no active GitHub connection/.test(r.problem.detail))
+      state.fix = {
+        href: `/t/${tenantId}/c/${companyId}/integrations`,
+        label: 'Connect GitHub for this company',
+      };
+    return state;
+  }
   return { done: 'Executed.' };
 }

@@ -187,7 +187,7 @@ export default async function Requests({
               <TableBody>
                 {list.items.map((r) => (
                   <TableRow key={r.id}>
-                    <TableCell className="max-w-96 pl-4 font-semibold whitespace-normal">
+                    <TableCell className="max-w-96 min-w-48 pl-4 font-semibold whitespace-normal">
                       <Link href={`/t/${tenantId}/cr/${r.id}`}>{r.title}</Link>
                       {r.escalatedAt && (
                         <>
@@ -213,9 +213,8 @@ export default async function Requests({
 
         <Section id="reuse-h" title="Recurring needs across applications">
           <p className="m-0 max-w-[80ch] px-4 py-3 text-muted-foreground">
-            Groups of three or more requests with similar outcomes (text similarity of{' '}
-            {candidates.threshold} or more) that went to two or more applications: the same
-            capability may be getting built more than once.
+            Groups of three or more requests with similar outcomes that went to two or more
+            applications: the same capability may be getting built more than once.
           </p>
           {candidates.groups.length === 0 ? (
             <p className="m-0 border-t px-4 py-5 text-muted-foreground">

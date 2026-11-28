@@ -7,12 +7,11 @@ export function must<T>(r: ApiResult<T>): T {
   if (r.ok) return r.data;
   // A malformed id in the URL (API 400 on a path/tenant parameter) is a missing page too;
   // any other 400 is a real contract bug and must surface as an error, not as "not found".
+  // Path ids are named `id` or `…Id` (requestId, runId, deploymentId…); reads send no body.
   const badId =
     r.status === 400 &&
     r.problem.code === 'validation_failed' &&
-    (r.problem.errors ?? []).every((e) =>
-      /^(tenantId|companyId|projectId|objectiveId|requirementId|X-Tenant-Id)$/.test(e.path),
-    ) &&
+    (r.problem.errors ?? []).every((e) => /^(id|[a-z][A-Za-z]*Id|X-Tenant-Id)$/.test(e.path)) &&
     (r.problem.errors ?? []).length > 0;
   if (r.status === 404 || badId) notFound();
   throw new ProblemError(r.problem);

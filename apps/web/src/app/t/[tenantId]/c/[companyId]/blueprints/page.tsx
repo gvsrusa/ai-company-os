@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
-import { Plus } from 'lucide-react';
+import { LayoutTemplate, Plus } from 'lucide-react';
 import {
   BlueprintDetail,
   BlueprintList,
@@ -13,6 +13,7 @@ import type { z } from 'zod';
 import { when } from '@/components/chrome';
 import { Mono, Section } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
+import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Button } from '@/components/ui/button';
 import {
   Table,
@@ -102,6 +103,44 @@ export default async function Blueprints({
           tenantId,
         })
       : null;
+  // The same dialog opens from the page head and from the empty state.
+  const newBlueprint = (text: string) => (
+    <FormOverlay
+      trigger={
+        <>
+          <Plus aria-hidden="true" />
+          {text}
+        </>
+      }
+      variant="default"
+      title="New blueprint"
+      description={
+        <>
+          The blueprint belongs to this company; capture versions of it here. Any company in the
+          organization can apply it. See also{' '}
+          <Link href={`/t/${tenantId}/c/${companyId}/agents`}>AI employees and policies</Link>.
+        </>
+      }
+    >
+      <ActionForm
+        id="blueprint"
+        action={createBlueprintAction.bind(null, tenantId, companyId)}
+        idempotencyKey={randomUUID()}
+        submit="Create blueprint"
+        pending="Creating…"
+        fields={[
+          {
+            kind: 'text',
+            name: 'name',
+            label: 'Blueprint name',
+            required: true,
+            maxLength: 200,
+          },
+          { kind: 'textarea', name: 'description', label: 'Description', maxLength: 2000 },
+        ]}
+      />
+    </FormOverlay>
+  );
   return (
     <>
       <SectionTitle
@@ -111,56 +150,21 @@ export default async function Blueprints({
         title="Blueprints"
         lede="A blueprint captures a company’s departments, AI employee roles, execution and approval policies and project templates, never secrets, worker pools, endpoint credentials or integration tools. Applying one adds what is missing; it never overwrites what a company already decided."
         readOnly={manage ? undefined : 'Read-only: owners and admins make changes.'}
-        actions={
-          manage && (
-            <FormOverlay
-              trigger={
-                <>
-                  <Plus aria-hidden="true" />
-                  New blueprint
-                </>
-              }
-              variant="default"
-              title="New blueprint"
-              description={
-                <>
-                  The blueprint belongs to this company; capture versions of it here. Any company in
-                  the organization can apply it. See also{' '}
-                  <Link href={`/t/${tenantId}/c/${companyId}/agents`}>
-                    AI employees and policies
-                  </Link>
-                  .
-                </>
-              }
-            >
-              <ActionForm
-                id="blueprint"
-                action={createBlueprintAction.bind(null, tenantId, companyId)}
-                idempotencyKey={randomUUID()}
-                submit="Create blueprint"
-                pending="Creating…"
-                fields={[
-                  {
-                    kind: 'text',
-                    name: 'name',
-                    label: 'Blueprint name',
-                    required: true,
-                    maxLength: 200,
-                  },
-                  { kind: 'textarea', name: 'description', label: 'Description', maxLength: 2000 },
-                ]}
-              />
-            </FormOverlay>
-          )
-        }
+        actions={manage && details.length > 0 && newBlueprint('New blueprint')}
       />
 
       <div className="grid gap-5">
         <Section id="bp-h" title="Blueprints in this organization" count={details.length}>
           {details.length === 0 ? (
-            <p className="m-0 px-4 py-5 text-muted-foreground">
-              No blueprints yet.{manage ? ' Create one with New blueprint.' : ''}
-            </p>
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <LayoutTemplate aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>No blueprints yet.</EmptyTitle>
+              </EmptyHeader>
+              {manage && <EmptyContent>{newBlueprint('New blueprint')}</EmptyContent>}
+            </Empty>
           ) : (
             <div className="divide-y">
               {details.map(({ blueprint: b, versions: vs }) => (
