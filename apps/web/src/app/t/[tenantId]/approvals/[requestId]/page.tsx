@@ -99,7 +99,8 @@ export default async function ApprovalRequestPage({
       (RANK[m.role] ?? 9) <= (RANK[r.policy.approverRole] ?? 0),
   ).length;
   const needed = r.policy.requiredApprovals - r.approvals;
-  const stuck = mine && r.status === 'pending' && needed > approvers;
+  // When the API offers a sole-approver decision, the request is not stuck.
+  const stuck = mine && r.status === 'pending' && needed > approvers && !r.decideAsSoleApprover;
   const invitee = r.policy.approverRole === 'owner' ? 'another owner' : 'an admin';
   const promote = r.action === 'deployment.promote' && typeof t.deploymentId === 'string';
   const result = r.execution?.result ?? null;
@@ -136,7 +137,18 @@ export default async function ApprovalRequestPage({
             You can’t approve a request you raised. It needs an {r.policy.approverRole} or higher
             other than you.{' '}
             {canManageCompanies(tenant.role) ? (
-              <Link href={`/t/${tenantId}#people-h`}>Invite {invitee}</Link>
+              <>
+                <Link href={`/t/${tenantId}#people-h`}>Invite {invitee}</Link>
+                {approvers === 0 && (
+                  <>
+                    , or if you work alone, allow a sole approver in the company’s{' '}
+                    <Link href={`/t/${tenantId}/c/${r.companyId}/agents?tab=approvals`}>
+                      approval policies
+                    </Link>
+                  </>
+                )}
+                .
+              </>
             ) : (
               <>
                 Ask an owner or admin to{' '}
@@ -154,9 +166,14 @@ export default async function ApprovalRequestPage({
         >
           <div>
             <h2 id="decide-h" className="m-0 text-sm font-semibold">
-              This request is waiting for your decision
+              {r.decideAsSoleApprover
+                ? 'You can decide your own request as the sole approver'
+                : 'This request is waiting for your decision'}
             </h2>
             <p className="m-0 max-w-[68ch] text-muted-foreground">
+              {r.decideAsSoleApprover
+                ? 'Nobody else in this organization holds the approver role, and the company’s policy allows it. Your decision is marked “sole approver” on this request and in the audit trail. '
+                : ''}
               The approval binds the exact target shown below. The decision and its reason are
               recorded on this request.
             </p>
@@ -249,8 +266,9 @@ export default async function ApprovalRequestPage({
           </dl>
           <p className="m-0 max-w-[68ch] px-4 py-3 text-muted-foreground">
             The approval binds this exact target. If it changes before execution (for example a new
-            commit on the pull request), execution is refused and a new request is needed. You never
-            decide a request you raised, or one raised by an agent run you started.
+            commit on the pull request), execution is refused and a new request is needed. You don’t
+            decide a request you raised, or one raised by an agent run you started, unless the
+            company allows a sole approver and nobody else holds the approver role.
           </p>
         </Section>
 
@@ -262,7 +280,8 @@ export default async function ApprovalRequestPage({
               {r.decisions.map((d) => (
                 <li key={d.id} className="px-4 py-2">
                   <span className="font-semibold">{personLabel(d.actorId, people)}</span>{' '}
-                  {d.decision} {when(d.createdAt)}: {d.reason}
+                  {d.decision}
+                  {d.soleApprover && ' as the sole approver'} {when(d.createdAt)}: {d.reason}
                   {d.policyVersion !== r.policy.version &&
                     ' (under an earlier policy; not counted)'}
                 </li>

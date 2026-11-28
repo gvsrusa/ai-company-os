@@ -127,8 +127,9 @@ export default async function Approvals({ params }: { params: Promise<{ tenantId
       <details className="mt-5 max-w-[68ch] text-muted-foreground">
         <summary className="cursor-pointer font-medium text-foreground">How approvals work</summary>
         <p className="mt-1.5 mb-0">
-          You never decide something you raised yourself. High-risk actions such as merging a pull
-          request run only after the approvals their policy requires.
+          You don’t decide something you raised yourself, unless the company allows a sole approver
+          and nobody else holds the approver role. High-risk actions such as merging a pull request
+          run only after the approvals their policy requires.
         </p>
       </details>
     </>

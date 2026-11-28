@@ -572,8 +572,9 @@ export default async function Agents({
       {tab === 'approvals' && (
         <>
           <p className="mt-0 mb-4 max-w-[68ch] text-muted-foreground">
-            High-risk actions wait for people to approve them. A requester never approves their own
-            request, whatever the policy says.
+            High-risk actions wait for people to approve them. A requester does not approve their
+            own request, unless a policy allows a sole approver and nobody else holds the approver
+            role.
           </p>
           <Section id="approval-h" title="Approval policies">
             <Table>
@@ -597,6 +598,11 @@ export default async function Agents({
                     <TableCell className="pl-4 font-semibold whitespace-normal">
                       {APPROVAL_ACTION[p.action] ?? p.action}
                       {p.gatedEnvironments ? ` (${p.gatedEnvironments.join(', ')})` : ''}
+                      {p.allowSoleApprover && (
+                        <span className="block font-normal text-muted-foreground">
+                          Sole approver allowed
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell>{p.requiredApprovals}</TableCell>
                     <TableCell>{APPROVER[p.approverRole] ?? p.approverRole}</TableCell>
@@ -672,6 +678,13 @@ export default async function Agents({
                                     },
                                   ]
                                 : []),
+                              {
+                                kind: 'checkbox',
+                                name: 'allowSoleApprover',
+                                label: 'Let the requester approve when no one else can',
+                                help: 'Only while nobody else in the organization holds the approver role, for example when you work alone. Each such decision is marked “sole approver” in the request and the audit trail.',
+                                defaultChecked: p.allowSoleApprover,
+                              },
                             ]}
                           />
                         </FormOverlay>
