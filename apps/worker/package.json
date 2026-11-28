@@ -12,6 +12,7 @@
   "dependencies": {
     "@aicos/agent-runtime": "workspace:*",
     "@aicos/authz": "workspace:*",
+    "@aicos/contracts": "workspace:*",
     "@aicos/database": "workspace:*",
     "@aicos/domain": "workspace:*",
     "@aicos/integrations": "workspace:*",

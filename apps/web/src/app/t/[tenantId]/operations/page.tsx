@@ -1,4 +1,10 @@
-import { ApprovalList, AuditEventPage, MonthlyUsage, OperationsSummary } from '@aicos/contracts';
+import {
+  ApprovalList,
+  AuditEventPage,
+  DeliveryCost,
+  MonthlyUsage,
+  OperationsSummary,
+} from '@aicos/contracts';
 import { Peek } from '@/components/peek';
 import { Activity, CircleAlert, TriangleAlert } from 'lucide-react';
 import Link from 'next/link';
@@ -21,6 +27,7 @@ import { FormOverlay } from '@/components/overlay';
 import { ActionForm } from '@/components/action-form';
 import { setSpendTargetAction } from './actions';
 import { monthLabel, recentMonths, spendStatus, usdInput } from './spend';
+import { DeliveryCostSection } from './delivery-cost';
 import type { Metadata } from 'next';
 import type { z } from 'zod';
 
@@ -55,19 +62,21 @@ export default async function Operations({
   searchParams,
 }: {
   params: Promise<{ tenantId: string }>;
-  searchParams: Promise<{ tab?: string; cursor?: string; month?: string }>;
+  searchParams: Promise<{ tab?: string; cursor?: string; month?: string; project?: string }>;
 }) {
   const { tenantId } = await params;
-  const { tab: asked, cursor, month: askedMonth } = await searchParams;
+  const { tab: asked, cursor, month: askedMonth, project: askedProject } = await searchParams;
   const months = recentMonths(12);
   // Any valid month can be asked for by URL; the picker offers the last twelve.
   const month =
     askedMonth && /^[0-9]{4}-(0[1-9]|1[0-2])$/.test(askedMonth) ? askedMonth : undefined;
   const tab = TABS.find((x) => x === asked) ?? 'health';
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const drillProject = askedProject && UUID.test(askedProject) ? askedProject : undefined;
   const t = { tenantId };
   const tenant = await loadTenant(tenantId);
   const canAudit = tenant.role !== 'member';
-  const [ops, audit, approvals, people, monthly] = await Promise.all([
+  const [ops, audit, approvals, people, monthly, delivery] = await Promise.all([
     // Read on every tab so the page head (window, last update) stays put when switching tabs.
     api(OperationsSummary, `/v1/tenants/${encodeURIComponent(tenantId)}/operations`, t).then(must),
     canAudit && tab === 'audit'
@@ -85,6 +94,16 @@ export default async function Operations({
       ? api(
           MonthlyUsage,
           `/v1/tenants/${encodeURIComponent(tenantId)}/usage${month ? `?month=${month}` : ''}`,
+          t,
+        ).then(must)
+      : null,
+    tab === 'usage'
+      ? api(
+          DeliveryCost,
+          `/v1/tenants/${encodeURIComponent(tenantId)}/delivery-cost?${new URLSearchParams({
+            ...(month ? { month } : {}),
+            ...(drillProject ? { projectId: drillProject } : {}),
+          })}`,
           t,
         ).then(must)
       : null,
@@ -303,6 +322,8 @@ export default async function Operations({
           manage={manage}
         />
       )}
+
+      {delivery && tab === 'usage' && <DeliveryCostSection tenantId={tenantId} cost={delivery} />}
 
       {ops && tab === 'usage' && (
         <Section id="usage-h" title={`Usage by project, last ${ops.windowDays} days`}>

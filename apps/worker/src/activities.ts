@@ -21,6 +21,7 @@ import {
   type ChatMessage,
   type ModelAdapter,
   type ModelResponse,
+  type ReworkFeedback,
   type RunLimits,
   type RunUsage,
   type ToolCall,
@@ -188,6 +189,40 @@ async function runRow(trx: Transaction<DB>, env: WorkEnvelope) {
   // RLS hides every other run, so "not found" also covers an envelope for a run in another tenant.
   if (!r) throw ApplicationFailure.nonRetryable('run not found for this envelope', 'RunNotFound');
   return r;
+}
+
+/**
+ * The rework feedback the run snapshotted when it was queued (ADR-0056). RLS lets the worker read
+ * only that one transition and its citations; the text goes to the model as untrusted data.
+ */
+export async function reworkFeedback(
+  trx: Transaction<DB>,
+  transitionId: string | null,
+): Promise<ReworkFeedback | null> {
+  if (!transitionId) return null;
+  const t = await trx
+    .selectFrom('task_transitions')
+    .select(['reason', 'created_at'])
+    .where('id', '=', transitionId)
+    .executeTakeFirst();
+  if (!t) return null;
+  const evidence = await trx
+    .selectFrom('task_transition_evidence')
+    .select(['evidence_type', 'origin', 'artifact_uri', 'summary'])
+    .where('transition_id', '=', transitionId)
+    .orderBy('created_at')
+    .orderBy('evidence_id')
+    .execute();
+  return {
+    reason: t.reason,
+    reviewedAt: t.created_at.toISOString(),
+    evidence: evidence.map((e) => ({
+      evidenceType: e.evidence_type,
+      origin: e.origin,
+      artifactUri: e.artifact_uri,
+      summary: e.summary,
+    })),
+  };
 }
 
 /** Model step result: the response plus which route served it and what it cost. */
@@ -444,6 +479,7 @@ export function createActivities(deps: Deps) {
             .where('tracker_text_at', 'is not', null)
             .executeTakeFirst(),
         );
+        const feedback = await reworkFeedback(trx, run.feedback_transition_id);
         return {
           ...base,
           terminal: false,
@@ -461,7 +497,10 @@ export function createActivities(deps: Deps) {
             },
             {
               role: 'user',
-              content: taskMessage(task, task.acceptance_criteria ?? [], { trackerText }),
+              content: taskMessage(task, task.acceptance_criteria ?? [], {
+                trackerText,
+                feedback,
+              }),
             },
           ],
           nextSeq: 2,

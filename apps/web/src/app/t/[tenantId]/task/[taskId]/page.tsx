@@ -16,6 +16,7 @@ import {
   TrackerLink,
 } from '@aicos/contracts';
 import { TrackerSection } from '@/components/tracker';
+import { PullRequestImpact } from '@/components/pr-impact';
 import { CircleX, Pencil, Play, TriangleAlert } from 'lucide-react';
 import { buttonVariants } from '@/components/ui/button';
 import { label, when } from '@/components/chrome';
@@ -41,6 +42,7 @@ import {
   updateTaskAction,
 } from '@/app/work-actions';
 import { refreshPullRequestAction } from '@/app/engineering-actions';
+import { cancelRunIntentAction, reworkTaskAction, setRunIntentAction } from '@/app/runtime-actions';
 import { requestMergeAction } from '@/app/approval-actions';
 import { api } from '@/server/api';
 import {
@@ -75,6 +77,7 @@ const SOURCE_TEXT: Record<string, string> = {
   incident: 'incident',
   tracker: 'external tracker',
   blueprint: 'blueprint',
+  plan_draft: 'task plan drafted from an objective',
 };
 const OUTCOME_TEXT: Record<string, string> = {
   open: 'Open: no decision yet',
@@ -209,6 +212,109 @@ export default async function TaskRecord({
   const lastRun = d.runs.reduce<(typeof d.runs)[number] | undefined>(
     (a, r) => (!a || r.createdAt > a.createdAt ? r : a),
     undefined,
+  );
+  // Rework (ADR-0056): the reviewer names the run being sent back (latest by default) and may
+  // cite evidence of the task, its runs or its pull requests; the next run gets both.
+  const runsNewestFirst = [...d.runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const citable = evidence.evidence
+    .filter((e) => ['task', 'run', 'pull_request'].includes(e.subjectType))
+    .slice(-20)
+    .reverse();
+  const reworkForm = (
+    <FormOverlay
+      key="rework"
+      trigger="Request rework"
+      title="Request rework"
+      description="The task goes back to Ready. Its next run is given your note and the evidence you cite as feedback on what to fix."
+    >
+      <ActionForm
+        id="move-rework"
+        action={reworkTaskAction.bind(null, tenantId, taskId, d.task.version)}
+        submit="Request rework"
+        pending="Saving…"
+        fields={[
+          ...(runsNewestFirst[0]
+            ? ([
+                {
+                  kind: 'select',
+                  name: 'reviewedRunId',
+                  label: 'Run being sent back',
+                  defaultValue: runsNewestFirst[0].id,
+                  options: runsNewestFirst.map((r, i) => ({
+                    value: r.id,
+                    label: `${r.agentName}, ${when(r.createdAt)}${i === 0 ? ' (latest)' : ''}`,
+                  })),
+                },
+              ] satisfies FieldSpec[])
+            : []),
+          {
+            kind: 'textarea',
+            name: 'reason',
+            label: 'What to fix',
+            help: 'Recorded in the task history and given to the next run as reviewer feedback.',
+            required: true,
+            maxLength: 2000,
+          },
+          ...(citable.length
+            ? ([
+                {
+                  kind: 'checkboxes',
+                  name: 'evidenceIds',
+                  label: 'Evidence to cite (optional)',
+                  options: citable.map((e) => ({
+                    value: e.id,
+                    label: `${label(e.evidenceType.replace('_', ' '))} from ${e.origin}, ${when(e.observedAt)}`,
+                  })),
+                },
+              ] satisfies FieldSpec[])
+            : []),
+        ]}
+      />
+    </FormOverlay>
+  );
+  // Run intent (ADR-0056): one employee authorized in advance to start when dependencies clear.
+  const intent = d.runIntent;
+  const intentStartable = ['proposed', 'blocked', 'failed', 'ready'].includes(d.task.state);
+  const showIntent = !closed && waitingOn.length > 0 && intentStartable;
+  const intentFailedLater =
+    !closed &&
+    waitingOn.length === 0 &&
+    intent?.status === 'failed' &&
+    !d.runs.some((r) => intent.failedAt !== null && r.createdAt > intent.failedAt);
+  const intentForm = (
+    <FormOverlay
+      trigger={intent?.status === 'active' ? 'Change' : 'Authorize a start'}
+      variant={intent?.status === 'active' ? 'outline' : 'default'}
+      title="Start when dependencies clear"
+      description={`The run starts on your authority once everything this task waits for is accepted or cancelled. It is for version ${d.task.version}: any change to the task before then cancels the start.`}
+    >
+      <ActionForm
+        id="run-intent"
+        action={setRunIntentAction.bind(null, tenantId, taskId, d.task.version)}
+        submit="Authorize start"
+        pending="Saving…"
+        fields={[
+          {
+            kind: 'select',
+            name: 'agentId',
+            label: 'AI employee',
+            defaultValue: intent?.status === 'active' ? intent.agentId : (agents[0]?.id ?? ''),
+            options: agents.map((a) => ({ value: a.id, label: `${a.name} (${a.roleTitle})` })),
+          },
+          {
+            kind: 'select',
+            name: 'expiresInDays',
+            label: 'Authorization expires after',
+            defaultValue: '3',
+            options: [
+              { value: '1', label: '1 day' },
+              { value: '3', label: '3 days' },
+              { value: '7', label: '7 days (the longest)' },
+            ],
+          },
+        ]}
+      />
+    </FormOverlay>
   );
   const startRun = (
     <FormOverlay
@@ -354,6 +460,77 @@ export default async function TaskRecord({
         </p>
       )}
 
+      {showIntent && (
+        <section
+          aria-labelledby="intent-h"
+          className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-lg border p-4"
+        >
+          <div className="min-w-60 flex-1">
+            <h2 id="intent-h" className="m-0 text-sm font-semibold">
+              Start when dependencies clear
+            </h2>
+            <p className="m-0 text-muted-foreground">
+              {intent?.status === 'active' ? (
+                <>
+                  <span className="text-foreground">{intent.agentName}</span> starts as soon as the
+                  dependencies clear. Authorized by {personLabel(intent.createdBy, people)} for
+                  version {intent.taskVersion}, until{' '}
+                  <span className="tabular-nums">{when(intent.expiresAt)}</span>. A change to the
+                  task before then cancels the start.
+                </>
+              ) : intent?.status === 'expired' ? (
+                <>
+                  The authorization for {intent.agentName} expired on{' '}
+                  <span className="tabular-nums">{when(intent.expiresAt)}</span>. Authorize again to
+                  start automatically.
+                </>
+              ) : intent?.status === 'failed' ? (
+                <>
+                  {intent.agentName} did not start: {intent.failureReason}
+                </>
+              ) : (
+                'Choose an AI employee to start as soon as the work this task waits for is accepted. Nothing starts until then.'
+              )}
+            </p>
+          </div>
+          {write && (
+            <div className="flex flex-wrap gap-2">
+              {agents.length > 0 ? (
+                intentForm
+              ) : (
+                <Link
+                  href={`/t/${tenantId}/c/${company.id}/agents`}
+                  className={buttonVariants({ variant: 'outline', size: 'lg' })}
+                >
+                  Add or resume an AI employee
+                </Link>
+              )}
+              {intent?.status === 'active' || intent?.status === 'expired' ? (
+                <ActionForm
+                  id="run-intent-cancel"
+                  action={cancelRunIntentAction.bind(null, tenantId, taskId)}
+                  submit="Cancel start"
+                  pending="Cancelling…"
+                  destructive
+                  confirm={{
+                    title: 'Cancel the authorized start?',
+                    description: `${intent.agentName} will not start when the dependencies clear.`,
+                    action: 'Cancel start',
+                  }}
+                  fields={[]}
+                />
+              ) : null}
+            </div>
+          )}
+        </section>
+      )}
+      {intentFailedLater && intent && (
+        <p className="notice">
+          The start authorized in advance for {intent.agentName} did not happen:{' '}
+          {intent.failureReason}
+        </p>
+      )}
+
       {write && moves.length > 0 && (
         <section
           aria-labelledby="decide-h"
@@ -423,45 +600,49 @@ export default async function TaskRecord({
                   Add or resume an AI employee
                 </Link>
               ))}
-            {moves.map((m, i) => (
-              <FormOverlay
-                key={m.to}
-                trigger={m.short}
-                variant={
-                  m.to === 'cancelled'
-                    ? 'destructive'
-                    : i === 0 && d.task.state !== 'ready'
-                      ? 'default'
-                      : 'outline'
-                }
-                title={m.short}
-                description={
-                  m.to === 'cancelled'
-                    ? `Work on “${d.task.title}” stops. A cancelled task cannot be reopened.`
-                    : m.label
-                }
-              >
-                <ActionForm
-                  id={`move-${m.to}`}
-                  action={transitionTaskAction.bind(null, tenantId, taskId, d.task.version)}
-                  submit={m.short}
-                  pending="Saving…"
-                  destructive={m.to === 'cancelled'}
-                  {...(m.to === 'cancelled' ? { cancelLabel: 'Keep task' } : {})}
-                  fields={[
-                    { kind: 'hidden', name: 'to', value: m.to },
-                    {
-                      kind: 'textarea',
-                      name: 'reason',
-                      label: 'Reason',
-                      help: 'Recorded in the task history.',
-                      required: true,
-                      maxLength: 2000,
-                    },
-                  ]}
-                />
-              </FormOverlay>
-            ))}
+            {moves.map((m, i) =>
+              d.task.state === 'in_review' && m.to === 'ready' ? (
+                reworkForm
+              ) : (
+                <FormOverlay
+                  key={m.to}
+                  trigger={m.short}
+                  variant={
+                    m.to === 'cancelled'
+                      ? 'destructive'
+                      : i === 0 && d.task.state !== 'ready'
+                        ? 'default'
+                        : 'outline'
+                  }
+                  title={m.short}
+                  description={
+                    m.to === 'cancelled'
+                      ? `Work on “${d.task.title}” stops. A cancelled task cannot be reopened.`
+                      : m.label
+                  }
+                >
+                  <ActionForm
+                    id={`move-${m.to}`}
+                    action={transitionTaskAction.bind(null, tenantId, taskId, d.task.version)}
+                    submit={m.short}
+                    pending="Saving…"
+                    destructive={m.to === 'cancelled'}
+                    {...(m.to === 'cancelled' ? { cancelLabel: 'Keep task' } : {})}
+                    fields={[
+                      { kind: 'hidden', name: 'to', value: m.to },
+                      {
+                        kind: 'textarea',
+                        name: 'reason',
+                        label: 'Reason',
+                        help: 'Recorded in the task history.',
+                        required: true,
+                        maxLength: 2000,
+                      },
+                    ]}
+                  />
+                </FormOverlay>
+              ),
+            )}
           </div>
         </section>
       )}
@@ -841,6 +1022,12 @@ export default async function TaskRecord({
                       ]}
                     />
                   )}
+                  <PullRequestImpact
+                    tenantId={tenantId}
+                    taskId={taskId}
+                    pullRequest={pr}
+                    write={write}
+                  />
                 </div>
               ))}
               {evidence.evidence.length > 0 && (

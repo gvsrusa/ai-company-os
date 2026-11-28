@@ -6,6 +6,7 @@ import {
   DesignBriefCreate,
   DesignConceptSubmit,
   DesignReviewCreate,
+  PullRequestImpactCheckCreate,
   RepositoryVerify,
 } from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
@@ -19,6 +20,7 @@ import { Public } from '../identity/auth.guard.js';
 import { NoTenant, RequireAction } from '../tenancy/tenant.guard.js';
 import { DesignService } from '../design/design.service.js';
 import { EngineeringService, type Ctx } from './engineering.service.js';
+import { ImpactCheckService } from './impact-check.service.js';
 
 function ifMatch(header: string | undefined): number {
   if (!header)
@@ -39,6 +41,7 @@ export class EngineeringController {
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(EngineeringService) private readonly eng: EngineeringService,
     @Inject(DesignService) private readonly design: DesignService,
+    @Inject(ImpactCheckService) private readonly impactChecks: ImpactCheckService,
   ) {}
 
   private ctx(req: AppRequest): Ctx {
@@ -115,6 +118,27 @@ export class EngineeringController {
   @RequireAction('task.write')
   refreshPullRequest(@Req() req: AppRequest, @Param('pullRequestId') id: string) {
     return this.eng.refreshPullRequest(this.ctx(req), uuidParam('pullRequestId', id));
+  }
+
+  /**
+   * Checks the pull request's contracts at its head against the published baselines and their
+   * registered consumers (ADR-0060). 412 when the head is no longer `expectedHeadSha`.
+   */
+  @Post('pull-requests/:pullRequestId/impact-checks')
+  @HttpCode(201)
+  @RequireAction('task.write')
+  runImpactCheck(@Req() req: AppRequest, @Param('pullRequestId') id: string, @Body() raw: unknown) {
+    return this.impactChecks.run(
+      this.ctx(req),
+      uuidParam('pullRequestId', id),
+      parse(PullRequestImpactCheckCreate, raw).expectedHeadSha,
+    );
+  }
+
+  @Get('pull-requests/:pullRequestId/impact-checks/latest')
+  @RequireAction('project.read')
+  latestImpactCheck(@Req() req: AppRequest, @Param('pullRequestId') id: string) {
+    return this.impactChecks.latest(this.ctx(req).scope, uuidParam('pullRequestId', id));
   }
 
   @Get('tasks/:taskId/evidence')

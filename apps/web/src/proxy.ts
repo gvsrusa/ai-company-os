@@ -44,5 +44,5 @@ export async function proxy(req: NextRequest): Promise<NextResponse> {
 }
 
 export const config = {
-  matcher: ['/((?!auth/|signed-out|_next/|favicon.ico).*)'],
+  matcher: ['/((?!auth/|signed-out|_next/|favicon.ico|sw.js).*)'],
 };

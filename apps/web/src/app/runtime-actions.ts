@@ -3,7 +3,15 @@
 import { randomUUID } from 'node:crypto';
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
-import { Agent, AgentRun, ModelEndpoint, RunPreview, Task } from '@aicos/contracts';
+import {
+  Agent,
+  AgentRun,
+  ModelEndpoint,
+  RunIntent,
+  RunPreview,
+  Task,
+  TaskTransitionResult,
+} from '@aicos/contracts';
 import type { z } from 'zod';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
@@ -162,4 +170,77 @@ export async function cancelRunAction(
   if (!r.ok) return fromProblem(r.problem, {});
   revalidatePath(`/t/${tenantId}/run/${runId}`);
   return { done: 'Cancellation requested. The run stops at its next safe point.' };
+}
+
+/**
+ * Rework with feedback (ADR-0056): the note, the run being sent back and the evidence cited go
+ * to the task's next run as reviewer feedback.
+ */
+export async function reworkTaskAction(
+  tenantId: string,
+  taskId: string,
+  version: number,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const reviewedRunId = text(fd, 'reviewedRunId');
+  const body = {
+    to: 'ready',
+    reason: text(fd, 'reason'),
+    ...(reviewedRunId ? { reviewedRunId } : {}),
+    evidenceIds: strings(fd, 'evidenceIds'),
+  };
+  const r = await api(TaskTransitionResult, `/v1/tasks/${encodeURIComponent(taskId)}/transitions`, {
+    method: 'POST',
+    body,
+    tenantId,
+    ifMatch: version,
+    canWriteCookies: true,
+  });
+  revalidatePath(`/t/${tenantId}/task/${taskId}`);
+  if (!r.ok) return fromProblem(r.problem, values(fd));
+  return {
+    done: 'Sent back for rework. The next run gets your note and the evidence you cited.',
+  };
+}
+
+/** Authorize one run in advance, started when the task's dependencies clear (ADR-0056). */
+export async function setRunIntentAction(
+  tenantId: string,
+  taskId: string,
+  version: number,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const days = int(fd, 'expiresInDays');
+  const expiresAt = new Date(
+    Date.now() + (Number.isFinite(days) ? days : 0) * 86_400_000,
+  ).toISOString();
+  const r = await api(RunIntent, `/v1/tasks/${encodeURIComponent(taskId)}/run-intent`, {
+    method: 'PUT',
+    body: { agentId: text(fd, 'agentId'), expiresAt },
+    tenantId,
+    ifMatch: version,
+    canWriteCookies: true,
+  });
+  revalidatePath(`/t/${tenantId}/task/${taskId}`);
+  if (!r.ok) return fromProblem(r.problem, values(fd));
+  return {
+    done: `${r.data.agentName} starts as soon as the dependencies clear, if nothing changes first.`,
+  };
+}
+
+export async function cancelRunIntentAction(
+  tenantId: string,
+  taskId: string,
+  _p: FormState,
+): Promise<FormState> {
+  const r = await api(RunIntent, `/v1/tasks/${encodeURIComponent(taskId)}/run-intent`, {
+    method: 'DELETE',
+    tenantId,
+    canWriteCookies: true,
+  });
+  revalidatePath(`/t/${tenantId}/task/${taskId}`);
+  if (!r.ok) return fromProblem(r.problem, {});
+  return { done: 'Cancelled. No run starts when the dependencies clear.' };
 }

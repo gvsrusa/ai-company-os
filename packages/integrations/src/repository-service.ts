@@ -12,7 +12,9 @@ export type RepositoryCapability =
   /** Lists CI workflow runs for a commit (GitHub Actions). */
   | 'workflow_runs'
   /** Records deployments and their statuses with the provider (GitHub Deployments). */
-  | 'deployments';
+  | 'deployments'
+  /** Compares two commits: ahead/behind counts and the commits between them (bounded). */
+  | 'compare';
 
 export interface RepositoryInfo {
   providerRepoId: string;
@@ -132,6 +134,28 @@ export interface RepositoryFile {
   content: Uint8Array;
 }
 
+/** Most commits `compareCommits` lists for a range; longer ranges are reported truncated. */
+export const MAX_COMPARE_COMMITS = 250;
+
+/**
+ * The relation of `head` to `base` (`compareCommits`), as the provider computed it. `commits`
+ * are the commits reachable from head and not from base (`base..head`), at most
+ * MAX_COMPARE_COMMITS of them; `truncated` when the range holds more than were listed.
+ */
+export interface CommitComparison {
+  /**
+   * ahead: head contains base plus more; behind: base contains head plus more; identical;
+   * diverged: each has commits the other lacks.
+   */
+  status: 'ahead' | 'behind' | 'identical' | 'diverged';
+  aheadBy: number;
+  behindBy: number;
+  /** The best common ancestor, when the provider names one. */
+  mergeBaseSha: string | null;
+  commits: { sha: string }[];
+  truncated: boolean;
+}
+
 /** Largest file `getFile` returns; larger files are refused (ProviderError 413). */
 export const MAX_REPOSITORY_FILE_BYTES = 1024 * 1024;
 
@@ -184,6 +208,16 @@ export interface RepositoryService {
   findPullRequest(owner: string, name: string, head: string): Promise<PullRequestInfo | null>;
   getPullRequest(owner: string, name: string, number: number): Promise<PullRequestInfo>;
   getChecks(owner: string, name: string, sha: string): Promise<ChecksSummary>;
+  /**
+   * Compares two commits (capability `compare`): `base..head`, bounded by MAX_COMPARE_COMMITS.
+   * Unknown commits are ProviderError 404.
+   */
+  compareCommits(
+    owner: string,
+    name: string,
+    base: string,
+    head: string,
+  ): Promise<CommitComparison>;
   /** Merges only while the head is still `expectedHeadSha`; refusals are ProviderConflict. */
   mergePullRequest(
     owner: string,

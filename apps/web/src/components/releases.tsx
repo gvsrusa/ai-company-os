@@ -1,6 +1,11 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
-import { ApprovalRequestList, BuildList, DeploymentList } from '@aicos/contracts';
+import {
+  ApprovalRequestList,
+  BuildList,
+  DeploymentComparison,
+  DeploymentList,
+} from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
 import { Mono, Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
@@ -139,6 +144,14 @@ export async function Releases({
                         >
                           Trace<span className="sr-only"> of {row}</span>
                         </Link>
+                        {d.status === 'requested' && (
+                          <Link
+                            className="inline-flex items-center font-normal max-sm:min-h-11"
+                            href={`/t/${tenantId}/d/${d.id}#contents-h`}
+                          >
+                            What&rsquo;s in this release<span className="sr-only"> {row}</span>
+                          </Link>
+                        )}
                         {d.status === 'requested' && promote && !d.requiresApproval && (
                           <ActionForm
                             id={`promote-${d.id}`}
@@ -393,5 +406,155 @@ export async function Releases({
         )}
       </Section>
     </div>
+  );
+}
+
+const CHECKS: Record<string, string> = {
+  success: 'succeeded',
+  failure: 'failed',
+  pending: 'pending',
+  neutral: 'neutral',
+  unknown: 'unknown',
+};
+
+/**
+ * "What's in this release": the commit range between a deployment and its base (the live
+ * deployment of its environment unless one is named), and the tracked pull requests whose head
+ * or merge commit is exactly in that range, with their tasks and checks. Gaps are stated; an
+ * unknown range is never shown as an empty one.
+ */
+export async function ReleaseContents({
+  tenantId,
+  deploymentId,
+}: {
+  tenantId: string;
+  deploymentId: string;
+}) {
+  const r = await api(
+    DeploymentComparison,
+    `/v1/deployments/${encodeURIComponent(deploymentId)}/compare`,
+    { tenantId },
+  );
+  if (!r.ok)
+    return (
+      <Section id="contents-h" title="What’s in this release">
+        <p className="m-0 px-4 py-5 text-muted-foreground">
+          The comparison could not be loaded. Reload the page to try again.
+        </p>
+      </Section>
+    );
+  const c = r.data;
+  const flags = [
+    c.coverage.providerUnavailable &&
+      'The repository could not be read, so the contents are unknown, not empty.',
+    c.coverage.truncated &&
+      `The range is longer than the ${c.range.status === 'known' ? c.range.value.commits.length : 0} commits listed; pull requests beyond them are not shown.`,
+    c.coverage.divergentHistory &&
+      (c.range.status === 'known'
+        ? `The live deployment has ${c.range.value.behindBy} commit${c.range.value.behindBy === 1 ? '' : 's'} this one does not; releasing it removes them.`
+        : 'The live deployment has commits this one does not.'),
+  ].filter((f): f is string => typeof f === 'string');
+  const prs = c.pullRequests.status === 'known' ? c.pullRequests.value : null;
+  return (
+    <Section id="contents-h" title="What’s in this release" {...(prs ? { count: prs.length } : {})}>
+      <div className="grid gap-2 border-b px-4 py-3">
+        {c.base ? (
+          <p className="m-0">
+            Compared with{' '}
+            <Link href={`/t/${tenantId}/d/${c.base.deploymentId}`}>
+              {c.baseSelection === 'environment_live'
+                ? `the live ${label(c.base.environment)} deployment`
+                : `the ${label(c.base.environment)} deployment`}
+            </Link>{' '}
+            at <Mono>{c.base.revision.slice(0, 12)}</Mono>
+            {c.base.finishedAt ? (
+              <>
+                , finished <span className="tabular-nums">{when(c.base.finishedAt)}</span>
+              </>
+            ) : null}
+            .{' '}
+            {c.range.status === 'known' &&
+              (c.range.value.status === 'identical'
+                ? 'Same revision: nothing new.'
+                : c.range.value.status === 'behind'
+                  ? `This deployment is ${c.range.value.behindBy} commit${c.range.value.behindBy === 1 ? '' : 's'} older (a rollback).`
+                  : `${c.range.value.aheadBy} commit${c.range.value.aheadBy === 1 ? '' : 's'} newer.`)}
+          </p>
+        ) : null}
+        {c.range.status === 'unknown' && (
+          <p className="m-0 text-muted-foreground">
+            <strong>Unknown.</strong> {c.range.reason}
+          </p>
+        )}
+        {flags.map((f) => (
+          <p key={f} className="notice m-0">
+            {f}
+          </p>
+        ))}
+        <p className="m-0 text-muted-foreground">{c.note}</p>
+      </div>
+      {prs === null ? null : prs.length === 0 ? (
+        <p className="m-0 px-4 py-5 text-muted-foreground">
+          No tracked pull request has its head or merge commit in this range.
+        </p>
+      ) : (
+        <Table>
+          <TableHeader className="max-sm:hidden">
+            <TableRow>
+              <TableHead className="pl-4">Pull request</TableHead>
+              <TableHead className="hidden sm:table-cell">Task</TableHead>
+              <TableHead className="pr-4">Checks</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {prs.map((pr) => (
+              <TableRow
+                key={pr.id}
+                className="max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-y-1 max-sm:py-3 max-sm:[&>td]:border-0"
+              >
+                <TableCell className="pl-4 whitespace-normal max-sm:h-auto">
+                  <a href={pr.url} rel="noreferrer noopener">
+                    #{pr.number}
+                  </a>{' '}
+                  <span className="text-muted-foreground">
+                    {pr.state}, by its {pr.matchedBy === 'head_sha' ? 'head' : 'merge'} commit{' '}
+                    <Mono>
+                      {(pr.matchedBy === 'head_sha' ? pr.headSha : (pr.mergeCommitSha ?? '')).slice(
+                        0,
+                        12,
+                      )}
+                    </Mono>
+                  </span>
+                  <span className="block sm:hidden">
+                    <Link href={`/t/${tenantId}/task/${pr.task.id}`}>{pr.task.title}</Link>
+                  </span>
+                </TableCell>
+                <TableCell className="hidden whitespace-normal sm:table-cell">
+                  <Link href={`/t/${tenantId}/task/${pr.task.id}`}>{pr.task.title}</Link>{' '}
+                  <span className="text-muted-foreground">({pr.task.state.replace('_', ' ')})</span>
+                </TableCell>
+                <TableCell className="pr-4 whitespace-normal max-sm:h-auto">
+                  <StatusBadge
+                    status={
+                      pr.checksStatus === 'success'
+                        ? 'succeeded'
+                        : pr.checksStatus === 'failure'
+                          ? 'failed'
+                          : pr.checksStatus === 'pending'
+                            ? 'pending'
+                            : 'none'
+                    }
+                    text={`Checks ${CHECKS[pr.checksStatus] ?? pr.checksStatus}`}
+                  />
+                  <span className="block text-muted-foreground">
+                    read <span className="tabular-nums">{when(pr.observedAt)}</span>
+                  </span>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </Section>
   );
 }

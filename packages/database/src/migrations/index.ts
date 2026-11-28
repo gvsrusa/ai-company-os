@@ -42,6 +42,10 @@ import * as m0040 from './0040_event_redelivery.js';
 import * as m0041 from './0041_pool_jobs_member_cancel_only.js';
 import * as m0042 from './0042_sole_approver.js';
 import * as m0043 from './0043_project_spend_targets.js';
+import * as m0044 from './0044_review_feedback_run_intents.js';
+import * as m0045 from './0045_push_notifications.js';
+import * as m0046 from './0046_plan_drafts.js';
+import * as m0047 from './0047_pull_request_impact_checks.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -88,4 +92,8 @@ export const migrations: Record<string, Migration> = {
   '0041_pool_jobs_member_cancel_only': m0041,
   '0042_sole_approver': m0042,
   '0043_project_spend_targets': m0043,
+  '0044_review_feedback_run_intents': m0044,
+  '0045_push_notifications': m0045,
+  '0046_plan_drafts': m0046,
+  '0047_pull_request_impact_checks': m0047,
 };

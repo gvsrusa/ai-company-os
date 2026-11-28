@@ -1,6 +1,16 @@
 import Link from 'next/link';
 import { runFailureText } from '@/components/messages';
-import { AgentRun, Company, ObjectiveDetail, Project, RunEventList } from '@aicos/contracts';
+import {
+  AgentRun,
+  Company,
+  ObjectiveDetail,
+  Project,
+  RunEventList,
+  RunReviewFeedback,
+  type ReviewFeedback,
+} from '@aicos/contracts';
+import type { z } from 'zod';
+import { personLabel } from '@/components/person';
 import { TriangleAlert } from 'lucide-react';
 import { usd, when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
@@ -17,7 +27,7 @@ import { LiveRefresh } from '@/components/live-refresh';
 import { RailPlace } from '@/components/rail';
 import { cancelRunAction } from '@/app/runtime-actions';
 import { api } from '@/server/api';
-import { canCreateProjects, loadTenant, must } from '@/server/data';
+import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2): whose run it is; the root layout appends the product name. */
@@ -132,11 +142,48 @@ export default async function RunInspector({
 }) {
   const { tenantId, runId } = await params;
   const t = { tenantId };
-  const [tenant, run, ev] = await Promise.all([
+  const [tenant, run, ev, feedback, people] = await Promise.all([
     loadTenant(tenantId),
     api(AgentRun, `/v1/agent-runs/${encodeURIComponent(runId)}`, t).then(must),
     api(RunEventList, `/v1/agent-runs/${encodeURIComponent(runId)}/events`, t).then(must),
+    api(RunReviewFeedback, `/v1/agent-runs/${encodeURIComponent(runId)}/review-feedback`, t).then(
+      must,
+    ),
+    loadPeople(tenantId),
   ]);
+  // ADR-0056: reviewer text is shown as plain text (React escapes it), never as markup.
+  const whatToFix = (f: z.infer<typeof ReviewFeedback>, intro: string) => (
+    <div className="grid gap-2 px-4 py-3">
+      <p className="m-0 text-muted-foreground">
+        {intro} {personLabel(f.reviewerId, people)} on{' '}
+        <span className="tabular-nums">{when(f.createdAt)}</span>
+        {f.reviewedRunId && f.reviewedRunId !== runId && (
+          <>
+            {' '}
+            (<Link href={`/t/${tenantId}/run/${f.reviewedRunId}`}>the run sent back</Link>)
+          </>
+        )}
+        .
+      </p>
+      <p className="m-0 whitespace-pre-wrap">{f.reason}</p>
+      {f.evidence.length > 0 && (
+        <ul className="m-0 pl-5">
+          {f.evidence.map((e) => (
+            <li key={e.evidenceId}>
+              {e.evidenceType.replace('_', ' ')} from{' '}
+              {e.artifactUri?.startsWith('https://') ? (
+                <a href={e.artifactUri} rel="noreferrer noopener">
+                  {e.origin}
+                </a>
+              ) : (
+                e.origin
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
   // Breadcrumb trail: company › objective (when linked) › project › task › run.
   const project = await api(Project, `/v1/projects/${encodeURIComponent(run.projectId)}`, t);
   const [company, objective] = project.ok
@@ -231,6 +278,24 @@ export default async function RunInspector({
 
       {run.cancelRequestedAt && live && (
         <p className="notice ok">Cancellation requested {when(run.cancelRequestedAt)}.</p>
+      )}
+
+      {(feedback.given || feedback.rejectedWith) && (
+        <div className="mb-5">
+          <Section id="fix-h" title="What to fix">
+            {feedback.rejectedWith &&
+              whatToFix(feedback.rejectedWith, 'This run was sent back for rework by')}
+            {feedback.given && (
+              <>
+                {feedback.rejectedWith && <div className="border-t" />}
+                {whatToFix(
+                  feedback.given,
+                  'This run was given the feedback from the rework requested by',
+                )}
+              </>
+            )}
+          </Section>
+        </div>
       )}
 
       {/* Why it stopped (or what it wrote) comes first: it is what the reader came for. */}

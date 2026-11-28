@@ -61,6 +61,34 @@ export function consumersByEnvironment(
   );
 }
 
+/**
+ * Known consumers of an interface: active dependency edges on ANY of its versions (consumers may
+ * migrate at different paces), excluding unconfirmed inferred candidates. Shared by change
+ * proposals, simulations and pull request impact checks so they agree on who is a consumer.
+ */
+export function knownConsumerEdges(trx: Trx, interfaceId: string) {
+  return trx
+    .selectFrom('dependency_edges as e')
+    .innerJoin('interface_versions as v', 'v.id', 'e.interface_version_id')
+    .innerJoin('applications as a', 'a.id', 'e.consumer_application_id')
+    .select([
+      'e.id',
+      'e.consumer_application_id',
+      'a.name',
+      'a.owning_project_id',
+      'v.semantic_version',
+      'e.environment',
+      'e.provenance',
+    ])
+    .where('v.interface_id', '=', interfaceId)
+    .where('e.retired_at', 'is', null)
+    .where('e.provenance', '!=', 'inferred_candidate')
+    .orderBy('e.environment')
+    .orderBy('a.name')
+    .orderBy('e.id')
+    .execute();
+}
+
 /** Never "safe": the catalog can only speak for consumers that were registered (SAD §13.3). */
 export const COVERAGE_NOTE =
   'Only registered consumers are known. Applications that call this interface without a registered dependency are not covered by this assessment.';
@@ -175,27 +203,7 @@ export class ImpactService {
     if (!baseline)
       throw new DomainError('conflict', 'Publish a first version before proposing changes.');
     const diff = diffForProtocol(iface.protocol, baseline.contract, contract);
-    // Known consumers: active edges on ANY version of this interface (they may migrate at different paces).
-    const edges = await trx
-      .selectFrom('dependency_edges as e')
-      .innerJoin('interface_versions as v', 'v.id', 'e.interface_version_id')
-      .innerJoin('applications as a', 'a.id', 'e.consumer_application_id')
-      .select([
-        'e.id',
-        'e.consumer_application_id',
-        'a.name',
-        'a.owning_project_id',
-        'v.semantic_version',
-        'e.environment',
-        'e.provenance',
-      ])
-      .where('v.interface_id', '=', interfaceId)
-      .where('e.retired_at', 'is', null)
-      .where('e.provenance', '!=', 'inferred_candidate')
-      .orderBy('e.environment')
-      .orderBy('a.name')
-      .orderBy('e.id')
-      .execute();
+    const edges = await knownConsumerEdges(trx, interfaceId);
     // Transitive consumers through consumes + derives_from (KNW-007, LIF-011), listed with the
     // path that reaches them. The coverage note still applies: only recorded relations count.
     const indirect = await this.assets.indirectConsumers(

@@ -19,6 +19,7 @@ import { RailPlace } from '@/components/rail';
 import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
+import { PlanSection } from './plan-section';
 
 /** Page title (WCAG 2.4.2): the objective's title; the root layout appends the product name. */
 export async function generateMetadata({
@@ -48,10 +49,13 @@ const NEXT_STATUS: Record<string, string[]> = {
 /** One company objective with the projects that serve it and their task counts (ORG-003). */
 export default async function ObjectiveRecord({
   params,
+  searchParams,
 }: {
   params: Promise<{ tenantId: string; objectiveId: string }>;
+  searchParams: Promise<{ draft?: string | string[] }>;
 }) {
   const { tenantId, objectiveId } = await params;
+  const { draft } = await searchParams;
   const t = { tenantId };
   const [tenant, d, people] = await Promise.all([
     loadTenant(tenantId),
@@ -253,6 +257,17 @@ export default async function ObjectiveRecord({
             </Table>
           )}
         </Section>
+
+        <PlanSection
+          tenantId={tenantId}
+          objectiveId={objectiveId}
+          objectiveVersion={o.version}
+          companyId={company.id}
+          linked={d.projects}
+          write={write}
+          closedObjective={closedObjective}
+          draftId={typeof draft === 'string' ? draft : undefined}
+        />
       </div>
     </>
   );

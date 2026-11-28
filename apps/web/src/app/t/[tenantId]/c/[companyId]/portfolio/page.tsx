@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Boxes, Plus } from 'lucide-react';
 import {
   ApplicationPage,
+  BlockerImpact,
   Company,
   ProductPage,
   ProjectPage,
@@ -32,7 +33,8 @@ import { createApplicationAction, createProductAction } from '@/app/catalog-acti
 import { SectionTitle } from '@/components/catalog-bits';
 import { ReleaseCell } from '@/components/portfolio-bits';
 import { api } from '@/server/api';
-import { canCreateProjects, loadTenant, must } from '@/server/data';
+import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
+import { HoldingUp } from './holding-up';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
@@ -47,7 +49,7 @@ export default async function Portfolio({
 }) {
   const { tenantId, companyId } = await params;
   const t = { tenantId };
-  const [tenant, company, products, apps, projects, releases] = await Promise.all([
+  const [tenant, company, products, apps, projects, releases, impact, people] = await Promise.all([
     loadTenant(tenantId),
     api(Company, `/v1/companies/${encodeURIComponent(companyId)}`, t).then(must),
     api(ProductPage, `/v1/companies/${encodeURIComponent(companyId)}/products?limit=100`, t).then(
@@ -67,6 +69,10 @@ export default async function Portfolio({
       `/v1/companies/${encodeURIComponent(companyId)}/release-overview?limit=100`,
       t,
     ).then(must),
+    api(BlockerImpact, `/v1/companies/${encodeURIComponent(companyId)}/blocker-impact`, t).then(
+      must,
+    ),
+    loadPeople(tenantId),
   ]);
   const release = new Map(releases.items.map((r) => [r.applicationId, r]));
   const productName = new Map(products.items.map((p) => [p.id, p.name]));
@@ -156,6 +162,8 @@ export default async function Portfolio({
       />
 
       <div className="grid gap-5">
+        <HoldingUp tenantId={tenantId} impact={impact} people={people} />
+
         <Section id="apps-h" title="Applications" count={apps.items.length}>
           {apps.items.length === 0 ? (
             <Empty>

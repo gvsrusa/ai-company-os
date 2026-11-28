@@ -16,6 +16,7 @@ import type { Kysely } from 'kysely';
 import {
   BuildCreate,
   DeploymentAbandon,
+  DeploymentCompareQuery,
   DeploymentCreate,
   DeploymentQuery,
   DeploymentReport,
@@ -33,6 +34,7 @@ import { parse, uuidParam } from '../common/validation.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
 import { AcceptBuildToken } from '../identity/auth.guard.js';
 import { ReleasesService } from './releases.service.js';
+import { ReleaseCompareService } from './compare.service.js';
 import type { ReleaseCtx } from './promotion.js';
 
 const scope = (req: AppRequest) => ({
@@ -51,6 +53,7 @@ export class ReleasesController {
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(ReleasesService) private readonly releases: ReleasesService,
     @Inject(CURSORS) private readonly cursors: CursorCodec,
+    @Inject(ReleaseCompareService) private readonly comparer: ReleaseCompareService,
   ) {}
 
   /**
@@ -293,6 +296,17 @@ export class ReleasesController {
   @RequireAction('catalog.read')
   trace(@Req() req: AppRequest, @Param('deploymentId') id: string) {
     return this.releases.trace(scope(req), uuidParam('deploymentId', id));
+  }
+
+  /** What a deployment contains that its base (default: the environment's live one) does not. */
+  @Get('deployments/:deploymentId/compare')
+  @RequireAction('catalog.read')
+  compare(@Req() req: AppRequest, @Param('deploymentId') id: string, @Query() raw: unknown) {
+    return this.comparer.compare(
+      scope(req),
+      uuidParam('deploymentId', id),
+      parse(DeploymentCompareQuery, raw).baseDeploymentId,
+    );
   }
 
   /** Staging and production release status per application of a company (Portfolio). */

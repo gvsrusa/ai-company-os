@@ -31,6 +31,8 @@ import { etagFor, expectedVersion, send } from '../common/http.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
 import { InsightsService } from './insights.service.js';
+import { BlockerImpactService } from './blocker-impact.service.js';
+import { CodingSetupService } from './coding-setup.service.js';
 import { RequirementsService, type Ctx } from './requirements.service.js';
 
 /** Project dashboard, timeline and requirements traceability (WORK-001, WORK-004). */
@@ -41,6 +43,8 @@ export class InsightsController {
     @Inject(CURSORS) private readonly cursors: CursorCodec,
     @Inject(InsightsService) private readonly insights: InsightsService,
     @Inject(RequirementsService) private readonly requirements: RequirementsService,
+    @Inject(BlockerImpactService) private readonly impact: BlockerImpactService,
+    @Inject(CodingSetupService) private readonly codingSetup: CodingSetupService,
   ) {}
 
   private ctx(req: AppRequest): Ctx {
@@ -83,6 +87,24 @@ export class InsightsController {
   @RequireAction('project.read')
   dashboard(@Req() req: AppRequest, @Param('projectId') id: string) {
     return this.insights.dashboard(this.ctx(req).scope, uuidParam('projectId', id));
+  }
+
+  /** Open blockers across the company, ranked by the work they hold up (WORK-001). */
+  @Get('companies/:companyId/blocker-impact')
+  @RequireAction('project.read')
+  blockerImpact(@Req() req: AppRequest, @Param('companyId') id: string) {
+    return this.impact.company(this.ctx(req).scope, uuidParam('companyId', id));
+  }
+
+  /** The prerequisites of the project's first coding run, each as observed now (RUN-013). */
+  @Get('projects/:projectId/coding-setup')
+  @RequireAction('project.read')
+  codingSetupFor(@Req() req: AppRequest, @Param('projectId') id: string) {
+    return this.codingSetup.project(
+      this.ctx(req).scope,
+      requireTenant(req).role,
+      uuidParam('projectId', id),
+    );
   }
 
   @Get('projects/:projectId/timeline')

@@ -6,6 +6,7 @@ import {
   allowLoopbackModelEndpoints,
   workerPoolsEnabled,
 } from '@aicos/domain';
+import { loadVapid, type Vapid } from '../notifications/web-push.js';
 
 const url = z.url();
 const EnvSchema = z.object({
@@ -101,6 +102,17 @@ const EnvSchema = z.object({
   TRACKER_SYNC_SCHEDULER: z.enum(['true', 'false']).default('true'),
   TRACKER_SYNC_POLL_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  /**
+   * Browser push (ADR-0058): the VAPID key pair in base64url (65-byte public point, 32-byte
+   * private scalar; the runbook shows how to generate one) and a mailto:/https: contact. All
+   * three or none; none = push is off.
+   */
+  VAPID_PUBLIC_KEY: z.string().min(1).optional(),
+  VAPID_PRIVATE_KEY: z.string().min(1).optional(),
+  VAPID_SUBJECT: z.string().min(1).optional(),
+  /** The push sender loop (ADR-0058): leased claims, safe in every API process. */
+  PUSH_SENDER: z.enum(['true', 'false']).default('true'),
+  PUSH_POLL_MS: z.coerce.number().int().min(500).max(600_000).default(5_000),
   /** Origins allowed to call the API from a browser. Empty = none (BFF calls server-to-server). */
   CORS_ORIGINS: z
     .string()
@@ -127,6 +139,8 @@ export type Env = z.infer<typeof EnvSchema> & {
   LOOPBACK_MODELS: boolean;
   /** SECRET_STORE_MASTER_KEY_REF resolved at startup; null = the secret store is off. */
   SECRET_STORE_KEYRING: MasterKeyring | null;
+  /** VAPID keys parsed and checked at startup; null = browser push is off (ADR-0058). */
+  VAPID: Vapid | null;
 };
 
 /**
@@ -158,6 +172,7 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
         LOCAL_GIT_ALLOWED: allowLocalGitRepositories(source),
         LOOPBACK_MODELS: allowLoopbackModelEndpoints(source),
         SECRET_STORE_KEYRING: masterKeyringFromEnv(source),
+        VAPID: loadVapid(r.data),
       };
     } catch (e) {
       throw new Error(`Invalid configuration:\n  ${(e as Error).message}`, { cause: e });

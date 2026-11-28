@@ -1,6 +1,7 @@
 import Link from 'next/link';
+import { unstable_rethrow } from 'next/navigation';
 import { randomUUID } from 'node:crypto';
-import { ApprovalList, CompanyPage, WorkQueuePage } from '@aicos/contracts';
+import { ApprovalList, CompanyPage, PushSubscriptionList, WorkQueuePage } from '@aicos/contracts';
 import { Building2, Plus } from 'lucide-react';
 import { ago, label } from '@/components/chrome';
 import { PageHead, Section, StatusBadge } from '@/components/bits';
@@ -24,6 +25,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { QUEUE_KINDS, queueActorLabel, queueHref, queueKindLabel } from '@/components/attention';
 import { elapsed } from '@/components/time';
+import { PushOptIn, type PushState } from '@/components/push-optin';
 import { CreateCompanyForm } from '@/components/forms';
 import { ActionForm } from '@/components/action-form';
 import { inviteAction } from '@/app/people-actions';
@@ -69,6 +71,7 @@ function NeedsAttention({
   company,
   kind,
   next,
+  push,
 }: {
   tenantId: string;
   queue: Queue;
@@ -76,6 +79,8 @@ function NeedsAttention({
   company: string | undefined;
   kind: string | undefined;
   next: string | undefined;
+  /** Browser push state (ADR-0058); null when it could not be loaded. */
+  push: PushState | null;
 }) {
   const filtered = Boolean(company || kind);
   const keep = (extra: Record<string, string>) => {
@@ -130,6 +135,7 @@ function NeedsAttention({
           </Link>
         )}
       </form>
+      <PushOptIn tenantId={tenantId} push={push} />
       {queue.items.length === 0 ? (
         <p className="m-0 px-4 py-5 text-muted-foreground">
           {next
@@ -218,12 +224,17 @@ export default async function TenantPage({
   if (company) wq.set('company', company);
   if (kind) wq.set('kind', kind);
   if (next) wq.set('cursor', next);
-  const [tenant, page, people, approvals, queue] = await Promise.all([
+  const [tenant, page, people, approvals, queue, pushList] = await Promise.all([
     loadTenant(tenantId),
     api(CompanyPage, `/v1/tenants/${t}/companies?${q}`).then(must),
     loadPeople(tenantId),
     api(ApprovalList, `/v1/tenants/${t}/approvals`, { tenantId }).then(must),
     api(WorkQueuePage, `/v1/tenants/${t}/work-queue?${wq}`).then(must),
+    // Optional: the page works without it (the control then says so).
+    api(PushSubscriptionList, '/v1/me/push-subscriptions', { tenantId }).catch((e: unknown) => {
+      unstable_rethrow(e); // sign-in redirects still happen
+      return null;
+    }),
   ]);
   const manage = canManageCompanies(tenant.role);
   const paged = Boolean(cursor || page.nextCursor);
@@ -283,6 +294,19 @@ export default async function TenantPage({
         company={company}
         kind={kind}
         next={next}
+        push={
+          pushList?.ok
+            ? {
+                available: pushList.data.available,
+                publicKey: pushList.data.publicKey,
+                subscriptions: pushList.data.items.map((s) => ({
+                  id: s.id,
+                  endpoint: s.endpoint,
+                  kinds: s.kinds,
+                })),
+              }
+            : null
+        }
       />
 
       <div className="grid gap-5">

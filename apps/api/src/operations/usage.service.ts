@@ -1,7 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
 import type { z } from 'zod';
-import type { MonthlyUsage, ProjectSpendTarget, SpendTargetUpdate } from '@aicos/contracts';
+import type {
+  DeliveryCost,
+  MonthlyUsage,
+  ProjectSpendTarget,
+  SpendTargetUpdate,
+} from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB } from '../tokens.js';
@@ -11,6 +16,8 @@ import type { ActorCtx } from '../common/actor-tx.js';
 const iso = (d: Date) => d.toISOString();
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 const micros = (v: string | number | null) => (v === null ? null : Number(v));
+/** Accepted tasks listed in a project drill-down, newest acceptance first. */
+const DRILL_DOWN_TASKS = 200;
 
 /** `YYYY-MM` → the UTC calendar month [start, end). Defaults to the current UTC month. */
 export function utcMonth(month: string | undefined, now = new Date()) {
@@ -116,6 +123,157 @@ export class UsageService {
           costMicros: items.reduce((n, i) => n + i.costMicros, 0),
           runsWithoutCost: items.reduce((n, i) => n + i.runsWithoutCost, 0),
         },
+        generatedAt: iso(new Date()),
+      };
+    });
+  }
+
+  /**
+   * Model cost per accepted task (OPS-002): tasks accepted in one UTC calendar month, by project,
+   * with the recorded cost of every run created up to acceptance (all attempts, failed ones too).
+   * A run without a cost figure is counted apart, never as zero; the average is taken over the
+   * fully priced tasks only (at least one run, every run priced) and says how many those are.
+   */
+  async deliveryCost(
+    scope: TenantScope,
+    asked: string | undefined,
+    projectId: string | undefined,
+  ): Promise<z.infer<typeof DeliveryCost>> {
+    const period = utcMonth(asked);
+    return withTenantTx(this.db, scope, async (trx) => {
+      if (
+        projectId &&
+        !(await trx
+          .selectFrom('projects')
+          .select('id')
+          .where('id', '=', projectId)
+          .executeTakeFirst())
+      )
+        throw notFound();
+      // Accepted is terminal, so a task has one acceptance; max() guards against a re-entry.
+      const accepted = sql`
+        SELECT x.task_id, max(x.created_at) AS accepted_at
+          FROM task_transitions x JOIN tasks t ON t.id = x.task_id
+         WHERE x.to_state = 'accepted' AND t.state = 'accepted'
+         GROUP BY x.task_id`;
+      const rows = (
+        await sql<{
+          task_id: string;
+          title: string;
+          accepted_at: Date;
+          project_id: string;
+          project_name: string;
+          company_id: string;
+          company_name: string;
+          runs: number;
+          priced: number;
+          cost: string;
+        }>`
+          SELECT a.task_id, t.title, a.accepted_at, p.id AS project_id, p.name AS project_name,
+                 c.id AS company_id, c.name AS company_name,
+                 count(r.id)::int AS runs,
+                 count(r.id) FILTER (WHERE jsonb_typeof(r.usage->'costMicros') = 'number')::int AS priced,
+                 coalesce(sum((r.usage->>'costMicros')::numeric)
+                   FILTER (WHERE jsonb_typeof(r.usage->'costMicros') = 'number'), 0)::text AS cost
+            FROM (${accepted}) a
+            JOIN tasks t ON t.id = a.task_id
+            JOIN projects p ON p.id = t.project_id
+            JOIN companies c ON c.id = p.company_id
+            LEFT JOIN agent_runs r ON r.task_id = t.id AND r.created_at <= a.accepted_at
+           WHERE a.accepted_at >= ${period.start} AND a.accepted_at < ${period.end}
+           GROUP BY a.task_id, t.title, a.accepted_at, p.id, p.name, c.id, c.name
+           ORDER BY c.name, p.name, p.id, a.accepted_at DESC, a.task_id`.execute(trx)
+      ).rows;
+      const empty = () => ({
+        accepted: 0,
+        fullyPriced: 0,
+        withoutRuns: 0,
+        knownCostMicros: 0,
+        runsWithoutCost: 0,
+        pricedCost: 0,
+      });
+      type Acc = ReturnType<typeof empty>;
+      const fold = (a: Acc, r: (typeof rows)[number]) => {
+        const cost = Number(r.cost);
+        const full = r.runs > 0 && r.priced === r.runs;
+        a.accepted += 1;
+        a.knownCostMicros += cost;
+        a.runsWithoutCost += r.runs - r.priced;
+        if (r.runs === 0) a.withoutRuns += 1;
+        if (full) {
+          a.fullyPriced += 1;
+          a.pricedCost += cost;
+        }
+        return a;
+      };
+      const figures = ({ pricedCost, ...a }: Acc) => ({
+        ...a,
+        averageCostMicros: a.fullyPriced > 0 ? Math.round(pricedCost / a.fullyPriced) : null,
+      });
+      const byProject = new Map<string, { head: (typeof rows)[number]; acc: Acc }>();
+      const total = empty();
+      for (const r of rows) {
+        const g = byProject.get(r.project_id) ?? { head: r, acc: empty() };
+        fold(g.acc, r);
+        fold(total, r);
+        byProject.set(r.project_id, g);
+      }
+
+      let drillDown: z.infer<typeof DeliveryCost>['drillDown'] = null;
+      if (projectId) {
+        const mine = rows.filter((r) => r.project_id === projectId);
+        const listed = mine.slice(0, DRILL_DOWN_TASKS);
+        const attempts = listed.length
+          ? await sql<{
+              id: string;
+              task_id: string;
+              state: string;
+              created_at: Date;
+              cost: string | null;
+            }>`
+              SELECT r.id, r.task_id, r.state, r.created_at,
+                     CASE WHEN jsonb_typeof(r.usage->'costMicros') = 'number'
+                          THEN (r.usage->>'costMicros')::numeric::text END AS cost
+                FROM agent_runs r JOIN (${accepted}) a ON a.task_id = r.task_id
+               WHERE r.task_id IN (${sql.join(listed.map((r) => r.task_id))})
+                 AND r.created_at <= a.accepted_at
+               ORDER BY r.created_at, r.id`.execute(trx)
+          : { rows: [] };
+        drillDown = {
+          projectId,
+          truncated: mine.length > listed.length,
+          tasks: listed.map((t) => ({
+            taskId: t.task_id,
+            title: t.title,
+            acceptedAt: iso(new Date(t.accepted_at)),
+            fullyPriced: t.runs > 0 && t.priced === t.runs,
+            knownCostMicros: Number(t.cost),
+            runsWithoutCost: t.runs - t.priced,
+            attempts: attempts.rows
+              .filter((a) => a.task_id === t.task_id)
+              .map((a) => ({
+                id: a.id,
+                state: a.state,
+                createdAt: iso(new Date(a.created_at)),
+                costMicros: micros(a.cost),
+              })),
+          })),
+        };
+      }
+      return {
+        month: period.month,
+        periodStart: iso(period.start),
+        periodEnd: iso(period.end),
+        inProgress: period.inProgress,
+        items: [...byProject.values()].map(({ head, acc }) => ({
+          companyId: head.company_id,
+          companyName: head.company_name,
+          projectId: head.project_id,
+          projectName: head.project_name,
+          ...figures(acc),
+        })),
+        totals: figures(total),
+        drillDown,
         generatedAt: iso(new Date()),
       };
     });

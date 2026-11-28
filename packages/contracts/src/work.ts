@@ -415,3 +415,154 @@ export const RequirementLinkCandidate = z
 export const RequirementLinkCandidatePage = pageOf(RequirementLinkCandidate).meta({
   id: 'RequirementLinkCandidatePage',
 });
+
+// ------------------------------------------------------------------ blocker impact (WORK-001)
+const ImpactTask = z
+  .object({ id: Uuid, title: z.string(), state: TaskState, projectId: Uuid })
+  .strict();
+/** What holds the work: an open task others depend on, or an open capability request. */
+export const ImpactBlocker = z
+  .discriminatedUnion('kind', [
+    z
+      .object({
+        kind: z.literal('task'),
+        task: ImpactTask.extend({ projectName: z.string() }).strict(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal('capability_request'),
+        request: z
+          .object({
+            id: Uuid,
+            title: z.string(),
+            state: z.string(),
+            providerProjectId: Uuid,
+            providerProjectName: z.string(),
+          })
+          .strict(),
+      })
+      .strict(),
+  ])
+  .meta({ id: 'ImpactBlocker' });
+export const BlockerImpactItem = z
+  .object({
+    blocker: ImpactBlocker,
+    nextAction: z.string(),
+    owner: ActionOwner,
+    /** Open tasks that wait on the blocker directly. */
+    directTasks: z.number().int().min(0),
+    /**
+     * Distinct open tasks held up, directly or through task dependencies (each counted once
+     * however many paths reach it).
+     */
+    downstreamTasks: z.number().int().min(0),
+    /** Up to 50 of those tasks, nearest first. */
+    downstream: z.array(ImpactTask),
+    /** Distinct projects of the downstream tasks. */
+    projects: z.array(z.object({ id: Uuid, name: z.string() }).strict()),
+    /** Open tasks for which this is the only open dependency or capability request left. */
+    soleBlockerTasks: z.number().int().min(0),
+    /** Up to 50 of those tasks. */
+    soleBlocker: z.array(ImpactTask),
+    /** True when the traversal stopped at its depth or size bound: counts are lower bounds. */
+    partial: z.boolean(),
+  })
+  .strict()
+  .meta({ id: 'BlockerImpactItem' });
+export const BlockerImpact = z
+  .object({
+    companyId: Uuid,
+    /** Most downstream work first. */
+    items: z.array(BlockerImpactItem),
+    /** True when any item is partial, or the company's open dependencies exceeded the read bound. */
+    partial: z.boolean(),
+    generatedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'BlockerImpact' });
+
+// ------------------------------------------------------------------ coding setup (RUN-013)
+export const CodingSetupStepKey = z.enum([
+  'application',
+  'repository_registered',
+  'repository_verified',
+  'github_connection',
+  'coding_employee',
+  'execution_policy',
+  'ready_task',
+  'run_preview',
+]);
+/**
+ * `done`: observed in the records. `todo`: missing; `nextAction` says what to do. `waiting`: an
+ * earlier step must be done first. `not_applicable`: not needed here (a local git repository
+ * needs no GitHub connection).
+ */
+export const CodingSetupStepState = z.enum(['done', 'todo', 'waiting', 'not_applicable']);
+export const CodingSetupActionKind = z.enum([
+  'register_application',
+  'register_repository',
+  'verify_repository',
+  'connect_github',
+  'configure_employee',
+  'edit_policy',
+  'create_task',
+  'prepare_task',
+  'start_run',
+]);
+/** The records a step was judged on; the web links each to its page. */
+export const CodingSetupSubject = z
+  .object({
+    type: z.enum([
+      'company',
+      'project',
+      'application',
+      'repository',
+      'connection',
+      'agent',
+      'task',
+    ]),
+    id: Uuid,
+    /** For a repository: the application it belongs to (its page lists the repository). */
+    applicationId: Uuid.optional(),
+  })
+  .strict();
+export const CodingSetupStep = z
+  .object({
+    key: CodingSetupStepKey,
+    title: z.string(),
+    state: CodingSetupStepState,
+    /** What was observed, in words (never assumed). */
+    evidence: z.string(),
+    /** When the evidence was observed, where the record says (a repository verification). */
+    observedAt: Timestamp.nullable(),
+    subject: CodingSetupSubject.nullable(),
+    nextAction: z
+      .object({
+        kind: CodingSetupActionKind,
+        label: z.string(),
+        /** Whether the caller's role may take it; otherwise `label` says who can. */
+        permitted: z.boolean(),
+        target: CodingSetupSubject,
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict()
+  .meta({ id: 'CodingSetupStep' });
+export const CodingSetup = z
+  .object({
+    projectId: Uuid,
+    companyId: Uuid,
+    /** Steps in order; every one done means a coding run can start now. */
+    steps: z.array(CodingSetupStep),
+    ready: z.boolean(),
+    /** The project's first coding run (workspace_write) that succeeded; null before it. */
+    firstSuccessfulRun: z
+      .object({ id: Uuid, taskId: Uuid, endedAt: Timestamp })
+      .strict()
+      .nullable(),
+    generatedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'CodingSetup' });

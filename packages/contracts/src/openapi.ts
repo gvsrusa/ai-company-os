@@ -155,6 +155,8 @@ import {
   ReconciliationRunList,
   ReconciliationSchedule,
   ReconciliationScheduleUpdate,
+  DeliveryCost,
+  DeliveryCostQuery,
   MonthlyUsage,
   ProjectSpendTarget,
   SpendTargetUpdate,
@@ -165,6 +167,8 @@ import {
 import { Company, CompanyCreate, CompanyPage, CompanyUpdate } from './companies.js';
 import { Project, ProjectCreate, ProjectPage, ProjectUpdate } from './projects.js';
 import {
+  BlockerImpact,
+  CodingSetup,
   Objective,
   ObjectiveCreate,
   ObjectiveDetail,
@@ -184,6 +188,7 @@ import {
   TaskDependencyCreate,
   TimelinePage,
 } from './work.js';
+import { PlanDraft, PlanDraftCreate, PlanDraftList, PlanDraftUpdate } from './planning.js';
 import {
   Connection,
   ConnectionCreate,
@@ -207,6 +212,9 @@ import {
   DesignReview,
   DesignReviewCreate,
   PullRequest,
+  PullRequestImpactCheck,
+  PullRequestImpactCheckCreate,
+  PullRequestImpactCheckLatest,
   RepositoryVerify,
   TaskEvidence,
 } from './engineering.js';
@@ -229,6 +237,9 @@ import {
   TaskTransitionRequest,
   TaskTransitionResult,
   TaskUpdate,
+  RunIntent,
+  RunIntentPut,
+  RunReviewFeedback,
 } from './runtime.js';
 import {
   ModelEndpoint,
@@ -290,10 +301,13 @@ import {
   DeploymentQuery,
   DeploymentReport,
   DeploymentTrace,
+  DeploymentComparison,
+  DeploymentCompareQuery,
   DeploymentUpdate,
   ReleaseOverviewPage,
 } from './releases.js';
 import { SearchPage, SearchQuery } from './search.js';
+import { PushSubscription, PushSubscriptionCreate, PushSubscriptionList } from './notifications.js';
 
 const json = <T extends z.ZodType>(schema: T) => ({ content: { 'application/json': { schema } } });
 const problem = (description: string) => ({
@@ -319,6 +333,9 @@ const etag = {
 /** Single source of truth for the public M1 route surface (express-style paths). */
 export const API_ROUTES = [
   ['get', '/v1/me'],
+  ['get', '/v1/me/push-subscriptions'],
+  ['post', '/v1/me/push-subscriptions'],
+  ['delete', '/v1/me/push-subscriptions/:subscriptionId'],
   ['post', '/v1/tenants'],
   ['get', '/v1/tenants/:tenantId'],
   ['post', '/v1/tenants/:tenantId/companies'],
@@ -367,10 +384,13 @@ export const API_ROUTES = [
   ['get', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/tasks/:taskId'],
   ['get', '/v1/tasks/:taskId/run-preview'],
+  ['put', '/v1/tasks/:taskId/run-intent'],
+  ['delete', '/v1/tasks/:taskId/run-intent'],
   ['post', '/v1/tasks/:taskId/transitions'],
   ['post', '/v1/tasks/:taskId/runs'],
   ['get', '/v1/agent-runs/:runId'],
   ['get', '/v1/agent-runs/:runId/events'],
+  ['get', '/v1/agent-runs/:runId/review-feedback'],
   ['post', '/v1/agent-runs/:runId/cancel'],
   ['post', '/v1/companies/:companyId/connections'],
   ['get', '/v1/companies/:companyId/connections'],
@@ -386,6 +406,8 @@ export const API_ROUTES = [
   ['post', '/v1/event-subscriptions/:subscriptionId/redeliveries'],
   ['post', '/v1/repositories/:repositoryId/verify'],
   ['post', '/v1/pull-requests/:pullRequestId/refresh'],
+  ['post', '/v1/pull-requests/:pullRequestId/impact-checks'],
+  ['get', '/v1/pull-requests/:pullRequestId/impact-checks/latest'],
   ['get', '/v1/tasks/:taskId/evidence'],
   ['get', '/v1/artifacts/:artifactId'],
   ['post', '/v1/projects/:projectId/design-briefs'],
@@ -448,6 +470,7 @@ export const API_ROUTES = [
   ['get', '/v1/tenants/:tenantId/operations'],
   ['get', '/v1/tenants/:tenantId/work-queue'],
   ['get', '/v1/tenants/:tenantId/usage'],
+  ['get', '/v1/tenants/:tenantId/delivery-cost'],
   ['put', '/v1/projects/:projectId/spend-target'],
   ['post', '/v1/companies/:companyId/reconciliation'],
   ['patch', '/v1/departments/:departmentId'],
@@ -461,6 +484,8 @@ export const API_ROUTES = [
   ['post', '/v1/tasks/:taskId/dependencies'],
   ['delete', '/v1/tasks/:taskId/dependencies/:dependsOnTaskId'],
   ['get', '/v1/projects/:projectId/dashboard'],
+  ['get', '/v1/projects/:projectId/coding-setup'],
+  ['get', '/v1/companies/:companyId/blocker-impact'],
   ['get', '/v1/projects/:projectId/timeline'],
   ['post', '/v1/projects/:projectId/requirements'],
   ['get', '/v1/projects/:projectId/requirements'],
@@ -504,6 +529,7 @@ export const API_ROUTES = [
   ['post', '/v1/deployments/:deploymentId/refresh'],
   ['post', '/v1/deployments/:deploymentId/abandon'],
   ['get', '/v1/deployments/:deploymentId/trace'],
+  ['get', '/v1/deployments/:deploymentId/compare'],
   ['get', '/v1/companies/:companyId/release-overview'],
   ['post', '/v1/companies/:companyId/signals'],
   ['get', '/v1/companies/:companyId/signals'],
@@ -543,6 +569,11 @@ export const API_ROUTES = [
   ['put', '/v1/companies/:companyId/secrets/:name'],
   ['get', '/v1/companies/:companyId/secrets'],
   ['delete', '/v1/companies/:companyId/secrets/:name'],
+  ['post', '/v1/objectives/:objectiveId/plan-drafts'],
+  ['get', '/v1/objectives/:objectiveId/plan-drafts'],
+  ['get', '/v1/plan-drafts/:draftId'],
+  ['patch', '/v1/plan-drafts/:draftId'],
+  ['post', '/v1/plan-drafts/:draftId/apply'],
 ] as const;
 
 const tenantPost = (
@@ -629,6 +660,38 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/me': {
         get: op({
           responses: { '200': { description: 'Caller', ...json(Me) }, '401': errors['401'] },
+        }),
+      },
+      '/v1/me/push-subscriptions': {
+        get: op({
+          requestParams: { header: tenantHeader },
+          responses: {
+            '200': {
+              description: "The caller's browser push subscriptions in the tenant (ADR-0058)",
+              ...json(PushSubscriptionList),
+            },
+            ...errors,
+          },
+        }),
+        post: op({
+          requestParams: { header: tenantHeader },
+          requestBody: json(PushSubscriptionCreate),
+          responses: {
+            '200': {
+              description: "This browser's subscription updated",
+              ...json(PushSubscription),
+            },
+            '201': { description: 'Subscribed', ...json(PushSubscription) },
+            '409': problem('Too many subscribed browsers'),
+            '503': problem('Browser push is not configured (push_not_configured)'),
+            ...errors,
+          },
+        }),
+      },
+      '/v1/me/push-subscriptions/{subscriptionId}': {
+        delete: op({
+          requestParams: { header: tenantHeader, path: z.object({ subscriptionId: Uuid }) },
+          responses: { '204': { description: 'Unsubscribed' }, ...errors },
         }),
       },
       '/v1/tenants': {
@@ -729,8 +792,31 @@ export function buildOpenApi(): OpenApiDocument {
         get: tenantGet({ objectiveId: Uuid }, ObjectiveDetail),
         patch: tenantPatch({ objectiveId: Uuid }, ObjectiveUpdate, Objective),
       },
+      '/v1/objectives/{objectiveId}/plan-drafts': {
+        post: tenantCreate({ objectiveId: Uuid }, PlanDraftCreate, PlanDraft),
+        get: tenantGet({ objectiveId: Uuid }, PlanDraftList),
+      },
+      '/v1/plan-drafts/{draftId}': {
+        get: op({
+          requestParams: { path: z.object({ draftId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'Plan draft', headers: etag, ...json(PlanDraft) },
+            ...errors,
+          },
+        }),
+        patch: tenantPatch({ draftId: Uuid }, PlanDraftUpdate, PlanDraft),
+      },
+      '/v1/plan-drafts/{draftId}/apply': {
+        post: tenantIfMatch({ draftId: Uuid }, null, PlanDraft),
+      },
       '/v1/projects/{projectId}/dashboard': {
         get: tenantGet({ projectId: Uuid }, ProjectDashboard),
+      },
+      '/v1/projects/{projectId}/coding-setup': {
+        get: tenantGet({ projectId: Uuid }, CodingSetup),
+      },
+      '/v1/companies/{companyId}/blocker-impact': {
+        get: tenantGet({ companyId: Uuid }, BlockerImpact),
       },
       '/v1/projects/{projectId}/timeline': {
         get: tenantGet({ projectId: Uuid }, TimelinePage, ListQuery),
@@ -992,6 +1078,30 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/tasks/{taskId}/run-preview': {
         get: tenantGet({ taskId: Uuid }, RunPreview, RunPreviewQuery),
       },
+      // ADR-0056: one advance authorization per task; If-Match is the task version it is for.
+      '/v1/tasks/{taskId}/run-intent': {
+        put: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(RunIntentPut),
+          responses: {
+            '200': { description: 'Run intent recorded', ...json(RunIntent) },
+            ...errors,
+            '409': problem('No open dependency, task closed or the employee cannot run it'),
+            '412': problem('Stale task version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+        delete: op({
+          requestParams: { path: z.object({ taskId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'Run intent cancelled', ...json(RunIntent) },
+            ...errors,
+          },
+        }),
+      },
       '/v1/tasks/{taskId}/dependencies': {
         post: tenantCreate({ taskId: Uuid }, TaskDependencyCreate, TaskDependency),
       },
@@ -1042,6 +1152,9 @@ export function buildOpenApi(): OpenApiDocument {
           RunEventList,
           z.object({ after: z.number().int().optional() }),
         ),
+      },
+      '/v1/agent-runs/{runId}/review-feedback': {
+        get: tenantGet({ runId: Uuid }, RunReviewFeedback),
       },
       '/v1/agent-runs/{runId}/cancel': {
         post: op({
@@ -1116,6 +1229,18 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/pull-requests/{pullRequestId}/refresh': {
         post: tenantPost({ pullRequestId: Uuid }, null, PullRequest),
+      },
+      '/v1/pull-requests/{pullRequestId}/impact-checks': {
+        // task.write. 412 when the pull request head is no longer expectedHeadSha.
+        post: tenantPost(
+          { pullRequestId: Uuid },
+          PullRequestImpactCheckCreate,
+          PullRequestImpactCheck,
+          '201',
+        ),
+      },
+      '/v1/pull-requests/{pullRequestId}/impact-checks/latest': {
+        get: tenantGet({ pullRequestId: Uuid }, PullRequestImpactCheckLatest),
       },
       '/v1/tasks/{taskId}/evidence': { get: tenantGet({ taskId: Uuid }, TaskEvidence) },
       '/v1/artifacts/{artifactId}': {
@@ -1428,6 +1553,18 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
       },
+      '/v1/tenants/{tenantId}/delivery-cost': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }), query: DeliveryCostQuery },
+          responses: {
+            '200': {
+              description: 'Model cost per task accepted in a UTC month, by project',
+              ...json(DeliveryCost),
+            },
+            ...errors,
+          },
+        }),
+      },
       '/v1/projects/{projectId}/spend-target': {
         put: op({
           requestParams: {
@@ -1621,6 +1758,10 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/deployments/{deploymentId}/trace': {
         get: tenantGet({ deploymentId: Uuid }, DeploymentTrace),
+      },
+      '/v1/deployments/{deploymentId}/compare': {
+        // 422 not_comparable when the base belongs to another application.
+        get: tenantGet({ deploymentId: Uuid }, DeploymentComparison, DeploymentCompareQuery),
       },
       '/v1/companies/{companyId}/release-overview': {
         get: tenantGet({ companyId: Uuid }, ReleaseOverviewPage, ListQuery),

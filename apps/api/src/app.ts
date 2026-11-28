@@ -70,8 +70,12 @@ import { WorkQueueService } from './operations/work-queue.service.js';
 import { ReconciliationScheduler } from './operations/reconciliation.scheduler.js';
 import { WorkController } from './work/work.controller.js';
 import { WorkService } from './work/work.service.js';
+import { PlanningController } from './planning/planning.controller.js';
+import { PlanningService } from './planning/planning.service.js';
 import { InsightsController } from './work/insights.controller.js';
 import { InsightsService } from './work/insights.service.js';
+import { BlockerImpactService } from './work/blocker-impact.service.js';
+import { CodingSetupService } from './work/coding-setup.service.js';
 import { RequirementsService } from './work/requirements.service.js';
 import { MembersController } from './people/members.controller.js';
 import { KnowledgeController } from './knowledge/knowledge.controller.js';
@@ -83,6 +87,8 @@ import { ApprovalsController } from './approvals/approvals.controller.js';
 import { ApprovalsService } from './approvals/approvals.service.js';
 import { ReleasesController } from './releases/releases.controller.js';
 import { ReleasesService } from './releases/releases.service.js';
+import { ReleaseCompareService } from './releases/compare.service.js';
+import { ImpactCheckService } from './engineering/impact-check.service.js';
 import { IntegrationsController } from './integrations/integrations.controller.js';
 import { IntegrationsService } from './integrations/integrations.service.js';
 import { IncidentsController, SignalWebhookController } from './incidents/incidents.controller.js';
@@ -98,6 +104,9 @@ import { SecretsService } from './secrets/secrets.service.js';
 import { SecretStore } from './secrets/secret-store.js';
 import { SearchController } from './search/search.controller.js';
 import { SearchService } from './search/search.service.js';
+import { NotificationsController } from './notifications/notifications.controller.js';
+import { NotificationsService } from './notifications/notifications.service.js';
+import { PushSender } from './notifications/push.sender.js';
 import { Client, Connection } from '@temporalio/client';
 
 export interface AppDeps {
@@ -190,6 +199,8 @@ function appModule(deps: AppDeps) {
       SignalWebhookController,
       SecretsController,
       SearchController,
+      NotificationsController,
+      PlanningController,
     ],
     providers: [
       { provide: ENV, useValue: deps.env },
@@ -217,6 +228,8 @@ function appModule(deps: AppDeps) {
       ProjectsService,
       WorkService,
       InsightsService,
+      BlockerImpactService,
+      CodingSetupService,
       RequirementsService,
       KnowledgeService,
       KnowledgeIngestService,
@@ -239,6 +252,8 @@ function appModule(deps: AppDeps) {
       ReconciliationScheduler,
       ApprovalsService,
       ReleasesService,
+      ReleaseCompareService,
+      ImpactCheckService,
       IntegrationsService,
       SignalsService,
       ChangeRecordsService,
@@ -247,6 +262,9 @@ function appModule(deps: AppDeps) {
       TrackerSyncScheduler,
       SecretsService,
       SearchService,
+      NotificationsService,
+      PushSender,
+      PlanningService,
       {
         provide: SECRET_STORE,
         useValue: new SecretStore(deps.db, deps.env.SECRET_STORE_KEYRING, deps.log),

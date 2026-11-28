@@ -1,0 +1,452 @@
+import { randomUUID } from 'node:crypto';
+import Link from 'next/link';
+import { Pencil } from 'lucide-react';
+import { AgentList, PlanDraft, PlanDraftList } from '@aicos/contracts';
+import type { z } from 'zod';
+import { usd, when } from '@/components/chrome';
+import { Mono, Section, StatusBadge } from '@/components/bits';
+import { FormOverlay } from '@/components/overlay';
+import { ActionForm } from '@/components/action-form';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { api } from '@/server/api';
+import { must } from '@/server/data';
+import {
+  applyPlanAction,
+  draftPlanAction,
+  editPlanTaskAction,
+  selectPlanTaskAction,
+} from './plan-actions';
+
+type Draft = z.infer<typeof PlanDraft>;
+
+/** Draft status as a badge: generating reads as work in progress, applied as an outcome. */
+function DraftBadge({ status }: { status: Draft['status'] }) {
+  if (status === 'generating') return <StatusBadge status="running" text="Generating" />;
+  if (status === 'applied') return <StatusBadge status="done" text="Applied" />;
+  if (status === 'draft') return <StatusBadge status="draft" text="Not started" />;
+  return <StatusBadge status={status} />;
+}
+
+/** A planning run that outlived its time limit plus the workflow margin never reported back. */
+function overdueRun(d: Draft): boolean {
+  if (d.status !== 'generating') return false;
+  return Date.now() - Date.parse(d.updatedAt) > (d.limits.maxDurationSeconds + 600) * 1000;
+}
+
+const tokens = (d: Draft) => d.usage.promptTokens + d.usage.completionTokens;
+
+/**
+ * "Task plan" on the objective page (ADR-0059): an AI employee drafts tasks for a linked
+ * project; people edit, include or leave out each one, and apply the plan, which creates the
+ * included tasks as proposed tasks with their dependencies. The planner's text is untrusted
+ * data and is shown as plain text only.
+ */
+export async function PlanSection({
+  tenantId,
+  objectiveId,
+  objectiveVersion,
+  companyId,
+  linked,
+  write,
+  closedObjective,
+  draftId,
+}: {
+  tenantId: string;
+  objectiveId: string;
+  objectiveVersion: number;
+  companyId: string;
+  linked: { id: string; name: string; status: string }[];
+  write: boolean;
+  closedObjective: boolean;
+  draftId: string | undefined;
+}) {
+  const t = { tenantId };
+  const [list, agents] = await Promise.all([
+    api(PlanDraftList, `/v1/objectives/${encodeURIComponent(objectiveId)}/plan-drafts`, t).then(
+      must,
+    ),
+    write
+      ? api(AgentList, `/v1/companies/${encodeURIComponent(companyId)}/agents`, t).then(must)
+      : Promise.resolve({ items: [] }),
+  ]);
+  const planners = agents.items.filter((a) => a.status === 'active' && !a.workerPoolId);
+  const projects = linked.filter((p) => p.status !== 'archived');
+  const chosen = list.items.find((d) => d.id === draftId) ?? list.items[0];
+  const draft = chosen
+    ? must(await api(PlanDraft, `/v1/plan-drafts/${encodeURIComponent(chosen.id)}`, t))
+    : null;
+  const canDraft = write && !closedObjective && projects.length > 0 && planners.length > 0;
+  const editable = write && draft?.status === 'ready';
+  const staleObjective = draft !== null && draft.objectiveVersion !== objectiveVersion;
+  const included = draft?.tasks.filter((x) => x.selected) ?? [];
+  const self = `/t/${tenantId}/o/${objectiveId}`;
+  const overdue = draft !== null && overdueRun(draft);
+
+  const why = !write
+    ? ''
+    : closedObjective
+      ? ' The objective is closed, so no new plan can be drafted.'
+      : projects.length === 0
+        ? ' Link a project first: a plan is drafted for one linked project.'
+        : planners.length === 0
+          ? ' No active AI employee on the platform worker can plan; add or resume one on AI employees.'
+          : ' Use “Draft a task plan” to have an AI employee propose tasks.';
+
+  return (
+    <Section
+      id="plan-h"
+      title="Task plan"
+      action={
+        canDraft && (
+          <FormOverlay
+            trigger="Draft a task plan"
+            size="sm"
+            title="Draft a task plan"
+            description="An AI employee proposes tasks for one linked project. It has no tools and changes nothing; you review every task before any is created. The run is metered against the company execution policy."
+          >
+            <ActionForm
+              id="draft-plan"
+              action={draftPlanAction.bind(null, tenantId, objectiveId)}
+              idempotencyKey={randomUUID()}
+              submit="Draft plan"
+              pending="Starting…"
+              fields={[
+                {
+                  kind: 'select',
+                  name: 'projectId',
+                  label: 'Project',
+                  options: projects.map((p) => ({ value: p.id, label: p.name })),
+                },
+                {
+                  kind: 'select',
+                  name: 'agentId',
+                  label: 'AI employee who plans',
+                  options: planners.map((a) => ({
+                    value: a.id,
+                    label: `${a.name} (${a.roleTitle})`,
+                  })),
+                },
+              ]}
+            />
+          </FormOverlay>
+        )
+      }
+    >
+      {!draft ? (
+        <p className="m-0 px-4 py-5 text-muted-foreground">No plan has been drafted yet.{why}</p>
+      ) : (
+        <>
+          <div className="grid gap-2 border-b px-4 py-3">
+            <p className="m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] leading-5 text-muted-foreground">
+              <DraftBadge status={draft.status} />
+              <span className="text-foreground">
+                {draft.plannerName} for{' '}
+                <Link href={`/t/${tenantId}/p/${draft.projectId}`}>{draft.projectName}</Link>
+              </span>
+              <span>
+                from objective <Mono>v{draft.objectiveVersion}</Mono>
+              </span>
+              <span className="tabular-nums">{when(draft.createdAt)}</span>
+              {draft.status !== 'draft' && draft.status !== 'generating' && (
+                <span className="tabular-nums">
+                  {tokens(draft)} tokens · {usd(draft.usage.costMicros)}
+                </span>
+              )}
+              <span title="Record version. Edits must start from the latest version.">
+                <Mono>v{draft.version}</Mono>
+              </span>
+            </p>
+            {draft.status === 'draft' && (
+              <p className="m-0">
+                This plan was never handed to the planning worker. Draft a new plan to try again.
+              </p>
+            )}
+            {draft.status === 'generating' && !overdue && (
+              <p className="m-0" role="status">
+                {draft.plannerName} is drafting the plan.{' '}
+                <Link href={`${self}?draft=${draft.id}`}>Reload</Link> to see the result.
+              </p>
+            )}
+            {overdue && (
+              <p className="m-0 text-warning">
+                The planning run has not reported back within its time limit; the planning worker
+                may be down. Nothing was proposed. Draft a new plan when it is running again.
+              </p>
+            )}
+            {draft.status === 'failed' && (
+              <div className="grid gap-1.5">
+                <p className="m-0 text-destructive">
+                  Planning failed. No task was proposed and nothing was created.
+                </p>
+                <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {draft.failureReason}
+                </p>
+                {/model route|endpoint|could not be reached/.test(draft.failureReason ?? '') && (
+                  <p className="m-0">
+                    <Link href={`/t/${tenantId}/c/${draft.companyId}/agents`}>
+                      Check the model endpoints on AI employees
+                    </Link>
+                  </p>
+                )}
+              </div>
+            )}
+            {draft.status === 'ready' && staleObjective && (
+              <p className="m-0 text-warning">
+                The objective changed since this plan was drafted (now v{objectiveVersion}). It can
+                no longer be applied; draft a new plan from the current objective.
+              </p>
+            )}
+            {draft.status === 'ready' && !staleObjective && (
+              <p className="m-0 text-muted-foreground">
+                Proposed by {draft.plannerName}; review before applying. Applying creates the
+                included tasks as proposed tasks in {draft.projectName}, with their dependencies.
+              </p>
+            )}
+            {draft.status === 'applied' && draft.appliedAt && (
+              <p className="m-0">
+                Applied {when(draft.appliedAt)}: {draft.tasks.filter((x) => x.createdTaskId).length}{' '}
+                proposed tasks created in{' '}
+                <Link href={`/t/${tenantId}/p/${draft.projectId}`}>{draft.projectName}</Link>.
+              </p>
+            )}
+          </div>
+
+          {draft.tasks.length > 0 && (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-4">Task</TableHead>
+                  <TableHead className="max-sm:hidden">Depends on</TableHead>
+                  <TableHead className={`max-sm:hidden ${editable ? '' : 'pr-4'}`}>
+                    {draft.status === 'applied' ? 'Result' : 'In plan'}
+                  </TableHead>
+                  {editable && (
+                    <TableHead className="pr-4">
+                      <span className="sr-only">Actions</span>
+                    </TableHead>
+                  )}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {draft.tasks.map((task) => {
+                  const deps = task.dependsOn.length ? task.dependsOn.join(', ') : 'None';
+                  return (
+                    <TableRow key={task.key}>
+                      <TableCell className="pl-4 whitespace-normal [overflow-wrap:anywhere]">
+                        <span className="font-semibold">
+                          {task.createdTaskId ? (
+                            <Link href={`/t/${tenantId}/task/${task.createdTaskId}`}>
+                              {task.title}
+                            </Link>
+                          ) : (
+                            task.title
+                          )}
+                        </span>
+                        <span className="mt-0.5 block text-muted-foreground">
+                          <Mono>{task.key}</Mono>
+                          {task.acceptanceCriteria.length > 0 &&
+                            ` · ${task.acceptanceCriteria.length} acceptance ${task.acceptanceCriteria.length === 1 ? 'criterion' : 'criteria'}`}
+                        </span>
+                        {task.description && (
+                          <span className="mt-0.5 line-clamp-2 block text-muted-foreground">
+                            {task.description}
+                          </span>
+                        )}
+                        <span className="mt-0.5 block text-muted-foreground sm:hidden">
+                          {task.dependsOn.length > 0 && `Depends on ${deps} · `}
+                          {draft.status === 'applied'
+                            ? task.createdTaskId
+                              ? 'Created'
+                              : 'Left out'
+                            : task.selected
+                              ? 'Included'
+                              : 'Left out'}
+                        </span>
+                      </TableCell>
+                      <TableCell className="whitespace-normal text-muted-foreground max-sm:hidden">
+                        {task.dependsOn.length ? <Mono>{deps}</Mono> : 'None'}
+                      </TableCell>
+                      <TableCell className={`max-sm:hidden ${editable ? '' : 'pr-4'}`}>
+                        {draft.status === 'applied' ? (
+                          task.createdTaskId ? (
+                            <StatusBadge status="proposed" text="Created" />
+                          ) : (
+                            <span className="text-muted-foreground">Left out</span>
+                          )
+                        ) : task.selected ? (
+                          'Included'
+                        ) : (
+                          <span className="text-muted-foreground">Left out</span>
+                        )}
+                      </TableCell>
+                      {editable && (
+                        <TableCell className="pr-4">
+                          <div className="flex flex-wrap justify-end gap-2">
+                            <ActionForm
+                              id={`select-${task.key}`}
+                              action={selectPlanTaskAction.bind(
+                                null,
+                                tenantId,
+                                objectiveId,
+                                draft.id,
+                                draft.version,
+                                task.key,
+                                !task.selected,
+                              )}
+                              fields={[]}
+                              submit={
+                                <>
+                                  {task.selected ? 'Leave out' : 'Include'}
+                                  <span className="sr-only"> {task.title}</span>
+                                </>
+                              }
+                              pending="Saving…"
+                              secondary
+                              compact
+                            />
+                            <FormOverlay
+                              kind="sheet"
+                              size="sm"
+                              trigger={
+                                <>
+                                  <Pencil aria-hidden="true" />
+                                  Edit<span className="sr-only"> {task.title}</span>
+                                </>
+                              }
+                              title="Edit planned task"
+                              description={`You are editing version ${draft.version} of this plan draft. Its key ${task.key} stays the same.`}
+                            >
+                              <ActionForm
+                                id={`edit-${task.key}`}
+                                action={editPlanTaskAction.bind(
+                                  null,
+                                  tenantId,
+                                  objectiveId,
+                                  draft.id,
+                                  draft.version,
+                                  task.key,
+                                )}
+                                submit="Save task"
+                                pending="Saving…"
+                                fields={[
+                                  {
+                                    kind: 'text',
+                                    name: 'title',
+                                    label: 'Title',
+                                    required: true,
+                                    maxLength: 300,
+                                    defaultValue: task.title,
+                                  },
+                                  {
+                                    kind: 'textarea',
+                                    name: 'description',
+                                    label: 'Description',
+                                    maxLength: 10000,
+                                    defaultValue: task.description,
+                                  },
+                                  {
+                                    kind: 'textarea',
+                                    name: 'acceptanceCriteria',
+                                    label: 'Acceptance criteria',
+                                    help: 'One per line.',
+                                    defaultValue: task.acceptanceCriteria.join('\n'),
+                                  },
+                                  ...(draft.tasks.length > 1
+                                    ? [
+                                        {
+                                          kind: 'checkboxes' as const,
+                                          name: 'dependsOn',
+                                          label: 'Depends on',
+                                          options: draft.tasks
+                                            .filter((o) => o.key !== task.key)
+                                            .map((o) => ({ value: o.key, label: o.title })),
+                                          defaultValues: task.dependsOn,
+                                        },
+                                      ]
+                                    : []),
+                                  {
+                                    kind: 'checkbox',
+                                    name: 'selected',
+                                    label: 'Include in the plan',
+                                    defaultChecked: task.selected,
+                                  },
+                                ]}
+                              />
+                            </FormOverlay>
+                          </div>
+                        </TableCell>
+                      )}
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          )}
+
+          {editable && !staleObjective && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3">
+              <p className="m-0 text-muted-foreground">
+                {included.length} of {draft.tasks.length} tasks included.
+              </p>
+              {included.length > 0 ? (
+                <ActionForm
+                  id="apply-plan"
+                  action={applyPlanAction.bind(
+                    null,
+                    tenantId,
+                    objectiveId,
+                    draft.id,
+                    draft.version,
+                  )}
+                  idempotencyKey={randomUUID()}
+                  fields={[]}
+                  submit="Apply plan"
+                  pending="Creating tasks…"
+                  confirm={{
+                    title: `Create ${included.length} proposed ${included.length === 1 ? 'task' : 'tasks'}?`,
+                    description: `They are created in ${draft.projectName} as proposed tasks, with the dependencies shown. This cannot be undone here; unwanted tasks can be cancelled afterwards.`,
+                    action: 'Create tasks',
+                  }}
+                />
+              ) : (
+                <p className="m-0">Include at least one task to apply the plan.</p>
+              )}
+            </div>
+          )}
+        </>
+      )}
+
+      {list.items.length > 1 && (
+        <div className="border-t px-4 py-3">
+          <h3 className="m-0 mb-1.5 text-sm font-semibold">All drafts</h3>
+          <ul className="m-0 grid list-none gap-1 p-0">
+            {list.items.map((d) => (
+              <li key={d.id} className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                {d.id === draft?.id ? (
+                  <span aria-current="true" className="font-semibold">
+                    {d.projectName}, {when(d.createdAt)}
+                  </span>
+                ) : (
+                  <Link href={`${self}?draft=${d.id}`}>
+                    {d.projectName}, {when(d.createdAt)}
+                  </Link>
+                )}
+                <DraftBadge status={d.status} />
+                <span className="text-muted-foreground">
+                  {d.plannerName} · {d.taskCount} {d.taskCount === 1 ? 'task' : 'tasks'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Section>
+  );
+}

@@ -1,0 +1,582 @@
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable } from '@nestjs/common';
+import type { Kysely, Selectable, Transaction } from 'kysely';
+import type { z } from 'zod';
+import type { Logger } from 'pino';
+import { WorkflowExecutionAlreadyStartedError, type Client } from '@temporalio/client';
+import {
+  planCycle,
+  type PlanDraft,
+  type PlanDraftCreate,
+  type PlanDraftSummary,
+  type PlanDraftUpdate,
+} from '@aicos/contracts';
+import { DomainError } from '@aicos/domain';
+import { signEnvelope } from '@aicos/agent-runtime';
+import {
+  isCheckViolation,
+  withTenantTx,
+  type DB as Schema,
+  type PlanDraftTasksTable,
+  type PlanDraftsTable,
+  type TenantScope,
+} from '@aicos/database';
+import { DB, ENV, LOGGER, TEMPORAL } from '../tokens.js';
+import type { Env } from '../config/env.js';
+import { recordChange } from '../audit/record.js';
+import { cycle } from '../common/members.js';
+import { DEFAULT_POLICY } from '../runtime/runtime.service.js';
+
+type Trx = Transaction<Schema>;
+type In<T extends z.ZodType> = z.infer<T>;
+export interface Ctx {
+  scope: TenantScope;
+  correlationId: string;
+}
+type DraftRow = Selectable<PlanDraftsTable>;
+type TaskRow = Selectable<PlanDraftTasksTable>;
+
+const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
+const iso = (d: Date) => d.toISOString();
+const isoOrNull = (d: Date | null) => (d ? d.toISOString() : null);
+
+function base(d: DraftRow) {
+  return {
+    id: d.id,
+    companyId: d.company_id,
+    objectiveId: d.objective_id,
+    objectiveVersion: d.objective_version,
+    projectId: d.project_id,
+    projectName: d.project_name,
+    agentId: d.agent_id,
+    agentVersion: d.agent_version,
+    plannerName: d.planner_name,
+    status: d.status,
+    planningRunId: d.planning_run_id,
+    modelRoutes: d.model_routes,
+    modelRoute: d.model_route,
+    limits: {
+      maxTotalTokens: Number(d.limits.maxTotalTokens),
+      maxCostMicros: Number(d.limits.maxCostMicros),
+      maxDurationSeconds: Number(d.limits.maxDurationSeconds),
+    },
+    usage: {
+      promptTokens: Number(d.usage.promptTokens ?? 0),
+      completionTokens: Number(d.usage.completionTokens ?? 0),
+      costMicros: Number(d.usage.costMicros ?? 0),
+    },
+    failureReason: d.failure_reason,
+    createdBy: d.created_by,
+    version: d.version,
+    createdAt: iso(d.created_at),
+    updatedAt: iso(d.updated_at),
+    generatedAt: isoOrNull(d.generated_at),
+    appliedAt: isoOrNull(d.applied_at),
+    appliedBy: d.applied_by,
+  };
+}
+const toTask = (t: TaskRow) => ({
+  key: t.key,
+  position: t.position,
+  title: t.title,
+  description: t.description,
+  acceptanceCriteria: t.acceptance_criteria,
+  dependsOn: t.depends_on,
+  selected: t.selected,
+  createdTaskId: t.created_task_id,
+});
+
+/**
+ * Task plan drafts (ADR-0059): a planner agent proposes tasks for a project linked to an
+ * objective; people edit and select them; apply creates the selected ones as proposed tasks
+ * with their dependencies in one transaction.
+ */
+@Injectable()
+export class PlanningService {
+  constructor(
+    @Inject(DB) private readonly db: Kysely<Schema>,
+    @Inject(ENV) private readonly env: Env,
+    @Inject(LOGGER) private readonly log: Logger,
+    @Inject(TEMPORAL) private readonly temporal: Client,
+  ) {}
+
+  private audit(
+    trx: Trx,
+    ctx: Ctx,
+    action: string,
+    type: string,
+    id: string,
+    metadata: Record<string, unknown>,
+    event: string,
+    payload: Record<string, unknown>,
+  ) {
+    return recordChange(trx, {
+      tenantId: ctx.scope.tenantId,
+      actorId: ctx.scope.userId,
+      correlationId: ctx.correlationId,
+      action,
+      resourceType: type,
+      resourceId: id,
+      metadata,
+      event: { type: event, version: 1, payload },
+    });
+  }
+
+  private async draft(trx: Trx, id: string, lock = false): Promise<DraftRow> {
+    let q = trx.selectFrom('plan_drafts').selectAll().where('id', '=', id);
+    if (lock) q = q.forUpdate();
+    const d = await q.executeTakeFirst();
+    if (!d) throw notFound();
+    return d;
+  }
+
+  private async tasks(trx: Trx, draftId: string) {
+    return trx
+      .selectFrom('plan_draft_tasks')
+      .selectAll()
+      .where('draft_id', '=', draftId)
+      .orderBy('position')
+      .execute();
+  }
+
+  private async full(trx: Trx, id: string): Promise<In<typeof PlanDraft>> {
+    const d = await this.draft(trx, id);
+    return { ...base(d), tasks: (await this.tasks(trx, id)).map(toTask) };
+  }
+
+  // ------------------------------------------------------------------ create
+  /**
+   * Records the draft with its snapshot (objective version, project, planner, routes and budget
+   * of the execution policy). The planning run is handed to the worker after commit (dispatch).
+   * The planner never gets tools; a private-pool planner is refused (planning runs on the
+   * platform worker only).
+   */
+  async createDraft(
+    trx: Trx,
+    ctx: Ctx,
+    objectiveId: string,
+    input: In<typeof PlanDraftCreate>,
+  ): Promise<In<typeof PlanDraft>> {
+    const o = await trx
+      .selectFrom('objectives')
+      .selectAll()
+      .where('id', '=', objectiveId)
+      .executeTakeFirst();
+    if (!o) throw notFound();
+    const project = await trx
+      .selectFrom('projects')
+      .select(['id', 'name', 'objective_id'])
+      .where('id', '=', input.projectId)
+      .where('company_id', '=', o.company_id)
+      .executeTakeFirst();
+    if (!project || project.objective_id !== objectiveId)
+      throw new DomainError(
+        'not_found',
+        'The project was not found among the projects linked to this objective.',
+      );
+    const agent = await trx
+      .selectFrom('agents')
+      .selectAll()
+      .where('id', '=', input.agentId)
+      .where('company_id', '=', o.company_id)
+      .executeTakeFirst();
+    if (!agent) throw new DomainError('not_found', 'The agent was not found in this company.');
+    if (agent.status !== 'active')
+      throw new DomainError('conflict', `${agent.name} is ${agent.status} and cannot plan.`);
+    if (agent.worker_pool_id)
+      throw new DomainError(
+        'conflict',
+        `${agent.name} runs on a private worker pool; planning runs only on the platform worker.`,
+      );
+    const p = await trx
+      .selectFrom('execution_policies')
+      .selectAll()
+      .where('company_id', '=', o.company_id)
+      .executeTakeFirst();
+    const policy = p
+      ? {
+          allowedModelRoutes: p.allowed_model_routes,
+          routing: p.routing,
+          maxTotalTokens: p.max_total_tokens,
+          maxCostMicros: Number(p.max_cost_micros),
+          maxDurationSeconds: p.max_duration_seconds,
+        }
+      : DEFAULT_POLICY;
+    const allowed = agent.model_routes.filter((r) => policy.allowedModelRoutes.includes(r));
+    if (
+      allowed.length === 0 ||
+      (policy.routing === 'ordered' && allowed[0] !== agent.model_routes[0])
+    )
+      throw new DomainError(
+        'conflict',
+        `${agent.name}'s model ${policy.routing === 'ordered' ? `route ${agent.model_routes[0] ?? ''} is` : 'routes are'} not allowed by the company execution policy.`,
+      );
+    const row = await trx
+      .insertInto('plan_drafts')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: o.company_id,
+        objective_id: objectiveId,
+        objective_version: o.version,
+        objective_title: o.title,
+        objective_description: o.description,
+        project_id: project.id,
+        project_name: project.name,
+        agent_id: agent.id,
+        agent_version: agent.version,
+        planner_name: agent.name,
+        planner_instructions: agent.instructions,
+        model_routes: allowed,
+        limits: JSON.stringify({
+          maxTotalTokens: policy.maxTotalTokens,
+          maxCostMicros: policy.maxCostMicros,
+          maxDurationSeconds: policy.maxDurationSeconds,
+        }),
+        planning_run_id: randomUUID(),
+        created_by: ctx.scope.userId,
+        updated_by: ctx.scope.userId,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    await this.audit(
+      trx,
+      ctx,
+      'plan_draft.created',
+      'plan_draft',
+      row.id,
+      {
+        objectiveId,
+        objectiveVersion: o.version,
+        projectId: project.id,
+        agentId: agent.id,
+        modelRoutes: allowed,
+        planningRunId: row.planning_run_id,
+      },
+      'PlanDraftCreated',
+      { draftId: row.id, objectiveId, projectId: project.id },
+    );
+    return { ...base(row), tasks: [] };
+  }
+
+  /**
+   * After commit: draft → generating, then start the planning workflow. A failed hand-off is
+   * recorded on the draft (failed, with the reason), never hidden. A replayed create finds the
+   * draft already past `draft` and does nothing.
+   */
+  async dispatch(scope: TenantScope, draftId: string): Promise<void> {
+    const d = await withTenantTx(this.db, scope, async (trx) => {
+      const cur = await this.draft(trx, draftId, true);
+      if (cur.status !== 'draft') return null;
+      await trx
+        .updateTable('plan_drafts')
+        .set({ status: 'generating', updated_by: scope.userId })
+        .where('id', '=', draftId)
+        .execute();
+      return cur;
+    });
+    if (!d) return;
+    const token = signEnvelope(
+      {
+        runId: d.planning_run_id,
+        tenantId: scope.tenantId,
+        exp: Math.floor(Date.now() / 1000) + d.limits.maxDurationSeconds + 3600,
+      },
+      this.env.WORKER_ENVELOPE_KEY,
+    );
+    try {
+      await this.temporal.workflow.start('planDraft', {
+        taskQueue: this.env.TEMPORAL_TASK_QUEUE,
+        workflowId: `plan-draft-${d.planning_run_id}`,
+        args: [token, d.limits.maxDurationSeconds],
+        workflowExecutionTimeout: `${d.limits.maxDurationSeconds + 600} seconds`,
+      });
+    } catch (e) {
+      if (e instanceof WorkflowExecutionAlreadyStartedError) return;
+      this.log.error({ err: e, draftId }, 'planning workflow dispatch failed');
+      await withTenantTx(this.db, scope, (trx) =>
+        trx
+          .updateTable('plan_drafts')
+          .set({
+            status: 'failed',
+            failure_reason:
+              'The planning run could not be handed to the execution service. Nothing was generated; draft a new plan when it is available.',
+            updated_by: scope.userId,
+          })
+          .where('id', '=', draftId)
+          .where('status', '=', 'generating')
+          .execute(),
+      );
+    }
+  }
+
+  // ------------------------------------------------------------------ read
+  async getDraft(scope: TenantScope, id: string) {
+    return withTenantTx(this.db, scope, (trx) => this.full(trx, id));
+  }
+
+  // ponytail: drafts per objective are few; newest 50, unpaginated.
+  async listDrafts(scope: TenantScope, objectiveId: string) {
+    return withTenantTx(this.db, scope, async (trx) => {
+      if (
+        !(await trx
+          .selectFrom('objectives')
+          .select('id')
+          .where('id', '=', objectiveId)
+          .executeTakeFirst())
+      )
+        throw notFound();
+      const rows = await trx
+        .selectFrom('plan_drafts as d')
+        .selectAll('d')
+        .select((eb) =>
+          eb
+            .selectFrom('plan_draft_tasks as t')
+            .whereRef('t.draft_id', '=', 'd.id')
+            .select((e) => e.fn.countAll<string>().as('n'))
+            .as('task_count'),
+        )
+        .where('d.objective_id', '=', objectiveId)
+        .orderBy('d.created_at', 'desc')
+        .orderBy('d.id', 'desc')
+        .limit(50)
+        .execute();
+      const items: In<typeof PlanDraftSummary>[] = rows.map((r) => ({
+        ...base(r),
+        taskCount: Number(r.task_count ?? 0),
+      }));
+      return { items };
+    });
+  }
+
+  // ------------------------------------------------------------------ edit
+  private stale(d: DraftRow, expected: number) {
+    if (d.version !== expected)
+      throw new DomainError(
+        'precondition_failed',
+        'The plan draft changed since you loaded it. Reload and retry.',
+        { etag: `"${d.version}"` },
+      );
+  }
+
+  async updateDraft(ctx: Ctx, id: string, expected: number, input: In<typeof PlanDraftUpdate>) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const d = await this.draft(trx, id, true);
+      this.stale(d, expected);
+      if (d.status !== 'ready')
+        throw new DomainError(
+          'conflict',
+          `Only a ready plan draft can be edited; this one is ${d.status}.`,
+        );
+      const current = await this.tasks(trx, id);
+      const byKey = new Map(current.map((t) => [t.key, t]));
+      for (const e of input.tasks)
+        if (!byKey.has(e.key))
+          throw new DomainError('validation_failed', `The draft has no task ${e.key}.`, {
+            errors: [{ path: 'tasks', message: `unknown key ${e.key}` }],
+          });
+      // The graph after the edits: dependencies name tasks of this draft, without cycles.
+      const next = current.map((t) => {
+        const e = input.tasks.find((x) => x.key === t.key);
+        return { key: t.key, dependsOn: e?.dependsOn ?? t.depends_on };
+      });
+      for (const t of next)
+        for (const k of t.dependsOn)
+          if (!byKey.has(k) || k === t.key)
+            throw new DomainError(
+              'validation_failed',
+              `Task ${t.key} cannot depend on ${k}: ${k === t.key ? 'itself' : 'no such task in this draft'}.`,
+              { errors: [{ path: 'tasks', message: `invalid dependency ${t.key} → ${k}` }] },
+            );
+      const loop = planCycle(next);
+      if (loop)
+        throw new DomainError(
+          'conflict',
+          `These dependencies would form a cycle (${loop.join(' → ')}).`,
+        );
+      for (const e of input.tasks) {
+        const set: Partial<{
+          title: string;
+          description: string;
+          acceptance_criteria: string;
+          depends_on: string[];
+          selected: boolean;
+        }> = {};
+        if (e.title !== undefined) set.title = e.title;
+        if (e.description !== undefined) set.description = e.description;
+        if (e.acceptanceCriteria !== undefined)
+          set.acceptance_criteria = JSON.stringify(e.acceptanceCriteria);
+        if (e.dependsOn !== undefined) set.depends_on = [...new Set(e.dependsOn)];
+        if (e.selected !== undefined) set.selected = e.selected;
+        await trx
+          .updateTable('plan_draft_tasks')
+          .set(set)
+          .where('draft_id', '=', id)
+          .where('key', '=', e.key)
+          .execute();
+      }
+      await trx
+        .updateTable('plan_drafts')
+        .set({ updated_by: ctx.scope.userId })
+        .where('id', '=', id)
+        .execute();
+      await this.audit(
+        trx,
+        ctx,
+        'plan_draft.updated',
+        'plan_draft',
+        id,
+        {
+          keys: input.tasks.map((t) => t.key),
+          fromVersion: expected,
+        },
+        'PlanDraftUpdated',
+        { draftId: id, objectiveId: d.objective_id },
+      );
+      return this.full(trx, id);
+    });
+  }
+
+  // ------------------------------------------------------------------ apply
+  /**
+   * Creates the selected draft tasks as `proposed` tasks (source plan_draft) and their
+   * dependencies, all or nothing. Idempotent: applying an applied draft returns it unchanged.
+   * Refuses a stale draft (412), a changed objective, an unlinked project, an empty selection,
+   * a selected task that depends on an unselected one, and cycles (409).
+   */
+  async applyDraft(trx: Trx, ctx: Ctx, id: string, expected: number) {
+    const d = await this.draft(trx, id, true);
+    if (d.status === 'applied') return this.full(trx, id);
+    this.stale(d, expected);
+    if (d.status !== 'ready')
+      throw new DomainError(
+        'conflict',
+        `Only a ready plan draft can be applied; this one is ${d.status}.`,
+      );
+    const o = await trx
+      .selectFrom('objectives')
+      .select(['version'])
+      .where('id', '=', d.objective_id)
+      .executeTakeFirstOrThrow();
+    if (o.version !== d.objective_version)
+      throw new DomainError(
+        'conflict',
+        `The objective changed since this plan was drafted (version ${d.objective_version}, now ${o.version}). Draft a new plan from the current objective.`,
+        { objectiveVersion: o.version, draftObjectiveVersion: d.objective_version },
+      );
+    const project = await trx
+      .selectFrom('projects')
+      .select(['objective_id'])
+      .where('id', '=', d.project_id)
+      .executeTakeFirstOrThrow();
+    if (project.objective_id !== d.objective_id)
+      throw new DomainError(
+        'conflict',
+        `${d.project_name} is no longer linked to this objective; its plan cannot be applied.`,
+      );
+    const all = await this.tasks(trx, id);
+    const chosen = all.filter((t) => t.selected);
+    if (chosen.length === 0)
+      throw new DomainError('conflict', 'Select at least one task to apply.');
+    const selectedKeys = new Set(chosen.map((t) => t.key));
+    for (const t of chosen)
+      for (const k of t.depends_on)
+        if (!selectedKeys.has(k))
+          throw new DomainError(
+            'conflict',
+            `"${t.title}" depends on ${k}, which is not selected. Select it too or remove the dependency.`,
+          );
+    const loop = planCycle(chosen.map((t) => ({ key: t.key, dependsOn: t.depends_on })));
+    if (loop) throw cycle(`planned tasks (${loop.join(' → ')})`);
+
+    const created = new Map<string, string>();
+    for (const t of chosen) {
+      const row = await trx
+        .insertInto('tasks')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: d.company_id,
+          project_id: d.project_id,
+          title: t.title,
+          description: t.description,
+          acceptance_criteria: JSON.stringify(t.acceptance_criteria),
+          assignee_agent_id: null,
+          source: 'plan_draft',
+          source_ref: d.id,
+          created_by: ctx.scope.userId,
+        })
+        .returning(['id', 'title'])
+        .executeTakeFirstOrThrow();
+      created.set(t.key, row.id);
+      await this.audit(
+        trx,
+        ctx,
+        'task.created',
+        'task',
+        row.id,
+        { projectId: d.project_id, title: row.title, source: 'plan_draft', sourceRef: d.id },
+        'TaskCreated',
+        { taskId: row.id, projectId: d.project_id },
+      );
+    }
+    for (const t of chosen)
+      for (const k of t.depends_on) {
+        const taskId = created.get(t.key);
+        const dependsOnTaskId = created.get(k);
+        // Every key was checked to be selected above, so both were created.
+        if (!taskId || !dependsOnTaskId) throw new Error('planned dependency without a task');
+        try {
+          await trx
+            .insertInto('task_dependencies')
+            .values({
+              tenant_id: ctx.scope.tenantId,
+              company_id: d.company_id,
+              task_id: taskId,
+              depends_on_task_id: dependsOnTaskId,
+              reason: `Planned together in plan draft ${d.id}.`,
+            })
+            .execute();
+        } catch (e) {
+          if (isCheckViolation(e)) throw cycle('task dependencies');
+          throw e;
+        }
+        await this.audit(
+          trx,
+          ctx,
+          'task.dependency_added',
+          'task',
+          taskId,
+          { dependsOnTaskId, reason: 'plan draft', draftId: d.id },
+          'TaskDependencyAdded',
+          { taskId, dependsOnTaskId },
+        );
+      }
+    for (const [key, taskId] of created)
+      await trx
+        .updateTable('plan_draft_tasks')
+        .set({ created_task_id: taskId })
+        .where('draft_id', '=', id)
+        .where('key', '=', key)
+        .execute();
+    await trx
+      .updateTable('plan_drafts')
+      .set({
+        status: 'applied',
+        applied_at: new Date(),
+        applied_by: ctx.scope.userId,
+        updated_by: ctx.scope.userId,
+      })
+      .where('id', '=', id)
+      .execute();
+    await this.audit(
+      trx,
+      ctx,
+      'plan_draft.applied',
+      'plan_draft',
+      id,
+      { objectiveId: d.objective_id, projectId: d.project_id, taskIds: [...created.values()] },
+      'PlanDraftApplied',
+      { draftId: id, objectiveId: d.objective_id, taskIds: [...created.values()] },
+    );
+    return this.full(trx, id);
+  }
+}

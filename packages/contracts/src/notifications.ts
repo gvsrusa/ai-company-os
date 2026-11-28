@@ -1,0 +1,104 @@
+import { z } from 'zod';
+import { Timestamp, Uuid } from './common.js';
+import { WorkQueueKind } from './operations.js';
+
+/**
+ * Browser push for actionable work (ADR-0058). A person opts one browser in, per tenant, for some
+ * of the work-queue kinds. The lock-screen text is generic and the click target is an app path.
+ */
+
+const B64URL = /^[A-Za-z0-9_-]+={0,2}$/;
+
+/** base64url (padding optional) that decodes to exactly `bytes` bytes. Browser-safe. */
+function b64urlBytes(bytes: number, firstChar?: string) {
+  const chars = Math.ceil((bytes * 4) / 3);
+  return z
+    .string()
+    .max(100)
+    .regex(B64URL, 'must be base64url')
+    .refine((v) => {
+      const bare = v.replace(/=+$/, '');
+      return bare.length === chars && (firstChar === undefined || bare.startsWith(firstChar));
+    }, `must encode ${bytes} bytes`);
+}
+
+/** A push service endpoint: https, no credentials or fragment, bounded length. */
+export const PushEndpoint = z
+  .string()
+  .min(12)
+  .max(1024)
+  .refine((v) => {
+    try {
+      const u = new URL(v);
+      return u.protocol === 'https:' && !u.username && !u.password && !u.hash && !!u.hostname;
+    } catch {
+      return false;
+    }
+  }, 'must be an https URL without credentials or fragment')
+  .meta({ example: 'https://fcm.googleapis.com/fcm/send/…' });
+
+export const PushSubscriptionCreate = z
+  .object({
+    endpoint: PushEndpoint,
+    keys: z
+      .object({
+        /** The browser's P-256 public key, uncompressed point (65 bytes, so it starts 0x04 → 'B'). */
+        p256dh: b64urlBytes(65, 'B'),
+        /** The subscription's authentication secret (16 bytes). */
+        auth: b64urlBytes(16),
+      })
+      .strict(),
+    kinds: z
+      .array(WorkQueueKind)
+      .min(1)
+      .max(4)
+      .refine((k) => new Set(k).size === k.length, 'kinds must not repeat'),
+  })
+  .strict()
+  .meta({ id: 'PushSubscriptionCreate' });
+
+/** A subscription as its owner sees it; the keys are never returned. */
+export const PushSubscription = z
+  .object({
+    id: Uuid,
+    tenantId: Uuid,
+    endpoint: z.string(),
+    kinds: z.array(WorkQueueKind),
+    createdAt: Timestamp,
+    updatedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'PushSubscription' });
+
+export const PushSubscriptionList = z
+  .object({
+    /** False when the deployment has no VAPID keys configured: push is off. */
+    available: z.boolean(),
+    /** The VAPID application server key (base64url) to subscribe with; null when unavailable. */
+    publicKey: z.string().nullable(),
+    items: z.array(PushSubscription),
+  })
+  .strict()
+  .meta({ id: 'PushSubscriptionList' });
+
+/**
+ * A same-origin app path a notification may open: `/t/<tenant uuid>` followed by plain path
+ * segments, optionally `?tab=<name>`. No scheme, host, `//`, backslash, dot segments, other
+ * query or fragment.
+ */
+const APP_PATH =
+  /^\/t\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/[A-Za-z0-9_-]+)*(\?tab=[a-z_]{1,30})?$/;
+export function isSafeAppPath(v: unknown): v is string {
+  return typeof v === 'string' && v.length <= 300 && APP_PATH.test(v);
+}
+
+/** What the service worker receives (encrypted end to end to the browser). */
+export const PushPayload = z
+  .object({
+    title: z.string().min(1).max(80),
+    body: z.string().min(1).max(160),
+    url: z.string().refine(isSafeAppPath, 'must be a same-origin app path'),
+    tag: z.string().min(1).max(100),
+  })
+  .strict()
+  .meta({ id: 'PushPayload' });

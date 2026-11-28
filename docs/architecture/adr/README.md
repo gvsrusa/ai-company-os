@@ -47,6 +47,10 @@
 | [0050](0050-sole-approver.md)                                            | Opt-in sole approver while nobody else holds the approver role; marked on the decision and audit                       | Accepted (amends 0033 §4)                    |
 | [0051](0051-work-queue-and-spend-targets.md)                             | One work queue across companies; advisory monthly spend targets per project (UTC months)                               | Accepted                                     |
 | [0052](0052-tenant-record-search.md)                                     | Tenant record search for the palette: RLS + page read actions, exact id, ranked matches, per-kind caps                 | Accepted                                     |
+| [0056](0056-review-feedback-and-run-intents.md)                         | Rework feedback snapshotted onto the next run as untrusted data; one-shot run intents re-checked at dependency close   | Accepted                                     |
+| [0058](0058-browser-push-for-actionable-work.md)                        | Browser push for work-queue items: relay plans per episode, API sender re-checks the queue; generic text; RFC 8291/8292 | Accepted                                     |
+| [0059](0059-plan-drafts-from-objectives.md)                             | Task plan drafts from an objective: tool-less metered planning run bound to its draft; strict parse; atomic apply    | Accepted                                     |
+| [0060](0060-pull-request-impact-checks-and-release-compare.md) | Pull request impact checks against registered consumers; release candidate compare with exact PR matching | Accepted |
 
 Numbers 0007–0012 and 0015 (adapters, object store, graph, product communication, sandboxes,
 Paperclip spike, capability requests) are proposals recorded only in SAD §21. No separate file

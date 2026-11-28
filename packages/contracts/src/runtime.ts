@@ -193,6 +193,7 @@ export const TaskSource = z.enum([
   'incident',
   'tracker',
   'blueprint',
+  'plan_draft',
 ]);
 export const Task = z
   .object({
@@ -218,10 +219,31 @@ export const Task = z
   .strict()
   .meta({ id: 'Task' });
 export const TaskPage = pageOf(Task).meta({ id: 'TaskPage' });
+/**
+ * A person's transition. On rework (in_review → ready) the reviewer may name the run being
+ * rejected (a run of this task) and cite up to 20 evidence records of the task, its runs or its
+ * pull requests (ADR-0056). Both are refused on any other transition.
+ */
 export const TaskTransitionRequest = z
-  .object({ to: TaskState, reason: z.string().trim().min(1).max(2000) })
+  .object({
+    to: TaskState,
+    reason: z.string().trim().min(1).max(2000),
+    reviewedRunId: Uuid.optional(),
+    evidenceIds: z.array(Uuid).max(20).optional(),
+  })
   .strict()
   .meta({ id: 'TaskTransitionRequest' });
+/** Evidence a rework cites: a snapshot of the evidence record as the reviewer saw it. */
+export const CitedEvidence = z
+  .object({
+    evidenceId: Uuid,
+    evidenceType: z.string(),
+    origin: z.string(),
+    artifactUri: z.string().nullable(),
+    summary: z.record(z.string(), z.unknown()),
+  })
+  .strict()
+  .meta({ id: 'CitedEvidence' });
 export const TaskTransition = z
   .object({
     id: Uuid,
@@ -231,10 +253,34 @@ export const TaskTransition = z
     actorId: Uuid,
     reason: z.string(),
     runId: Uuid.nullable(),
+    /** Rework only: the run this review rejected. */
+    reviewedRunId: Uuid.nullable(),
+    /** Rework only: evidence the reviewer cited. */
+    citedEvidence: z.array(CitedEvidence),
     createdAt: Timestamp,
   })
   .strict()
   .meta({ id: 'TaskTransition' });
+/** Reviewer feedback from a rework transition (ADR-0056). Untrusted text: show it, never run it. */
+export const ReviewFeedback = z
+  .object({
+    transitionId: Uuid,
+    reason: z.string(),
+    reviewedRunId: Uuid.nullable(),
+    reviewerId: Uuid,
+    createdAt: Timestamp,
+    evidence: z.array(CitedEvidence),
+  })
+  .strict()
+  .meta({ id: 'ReviewFeedback' });
+/**
+ * The feedback around one run: what it was given to fix (the rework it snapshotted when it was
+ * queued) and the rework that rejected it, if any.
+ */
+export const RunReviewFeedback = z
+  .object({ given: ReviewFeedback.nullable(), rejectedWith: ReviewFeedback.nullable() })
+  .strict()
+  .meta({ id: 'RunReviewFeedback' });
 
 export const RunUsage = z
   .object({
@@ -300,6 +346,8 @@ export const AgentRun = z
     /** X-Request-Id of the request that queued the run (NFR-011); null on earlier runs. */
     correlationId: Uuid.nullable(),
     cancelRequestedAt: Timestamp.nullable(),
+    /** The rework transition whose feedback this run was given (ADR-0056); null = none. */
+    feedbackTransitionId: Uuid.nullable(),
     createdAt: Timestamp,
     startedAt: Timestamp.nullable(),
     endedAt: Timestamp.nullable(),
@@ -344,9 +392,50 @@ export const TaskOutcome = z
   })
   .strict()
   .meta({ id: 'TaskOutcome' });
+/** Longest a run intent may wait for dependencies (ADR-0056). */
+export const RUN_INTENT_MAX_DAYS = 7;
+export const RUN_INTENT_FAILURES = [
+  'expired',
+  'task_changed',
+  'author_not_allowed',
+  'not_ready',
+] as const;
+/**
+ * A person's advance authorization for one employee to start one run on a task once its
+ * dependencies clear (ADR-0056). The If-Match task version is part of the authorization.
+ */
+export const RunIntentPut = z
+  .object({ agentId: Uuid, expiresAt: Timestamp })
+  .strict()
+  .meta({ id: 'RunIntentPut' });
+export const RunIntent = z
+  .object({
+    id: Uuid,
+    taskId: Uuid,
+    agentId: Uuid,
+    agentName: z.string(),
+    taskVersion: z.number().int(),
+    expiresAt: Timestamp,
+    /** `active` past its expiry is shown as `expired`; it can no longer be consumed. */
+    status: z.enum(['active', 'expired', 'consumed', 'cancelled', 'failed']),
+    createdBy: Uuid,
+    createdAt: Timestamp,
+    consumedAt: Timestamp.nullable(),
+    runId: Uuid.nullable(),
+    cancelledAt: Timestamp.nullable(),
+    cancelledBy: Uuid.nullable(),
+    failedAt: Timestamp.nullable(),
+    failureCode: z.enum(RUN_INTENT_FAILURES).nullable(),
+    failureReason: z.string().nullable(),
+  })
+  .strict()
+  .meta({ id: 'RunIntent' });
+
 export const TaskDetail = z
   .object({
     task: Task,
+    /** The task's latest run intent, whatever its state; null = never authorized. */
+    runIntent: RunIntent.nullable(),
     transitions: z.array(TaskTransition),
     runs: z.array(AgentRun),
     /** Tasks this one waits for. */
@@ -359,11 +448,24 @@ export const TaskDetail = z
   .meta({ id: 'TaskDetail' });
 /**
  * Transition result. After an acceptance, `unblockedDependents` lists the dependents whose
- * dependencies are now all accepted. They are not moved automatically; a person moves them.
+ * dependencies are now all accepted. They are not moved automatically; a person moves them, or
+ * the run intent a person gave in advance starts their run (`runIntents`).
  */
 export const TaskTransitionResult = Task.extend({
   unblockedDependents: z.array(
     z.object({ taskId: Uuid, title: z.string(), state: TaskState }).strict(),
+  ),
+  /** Dependents whose run intent this transition consumed or voided (ADR-0056). */
+  runIntents: z.array(
+    z
+      .object({
+        taskId: Uuid,
+        intentId: Uuid,
+        status: z.enum(['consumed', 'failed']),
+        runId: Uuid.nullable(),
+        failureReason: z.string().nullable(),
+      })
+      .strict(),
   ),
 })
   .strict()

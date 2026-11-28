@@ -18,9 +18,14 @@ import type {
   ModelEndpoint,
   ModelEndpointCreate,
   ModelEndpointUpdate,
+  CitedEvidence,
+  ReviewFeedback,
   RunEvent,
+  RunIntent,
+  RunIntentPut,
   RunPreview,
   RunReadinessReason,
+  RunReviewFeedback,
   Task,
   TaskCreate,
   TaskDetail,
@@ -29,6 +34,8 @@ import type {
   TaskTransitionResult,
   TaskUpdate,
 } from '@aicos/contracts';
+import { can } from '@aicos/authz';
+import { RUN_INTENT_MAX_DAYS } from '@aicos/contracts';
 import {
   canTransition,
   DEFAULT_ALLOWED_MODEL_ROUTES,
@@ -38,6 +45,7 @@ import {
   parseIntegrationToolId,
   POOL_OFFLINE_AFTER_SECONDS,
   TERMINAL_TASK_STATES,
+  type PrincipalRole,
   type Role,
   type TaskState,
 } from '@aicos/domain';
@@ -61,6 +69,7 @@ import {
   type DB as Schema,
   type ModelEndpointsTable,
   type RunAuthzCtx,
+  type TaskRunIntentsTable,
   type TasksTable,
   type TenantScope,
 } from '@aicos/database';
@@ -226,10 +235,45 @@ const toRun = (r: RunRow): In<typeof AgentRun> => ({
   initiatedBy: r.initiated_by,
   correlationId: r.correlation_id,
   cancelRequestedAt: isoOrNull(r.cancel_requested_at),
+  feedbackTransitionId: r.feedback_transition_id,
   createdAt: iso(r.created_at),
   startedAt: isoOrNull(r.started_at),
   endedAt: isoOrNull(r.ended_at),
 });
+
+/** Task states a consumed run intent may move to ready (then running) once dependencies clear. */
+const INTENT_STARTABLE: readonly TaskState[] = ['proposed', 'blocked', 'failed', 'ready'];
+type IntentRow = Selectable<TaskRunIntentsTable> & { agent_name: string };
+const toIntent = (r: IntentRow, now = new Date()): In<typeof RunIntent> => ({
+  id: r.id,
+  taskId: r.task_id,
+  agentId: r.agent_id,
+  agentName: r.agent_name,
+  taskVersion: r.task_version,
+  expiresAt: iso(r.expires_at),
+  status: r.state === 'active' && r.expires_at <= now ? 'expired' : r.state,
+  createdBy: r.created_by,
+  createdAt: iso(r.created_at),
+  consumedAt: isoOrNull(r.consumed_at),
+  runId: r.run_id,
+  cancelledAt: isoOrNull(r.cancelled_at),
+  cancelledBy: r.cancelled_by,
+  failedAt: isoOrNull(r.failed_at),
+  failureCode: r.failure_code,
+  failureReason: r.failure_reason,
+});
+type IntentOutcome = In<typeof TaskTransitionResult>['runIntents'][number];
+
+/** Evidence summaries are snapshotted for the next run; an oversized one is not copied. */
+function boundedSummary(summary: unknown): Record<string, unknown> {
+  const obj =
+    summary && typeof summary === 'object' && !Array.isArray(summary)
+      ? (summary as Record<string, unknown>)
+      : {};
+  return Buffer.byteLength(JSON.stringify(obj)) <= 6000
+    ? obj
+    : { omitted: 'summary too long to cite' };
+}
 
 const toEndpoint = (r: Selectable<ModelEndpointsTable>): In<typeof ModelEndpoint> => ({
   id: r.id,
@@ -773,6 +817,39 @@ export class RuntimeService {
       .select(['a.name as agent_name', 't.title as task_title']);
   }
 
+  /** Evidence cited by each of `transitionIds` (ADR-0056), in citation order. */
+  private async citations(trx: Trx, transitionIds: string[]) {
+    const out = new Map<string, In<typeof CitedEvidence>[]>();
+    if (transitionIds.length === 0) return out;
+    const rows = await trx
+      .selectFrom('task_transition_evidence')
+      .selectAll()
+      .where('transition_id', 'in', transitionIds)
+      .orderBy('created_at')
+      .orderBy('evidence_id')
+      .execute();
+    for (const e of rows)
+      out.set(e.transition_id, [
+        ...(out.get(e.transition_id) ?? []),
+        {
+          evidenceId: e.evidence_id,
+          evidenceType: e.evidence_type,
+          origin: e.origin,
+          artifactUri: e.artifact_uri,
+          summary: e.summary,
+        },
+      ]);
+    return out;
+  }
+
+  private intents(trx: Trx) {
+    return trx
+      .selectFrom('task_run_intents as i')
+      .innerJoin('agents as a', 'a.id', 'i.agent_id')
+      .selectAll('i')
+      .select('a.name as agent_name');
+  }
+
   async getTask(scope: TenantScope, id: string): Promise<In<typeof TaskDetail>> {
     return withTenantTx(this.db, scope, async (trx) => {
       const t = await trx.selectFrom('tasks').selectAll().where('id', '=', id).executeTakeFirst();
@@ -803,6 +880,10 @@ export class RuntimeService {
         .select((eb) => eb.fn.countAll<string>().as('n'))
         .where('subject_id', 'in', [id, ...runs.map((r) => r.id)])
         .executeTakeFirstOrThrow();
+      const cited = await this.citations(
+        trx,
+        transitions.filter((x) => x.from_state === 'in_review').map((x) => x.id),
+      );
       const history = transitions.map((x): In<typeof TaskTransition> => ({
         id: x.id,
         fromState: x.from_state,
@@ -811,10 +892,19 @@ export class RuntimeService {
         actorId: x.actor_id,
         reason: x.reason,
         runId: x.run_id,
+        reviewedRunId: x.reviewed_run_id,
+        citedEvidence: cited.get(x.id) ?? [],
         createdAt: iso(x.created_at),
       }));
+      const intent = await this.intents(trx)
+        .where('i.task_id', '=', id)
+        .orderBy('i.created_at', 'desc')
+        .orderBy('i.id', 'desc')
+        .limit(1)
+        .executeTakeFirst();
       return {
         task: toTask(t),
+        runIntent: intent ? toIntent(intent) : null,
         transitions: history,
         runs: (runs as RunRow[]).map(toRun),
         dependsOn,
@@ -1026,20 +1116,44 @@ export class RuntimeService {
       ON CONFLICT (tenant_id, company_id, run_id) DO NOTHING`.execute(trx);
   }
 
-  /** Human transitions only (accept, rework, retry, cancel...). Agents can never accept (WORK-005). */
+  /**
+   * Human transitions only (accept, rework, retry, cancel...). Agents can never accept (WORK-005).
+   * A rework may name the rejected run and cite evidence (ADR-0056). Closing a task (accepted or
+   * cancelled) consumes the run intents of dependents it was the last open dependency of; their
+   * runs are dispatched after commit.
+   */
   async transitionTask(
     ctx: Ctx,
     id: string,
     expected: number,
     to: TaskState,
     reason: string,
+    review: { reviewedRunId?: string | undefined; evidenceIds?: string[] | undefined } = {},
   ): Promise<In<typeof TaskTransitionResult>> {
-    return withTenantTx(this.db, ctx.scope, async (trx) => {
+    const { result, runs } = await withTenantTx(this.db, ctx.scope, async (trx) => {
       const t = await trx.selectFrom('tasks').selectAll().where('id', '=', id).executeTakeFirst();
       if (!t) throw notFound();
       if (t.version !== expected) throw stale('task', t.version);
       if (!canTransition(t.state, to, 'human'))
         throw new DomainError('conflict', `A person cannot move a task from ${t.state} to ${to}.`);
+      const rework = t.state === 'in_review' && to === 'ready';
+      const evidenceIds = [...new Set(review.evidenceIds ?? [])];
+      if (!rework && (review.reviewedRunId || evidenceIds.length))
+        throw new DomainError(
+          'validation_failed',
+          'Only a rework (in review → ready) can name a reviewed run or cite evidence.',
+          {
+            errors: [
+              ...(review.reviewedRunId
+                ? [{ path: 'reviewedRunId', message: 'only on rework' }]
+                : []),
+              ...(evidenceIds.length ? [{ path: 'evidenceIds', message: 'only on rework' }] : []),
+            ],
+          },
+        );
+      const evidence = rework
+        ? await this.reviewCitations(trx, id, review.reviewedRunId, evidenceIds)
+        : [];
       if (to === 'ready') await this.assertDependenciesAccepted(trx, id, to);
       if (to === 'accepted' && t.reviewer_user_id && t.reviewer_user_id !== ctx.scope.userId)
         throw new DomainError(
@@ -1058,7 +1172,7 @@ export class RuntimeService {
       if (!row) throw stale('task');
       if (t.state === 'in_review' && (to === 'accepted' || to === 'ready'))
         await this.recordReviewOutcome(trx, ctx, t.company_id, id, to === 'accepted');
-      await trx
+      const transition = await trx
         .insertInto('task_transitions')
         .values({
           tenant_id: ctx.scope.tenantId,
@@ -1070,9 +1184,29 @@ export class RuntimeService {
           actor_id: ctx.scope.userId,
           reason,
           run_id: null,
+          reviewed_run_id: rework ? (review.reviewedRunId ?? null) : null,
           correlation_id: ctx.correlationId,
         })
-        .execute();
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      if (evidence.length)
+        await trx
+          .insertInto('task_transition_evidence')
+          .values(
+            evidence.map((e) => ({
+              tenant_id: ctx.scope.tenantId,
+              company_id: t.company_id,
+              task_id: id,
+              transition_id: transition.id,
+              evidence_id: e.id,
+              evidence_type: e.evidence_type,
+              origin: e.origin.slice(0, 500),
+              artifact_uri: e.artifact_uri && e.artifact_uri.length <= 2000 ? e.artifact_uri : null,
+              summary: JSON.stringify(boundedSummary(e.summary)),
+              created_by: ctx.scope.userId,
+            })),
+          )
+          .execute();
       // KNW-005: accepted work with evidence becomes a summary. A failure is recorded and never
       // fails the acceptance.
       if (to === 'accepted') await this.ingest.taskAccepted(trx, ctx, row, reason);
@@ -1125,12 +1259,103 @@ export class RuntimeService {
           to,
           reason,
           unblockedDependents: unblockedDependents.map((x) => x.taskId),
+          ...(rework
+            ? {
+                transitionId: transition.id,
+                reviewedRunId: review.reviewedRunId ?? null,
+                evidenceIds: evidence.map((e) => e.id),
+              }
+            : {}),
         },
         'TaskTransitioned',
         { taskId: id, from: t.state, to },
       );
-      return { ...toTask(row), unblockedDependents };
+      const intents = NON_BLOCKING_STATES.includes(to)
+        ? await this.consumeRunIntents(trx, ctx, id)
+        : { outcomes: [], runs: [] };
+      return {
+        result: { ...toTask(row), unblockedDependents, runIntents: intents.outcomes },
+        runs: intents.runs,
+      };
     });
+    for (const run of runs) {
+      try {
+        await this.dispatch(ctx.scope, run);
+      } catch (e) {
+        // The run row already records dispatch_failed and the task is ready again; the
+        // transition itself committed and stands.
+        if (!(e instanceof DomainError)) throw e;
+        this.log.warn({ runId: run.id, code: e.code }, 'run intent dispatch failed');
+      }
+    }
+    return result;
+  }
+
+  /**
+   * ADR-0056: the run a rework rejects must be a run of this task, and cited evidence must be
+   * recorded for this task, one of its runs or one of its pull requests. Anything else is 404 on
+   * its field, as if it did not exist.
+   */
+  private async reviewCitations(
+    trx: Trx,
+    taskId: string,
+    reviewedRunId: string | undefined,
+    evidenceIds: string[],
+  ) {
+    if (reviewedRunId) {
+      const run = await trx
+        .selectFrom('agent_runs')
+        .select('id')
+        .where('id', '=', reviewedRunId)
+        .where('task_id', '=', taskId)
+        .executeTakeFirst();
+      if (!run)
+        throw new DomainError('not_found', 'The reviewed run is not a run of this task.', {
+          errors: [{ path: 'reviewedRunId', message: 'Not a run of this task.' }],
+        });
+    }
+    if (evidenceIds.length === 0) return [];
+    const found = await trx
+      .selectFrom('evidence_records as e')
+      .select(['e.id', 'e.evidence_type', 'e.origin', 'e.artifact_uri', 'e.summary'])
+      .where('e.id', 'in', evidenceIds)
+      .where((eb) =>
+        eb.or([
+          eb.and([eb('e.subject_type', '=', 'task'), eb('e.subject_id', '=', taskId)]),
+          eb.and([
+            eb('e.subject_type', '=', 'run'),
+            eb(
+              'e.subject_id',
+              'in',
+              eb.selectFrom('agent_runs').select('id').where('task_id', '=', taskId),
+            ),
+          ]),
+          eb.and([
+            eb('e.subject_type', '=', 'pull_request'),
+            eb(
+              'e.subject_id',
+              'in',
+              eb.selectFrom('pull_requests').select('id').where('task_id', '=', taskId),
+            ),
+          ]),
+        ]),
+      )
+      .execute();
+    if (found.length !== evidenceIds.length)
+      throw new DomainError(
+        'not_found',
+        'Cited evidence must be recorded for this task, its runs or its pull requests.',
+        {
+          errors: [
+            {
+              path: 'evidenceIds',
+              message: 'Not evidence of this task, its runs or its pull requests.',
+            },
+          ],
+        },
+      );
+    // Cited in the order the reviewer gave.
+    return evidenceIds.flatMap((x) => found.filter((e) => e.id === x));
   }
 
   // ------------------------------------------------------------------ runs
@@ -1422,7 +1647,14 @@ export class RuntimeService {
    * signed envelope. Tools = agent grants ∩ company policy ∩ implemented tools. The task row is
    * locked: a concurrent edit of its repository or brief waits for (and then sees) this run.
    */
-  async createRun(trx: Trx, ctx: Ctx, taskId: string, agentId: string) {
+  async createRun(
+    trx: Trx,
+    ctx: Ctx,
+    taskId: string,
+    agentId: string,
+    /** Set when a run intent starts the run: the person whose authority it runs on. */
+    intent?: { id: string; authorizedBy: string },
+  ) {
     const task = await trx
       .selectFrom('tasks')
       .selectAll()
@@ -1441,6 +1673,18 @@ export class RuntimeService {
     if (errors[0]) throw errors[0];
     const runId = randomUUID();
     const authz = await this.authzFor(trx, task, policy.version, tools);
+    const initiatedBy = intent?.authorizedBy ?? ctx.scope.userId;
+    // ADR-0056: the latest rework's feedback (note + cited evidence) goes to this run.
+    const feedback = await trx
+      .selectFrom('task_transitions')
+      .select('id')
+      .where('task_id', '=', taskId)
+      .where('from_state', '=', 'in_review')
+      .where('to_state', '=', 'ready')
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
     const [provider, ...rest] = (routes[0] ?? '').split(':');
     let run: Selectable<AgentRunsTable>;
     try {
@@ -1472,8 +1716,9 @@ export class RuntimeService {
           routing: policy.routing,
           authz_ctx: JSON.stringify(authz),
           worker_pool_id: agent.worker_pool_id,
-          initiated_by: ctx.scope.userId,
+          initiated_by: initiatedBy,
           correlation_id: ctx.correlationId,
+          feedback_transition_id: feedback?.id ?? null,
         })
         .returningAll()
         .executeTakeFirstOrThrow();
@@ -1492,8 +1737,10 @@ export class RuntimeService {
         seq: 0,
         type: 'RUN_QUEUED',
         payload: JSON.stringify({
-          initiatedBy: ctx.scope.userId,
+          initiatedBy,
           correlationId: ctx.correlationId,
+          ...(intent ? { runIntentId: intent.id } : {}),
+          ...(feedback ? { feedbackTransitionId: feedback.id } : {}),
           tools,
           limits: run.limits,
           modelRoutes: routes,
@@ -1517,8 +1764,10 @@ export class RuntimeService {
         from_state: 'ready',
         to_state: 'running',
         actor_type: 'human',
-        actor_id: ctx.scope.userId,
-        reason: `started run with ${agent.name}`,
+        actor_id: initiatedBy,
+        reason: intent
+          ? `started run with ${agent.name}, authorized in advance`
+          : `started run with ${agent.name}`,
         run_id: runId,
         correlation_id: ctx.correlationId,
       })
@@ -1537,11 +1786,372 @@ export class RuntimeService {
         routing: policy.routing,
         authz,
         workerPoolId: agent.worker_pool_id,
+        initiatedBy,
+        ...(intent ? { runIntentId: intent.id } : {}),
+        feedbackTransitionId: feedback?.id ?? null,
       },
       'AgentRunQueued',
       { runId, taskId, agentId },
     );
     return toRun({ ...run, agent_name: agent.name, task_title: task.title });
+  }
+
+  // ------------------------------------------------------------------ run intents (ADR-0056)
+  /**
+   * Authorizes one run of `agentId` on the task once its dependencies clear. If-Match is the task
+   * version: a later change of the task voids the authorization. A new intent replaces the
+   * task's active one. Refused when nothing is waited for (start a run instead), when the task is
+   * closed or under way, and when the employee could not run it for a reason other than the
+   * dependency (the same readiness check a start uses).
+   */
+  async putRunIntent(
+    ctx: Ctx,
+    taskId: string,
+    expected: number,
+    input: In<typeof RunIntentPut>,
+  ): Promise<In<typeof RunIntent>> {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const task = await trx
+        .selectFrom('tasks')
+        .selectAll()
+        .where('id', '=', taskId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!task) throw notFound();
+      if (task.version !== expected) throw stale('task', task.version);
+      if (!INTENT_STARTABLE.includes(task.state))
+        throw new DomainError(
+          'conflict',
+          `A ${task.state.replace('_', ' ')} task cannot be authorized to start later.`,
+        );
+      if (!(await this.openDependency(trx, taskId)))
+        throw new DomainError(
+          'conflict',
+          'This task waits for nothing; start a run now instead of authorizing one in advance.',
+        );
+      const expiresAt = new Date(input.expiresAt);
+      const now = Date.now();
+      if (
+        expiresAt.getTime() <= now + 60_000 ||
+        expiresAt.getTime() > now + RUN_INTENT_MAX_DAYS * 86_400_000
+      )
+        throw new DomainError(
+          'validation_failed',
+          `The authorization must expire between one minute and ${RUN_INTENT_MAX_DAYS} days from now.`,
+          { errors: [{ path: 'expiresAt', message: `within ${RUN_INTENT_MAX_DAYS} days` }] },
+        );
+      const agent = await trx
+        .selectFrom('agents')
+        .selectAll()
+        .where('id', '=', input.agentId)
+        .where('company_id', '=', task.company_id)
+        .executeTakeFirst();
+      if (!agent)
+        throw new DomainError('not_found', 'The agent was not found in this company.', {
+          errors: [{ path: 'agentId', message: 'Not an AI employee of this company.' }],
+        });
+      const blocking = (await this.assessRun(trx, { ...task, state: 'ready' }, agent)).reasons.find(
+        (r) => r.blocking && r.code !== 'dependency_open',
+      );
+      if (blocking) throw new DomainError('conflict', blocking.message, { reason: blocking.code });
+      const replaced = await trx
+        .updateTable('task_run_intents')
+        .set({ state: 'cancelled', cancelled_at: new Date(), cancelled_by: ctx.scope.userId })
+        .where('task_id', '=', taskId)
+        .where('state', '=', 'active')
+        .returning('id')
+        .executeTakeFirst();
+      if (replaced)
+        await this.audit(
+          trx,
+          ctx,
+          'task.run_intent.cancelled',
+          'task',
+          taskId,
+          { intentId: replaced.id, replaced: true },
+          'TaskRunIntentCancelled',
+          { taskId, intentId: replaced.id },
+        );
+      const row = await trx
+        .insertInto('task_run_intents')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: task.company_id,
+          task_id: taskId,
+          agent_id: agent.id,
+          task_version: task.version,
+          expires_at: expiresAt,
+          created_by: ctx.scope.userId,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow()
+        .catch((e: unknown) => {
+          if (isUniqueViolation(e))
+            throw new DomainError('conflict', 'Another run intent was just recorded. Reload.');
+          throw e;
+        });
+      await this.audit(
+        trx,
+        ctx,
+        'task.run_intent.authorized',
+        'task',
+        taskId,
+        {
+          intentId: row.id,
+          agentId: agent.id,
+          taskVersion: task.version,
+          expiresAt: iso(expiresAt),
+        },
+        'TaskRunIntentAuthorized',
+        { taskId, intentId: row.id, agentId: agent.id },
+      );
+      return toIntent({ ...row, agent_name: agent.name });
+    });
+  }
+
+  /** Cancels the task's active run intent. 404 when there is none (already used, failed or gone). */
+  async cancelRunIntent(ctx: Ctx, taskId: string): Promise<In<typeof RunIntent>> {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      if (!(await trx.selectFrom('tasks').select('id').where('id', '=', taskId).executeTakeFirst()))
+        throw notFound();
+      // Waits for a consumption in flight (it locks the same row), then sees its result.
+      const row = await trx
+        .updateTable('task_run_intents')
+        .set({ state: 'cancelled', cancelled_at: new Date(), cancelled_by: ctx.scope.userId })
+        .where('task_id', '=', taskId)
+        .where('state', '=', 'active')
+        .returningAll()
+        .executeTakeFirst();
+      if (!row) throw new DomainError('not_found', 'This task has no active run intent to cancel.');
+      await this.audit(
+        trx,
+        ctx,
+        'task.run_intent.cancelled',
+        'task',
+        taskId,
+        { intentId: row.id },
+        'TaskRunIntentCancelled',
+        { taskId, intentId: row.id },
+      );
+      const agent = await trx
+        .selectFrom('agents')
+        .select('name')
+        .where('id', '=', row.agent_id)
+        .executeTakeFirstOrThrow();
+      return toIntent({ ...row, agent_name: agent.name });
+    });
+  }
+
+  /**
+   * Called in the transaction that closed `closedTaskId`. For each dependent with an active
+   * intent and no other open dependency: re-checks the author's CURRENT right to start runs, the
+   * expiry, the task version and run readiness, then consumes the intent and creates exactly one
+   * run (task and intent rows locked; one active intent per task and one live run per task are
+   * unique). Otherwise the intent fails with its reason. Dependents are locked in id order and
+   * re-read after the lock, so concurrent closures of two dependencies serialize: the later one
+   * sees both closed.
+   */
+  private async consumeRunIntents(trx: Trx, ctx: Ctx, closedTaskId: string) {
+    const outcomes: IntentOutcome[] = [];
+    const runs: In<typeof AgentRun>[] = [];
+    const dependents = await trx
+      .selectFrom('task_dependencies as d')
+      .innerJoin('task_run_intents as i', (j) =>
+        j.onRef('i.task_id', '=', 'd.task_id').on('i.state', '=', 'active'),
+      )
+      .select('d.task_id')
+      .where('d.depends_on_task_id', '=', closedTaskId)
+      .orderBy('d.task_id')
+      .execute();
+    for (const { task_id: taskId } of dependents) {
+      const task = await trx
+        .selectFrom('tasks')
+        .selectAll()
+        .where('id', '=', taskId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!task || (await this.openDependency(trx, taskId))) continue;
+      const intent = await trx
+        .selectFrom('task_run_intents')
+        .selectAll()
+        .where('task_id', '=', taskId)
+        .where('state', '=', 'active')
+        .forUpdate()
+        .executeTakeFirst();
+      if (!intent) continue; // cancelled meanwhile
+      const fail = async (code: NonNullable<IntentRow['failure_code']>, message: string) => {
+        await trx
+          .updateTable('task_run_intents')
+          .set({
+            state: 'failed',
+            failed_at: new Date(),
+            failure_code: code,
+            failure_reason: message.slice(0, 2000),
+          })
+          .where('id', '=', intent.id)
+          .where('state', '=', 'active')
+          .execute();
+        await this.audit(
+          trx,
+          ctx,
+          'task.run_intent.failed',
+          'task',
+          taskId,
+          { intentId: intent.id, code, reason: message, closedTaskId },
+          'TaskRunIntentFailed',
+          { taskId, intentId: intent.id, code },
+        );
+        outcomes.push({
+          taskId,
+          intentId: intent.id,
+          status: 'failed',
+          runId: null,
+          failureReason: message,
+        });
+      };
+      if (intent.expires_at <= new Date()) {
+        await fail('expired', 'The authorization expired before the dependencies cleared.');
+        continue;
+      }
+      if (task.version !== intent.task_version) {
+        await fail(
+          'task_changed',
+          `The task changed after the run was authorized (version ${intent.task_version}, now ${task.version}). Authorize it again.`,
+        );
+        continue;
+      }
+      const author = await trx
+        .selectFrom('memberships')
+        .select(['role', 'state'])
+        .where('user_id', '=', intent.created_by)
+        .executeTakeFirst();
+      if (author?.state !== 'active' || !can(author.role as PrincipalRole, 'run.start')) {
+        await fail(
+          'author_not_allowed',
+          'The person who authorized the run can no longer start runs in this organization.',
+        );
+        continue;
+      }
+      if (!INTENT_STARTABLE.includes(task.state)) {
+        await fail('not_ready', `The task is ${task.state.replace('_', ' ')}, so no run started.`);
+        continue;
+      }
+      const agent = await trx
+        .selectFrom('agents')
+        .selectAll()
+        .where('id', '=', intent.agent_id)
+        .executeTakeFirstOrThrow();
+      const blocking = (await this.assessRun(trx, { ...task, state: 'ready' }, agent)).reasons.find(
+        (r) => r.blocking,
+      );
+      if (blocking) {
+        await fail('not_ready', blocking.message);
+        continue;
+      }
+      await sql`SAVEPOINT run_intent`.execute(trx);
+      try {
+        if (task.state !== 'ready') {
+          await trx
+            .updateTable('tasks')
+            .set({ state: 'ready' })
+            .where('id', '=', taskId)
+            .where('version', '=', task.version)
+            .executeTakeFirstOrThrow();
+          await trx
+            .insertInto('task_transitions')
+            .values({
+              tenant_id: ctx.scope.tenantId,
+              company_id: task.company_id,
+              task_id: taskId,
+              from_state: task.state,
+              to_state: 'ready',
+              actor_type: 'human',
+              actor_id: intent.created_by,
+              reason: 'ready: its dependencies cleared and a run was authorized in advance',
+              run_id: null,
+              correlation_id: ctx.correlationId,
+            })
+            .execute();
+        }
+        const run = await this.createRun(trx, ctx, taskId, agent.id, {
+          id: intent.id,
+          authorizedBy: intent.created_by,
+        });
+        await trx
+          .updateTable('task_run_intents')
+          .set({ state: 'consumed', consumed_at: new Date(), run_id: run.id })
+          .where('id', '=', intent.id)
+          .where('state', '=', 'active')
+          .executeTakeFirstOrThrow();
+        await this.audit(
+          trx,
+          ctx,
+          'task.run_intent.consumed',
+          'task',
+          taskId,
+          { intentId: intent.id, runId: run.id, authorizedBy: intent.created_by, closedTaskId },
+          'TaskRunIntentConsumed',
+          { taskId, intentId: intent.id, runId: run.id },
+        );
+        await sql`RELEASE SAVEPOINT run_intent`.execute(trx);
+        runs.push(run);
+        outcomes.push({
+          taskId,
+          intentId: intent.id,
+          status: 'consumed',
+          runId: run.id,
+          failureReason: null,
+        });
+      } catch (e) {
+        if (!(e instanceof DomainError)) throw e;
+        await sql`ROLLBACK TO SAVEPOINT run_intent`.execute(trx);
+        await fail('not_ready', e.detail);
+      }
+    }
+    return { outcomes, runs };
+  }
+
+  /** What a run was given to fix, and the rework that rejected it (ADR-0056). */
+  async runReviewFeedback(
+    scope: TenantScope,
+    runId: string,
+  ): Promise<In<typeof RunReviewFeedback>> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      const run = await trx
+        .selectFrom('agent_runs')
+        .select(['id', 'task_id', 'feedback_transition_id'])
+        .where('id', '=', runId)
+        .executeTakeFirst();
+      if (!run) throw notFound();
+      const load = async (
+        by: 'id' | 'reviewed_run_id',
+        value: string,
+      ): Promise<In<typeof ReviewFeedback> | null> => {
+        const t = await trx
+          .selectFrom('task_transitions')
+          .select(['id', 'reason', 'reviewed_run_id', 'actor_id', 'created_at'])
+          .where('task_id', '=', run.task_id)
+          .where('from_state', '=', 'in_review')
+          .where('to_state', '=', 'ready')
+          .where(by, '=', value)
+          .orderBy('created_at', 'desc')
+          .limit(1)
+          .executeTakeFirst();
+        if (!t) return null;
+        return {
+          transitionId: t.id,
+          reason: t.reason,
+          reviewedRunId: t.reviewed_run_id,
+          reviewerId: t.actor_id,
+          createdAt: iso(t.created_at),
+          evidence: (await this.citations(trx, [t.id])).get(t.id) ?? [],
+        };
+      };
+      return {
+        given: run.feedback_transition_id ? await load('id', run.feedback_transition_id) : null,
+        rejectedWith: await load('reviewed_run_id', runId),
+      };
+    });
   }
 
   /** After commit: hand the run to the durable workflow. A dispatch failure is recorded, not hidden. */

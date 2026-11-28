@@ -5,7 +5,7 @@ import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
 import { shortDigest } from '@/components/catalog-bits';
 import { RailPlace } from '@/components/rail';
 import { buttonVariants } from '@/components/ui/button';
-import { sourceText } from '@/components/releases';
+import { ReleaseContents, sourceText } from '@/components/releases';
 import { api } from '@/server/api';
 import { must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -157,6 +157,8 @@ export default async function DeploymentTracePage({
             )}
           </div>
         </Section>
+
+        <ReleaseContents tenantId={tenantId} deploymentId={d.id} />
 
         <Section id="prs-h" title="Pull requests, tasks and evidence">
           <p className="m-0 border-b px-4 py-3 text-muted-foreground">{t.coverage}</p>

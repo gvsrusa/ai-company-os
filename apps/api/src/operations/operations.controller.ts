@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import {
+  DeliveryCostQuery,
   DriftFindingQuery,
   DriftFindingResolve,
   ListQuery,
@@ -79,6 +80,14 @@ export class OperationsController {
   @RequireAction('run.read')
   monthlyUsage(@Req() req: AppRequest, @Query() raw: unknown) {
     return this.usage.month(scope(req), parse(UsageQuery, raw).month);
+  }
+
+  /** Model cost per task accepted in a UTC month, by project; `projectId` drills down (OPS-002). */
+  @Get('tenants/:tenantId/delivery-cost')
+  @RequireAction('run.read')
+  deliveryCost(@Req() req: AppRequest, @Query() raw: unknown) {
+    const q = parse(DeliveryCostQuery, raw);
+    return this.usage.deliveryCost(scope(req), q.month, q.projectId);
   }
 
   /** Owners and admins set or clear a project's advisory monthly target (If-Match; "0" creates). */

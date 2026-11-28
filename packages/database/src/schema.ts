@@ -358,7 +358,45 @@ export interface TaskTransitionsTable {
   reason: string;
   run_id: string | null;
   correlation_id: string;
+  /** Rework only (0044): the run this review rejected, a run of the same task. */
+  reviewed_run_id: ColumnType<string | null, string | null | undefined, never>;
   created_at: CreatedAt;
+}
+
+/** Evidence a rework transition cites (0044): a snapshot of the immutable evidence row. */
+export interface TaskTransitionEvidenceTable {
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  transition_id: string;
+  evidence_id: string;
+  evidence_type: string;
+  origin: string;
+  artifact_uri: string | null;
+  summary: ColumnType<Record<string, unknown>, string, never>;
+  created_by: string;
+  created_at: CreatedAt;
+}
+
+/** One person's advance authorization for one run once a task's dependencies clear (0044). */
+export interface TaskRunIntentsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  agent_id: string;
+  task_version: number;
+  expires_at: Date;
+  state: Generated<'active' | 'consumed' | 'cancelled' | 'failed'>;
+  created_by: string;
+  created_at: CreatedAt;
+  consumed_at: Date | null;
+  run_id: string | null;
+  cancelled_at: Date | null;
+  cancelled_by: string | null;
+  failed_at: Date | null;
+  failure_code: 'expired' | 'task_changed' | 'author_not_allowed' | 'not_ready' | null;
+  failure_reason: string | null;
 }
 
 export interface RunUsage {
@@ -412,6 +450,8 @@ export interface AgentRunsTable {
   initiated_by: string;
   /** X-Request-Id of the request that queued the run (0027); null on earlier runs. */
   correlation_id: ColumnType<string | null, string | null | undefined, never>;
+  /** The rework transition whose feedback the run was given (0044); null = none. */
+  feedback_transition_id: ColumnType<string | null, string | null | undefined, never>;
   cancel_requested_at: Date | null;
   created_at: CreatedAt;
   started_at: Date | null;
@@ -990,7 +1030,13 @@ export interface ChangeProposalsTable {
 }
 
 export type TaskSource =
-  'human' | 'capability_request' | 'change_proposal' | 'incident' | 'tracker' | 'blueprint';
+  | 'human'
+  | 'capability_request'
+  | 'change_proposal'
+  | 'incident'
+  | 'tracker'
+  | 'blueprint'
+  | 'plan_draft';
 
 export interface TaskDependenciesTable {
   tenant_id: string;
@@ -1306,6 +1352,8 @@ export interface ApprovalDecisionsTable {
 
 export interface DB {
   tenants: TenantsTable;
+  push_subscriptions: PushSubscriptionsTable;
+  push_deliveries: PushDeliveriesTable;
   memberships: MembershipsTable;
   companies: CompaniesTable;
   projects: ProjectsTable;
@@ -1373,6 +1421,11 @@ export interface DB {
   event_redeliveries: EventRedeliveriesTable;
   reconciliation_schedules: ReconciliationSchedulesTable;
   project_spend_targets: ProjectSpendTargetsTable;
+  task_transition_evidence: TaskTransitionEvidenceTable;
+  task_run_intents: TaskRunIntentsTable;
+  plan_drafts: PlanDraftsTable;
+  plan_draft_tasks: PlanDraftTasksTable;
+  pull_request_impact_checks: PullRequestImpactChecksTable;
   reconciliation_runs: ReconciliationRunsTable;
   drift_findings: DriftFindingsTable;
   builds: BuildsTable;
@@ -1733,4 +1786,117 @@ export interface ProjectSpendTargetsTable {
   updated_by: string;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
+}
+
+/** One immutable impact check of a pull request's contracts at a head (ADR-0060). */
+export interface PullRequestImpactChecksTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  pull_request_id: string;
+  application_id: string;
+  head_sha: string;
+  status: 'complete' | 'partial' | 'no_interfaces';
+  compatibility: 'compatible' | 'potentially_breaking' | 'breaking' | 'unknown' | null;
+  results: ColumnType<unknown[], string, never>;
+  environments: ColumnType<Env[], Env[], never>;
+  coverage_note: string;
+  requested_by: string;
+  created_at: CreatedAt;
+}
+
+/** Task plan draft from an objective (ADR-0059); scope and snapshot never change. */
+export type PlanDraftStatus = 'draft' | 'generating' | 'ready' | 'failed' | 'applied';
+export interface PlanDraftUsage {
+  promptTokens: number;
+  completionTokens: number;
+  costMicros: number;
+}
+export interface PlanDraftLimits {
+  maxTotalTokens: number;
+  maxCostMicros: number;
+  maxDurationSeconds: number;
+}
+export interface PlanDraftsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  objective_id: string;
+  objective_version: number;
+  objective_title: string;
+  objective_description: string;
+  project_id: string;
+  project_name: string;
+  agent_id: string;
+  agent_version: number;
+  planner_name: string;
+  planner_instructions: string;
+  model_routes: string[];
+  limits: ColumnType<PlanDraftLimits, string, never>;
+  status: ColumnType<PlanDraftStatus, PlanDraftStatus | undefined, PlanDraftStatus>;
+  planning_run_id: string;
+  model_route: string | null;
+  usage: ColumnType<PlanDraftUsage, string | undefined, string>;
+  failure_reason: string | null;
+  generated_at: Date | null;
+  applied_at: Date | null;
+  applied_by: string | null;
+  version: Generated<number>;
+  created_by: string;
+  updated_by: string;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+/** A model-proposed task of a plan draft (untrusted data until a person applies it). */
+export interface PlanDraftTasksTable {
+  tenant_id: string;
+  company_id: string;
+  draft_id: string;
+  key: string;
+  position: number;
+  title: string;
+  description: string;
+  acceptance_criteria: ColumnType<string[], string, string>;
+  depends_on: string[];
+  selected: ColumnType<boolean, boolean | undefined, boolean>;
+  created_task_id: ColumnType<string | null, never, string>;
+}
+
+/** One browser's Web Push subscription for one person in one tenant (ADR-0058). */
+export interface PushSubscriptionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  user_id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  kinds: ColumnType<PushKind[], PushKind[], PushKind[]>;
+  created_at: CreatedAt;
+  updated_at: ColumnType<Date, never, never>;
+}
+export type PushKind = 'approval' | 'task_review' | 'failed_run' | 'blocked_task';
+
+/** One push per (subscription, queue-item episode), planned by the relay (ADR-0058). */
+export interface PushDeliveriesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  subscription_id: string;
+  company_id: string;
+  kind: PushKind;
+  record_type:
+    'task' | 'change_proposal' | 'access_grant' | 'capability_request' | 'approval_request';
+  record_id: string;
+  episode: string;
+  event_id: string;
+  status: ColumnType<
+    'pending' | 'sent' | 'skipped' | 'failed' | 'gone',
+    'pending' | undefined,
+    'sent' | 'skipped' | 'failed' | 'gone'
+  >;
+  reason: ColumnType<string | null, never, string | null>;
+  response_status: ColumnType<number | null, never, number | null>;
+  claim_token: ColumnType<string | null, never, string | null>;
+  claimed_until: ColumnType<Date | null, never, Date | null>;
+  created_at: CreatedAt;
+  finished_at: ColumnType<Date | null, never, Date | null>;
 }

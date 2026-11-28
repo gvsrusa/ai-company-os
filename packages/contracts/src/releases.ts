@@ -402,3 +402,95 @@ export const ReleaseOverviewPage = z
   .object({ items: z.array(ReleaseOverviewItem), nextCursor: z.string().nullable() })
   .strict()
   .meta({ id: 'ReleaseOverviewPage' });
+
+// ------------------------------------------------------------------ compare (release candidate)
+export const DeploymentCompareQuery = z
+  .object({
+    /** The deployment to compare against; defaults to the live deployment of the environment. */
+    baseDeploymentId: Uuid.optional(),
+  })
+  .strict();
+
+const CompareSide = z
+  .object({
+    deploymentId: Uuid,
+    environment: Environment,
+    status: DeploymentStatus,
+    revision: z.string(),
+    repositoryId: Uuid,
+    finishedAt: Timestamp.nullable(),
+  })
+  .strict();
+
+const ComparedPullRequest = z
+  .object({
+    id: Uuid,
+    number: z.number().int(),
+    url: z.string(),
+    state: z.enum(['open', 'closed', 'merged']),
+    headSha: z.string(),
+    mergeCommitSha: z.string().nullable(),
+    /** Which of the pull request's recorded commits is one of the range's commits. */
+    matchedBy: z.enum(['merge_commit_sha', 'head_sha']),
+    checksStatus: z.enum(['unknown', 'pending', 'success', 'failure', 'neutral']),
+    checks: z.array(
+      z
+        .object({
+          name: z.string(),
+          status: z.string(),
+          conclusion: z.string().nullable(),
+          url: z.string().nullable(),
+        })
+        .strict(),
+    ),
+    observedAt: Timestamp,
+    task: z.object({ id: Uuid, projectId: Uuid, title: z.string(), state: z.string() }).strict(),
+  })
+  .strict();
+
+/**
+ * What a deployment contains that its base does not: the commit range `base..head` as the
+ * repository provider computed it (bounded), and the tracked pull requests (with their tasks and
+ * checks) whose head or merge commit is exactly one of the range's commits. Every gap is an
+ * explicit flag; an unknown range is never shown as an empty one.
+ */
+export const DeploymentComparison = z
+  .object({
+    head: CompareSide,
+    /** Null when no base was named and the environment has no live deployment. */
+    base: CompareSide.nullable(),
+    /** explicit: the caller named the base; environment_live: the environment's live deployment. */
+    baseSelection: z.enum(['explicit', 'environment_live']),
+    range: traceLink(
+      z
+        .object({
+          /** ahead, behind (head is older: a rollback), identical, or diverged. */
+          status: z.enum(['ahead', 'behind', 'identical', 'diverged']),
+          aheadBy: z.number().int().min(0),
+          behindBy: z.number().int().min(0),
+          mergeBaseSha: z.string().nullable(),
+          /** The listed commits of base..head (at most 250). */
+          commits: z.array(z.string()),
+        })
+        .strict(),
+    ),
+    pullRequests: traceLink(z.array(ComparedPullRequest)),
+    coverage: z
+      .object({
+        /** The base has commits the head does not (behind or diverged): they leave with this release. */
+        divergentHistory: z.boolean(),
+        /** The range holds more commits than were listed; pull requests may be missing. */
+        truncated: z.boolean(),
+        /** The provider could not be reached or failed; nothing about the range is known. */
+        providerUnavailable: z.boolean(),
+        /** No base deployment to compare with. */
+        noBase: z.boolean(),
+        /** The two deployments were built from different repositories. */
+        differentRepositories: z.boolean(),
+      })
+      .strict(),
+    /** How pull requests are matched, in words. */
+    note: z.string(),
+  })
+  .strict()
+  .meta({ id: 'DeploymentComparison' });

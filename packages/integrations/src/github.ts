@@ -1,9 +1,11 @@
 import {
+  MAX_COMPARE_COMMITS,
   MAX_REPOSITORY_FILE_BYTES,
   repositoryPathProblem,
   summarizeChecks,
   type ChecksSummary,
   type CommitAuthor,
+  type CommitComparison,
   type DependabotAlertInfo,
   type DependabotAlertRead,
   type FileChange,
@@ -101,6 +103,7 @@ export class GitHubRepositoryService implements RepositoryService {
       'webhooks',
       'workflow_runs',
       'deployments',
+      'compare',
     ];
   }
 
@@ -416,6 +419,75 @@ export class GitHubRepositoryService implements RepositoryService {
       url: c.html_url,
     }));
     return { status: summarizeChecks(runs), runs };
+  }
+
+  /**
+   * Compare API (`GET /repos/{o}/{r}/compare/{base}...{head}`), read page by page (100 commits
+   * each) until the range or MAX_COMPARE_COMMITS is reached. Counts come from GitHub's first
+   * page; a range that GitHub lists only partly is reported `truncated`, never as complete.
+   */
+  async compareCommits(
+    owner: string,
+    name: string,
+    base: string,
+    head: string,
+  ): Promise<CommitComparison> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    check('sha', base, SHA);
+    check('sha', head, SHA);
+    type Page = {
+      status?: unknown;
+      ahead_by?: unknown;
+      behind_by?: unknown;
+      total_commits?: unknown;
+      merge_base_commit?: { sha?: unknown } | null;
+      commits?: { sha?: unknown }[];
+    };
+    const PER_PAGE = 100;
+    const path = `/repos/${enc(owner)}/${enc(name)}/compare/${base}...${head}`;
+    const first = await this.call<Page>('GET', `${path}?per_page=${PER_PAGE}&page=1`);
+    const status = first.status;
+    const count = (v: unknown) =>
+      typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null;
+    const aheadBy = count(first.ahead_by);
+    const behindBy = count(first.behind_by);
+    const total = count(first.total_commits);
+    if (
+      (status !== 'ahead' &&
+        status !== 'behind' &&
+        status !== 'identical' &&
+        status !== 'diverged') ||
+      aheadBy === null ||
+      behindBy === null ||
+      total === null
+    )
+      throw new ProviderError('unexpected compare response', 502, true);
+    const shas = (p: Page) =>
+      (Array.isArray(p.commits) ? p.commits : []).flatMap((c) =>
+        typeof c.sha === 'string' && SHA.test(c.sha) ? [{ sha: c.sha }] : [],
+      );
+    const commits = shas(first);
+    let lastPage = commits.length;
+    for (
+      let page = 2;
+      lastPage === PER_PAGE && commits.length < Math.min(total, MAX_COMPARE_COMMITS);
+      page += 1
+    ) {
+      const next = shas(await this.call<Page>('GET', `${path}?per_page=${PER_PAGE}&page=${page}`));
+      lastPage = next.length;
+      commits.push(...next);
+    }
+    const listed = commits.slice(0, MAX_COMPARE_COMMITS);
+    const mb = first.merge_base_commit?.sha;
+    return {
+      status,
+      aheadBy,
+      behindBy,
+      mergeBaseSha: typeof mb === 'string' && SHA.test(mb) ? mb : null,
+      commits: listed,
+      truncated: listed.length < total,
+    };
   }
 
   /**

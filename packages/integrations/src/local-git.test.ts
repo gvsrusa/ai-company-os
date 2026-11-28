@@ -55,7 +55,7 @@ afterAll(() => rmSync(base, { recursive: true, force: true }));
 describe('LocalGitRepositoryService', () => {
   it('reads repository info and files at the default branch head and at a sha', async () => {
     const svc = new LocalGitRepositoryService(root);
-    expect(svc.capabilities()).toEqual(['read']);
+    expect(svc.capabilities()).toEqual(['read', 'compare']);
     const info = await svc.getRepository('acme', 'orders');
     expect(info).toMatchObject({ defaultBranch: 'main', owner: 'acme', name: 'orders' });
     expect(info.headSha).toMatch(/^[0-9a-f]{40}$/);
@@ -127,5 +127,53 @@ describe('LocalGitRepositoryService', () => {
     expect(repositoryPathProblem('api/openapi.json')).toBeNull();
     for (const bad of ['', '/a', 'a//b', 'a/../b', './a', 'a/.', '-x', 'a/-b', 'a\\b', 'a b'])
       expect(repositoryPathProblem(bad), bad).not.toBeNull();
+  });
+
+  it('compares commits: ahead, behind, identical, diverged; unknown commits are 404', async () => {
+    const dir = join(root, 'acme', 'history');
+    const c0 = makeRepo(dir, { 'a.txt': '0' });
+    const commit = (file: string, text: string) => {
+      writeFileSync(join(dir, file), text);
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-q', '-m', `${file} ${text}`);
+      return git(dir, 'rev-parse', 'HEAD');
+    };
+    const c1 = commit('a.txt', '1');
+    const c2 = commit('a.txt', '2');
+    git(dir, 'checkout', '-q', '-b', 'side', c0);
+    const s1 = commit('b.txt', 'side');
+    const svc = new LocalGitRepositoryService(root);
+    const ahead = await svc.compareCommits('acme', 'history', c0, c2);
+    expect(ahead).toEqual({
+      status: 'ahead',
+      aheadBy: 2,
+      behindBy: 0,
+      mergeBaseSha: c0,
+      commits: [{ sha: c1 }, { sha: c2 }],
+      truncated: false,
+    });
+    expect(await svc.compareCommits('acme', 'history', c2, c0)).toMatchObject({
+      status: 'behind',
+      aheadBy: 0,
+      behindBy: 2,
+      commits: [],
+    });
+    expect(await svc.compareCommits('acme', 'history', c1, c1)).toMatchObject({
+      status: 'identical',
+      commits: [],
+    });
+    expect(await svc.compareCommits('acme', 'history', c2, s1)).toMatchObject({
+      status: 'diverged',
+      aheadBy: 1,
+      behindBy: 2,
+      mergeBaseSha: c0,
+      commits: [{ sha: s1 }],
+    });
+    await expect(svc.compareCommits('acme', 'history', c0, 'e'.repeat(40))).rejects.toMatchObject({
+      status: 404,
+    });
+    await expect(svc.compareCommits('acme', 'history', 'main', c0)).rejects.toMatchObject({
+      status: 400,
+    });
   });
 });

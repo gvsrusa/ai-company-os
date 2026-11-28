@@ -364,3 +364,78 @@ export const ProjectSpendTarget = z
   })
   .strict()
   .meta({ id: 'ProjectSpendTarget' });
+
+// ------------------------------------------------------------------ cost per accepted task (OPS-002)
+export const DeliveryCostQuery = z
+  .object({
+    month: UsageMonthParam.optional(),
+    /** Drill down: list this project's accepted tasks with their attempts. */
+    projectId: Uuid.optional(),
+  })
+  .strict()
+  .meta({ id: 'DeliveryCostQuery' });
+const DeliveryFigures = {
+  /** Tasks accepted in the month. */
+  accepted: z.number().int().min(0),
+  /** Accepted tasks with at least one run, every run carrying a cost figure. */
+  fullyPriced: z.number().int().min(0),
+  /** Accepted tasks with no run at all (done by people). */
+  withoutRuns: z.number().int().min(0),
+  /** Recorded cost of every run of those tasks created up to acceptance. */
+  knownCostMicros: Micros,
+  /** Runs of those tasks whose usage carries no cost figure; not counted as zero. */
+  runsWithoutCost: z.number().int().min(0),
+  /** Known cost of the fully priced tasks divided by `fullyPriced`; null when none. */
+  averageCostMicros: Micros.nullable(),
+};
+export const ProjectDeliveryCost = z
+  .object({
+    companyId: Uuid,
+    companyName: z.string(),
+    projectId: Uuid,
+    projectName: z.string(),
+    ...DeliveryFigures,
+  })
+  .strict()
+  .meta({ id: 'ProjectDeliveryCost' });
+export const DeliveredTask = z
+  .object({
+    taskId: Uuid,
+    title: z.string(),
+    acceptedAt: Timestamp,
+    fullyPriced: z.boolean(),
+    knownCostMicros: Micros,
+    runsWithoutCost: z.number().int().min(0),
+    /** Every run created up to acceptance, oldest first. */
+    attempts: z.array(
+      z
+        .object({
+          id: Uuid,
+          state: z.string(),
+          createdAt: Timestamp,
+          /** Null when the run recorded no cost figure. */
+          costMicros: Micros.nullable(),
+        })
+        .strict(),
+    ),
+  })
+  .strict()
+  .meta({ id: 'DeliveredTask' });
+export const DeliveryCost = z
+  .object({
+    month: UsageMonthParam,
+    periodStart: Timestamp,
+    periodEnd: Timestamp,
+    inProgress: z.boolean(),
+    /** Projects with at least one task accepted in the month. */
+    items: z.array(ProjectDeliveryCost),
+    totals: z.object(DeliveryFigures).strict(),
+    /** With `projectId`: that project's accepted tasks (up to 200, newest first). */
+    drillDown: z
+      .object({ projectId: Uuid, tasks: z.array(DeliveredTask), truncated: z.boolean() })
+      .strict()
+      .nullable(),
+    generatedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'DeliveryCost' });

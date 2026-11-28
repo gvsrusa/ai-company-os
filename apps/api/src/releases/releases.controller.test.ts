@@ -35,6 +35,7 @@ describe('ReleasesController build-token branch', () => {
     untouched as never,
     untouched as never,
     untouched as never,
+    untouched as never,
   );
   const refused = (p: Promise<unknown>) =>
     p.then(

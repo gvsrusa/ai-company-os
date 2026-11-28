@@ -18,12 +18,17 @@ export const ERROR_CODES = {
   precondition_failed: 412,
   payload_too_large: 413,
   idempotency_key_reuse: 422,
+  /** Two records that cannot be compared (e.g. deployments of different applications). */
+  not_comparable: 422,
   precondition_required: 428,
   rate_limited: 429,
   internal_error: 500,
   /** The agent's private worker pool has not been seen recently (RUN-012). Listed before
    * not_ready so that a generic 503 still maps to not_ready. */
   pool_offline: 503,
+  /** Browser push is off: the deployment has no VAPID keys (ADR-0058). Listed before not_ready
+   * so that a generic 503 still maps to not_ready. */
+  push_not_configured: 503,
   not_ready: 503,
 } as const;
 

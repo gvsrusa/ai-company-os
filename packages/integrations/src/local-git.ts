@@ -3,9 +3,11 @@ import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, sep } from 'node:path';
 import { ProviderError } from './github.js';
 import {
+  MAX_COMPARE_COMMITS,
   MAX_REPOSITORY_FILE_BYTES,
   repositoryPathProblem,
   type ChecksSummary,
+  type CommitComparison,
   type MergeResult,
   type PullRequestInfo,
   type RepositoryCapability,
@@ -56,7 +58,7 @@ export function parseLocalRepositoryUrl(
  * outside the configured root is ever read: names are validated, and the resolved real path
  * (symlinks followed) must stay under the root's real path.
  *
- * Capability `read` only (repository info and single files). Archives and writing operations
+ * Capabilities `read` (repository info and single files) and `compare` (commit ranges). Archives and writing operations
  * (branches, commits, pull requests, checks, merges) are not offered: callers check `capabilities()` first, and calling them is a ProviderError 501.
  */
 export class LocalGitRepositoryService implements RepositoryService {
@@ -69,7 +71,7 @@ export class LocalGitRepositoryService implements RepositoryService {
   }
 
   capabilities(): RepositoryCapability[] {
-    return ['read'];
+    return ['read', 'compare'];
   }
 
   /** Resolves `<root>/<owner>/<name>(.git)` to its real path; 404 when absent or outside. */
@@ -173,6 +175,58 @@ export class LocalGitRepositoryService implements RepositoryService {
     const blobSha = await this.out(repo, ['rev-parse', '--verify', object]);
     const content = await this.git(repo, ['cat-file', 'blob', blobSha], size + 1024);
     return { path, ref: ref ?? rev, blobSha, size, content: new Uint8Array(content) };
+  }
+
+  /**
+   * `base..head` with the git CLI: ahead/behind counts, the merge base, and the newest
+   * MAX_COMPARE_COMMITS commits of the range (oldest first). Unknown commits are 404.
+   */
+  async compareCommits(
+    owner: string,
+    name: string,
+    base: string,
+    head: string,
+  ): Promise<CommitComparison> {
+    if (!SHA.test(base) || !SHA.test(head)) throw new ProviderError('invalid sha', 400, false);
+    const repo = this.repoPath(owner, name);
+    for (const sha of [base, head])
+      await this.out(repo, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]).catch(() => {
+        throw new ProviderError('commit not found in the local repository', 404, false);
+      });
+    const counts = await this.out(repo, [
+      'rev-list',
+      '--left-right',
+      '--count',
+      `${base}...${head}`,
+    ]);
+    const m = /^(\d+)\s+(\d+)$/.exec(counts);
+    if (!m) throw new ProviderError('unreadable commit counts', 500, false);
+    const behindBy = Number(m[1]);
+    const aheadBy = Number(m[2]);
+    // Unrelated histories have no merge base (git exits 1 without output).
+    const mergeBase = await this.out(repo, ['merge-base', base, head]).catch(() => '');
+    const listed = (
+      await this.out(repo, ['rev-list', `--max-count=${MAX_COMPARE_COMMITS}`, `${base}..${head}`])
+    )
+      .split('\n')
+      .filter((l) => SHA.test(l))
+      .reverse()
+      .map((sha) => ({ sha }));
+    return {
+      status:
+        aheadBy === 0 && behindBy === 0
+          ? 'identical'
+          : behindBy === 0
+            ? 'ahead'
+            : aheadBy === 0
+              ? 'behind'
+              : 'diverged',
+      aheadBy,
+      behindBy,
+      mergeBaseSha: SHA.test(mergeBase) ? mergeBase : null,
+      commits: listed,
+      truncated: listed.length < aheadBy,
+    };
   }
 
   private unsupported(): ProviderError {

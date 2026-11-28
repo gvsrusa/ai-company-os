@@ -10,7 +10,8 @@ import {
   SECRET_REFERENCE,
 } from '@aicos/domain';
 import { DisplayName, Timestamp, Uuid, Version } from './common.js';
-import { Repository } from './catalog.js';
+import { Environment, Repository } from './catalog.js';
+import { CommitSha } from './releases.js';
 import { AgentRun, Task } from './runtime.js';
 import { DesignImplReview } from './design-system.js';
 
@@ -474,3 +475,114 @@ export const TaskEvidence = z
   })
   .strict()
   .meta({ id: 'TaskEvidence' });
+
+// ------------------------------------------------------------------ pull request impact checks
+/** Run an impact check of a pull request's contracts at the head the caller saw (ADR-0060). */
+export const PullRequestImpactCheckCreate = z
+  .object({ expectedHeadSha: CommitSha })
+  .strict()
+  .meta({ id: 'PullRequestImpactCheckCreate' });
+
+const ImpactCompatibility = z.enum(['compatible', 'potentially_breaking', 'breaking', 'unknown']);
+
+/** A registered consumer of a checked interface (direct dependency edges only). */
+const ImpactConsumer = z
+  .object({
+    consumerApplicationId: Uuid,
+    consumerName: z.string(),
+    environment: Environment,
+    /** The interface version the consumer's dependency names. */
+    semanticVersion: z.string(),
+  })
+  .strict();
+
+/** The outcome for one registered interface of the pull request's application. */
+export const PullRequestImpactInterface = z
+  .object({
+    interfaceId: Uuid,
+    interfaceName: z.string(),
+    sourcePath: z.string(),
+    /** The published version compared with; null when none is published. */
+    baselineVersionId: Uuid.nullable(),
+    baselineSemanticVersion: z.string().nullable(),
+    baselineDigest: z.string().nullable(),
+    /** Canonical digest of the spec read at the head; null when it could not be read or parsed. */
+    candidateDigest: z.string().nullable(),
+    /** Git blob id of the spec file at the head, when it was read. */
+    blobSha: z.string().nullable(),
+    /** Never `compatible` unless the spec was read, parsed, validated and compared. */
+    compatibility: ImpactCompatibility,
+    /**
+     * Why the outcome is unknown without a comparison: missing (no file at that path in the
+     * head, e.g. deleted), too_large (over 1 MB), unreadable (the provider refused), unparseable
+     * (not JSON), invalid (not a valid contract of the interface's protocol), no_baseline
+     * (nothing published to compare with). Null when compared.
+     */
+    reason: z
+      .enum(['missing', 'too_large', 'unreadable', 'unparseable', 'invalid', 'no_baseline'])
+      .nullable(),
+    /** Breaking, unknown and potentially breaking findings (at most 50). */
+    findings: z.array(
+      z
+        .object({
+          severity: z.string(),
+          rule: z.string(),
+          location: z.string(),
+          message: z.string(),
+        })
+        .strict(),
+    ),
+    /** Total findings of every severity the comparison produced. */
+    findingCount: z.number().int().min(0),
+    /** Registered direct consumers (whether or not the change affects them). */
+    consumers: z.array(ImpactConsumer),
+    /** Consumers reached through other assets (count only; listed on a change simulation). */
+    indirectConsumerCount: z.number().int().min(0),
+  })
+  .strict()
+  .meta({ id: 'PullRequestImpactInterface' });
+
+/** Why a recorded check no longer describes the pull request as it is now. */
+export const ImpactCheckStaleReason = z.enum([
+  /** The pull request head is no longer the commit the specs were read at. */
+  'head_changed',
+  /** An interface has a newer published version than the one compared with. */
+  'baseline_changed',
+  /** Interfaces with a source in this repository were added or removed since. */
+  'interfaces_changed',
+]);
+
+export const PullRequestImpactCheck = z
+  .object({
+    id: Uuid,
+    pullRequestId: Uuid,
+    applicationId: Uuid,
+    /** The head commit the specs were read at. */
+    headSha: z.string(),
+    /** complete: every interface compared; partial: some are unknown; no_interfaces: nothing to check. */
+    status: z.enum(['complete', 'partial', 'no_interfaces']),
+    /** The worst outcome (breaking > unknown > potentially_breaking > compatible); null with no interfaces. */
+    compatibility: ImpactCompatibility.nullable(),
+    interfaces: z.array(PullRequestImpactInterface),
+    /** Environments of registered consumers of interfaces whose outcome is not compatible. */
+    environments: z.array(Environment),
+    coverageNote: z.string(),
+    requestedBy: Uuid,
+    createdAt: Timestamp,
+    /** Computed when read: whether the result still describes the pull request and catalog. */
+    stale: z.boolean(),
+    staleReasons: z.array(ImpactCheckStaleReason),
+  })
+  .strict()
+  .meta({ id: 'PullRequestImpactCheck' });
+
+/** The latest impact check of a pull request, or null when none was run. */
+export const PullRequestImpactCheckLatest = z
+  .object({
+    pullRequestId: Uuid,
+    /** The pull request head as last observed. */
+    headSha: z.string(),
+    check: PullRequestImpactCheck.nullable(),
+  })
+  .strict()
+  .meta({ id: 'PullRequestImpactCheckLatest' });

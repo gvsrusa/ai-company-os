@@ -13,6 +13,7 @@ import {
   type MasterKeyring,
 } from '@aicos/integrations';
 import { resolveInTx } from './vault.js';
+import { planPush, PUSH_EVENT_TYPES } from './push-plan.js';
 import { heartbeat, withServiceTx, type DB, type TenantScope } from '@aicos/database';
 
 /**
@@ -27,6 +28,10 @@ import { heartbeat, withServiceTx, type DB, type TenantScope } from '@aicos/data
  *    dead-letters (audited as the service). published_at is set once every subscription has
  *    either succeeded or been dead-lettered. A person may start a new round of attempts for a
  *    dead-lettered (event, subscription) (ADR-0048); the event is then queued again.
+ * 3. Before that, an event that can make a work-queue item actionable plans browser pushes
+ *    (ADR-0058) in its own service transaction: pending push_deliveries rows, one per
+ *    (subscription, episode). The API's push sender re-checks eligibility and sends them. A
+ *    planning failure is logged and never holds up webhook delivery.
  */
 export interface RelayOptions {
   /** app_runtime connection: the relay acts only through the service principal and RLS. */
@@ -51,6 +56,8 @@ export interface RelayPass {
   failed: number;
   deadLettered: number;
   published: number;
+  /** Browser pushes planned (ADR-0058). */
+  pushesPlanned: number;
 }
 
 type Trx = Transaction<DB>;
@@ -285,7 +292,14 @@ export function createOutboxRelay(opts: RelayOptions) {
 
   /** One pass: claim a batch and process it. */
   async function runOnce(): Promise<RelayPass> {
-    const pass: RelayPass = { claimed: 0, delivered: 0, failed: 0, deadLettered: 0, published: 0 };
+    const pass: RelayPass = {
+      claimed: 0,
+      delivered: 0,
+      failed: 0,
+      deadLettered: 0,
+      published: 0,
+      pushesPlanned: 0,
+    };
     const claims = await sql<{ tenant_id: string; claim_token: string; event_ids: string[] }>`
       SELECT * FROM auth.claim_outbox_events(${batch}::integer, ${lease}::integer)`.execute(
       opts.db,
@@ -293,6 +307,30 @@ export function createOutboxRelay(opts: RelayOptions) {
     for (const c of claims.rows) {
       pass.claimed += c.event_ids.length;
       for (const id of c.event_ids) {
+        try {
+          await withServiceTx(opts.db, c.tenant_id, async (trx) => {
+            if (!can('service', 'events.relay')) return;
+            const ev = await trx
+              .selectFrom('outbox_events')
+              .select([
+                'id',
+                'event_type',
+                'aggregate_type',
+                'aggregate_id',
+                'company_id',
+                'created_at',
+                'payload',
+              ])
+              .where('id', '=', id)
+              .where('claim_token', '=', c.claim_token)
+              .where('published_at', 'is', null)
+              .executeTakeFirst();
+            if (ev && PUSH_EVENT_TYPES.has(ev.event_type))
+              pass.pushesPlanned += await planPush(trx, c.tenant_id, ev);
+          });
+        } catch (e) {
+          opts.log.error({ err: e, eventId: id, tenantId: c.tenant_id }, 'push not planned');
+        }
         try {
           await withServiceTx(opts.db, c.tenant_id, async (trx, scope) => {
             if (!can('service', 'events.relay')) throw new Error('events.relay is not granted');

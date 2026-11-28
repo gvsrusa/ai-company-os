@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   Inject,
@@ -23,6 +24,7 @@ import {
   ModelEndpointCreate,
   ModelEndpointUpdate,
   RunEventsQuery,
+  RunIntentPut,
   RunPreviewQuery,
   RunStart,
   TaskCreate,
@@ -322,8 +324,24 @@ export class RuntimeController {
         expected,
         input.to,
         input.reason,
+        { reviewedRunId: input.reviewedRunId, evidenceIds: input.evidenceIds },
       ),
     });
+  }
+
+  /** ADR-0056: authorize one run in advance, started when the task's dependencies clear. */
+  @Put('tasks/:taskId/run-intent')
+  @RequireAction('run.start')
+  async putRunIntent(@Req() req: AppRequest, @Param('taskId') id: string, @Body() raw: unknown) {
+    const taskId = uuidParam('taskId', id);
+    const expected = ifMatch(req.header('if-match'));
+    return this.runtime.putRunIntent(this.ctx(req), taskId, expected, parse(RunIntentPut, raw));
+  }
+
+  @Delete('tasks/:taskId/run-intent')
+  @RequireAction('run.start')
+  cancelRunIntent(@Req() req: AppRequest, @Param('taskId') id: string) {
+    return this.runtime.cancelRunIntent(this.ctx(req), uuidParam('taskId', id));
   }
 
   @Post('tasks/:taskId/runs')
@@ -357,6 +375,12 @@ export class RuntimeController {
       uuidParam('runId', id),
       parse(RunEventsQuery, raw).after,
     );
+  }
+
+  @Get('agent-runs/:runId/review-feedback')
+  @RequireAction('run.read')
+  reviewFeedback(@Req() req: AppRequest, @Param('runId') id: string) {
+    return this.runtime.runReviewFeedback(this.scope(req), uuidParam('runId', id));
   }
 
   @Post('agent-runs/:runId/cancel')

@@ -17,7 +17,12 @@ const notFound = () => new DomainError('not_found', 'The requested resource was 
 const iso = (d: Date) => d.toISOString();
 const isoOrNull = (d: Date | null) => (d ? d.toISOString() : null);
 /** Capability requests in these states are finished and no longer hold anyone back. */
-const CLOSED_REQUEST_STATES = ['verified_closed', 'rejected', 'cancelled', 'expired'] as const;
+export const CLOSED_REQUEST_STATES = [
+  'verified_closed',
+  'rejected',
+  'cancelled',
+  'expired',
+] as const;
 const RECENT_RUNS = 20;
 /** Run events that change a run's state (the rest are steps inside a run). */
 const RUN_STATE_EVENTS = [
@@ -35,6 +40,50 @@ const team = (projectId: string, projectName: string): Owner => ({
   projectId,
   projectName,
 });
+
+/** Who acts next on an open task others wait for, and what they do (WORK-001). */
+export function dependencyNext(d: {
+  title: string;
+  state: string;
+  project_id: string;
+  project_name: string;
+  reviewer_user_id: string | null;
+}): { nextAction: string; owner: Owner } {
+  const review = d.state === 'in_review';
+  return {
+    nextAction: review
+      ? `Review and accept "${d.title}".`
+      : d.state === 'failed'
+        ? `Retry or rework "${d.title}", which failed.`
+        : `Finish "${d.title}" (${d.state.replace('_', ' ')}).`,
+    owner:
+      review && d.reviewer_user_id ? user(d.reviewer_user_id) : team(d.project_id, d.project_name),
+  };
+}
+
+/** Who acts next on an open capability request tasks wait for: consumer or provider team. */
+export function requestNext(r: {
+  state: string;
+  provider_project_id: string;
+  provider_name: string;
+  requester_project_id: string;
+  requester_name: string;
+}): { nextAction: string; owner: Owner } {
+  const consumerTurn = ['draft', 'needs_clarification', 'published', 'consumer_integration'];
+  return {
+    nextAction:
+      r.state === 'published' || r.state === 'consumer_integration'
+        ? 'Verify the delivered capability.'
+        : r.state === 'needs_clarification'
+          ? 'Answer the provider team’s questions.'
+          : r.state === 'draft'
+            ? 'Submit the request.'
+            : `The provider team decides and delivers (${r.state.replace(/_/g, ' ')}).`,
+    owner: consumerTurn.includes(r.state)
+      ? team(r.requester_project_id, r.requester_name)
+      : team(r.provider_project_id, r.provider_name),
+  };
+}
 
 /**
  * Project read models (WORK-001): the dashboard and the merged timeline. Everything is read from
@@ -162,39 +211,18 @@ export class InsightsService {
       const managed = new Set(requests.map((r) => `${r.waiting}>${r.provider_task_id}`));
       for (const d of deps) {
         if (managed.has(`${d.waiting}>${d.id}`)) continue;
-        const review = d.state === 'in_review';
         add(d.waiting, {
           kind: 'dependency',
           task: { id: d.id, title: d.title, state: d.state, projectId: d.project_id },
-          nextAction: review
-            ? `Review and accept "${d.title}".`
-            : d.state === 'failed'
-              ? `Retry or rework "${d.title}", which failed.`
-              : `Finish "${d.title}" (${d.state.replace('_', ' ')}).`,
-          owner:
-            review && d.reviewer_user_id
-              ? user(d.reviewer_user_id)
-              : team(d.project_id, d.project_name),
+          ...dependencyNext(d),
         });
       }
-      for (const r of requests) {
-        const consumerTurn = ['draft', 'needs_clarification', 'published', 'consumer_integration'];
+      for (const r of requests)
         add(r.waiting, {
           kind: 'capability_request',
           request: { id: r.id, title: r.title, state: r.state },
-          nextAction:
-            r.state === 'published' || r.state === 'consumer_integration'
-              ? 'Verify the delivered capability.'
-              : r.state === 'needs_clarification'
-                ? 'Answer the provider team’s questions.'
-                : r.state === 'draft'
-                  ? 'Submit the request.'
-                  : `The provider team decides and delivers (${r.state.replace(/_/g, ' ')}).`,
-          owner: consumerTurn.includes(r.state)
-            ? team(r.requester_project_id, r.requester_name)
-            : team(r.provider_project_id, r.provider_name),
+          ...requestNext(r),
         });
-      }
       for (const f of failedRuns)
         add(f.waiting, {
           kind: 'failed_run',
