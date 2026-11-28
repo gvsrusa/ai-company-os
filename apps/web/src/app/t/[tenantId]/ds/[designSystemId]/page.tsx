@@ -100,7 +100,7 @@ export default async function DesignSystemPage({
               }
               variant="default"
               title="Publish a version"
-              description="Versions are immutable. Tokens use the W3C design tokens format with types colour, dimension, fontFamily, fontWeight and duration; values are checked against strict grammars before they can reach a render."
+              description="A published version cannot be changed. Tokens use the W3C design tokens format (colour, dimension, font family, font weight and duration); invalid values are refused."
             >
               <ActionForm
                 id="publish"
@@ -123,14 +123,10 @@ export default async function DesignSystemPage({
                     name: 'tokens',
                     label: 'Tokens (JSON)',
                     code: true,
+
                     maxLength: 200000,
-                    defaultValue: latest
-                      ? JSON.stringify(latest.tokens, null, 2)
-                      : JSON.stringify(
-                          { color: { brand: { $type: 'color', $value: '#0b5f5a' } } },
-                          null,
-                          2,
-                        ),
+                    help: 'For example {"color": {"brand": {"$type": "color", "$value": "#0b5f5a"}}}',
+                    ...(latest ? { defaultValue: JSON.stringify(latest.tokens, null, 2) } : {}),
                   },
                   {
                     kind: 'textarea',

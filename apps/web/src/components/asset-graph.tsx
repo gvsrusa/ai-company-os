@@ -154,7 +154,11 @@ export function AssetGraphView({
               <option value="production">Production</option>
             </select>
           </div>
-          <button type="submit" className={buttonVariants({ variant: 'outline', size: 'lg' })}>
+          <button
+            type="submit"
+            data-slot="button"
+            className={buttonVariants({ variant: 'outline', size: 'lg' })}
+          >
             Show graph
           </button>
         </form>

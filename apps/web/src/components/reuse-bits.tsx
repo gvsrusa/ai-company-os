@@ -109,16 +109,14 @@ export async function ChangeProposals({
                     <dd>
                       <StatusBadge status={p.status} text={label(p.status)} />
                     </dd>
-                    <dt>Proposal id</dt>
-                    <dd>
-                      <Mono>{p.id}</Mono>
-                    </dd>
                     <dt>Proposed</dt>
                     <dd>
                       <Mono>{when(p.createdAt)}</Mono>
                     </dd>
-                    <dt>Rules</dt>
-                    <dd>{p.rulesVersion}</dd>
+                    <dt>Checked with</dt>
+                    <dd title={p.rulesVersion}>
+                      Contract diff rules, version {p.rulesVersion.split('@')[1] ?? p.rulesVersion}
+                    </dd>
                   </dl>
                   {findings.length > 0 && (
                     <ul className={LIST}>
@@ -352,7 +350,12 @@ export async function AccessGrants({
         for specific operations, using its own service credential.
       </p>
       {list.items.length === 0 ? (
-        <p className="m-0 px-4 py-5 text-muted-foreground">No access requested or granted.</p>
+        <p className="m-0 px-4 py-5 text-muted-foreground">
+          No access requested or granted.
+          {write &&
+            interfaces.length === 0 &&
+            ' To request access, first record that this application uses an interface: open the interface, then Record a consumer.'}
+        </p>
       ) : (
         <div className="divide-y">
           {list.items.map((g) => {

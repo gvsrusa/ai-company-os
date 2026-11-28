@@ -1,6 +1,12 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
-import { ApplicationDetail, ApplicationPage, Company, InterfaceDetail } from '@aicos/contracts';
+import {
+  ApplicationDetail,
+  ApplicationPage,
+  ChangeProposalList,
+  Company,
+  InterfaceDetail,
+} from '@aicos/contracts';
 import { Upload } from 'lucide-react';
 import { label, when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge, TabNav } from '@/components/bits';
@@ -98,6 +104,12 @@ export default async function InterfaceRecord({
   );
   // Only the breadcrumb needs the company's name; the page still renders without it.
   const company = await api(Company, `/v1/companies/${encodeURIComponent(companyId)}`, t);
+  // Approved proposals are what a breaking publish must name; offer them instead of an id field.
+  const approved = await api(
+    ChangeProposalList,
+    `/v1/interfaces/${encodeURIComponent(interfaceId)}/change-proposals`,
+    t,
+  ).then((r) => (r.ok ? r.data.items.filter((p) => p.status === 'approved') : []));
   const latest = i.versions[0];
   const write = canCreateProjects(tenant.role);
   const manage = canManageCompanies(tenant.role);
@@ -205,18 +217,31 @@ export default async function InterfaceRecord({
                       help: 'Optional, separated by spaces, for example orders.read',
                       maxLength: 500,
                     },
-                    {
-                      kind: 'text',
-                      name: 'changeProposalId',
-                      label: 'Approved change proposal',
-                      help: 'Required when the change is breaking or cannot be classified. Paste the id of an approved proposal for exactly this contract.',
-                      maxLength: 36,
-                    },
+                    ...(approved.length > 0
+                      ? [
+                          {
+                            kind: 'select' as const,
+                            name: 'changeProposalId',
+                            label: 'Approved change proposal',
+                            defaultValue: '',
+                            options: [
+                              { value: '', label: 'None (non-breaking change)' },
+                              ...approved.map((p) => ({
+                                value: p.id,
+                                label: `${p.baselineSemanticVersion} → ${p.candidateSemanticVersion}, approved`,
+                              })),
+                            ],
+                          },
+                        ]
+                      : []),
                     {
                       kind: 'textarea',
                       name: 'contract',
                       label: protocol.document,
-                      help: protocol.help,
+                      help:
+                        approved.length > 0
+                          ? protocol.help
+                          : `${protocol.help} A breaking change needs an approved change proposal first (Change proposals tab).`,
                       code: true,
                       maxLength: 1_000_000,
                     },
