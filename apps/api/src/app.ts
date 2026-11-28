@@ -93,9 +93,13 @@ import { ReleasesService } from './releases/releases.service.js';
 import { ReleaseCompareService } from './releases/compare.service.js';
 import { DeploymentVerificationService } from './releases/verification.service.js';
 import { DeploymentVerificationController } from './releases/verification.controller.js';
+import { DeploymentRecoveryService } from './releases/recovery.service.js';
+import { DeploymentRecoveryController } from './releases/recovery.controller.js';
 import { ImpactCheckService } from './engineering/impact-check.service.js';
 import { ContractEvidenceService } from './engineering/contract-evidence.js';
 import { ContractEvidenceController } from './engineering/contract-evidence.controller.js';
+import { TestProfileService } from './engineering/test-profile.service.js';
+import { TestProfileController } from './engineering/test-profile.controller.js';
 import { IntegrationsController } from './integrations/integrations.controller.js';
 import { IntegrationsService } from './integrations/integrations.service.js';
 import { IncidentsController, SignalWebhookController } from './incidents/incidents.controller.js';
@@ -199,6 +203,7 @@ function appModule(deps: AppDeps) {
       ApprovalsController,
       ReleasesController,
       DeploymentVerificationController,
+      DeploymentRecoveryController,
       PortfolioController,
       IntegrationsController,
       IncidentsController,
@@ -210,6 +215,7 @@ function appModule(deps: AppDeps) {
       NotificationsController,
       PlanningController,
       ContractEvidenceController,
+      TestProfileController,
     ],
     providers: [
       { provide: ENV, useValue: deps.env },
@@ -263,8 +269,10 @@ function appModule(deps: AppDeps) {
       ReleasesService,
       ReleaseCompareService,
       DeploymentVerificationService,
+      DeploymentRecoveryService,
       ImpactCheckService,
       ContractEvidenceService,
+      TestProfileService,
       IntegrationsService,
       SignalsService,
       ChangeRecordsService,

@@ -324,7 +324,12 @@ export class RuntimeController {
         expected,
         input.to,
         input.reason,
-        { reviewedRunId: input.reviewedRunId, evidenceIds: input.evidenceIds },
+        {
+          reviewedRunId: input.reviewedRunId,
+          evidenceIds: input.evidenceIds,
+          noEvidenceCited: input.noEvidenceCited,
+          continueFrom: input.continueFrom,
+        },
       ),
     });
   }

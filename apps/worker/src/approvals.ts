@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { Transaction } from 'kysely';
 import type { WorkEnvelope } from '@aicos/agent-runtime';
-import type { DB } from '@aicos/database';
+import { buildMergeTarget, type DB } from '@aicos/database';
+import { PullRequestMergeTarget } from '@aicos/contracts';
 import { canonicalJson, DEFAULT_APPROVAL_POLICY, DEFAULT_POLICY_VERSION } from '@aicos/domain';
 import { correlationOf, ToolInputError } from './coding.js';
 
@@ -9,7 +10,8 @@ type Trx = Transaction<DB>;
 
 /**
  * `request_pull_request_merge` (high risk, NFR-002): records a pending approval request for the
- * exact head of one open pull request of the run's task. The worker never merges: a person
+ * exact head and destination of one open pull request of the run's task, built exactly as the
+ * API builds a person's request (ADR-0075), contract evidence included. The worker never merges: a person
  * approves, and a person executes through the API, which re-checks everything first.
  * The insert is admitted by a run-bound row policy (this run, its agent, its company, pending).
  */
@@ -47,16 +49,12 @@ export async function requestPullRequestMerge(
     .executeTakeFirst();
   if (!pr) throw new ToolInputError(`this task has no pull request #${number}`);
   if (pr.state !== 'open') throw new ToolInputError(`pull request #${number} is ${pr.state}`);
-
-  const target = {
-    pullRequestId: pr.id,
-    repositoryId: pr.repository_id,
-    owner: pr.owner_name,
-    repo: pr.repo_name,
-    number: pr.number,
-    headSha: pr.head_sha,
-    baseBranch: pr.base_branch,
-  };
+  // ADR-0075: the API's builder, read as this run. A request people could never approve (closed
+  // pull request, missing or stale contract evidence) is refused here with the reason, before
+  // anything is enqueued.
+  const built = await buildMergeTarget(trx, pr);
+  if (!built.ok) throw new ToolInputError(`${built.code}: ${built.detail}`);
+  const target = PullRequestMergeTarget.parse(built.target);
   const row = await recordApprovalRequest(trx, env, run, {
     action: 'pull_request.merge',
     target,

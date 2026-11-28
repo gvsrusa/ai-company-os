@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { type Kysely, type Selectable, type Transaction } from 'kysely';
+import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type {
   ApprovalItem,
@@ -47,6 +47,8 @@ const iso = (d: Date) => d.toISOString();
 const digestOf = (target: unknown) =>
   `sha256:${createHash('sha256').update(canonicalJson(target)).digest('hex')}`;
 const OPEN = ['pending', 'approved'] as const;
+/** Who may withdraw an open request (ADR-0075; the database trigger re-checks it). */
+const revoker = (role: string) => role === 'owner' || role === 'admin';
 
 const first = <T>(xs: T[]): T => {
   const x = xs[0];
@@ -355,6 +357,11 @@ export class ApprovalsService {
         decideAsSoleApprover: sole.has(r.id),
         canExecute:
           r.status === 'approved' && live && (roleMeets(ctx.role, r.approver_role) || requester),
+        revocation:
+          r.status === 'revoked' && r.revoked_by && r.revoked_at && r.revoke_reason
+            ? { by: r.revoked_by, at: iso(r.revoked_at), reason: r.revoke_reason }
+            : null,
+        canRevoke: (r.status === 'pending' || r.status === 'approved') && live && revoker(ctx.role),
         version: r.version,
         createdAt: iso(r.created_at),
       };
@@ -874,6 +881,100 @@ export class ApprovalsService {
           ...outcome.result,
         },
         'ApprovalExecuted',
+      );
+      return new Committed(first(await this.view(trx, ctx, [r])));
+    });
+    return settle(out);
+  }
+
+  // ------------------------------------------------------------------ revocation (ADR-0075)
+  /**
+   * The request row lock, waiting for its holder. An execution holds it while the effect runs, so
+   * a revocation that arrives during a merge or promotion waits and then sees what happened.
+   */
+  private async lockWaiting(trx: Trx, id: string): Promise<Row> {
+    await sql`SET LOCAL lock_timeout = '30s'`.execute(trx);
+    const r = await trx
+      .selectFrom('approval_requests')
+      .selectAll()
+      .where('id', '=', id)
+      .forUpdate()
+      .executeTakeFirst()
+      .catch((e: unknown) => {
+        if ((e as { code?: string }).code === '55P03')
+          throw new DomainError(
+            'conflict',
+            'An execution of this request is still in progress. Try again shortly.',
+          );
+        throw e;
+      });
+    if (!r) throw notFound();
+    return r;
+  }
+
+  /**
+   * Withdraws an open (pending or approved) request so it can never execute (owners and admins).
+   * Serialized with execution on the request lock: whichever commits first wins. A revocation that
+   * loses sees the closed state and reports it (the attempt is audited); one that wins leaves
+   * nothing to execute.
+   */
+  async revoke(ctx: Ctx, id: string, expected: number, reason: string) {
+    if (!revoker(ctx.role))
+      throw new DomainError('forbidden', 'Only an owner or admin can revoke an approval request.');
+    const out = await withTenantTx(this.db, ctx.scope, async (trx) => {
+      let r = await this.lockWaiting(trx, id);
+      if (r.status !== 'pending' && r.status !== 'approved') {
+        await trx
+          .insertInto('audit_events')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            actor_type: 'human',
+            actor_id: ctx.scope.userId,
+            action: 'approval_request.revoke_refused',
+            resource_type: 'approval_request',
+            resource_id: r.id,
+            correlation_id: ctx.correlationId,
+            event_metadata: JSON.stringify({ status: r.status, reason }),
+          })
+          .execute();
+        const at = r.executed_at ? ` at ${iso(r.executed_at)}` : '';
+        return new Committed(
+          undefined,
+          new DomainError(
+            'conflict',
+            `This request is already ${r.status}${at}; only a pending or approved request can be revoked.`,
+            { etag: `"${r.version}"` },
+          ),
+        );
+      }
+      if (r.version !== expected)
+        throw new DomainError(
+          'precondition_failed',
+          'If-Match does not match the current version.',
+        );
+      if (r.expires_at.getTime() <= Date.now())
+        return new Committed(undefined, await this.expire(trx, ctx, r));
+      const previous = r.status;
+      r = await trx
+        .updateTable('approval_requests')
+        .set({
+          status: 'revoked',
+          revoked_by: ctx.scope.userId,
+          // The database stamps its own time (0061).
+          revoked_at: new Date(),
+          revoke_reason: reason,
+        })
+        .where('id', '=', r.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await this.audit(
+        trx,
+        ctx,
+        'approval_request.revoked',
+        'approval_request',
+        r.id,
+        { action: r.action, previousStatus: previous, reason, targetDigest: r.target_digest },
+        'ApprovalRevoked',
       );
       return new Committed(first(await this.view(trx, ctx, [r])));
     });

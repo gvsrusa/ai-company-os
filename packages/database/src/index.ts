@@ -8,3 +8,4 @@ export type * from './schema.js';
 export { RUN_EVENT_TYPES } from './schema.js';
 export * from './knowledge-search.js';
 export * from './tenant-secrets.js';
+export * from './merge-target.js';

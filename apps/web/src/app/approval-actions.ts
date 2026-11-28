@@ -86,3 +86,30 @@ export async function executeApprovalAction(
   }
   return { done: 'Executed.' };
 }
+
+/**
+ * Withdraws an open request before it executes (ADR-0075). The API serializes this with
+ * execution: if the action already ran (or failed), it says so and nothing is revoked.
+ */
+export async function revokeApprovalAction(
+  tenantId: string,
+  requestId: string,
+  version: number,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const r = await api(
+    ApprovalRequest,
+    `/v1/approval-requests/${encodeURIComponent(requestId)}/revoke`,
+    {
+      method: 'POST',
+      body: { reason: text(fd, 'reason') },
+      tenantId,
+      ifMatch: version,
+      canWriteCookies: true,
+    },
+  );
+  revalidatePath(`/t/${tenantId}/approvals/${requestId}`);
+  if (!r.ok) return fromProblem(r.problem, { reason: text(fd, 'reason') });
+  return { done: 'Revoked. This request can no longer be executed.' };
+}

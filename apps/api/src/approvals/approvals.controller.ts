@@ -19,6 +19,7 @@ import {
   ApprovalPolicyUpdate,
   ApprovalRequestCreate,
   ApprovalRequestQuery,
+  ApprovalRevoke,
 } from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
 import { withTenantTx, type DB as Schema } from '@aicos/database';
@@ -179,6 +180,24 @@ export class ApprovalsController {
       requestId,
       expectedVersion(req.header('if-match')),
     );
+    res.setHeader('ETag', etagFor(r.version));
+    return r;
+  }
+
+  /** Withdraws an open request before it executes (ADR-0075); owners and admins. */
+  @Post('approval-requests/:requestId/revoke')
+  @HttpCode(200)
+  @RequireAction('approval.revoke')
+  async revoke(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('requestId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const requestId = uuidParam('requestId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(ApprovalRevoke, raw);
+    const r = await this.approvals.revoke(this.ctx(req), requestId, expected, input.reason);
     res.setHeader('ETag', etagFor(r.version));
     return r;
   }

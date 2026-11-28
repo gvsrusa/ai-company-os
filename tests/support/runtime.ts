@@ -9,7 +9,7 @@ import type {
   ModelResponse,
   ToolCall,
 } from '@aicos/agent-runtime';
-import type { MasterKeyring } from '@aicos/integrations';
+import type { MasterKeyring, RepositoryService } from '@aicos/integrations';
 import { createWorker } from '../../apps/worker/src/worker.js';
 import type { ModelRegistry } from '../../apps/worker/src/models.js';
 import { pgUrl } from './env.js';
@@ -71,6 +71,8 @@ export async function startTestWorker(
     modelTimeoutMs?: number;
     /** Where the worker logs; silent by default. */
     log?: Logger;
+    /** Repository adapter for a resolved token (a local stand-in for GitHub). */
+    repoFor?: (token: string) => RepositoryService;
   } = {},
 ): Promise<TestWorker> {
   const wdb = createDb(pgUrl('aicos_worker', db.name), { max: 4 });
@@ -87,6 +89,7 @@ export async function startTestWorker(
       secretKeyring: opts.secretKeyring ?? null,
       ...(opts.poolPickupSeconds ? { poolPickupSeconds: opts.poolPickupSeconds } : {}),
       ...(opts.modelTimeoutMs ? { modelTimeoutMs: opts.modelTimeoutMs } : {}),
+      ...(opts.repoFor ? { repoFor: opts.repoFor } : {}),
     },
   });
   const running = worker.run();

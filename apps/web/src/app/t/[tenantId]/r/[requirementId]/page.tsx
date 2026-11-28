@@ -10,7 +10,8 @@ import { unlinkRequirementAction, updateRequirementAction } from '@/app/work-act
 import { RequirementLinkPicker } from '@/components/link-picker';
 import type { LinkCandidateType } from '@/app/requirement-link-actions';
 import { api } from '@/server/api';
-import { canCreateProjects, loadTenant, must } from '@/server/data';
+import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
+import { traceReceiptText } from '@/components/acceptance-receipt';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2): the requirement's key; the root layout appends the product name. */
@@ -56,8 +57,9 @@ export default async function RequirementRecord({
 }) {
   const { tenantId, requirementId } = await params;
   const t = { tenantId };
-  const [tenant, tr] = await Promise.all([
+  const [tenant, people, tr] = await Promise.all([
     loadTenant(tenantId),
+    loadPeople(tenantId),
     api(RequirementTrace, `/v1/requirements/${encodeURIComponent(requirementId)}/trace`, t).then(
       must,
     ),
@@ -235,6 +237,11 @@ export default async function RequirementRecord({
                   </span>
                   <StatusBadge status={x.state} />
                   {unlink(x.linkId, x.title)}
+                  {x.acceptance && (
+                    <p className="m-0 w-full text-muted-foreground">
+                      {traceReceiptText(x.acceptance, people)}
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>

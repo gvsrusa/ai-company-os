@@ -44,7 +44,9 @@ const role = (r: 'owner' | 'admin' | 'member'): Actor => ({ type: 'role', role: 
  *   succeeded one, as on the Portfolio) whose remediation link awaits a first post-release check,
  *   or whose deciding check relied on a withdrawn link — the verification service's own status
  *   calculation decides. It goes to the application's on-call person while they are an active
- *   member who may record checks (`signal.write`); otherwise to admins and owners.
+ *   member who may record checks (`signal.write`); otherwise to admins and owners. A deciding
+ *   check that failed is an item too (ADR-0076), with the same routing, until a remediation task
+ *   or a rollback under way answers it; it links to the deployment's recovery section.
  *
  * Nothing is stored: every item is read from the authoritative records on each call.
  */
@@ -199,7 +201,11 @@ export class WorkQueueService {
           const what =
             f.reason === 'awaiting_first_check'
               ? 'Went live with a linked remediation and no post-release check yet. Record what you observed.'
-              : 'The check that decided it relied on a withdrawn link, so its status is unknown. Record a correction.';
+              : f.reason === 'check_invalidated'
+                ? 'The check that decided it relied on a withdrawn link, so its status is unknown. Record a correction.'
+                : f.rollbackDeploymentId
+                  ? 'Its post-release check failed and a rollback is requested, but nobody has asked for its promotion approval yet.'
+                  : 'Its post-release check failed. Link a remediation task or request a rollback to an earlier release.';
           const who = onCall
             ? ' You are on call for this application.'
             : a.on_call_user_id
@@ -214,7 +220,12 @@ export class WorkQueueService {
               actor: onCall ? you : role('admin'),
               runId: null,
               waitingSince: iso(f.since),
-              link: { resource: 'deployment', id: d.id, tab: null, anchor: 'verification' },
+              link: {
+                resource: 'deployment',
+                id: d.id,
+                tab: null,
+                anchor: f.reason === 'check_failed' ? 'recovery' : 'verification',
+              },
             },
             d.company_id,
             a.owning_project_id,

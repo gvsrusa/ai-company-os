@@ -1,8 +1,10 @@
 import Link from 'next/link';
+import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import type { Deployment, DeploymentVerification } from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
 import { Mono, Section, StatusBadge } from '@/components/bits';
+import { shortDigest } from '@/components/catalog-bits';
 import { FormOverlay } from '@/components/overlay';
 import { ActionForm } from '@/components/action-form';
 import {
@@ -14,8 +16,11 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import {
+  linkRemediationTaskAction,
   linkToDeploymentAction,
   recordCheckAction,
+  requestPromotionAction,
+  requestRollbackAction,
   withdrawLinkAction,
 } from '@/app/release-actions';
 
@@ -443,6 +448,8 @@ export function VerificationSection({
         </Table>
       )}
 
+      <Recovery tenantId={tenantId} deployment={d} v={v} write={write} />
+
       <h3 className={`${H3} border-t`}>Nearby signals (context only)</h3>
       <p className="m-0 px-4 pt-3 text-muted-foreground">
         Unlinked signals of this application from {d.environment} (or with no reported environment),
@@ -470,5 +477,228 @@ export function VerificationSection({
         </ul>
       )}
     </Section>
+  );
+}
+
+type Response = Check['responses'][number];
+
+const RECOVERY_BADGE: Record<NonNullable<Verification['recovery']>['state'], [string, string]> = {
+  needed: ['pending', 'Recovery needed'],
+  rollback_unapproved: ['pending', 'Rollback not yet approved'],
+  in_hand: ['none', 'Recovery in hand'],
+};
+
+/**
+ * Recovery from a failed check (ADR-0076): what answers the deciding failed check (a remediation
+ * task, a requested rollback and its promotion approval) and, while the deployment is live, the
+ * two actions — link a task, or request a rollback to an earlier release at its exact revision
+ * and artifact. A rollback request never promotes anything: its approval is asked for and
+ * decided like any other promotion.
+ */
+function Recovery({
+  tenantId,
+  deployment: d,
+  v,
+  write,
+}: {
+  tenantId: string;
+  deployment: z.infer<typeof Deployment>;
+  v: Verification;
+  write: boolean;
+}) {
+  const r = v.recovery;
+  const responses = v.checks.flatMap((c) => c.responses);
+  if (!r && responses.length === 0) return null;
+  const decidingResponses = r ? (v.checks.find((c) => c.id === r.checkId)?.responses ?? []) : [];
+  const earlier = responses.filter((x) => !decidingResponses.includes(x));
+  const item = (x: Response) => (
+    <li key={x.id} className={x.active ? undefined : 'text-muted-foreground'}>
+      {x.task ? (
+        <>
+          Remediation task <Link href={`/t/${tenantId}/task/${x.task.id}`}>{x.task.title}</Link>{' '}
+          <StatusBadge status={x.task.state} />
+        </>
+      ) : x.rollback ? (
+        <>
+          <Link href={`/t/${tenantId}/d/${x.rollback.deploymentId}`}>
+            Rollback to <Mono>{x.rollback.revision.slice(0, 12)}</Mono>
+          </Link>{' '}
+          <span className="text-muted-foreground">
+            (<Mono>{shortDigest(x.rollback.artifactDigest)}</Mono>)
+          </span>{' '}
+          <StatusBadge
+            status={x.rollback.status}
+            text={label(x.rollback.status.replace('_', ' '))}
+          />
+          {x.rollback.approvalRequestId && (
+            <>
+              {' '}
+              <Link href={`/t/${tenantId}/approvals/${x.rollback.approvalRequestId}`}>
+                Promotion approval
+              </Link>
+            </>
+          )}
+        </>
+      ) : null}
+      <span className="block text-muted-foreground">
+        {x.active ? 'Recorded' : 'No longer answers the check; recorded'}{' '}
+        <span className="tabular-nums">{when(x.createdAt)}</span>
+        {x.note ? `: ${x.note}` : '.'}
+      </span>
+      {write &&
+        x.active &&
+        x.rollback?.status === 'requested' &&
+        !x.rollback.approvalRequestId &&
+        d.requiresApproval && (
+          <span className="mt-1 block">
+            <FormOverlay
+              trigger={
+                <>
+                  Request promotion approval
+                  <span className="sr-only">
+                    {' '}
+                    for the rollback to {x.rollback.revision.slice(0, 12)}
+                  </span>
+                </>
+              }
+              size="sm"
+              title="Request approval for the rollback"
+              description={`Promoting the rollback to ${label(d.environment)} needs an approved request, decided by someone else.`}
+            >
+              <ActionForm
+                id={`ask-rollback-${x.id}`}
+                action={requestPromotionAction.bind(
+                  null,
+                  tenantId,
+                  d.companyId,
+                  x.rollback.deploymentId,
+                )}
+                idempotencyKey={randomUUID()}
+                fields={[
+                  {
+                    kind: 'text',
+                    name: 'reason',
+                    label: 'Why roll back',
+                    defaultValue: 'The post-release check of the live release failed.',
+                    required: true,
+                    maxLength: 2000,
+                  },
+                ]}
+                submit="Request approval"
+                pending="Requesting…"
+              />
+            </FormOverlay>
+          </span>
+        )}
+    </li>
+  );
+  return (
+    <>
+      <h3 id="recovery-h" className={`${H3} border-t`}>
+        Recovery
+      </h3>
+      {r && (
+        <div className="grid gap-2 px-4 py-3">
+          <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1">
+            <StatusBadge status={RECOVERY_BADGE[r.state][0]} text={RECOVERY_BADGE[r.state][1]} />
+            <span>{r.reason}</span>
+          </p>
+          {decidingResponses.length > 0 && (
+            <ul className="m-0 grid list-none gap-2 p-0">{decidingResponses.map(item)}</ul>
+          )}
+          {write && (
+            <div className="flex flex-wrap items-center gap-2">
+              {r.taskCandidates.length > 0 ? (
+                <FormOverlay
+                  trigger="Link a remediation task"
+                  size="sm"
+                  title="Link a remediation task"
+                  description="The task that will fix what the failed check found. The check stays as recorded; its follow-up ends while the task is open."
+                >
+                  <ActionForm
+                    id="link-remediation"
+                    action={linkRemediationTaskAction.bind(null, tenantId, d.id, r.checkId)}
+                    fields={[
+                      {
+                        kind: 'select',
+                        name: 'taskId',
+                        label: 'Task',
+                        options: r.taskCandidates.map((t) => ({
+                          value: t.id,
+                          label: `${t.title.slice(0, 80)} (${t.state.replace('_', ' ')})`,
+                        })),
+                      },
+                      {
+                        kind: 'text',
+                        name: 'note',
+                        label: 'Note',
+                        help: 'Optional.',
+                        maxLength: 2000,
+                      },
+                    ]}
+                    submit="Link task"
+                    pending="Linking…"
+                  />
+                </FormOverlay>
+              ) : (
+                <span className="text-muted-foreground">
+                  No open task of this application’s project to link; create one first.
+                </span>
+              )}
+              {r.rollbackTargets.length > 0 && (
+                <FormOverlay
+                  trigger="Request a rollback"
+                  variant="outline"
+                  size="sm"
+                  title="Request a rollback"
+                  description={`Return ${label(d.environment)} to an earlier release of this application, at its exact revision and artifact.`}
+                >
+                  <ActionForm
+                    id="request-rollback"
+                    action={requestRollbackAction.bind(null, tenantId, d.id, r.checkId)}
+                    fields={[
+                      {
+                        kind: 'select',
+                        name: 'targetDeploymentId',
+                        label: 'Release to return to',
+                        options: r.rollbackTargets.map((t) => ({
+                          value: t.deploymentId,
+                          label: `${t.revision.slice(0, 12)} (${shortDigest(t.artifactDigest)}), live from ${utcMinute(new Date(t.finishedAt))} UTC`,
+                        })),
+                      },
+                      {
+                        kind: 'text',
+                        name: 'note',
+                        label: 'Note',
+                        help: 'Optional.',
+                        maxLength: 2000,
+                      },
+                    ]}
+                    confirm={{
+                      title: 'Request this rollback?',
+                      description: d.requiresApproval
+                        ? `This records a requested deployment only. Promoting it to ${label(d.environment)} still needs an approved request.`
+                        : 'This records a requested deployment only; promote it when ready.',
+                      action: 'Request rollback',
+                    }}
+                    submit="Request rollback"
+                    pending="Requesting…"
+                  />
+                </FormOverlay>
+              )}
+            </div>
+          )}
+          {r.rollbackUnavailable && (
+            <p className="m-0 text-muted-foreground">{r.rollbackUnavailable}</p>
+          )}
+        </div>
+      )}
+      {earlier.length > 0 && (
+        <div className="grid gap-1 px-4 py-3">
+          <h4 className="m-0 text-[13px] font-semibold">Earlier recovery actions</h4>
+          <ul className="m-0 grid list-none gap-2 p-0">{earlier.map(item)}</ul>
+        </div>
+      )}
+    </>
   );
 }

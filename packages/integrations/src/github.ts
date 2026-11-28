@@ -335,7 +335,7 @@ export class GitHubRepositoryService implements RepositoryService {
   async openPullRequest(
     owner: string,
     name: string,
-    input: { head: string; base: string; title: string; body: string },
+    input: { head: string; base: string; title: string; body: string; draft?: boolean },
   ) {
     check('branch', input.head, BRANCH);
     check('branch', input.base, BRANCH);
@@ -347,6 +347,7 @@ export class GitHubRepositoryService implements RepositoryService {
         base: input.base,
         title: input.title.slice(0, 250),
         body: input.body.slice(0, 60_000),
+        ...(input.draft ? { draft: true } : {}),
       },
     );
     return this.toPr(p);

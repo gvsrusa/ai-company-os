@@ -10,6 +10,7 @@ import {
 } from '@aicos/domain';
 import { DisplayName, pageOf, Slug, Timestamp, Uuid, Version } from './common.js';
 import { AgentDesignRole } from './design-system.js';
+import { ReworkContinuationRequest } from './test-profiles.js';
 
 export const BuiltinToolName = z.enum([
   'catalog_search',
@@ -220,9 +221,11 @@ export const Task = z
   .meta({ id: 'Task' });
 export const TaskPage = pageOf(Task).meta({ id: 'TaskPage' });
 /**
- * A person's transition. On rework (in_review → ready) the reviewer may name the run being
- * rejected (a run of this task) and cite up to 20 evidence records of the task, its runs or its
- * pull requests (ADR-0056). Both are refused on any other transition.
+ * A person's transition. On a review decision (in_review → ready to rework, or → accepted) the
+ * reviewer may name the run being reviewed (a run of this task) and cite up to 20 evidence
+ * records of the task, its runs or its pull requests (ADR-0056, ADR-0073). On acceptance,
+ * `noEvidenceCited: true` records explicitly that no evidence informed the decision; it cannot
+ * be combined with citations. All three are refused on any other transition.
  */
 export const TaskTransitionRequest = z
   .object({
@@ -230,10 +233,13 @@ export const TaskTransitionRequest = z
     reason: z.string().trim().min(1).max(2000),
     reviewedRunId: Uuid.optional(),
     evidenceIds: z.array(Uuid).max(20).optional(),
+    noEvidenceCited: z.literal(true).optional(),
+    /** Rework only (ADR-0074): continue the next run from an open pull request of this task. */
+    continueFrom: ReworkContinuationRequest.optional(),
   })
   .strict()
   .meta({ id: 'TaskTransitionRequest' });
-/** Evidence a rework cites: a snapshot of the evidence record as the reviewer saw it. */
+/** Evidence a review cites: a snapshot of the evidence record as the reviewer saw it. */
 export const CitedEvidence = z
   .object({
     evidenceId: Uuid,
@@ -241,6 +247,10 @@ export const CitedEvidence = z
     origin: z.string(),
     artifactUri: z.string().nullable(),
     summary: z.record(z.string(), z.unknown()),
+    /** The record's content digest when it had one (null also on citations before ADR-0073). */
+    contentSha256: z.string().nullable(),
+    /** When the cited record was observed (null on citations before ADR-0073). */
+    observedAt: Timestamp.nullable(),
   })
   .strict()
   .meta({ id: 'CitedEvidence' });
@@ -253,9 +263,9 @@ export const TaskTransition = z
     actorId: Uuid,
     reason: z.string(),
     runId: Uuid.nullable(),
-    /** Rework only: the run this review rejected. */
+    /** Review decisions only: the run this rework rejected or this acceptance accepted. */
     reviewedRunId: Uuid.nullable(),
-    /** Rework only: evidence the reviewer cited. */
+    /** Review decisions only: evidence the reviewer cited. */
     citedEvidence: z.array(CitedEvidence),
     createdAt: Timestamp,
   })
@@ -400,6 +410,49 @@ export const TaskOutcome = z
   })
   .strict()
   .meta({ id: 'TaskOutcome' });
+/**
+ * What exactly was accepted (ADR-0073). `recorded`: a person accepted through review and the
+ * receipt froze the task version, criteria, reviewer, basis, reason, cited evidence (ids and
+ * digests) and the pull request head. `workflow`: the capability-delivery workflow accepted the
+ * provider task; no reviewer cited anything. `historical`: accepted before receipts existed;
+ * only the transition is known, and nothing frozen should be inferred.
+ */
+export const AcceptanceReceipt = z
+  .object({
+    kind: z.enum(['recorded', 'workflow', 'historical']),
+    transitionId: Uuid,
+    acceptedAt: Timestamp,
+    acceptedBy: Uuid,
+    reason: z.string(),
+    /** The task version the reviewer accepted; null when historical. */
+    taskVersion: z.number().int().nullable(),
+    taskTitle: z.string().nullable(),
+    acceptanceCriteria: z.array(z.string()).nullable(),
+    reviewBasis: ReviewBasis.nullable(),
+    reviewedRunId: Uuid.nullable(),
+    /**
+     * `cited`: see `evidence`. `none_cited`: the reviewer stated that no evidence informed the
+     * decision. `not_stated`: no statement was made (an API client or a workflow). Null when
+     * historical.
+     */
+    evidenceBasis: z.enum(['cited', 'none_cited', 'not_stated']).nullable(),
+    evidence: z.array(CitedEvidence),
+    /** The task's pull request as it was at acceptance, when it had one. */
+    pullRequest: z
+      .object({
+        id: Uuid,
+        number: z.number().int(),
+        url: z.string(),
+        headSha: z.string(),
+        checksStatus: z.string().nullable(),
+        /** The commit the checks were read for; differs from headSha when they were stale. */
+        checksHeadSha: z.string().nullable(),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict()
+  .meta({ id: 'AcceptanceReceipt' });
 /** Longest a run intent may wait for dependencies (ADR-0056). */
 export const RUN_INTENT_MAX_DAYS = 7;
 export const RUN_INTENT_FAILURES = [
@@ -462,6 +515,8 @@ export const TaskDetail = z
      */
     reviewBasis: ReviewBasis.nullable(),
     outcome: TaskOutcome,
+    /** What was accepted, once the task is accepted (ADR-0073); null otherwise. */
+    acceptance: AcceptanceReceipt.nullable(),
   })
   .strict()
   .meta({ id: 'TaskDetail' });

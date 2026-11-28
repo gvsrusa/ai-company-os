@@ -156,6 +156,8 @@ export const ApprovalDecisionCreate = z
   .object({ decision: z.enum(['approve', 'reject']), reason: Reason })
   .strict()
   .meta({ id: 'ApprovalDecisionCreate' });
+/** Withdraws an open (pending or approved) request before it executes (ADR-0075). */
+export const ApprovalRevoke = z.object({ reason: Reason }).strict().meta({ id: 'ApprovalRevoke' });
 export const ApprovalRequestQuery = z
   .object({
     status: ApprovalStatus.optional(),
@@ -219,6 +221,12 @@ export const ApprovalRequest = z
     decideAsSoleApprover: z.boolean(),
     /** Whether the caller may execute now (approved, approver role or the human requester). */
     canExecute: z.boolean(),
+    /**
+     * Who withdrew the request while it was open, when and why (ADR-0075); null unless revoked.
+     */
+    revocation: z.object({ by: Uuid, at: Timestamp, reason: z.string() }).strict().nullable(),
+    /** Whether the caller may revoke it now (open and not expired; owners and admins). */
+    canRevoke: z.boolean(),
     version: z.number().int().positive(),
     createdAt: Timestamp,
   })

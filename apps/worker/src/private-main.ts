@@ -57,6 +57,7 @@ const client = createPoolClient({
       }),
     ),
     log,
+    testRunners: env.PRIVATE_POOL_TEST_RUNNERS,
   }),
 });
 

@@ -337,23 +337,21 @@ describe('consumer migrations, plans and reuse proposals', () => {
       ),
     ).toBe('23514');
     await db.su.query(`UPDATE consumer_migrations SET status = 'in_progress' WHERE id = $1`, [m]);
-    await db.su.query(
-      `UPDATE consumer_migrations SET status = 'migrated', migrated_at = now() WHERE id = $1`,
-      [m],
-    );
-    expect(
-      await sqlState(
-        db.su.query(
-          `UPDATE consumer_migrations SET status = 'in_progress', migrated_at = NULL WHERE id = $1`,
-          [m],
+    // Closing needs a recorded completion of the same outcome (0063, ADR-0077).
+    for (const status of ['migrated', 'removed'])
+      expect(
+        await sqlState(
+          db.su.query(
+            `UPDATE consumer_migrations SET status = $2, migrated_at = now() WHERE id = $1`,
+            [m, status],
+          ),
         ),
-      ),
-    ).toBe('23514');
+      ).toBe('23514');
     expect(await sqlState(db.su.query(`DELETE FROM consumer_migrations WHERE id = $1`, [m]))).toBe(
       '42501',
     );
     const ver = await db.su.query(`SELECT version FROM consumer_migrations WHERE id = $1`, [m]);
-    expect(ver.rows[0].version).toBe(3);
+    expect(ver.rows[0].version).toBe(2);
   });
 
   it('the plan approver is never the proposer', async () => {
@@ -405,6 +403,189 @@ describe('consumer migrations, plans and reuse proposals', () => {
       await sqlState(
         asRuntime(db.runtimeUrl, { userId: a.userId, tenantId: a.tenantId }, (c) =>
           c.query(`UPDATE interface_versions SET contract = '{}'`),
+        ),
+      ),
+    ).toBe('42501');
+  });
+});
+
+describe('consumer migration completions (0063, ADR-0077)', () => {
+  const edgeOn = async (version: string, env = 'staging') => {
+    const decl = (
+      await db.su.query<{ id: string }>(
+        `INSERT INTO evidence_records (tenant_id, company_id, subject_type, subject_id, evidence_type, origin, verifier_id)
+         VALUES ($1,$2,'interface_version',$3,'declaration','test',$4) RETURNING id`,
+        [a.tenantId, a.companyId, version, a.userId],
+      )
+    ).rows[0]!.id;
+    return (
+      await db.su.query<{ id: string }>(
+        `INSERT INTO dependency_edges (tenant_id, company_id, consumer_application_id, provider_application_id, interface_version_id, environment, provenance, evidence_id, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,'declared',$7,$8) RETURNING id`,
+        [a.tenantId, a.companyId, consumer, provider, version, env, decl, a.userId],
+      )
+    ).rows[0]!.id;
+  };
+  const evidence = async (edge: string, type: string) =>
+    (
+      await db.su.query<{ id: string }>(
+        `INSERT INTO evidence_records (tenant_id, company_id, subject_type, subject_id, evidence_type, origin, artifact_uri, verifier_id)
+         VALUES ($1,$2,'dependency_edge',$3,$4,'ci','https://ci.example/run/1',$5) RETURNING id`,
+        [a.tenantId, a.companyId, edge, type, a.userId],
+      )
+    ).rows[0]!.id;
+  async function arrange() {
+    const old = await addVersion();
+    const repl = await addVersion();
+    const oldEdge = await edgeOn(old);
+    await deprecate(old);
+    const task = (
+      await db.su.query(
+        `INSERT INTO tasks (tenant_id, company_id, project_id, title, created_by) VALUES ($1,$2,$3,'Migrate',$4) RETURNING id`,
+        [a.tenantId, a.companyId, proj, a.userId],
+      )
+    ).rows[0].id;
+    const m = (
+      await db.su.query(
+        `INSERT INTO consumer_migrations (tenant_id, company_id, interface_version_id, edge_id, consumer_application_id, owning_project_id, migration_task_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+        [a.tenantId, a.companyId, old, oldEdge, consumer, proj, task],
+      )
+    ).rows[0].id as string;
+    return { old, repl, oldEdge, m };
+  }
+  const complete = (
+    x: { old: string; oldEdge: string; m: string },
+    o: { outcome: string; env?: string; repl?: string | null; pin?: string | null; ev: string },
+  ) =>
+    db.su.query(
+      `INSERT INTO consumer_migration_completions (tenant_id, company_id, consumer_migration_id, interface_version_id, retired_edge_id, consumer_application_id, environment, outcome, replacement_version_id, replacement_edge_id, evidence_id, reason, completed_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'done',$12) RETURNING id`,
+      [
+        a.tenantId,
+        a.companyId,
+        x.m,
+        x.old,
+        x.oldEdge,
+        consumer,
+        o.env ?? 'staging',
+        o.outcome,
+        o.repl ?? null,
+        o.pin ?? null,
+        o.ev,
+        a.userId,
+      ],
+    );
+
+  it('binds the environment, evidence subject and type, and a live pin on an active sibling', async () => {
+    const x = await arrange();
+    const pin = await edgeOn(x.repl);
+    const ev = await evidence(x.oldEdge, 'consumer_test');
+    const base = { outcome: 'migrated', repl: x.repl, pin, ev };
+    expect(await sqlState(complete(x, { ...base, env: 'production' }))).toBe('23514');
+    expect(
+      await sqlState(complete(x, { ...base, ev: await evidence(x.oldEdge, 'verification') })),
+    ).toBe('23514');
+    expect(await sqlState(complete(x, { ...base, ev: await evidence(pin, 'consumer_test') }))).toBe(
+      '23514',
+    );
+    expect(await sqlState(complete(x, { ...base, pin: x.oldEdge }))).toBe('23514');
+    expect(await sqlState(complete(x, { ...base, repl: null, pin: null }))).toBe('23514');
+    // An obsolete (deprecated) replacement is refused.
+    await deprecate(x.repl);
+    expect(await sqlState(complete(x, base))).toBe('23514');
+  });
+
+  it('a valid completion lets the migration close once; completions are immutable', async () => {
+    const x = await arrange();
+    const pin = await edgeOn(x.repl);
+    const c = await complete(x, {
+      outcome: 'migrated',
+      repl: x.repl,
+      pin,
+      ev: await evidence(x.oldEdge, 'consumer_test'),
+    });
+    // The outcome must match the completion.
+    expect(
+      await sqlState(
+        db.su.query(
+          `UPDATE consumer_migrations SET status = 'removed', migrated_at = now() WHERE id = $1`,
+          [x.m],
+        ),
+      ),
+    ).toBe('23514');
+    await db.su.query(
+      `UPDATE consumer_migrations SET status = 'migrated', migrated_at = now() WHERE id = $1`,
+      [x.m],
+    );
+    expect(
+      await sqlState(
+        complete(x, {
+          outcome: 'migrated',
+          repl: x.repl,
+          pin,
+          ev: await evidence(x.oldEdge, 'consumer_test'),
+        }),
+      ),
+    ).toBe('23514');
+    const id = c.rows[0].id;
+    expect(
+      await sqlState(
+        db.su.query(`UPDATE consumer_migration_completions SET reason = 'x' WHERE id = $1`, [id]),
+      ),
+    ).toBe('42501');
+    expect(
+      await sqlState(db.su.query(`DELETE FROM consumer_migration_completions WHERE id = $1`, [id])),
+    ).toBe('42501');
+  });
+
+  it('removed needs no other pin on the interface in that environment', async () => {
+    const x = await arrange();
+    const other = await edgeOn(x.repl);
+    const ev = await evidence(x.oldEdge, 'verification');
+    expect(await sqlState(complete(x, { outcome: 'removed', ev }))).toBe('23514');
+    // Retire this pin and those earlier cases left on the interface in staging.
+    await db.su.query(
+      `UPDATE dependency_edges SET retired_at = now() WHERE consumer_application_id = $1 AND environment = 'staging' AND id <> $2 AND retired_at IS NULL`,
+      [consumer, x.oldEdge],
+    );
+    expect(
+      (await db.su.query(`SELECT retired_at FROM dependency_edges WHERE id = $1`, [other])).rows[0]
+        .retired_at,
+    ).not.toBeNull();
+    // A pin in another environment does not count.
+    await edgeOn(x.repl, 'production');
+    await complete(x, { outcome: 'removed', ev });
+    await db.su.query(
+      `UPDATE consumer_migrations SET status = 'removed', migrated_at = now() WHERE id = $1`,
+      [x.m],
+    );
+  });
+
+  it('is tenant-isolated with FORCE RLS; app_runtime cannot update', async () => {
+    const r = await db.su.query(
+      `SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = 'consumer_migration_completions'`,
+    );
+    expect(r.rows[0]).toEqual({ relrowsecurity: true, relforcerowsecurity: true });
+    const mine = await asRuntime(db.runtimeUrl, { userId: a.userId, tenantId: a.tenantId }, (c) =>
+      c.query(`SELECT count(*)::int AS n FROM consumer_migration_completions`),
+    );
+    expect(mine.rows[0].n).toBeGreaterThan(0);
+    const theirs = await asRuntime(db.runtimeUrl, { userId: b.userId, tenantId: b.tenantId }, (c) =>
+      c.query(`SELECT count(*)::int AS n FROM consumer_migration_completions`),
+    );
+    expect(theirs.rows[0].n).toBe(0);
+    // A non-member naming tenant a sees nothing either.
+    const outsider = await asRuntime(
+      db.runtimeUrl,
+      { userId: b.userId, tenantId: a.tenantId },
+      (c) => c.query(`SELECT count(*)::int AS n FROM consumer_migration_completions`),
+    );
+    expect(outsider.rows[0].n).toBe(0);
+    expect(
+      await sqlState(
+        asRuntime(db.runtimeUrl, { userId: a.userId, tenantId: a.tenantId }, (c) =>
+          c.query(`UPDATE consumer_migration_completions SET reason = 'x'`),
         ),
       ),
     ).toBe('42501');

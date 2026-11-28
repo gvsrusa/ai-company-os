@@ -1,8 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
-import type { Kysely, Selectable, Transaction } from 'kysely';
+import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type {
   DeploymentCheckCreate,
+  DeploymentCheckResponse,
+  DeploymentRecovery,
   DeploymentVerification,
   DeploymentVerificationLink,
   DeploymentVerificationLinkCreate,
@@ -46,6 +48,9 @@ const HOUR = 3_600_000;
 const NEARBY_BEFORE = 24 * HOUR;
 const NEARBY_AFTER = 24 * HOUR;
 const NEARBY_LIMIT = 20;
+/** Earlier releases offered as rollback targets, and task candidates for a remediation. */
+const ROLLBACK_TARGETS = 10;
+const TASK_CANDIDATES = 50;
 /** Clock skew tolerated for an observation time (the database allows the same). */
 const SKEW_MS = 5 * 60_000;
 
@@ -100,30 +105,76 @@ export function summarize(d: DeploymentRow, checks: CheckRow[], flags: Flags = n
 }
 
 /**
- * Why a live production deployment needs a person to come back to it (ADR-0072), or null. Built
- * on the same status calculation as the trace and the Portfolio (`summarize`): only an `unknown`
- * status is followed up, and then only when
+ * Where the recovery of a failed check stands (ADR-0076), from its responses as they are now:
+ * `in_hand` once a remediation task that is not cancelled is linked, or a rollback is under way
+ * (approved, in progress or succeeded, or requested with a promotion approval asked for or
+ * granted); `rollback_unapproved` while the only answer is a requested rollback nobody has asked
+ * to promote; otherwise `needed`.
+ */
+export interface RecoveryState {
+  state: In<typeof DeploymentRecovery>['state'];
+  /** The requested rollback awaiting its promotion approval, for `rollback_unapproved`. */
+  rollbackDeploymentId: string | null;
+}
+type ResponseView = In<typeof DeploymentCheckResponse> & { inHand: boolean };
+export function recoveryState(responses: ResponseView[]): RecoveryState {
+  if (responses.some((r) => r.inHand)) return { state: 'in_hand', rollbackDeploymentId: null };
+  const open = responses.find((r) => r.active && r.kind === 'rollback');
+  return open?.rollback
+    ? { state: 'rollback_unapproved', rollbackDeploymentId: open.rollback.deploymentId }
+    : { state: 'needed', rollbackDeploymentId: null };
+}
+
+/**
+ * Why a live production deployment needs a person to come back to it (ADR-0072, ADR-0076), or
+ * null. Built on the same status calculation as the trace and the Portfolio (`summarize`):
  *
- * - no check is recorded although an active (non-withdrawn) remediation link says what the
- *   deployment is meant to fix (`awaiting_first_check`), or
- * - the deciding check relied on a withdrawn link (`check_invalidated`, ADR-0068).
+ * - `failed`: the deciding check failed and no recovery action is in hand (`check_failed`,
+ *   ADR-0076) — a remediation task or a rollback under way ends it;
+ * - `unknown`, and no check is recorded although an active (non-withdrawn) remediation link says
+ *   what the deployment is meant to fix (`awaiting_first_check`), or
+ * - `unknown` because the deciding check relied on a withdrawn link (`check_invalidated`,
+ *   ADR-0068).
  *
- * The episode names the deployment and, for an invalidated check, that check: correcting it ends
- * the episode, and a later invalidation of the correction is a new one. `since` is when it became
- * due: the first active link (or the deployment going live, if later), or the withdrawal.
- * Whether the deployment is still the live one is the caller's question.
+ * The episode names the deployment and, for a deciding check, that check: correcting it ends the
+ * episode, and a later failure or invalidation of the correction is a new one. `since` is when
+ * it became due: the first active link (or the deployment going live, if later), the
+ * withdrawal, or the failed check's recording. Whether the deployment is still the live one is
+ * the caller's question.
  */
 export type FollowUp =
   | { reason: 'awaiting_first_check'; episode: string; since: Date }
-  | { reason: 'check_invalidated'; checkId: string; episode: string; since: Date };
+  | { reason: 'check_invalidated'; checkId: string; episode: string; since: Date }
+  | {
+      reason: 'check_failed';
+      checkId: string;
+      episode: string;
+      since: Date;
+      /** A requested rollback still waiting for someone to ask for its promotion approval. */
+      rollbackDeploymentId: string | null;
+    };
 export function verificationFollowUp(
   d: DeploymentRow,
   checks: CheckRow[],
   flags: Flags,
   links: { created_at: Date; withdrawn_at: Date | null; id: string }[],
+  recovery: Map<string, RecoveryState> = new Map(),
 ): FollowUp | null {
   if (d.environment !== 'production' || d.status !== 'succeeded') return null;
-  if (summarize(d, checks, flags).status !== 'unknown') return null;
+  const status = summarize(d, checks, flags);
+  if (status.status === 'failed' && status.checkId) {
+    const r = recovery.get(status.checkId) ?? { state: 'needed', rollbackDeploymentId: null };
+    if (r.state === 'in_hand') return null;
+    const failed = checks.find((c) => c.id === status.checkId);
+    return {
+      reason: 'check_failed',
+      checkId: status.checkId,
+      episode: `verification:${d.id}:failed:${status.checkId}`,
+      since: failed?.created_at ?? d.finished_at ?? d.created_at,
+      rollbackDeploymentId: r.rollbackDeploymentId,
+    };
+  }
+  if (status.status !== 'unknown') return null;
   const latest = latestUncorrected(checks);
   if (!latest) {
     const active = links.filter((l) => !l.withdrawn_at);
@@ -195,6 +246,212 @@ export class DeploymentVerificationService {
     return out;
   }
 
+  /**
+   * Recovery actions on checks (ADR-0076), oldest first, with whether each still answers its
+   * check: a task until it is cancelled; a rollback until it fails. `inHand` is the stronger
+   * "someone is on it": a task, or a rollback that is past `requested` or has a promotion
+   * approval pending or granted.
+   */
+  async responses(trx: Trx, checkIds: string[]): Promise<Map<string, ResponseView[]>> {
+    if (!checkIds.length) return new Map();
+    const rows = await trx
+      .selectFrom('deployment_check_responses as r')
+      .leftJoin('tasks as t', (j) =>
+        j.onRef('t.tenant_id', '=', 'r.tenant_id').onRef('t.id', '=', 'r.task_id'),
+      )
+      .leftJoin('deployments as b', (j) =>
+        j.onRef('b.tenant_id', '=', 'r.tenant_id').onRef('b.id', '=', 'r.rollback_deployment_id'),
+      )
+      .select([
+        'r.id',
+        'r.verification_id',
+        'r.kind',
+        'r.note',
+        'r.responded_by',
+        'r.created_at',
+        't.id as task_id',
+        't.title as task_title',
+        't.state as task_state',
+        'b.id as rollback_id',
+        'b.revision as rollback_revision',
+        'b.artifact_digest as rollback_digest',
+        'b.status as rollback_status',
+      ])
+      .where('r.verification_id', 'in', checkIds)
+      .orderBy('r.created_at')
+      .orderBy('r.id')
+      .execute();
+    const rollbackIds = rows.flatMap((r) => (r.rollback_id ? [r.rollback_id] : []));
+    const approvals = rollbackIds.length
+      ? await trx
+          .selectFrom('approval_requests')
+          .select(['id', sql<string>`target->>'deploymentId'`.as('deployment_id')])
+          .where('action', '=', 'deployment.promote')
+          .where('status', 'in', ['pending', 'approved'])
+          .where('expires_at', '>', new Date())
+          .where(sql<string>`target->>'deploymentId'`, 'in', rollbackIds)
+          .orderBy('created_at', 'desc')
+          .execute()
+      : [];
+    const out = new Map<string, ResponseView[]>();
+    for (const r of rows) {
+      const approvalRequestId =
+        approvals.find((a) => a.deployment_id === r.rollback_id)?.id ?? null;
+      const task =
+        r.kind === 'remediation_task' && r.task_id && r.task_title !== null && r.task_state
+          ? { id: r.task_id, title: r.task_title, state: r.task_state }
+          : null;
+      const rollback =
+        r.kind === 'rollback' &&
+        r.rollback_id &&
+        r.rollback_revision &&
+        r.rollback_digest &&
+        r.rollback_status
+          ? {
+              deploymentId: r.rollback_id,
+              revision: r.rollback_revision,
+              artifactDigest: r.rollback_digest,
+              status: r.rollback_status,
+              approvalRequestId,
+            }
+          : null;
+      const active = task
+        ? task.state !== 'cancelled'
+        : !!rollback && rollback.status !== 'failed' && rollback.status !== 'rolled_back';
+      const inHand =
+        active &&
+        (!!task || (!!rollback && (rollback.status !== 'requested' || !!approvalRequestId)));
+      const list = out.get(r.verification_id) ?? [];
+      list.push({
+        id: r.id,
+        checkId: r.verification_id,
+        kind: r.kind,
+        task,
+        rollback,
+        note: r.note,
+        active,
+        respondedBy: r.responded_by,
+        createdAt: r.created_at.toISOString(),
+        inHand,
+      });
+      out.set(r.verification_id, list);
+    }
+    return out;
+  }
+
+  /** Whether the deployment is the live one of its application and environment. */
+  private async isLive(trx: Trx, d: DeploymentRow): Promise<boolean> {
+    if (d.status !== 'succeeded' || !d.finished_at) return false;
+    const later = await trx
+      .selectFrom('deployments')
+      .select('id')
+      .where('application_id', '=', d.application_id)
+      .where('environment', '=', d.environment)
+      .where('status', '=', 'succeeded')
+      .where('id', '<>', d.id)
+      .where('finished_at', '>', d.finished_at)
+      .executeTakeFirst();
+    return !later;
+  }
+
+  /**
+   * Earlier releases a live deployment can roll back to (ADR-0076): deployments of the same
+   * application and environment that went live before it at another revision, one per exact
+   * revision and artifact, latest first.
+   */
+  async rollbackTargets(trx: Trx, d: DeploymentRow) {
+    if (!d.finished_at) return [];
+    const rows = await trx
+      .selectFrom('deployments')
+      .select(['id', 'revision', 'artifact_digest', 'finished_at'])
+      .where('application_id', '=', d.application_id)
+      .where('environment', '=', d.environment)
+      .where('status', 'in', ['succeeded', 'rolled_back'])
+      .where('id', '<>', d.id)
+      .where('revision', '<>', d.revision)
+      .where('finished_at', '<=', d.finished_at)
+      .orderBy('finished_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(100)
+      .execute();
+    const seen = new Set<string>();
+    return rows
+      .filter((r) => {
+        const k = `${r.revision}:${r.artifact_digest}`;
+        if (seen.has(k) || !r.finished_at) return false;
+        seen.add(k);
+        return true;
+      })
+      .slice(0, ROLLBACK_TARGETS)
+      .map((r) => ({
+        deploymentId: r.id,
+        revision: r.revision,
+        artifactDigest: r.artifact_digest,
+        finishedAt: (r.finished_at as Date).toISOString(),
+      }));
+  }
+
+  /** The recovery block of a deployment whose deciding check failed (ADR-0076), or null. */
+  private async recovery(
+    trx: Trx,
+    d: DeploymentRow,
+    summary: Summary,
+    responses: ResponseView[],
+    linkedTaskIds: string[],
+  ): Promise<In<typeof DeploymentRecovery> | null> {
+    if (summary.status !== 'failed' || !summary.checkId || d.status !== 'succeeded') return null;
+    const { state } = recoveryState(responses);
+    const [live, app] = await Promise.all([
+      this.isLive(trx, d),
+      trx
+        .selectFrom('applications')
+        .select('owning_project_id')
+        .where('id', '=', d.application_id)
+        .executeTakeFirst(),
+    ]);
+    const openRollback = responses.find((r) => r.active && r.kind === 'rollback');
+    const targets = live && !openRollback ? await this.rollbackTargets(trx, d) : [];
+    const taken = new Set(responses.flatMap((r) => (r.task && r.active ? [r.task.id] : [])));
+    const projectId = app?.owning_project_id ?? null;
+    const tasks =
+      projectId || linkedTaskIds.length
+        ? await trx
+            .selectFrom('tasks')
+            .select(['id', 'title', 'state'])
+            .where('company_id', '=', d.company_id)
+            .where('state', 'not in', ['accepted', 'cancelled'])
+            .where((eb) =>
+              eb.or([
+                ...(projectId ? [eb('project_id', '=', projectId)] : []),
+                ...(linkedTaskIds.length ? [eb('id', 'in', linkedTaskIds)] : []),
+              ]),
+            )
+            .orderBy('updated_at', 'desc')
+            .orderBy('id')
+            .limit(TASK_CANDIDATES + taken.size)
+            .execute()
+        : [];
+    return {
+      checkId: summary.checkId,
+      state,
+      reason:
+        state === 'in_hand'
+          ? 'A recovery action answers the failed check.'
+          : state === 'rollback_unapproved'
+            ? 'A rollback is requested, but nobody has asked for its promotion approval yet.'
+            : 'The latest post-release check failed and nothing answers it yet: link a remediation task or request a rollback.',
+      rollbackTargets: targets,
+      rollbackUnavailable: !live
+        ? `A later deployment is live in ${d.environment}; only the live deployment can be rolled back.`
+        : openRollback
+          ? 'A rollback from this check is already requested.'
+          : targets.length
+            ? null
+            : `No earlier release of this application went live in ${d.environment} at another revision.`,
+      taskCandidates: tasks.filter((t) => !taken.has(t.id)).slice(0, TASK_CANDIDATES),
+    };
+  }
+
   /** Verification summaries of deployments (the Portfolio release cells). */
   async summaries(trx: Trx, deployments: DeploymentRow[]): Promise<Map<string, Summary>> {
     const ids = deployments.map((d) => d.id);
@@ -240,9 +497,13 @@ export class DeploymentVerificationService {
         .where('l.deployment_id', 'in', ids)
         .execute(),
     ]);
-    const flags = await this.flags(
-      trx,
-      checks.map((c) => c.id),
+    const checkIds = checks.map((c) => c.id);
+    const [flags, responses] = await Promise.all([
+      this.flags(trx, checkIds),
+      this.responses(trx, checkIds),
+    ]);
+    const recovery = new Map(
+      [...responses].map(([checkId, list]) => [checkId, recoveryState(list)]),
     );
     const out = new Map<string, FollowUp>();
     for (const d of deployments) {
@@ -251,6 +512,7 @@ export class DeploymentVerificationService {
         checks.filter((c) => c.deployment_id === d.id),
         flags,
         links.filter((l) => l.deployment_id === d.id),
+        recovery,
       );
       if (f) out.set(d.id, f);
     }
@@ -277,7 +539,7 @@ export class DeploymentVerificationService {
     const changeIds = links.map((l) => l.change_record_id).filter((x): x is string => !!x);
     const checkIds = checks.map((c) => c.id);
     const linkIds = links.map((l) => l.id);
-    const [signals, signalChanges, changes, changeEvidence, cited, withdrawals, flags] =
+    const [signals, signalChanges, changes, changeEvidence, cited, withdrawals, flags, responses] =
       await Promise.all([
         signalIds.length
           ? trx.selectFrom('signals').selectAll().where('id', 'in', signalIds).execute()
@@ -285,7 +547,7 @@ export class DeploymentVerificationService {
         signalIds.length
           ? trx
               .selectFrom('change_records')
-              .select(['id', 'signal_id', 'summary', 'status'])
+              .select(['id', 'signal_id', 'summary', 'status', 'task_id'])
               .where('signal_id', 'in', signalIds)
               .orderBy('created_at')
               .execute()
@@ -318,6 +580,7 @@ export class DeploymentVerificationService {
               .execute()
           : [],
         this.flags(trx, checkIds),
+        this.responses(trx, checkIds),
       ]);
     const withdrawalBy = new Map(withdrawals.map((w) => [w.link_id, w]));
     const withdrawn = (linkId: string) => {
@@ -350,9 +613,35 @@ export class DeploymentVerificationService {
       .limit(NEARBY_LIMIT + 1)
       .execute();
 
+    const summary = summarize(d, checks, flags);
+    const activeChangeIds = new Set(
+      links.flatMap((l) =>
+        l.change_record_id && !withdrawalBy.has(l.id) ? [l.change_record_id] : [],
+      ),
+    );
+    const recovery = await this.recovery(
+      trx,
+      d,
+      summary,
+      summary.checkId ? (responses.get(summary.checkId) ?? []) : [],
+      // Tasks of linked change records, and of the change records of linked signals.
+      [
+        ...new Set([
+          ...changes.filter((c) => activeChangeIds.has(c.id)).map((c) => c.task_id),
+          ...signalChanges
+            .filter((c) =>
+              links.some((l) => l.signal_id === c.signal_id && !withdrawalBy.has(l.id)),
+            )
+            .map((c) => c.task_id),
+        ]),
+      ],
+    );
+    const strip = ({ inHand: _inHand, ...r }: ResponseView) => r;
+
     return {
       deploymentId: d.id,
-      summary: summarize(d, checks, flags),
+      summary,
+      recovery,
       links: links.flatMap((l): In<typeof DeploymentVerificationLink>[] => {
         const base = {
           id: l.id,
@@ -418,6 +707,7 @@ export class DeploymentVerificationService {
           correctsId: c.corrects_id,
           correctedById: correctedBy.get(c.id) ?? null,
           reliesOnWithdrawnLinkIds: flags.get(c.id) ?? [],
+          responses: (responses.get(c.id) ?? []).map(strip),
           recordedBy: c.recorded_by,
           createdAt: c.created_at.toISOString(),
         })),

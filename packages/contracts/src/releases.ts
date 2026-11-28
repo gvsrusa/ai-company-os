@@ -8,6 +8,7 @@ import {
   SEVERITIES,
   SIGNAL_KINDS,
   SIGNAL_STATUSES,
+  TASK_STATES,
 } from '@aicos/domain';
 import { Timestamp, Uuid } from './common.js';
 import { Environment } from './catalog.js';
@@ -429,6 +430,33 @@ export const DeploymentVerificationLink = z
   })
   .strict()
   .meta({ id: 'DeploymentVerificationLink' });
+const TaskState = z.enum(TASK_STATES);
+/** One recovery action on a failed check (ADR-0076). Immutable; `active` is read live. */
+export const DeploymentCheckResponse = z
+  .object({
+    id: Uuid,
+    checkId: Uuid,
+    kind: z.enum(['remediation_task', 'rollback']),
+    task: z.object({ id: Uuid, title: z.string(), state: TaskState }).strict().nullable(),
+    rollback: z
+      .object({
+        deploymentId: Uuid,
+        revision: CommitSha,
+        artifactDigest: ArtifactDigest,
+        status: DeploymentStatus,
+        /** The latest deployment.promote request for it that is pending or approved, if any. */
+        approvalRequestId: Uuid.nullable(),
+      })
+      .strict()
+      .nullable(),
+    note: z.string().nullable(),
+    /** False once the task is cancelled or the rollback failed: it no longer answers the check. */
+    active: z.boolean(),
+    respondedBy: Uuid,
+    createdAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'DeploymentCheckResponse' });
 export const DeploymentCheck = z
   .object({
     id: Uuid,
@@ -446,11 +474,66 @@ export const DeploymentCheck = z
      * relied on a withdrawn link and no longer decides the status until it is corrected.
      */
     reliesOnWithdrawnLinkIds: z.array(Uuid),
+    /** Recovery actions recorded on this (failed) check, oldest first (ADR-0076). */
+    responses: z.array(DeploymentCheckResponse),
     recordedBy: Uuid,
     createdAt: Timestamp,
   })
   .strict()
   .meta({ id: 'DeploymentCheck' });
+
+/**
+ * The recovery of a deployment whose deciding post-release check failed (ADR-0076): who should
+ * act is the work queue's routing; what they can do is link a remediation task or request a
+ * rollback to an earlier successful release (revision and artifact). A rollback request is an
+ * ordinary requested deployment: promoting it keeps its own deployment.promote approval.
+ */
+export const DeploymentRecovery = z
+  .object({
+    /** The failed check that decides the deployment's status. */
+    checkId: Uuid,
+    /**
+     * `needed`: nothing answers the check yet; `rollback_unapproved`: a rollback is requested but
+     * no promotion approval is asked for or granted yet; `in_hand`: a remediation task or a
+     * rollback under way answers it.
+     */
+    state: z.enum(['needed', 'rollback_unapproved', 'in_hand']),
+    reason: z.string(),
+    /** Earlier releases of this application and environment it can roll back to, latest first. */
+    rollbackTargets: z.array(
+      z
+        .object({
+          deploymentId: Uuid,
+          revision: CommitSha,
+          artifactDigest: ArtifactDigest,
+          finishedAt: Timestamp,
+        })
+        .strict(),
+    ),
+    /** Why no rollback can be requested now; null when targets are offered. */
+    rollbackUnavailable: z.string().nullable(),
+    /** Open tasks of the application's owning project and of linked change records. */
+    taskCandidates: z
+      .array(z.object({ id: Uuid, title: z.string(), state: TaskState }).strict())
+      .max(50),
+  })
+  .strict()
+  .meta({ id: 'DeploymentRecovery' });
+
+/** Link a remediation task to the deciding failed check of a deployment (ADR-0076). */
+export const DeploymentCheckRemediationCreate = z
+  .object({ taskId: Uuid, note: z.string().trim().min(1).max(2000).optional() })
+  .strict()
+  .meta({ id: 'DeploymentCheckRemediationCreate' });
+/**
+ * Request a rollback from the deciding failed check: back to an earlier successful deployment of
+ * the same application and environment, at its exact revision and artifact. Creates a requested
+ * deployment only; it is promoted like any other (gated environments need approval).
+ */
+export const DeploymentCheckRollbackCreate = z
+  .object({ targetDeploymentId: Uuid, note: z.string().trim().min(1).max(2000).optional() })
+  .strict()
+  .meta({ id: 'DeploymentCheckRollbackCreate' });
 const NearbySignal = z
   .object({
     id: Uuid,
@@ -469,6 +552,8 @@ export const DeploymentVerification = z
     links: z.array(DeploymentVerificationLink),
     /** Newest observation first. */
     checks: z.array(DeploymentCheck),
+    /** Set while the deciding check failed and the deployment is live (ADR-0076). */
+    recovery: DeploymentRecovery.nullable(),
     /**
      * Unlinked signals of the same application (and environment, or none reported) received in
      * the window around the deployment. Context only: they are not linked and say nothing about

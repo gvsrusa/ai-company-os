@@ -339,6 +339,8 @@ export const PullRequest = z
     needsRefresh: z.boolean(),
     /** The commit the merge produced, once a merge was observed. */
     mergeCommitSha: z.string().nullable(),
+    /** A replacement opened by a rework run continues this pull request of the task (ADR-0074). */
+    continuesPullRequestId: Uuid.nullable(),
   })
   .strict()
   .meta({ id: 'PullRequest' });

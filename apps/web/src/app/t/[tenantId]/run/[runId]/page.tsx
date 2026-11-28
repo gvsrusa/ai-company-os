@@ -6,6 +6,7 @@ import {
   ObjectiveDetail,
   Project,
   RunEventList,
+  RunContinuation,
   RunReviewFeedback,
   type ReviewFeedback,
 } from '@aicos/contracts';
@@ -151,6 +152,12 @@ export default async function RunInspector({
     ),
     loadPeople(tenantId),
   ]);
+  // ADR-0074: the pull request this run continued from (404: it started from the default branch).
+  const contRes = feedback.given
+    ? await api(RunContinuation, `/v1/agent-runs/${encodeURIComponent(runId)}/continuation`, t)
+    : null;
+  if (contRes && !contRes.ok && contRes.status !== 404) must(contRes);
+  const continuation = contRes?.ok ? contRes.data : null;
   // ADR-0056: reviewer text is shown as plain text (React escapes it), never as markup.
   const whatToFix = (f: z.infer<typeof ReviewFeedback>, intro: string) => (
     <div className="grid gap-2 px-4 py-3">
@@ -291,6 +298,23 @@ export default async function RunInspector({
                 {whatToFix(
                   feedback.given,
                   'This run was given the feedback from the rework requested by',
+                )}
+                {continuation && (
+                  <p className="m-0 px-4 pb-3 text-muted-foreground">
+                    It continued from pull request #{continuation.number} at{' '}
+                    <Mono>{continuation.headSha.slice(0, 12)}</Mono>, the head the reviewer saw
+                    {continuation.replacement ? (
+                      <>
+                        , and opened{' '}
+                        <a href={continuation.replacement.url} rel="noreferrer noopener">
+                          pull request #{continuation.replacement.number}
+                        </a>{' '}
+                        to replace it for <Mono>{continuation.baseBranch}</Mono>.
+                      </>
+                    ) : (
+                      '.'
+                    )}
+                  </p>
                 )}
               </>
             )}

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { TEST_RUNNER_SPECS, type TestRunner } from '@aicos/domain';
 
 /**
  * Hardened, ephemeral execution sandbox (SAD §11.1, SEC-004) built on Docker:
@@ -11,8 +12,7 @@ import { randomUUID } from 'node:crypto';
  * ponytail: a container is not a complete hostile-code boundary on shared infrastructure
  * (ADR-011); move to gVisor/Firecracker microVMs before running untrusted tenants' code at scale.
  */
-export const SANDBOX_IMAGE =
-  'node:22-trixie-slim@sha256:68c76cfad89921b927eae28ba21407475e29d0ce450afcdbe70c1532db042b64';
+export const SANDBOX_IMAGE = TEST_RUNNER_SPECS.node_test.image;
 
 export interface SandboxResult {
   exitCode: number | null;
@@ -28,9 +28,23 @@ export interface SandboxOptions {
   timeoutMs?: number;
   memoryMb?: number;
   cpus?: number;
+  /** A pinned image of the test runner catalog (ADR-0074); default the Node.js image. */
+  image?: string;
+  /** Extra environment (never secrets): the runner catalog's fixed variables only. */
+  env?: Readonly<Record<string, string>>;
 }
 
+const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
+const PINNED = /^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$/;
+
 const MAX_OUTPUT = 200_000;
+
+/** Only digest-pinned images run (a tag alone could change under the sandbox). */
+function image(i: string | undefined): string {
+  const v = i ?? SANDBOX_IMAGE;
+  if (!PINNED.test(v)) throw new Error('the sandbox image must be pinned by digest');
+  return v;
+}
 
 export function dockerArgs(name: string, o: SandboxOptions): string[] {
   return [
@@ -61,11 +75,15 @@ export function dockerArgs(name: string, o: SandboxOptions): string[] {
     'HOME=/tmp',
     '--env',
     'NODE_OPTIONS=',
+    ...Object.entries(o.env ?? {}).flatMap(([k, v]) => {
+      if (!ENV_NAME.test(k) || /[\0\n]/.test(v)) throw new Error(`invalid sandbox variable ${k}`);
+      return ['--env', `${k}=${v}`];
+    }),
     '-v',
     `${o.workspaceDir}:/workspace:rw`,
     '-w',
     '/workspace',
-    SANDBOX_IMAGE,
+    image(o.image),
     ...o.argv,
   ];
 }
@@ -106,5 +124,23 @@ export async function runInSandbox(o: SandboxOptions): Promise<SandboxResult> {
         durationMs: Date.now() - started,
       });
     });
+  });
+}
+
+/**
+ * Runs a test profile's runner (ADR-0074): its fixed command in its pinned image, with its
+ * fixed environment, within the profile's timeout. Same on the platform and on a pool.
+ */
+export function runTestRunner(
+  workspaceDir: string,
+  profile: { runner: TestRunner; timeoutSeconds: number },
+): Promise<SandboxResult> {
+  const spec = TEST_RUNNER_SPECS[profile.runner];
+  return runInSandbox({
+    workspaceDir,
+    argv: [...spec.argv],
+    image: spec.image,
+    env: spec.env,
+    timeoutMs: profile.timeoutSeconds * 1000,
   });
 }

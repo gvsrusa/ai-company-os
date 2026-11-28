@@ -107,6 +107,7 @@ import {
   CapabilityRequestCreate,
   CapabilityRequestList,
   CapabilitySchedule,
+  ConsumerMigrationComplete,
   ConsumerMigrationUpdate,
   InterfaceVersionDeprecate,
   InterfaceVersionRetire,
@@ -135,6 +136,7 @@ import {
 } from './reuse.js';
 import {
   ApprovalDecisionCreate,
+  ApprovalRevoke,
   ApprovalPolicy,
   ApprovalPolicyList,
   ApprovalPolicyUpdate,
@@ -236,6 +238,11 @@ import {
   RepositoryMergePolicyUpdate,
 } from './contract-evidence.js';
 import {
+  RepositoryTestProfile,
+  RepositoryTestProfileUpdate,
+  RunContinuation,
+} from './test-profiles.js';
+import {
   Agent,
   AgentCreate,
   AgentList,
@@ -326,6 +333,8 @@ import {
   DeploymentVerificationLinkCreate,
   DeploymentVerificationLinkWithdraw,
   DeploymentCheckCreate,
+  DeploymentCheckRemediationCreate,
+  DeploymentCheckRollbackCreate,
 } from './releases.js';
 import { SearchPage, SearchQuery } from './search.js';
 import { PushSubscription, PushSubscriptionCreate, PushSubscriptionList } from './notifications.js';
@@ -432,6 +441,10 @@ export const API_ROUTES = [
   ['get', '/v1/pull-requests/:pullRequestId/impact-checks/latest'],
   ['get', '/v1/repositories/:repositoryId/merge-policy'],
   ['put', '/v1/repositories/:repositoryId/merge-policy'],
+  // ADR-0074: repository test profiles and rework continuation.
+  ['get', '/v1/repositories/:repositoryId/test-profile'],
+  ['put', '/v1/repositories/:repositoryId/test-profile'],
+  ['get', '/v1/agent-runs/:runId/continuation'],
   ['get', '/v1/pull-requests/:pullRequestId/contract-evidence'],
   ['post', '/v1/pull-requests/:pullRequestId/impact-checks/:checkId/exception'],
   ['get', '/v1/approval-requests/:requestId/contract-evidence'],
@@ -488,6 +501,7 @@ export const API_ROUTES = [
   ['post', '/v1/interface-versions/:versionId/deprecate'],
   ['post', '/v1/interface-versions/:versionId/retire'],
   ['post', '/v1/consumer-migrations/:migrationId/status'],
+  ['post', '/v1/consumer-migrations/:migrationId/complete'],
   ['get', '/v1/change-proposals/:proposalId/migration-plan'],
   ['post', '/v1/change-proposals/:proposalId/approve-plan'],
   ['get', '/.well-known/aicos-service-jwks.json'],
@@ -539,6 +553,7 @@ export const API_ROUTES = [
   ['get', '/v1/approval-requests/:requestId'],
   ['post', '/v1/approval-requests/:requestId/decisions'],
   ['post', '/v1/approval-requests/:requestId/execute'],
+  ['post', '/v1/approval-requests/:requestId/revoke'],
   ['get', '/v1/companies/:companyId/reconciliation-schedule'],
   ['put', '/v1/companies/:companyId/reconciliation-schedule'],
   ['get', '/v1/companies/:companyId/reconciliation-runs'],
@@ -563,6 +578,8 @@ export const API_ROUTES = [
   ['post', '/v1/deployments/:deploymentId/verification-links'],
   ['post', '/v1/deployments/:deploymentId/verification-links/:linkId/withdraw'],
   ['post', '/v1/deployments/:deploymentId/checks'],
+  ['post', '/v1/deployments/:deploymentId/checks/:checkId/remediation-tasks'],
+  ['post', '/v1/deployments/:deploymentId/checks/:checkId/rollbacks'],
   ['get', '/v1/companies/:companyId/release-overview'],
   ['post', '/v1/companies/:companyId/signals'],
   ['get', '/v1/companies/:companyId/signals'],
@@ -1317,6 +1334,28 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
       },
+      // ADR-0074: the repository's test runner, snapshotted on each run.
+      '/v1/repositories/{repositoryId}/test-profile': {
+        get: tenantGet({ repositoryId: Uuid }, RepositoryTestProfile),
+        // policy.manage. If-Match "0" while no profile is stored (the platform default).
+        put: op({
+          requestParams: {
+            path: z.object({ repositoryId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(RepositoryTestProfileUpdate),
+          responses: {
+            '200': { description: 'Stored profile', headers: etag, ...json(RepositoryTestProfile) },
+            ...errors,
+            '412': problem('Stale version ("0" while no profile is stored)'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      // ADR-0074: the pull request a rework run continues from (404 when none).
+      '/v1/agent-runs/{runId}/continuation': {
+        get: tenantGet({ runId: Uuid }, RunContinuation),
+      },
       '/v1/pull-requests/{pullRequestId}/contract-evidence': {
         get: tenantGet({ pullRequestId: Uuid }, ContractEvidence),
       },
@@ -1578,6 +1617,9 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/consumer-migrations/{migrationId}/status': {
         post: tenantIfMatch({ migrationId: Uuid }, ConsumerMigrationUpdate, VersionDeprecation),
       },
+      '/v1/consumer-migrations/{migrationId}/complete': {
+        post: tenantIfMatch({ migrationId: Uuid }, ConsumerMigrationComplete, VersionDeprecation),
+      },
       '/v1/change-proposals/{proposalId}/migration-plan': {
         get: tenantGet({ proposalId: Uuid }, MigrationPlan),
       },
@@ -1770,6 +1812,24 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
       },
+      '/v1/approval-requests/{requestId}/revoke': {
+        post: op({
+          requestParams: {
+            path: z.object({ requestId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(ApprovalRevoke),
+          responses: {
+            '200': { description: 'Revoked', headers: etag, ...json(ApprovalRequest) },
+            ...errors,
+            '409': problem(
+              'Not open: already executed, failed, rejected, expired or revoked (the detail names the state; ETag carries the current version)',
+            ),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
       '/v1/companies/{companyId}/reconciliation': {
         post: tenantPost({ companyId: Uuid }, null, ReconciliationResult),
       },
@@ -1908,6 +1968,24 @@ export function buildOpenApi(): OpenApiDocument {
         post: tenantPost(
           { deploymentId: Uuid },
           DeploymentCheckCreate,
+          DeploymentVerification,
+          '201',
+        ),
+      },
+      // ADR-0076: recovery actions on the deciding failed check (signal.write; a rollback also
+      // catalog.write). A rollback is a requested deployment; its promotion keeps its approval.
+      '/v1/deployments/{deploymentId}/checks/{checkId}/remediation-tasks': {
+        post: tenantPost(
+          { deploymentId: Uuid, checkId: Uuid },
+          DeploymentCheckRemediationCreate,
+          DeploymentVerification,
+          '201',
+        ),
+      },
+      '/v1/deployments/{deploymentId}/checks/{checkId}/rollbacks': {
+        post: tenantPost(
+          { deploymentId: Uuid, checkId: Uuid },
+          DeploymentCheckRollbackCreate,
           DeploymentVerification,
           '201',
         ),

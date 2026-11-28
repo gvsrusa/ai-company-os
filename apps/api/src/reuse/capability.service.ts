@@ -25,6 +25,7 @@ import { DB } from '../tokens.js';
 import { designAcceptanceBlock } from '../design/impl-review.service.js';
 import { recordChange } from '../audit/record.js';
 import { firstOpenDependency } from '../common/dependencies.js';
+import { recordAcceptanceReceipt } from '../common/acceptance-receipts.js';
 import { RuntimeService, type AuthorizedStart } from '../runtime/runtime.service.js';
 
 type Trx = Transaction<Schema>;
@@ -282,6 +283,11 @@ export class CapabilityService {
     to: string,
     reason: string,
   ) {
+    // ADR-0073: a workflow acceptance gets a receipt that says so (the task as accepted).
+    const before =
+      to === 'accepted'
+        ? await trx.selectFrom('tasks').selectAll().where('id', '=', taskId).executeTakeFirst()
+        : undefined;
     const r = await trx
       .updateTable('tasks')
       .set({ state: to as never })
@@ -289,7 +295,7 @@ export class CapabilityService {
       .where('state', '=', from as never)
       .executeTakeFirst();
     if (Number(r.numUpdatedRows) === 0) return;
-    await trx
+    const tr = await trx
       .insertInto('task_transitions')
       .values({
         tenant_id: ctx.scope.tenantId,
@@ -303,7 +309,16 @@ export class CapabilityService {
         run_id: null,
         correlation_id: ctx.correlationId,
       })
-      .execute();
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    if (before)
+      await recordAcceptanceReceipt(trx, ctx.scope, before, tr.id, {
+        source: 'capability_delivery',
+        reviewBasis: null,
+        reason,
+        reviewedRunId: null,
+        evidenceBasis: 'not_stated',
+      });
   }
 
   // -------------------------------------------------------------------- create (CAP-001..003, 005)

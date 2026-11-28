@@ -5,7 +5,12 @@ import { when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
 import { ActionForm } from '@/components/action-form';
 import { personLabel } from '@/components/person';
-import { decideApprovalAction, executeApprovalAction } from '@/app/approval-actions';
+import {
+  decideApprovalAction,
+  executeApprovalAction,
+  revokeApprovalAction,
+} from '@/app/approval-actions';
+import { FormOverlay } from '@/components/overlay';
 import { MergeEvidence } from '@/components/contract-evidence';
 import { ChecksSummary } from '@/components/ci-checks';
 import { api } from '@/server/api';
@@ -130,6 +135,36 @@ export default async function ApprovalRequestPage({
               <Mono>v{r.version}</Mono>
             </span>
           </>
+        }
+        actions={
+          r.canRevoke && (
+            <FormOverlay
+              trigger="Revoke request"
+              title="Revoke this request?"
+              description={
+                r.status === 'approved'
+                  ? 'The approval is withdrawn and the action can no longer be executed. If someone is executing it right now, their execution finishes first and nothing is revoked. To do it later, raise a new request.'
+                  : 'The request closes before anyone executes it. To do it later, raise a new request.'
+              }
+            >
+              <ActionForm
+                id="revoke"
+                action={revokeApprovalAction.bind(null, tenantId, r.id, r.version)}
+                submit="Revoke request"
+                pending="Revoking…"
+                destructive
+                fields={[
+                  {
+                    kind: 'textarea',
+                    name: 'reason',
+                    label: 'Reason',
+                    help: 'Recorded on the request and in the audit trail.',
+                    maxLength: 2000,
+                  },
+                ]}
+              />
+            </FormOverlay>
+          )
         }
       />
 
@@ -337,7 +372,18 @@ export default async function ApprovalRequestPage({
         </Section>
 
         <Section id="exec-h" title="Execution">
-          {r.execution ? (
+          {r.revocation ? (
+            <dl className="kv px-4 py-3">
+              <dt>Revoked by</dt>
+              <dd>
+                {personLabel(r.revocation.by, people)}, {when(r.revocation.at)}
+              </dd>
+              <dt>Reason</dt>
+              <dd>{r.revocation.reason}</dd>
+              <dt>Result</dt>
+              <dd>Not executed. Raise a new request to do this later.</dd>
+            </dl>
+          ) : r.execution ? (
             <dl className="kv px-4 py-3">
               <dt>Attempted by</dt>
               <dd>

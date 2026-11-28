@@ -182,6 +182,69 @@ export async function migrationStatusAction(
   return { done: 'Migration status recorded.' };
 }
 
+/** Form field for each nested API path of the completion form (ADR-0077). */
+const COMPLETION_FIELDS: Record<string, string> = {
+  'evidence.environment': 'evidenceEnvironment',
+  'evidence.origin': 'evidenceOrigin',
+  'evidence.artifactUri': 'evidenceArtifactUri',
+  'evidence.contentSha256': 'evidenceSha256',
+  'evidence.result': 'passed',
+};
+
+/**
+ * Completes a consumer migration (ADR-0077): `migrated` onto a replacement the consumer pins,
+ * with passing consumer tests, or `removed` with evidence the consumer no longer uses it. The
+ * consumer and environment are restated for the server to check, never taken as authority.
+ */
+export async function completeMigrationAction(
+  tenantId: string,
+  interfaceId: string,
+  migrationId: string,
+  version: number,
+  bound: { outcome: 'migrated' | 'removed'; consumerApplicationId: string; environment: string },
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const evidence = {
+    environment: text(fd, 'evidenceEnvironment'),
+    origin: text(fd, 'evidenceOrigin'),
+    artifactUri: text(fd, 'evidenceArtifactUri').trim(),
+    contentSha256: optional(text(fd, 'evidenceSha256')),
+  };
+  const body =
+    bound.outcome === 'migrated'
+      ? {
+          ...bound,
+          replacementVersionId: text(fd, 'replacementVersionId'),
+          reason: text(fd, 'reason'),
+          evidence: { ...evidence, result: fd.get('passed') === 'on' ? 'passed' : 'failed' },
+        }
+      : { ...bound, reason: text(fd, 'reason'), evidence };
+  const r = await api(
+    VersionDeprecation,
+    `/v1/consumer-migrations/${encodeURIComponent(migrationId)}/complete`,
+    { method: 'POST', body, tenantId, ifMatch: version, canWriteCookies: true },
+  );
+  if (!r.ok)
+    return fromProblem(
+      {
+        ...r.problem,
+        errors: r.problem.errors?.map((e) => ({
+          ...e,
+          path: COMPLETION_FIELDS[e.path] ?? e.path,
+        })),
+      },
+      values(fd),
+    );
+  revalidatePath(`/t/${tenantId}/i/${interfaceId}`);
+  return {
+    done:
+      bound.outcome === 'migrated'
+        ? 'Migration completed. The old dependency is retired.'
+        : 'Recorded as removed. The old dependency is retired.',
+  };
+}
+
 export async function requestRetireExceptionAction(
   tenantId: string,
   companyId: string,

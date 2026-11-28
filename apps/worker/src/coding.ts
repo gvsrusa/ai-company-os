@@ -12,8 +12,9 @@ import {
 import { resolveInTx, type WorkerSecrets } from './vault.js';
 import type { WorkEnvelope } from '@aicos/agent-runtime';
 import type { DB, RunEventType } from '@aicos/database';
-import { runInSandbox } from './sandbox.js';
-import { pullRequestText, testLog } from './pool-contract.js';
+import { testProfileOf, type TestProfileSnapshot } from '@aicos/domain';
+import { runTestRunner } from './sandbox.js';
+import { pullRequestText, testLog, testReport, type TestReportData } from './pool-contract.js';
 import {
   extractTarball,
   listFiles,
@@ -35,6 +36,8 @@ export interface CodingTarget {
   companyId: string;
   /** The secret store, for a vault: credential (ADR-0047); a null keyring refuses it. */
   secrets: WorkerSecrets;
+  /** Repository adapter for a resolved token (tests point it at a local stand-in). */
+  repoFor?: ((token: string) => RepositoryService) | undefined;
 }
 
 /** Resolves the run's repository; it must be verified against GitHub through an active connection. */
@@ -43,6 +46,7 @@ export async function codingTarget(
   repositoryId: string | null,
   run: { authz_ctx: { connectionIds?: string[] } },
   secrets: WorkerSecrets,
+  repoFor?: (token: string) => RepositoryService,
 ): Promise<CodingTarget | null> {
   if (!repositoryId) return null;
   const r = await trx
@@ -86,6 +90,7 @@ export async function codingTarget(
     tenantId: r.tenant_id,
     companyId: r.company_id,
     secrets,
+    repoFor,
   };
 }
 
@@ -109,7 +114,10 @@ export async function repoService(
       target.tenantId,
       target.companyId,
     );
-    return { gh: new GitHubRepositoryService(token), token };
+    return {
+      gh: target.repoFor ? target.repoFor(token) : new GitHubRepositoryService(token),
+      token,
+    };
   } catch (e) {
     if (e instanceof SecretUnavailable)
       throw ApplicationFailure.nonRetryable(e.message, 'SecretUnavailable');
@@ -154,7 +162,89 @@ interface Emit {
   (seq: number, type: RunEventType, payload?: Record<string, unknown>): Promise<void>;
 }
 
-/** Downloads the repository at its default-branch head into the run workspace (once per run). */
+/** The test profile the database snapshotted on the run (ADR-0074); default when none. */
+export async function runTestProfile(trx: Trx, env: WorkEnvelope): Promise<TestProfileSnapshot> {
+  const r = await trx
+    .selectFrom('agent_runs')
+    .select('test_profile')
+    .where('id', '=', env.runId)
+    .executeTakeFirst();
+  return testProfileOf(r?.test_profile);
+}
+
+/** The pull request a rework run continues from, as pinned with its feedback (ADR-0074). */
+export interface Continuation {
+  pullRequestId: string;
+  repositoryId: string;
+  number: number;
+  headSha: string;
+  baseBranch: string;
+  /** The original pull request's base commit (the replacement records it as its own base). */
+  baseSha: string;
+}
+
+export async function runContinuation(trx: Trx, env: WorkEnvelope): Promise<Continuation | null> {
+  // RLS shows the worker only the continuation of its run's own feedback transition.
+  const c = await trx
+    .selectFrom('agent_runs as r')
+    .innerJoin('rework_continuations as c', (j) =>
+      j
+        .onRef('c.tenant_id', '=', 'r.tenant_id')
+        .onRef('c.transition_id', '=', 'r.feedback_transition_id'),
+    )
+    .select([
+      'c.pull_request_id',
+      'c.repository_id',
+      'c.pr_number',
+      'c.head_sha',
+      'c.base_branch',
+      'c.base_sha',
+    ])
+    .where('r.id', '=', env.runId)
+    .executeTakeFirst();
+  return c
+    ? {
+        pullRequestId: c.pull_request_id,
+        repositoryId: c.repository_id,
+        number: c.pr_number,
+        headSha: c.head_sha,
+        baseBranch: c.base_branch,
+        baseSha: c.base_sha,
+      }
+    : null;
+}
+
+/** A continuation that cannot be used fails the run visibly; it never falls back silently. */
+export const continuationRefused = (message: string) =>
+  ApplicationFailure.nonRetryable(
+    `${message}. Send the task back again to start from the default branch or another pull request.`,
+    'ContinuationRefused',
+  );
+
+/** A continuation must be of the run's own repository (the task's repository may have moved). */
+export function assertContinuationRepository(c: Continuation, target: CodingTarget): void {
+  if (c.repositoryId !== target.repositoryId)
+    throw continuationRefused(
+      `pull request #${c.number} is not in the task's repository ${target.owner}/${target.name}`,
+    );
+}
+
+/** What WORKSPACE_PREPARED records for a continuing rework. */
+export const continuationPayload = (c: Continuation) => ({
+  pullRequestId: c.pullRequestId,
+  number: c.number,
+  headSha: c.headSha,
+  baseSha: c.baseSha,
+  baseBranch: c.baseBranch,
+});
+export type PreparedContinuation = ReturnType<typeof continuationPayload>;
+
+/**
+ * Downloads the repository into the run workspace (once per run): the default-branch head, or
+ * — for a rework that continues a reviewed pull request (ADR-0074) — the pull request's pinned
+ * head, only while the provider still shows it open at that head. A crash after this point
+ * rebuilds from the recorded start commit, never re-deciding where the work starts.
+ */
 export async function prepareWorkspace(
   trx: Trx,
   env: WorkEnvelope,
@@ -171,22 +261,40 @@ export async function prepareWorkspace(
   if (prior) {
     const p = prior.payload as { baseSha: string; defaultBranch: string };
     await ensureWorkspace(trx, env, target, p.baseSha);
-    return p;
+    return { baseSha: p.baseSha, defaultBranch: p.defaultBranch };
   }
+  const cont = await runContinuation(trx, env);
+  if (cont) assertContinuationRepository(cont, target);
   const { gh } = await repoService(trx, target);
   const repo = await gh.getRepository(target.owner, target.name).catch(providerFailure);
-  const tar = await gh
-    .downloadTarball(target.owner, target.name, repo.headSha)
-    .catch(providerFailure);
+  let start = repo.headSha;
+  let base = repo.defaultBranch;
+  if (cont) {
+    const pr = await gh
+      .getPullRequest(target.owner, target.name, cont.number)
+      .catch(providerFailure);
+    if (pr.state !== 'open')
+      throw continuationRefused(
+        `pull request #${cont.number} is ${pr.state}; a rework continues only from an open pull request`,
+      );
+    if (pr.headSha !== cont.headSha)
+      throw continuationRefused(
+        `pull request #${cont.number} moved from the reviewed head ${cont.headSha.slice(0, 12)} to ${pr.headSha.slice(0, 12)}`,
+      );
+    start = cont.headSha;
+    base = cont.baseBranch;
+  }
+  const tar = await gh.downloadTarball(target.owner, target.name, start).catch(providerFailure);
   await extractTarball(workspaceDir(env.runId), tar);
   const files = await listFiles(workspaceDir(env.runId));
   await emit(seq, 'WORKSPACE_PREPARED', {
-    baseSha: repo.headSha,
-    defaultBranch: repo.defaultBranch,
+    baseSha: start,
+    defaultBranch: base,
     files: files.length,
     tarballSha256: sha(tar),
+    ...(cont ? { continuation: continuationPayload(cont) } : {}),
   });
-  return { baseSha: repo.headSha, defaultBranch: repo.defaultBranch };
+  return { baseSha: start, defaultBranch: base };
 }
 
 /**
@@ -280,8 +388,15 @@ export async function workspaceTool(
       case 'run_tests': {
         const r = await runTests(trx, env, companyId);
         return {
-          data: { exitCode: r.exitCode, timedOut: r.timedOut, outputTail: r.tail },
-          event: { exitCode: r.exitCode, artifactId: r.artifactId },
+          data: {
+            command: r.report.command,
+            outcome: r.report.outcome,
+            tests: r.report.tests,
+            exitCode: r.exitCode,
+            timedOut: r.timedOut,
+            outputTail: r.tail,
+          },
+          event: { exitCode: r.exitCode, outcome: r.report.outcome, artifactId: r.artifactId },
         };
       }
       default:
@@ -295,14 +410,26 @@ export async function workspaceTool(
   }
 }
 
-/** Runs `node --test` in the sandbox and stores the full log as an artifact. */
-export async function runTests(trx: Trx, env: WorkEnvelope, companyId: string) {
-  const r = await runInSandbox({
-    workspaceDir: workspaceDir(env.runId),
-    argv: ['node', '--test'],
-    timeoutMs: 120_000,
-  });
-  const log = testLog(r);
+/**
+ * Runs the run's test profile (ADR-0074) in the sandbox — its fixed command in its pinned image,
+ * within its timeout — and stores the full log as an artifact.
+ */
+export async function runTests(
+  trx: Trx,
+  env: WorkEnvelope,
+  companyId: string,
+): Promise<{
+  exitCode: number | null;
+  timedOut: boolean;
+  passed: boolean;
+  artifactId: string;
+  sha256: string;
+  tail: string;
+  report: TestReportData;
+}> {
+  const profile = await runTestProfile(trx, env);
+  const r = await runTestRunner(workspaceDir(env.runId), profile);
+  const log = testLog(r, profile.runner);
   const art = await storeArtifact(
     trx,
     env,
@@ -311,13 +438,15 @@ export async function runTests(trx: Trx, env: WorkEnvelope, companyId: string) {
     'text/plain; charset=utf-8',
     log,
   );
+  const report = testReport(profile, r, art.sha256);
   return {
     exitCode: r.exitCode,
     timedOut: r.timedOut,
-    passed: r.exitCode === 0 && !r.timedOut,
+    passed: report.passed,
     artifactId: art.id,
     sha256: art.sha256,
     tail: log.slice(-4000),
+    report,
   };
 }
 
@@ -346,6 +475,8 @@ export async function ensurePullRequest(
     changes: { path: string; content: string }[];
     title: string;
     body: string;
+    /** ADR-0074: opened as a draft unless the pre-publication tests passed. */
+    draft?: boolean;
   },
 ) {
   const commit = await gh.commitToNewBranch(
@@ -363,6 +494,7 @@ export async function ensurePullRequest(
       base: input.base,
       title: input.title,
       body: input.body,
+      ...(input.draft ? { draft: true } : {}),
     }));
   return { commit, pr };
 }
@@ -395,7 +527,11 @@ export async function publishChanges(
     .where('type', '=', 'WORKSPACE_PREPARED')
     .executeTakeFirst();
   if (!prepared) return null;
-  const { baseSha, defaultBranch } = prepared.payload as { baseSha: string; defaultBranch: string };
+  const { baseSha, defaultBranch, continuation } = prepared.payload as {
+    baseSha: string;
+    defaultBranch: string;
+    continuation?: PreparedContinuation;
+  };
   await ensureWorkspace(trx, env, target, baseSha);
   const writes = await recordedWrites(trx, env);
   if (writes.length === 0) return null;
@@ -408,6 +544,7 @@ export async function publishChanges(
     exitCode: tests.exitCode,
     timedOut: tests.timedOut,
     artifactId: tests.artifactId,
+    report: tests.report,
   });
 
   const { gh, token } = await repoService(trx, target);
@@ -416,10 +553,10 @@ export async function publishChanges(
     runId: env.runId,
     taskTitle,
     paths: [...finalContent.keys()],
-    passed: tests.passed,
-    exitCode: tests.exitCode,
-    timedOut: tests.timedOut,
-    logSha256: tests.sha256,
+    report: tests.report,
+    continuation: continuation
+      ? { number: continuation.number, headSha: continuation.headSha }
+      : null,
   });
   const { commit, pr } = await ensurePullRequest(gh, target.owner, target.name, {
     branch,
@@ -429,6 +566,7 @@ export async function publishChanges(
     changes: [...finalContent].map(([path, content]) => ({ path, content })),
     title: text.title,
     body: redact(text.body, [token]),
+    draft: !tests.passed,
   }).catch(providerFailure);
   const prRow = await trx
     .insertInto('pull_requests')
@@ -443,9 +581,11 @@ export async function publishChanges(
       head_branch: branch,
       head_sha: commit.sha,
       base_branch: defaultBranch,
-      base_sha: baseSha,
+      // A replacement's base is the original pull request's base commit (ADR-0074).
+      base_sha: continuation?.baseSha ?? baseSha,
       state: pr.state,
       observed_at: new Date(),
+      continues_pull_request_id: continuation?.pullRequestId ?? null,
     })
     .returning('id')
     .executeTakeFirstOrThrow();
@@ -463,9 +603,13 @@ export async function publishChanges(
         summary: JSON.stringify({
           number: pr.number,
           headSha: commit.sha,
-          baseSha,
+          baseSha: continuation?.baseSha ?? baseSha,
           branch,
           files: [...finalContent.keys()],
+          draft: !tests.passed,
+          ...(continuation
+            ? { continues: { number: continuation.number, headSha: continuation.headSha } }
+            : {}),
         }),
         verifier_id: run.agent_id,
       },
@@ -475,14 +619,10 @@ export async function publishChanges(
         subject_type: 'pull_request',
         subject_id: prRow.id,
         evidence_type: 'provider_test',
-        origin: 'sandbox:node --test',
+        origin: `sandbox:${tests.report.command}`,
         artifact_uri: `artifact:${tests.artifactId}`,
         content_sha256: tests.sha256,
-        summary: JSON.stringify({
-          passed: tests.passed,
-          exitCode: tests.exitCode,
-          timedOut: tests.timedOut,
-        }),
+        summary: JSON.stringify(tests.report),
         verifier_id: run.agent_id,
       },
     ])
@@ -493,6 +633,9 @@ export async function publishChanges(
     headSha: commit.sha,
     branch,
     testsPassed: tests.passed,
+    testOutcome: tests.report.outcome,
+    draft: !tests.passed,
+    ...(continuation ? { continuesNumber: continuation.number } : {}),
     correlationId: correlationOf(run),
   });
   return { url: pr.url, number: pr.number, draft: !tests.passed, testsPassed: tests.passed };

@@ -43,11 +43,14 @@ export const PUSH_EVENT_TYPES = new Set([
   'DeploymentSucceeded',
   'DeploymentVerificationLinked',
   'DeploymentVerificationLinkWithdrawn',
+  // A post-release check recorded as failed needs a recovery action (ADR-0076).
+  'DeploymentVerificationRecorded',
 ]);
 const DEPLOYMENT_EVENTS = new Set([
   'DeploymentSucceeded',
   'DeploymentVerificationLinked',
   'DeploymentVerificationLinkWithdrawn',
+  'DeploymentVerificationRecorded',
 ]);
 
 const TASK_KIND: Partial<Record<string, PushKind>> = {
@@ -107,7 +110,10 @@ async function handoffCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidate |
  *   when the deployment goes live or a link is added;
  * - the deciding check (latest uncorrected observation) cites evidence of a change record whose
  *   link to this deployment is withdrawn → `verification:<id>:check:<check id>`, planned on a
- *   withdrawal. Several withdrawals invalidating the same check are one episode.
+ *   withdrawal. Several withdrawals invalidating the same check are one episode;
+ * - the deciding check failed (ADR-0076) → `verification:<id>:failed:<check id>`, planned when a
+ *   check is recorded. A replayed event is the same episode; a correction is its own check, so a
+ *   correction that fails again is a new episode, and one that verifies plans nothing.
  *
  * Whether the deployment is still the live one, who is on call and whether the item is in the
  * subscriber's queue are decided by the API at send time.
@@ -122,7 +128,7 @@ async function verificationCandidate(trx: Trx, ev: PlannedEvent): Promise<Candid
   if (!d || d.environment !== 'production' || d.status !== 'succeeded') return null;
   const deciding = await trx
     .selectFrom('deployment_verifications as v')
-    .select('v.id')
+    .select(['v.id', 'v.outcome'])
     .where('v.deployment_id', '=', d.id)
     .where(({ not, exists, selectFrom }) =>
       not(
@@ -165,6 +171,17 @@ async function verificationCandidate(trx: Trx, ev: PlannedEvent): Promise<Candid
       episode: `verification:${d.id}:unchecked`,
     };
   }
+  // A newly recorded check can cite no withdrawn link (the API and the database refuse it), so a
+  // failed deciding check right after a recording decides the deployment as failed.
+  if (ev.event_type === 'DeploymentVerificationRecorded')
+    return deciding.outcome === 'failed'
+      ? {
+          ...base,
+          recordId: d.id,
+          companyId: d.company_id,
+          episode: `verification:${d.id}:failed:${deciding.id}`,
+        }
+      : null;
   if (ev.event_type !== 'DeploymentVerificationLinkWithdrawn') return null;
   const invalidated = await trx
     .selectFrom('deployment_verification_evidence as ev')

@@ -56,6 +56,8 @@ const TEXT: Record<QueueKind, string> = {
   failed_handoff: 'An authorized run did not start in',
   verification_due: 'A production release needs a post-release check in',
 };
+/** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
+const FAILED_CHECK_TEXT = 'A production release failed its post-release check in';
 
 /**
  * The work-queue kind a delivery stands for. A failed handoff (ADR-0056) is delivered under the
@@ -88,7 +90,7 @@ export function itemPath(tenantId: string, link: Item['link']): string {
 export function payloadFor(tenantId: string, item: Item): z.infer<typeof PushPayload> {
   return PushPayload.parse({
     title: 'AI Company OS',
-    body: `${TEXT[item.kind]} ${company(item.company.name)}.`,
+    body: `${item.link.anchor === 'recovery' ? FAILED_CHECK_TEXT : TEXT[item.kind]} ${company(item.company.name)}.`,
     url: itemPath(tenantId, item.link),
     tag: `${item.kind}:${item.record.id}`,
   });

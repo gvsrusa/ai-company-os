@@ -230,7 +230,8 @@ export interface RepositoryService {
   openPullRequest(
     owner: string,
     name: string,
-    input: { head: string; base: string; title: string; body: string },
+    /** `draft`: opened as a draft (ADR-0074: the pre-publication tests did not pass). */
+    input: { head: string; base: string; title: string; body: string; draft?: boolean },
   ): Promise<PullRequestInfo>;
   findPullRequest(owner: string, name: string, head: string): Promise<PullRequestInfo | null>;
   getPullRequest(owner: string, name: string, number: number): Promise<PullRequestInfo>;

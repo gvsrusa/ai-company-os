@@ -58,6 +58,11 @@ import * as m0056 from './0056_change_proposal_version_evidence.js';
 import * as m0057 from './0057_ci_check_coverage.js';
 import * as m0058 from './0058_verification_due_push.js';
 import * as m0059 from './0059_spend_limit_put_lock.js';
+import * as m0060 from './0060_test_profiles_rework_continuation.js';
+import * as m0061 from './0061_merge_target_and_revocation.js';
+import * as m0062 from './0062_deployment_check_responses.js';
+import * as m0063 from './0063_consumer_migration_completions.js';
+import * as m0064 from './0064_acceptance_receipts.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -120,4 +125,9 @@ export const migrations: Record<string, Migration> = {
   '0057_ci_check_coverage': m0057,
   '0058_verification_due_push': m0058,
   '0059_spend_limit_put_lock': m0059,
+  '0060_test_profiles_rework_continuation': m0060,
+  '0061_merge_target_and_revocation': m0061,
+  '0062_deployment_check_responses': m0062,
+  '0063_consumer_migration_completions': m0063,
+  '0064_acceptance_receipts': m0064,
 };

@@ -375,7 +375,7 @@ export interface TaskTransitionsTable {
   reason: string;
   run_id: string | null;
   correlation_id: string;
-  /** Rework only (0044): the run this review rejected, a run of the same task. */
+  /** Review only (0044, 0064): the run this rework rejected or acceptance accepted. */
   reviewed_run_id: ColumnType<string | null, string | null | undefined, never>;
   created_at: CreatedAt;
 }
@@ -391,7 +391,34 @@ export interface TaskTransitionEvidenceTable {
   origin: string;
   artifact_uri: string | null;
   summary: ColumnType<Record<string, unknown>, string, never>;
+  /** The cited record's digest and observation time (0064; null on earlier citations). */
+  content_sha256: ColumnType<string | null, string | null | undefined, never>;
+  observed_at: ColumnType<Date | null, Date | null | undefined, never>;
   created_by: string;
+  created_at: CreatedAt;
+}
+
+/** What exactly a person accepted (0064, ADR-0073). One immutable row per acceptance. */
+export interface TaskAcceptanceReceiptsTable {
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  transition_id: string;
+  source: 'review' | 'capability_delivery';
+  task_version: number;
+  task_title: string;
+  acceptance_criteria: ColumnType<string[], string, never>;
+  reviewer_id: string;
+  review_basis: 'named_reviewer' | 'reviewer' | 'sole_reviewer' | null;
+  reason: string;
+  reviewed_run_id: string | null;
+  evidence_basis: 'cited' | 'none_cited' | 'not_stated';
+  pull_request_id: string | null;
+  pr_number: number | null;
+  pr_url: string | null;
+  pr_head_sha: string | null;
+  pr_checks_status: string | null;
+  pr_checks_head_sha: string | null;
   created_at: CreatedAt;
 }
 
@@ -469,6 +496,8 @@ export interface AgentRunsTable {
   correlation_id: ColumnType<string | null, string | null | undefined, never>;
   /** The rework transition whose feedback the run was given (0044); null = none. */
   feedback_transition_id: ColumnType<string | null, string | null | undefined, never>;
+  /** The repository test profile the database snapshotted at insert (0060); null = no repository. */
+  test_profile: ColumnType<RunTestProfile | null, never, never>;
   cancel_requested_at: Date | null;
   created_at: CreatedAt;
   started_at: Date | null;
@@ -935,6 +964,8 @@ export interface PullRequestsTable {
   needs_refresh: Generated<boolean>;
   /** The commit a merge produced (null unless merged and observed). */
   merge_commit_sha: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The pull request this replacement continues (0060, same task); null = none. */
+  continues_pull_request_id: ColumnType<string | null, string | null | undefined, never>;
   created_at: CreatedAt;
 }
 
@@ -1161,7 +1192,8 @@ export interface CapabilityDecisionsTable {
   created_at: CreatedAt;
 }
 
-export type ConsumerMigrationStatus = 'pending' | 'in_progress' | 'migrated' | 'exception';
+export type ConsumerMigrationStatus =
+  'pending' | 'in_progress' | 'migrated' | 'removed' | 'exception';
 export interface ConsumerMigrationsTable {
   id: Generated<string>;
   tenant_id: Ro<string>;
@@ -1178,6 +1210,25 @@ export interface ConsumerMigrationsTable {
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
+}
+
+/** How a consumer migration closed (ADR-0077). Immutable; checked against the edges on insert. */
+export interface ConsumerMigrationCompletionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  consumer_migration_id: string;
+  interface_version_id: string;
+  retired_edge_id: string;
+  consumer_application_id: string;
+  environment: Env;
+  outcome: 'migrated' | 'removed';
+  replacement_version_id: string | null;
+  replacement_edge_id: string | null;
+  evidence_id: string;
+  reason: string;
+  completed_by: string;
+  created_at: CreatedAt;
 }
 
 export interface ReuseProposalsTable {
@@ -1368,6 +1419,10 @@ export interface ApprovalRequestsTable {
   executed_at: Date | null;
   execution_result: ColumnType<Record<string, unknown> | null, never, string | null>;
   error: string | null;
+  /** Who withdrew the open request, when (database time) and why (0061, ADR-0075). */
+  revoked_by: string | null;
+  revoked_at: Date | null;
+  revoke_reason: string | null;
   /** The asking request's correlation id; a run's request carries the run's (0027 trigger). */
   correlation_id: ColumnType<string | null, string | null | undefined, never>;
   version: Generated<number>;
@@ -1413,6 +1468,7 @@ export interface DB {
   execution_policies: ExecutionPoliciesTable;
   tasks: TasksTable;
   task_transitions: TaskTransitionsTable;
+  task_acceptance_receipts: TaskAcceptanceReceiptsTable;
   agent_runs: AgentRunsTable;
   run_events: RunEventsTable;
   connections: ConnectionsTable;
@@ -1439,6 +1495,7 @@ export interface DB {
   capability_request_links: CapabilityRequestLinksTable;
   capability_decisions: CapabilityDecisionsTable;
   consumer_migrations: ConsumerMigrationsTable;
+  consumer_migration_completions: ConsumerMigrationCompletionsTable;
   reuse_proposals: ReuseProposalsTable;
   reuse_proposal_requests: ReuseProposalRequestsTable;
   requirements: RequirementsTable;
@@ -1472,11 +1529,14 @@ export interface DB {
   run_dispatches: RunDispatchesTable;
   pull_request_impact_checks: PullRequestImpactChecksTable;
   repository_merge_policies: RepositoryMergePoliciesTable;
+  repository_test_profiles: RepositoryTestProfilesTable;
+  rework_continuations: ReworkContinuationsTable;
   contract_evidence_exceptions: ContractEvidenceExceptionsTable;
   deployment_verification_links: DeploymentVerificationLinksTable;
   deployment_verifications: DeploymentVerificationsTable;
   deployment_verification_evidence: DeploymentVerificationEvidenceTable;
   deployment_verification_link_withdrawals: DeploymentVerificationLinkWithdrawalsTable;
+  deployment_check_responses: DeploymentCheckResponsesTable;
   reconciliation_runs: ReconciliationRunsTable;
   drift_findings: DriftFindingsTable;
   builds: BuildsTable;
@@ -1861,6 +1921,43 @@ export interface PullRequestImpactChecksTable {
 }
 
 /** Per-repository merge policy (ADR-0063); no row means every option is off. */
+/** The test runner of a repository's run snapshot (0060). Version 0 = the platform default. */
+export interface RunTestProfile {
+  repositoryId: string;
+  runner: 'node_test' | 'python_unittest';
+  version: number;
+  timeoutSeconds: number;
+}
+
+/** The owner- or admin-selected test runner of one repository (ADR-0074); versioned. */
+export interface RepositoryTestProfilesTable {
+  tenant_id: string;
+  company_id: string;
+  repository_id: string;
+  runner: 'node_test' | 'python_unittest';
+  timeout_seconds: number;
+  version: Generated<number>;
+  updated_by: string;
+  updated_at: ColumnType<Date, Date | undefined, Date>;
+}
+
+/** A rework that continues from one pull request of the task (ADR-0074); never changes. */
+export interface ReworkContinuationsTable {
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  transition_id: string;
+  pull_request_id: string;
+  repository_id: string;
+  pr_number: number;
+  head_sha: string;
+  head_branch: string;
+  base_branch: string;
+  base_sha: string;
+  created_by: string;
+  created_at: CreatedAt;
+}
+
 export interface RepositoryMergePoliciesTable {
   tenant_id: string;
   company_id: string;
@@ -2024,6 +2121,24 @@ export interface DeploymentVerificationLinksTable {
   change_record_id: string | null;
   note: string | null;
   linked_by: string;
+  created_at: CreatedAt;
+}
+
+/**
+ * One immutable recovery action on a failed post-release check (ADR-0076): a remediation task
+ * linked to it, or a rollback deployment requested from it.
+ */
+export interface DeploymentCheckResponsesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  deployment_id: string;
+  verification_id: string;
+  kind: 'remediation_task' | 'rollback';
+  task_id: string | null;
+  rollback_deployment_id: string | null;
+  note: string | null;
+  responded_by: string;
   created_at: CreatedAt;
 }
 

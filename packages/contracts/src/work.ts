@@ -181,6 +181,23 @@ export const RequirementTrace = z
           title: z.string(),
           state: TaskState,
           evidenceCount: z.number().int().nonnegative(),
+          /**
+           * The acceptance receipt of an accepted task (ADR-0073): who accepted which version,
+           * what they cited and the pull request head they saw. Null while not accepted.
+           */
+          acceptance: z
+            .object({
+              kind: z.enum(['recorded', 'workflow', 'historical']),
+              acceptedAt: Timestamp,
+              acceptedBy: Uuid,
+              taskVersion: z.number().int().nullable(),
+              evidenceBasis: z.enum(['cited', 'none_cited', 'not_stated']).nullable(),
+              citedEvidenceIds: z.array(Uuid),
+              pullRequestNumber: z.number().int().nullable(),
+              pullRequestHeadSha: z.string().nullable(),
+            })
+            .strict()
+            .nullable(),
         })
         .strict(),
     ),

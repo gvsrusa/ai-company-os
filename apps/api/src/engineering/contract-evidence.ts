@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Kysely, Selectable, Transaction } from 'kysely';
 import type { z } from 'zod';
@@ -11,9 +10,17 @@ import type {
   PullRequestMergeTarget,
   RepositoryMergePolicy,
 } from '@aicos/contracts';
-import { canonicalJson, DomainError, type ErrorCode } from '@aicos/domain';
+import { DomainError, type ErrorCode } from '@aicos/domain';
 import {
+  eligibleInterfaces,
   isUniqueViolation,
+  latestImpactCheck,
+  liveSnapshot,
+  MAX_INTERFACES,
+  recordedSnapshot,
+  requiresContractEvidence,
+  snapshotDigest,
+  snapshotStaleReasons,
   withTenantTx,
   type ContractEvidenceExceptionsTable,
   type DB as Schema,
@@ -22,7 +29,6 @@ import {
 } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
-import { knownConsumerEdges, versionsThatMatter } from '../reuse/impact.service.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -40,170 +46,16 @@ export function storedVersionResults(row: CheckRow) {
     ? null
     : (row.version_results as unknown[]).map((v) => ImpactVersionResult.parse(v));
 }
-/** Interfaces one check reads; an application with more is refused rather than half-checked. */
-export const MAX_INTERFACES = 25;
+export { MAX_INTERFACES, eligibleInterfaces };
 
-/**
- * What a check depends on: the head, the interfaces with a source in the repository, each one's
- * latest published version and digest, its registered direct consumers, and (ADR-0066) every
- * version that matters (latest + pinned) with its digest and, as recorded, the per-version
- * result. Sorted, so equal states have equal digests. `versions` is null for a check recorded
- * before per-version results; such a check is stale.
- */
-interface Snapshot {
-  headSha: string;
-  interfaces: {
-    interfaceId: string;
-    baselineVersionId: string | null;
-    baselineDigest: string | null;
-    consumers: string[];
-    versions:
-      | { versionId: string; digest: string; compatibility?: string; reason?: string | null }[]
-      | null;
-  }[];
+/** What the check recorded (strictly validated first, as every reader of a check is). */
+function recorded(row: CheckRow) {
+  storedVersionResults(row);
+  return recordedSnapshot(row);
 }
-
-const versionKey = (v: { versionId: string; digest: string }) => `${v.versionId}|${v.digest}`;
-
-const consumerKey = (c: {
-  consumerApplicationId: string;
-  environment: string;
-  semanticVersion: string;
-}) => `${c.consumerApplicationId}|${c.environment}|${c.semanticVersion}`;
-
-const digest = (s: Snapshot) =>
-  `sha256:${createHash('sha256').update(canonicalJson(s)).digest('hex')}`;
-
-const sortSnapshot = (s: Snapshot): Snapshot => ({
-  headSha: s.headSha,
-  interfaces: [...s.interfaces]
-    .map((i) => ({
-      ...i,
-      consumers: [...i.consumers].sort(),
-      versions: i.versions
-        ? [...i.versions].sort((a, b) => (versionKey(a) < versionKey(b) ? -1 : 1))
-        : null,
-    }))
-    .sort((a, b) => (a.interfaceId < b.interfaceId ? -1 : a.interfaceId > b.interfaceId ? 1 : 0)),
-});
-
-/** Interfaces of the application with a source in this repository (registration order). */
-export function eligibleInterfaces(trx: Trx, applicationId: string, repositoryId: string) {
-  return trx
-    .selectFrom('interfaces')
-    .select(['id', 'name', 'source_path'])
-    .where('application_id', '=', applicationId)
-    .where('source_repository_id', '=', repositoryId)
-    .where('source_path', 'is not', null)
-    .orderBy('created_at')
-    .orderBy('id')
-    .limit(MAX_INTERFACES + 1)
-    .execute();
-}
-
-/** What the check recorded. */
-function recorded(row: CheckRow): Snapshot {
-  const results = row.results as Result[];
-  const versions = storedVersionResults(row);
-  return sortSnapshot({
-    headSha: row.head_sha,
-    interfaces: results.map((r) => ({
-      interfaceId: r.interfaceId,
-      baselineVersionId: r.baselineVersionId,
-      baselineDigest: r.baselineDigest,
-      consumers: r.consumers.map(consumerKey),
-      versions: versions
-        ? versions
-            .filter((v) => v.interfaceId === r.interfaceId)
-            .map((v) => ({
-              versionId: v.versionId,
-              digest: v.digest,
-              compatibility: v.compatibility,
-              reason: v.reason,
-            }))
-        : null,
-    })),
-  });
-}
-
-/** The same state as it is now, read in the caller's transaction. */
-async function live(
-  trx: Trx,
-  pr: { head_sha: string; repository_id: string },
-  applicationId: string,
-): Promise<Snapshot> {
-  const ifaces = await eligibleInterfaces(trx, applicationId, pr.repository_id);
-  const ids = ifaces.map((i) => i.id);
-  const versions = ids.length
-    ? await trx
-        .selectFrom('interface_versions')
-        .select(['id', 'interface_id', 'contract_digest'])
-        .distinctOn('interface_id')
-        .where('interface_id', 'in', ids)
-        .orderBy('interface_id')
-        .orderBy('published_at', 'desc')
-        .orderBy('id', 'desc')
-        .execute()
-    : [];
-  const latest = new Map(versions.map((v) => [v.interface_id, v]));
-  const interfaces: Snapshot['interfaces'] = [];
-  for (const id of ids) {
-    const edges = await knownConsumerEdges(trx, id);
-    const v = latest.get(id);
-    const matter = await versionsThatMatter(trx, v?.id ?? null, edges);
-    interfaces.push({
-      interfaceId: id,
-      baselineVersionId: v?.id ?? null,
-      baselineDigest: v?.contract_digest ?? null,
-      versions: matter.map((m) => ({ versionId: m.id, digest: m.digest })),
-      consumers: edges.map((e) =>
-        consumerKey({
-          consumerApplicationId: e.consumer_application_id,
-          environment: e.environment,
-          semanticVersion: e.semantic_version,
-        }),
-      ),
-    });
-  }
-  return sortSnapshot({ headSha: pr.head_sha, interfaces });
-}
-
-function reasons(then: Snapshot, now: Snapshot): StaleReason[] {
-  const out: StaleReason[] = [];
-  if (then.headSha !== now.headSha) out.push('head_changed');
-  const a = then.interfaces.map((i) => i.interfaceId);
-  const b = now.interfaces.map((i) => i.interfaceId);
-  if (a.length !== b.length || a.some((id, k) => id !== b[k])) out.push('interfaces_changed');
-  const byId = new Map(now.interfaces.map((i) => [i.interfaceId, i]));
-  let baseline = false;
-  let consumers = false;
-  let versions = false;
-  let unchecked = false;
-  for (const i of then.interfaces) {
-    if (!i.versions) unchecked = true;
-    const n = byId.get(i.interfaceId);
-    if (!n) continue;
-    if (n.baselineVersionId !== i.baselineVersionId || n.baselineDigest !== i.baselineDigest)
-      baseline = true;
-    if (n.consumers.join('\n') !== i.consumers.join('\n')) consumers = true;
-    // Pinned versions (a change of the latest alone is baseline_changed; a version compared as
-    // the latest and now pinned was compared either way).
-    if (i.versions && n.versions) {
-      const skip = new Set([i.baselineVersionId, n.baselineVersionId]);
-      const keys = (vs: { versionId: string; digest: string }[]) =>
-        vs
-          .filter((v) => !skip.has(v.versionId))
-          .map(versionKey)
-          .join('\n');
-      if (keys(i.versions) !== keys(n.versions)) versions = true;
-    }
-  }
-  if (baseline) out.push('baseline_changed');
-  if (consumers) out.push('consumers_changed');
-  if (versions) out.push('versions_changed');
-  if (unchecked) out.push('versions_not_checked');
-  return out;
-}
+const live = liveSnapshot;
+const reasons = snapshotStaleReasons;
+const digest = snapshotDigest;
 
 /**
  * Why a recorded check no longer describes the pull request and catalog (ADR-0060 point 4, with
@@ -238,14 +90,7 @@ const RESULT_TEXT: Record<string, string> = {
   unknown: 'unknown',
 };
 
-async function requiresEvidence(trx: Trx, repositoryId: string) {
-  const row = await trx
-    .selectFrom('repository_merge_policies')
-    .select('require_contract_evidence')
-    .where('repository_id', '=', repositoryId)
-    .executeTakeFirst();
-  return row?.require_contract_evidence ?? false;
-}
+const requiresEvidence = requiresContractEvidence;
 
 async function exceptionFor(trx: Trx, checkId: string) {
   return trx
@@ -277,42 +122,9 @@ async function prRow(trx: Trx, pullRequestId: string, companyId?: string) {
   return q.executeTakeFirst();
 }
 
-async function latestCheck(trx: Trx, pullRequestId: string) {
-  return trx
-    .selectFrom('pull_request_impact_checks')
-    .selectAll()
-    .where('pull_request_id', '=', pullRequestId)
-    .orderBy('created_at', 'desc')
-    .orderBy('id', 'desc')
-    .executeTakeFirst();
-}
+const latestCheck = latestImpactCheck;
 
 // ------------------------------------------------------------------ merge approval hooks
-/**
- * For a new pull_request.merge request: when the repository requires contract evidence, the
- * latest impact check must exist and still hold; the request binds it. A non-clean check may be
- * bound (the exception can be recorded before the decision); decisions and execution re-check.
- */
-export async function bindMergeEvidence(
-  trx: Trx,
-  pr: { id: string; repository_id: string; head_sha: string },
-): Promise<Binding | undefined> {
-  if (!(await requiresEvidence(trx, pr.repository_id))) return undefined;
-  const row = await latestCheck(trx, pr.id);
-  if (!row)
-    throw new DomainError(
-      'contract_evidence_required',
-      'This repository requires contract evidence for merge. Run an impact check of the pull request first.',
-    );
-  const stale = await checkStaleReasons(trx, row, pr);
-  if (stale.length)
-    throw new DomainError(
-      'contract_evidence_stale',
-      `The latest impact check no longer describes the pull request (${said(stale)}). Run the check again.`,
-    );
-  return { checkId: row.id, evidenceDigest: digest(recorded(row)) };
-}
-
 export type MergeEvidenceVerdict =
   { ok: true } | { ok: false; code: ErrorCode; error: string; final: boolean };
 

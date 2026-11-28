@@ -213,3 +213,66 @@ export async function withdrawLinkAction(
       : 'Link withdrawn.',
   };
 }
+
+/**
+ * Links a remediation task to the deciding failed check of a deployment (ADR-0076). The task
+ * keeps its own lifecycle; the check's follow-up ends while the task is not cancelled.
+ */
+export async function linkRemediationTaskAction(
+  tenantId: string,
+  deploymentId: string,
+  checkId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const taskId = text(fd, 'taskId');
+  const note = text(fd, 'note').trim();
+  if (!taskId) return { fieldErrors: { taskId: 'Choose a task.' }, values: { taskId, note } };
+  const r = await api(
+    DeploymentVerification,
+    `/v1/deployments/${encodeURIComponent(deploymentId)}/checks/${encodeURIComponent(checkId)}/remediation-tasks`,
+    {
+      method: 'POST',
+      body: { taskId, ...(note ? { note } : {}) },
+      tenantId,
+      canWriteCookies: true,
+    },
+  );
+  revalidatePath(`/t/${tenantId}/d/${deploymentId}`);
+  if (!r.ok) return fromProblem(r.problem, { taskId, note });
+  return { done: 'Remediation task linked to the failed check.' };
+}
+
+/**
+ * Requests a rollback from the deciding failed check to an earlier release (ADR-0076). It only
+ * creates a requested deployment: promoting it still needs its own approval in a gated
+ * environment, which is asked for separately.
+ */
+export async function requestRollbackAction(
+  tenantId: string,
+  deploymentId: string,
+  checkId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const targetDeploymentId = text(fd, 'targetDeploymentId');
+  const note = text(fd, 'note').trim();
+  if (!targetDeploymentId)
+    return {
+      fieldErrors: { targetDeploymentId: 'Choose the release to return to.' },
+      values: { targetDeploymentId, note },
+    };
+  const r = await api(
+    DeploymentVerification,
+    `/v1/deployments/${encodeURIComponent(deploymentId)}/checks/${encodeURIComponent(checkId)}/rollbacks`,
+    {
+      method: 'POST',
+      body: { targetDeploymentId, ...(note ? { note } : {}) },
+      tenantId,
+      canWriteCookies: true,
+    },
+  );
+  revalidatePath(`/t/${tenantId}/d/${deploymentId}`);
+  if (!r.ok) return fromProblem(r.problem, { targetDeploymentId, note });
+  return { done: 'Rollback requested. Its promotion still needs approval.' };
+}

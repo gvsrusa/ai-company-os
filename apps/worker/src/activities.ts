@@ -52,21 +52,27 @@ import {
   POOL_JOB_MAX_BYTES,
   POOL_JOB_PICKUP_SECONDS,
   type PoolJobKind,
+  type TestProfileSnapshot,
 } from '@aicos/domain';
-import { vaultSecretName, type MasterKeyring } from '@aicos/integrations';
+import { vaultSecretName, type MasterKeyring, type RepositoryService } from '@aicos/integrations';
 import type { ModelRegistry } from './models.js';
 import { resolveInTx } from './vault.js';
 import {
+  assertContinuationRepository,
   codingTarget,
+  continuationPayload,
   correlationOf,
   prepareWorkspace,
   publishChanges,
   recordedWrites,
+  runContinuation,
+  runTestProfile,
   storeArtifact,
   submitDesignConcept,
   ToolInputError,
   workspaceTool,
   type CodingTarget,
+  type PreparedContinuation,
 } from './coding.js';
 import {
   firstIssue,
@@ -76,6 +82,8 @@ import {
   PoolPublished,
   PoolWorkspaceToolResult,
   testLog,
+  testReport,
+  unsupportedLog,
   type PoolModelInput,
   type PoolPrepareInput,
   type PoolPublishInput,
@@ -150,6 +158,8 @@ export interface Deps {
   poolPickupSeconds?: number;
   /** Deadline of one model call (default 150 s); shorter only in tests. */
   modelTimeoutMs?: number;
+  /** Repository adapter for a resolved token; GitHub by default (tests use a local stand-in). */
+  repoFor?: (token: string) => RepositoryService;
 }
 
 const PREVIEW = 500;
@@ -490,11 +500,17 @@ export function createActivities(deps: Deps) {
           run.effective_tools.some((t) => WORKSPACE_TOOLS.includes(t)) &&
           task.repository_id !== null;
         if (coding)
-          await codingTarget(trx, task.repository_id, run, {
-            db: deps.db,
-            keyring: deps.secretKeyring ?? null,
-            log: deps.log,
-          }); // fails the run early if not verified
+          await codingTarget(
+            trx,
+            task.repository_id,
+            run,
+            {
+              db: deps.db,
+              keyring: deps.secretKeyring ?? null,
+              log: deps.log,
+            },
+            deps.repoFor,
+          ); // fails the run early if not verified
         const pool = await poolOf(trx, deps, run);
         // On a pool the adapter is the pool's; it is recorded when its first step completes.
         const adapterId = pool
@@ -785,7 +801,12 @@ export function createActivities(deps: Deps) {
       content: string;
       allowed: boolean;
       /** Pool runs: an allowed workspace tool the workflow runs on the pool's queue. */
-      delegate?: { repo: PoolRepo; name: string; arguments: Record<string, unknown> };
+      delegate?: {
+        repo: PoolRepo;
+        name: string;
+        arguments: Record<string, unknown>;
+        testProfile?: TestProfileSnapshot;
+      };
     }> {
       const env = envelope(input.token, envelopeKey);
       return withRunTx(db, env, async (trx) => {
@@ -825,16 +846,28 @@ export function createActivities(deps: Deps) {
               .select('repository_id')
               .where('id', '=', run.task_id)
               .executeTakeFirstOrThrow();
-            const target = await codingTarget(trx, task.repository_id, run, {
-              db: deps.db,
-              keyring: deps.secretKeyring ?? null,
-              log: deps.log,
-            });
+            const target = await codingTarget(
+              trx,
+              task.repository_id,
+              run,
+              {
+                db: deps.db,
+                keyring: deps.secretKeyring ?? null,
+                log: deps.log,
+              },
+              deps.repoFor,
+            );
             if (!target) throw new ToolInputError('this task has no repository');
             return {
               allowed: true,
               content: '',
-              delegate: { repo: poolRepo(env, target), name, arguments: input.call.arguments },
+              delegate: {
+                repo: poolRepo(env, target),
+                name,
+                arguments: input.call.arguments,
+                // ADR-0074: the pool runs the run's own test profile.
+                ...(name === 'run_tests' ? { testProfile: await runTestProfile(trx, env) } : {}),
+              },
             };
           } else if (WORKSPACE_TOOLS.includes(name)) {
             const task = await trx
@@ -842,11 +875,17 @@ export function createActivities(deps: Deps) {
               .select('repository_id')
               .where('id', '=', run.task_id)
               .executeTakeFirstOrThrow();
-            const target = await codingTarget(trx, task.repository_id, run, {
-              db: deps.db,
-              keyring: deps.secretKeyring ?? null,
-              log: deps.log,
-            });
+            const target = await codingTarget(
+              trx,
+              task.repository_id,
+              run,
+              {
+                db: deps.db,
+                keyring: deps.secretKeyring ?? null,
+                log: deps.log,
+              },
+              deps.repoFor,
+            );
             if (!target) throw new ToolInputError('this task has no repository');
             ({ data, event: extra } = await workspaceTool(
               trx,
@@ -1279,11 +1318,17 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id, run, {
-          db: deps.db,
-          keyring: deps.secretKeyring ?? null,
-          log: deps.log,
-        });
+        const target = await codingTarget(
+          trx,
+          task.repository_id,
+          run,
+          {
+            db: deps.db,
+            keyring: deps.secretKeyring ?? null,
+            log: deps.log,
+          },
+          deps.repoFor,
+        );
         if (!target)
           throw ApplicationFailure.nonRetryable(
             'this task has no repository',
@@ -1295,10 +1340,15 @@ export function createActivities(deps: Deps) {
           .where('run_id', '=', env.runId)
           .where('type', '=', 'WORKSPACE_PREPARED')
           .executeTakeFirst();
+        // ADR-0074: a continuing rework starts at the pinned head (the pool re-checks it on the
+        // provider); a rebuild uses the recorded start commit like any other run.
+        const cont = prior ? null : await runContinuation(trx, env);
+        if (cont) assertContinuationRepository(cont, target);
         return {
           repo: poolRepo(env, target),
           baseSha: prior ? (prior.payload as { baseSha: string }).baseSha : null,
           writes: prior ? await recordedWrites(trx, env) : [],
+          continuation: cont ? { number: cont.number, headSha: cont.headSha } : null,
         };
       });
     },
@@ -1324,8 +1374,16 @@ export function createActivities(deps: Deps) {
           .where('type', '=', 'WORKSPACE_PREPARED')
           .executeTakeFirst();
         if (prior) return { baseSha: (prior.payload as { baseSha: string }).baseSha };
+        const cont = await runContinuation(trx, env);
+        if (cont && r.data.baseSha !== cont.headSha)
+          throw poolFailure(
+            `the private worker prepared ${r.data.baseSha.slice(0, 12)}, not the reviewed head ${cont.headSha.slice(0, 12)} of pull request #${cont.number}`,
+          );
         await emit(trx, env, run.company_id, input.seq, 'WORKSPACE_PREPARED', {
           ...r.data,
+          ...(cont
+            ? { defaultBranch: cont.baseBranch, continuation: continuationPayload(cont) }
+            : {}),
           workerPool: true,
         });
         return { baseSha: r.data.baseSha };
@@ -1366,6 +1424,11 @@ export function createActivities(deps: Deps) {
         if (!parsed.success) return invalid(firstIssue(parsed.error));
         const r = parsed.data;
         if (r.status === 'lost') return invalid('the working copy was lost');
+        if (r.status === 'unsupported' && name === 'run_tests') {
+          const error = `this private worker does not offer the ${r.runner} test runner of the repository's test profile`;
+          await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_FAILED', { tool: name, error });
+          return { content: toolError(error) };
+        }
         if (r.status === 'error') {
           await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_FAILED', {
             tool: name,
@@ -1398,7 +1461,8 @@ export function createActivities(deps: Deps) {
           data = { written: r.path, sha256: art.sha256 };
           extra = { path: r.path, artifactId: art.id, sha256: art.sha256 };
         } else if (name === 'run_tests' && r.status === 'tested') {
-          const log = testLog(r.sandbox);
+          const profile = await runTestProfile(trx, env);
+          const log = testLog(r.sandbox, profile.runner);
           const art = await storeArtifact(
             trx,
             env,
@@ -1407,12 +1471,21 @@ export function createActivities(deps: Deps) {
             'text/plain; charset=utf-8',
             log,
           );
+          const report = testReport(profile, r.sandbox, art.sha256);
           data = {
+            command: report.command,
+            outcome: report.outcome,
+            tests: report.tests,
             exitCode: r.sandbox.exitCode,
             timedOut: r.sandbox.timedOut,
             outputTail: log.slice(-4000),
           };
-          extra = { exitCode: r.sandbox.exitCode, artifactId: art.id, workerPool: true };
+          extra = {
+            exitCode: r.sandbox.exitCode,
+            outcome: report.outcome,
+            artifactId: art.id,
+            workerPool: true,
+          };
         } else {
           return invalid(`unexpected ${r.status} result for this tool`);
         }
@@ -1451,11 +1524,17 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id, run, {
-          db: deps.db,
-          keyring: deps.secretKeyring ?? null,
-          log: deps.log,
-        });
+        const target = await codingTarget(
+          trx,
+          task.repository_id,
+          run,
+          {
+            db: deps.db,
+            keyring: deps.secretKeyring ?? null,
+            log: deps.log,
+          },
+          deps.repoFor,
+        );
         const prepared = await trx
           .selectFrom('run_events')
           .select('payload')
@@ -1465,7 +1544,11 @@ export function createActivities(deps: Deps) {
         if (!target || !prepared) return { nothing: true as const };
         const writes = await recordedWrites(trx, env);
         if (writes.length === 0) return { nothing: true as const };
-        const p = prepared.payload as { baseSha: string; defaultBranch: string };
+        const p = prepared.payload as {
+          baseSha: string;
+          defaultBranch: string;
+          continuation?: PreparedContinuation;
+        };
         return {
           publish: {
             repo: poolRepo(env, target),
@@ -1474,6 +1557,10 @@ export function createActivities(deps: Deps) {
             branch: `aicos/run-${env.runId.slice(0, 8)}`,
             paths: [...new Set(writes.map((w) => w.path))],
             taskTitle: input.taskTitle.slice(0, 300),
+            testProfile: await runTestProfile(trx, env),
+            continuation: p.continuation
+              ? { number: p.continuation.number, headSha: p.continuation.headSha }
+              : null,
           },
         };
       });
@@ -1509,19 +1596,42 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id, run, {
-          db: deps.db,
-          keyring: deps.secretKeyring ?? null,
-          log: deps.log,
-        });
+        const target = await codingTarget(
+          trx,
+          task.repository_id,
+          run,
+          {
+            db: deps.db,
+            keyring: deps.secretKeyring ?? null,
+            log: deps.log,
+          },
+          deps.repoFor,
+        );
         if (!target) throw poolFailure('the task has no repository');
         const problem = publicationProblem(pub.pr, target);
         if (problem)
           throw poolFailure(`the private worker returned an invalid publication: ${problem}`);
         // Re-checked at record time (as for steps and tools): a revoked pool's publication is refused.
         await poolOf(trx, deps, run);
-        const log = testLog(pub.sandbox);
-        const passed = pub.sandbox.exitCode === 0 && !pub.sandbox.timedOut;
+        // ADR-0074: the report is computed here from the pool's raw output for the run's own
+        // snapshotted profile; the pool's own pass/fail claim is not taken.
+        const profile = await runTestProfile(trx, env);
+        if (pub.testRunner !== profile.runner)
+          throw poolFailure(
+            `the private worker ran ${pub.testRunner}, not the run's test profile ${profile.runner}`,
+          );
+        const log = pub.sandbox
+          ? testLog(pub.sandbox, profile.runner)
+          : unsupportedLog(profile.runner);
+        const prepared = await trx
+          .selectFrom('run_events')
+          .select('payload')
+          .where('run_id', '=', env.runId)
+          .where('type', '=', 'WORKSPACE_PREPARED')
+          .executeTakeFirst();
+        const continuation = (
+          prepared?.payload as { continuation?: PreparedContinuation } | undefined
+        )?.continuation;
         const art = await storeArtifact(
           trx,
           env,
@@ -1530,11 +1640,14 @@ export function createActivities(deps: Deps) {
           'text/plain; charset=utf-8',
           log,
         );
+        const report = testReport(profile, pub.sandbox, art.sha256);
+        const passed = report.passed;
         await emit(trx, env, run.company_id, input.seq, 'SANDBOX_EXECUTED', {
           purpose: 'pre-publish verification',
-          exitCode: pub.sandbox.exitCode,
-          timedOut: pub.sandbox.timedOut,
+          exitCode: report.exitCode,
+          timedOut: report.timedOut,
           artifactId: art.id,
+          report,
           workerPool: true,
         });
         const plan = input.plan;
@@ -1551,9 +1664,10 @@ export function createActivities(deps: Deps) {
             head_branch: plan.branch,
             head_sha: pub.commitSha,
             base_branch: plan.defaultBranch,
-            base_sha: plan.baseSha,
+            base_sha: continuation?.baseSha ?? plan.baseSha,
             state: pub.pr.state,
             observed_at: new Date(),
+            continues_pull_request_id: continuation?.pullRequestId ?? null,
           })
           .returning('id')
           .executeTakeFirstOrThrow();
@@ -1571,9 +1685,13 @@ export function createActivities(deps: Deps) {
               summary: JSON.stringify({
                 number: pub.pr.number,
                 headSha: pub.commitSha,
-                baseSha: plan.baseSha,
+                baseSha: continuation?.baseSha ?? plan.baseSha,
                 branch: plan.branch,
                 files: plan.paths,
+                draft: pub.draft,
+                ...(continuation
+                  ? { continues: { number: continuation.number, headSha: continuation.headSha } }
+                  : {}),
                 workerPool: true,
               }),
               verifier_id: run.agent_id,
@@ -1584,14 +1702,10 @@ export function createActivities(deps: Deps) {
               subject_type: 'pull_request',
               subject_id: prRow.id,
               evidence_type: 'provider_test',
-              origin: 'sandbox:node --test (private worker pool)',
+              origin: `sandbox:${report.command} (private worker pool)`,
               artifact_uri: `artifact:${art.id}`,
               content_sha256: art.sha256,
-              summary: JSON.stringify({
-                passed,
-                exitCode: pub.sandbox.exitCode,
-                timedOut: pub.sandbox.timedOut,
-              }),
+              summary: JSON.stringify(report),
               verifier_id: run.agent_id,
             },
           ])
@@ -1602,6 +1716,9 @@ export function createActivities(deps: Deps) {
           headSha: pub.commitSha,
           branch: plan.branch,
           testsPassed: passed,
+          testOutcome: report.outcome,
+          draft: pub.draft,
+          ...(continuation ? { continuesNumber: continuation.number } : {}),
           workerPool: true,
           correlationId: correlationOf(run),
         });
@@ -1737,11 +1854,17 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id, run, {
-          db: deps.db,
-          keyring: deps.secretKeyring ?? null,
-          log: deps.log,
-        });
+        const target = await codingTarget(
+          trx,
+          task.repository_id,
+          run,
+          {
+            db: deps.db,
+            keyring: deps.secretKeyring ?? null,
+            log: deps.log,
+          },
+          deps.repoFor,
+        );
         if (!target)
           throw ApplicationFailure.nonRetryable(
             'this task has no repository',
@@ -1768,11 +1891,17 @@ export function createActivities(deps: Deps) {
           .select('repository_id')
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        const target = await codingTarget(trx, task.repository_id, run, {
-          db: deps.db,
-          keyring: deps.secretKeyring ?? null,
-          log: deps.log,
-        });
+        const target = await codingTarget(
+          trx,
+          task.repository_id,
+          run,
+          {
+            db: deps.db,
+            keyring: deps.secretKeyring ?? null,
+            log: deps.log,
+          },
+          deps.repoFor,
+        );
         if (!target) return null;
         const r = await publishChanges(
           trx,

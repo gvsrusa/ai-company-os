@@ -25,6 +25,7 @@ import {
 } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
+import { traceAcceptances } from '../common/acceptance-receipts.js';
 import type { CursorCodec } from '../common/cursor.js';
 
 type Trx = Transaction<Schema>;
@@ -445,6 +446,11 @@ export class RequirementsService {
         linkId: linkFor('evidence', e.id),
       }));
       const verified = tasks.some((t) => t.state === 'accepted' && t.evidence_count > 0);
+      // ADR-0073: what each accepted task's reviewer accepted and cited.
+      const acceptances = await traceAcceptances(
+        trx,
+        tasks.filter((t) => t.state === 'accepted').map((t) => t.id),
+      );
       return {
         requirement: toRequirement(req),
         status: verified ? 'verified' : 'unverified',
@@ -455,6 +461,7 @@ export class RequirementsService {
           title: t.title,
           state: t.state,
           evidenceCount: t.evidence_count,
+          acceptance: acceptances.get(t.id) ?? null,
         })),
         designBriefs: byId(briefs, ids('design_brief')).map((b) => ({
           linkId: linkFor('design_brief', b.id) as string,

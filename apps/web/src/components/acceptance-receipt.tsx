@@ -1,0 +1,202 @@
+import Link from 'next/link';
+import type { z } from 'zod';
+import type { AcceptanceReceipt, AgentRun } from '@aicos/contracts';
+import { Section } from './bits';
+import { label, when } from './chrome';
+import { personLabel, type People } from './person';
+
+type Receipt = z.infer<typeof AcceptanceReceipt>;
+
+const BASIS_TEXT: Record<string, string> = {
+  named_reviewer: 'the named reviewer',
+  reviewer: 'a member who may review work',
+  sole_reviewer: 'the only member who may review work',
+};
+
+/** One line saying what kind of record this is, so nothing is inferred that was not captured. */
+export function receiptSummary(
+  r: Pick<Receipt, 'kind' | 'acceptedAt' | 'acceptedBy' | 'taskVersion'> & {
+    reviewBasis?: Receipt['reviewBasis'];
+  },
+  people: People,
+): string {
+  const who = personLabel(r.acceptedBy, people);
+  if (r.kind === 'workflow')
+    return `Accepted on ${when(r.acceptedAt)} by the capability delivery workflow, acting for ${who}. No reviewer named a run or cited evidence.`;
+  if (r.kind === 'historical')
+    return `Accepted on ${when(r.acceptedAt)} by ${who}, before acceptance receipts were kept. Which run, evidence or pull request informed the decision was not recorded.`;
+  const basis = r.reviewBasis ? `, as ${BASIS_TEXT[r.reviewBasis] ?? r.reviewBasis}` : '';
+  return `Version ${r.taskVersion} accepted on ${when(r.acceptedAt)} by ${who}${basis}.`;
+}
+
+export const evidenceBasisText = (b: Receipt['evidenceBasis']) =>
+  b === 'none_cited'
+    ? 'None. The reviewer stated that no evidence informed the decision.'
+    : b === 'not_stated'
+      ? 'Not stated. The acceptance named no evidence and did not say none informed it.'
+      : 'Not recorded.';
+
+/**
+ * What exactly was accepted (ADR-0073): frozen when the task was accepted, so later evidence
+ * or a CI refresh never changes it.
+ */
+export function AcceptanceReceiptSection({
+  tenantId,
+  receipt: r,
+  runs,
+  people,
+}: {
+  tenantId: string;
+  receipt: Receipt;
+  runs: Pick<z.infer<typeof AgentRun>, 'id' | 'agentName' | 'createdAt'>[];
+  people: People;
+}) {
+  const run = r.reviewedRunId ? runs.find((x) => x.id === r.reviewedRunId) : undefined;
+  const pr = r.pullRequest;
+  return (
+    <Section id="receipt-h" title="Acceptance receipt" className="md:col-span-2">
+      <div className="px-4 py-3">
+        <p className="m-0 mb-2">{receiptSummary(r, people)}</p>
+        {r.kind !== 'historical' && (
+          <dl className="kv">
+            <dt>Reason</dt>
+            <dd className="whitespace-pre-wrap">{r.reason}</dd>
+            {r.kind === 'recorded' && (
+              <>
+                <dt>Run reviewed</dt>
+                <dd>
+                  {r.reviewedRunId ? (
+                    <Link href={`/t/${tenantId}/run/${r.reviewedRunId}`}>
+                      {run ? `${run.agentName}, ${when(run.createdAt)}` : 'Open the run'}
+                    </Link>
+                  ) : (
+                    'No specific run named'
+                  )}
+                </dd>
+              </>
+            )}
+            <dt>Pull request</dt>
+            <dd>
+              {pr ? (
+                <>
+                  <a href={pr.url} rel="noreferrer noopener">
+                    #{pr.number}
+                  </a>{' '}
+                  at <span className="digest">{pr.headSha.slice(0, 12)}</span>
+                  {pr.checksStatus && (
+                    <>
+                      , checks {pr.checksStatus}
+                      {pr.checksHeadSha && pr.checksHeadSha !== pr.headSha && (
+                        <> (read for an earlier commit, {pr.checksHeadSha.slice(0, 12)})</>
+                      )}
+                      {!pr.checksHeadSha && pr.checksStatus !== 'unknown' && (
+                        <> (commit not recorded)</>
+                      )}
+                    </>
+                  )}
+                </>
+              ) : (
+                'None at acceptance'
+              )}
+            </dd>
+            {r.acceptanceCriteria && (
+              <>
+                <dt>Criteria accepted</dt>
+                <dd>
+                  {r.acceptanceCriteria.length ? (
+                    <ol className="m-0 list-decimal pl-5">
+                      {r.acceptanceCriteria.map((c, i) => (
+                        <li key={`${i}-${c}`}>{c}</li>
+                      ))}
+                    </ol>
+                  ) : (
+                    'None recorded'
+                  )}
+                </dd>
+              </>
+            )}
+            <dt>Evidence cited</dt>
+            <dd>
+              {r.evidence.length
+                ? `${r.evidence.length} record${r.evidence.length === 1 ? '' : 's'}, listed below.`
+                : evidenceBasisText(r.evidenceBasis)}
+            </dd>
+          </dl>
+        )}
+      </div>
+      {r.evidence.length > 0 && (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Evidence</th>
+                <th scope="col">Source</th>
+                <th scope="col" className="max-sm:hidden">
+                  Digest
+                </th>
+                <th scope="col" className="max-sm:hidden">
+                  Observed
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {r.evidence.map((e) => (
+                <tr key={e.evidenceId}>
+                  <td>
+                    {label(e.evidenceType.replace('_', ' '))}
+                    <span className="block text-muted-foreground sm:hidden">
+                      {e.observedAt
+                        ? `Observed ${when(e.observedAt)}`
+                        : 'Observation time not kept'}
+                    </span>
+                  </td>
+                  <td>
+                    {e.artifactUri?.startsWith('https://') ? (
+                      <a href={e.artifactUri} rel="noreferrer noopener">
+                        {e.origin}
+                      </a>
+                    ) : (
+                      e.origin
+                    )}
+                  </td>
+                  <td className="digest max-sm:hidden">
+                    {e.contentSha256 ? `${e.contentSha256.slice(0, 15)}…` : 'None'}
+                  </td>
+                  <td className="max-sm:hidden">
+                    {e.observedAt ? when(e.observedAt) : 'Not kept'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Section>
+  );
+}
+
+type TraceAcceptance = {
+  kind: Receipt['kind'];
+  acceptedAt: string;
+  acceptedBy: string;
+  taskVersion: number | null;
+  evidenceBasis: Receipt['evidenceBasis'];
+  citedEvidenceIds: string[];
+  pullRequestNumber: number | null;
+  pullRequestHeadSha: string | null;
+};
+
+/** A requirement trace's one-line acceptance receipt of a linked task (ADR-0073). */
+export function traceReceiptText(a: TraceAcceptance, people: People): string {
+  if (a.kind !== 'recorded') return receiptSummary(a, people);
+  const cited = a.citedEvidenceIds.length
+    ? `cited ${a.citedEvidenceIds.length} evidence record${a.citedEvidenceIds.length === 1 ? '' : 's'}`
+    : a.evidenceBasis === 'none_cited'
+      ? 'stated that no evidence informed it'
+      : 'did not say which evidence informed it';
+  const pr =
+    a.pullRequestNumber !== null && a.pullRequestHeadSha
+      ? `; pull request #${a.pullRequestNumber} at ${a.pullRequestHeadSha.slice(0, 12)}`
+      : '';
+  return `Version ${a.taskVersion} accepted on ${when(a.acceptedAt)} by ${personLabel(a.acceptedBy, people)}, who ${cited}${pr}.`;
+}

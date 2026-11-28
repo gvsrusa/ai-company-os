@@ -6,7 +6,6 @@ import { Mono, Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import {
   Empty,
-  EmptyContent,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
@@ -56,7 +55,8 @@ export default async function WorkerPools({
   const canRevoke = manage && pools.items.some((p) => p.status === 'active');
   // Creating a pool is refused unless the operator switched pools on: say so up front.
   const canCreate = manage && pools.poolsEnabled;
-  // The same dialog opens from the page head and from the empty state.
+  // One dialog, in the page head: it must outlive the empty state, which the first pool replaces
+  // while the dialog is still showing that pool's one-time token.
   const newPool = (text: string) => (
     <FormOverlay
       trigger={
@@ -97,7 +97,7 @@ export default async function WorkerPools({
         title="Worker pools"
         lede="A private worker pool runs AI employees’ model and workspace work on machines you control. The worker only connects out to this platform with its pool token; nothing connects in. A pool is online when its worker sent a heartbeat in the last two minutes."
         readOnly={manage ? undefined : 'Read-only: owners and admins make changes.'}
-        actions={canCreate && pools.items.length > 0 && newPool('New worker pool')}
+        actions={canCreate && newPool('New worker pool')}
       />
 
       <Section id="pools-h" title="Pools">
@@ -119,7 +119,6 @@ export default async function WorkerPools({
               <EmptyTitle>No worker pools yet.</EmptyTitle>
               <EmptyDescription>AI employees run on the platform’s own worker.</EmptyDescription>
             </EmptyHeader>
-            {canCreate && <EmptyContent>{newPool('New worker pool')}</EmptyContent>}
           </Empty>
         ) : (
           <Table>

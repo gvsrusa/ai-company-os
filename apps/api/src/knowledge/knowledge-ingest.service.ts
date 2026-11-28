@@ -155,9 +155,17 @@ export class KnowledgeIngestService {
 
   /**
    * A task accepted with evidence becomes a summary of what was done and what proves it, scoped
-   * to the task's project. Without evidence nothing is recorded.
+   * to the task's project. Without evidence nothing is recorded. The evidence the reviewer cited
+   * on acceptance (ADR-0073) is listed first and marked as such; the rest is marked as linked
+   * evidence that was not cited, so the summary never claims it informed the decision.
    */
-  async taskAccepted(trx: Trx, ctx: Ctx, task: Selectable<TasksTable>, reason: string) {
+  async taskAccepted(
+    trx: Trx,
+    ctx: Ctx,
+    task: Selectable<TasksTable>,
+    reason: string,
+    review: { citedEvidenceIds: string[] } = { citedEvidenceIds: [] },
+  ) {
     return this.guarded(
       trx,
       ctx,
@@ -201,7 +209,12 @@ export class KnowledgeIngestService {
           .execute();
         if (evidence.length === 0) return;
         const criteria = task.acceptance_criteria;
-        const listed = evidence.slice(0, MAX_LISTED_EVIDENCE);
+        const cited = new Set(review.citedEvidenceIds);
+        const ordered = [
+          ...evidence.filter((e) => cited.has(e.id)),
+          ...evidence.filter((e) => !cited.has(e.id)),
+        ];
+        const listed = ordered.slice(0, MAX_LISTED_EVIDENCE);
         const body = [
           `Task "${task.title}" was accepted on ${new Date().toISOString()}.`,
           `Acceptance reason: ${reason}`,
@@ -210,10 +223,12 @@ export class KnowledgeIngestService {
             ? ['', 'Acceptance criteria:', ...criteria.map((c) => `- ${c}`)]
             : []),
           '',
-          `Evidence (${evidence.length}):`,
+          cited.size
+            ? `Evidence (${evidence.length}; the reviewer cited ${cited.size}):`
+            : `Evidence (${evidence.length}; the reviewer cited none):`,
           ...listed.map(
             (e) =>
-              `- ${e.evidence_type} from ${e.origin}${e.artifact_uri ? ` (${e.artifact_uri})` : ''}${e.content_sha256 ? ` ${e.content_sha256}` : ''}, observed ${e.observed_at.toISOString()}`,
+              `- ${cited.has(e.id) ? '[cited] ' : ''}${e.evidence_type} from ${e.origin}${e.artifact_uri ? ` (${e.artifact_uri})` : ''}${e.content_sha256 ? ` ${e.content_sha256}` : ''}, observed ${e.observed_at.toISOString()}`,
           ),
           ...(evidence.length > listed.length
             ? [`- …and ${evidence.length - listed.length} more linked evidence records`]

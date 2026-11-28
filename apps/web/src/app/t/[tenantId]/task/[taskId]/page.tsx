@@ -35,6 +35,7 @@ import { ActionForm, type FieldSpec } from '@/components/action-form';
 import { RailPlace } from '@/components/rail';
 import { personFields, personLabel } from '@/components/person';
 import { StartRunForm } from './start-run';
+import { AcceptanceReceiptSection } from '@/components/acceptance-receipt';
 import {
   addDependencyAction,
   removeDependencyAction,
@@ -230,6 +231,11 @@ export default async function TaskRecord({
     .filter((e) => ['task', 'run', 'pull_request'].includes(e.subjectType))
     .slice(-20)
     .reverse();
+  // ADR-0074: the next run may continue from an open pull request of this task, at the head shown.
+  const prNumbers = new Map(evidence.pullRequests.map((pr) => [pr.id, pr.number]));
+  const continuable = [...evidence.pullRequests]
+    .filter((pr) => pr.state === 'open')
+    .sort((a, b) => b.number - a.number);
   const reworkForm = (
     <FormOverlay
       key="rework"
@@ -265,6 +271,23 @@ export default async function TaskRecord({
             required: true,
             maxLength: 2000,
           },
+          ...(continuable[0]
+            ? ([
+                {
+                  kind: 'select',
+                  name: 'continueFrom',
+                  label: 'Next run starts from',
+                  defaultValue: `${continuable[0].id}:${continuable[0].headSha}`,
+                  options: [
+                    ...continuable.map((pr) => ({
+                      value: `${pr.id}:${pr.headSha}`,
+                      label: `Pull request #${pr.number} at ${pr.headSha.slice(0, 12)}: keep its changes and open a linked replacement`,
+                    })),
+                    { value: '', label: 'The default branch: start the work again' },
+                  ],
+                },
+              ] satisfies FieldSpec[])
+            : []),
           ...(citable.length
             ? ([
                 {
@@ -278,6 +301,73 @@ export default async function TaskRecord({
                 },
               ] satisfies FieldSpec[])
             : []),
+        ]}
+      />
+    </FormOverlay>
+  );
+  // Acceptance receipt (ADR-0073): the reviewer names the run accepted and the evidence that
+  // informed the decision, or states that none did; the receipt freezes them with this version.
+  const acceptForm = (
+    <FormOverlay
+      key="accepted"
+      trigger="Accept work"
+      title="Accept work"
+      description={`Accept version ${d.task.version} because the result meets the criteria. The receipt keeps this version, its criteria, your note, the run and evidence you select, and the pull request head as it is now.`}
+    >
+      <ActionForm
+        id="move-accepted"
+        action={transitionTaskAction.bind(null, tenantId, taskId, d.task.version)}
+        submit="Accept work"
+        pending="Saving…"
+        fields={[
+          { kind: 'hidden', name: 'to', value: 'accepted' },
+          ...(runsNewestFirst[0]
+            ? ([
+                {
+                  kind: 'select',
+                  name: 'reviewedRunId',
+                  label: 'Run you reviewed',
+                  defaultValue: runsNewestFirst[0].id,
+                  options: [
+                    ...runsNewestFirst.map((r, i) => ({
+                      value: r.id,
+                      label: `${r.agentName}, ${when(r.createdAt)}${i === 0 ? ' (latest)' : ''}`,
+                    })),
+                    { value: '', label: 'No specific run' },
+                  ],
+                },
+              ] satisfies FieldSpec[])
+            : []),
+          {
+            kind: 'textarea',
+            name: 'reason',
+            label: 'Why it meets the criteria',
+            help: 'Recorded on the acceptance receipt and in the task history.',
+            required: true,
+            maxLength: 2000,
+          },
+          ...(citable.length
+            ? ([
+                {
+                  kind: 'checkboxes',
+                  name: 'evidenceIds',
+                  label: 'Evidence that informed your decision',
+                  options: citable.map((e) => ({
+                    value: e.id,
+                    label: `${label(e.evidenceType.replace('_', ' '))} from ${e.origin}, ${when(e.observedAt)}`,
+                  })),
+                },
+              ] satisfies FieldSpec[])
+            : []),
+          {
+            kind: 'checkbox',
+            name: 'noEvidenceCited',
+            label: 'No evidence informed this decision',
+            help: citable.length
+              ? 'Select evidence above, or confirm that you decided without it.'
+              : 'Nothing is recorded for this task, its runs or its pull requests yet.',
+            defaultChecked: citable.length === 0,
+          },
         ]}
       />
     </FormOverlay>
@@ -617,6 +707,8 @@ export default async function TaskRecord({
             {offered.map((m, i) =>
               d.task.state === 'in_review' && m.to === 'ready' ? (
                 reworkForm
+              ) : d.task.state === 'in_review' && m.to === 'accepted' ? (
+                acceptForm
               ) : (
                 <FormOverlay
                   key={m.to}
@@ -772,6 +864,14 @@ export default async function TaskRecord({
               </dd>
             </dl>
           </Section>
+          {d.acceptance && (
+            <AcceptanceReceiptSection
+              tenantId={tenantId}
+              receipt={d.acceptance}
+              runs={d.runs}
+              people={people}
+            />
+          )}
         </div>
       )}
 
@@ -988,6 +1088,12 @@ export default async function TaskRecord({
                     </a>
                     : {pr.state}
                   </h3>
+                  {pr.continuesPullRequestId && prNumbers.has(pr.continuesPullRequestId) && (
+                    <p className="m-0 text-muted-foreground">
+                      Replaces pull request #{prNumbers.get(pr.continuesPullRequestId)}: a rework
+                      run continued its reviewed head. Both keep their own review.
+                    </p>
+                  )}
                   <dl className="kv">
                     <dt>Branch</dt>
                     <dd>

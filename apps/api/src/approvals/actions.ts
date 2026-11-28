@@ -14,7 +14,7 @@ import {
   type ApprovalPolicyRule,
   type ErrorCode,
 } from '@aicos/domain';
-import type { DB as Schema, TenantScope } from '@aicos/database';
+import { buildMergeTarget, type DB as Schema, type TenantScope } from '@aicos/database';
 import { parseTarget } from './targets.js';
 import { architectureReuse, contractRetireException } from '../reuse/portfolio-actions.js';
 import { dataExport, httpWrite, mcpCall } from '../integrations/actions.js';
@@ -22,7 +22,7 @@ import { github, type GitHubClientFactory } from '../engineering/engineering.ser
 import type { SecretStore } from '../secrets/secret-store.js';
 import { changeImplement } from '../incidents/change-actions.js';
 import { gatedEnvironments, lockDeployment, promoteDeployment } from '../releases/promotion.js';
-import { bindMergeEvidence, verifyMergeEvidence } from '../engineering/contract-evidence.js';
+import { verifyMergeEvidence } from '../engineering/contract-evidence.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -104,28 +104,15 @@ const pullRequestMerge: ApprovalActionDef = {
       .where('p.company_id', '=', companyId)
       .executeTakeFirst();
     if (!pr) throw notFound();
-    if (pr.state !== 'open')
-      throw new DomainError(
-        'conflict',
-        `Only an open pull request can be merged (#${pr.number} is ${pr.state}).`,
-      );
-    if (input.headSha && input.headSha !== pr.head_sha)
+    if (pr.state === 'open' && input.headSha && input.headSha !== pr.head_sha)
       throw new DomainError(
         'conflict',
         `Pull request #${pr.number} was last read at ${pr.head_sha.slice(0, 12)}, not ${input.headSha.slice(0, 12)}. Refresh it and review the new head.`,
       );
-    // ADR-0063: a repository that requires contract evidence binds a fresh impact check.
-    const contractEvidence = await bindMergeEvidence(trx, pr);
-    const target: MergeTarget = {
-      pullRequestId: pr.id,
-      repositoryId: pr.repository_id,
-      owner: pr.owner_name,
-      repo: pr.repo_name,
-      number: pr.number,
-      headSha: pr.head_sha,
-      baseBranch: pr.base_branch,
-      ...(contractEvidence ? { contractEvidence } : {}),
-    };
+    // ADR-0075: the same builder as an agent's run-bound request (ADR-0063 evidence binding).
+    const built = await buildMergeTarget(trx, pr);
+    if (!built.ok) throw new DomainError(built.code, built.detail);
+    const target: MergeTarget = PullRequestMergeTarget.parse(built.target);
     return target;
   },
 
@@ -207,6 +194,24 @@ const pullRequestMerge: ApprovalActionDef = {
         error: `The pull request head changed from ${t.headSha.slice(0, 12)} to ${live.headSha.slice(0, 12)} after approval. Request a new approval for the new head.`,
       };
     const observed = new Date();
+    // ADR-0075: the approval names a destination too. A retarget keeps the head, and GitHub's
+    // merge precondition covers only the head, so compare the branch GitHub reports now (also
+    // for an already-merged pull request) and record it on the tracked pull request. A retarget
+    // between this read and the merge call remains possible (documented race).
+    if (live.baseBranch !== t.baseBranch) {
+      await trx
+        .updateTable('pull_requests')
+        .set({ base_branch: live.baseBranch, observed_at: observed, needs_refresh: true })
+        .where('id', '=', row.id)
+        .execute();
+      return {
+        kind: 'failed',
+        error:
+          live.state === 'merged'
+            ? `Pull request #${t.number} was merged into ${live.baseBranch}, not the approved ${t.baseBranch}.`
+            : `The pull request now targets ${live.baseBranch}, not the approved ${t.baseBranch}. Request a new approval for the new destination.`,
+      };
+    }
     let merged: { mergeCommitSha: string | null; alreadyMerged: boolean };
     if (live.state === 'merged') {
       // Merged on GitHub at exactly the approved head (e.g. an earlier attempt whose response

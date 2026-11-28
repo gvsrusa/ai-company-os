@@ -826,9 +826,38 @@ describe('multi-stage deprecation (CAP-015)', () => {
     await status('in_progress', m.version, 404, bob);
     await status('in_progress', m.version, 200);
     const cur = (await deprecation(p.ordersV1)).migrations.find((x) => x.id === m.id)!;
-    expect((await status('migrated', cur.version, 409)).body.detail).toMatch(/must be accepted/);
+    // Progress only: closing needs the completion form (ADR-0077).
+    await status('migrated', cur.version, 400);
+    const complete = (code: number) =>
+      dave
+        .post(
+          `/v1/consumer-migrations/${m.id}/complete`,
+          {
+            outcome: 'migrated',
+            consumerApplicationId: p.analyticsApp,
+            environment: 'staging',
+            replacementVersionId: ids.ordersV11,
+            reason: 'analytics on 1.1.0',
+            evidence: {
+              environment: 'staging',
+              result: 'passed',
+              origin: 'ci',
+              artifactUri: 'https://ci.example/analytics/1',
+            },
+          },
+          ifm(cur.version),
+        )
+        .expect(code);
+    expect((await complete(409)).body.detail).toMatch(/must be accepted/);
     await accept(m.migrationTaskId);
-    const after = VersionDeprecation.parse((await status('migrated', cur.version, 200)).body);
+    await alice
+      .post(
+        `/v1/applications/${p.analyticsApp}/dependencies`,
+        { interfaceVersionId: ids.ordersV11, environment: 'staging' },
+        h,
+      )
+      .expect(201);
+    const after = VersionDeprecation.parse((await complete(200)).body);
     expect(after.migrations.find((x) => x.id === m.id)).toMatchObject({ status: 'migrated' });
     expect(after.unmigratedConsumerApplicationIds).toEqual([ids.billingApp]);
     const edge = await db.su.query(`SELECT retired_at FROM dependency_edges WHERE id = $1`, [
@@ -1118,6 +1147,17 @@ describe('cross-tenant isolation (portfolio routes)', () => {
         'post',
         `/v1/consumer-migrations/${migration.id}/status`,
         { status: 'in_progress', reason: 'x' },
+      ],
+      [
+        'post',
+        `/v1/consumer-migrations/${migration.id}/complete`,
+        {
+          outcome: 'removed',
+          consumerApplicationId: migration.consumerApplicationId,
+          environment: 'staging',
+          reason: 'x',
+          evidence: { environment: 'staging', origin: 'x', artifactUri: 'https://x.example/1' },
+        },
       ],
       ['post', `/v1/change-proposals/${ids.proposal}/approve-plan`, { reason: 'x' }],
     ];

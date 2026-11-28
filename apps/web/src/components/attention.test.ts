@@ -139,4 +139,19 @@ describe('work-queue rows (ADR-0051)', () => {
     expect(queueKindLabel(due)).toBe('Production check due');
     expect(queueHref(TENANT, due)).toBe(`/t/${TENANT}/d/${DEP}#verification-h`);
   });
+  it('labels a failed production check and links to the deployment’s recovery section', () => {
+    const DEP = '00000000-0000-4000-8000-0000000000e3';
+    const failed = {
+      ...handoff,
+      kind: 'verification_due' as const,
+      record: {
+        type: 'deployment' as const,
+        id: DEP,
+        title: 'Orders · bbbbbbbbbbbb in production',
+      },
+      link: { resource: 'deployment' as const, id: DEP, tab: null, anchor: 'recovery' as const },
+    };
+    expect(queueKindLabel(failed)).toBe('Production check failed');
+    expect(queueHref(TENANT, failed)).toBe(`/t/${TENANT}/d/${DEP}#recovery-h`);
+  });
 });

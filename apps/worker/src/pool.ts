@@ -3,7 +3,13 @@ import { access } from 'node:fs/promises';
 import type { Logger } from 'pino';
 import type { z } from 'zod';
 import { ModelError } from '@aicos/agent-runtime';
-import type { POOL_JOB_ERROR_TYPES, PoolJobKind } from '@aicos/domain';
+import {
+  DEFAULT_TEST_PROFILE,
+  type POOL_JOB_ERROR_TYPES,
+  type PoolJobKind,
+  type TestProfileSnapshot,
+  type TestRunner,
+} from '@aicos/domain';
 import {
   GitHubRepositoryService,
   ProviderError,
@@ -13,7 +19,7 @@ import {
   type RepositoryService,
 } from '@aicos/integrations';
 import type { ModelRegistry } from './models.js';
-import { runInSandbox } from './sandbox.js';
+import { runTestRunner } from './sandbox.js';
 import {
   extractTarball,
   listFiles,
@@ -30,6 +36,8 @@ import {
   PoolWorkspaceToolInput,
   pullRequestText,
   testLog,
+  testReport,
+  unsupportedLog,
   type PoolModelOutcome,
   type PoolPrepared,
   type PoolPublished,
@@ -52,6 +60,11 @@ export interface PoolDeps {
   log: Logger;
   /** Repository adapter for a resolved token (tests point it at a local stand-in). */
   repoFor?: (token: string) => RepositoryService;
+  /**
+   * Test runners this pool offers (PRIVATE_POOL_TEST_RUNNERS, ADR-0074); default Node.js only.
+   * A run whose profile names another runner gets no test run and a draft pull request.
+   */
+  testRunners?: readonly TestRunner[];
 }
 
 const sha = (b: Uint8Array | string) => `sha256:${createHash('sha256').update(b).digest('hex')}`;
@@ -117,8 +130,12 @@ export function createPoolActivities(deps: PoolDeps) {
     }
   };
 
-  const sandbox = (dir: string): Promise<PoolSandboxResult> =>
-    runInSandbox({ workspaceDir: dir, argv: ['node', '--test'], timeoutMs: 120_000 });
+  const runners = new Set<TestRunner>(deps.testRunners ?? ['node_test']);
+  /** The profile's runner in the sandbox; null when this pool does not offer it (nothing runs). */
+  const sandbox = (dir: string, p: TestProfileSnapshot): Promise<PoolSandboxResult | null> => {
+    if (!runners.has(p.runner)) return Promise.resolve(null);
+    return runTestRunner(dir, p);
+  };
 
   return {
     /** One model call on the pool's own models; provider failures are returned as data. */
@@ -183,7 +200,25 @@ export function createPoolActivities(deps: PoolDeps) {
       const input = parsed(PoolPrepareInput, raw);
       const { gh } = repo(input.repo);
       const info = await gh.getRepository(input.repo.owner, input.repo.name).catch(providerFailure);
-      const baseSha = input.baseSha ?? info.headSha;
+      // ADR-0074: a continuing rework starts at the reviewed head, only while the pull request
+      // is still open there (checked with the pool's own token).
+      const c = input.baseSha === null ? (input.continuation ?? null) : null;
+      if (c) {
+        const pr = await gh
+          .getPullRequest(input.repo.owner, input.repo.name, c.number)
+          .catch(providerFailure);
+        if (pr.state !== 'open')
+          throw new PoolJobError(
+            'RepositoryNotReady',
+            `pull request #${c.number} is ${pr.state}; a rework continues only from an open pull request`,
+          );
+        if (pr.headSha !== c.headSha)
+          throw new PoolJobError(
+            'RepositoryNotReady',
+            `pull request #${c.number} moved from the reviewed head ${c.headSha.slice(0, 12)} to ${pr.headSha.slice(0, 12)}`,
+          );
+      }
+      const baseSha = input.baseSha ?? c?.headSha ?? info.headSha;
       const tar = await gh
         .downloadTarball(input.repo.owner, input.repo.name, baseSha)
         .catch(providerFailure);
@@ -230,8 +265,13 @@ export function createPoolActivities(deps: PoolDeps) {
             };
           case 'workspace_write':
             return { status: 'written', path: await writeText(dir, args.path, args.content) };
-          case 'run_tests':
-            return { status: 'tested', sandbox: await sandbox(dir) };
+          case 'run_tests': {
+            const p = input.testProfile ?? DEFAULT_TEST_PROFILE;
+            const r = await sandbox(dir, p);
+            return r
+              ? { status: 'tested', sandbox: r }
+              : { status: 'unsupported', runner: p.runner };
+          }
         }
       } catch (e) {
         if (e instanceof WorkspacePathError) return { status: 'error', message: e.message };
@@ -253,16 +293,17 @@ export function createPoolActivities(deps: PoolDeps) {
       const { gh, token } = repo(input.repo);
       const files = [];
       for (const path of input.paths) files.push({ path, content: await readText(dir, path) });
-      const tests = await sandbox(dir);
-      const passed = tests.exitCode === 0 && !tests.timedOut;
+      const tests = await sandbox(dir, input.testProfile);
+      const log = tests
+        ? testLog(tests, input.testProfile.runner)
+        : unsupportedLog(input.testProfile.runner);
+      const report = testReport(input.testProfile, tests, sha(Buffer.from(log, 'utf8')));
       const text = pullRequestText({
         runId: input.repo.runId,
         taskTitle: input.taskTitle,
         paths: input.paths,
-        passed,
-        exitCode: tests.exitCode,
-        timedOut: tests.timedOut,
-        logSha256: sha(Buffer.from(testLog(tests), 'utf8')),
+        report,
+        continuation: input.continuation,
       });
       const { owner, name } = input.repo;
       const commit = await gh
@@ -276,12 +317,16 @@ export function createPoolActivities(deps: PoolDeps) {
             base: input.defaultBranch,
             title: text.title,
             body: redact(text.body, [token]),
+            // ADR-0074: anything but a passing suite stays a draft.
+            draft: !report.passed,
           })
           .catch(providerFailure));
       deps.log.info({ runId: input.repo.runId, pr: pr.number }, 'pool published changes');
       return {
         status: 'published',
         sandbox: tests,
+        testRunner: input.testProfile.runner,
+        draft: !report.passed,
         commitSha: commit.sha,
         pr: { number: pr.number, url: pr.url, state: pr.state },
       };

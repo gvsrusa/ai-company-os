@@ -1,5 +1,16 @@
 import { z } from 'zod';
 import type { ChatMessage, ToolCall } from '@aicos/agent-runtime';
+import {
+  TEST_OUTCOME_TEXT,
+  TEST_RUNNER_SPECS,
+  TEST_RUNNERS,
+  TEST_TIMEOUT_SECONDS,
+  testCommand,
+  testOutcome,
+  type TestOutcome,
+  type TestProfileSnapshot,
+  type TestRunner,
+} from '@aicos/domain';
 
 /**
  * Data contract between the platform worker and a private worker pool (RUN-012, ADR-0035).
@@ -148,6 +159,21 @@ export const PoolRepo = z
 export type PoolRepo = z.infer<typeof PoolRepo>;
 
 const Sha = z.string().regex(/^[0-9a-f]{40}$/);
+
+/** The run's test profile snapshot (ADR-0074): a runner name, never a command line. */
+export const PoolTestProfile = z
+  .object({
+    runner: z.enum(TEST_RUNNERS),
+    version: z.number().int().min(0).max(1_000_000),
+    timeoutSeconds: z.number().int().min(TEST_TIMEOUT_SECONDS.min).max(TEST_TIMEOUT_SECONDS.max),
+  })
+  .strict();
+
+/** A rework that continues from an open pull request (ADR-0074): its number and pinned head. */
+export const PoolContinuation = z
+  .object({ number: z.number().int().positive(), headSha: Sha })
+  .strict();
+export type PoolContinuation = z.infer<typeof PoolContinuation>;
 export const RelPath = z
   .string()
   .min(1)
@@ -162,6 +188,8 @@ export const PoolPrepareInput = z
     /** null: download the default-branch head; otherwise rebuild that base plus the writes. */
     baseSha: Sha.nullable(),
     writes: z.array(z.object({ path: RelPath, content: z.string() }).strict()).max(1000),
+    /** First preparation of a continuing rework: start at the pull request's pinned head. */
+    continuation: PoolContinuation.nullable().optional(),
   })
   .strict();
 export type PoolPrepareInput = z.infer<typeof PoolPrepareInput>;
@@ -192,6 +220,8 @@ export const PoolWorkspaceToolInput = z
     repo: PoolRepo,
     name: z.enum(['workspace_list', 'workspace_read', 'workspace_write', 'run_tests']),
     arguments: z.record(z.string(), z.unknown()),
+    /** run_tests: the run's test profile (absent: the Node.js default). */
+    testProfile: PoolTestProfile.optional(),
   })
   .strict();
 export type PoolWorkspaceToolInput = z.infer<typeof PoolWorkspaceToolInput>;
@@ -204,6 +234,8 @@ export const PoolWorkspaceToolResult = z.discriminatedUnion('status', [
   z.object({ status: z.literal('read'), path: RelPath, content: Text(200_000) }).strict(),
   z.object({ status: z.literal('written'), path: RelPath }).strict(),
   z.object({ status: z.literal('tested'), sandbox: PoolSandboxResult }).strict(),
+  /** run_tests with a runner this pool does not offer (PRIVATE_POOL_TEST_RUNNERS). */
+  z.object({ status: z.literal('unsupported'), runner: z.enum(TEST_RUNNERS) }).strict(),
 ]);
 export type PoolWorkspaceToolResult = z.infer<typeof PoolWorkspaceToolResult>;
 
@@ -215,6 +247,9 @@ export const PoolPublishInput = z
     branch: z.string().regex(/^aicos\/run-[0-9a-f]{8}$/),
     paths: z.array(RelPath).min(1).max(1000),
     taskTitle: z.string().max(300),
+    testProfile: PoolTestProfile,
+    /** The pull request this replacement continues (linked in its text), or null. */
+    continuation: PoolContinuation.nullable(),
   })
   .strict();
 export type PoolPublishInput = z.infer<typeof PoolPublishInput>;
@@ -224,7 +259,10 @@ export const PoolPublished = z.discriminatedUnion('status', [
   z
     .object({
       status: z.literal('published'),
-      sandbox: PoolSandboxResult,
+      /** null: this pool does not offer the profile's runner, so no test ran (opened as draft). */
+      sandbox: PoolSandboxResult.nullable(),
+      testRunner: z.enum(TEST_RUNNERS),
+      draft: z.boolean(),
       commitSha: Sha,
       pr: z
         .object({
@@ -258,8 +296,52 @@ export function publicationProblem(
 }
 
 /** The sandbox test log as stored (same format on the platform and on a pool). */
-export function testLog(r: PoolSandboxResult): string {
-  return `$ node --test\n# exit ${r.exitCode}${r.timedOut ? ' (timed out)' : ''} after ${r.durationMs} ms\n\n${r.stdout}\n${r.stderr}`;
+export function testLog(r: PoolSandboxResult, runner: TestRunner = 'node_test'): string {
+  return `$ ${testCommand(runner)}\n# exit ${r.exitCode}${r.timedOut ? ' (timed out)' : ''} after ${r.durationMs} ms\n\n${r.stdout}\n${r.stderr}`;
+}
+
+/** The log stored when a worker does not offer the profile's runner (nothing was executed). */
+export function unsupportedLog(runner: TestRunner): string {
+  return `$ ${testCommand(runner)}\n# not run: this worker does not offer the ${runner} test runner\n`;
+}
+
+export interface TestReportData {
+  runner: TestRunner;
+  profileVersion: number;
+  command: string;
+  image: string;
+  outcome: TestOutcome;
+  tests: number | null;
+  failed: number | null;
+  passed: boolean;
+  exitCode: number | null;
+  timedOut: boolean;
+  logSha256: string | null;
+}
+
+/**
+ * The pre-publication test report (ADR-0074), computed from the sandbox output (`null`: the
+ * runner was not offered). Passed only with at least one test, all passing, within the timeout.
+ */
+export function testReport(
+  profile: TestProfileSnapshot,
+  r: PoolSandboxResult | null,
+  logSha256: string | null,
+): TestReportData {
+  const c = testOutcome(profile.runner, r);
+  return {
+    runner: profile.runner,
+    profileVersion: profile.version,
+    command: testCommand(profile.runner),
+    image: TEST_RUNNER_SPECS[profile.runner].image,
+    outcome: c.outcome,
+    tests: c.tests,
+    failed: c.failed,
+    passed: c.outcome === 'passed',
+    exitCode: r?.exitCode ?? null,
+    timedOut: r?.timedOut ?? false,
+    logSha256,
+  };
 }
 
 /** Pull request text for a run (same on the platform and on a pool). */
@@ -267,20 +349,32 @@ export function pullRequestText(input: {
   runId: string;
   taskTitle: string;
   paths: string[];
-  passed: boolean;
-  exitCode: number | null;
-  timedOut: boolean;
-  logSha256: string;
+  report: TestReportData;
+  continuation?: PoolContinuation | null;
 }): { title: string; body: string; commitMessage: string } {
+  const r = input.report;
+  const ran =
+    r.tests === null ? 'no test count reported' : `${r.tests} test${r.tests === 1 ? '' : 's'}`;
+  const result = r.passed
+    ? `passed (${ran})`
+    : `${TEST_OUTCOME_TEXT[r.outcome]} (${r.outcome === 'unsupported_runner' ? 'not run' : `exit ${r.exitCode}${r.timedOut ? ', timed out' : ''}, ${ran}${r.failed ? `, ${r.failed} failed` : ''}`})`;
+  const c = input.continuation;
   return {
     commitMessage: `${input.taskTitle.slice(0, 60)}\n\nAI Company OS run ${input.runId}`,
-    title: `[AI] ${input.taskTitle.slice(0, 200)}${input.passed ? '' : ' (tests failing)'}`,
+    title: `[AI] ${input.taskTitle.slice(0, 200)}${r.passed ? '' : ` (${r.outcome === 'failed' ? 'tests failing' : TEST_OUTCOME_TEXT[r.outcome]})`}`,
     body: [
       `Opened by an AI Company OS agent run (${input.runId}). **Unverified until a person reviews it.**`,
+      ...(c
+        ? [
+            '',
+            `Replaces #${c.number}: continues its reviewed head \`${c.headSha}\` with the requested rework. #${c.number} and its review stay as they are.`,
+          ]
+        : []),
       '',
       `Task: ${input.taskTitle}`,
       `Files changed: ${input.paths.map((p) => `\`${p}\``).join(', ')}`,
-      `Sandbox tests before publishing: ${input.passed ? 'passed' : `failed (exit ${input.exitCode}${input.timedOut ? ', timed out' : ''})`}; log digest \`${input.logSha256}\`.`,
+      `Sandbox tests before publishing: \`${r.command}\` (test profile version ${r.profileVersion}): ${result}; log digest \`${r.logSha256 ?? 'none'}\`.`,
+      ...(r.passed ? [] : ['', 'Kept as a draft until the tests pass.']),
     ].join('\n'),
   };
 }

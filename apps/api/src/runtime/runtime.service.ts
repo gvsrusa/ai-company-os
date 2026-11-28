@@ -91,6 +91,8 @@ import {
   openDependencies,
 } from '../common/dependencies.js';
 import { assertMayReview, taskReviewBasis } from '../common/review-authority.js';
+import { recordAcceptanceReceipt, taskAcceptance } from '../common/acceptance-receipts.js';
+import { pinReworkContinuation } from '../engineering/test-profile.service.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -879,6 +881,8 @@ export class RuntimeService {
           origin: e.origin,
           artifactUri: e.artifact_uri,
           summary: e.summary,
+          contentSha256: e.content_sha256,
+          observedAt: isoOrNull(e.observed_at),
         },
       ]);
     return out;
@@ -957,6 +961,7 @@ export class RuntimeService {
         blockingTaskIds: blocking.map((b) => b.id),
         reviewBasis: await taskReviewBasis(trx, id, scope.userId),
         outcome: outcomeOf(t.state, history, Number(ev.n)),
+        acceptance: t.state === 'accepted' ? await taskAcceptance(trx, id) : null,
       };
     });
   }
@@ -1267,9 +1272,10 @@ export class RuntimeService {
 
   /**
    * Human transitions only (accept, rework, retry, cancel...). Agents can never accept (WORK-005).
-   * A rework may name the rejected run and cite evidence (ADR-0056). Closing a task (accepted or
-   * cancelled) consumes the run intents of dependents it was the last open dependency of; their
-   * runs are dispatched after commit.
+   * A review decision (rework or acceptance) may name the reviewed run and cite evidence
+   * (ADR-0056); an acceptance also writes its receipt in this transaction (ADR-0073). Closing a
+   * task (accepted or cancelled) consumes the run intents of dependents it was the last open
+   * dependency of; their runs are dispatched after commit.
    */
   async transitionTask(
     ctx: Ctx,
@@ -1277,7 +1283,12 @@ export class RuntimeService {
     expected: number,
     to: TaskState,
     reason: string,
-    review: { reviewedRunId?: string | undefined; evidenceIds?: string[] | undefined } = {},
+    review: {
+      reviewedRunId?: string | undefined;
+      evidenceIds?: string[] | undefined;
+      noEvidenceCited?: boolean | undefined;
+      continueFrom?: { pullRequestId: string; headSha: string } | undefined;
+    } = {},
   ): Promise<In<typeof TaskTransitionResult>> {
     const { result, starts } = await withTenantTx(this.db, ctx.scope, async (trx) => {
       const t = await trx.selectFrom('tasks').selectAll().where('id', '=', id).executeTakeFirst();
@@ -1291,21 +1302,42 @@ export class RuntimeService {
         t.state === 'in_review' && (to === 'accepted' || rework)
           ? await assertMayReview(trx, t, ctx.scope.userId, rework ? 'send back' : 'accept')
           : null;
+      const accept = t.state === 'in_review' && to === 'accepted';
+      const decision = rework || accept;
       const evidenceIds = [...new Set(review.evidenceIds ?? [])];
-      if (!rework && (review.reviewedRunId || evidenceIds.length))
+      const noneCited = review.noEvidenceCited === true;
+      if (!decision && (review.reviewedRunId || evidenceIds.length || noneCited))
         throw new DomainError(
           'validation_failed',
-          'Only a rework (in review → ready) can name a reviewed run or cite evidence.',
+          'Only a review decision (in review → ready or accepted) can name a reviewed run or cite evidence.',
           {
             errors: [
               ...(review.reviewedRunId
-                ? [{ path: 'reviewedRunId', message: 'only on rework' }]
+                ? [{ path: 'reviewedRunId', message: 'only on a review decision' }]
                 : []),
-              ...(evidenceIds.length ? [{ path: 'evidenceIds', message: 'only on rework' }] : []),
+              ...(evidenceIds.length
+                ? [{ path: 'evidenceIds', message: 'only on a review decision' }]
+                : []),
+              ...(noneCited ? [{ path: 'noEvidenceCited', message: 'only on acceptance' }] : []),
             ],
           },
         );
-      const evidence = rework
+      if (noneCited && (!accept || evidenceIds.length))
+        throw new DomainError(
+          'validation_failed',
+          accept
+            ? 'Cite evidence or state that none was cited, not both.'
+            : 'Only an acceptance records that no evidence was cited.',
+          {
+            errors: [
+              {
+                path: 'noEvidenceCited',
+                message: accept ? 'evidence is cited' : 'only on acceptance',
+              },
+            ],
+          },
+        );
+      const evidence = decision
         ? await this.reviewCitations(trx, id, review.reviewedRunId, evidenceIds)
         : [];
       // Marking work ready is the one rule plan launch and run intents also use.
@@ -1341,11 +1373,23 @@ export class RuntimeService {
           actor_id: ctx.scope.userId,
           reason,
           run_id: null,
-          reviewed_run_id: rework ? (review.reviewedRunId ?? null) : null,
+          reviewed_run_id: decision ? (review.reviewedRunId ?? null) : null,
           correlation_id: ctx.correlationId,
         })
         .returning('id')
         .executeTakeFirstOrThrow();
+      // ADR-0074: a rework may continue the next run from an open pull request of the task.
+      if (review.continueFrom) {
+        if (!rework)
+          throw new DomainError(
+            'validation_failed',
+            'Only a rework can continue from a pull request.',
+            {
+              errors: [{ path: 'continueFrom', message: 'only on rework' }],
+            },
+          );
+        await pinReworkContinuation(trx, ctx, t, transition.id, review.continueFrom);
+      }
       if (evidence.length)
         await trx
           .insertInto('task_transition_evidence')
@@ -1360,13 +1404,29 @@ export class RuntimeService {
               origin: e.origin.slice(0, 500),
               artifact_uri: e.artifact_uri && e.artifact_uri.length <= 2000 ? e.artifact_uri : null,
               summary: JSON.stringify(boundedSummary(e.summary)),
+              content_sha256: e.content_sha256,
+              observed_at: e.observed_at,
               created_by: ctx.scope.userId,
             })),
           )
           .execute();
+      // ADR-0073: what exactly was accepted, frozen with the decision.
+      const receipt =
+        accept && reviewBasis
+          ? await recordAcceptanceReceipt(trx, ctx.scope, t, transition.id, {
+              source: 'review',
+              reviewBasis,
+              reason,
+              reviewedRunId: review.reviewedRunId ?? null,
+              evidenceBasis: evidence.length ? 'cited' : noneCited ? 'none_cited' : 'not_stated',
+            })
+          : null;
       // KNW-005: accepted work with evidence becomes a summary. A failure is recorded and never
       // fails the acceptance.
-      if (to === 'accepted') await this.ingest.taskAccepted(trx, ctx, row, reason);
+      if (to === 'accepted')
+        await this.ingest.taskAccepted(trx, ctx, row, reason, {
+          citedEvidenceIds: evidence.map((e) => e.id),
+        });
       // Dependents whose dependencies are now all accepted. Listed, never moved: a person decides.
       // A delivered capability request's provider task no longer holds the consumer tasks it
       // links (as the delivery's releaseBlocked decided), so a task that delivery held only for
@@ -1397,11 +1457,21 @@ export class RuntimeService {
           reason,
           ...(reviewBasis ? { reviewBasis } : {}),
           unblockedDependents: unblockedDependents.map((x) => x.taskId),
-          ...(rework
+          ...(decision
             ? {
                 transitionId: transition.id,
                 reviewedRunId: review.reviewedRunId ?? null,
                 evidenceIds: evidence.map((e) => e.id),
+              }
+            : {}),
+          ...(receipt
+            ? {
+                receipt: {
+                  taskVersion: receipt.task_version,
+                  evidenceBasis: receipt.evidence_basis,
+                  pullRequestId: receipt.pull_request_id,
+                  pullRequestHeadSha: receipt.pr_head_sha,
+                },
               }
             : {}),
         },
@@ -1422,7 +1492,7 @@ export class RuntimeService {
   }
 
   /**
-   * ADR-0056: the run a rework rejects must be a run of this task, and cited evidence must be
+   * ADR-0056/0073: the run a review names must be a run of this task, and cited evidence must be
    * recorded for this task, one of its runs or one of its pull requests. Anything else is 404 on
    * its field, as if it did not exist.
    */
@@ -1447,7 +1517,15 @@ export class RuntimeService {
     if (evidenceIds.length === 0) return [];
     const found = await trx
       .selectFrom('evidence_records as e')
-      .select(['e.id', 'e.evidence_type', 'e.origin', 'e.artifact_uri', 'e.summary'])
+      .select([
+        'e.id',
+        'e.evidence_type',
+        'e.origin',
+        'e.artifact_uri',
+        'e.summary',
+        'e.content_sha256',
+        'e.observed_at',
+      ])
       .where('e.id', 'in', evidenceIds)
       .where((eb) =>
         eb.or([

@@ -75,6 +75,7 @@ const toPr = (p: Selectable<PullRequestsTable>): In<typeof PullRequest> => ({
   observedAt: iso(p.observed_at),
   needsRefresh: p.needs_refresh,
   mergeCommitSha: p.merge_commit_sha,
+  continuesPullRequestId: p.continues_pull_request_id,
 });
 
 /** Builds the GitHub adapter for a token; the API injects it so tests can point it elsewhere. */

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isLoopbackEndpointUrl, POOL_TOKEN_PATTERN } from '@aicos/domain';
+import { isLoopbackEndpointUrl, POOL_TOKEN_PATTERN, TEST_RUNNERS } from '@aicos/domain';
 
 /** Reported in every heartbeat (shown to the company as the pool's last version). */
 export const PRIVATE_WORKER_VERSION = 'aicos-private-worker/0.2.0';
@@ -24,6 +24,16 @@ const Schema = z.object({
     .string()
     .regex(/^scripted:.{1,500}$/s)
     .optional(),
+  /**
+   * Test runners this pool offers (ADR-0074), comma-separated; their pinned images must be
+   * available to its Docker. A run whose repository profile names another runner gets no test
+   * run and a draft pull request.
+   */
+  PRIVATE_POOL_TEST_RUNNERS: z
+    .string()
+    .default('node_test')
+    .transform((v) => v.split(',').map((x) => x.trim()))
+    .pipe(z.array(z.enum(TEST_RUNNERS)).min(1)),
   /** Unset is treated as production (the strict rules apply). */
   NODE_ENV: z.enum(['development', 'test', 'production']).default('production'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),

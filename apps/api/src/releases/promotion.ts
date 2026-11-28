@@ -100,9 +100,42 @@ export async function lockDeployment(trx: Trx, id: string): Promise<DeploymentRo
     });
 }
 
+/**
+ * A `failed` outcome either ended the deployment `failed` (a provider refusal) or refused before
+ * promoting anything (a moot rollback, which stays `requested`).
+ */
 export type PromotionOutcome =
   | { kind: 'in_progress'; deployment: DeploymentRow }
   | { kind: 'failed'; deployment: DeploymentRow; error: string };
+
+/**
+ * Why a rollback can no longer be promoted, or null: the deployment it rolls back is no longer
+ * `succeeded`, or another deployment went live after it in the same environment. The database
+ * refuses the same promotion (migration 0062).
+ */
+export async function rollbackMoot(trx: Trx, d: DeploymentRow): Promise<string | null> {
+  if (!d.rolls_back_deployment_id) return null;
+  const prior = await trx
+    .selectFrom('deployments')
+    .select(['id', 'status', 'finished_at'])
+    .where('id', '=', d.rolls_back_deployment_id)
+    .executeTakeFirst();
+  if (!prior || prior.status !== 'succeeded' || !prior.finished_at)
+    return `The deployment this rollback was meant to replace is ${prior?.status ?? 'gone'}, so the rollback no longer applies. Request a new one from what is live now.`;
+  const later = await trx
+    .selectFrom('deployments')
+    .select(['id', 'revision'])
+    .where('application_id', '=', d.application_id)
+    .where('environment', '=', d.environment)
+    .where('status', '=', 'succeeded')
+    .where('id', '<>', prior.id)
+    .where('finished_at', '>', prior.finished_at)
+    .orderBy('finished_at', 'desc')
+    .executeTakeFirst();
+  return later
+    ? `A newer release (${later.revision.slice(0, 12)}) went live in ${d.environment} after this rollback was requested, so it no longer applies. Request a new one from what is live now.`
+    : null;
+}
 
 /**
  * Promotes a requested deployment (locked by the caller): requested → approved → in_progress,
@@ -125,6 +158,11 @@ export async function promoteDeployment(
       'conflict',
       `This deployment is ${d.status}; only a requested deployment can be promoted.`,
     );
+  // A rollback is promoted only while what it rolls back is still live there (ADR-0076): a newer
+  // release that went live after it was requested (or approved) makes it moot. Nothing changes;
+  // on the approval path the request is closed as failed.
+  const moot = d.rolls_back_deployment_id ? await rollbackMoot(trx, d) : null;
+  if (moot) return { kind: 'failed', deployment: d, error: moot };
   const active = await trx
     .selectFrom('deployments')
     .select('id')

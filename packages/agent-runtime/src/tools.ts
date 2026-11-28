@@ -104,7 +104,7 @@ export const TOOL_SPECS: Record<string, CatalogTool> = {
     name: 'run_tests',
     risk: 'sandboxed',
     description:
-      "Run the repository's tests (node --test) in an isolated sandbox without network access. Returns the exit code and output.",
+      "Run the repository's test suite (the command of its test profile) in an isolated sandbox without network access. Returns the command, outcome, test count, exit code and output.",
     parameters: { type: 'object', properties: {}, required: [] },
   },
   submit_design_concept: {

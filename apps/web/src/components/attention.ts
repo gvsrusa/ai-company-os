@@ -158,6 +158,9 @@ const TASK_KIND: Record<Exclude<QueueItem['kind'], 'approval'>, string> = {
 /** "Review", "Failed run", or the approval's own kind ("Access request"…). */
 export function queueKindLabel(i: QueueItem): string {
   if (i.kind === 'approval') return APPROVAL_KIND[i.approvalKind ?? ''] ?? 'Approval';
+  // A failed deciding check (ADR-0076) is a production check item that lands on recovery.
+  if (i.kind === 'verification_due' && i.link.anchor === 'recovery')
+    return 'Production check failed';
   return TASK_KIND[i.kind];
 }
 
@@ -171,6 +174,7 @@ export function queueActorLabel(i: QueueItem): string {
 const ANCHOR: Record<NonNullable<QueueItem['link']['anchor']>, string> = {
   handoff: 'handoff',
   verification: 'verification-h',
+  recovery: 'recovery-h',
 };
 
 /** The page where the decision is taken. */

@@ -44,6 +44,8 @@ export const ACTIONS = [
    * (minimum approver role) and separation of duties are enforced on the record itself.
    */
   'approval.decide',
+  /** Withdraw an open gated-action request before it executes (ADR-0075). Owners and admins. */
+  'approval.revoke',
   /** Run a company's read-only database connector query (INT-007). */
   'integration.query',
   /** Report operational signals and record remediation change records (OPS-004, OPS-005). */

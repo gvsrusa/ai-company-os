@@ -340,7 +340,40 @@ export async function transitionTaskAction(
   _p: FormState,
   fd: FormData,
 ): Promise<FormState> {
-  const body = { to: text(fd, 'to'), reason: text(fd, 'reason') };
+  const to = text(fd, 'to');
+  // ADR-0073: an acceptance records the run reviewed and the evidence that informed it, or an
+  // explicit statement that none did; the form asks for exactly one of the two.
+  const accept = to === 'accepted';
+  const evidenceIds = fd.getAll('evidenceIds').filter((v): v is string => typeof v === 'string');
+  const noEvidenceCited = fd.get('noEvidenceCited') === 'true';
+  if (accept && evidenceIds.length === 0 && !noEvidenceCited)
+    return {
+      error: 'Fix the highlighted fields and try again.',
+      fieldErrors: {
+        noEvidenceCited:
+          'Select the evidence that informed your decision, or confirm that none did.',
+      },
+      values: values(fd),
+    };
+  if (accept && evidenceIds.length > 0 && noEvidenceCited)
+    return {
+      error: 'Fix the highlighted fields and try again.',
+      fieldErrors: {
+        noEvidenceCited: 'You selected evidence. Clear this, or clear the evidence.',
+      },
+      values: values(fd),
+    };
+  const reviewedRunId = text(fd, 'reviewedRunId');
+  const body = {
+    to,
+    reason: text(fd, 'reason'),
+    ...(accept
+      ? {
+          ...(reviewedRunId ? { reviewedRunId } : {}),
+          ...(evidenceIds.length ? { evidenceIds } : { noEvidenceCited: true }),
+        }
+      : {}),
+  };
   const r = await api(TaskTransitionResult, `/v1/tasks/${encodeURIComponent(taskId)}/transitions`, {
     method: 'POST',
     body,

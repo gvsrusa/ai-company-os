@@ -184,11 +184,14 @@ export async function reworkTaskAction(
   fd: FormData,
 ): Promise<FormState> {
   const reviewedRunId = text(fd, 'reviewedRunId');
+  // ADR-0074: "<pull request id>:<head sha the reviewer saw>", or empty for the default branch.
+  const [pullRequestId, headSha] = text(fd, 'continueFrom').split(':');
   const body = {
     to: 'ready',
     reason: text(fd, 'reason'),
     ...(reviewedRunId ? { reviewedRunId } : {}),
     evidenceIds: strings(fd, 'evidenceIds'),
+    ...(pullRequestId && headSha ? { continueFrom: { pullRequestId, headSha } } : {}),
   };
   const r = await api(TaskTransitionResult, `/v1/tasks/${encodeURIComponent(taskId)}/transitions`, {
     method: 'POST',
@@ -200,7 +203,10 @@ export async function reworkTaskAction(
   revalidatePath(`/t/${tenantId}/task/${taskId}`);
   if (!r.ok) return fromProblem(r.problem, values(fd));
   return {
-    done: 'Sent back for rework. The next run gets your note and the evidence you cited.',
+    done:
+      pullRequestId && headSha
+        ? 'Sent back for rework. The next run continues from the pull request you reviewed, with your note and the evidence you cited.'
+        : 'Sent back for rework. The next run gets your note and the evidence you cited.',
   };
 }
 

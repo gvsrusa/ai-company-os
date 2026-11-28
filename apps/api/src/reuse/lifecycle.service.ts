@@ -3,6 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { Kysely, Transaction } from 'kysely';
 import type { z } from 'zod';
 import type {
+  ConsumerMigrationComplete,
   ConsumerMigrationUpdate,
   InterfaceVersionDeprecate,
   MigrationPlan,
@@ -138,7 +139,7 @@ export async function unmigratedConsumers(trx: Trx, versionId: string): Promise<
       .selectFrom('consumer_migrations')
       .select('consumer_application_id')
       .where('interface_version_id', '=', versionId)
-      .where('status', '<>', 'migrated')
+      .where('status', 'not in', ['migrated', 'removed'])
       .execute(),
     trx
       .selectFrom('dependency_edges')
@@ -229,6 +230,48 @@ export class LifecycleService {
       .orderBy('a.name')
       .orderBy('e.environment')
       .execute();
+    const completions = rows.length
+      ? await trx
+          .selectFrom('consumer_migration_completions as c')
+          .innerJoin('evidence_records as ev', 'ev.id', 'c.evidence_id')
+          .leftJoin('interface_versions as r', 'r.id', 'c.replacement_version_id')
+          .select([
+            'c.consumer_migration_id',
+            'c.outcome',
+            'c.environment',
+            'c.replacement_version_id',
+            'r.semantic_version as replacement_semver',
+            'c.replacement_edge_id',
+            'c.evidence_id',
+            'ev.evidence_type',
+            'ev.origin',
+            'ev.artifact_uri',
+            'c.reason',
+            'c.completed_by',
+            'c.created_at',
+          ])
+          .where('c.interface_version_id', '=', id)
+          .execute()
+      : [];
+    const completionOf = (migrationId: string) => {
+      const c = completions.find((x) => x.consumer_migration_id === migrationId);
+      return c
+        ? {
+            outcome: c.outcome,
+            environment: c.environment,
+            replacementVersionId: c.replacement_version_id,
+            replacementSemanticVersion: c.replacement_semver,
+            replacementEdgeId: c.replacement_edge_id,
+            evidenceId: c.evidence_id,
+            evidenceType: c.evidence_type as 'consumer_test' | 'verification',
+            evidenceOrigin: c.origin,
+            evidenceArtifactUri: c.artifact_uri,
+            reason: c.reason,
+            completedBy: c.completed_by,
+            completedAt: c.created_at.toISOString(),
+          }
+        : null;
+    };
     return {
       interfaceVersionId: v.id,
       interfaceId: v.interface_id,
@@ -253,6 +296,7 @@ export class LifecycleService {
         statusReason: m.status_reason,
         exceptionApprovalId: m.exception_approval_id,
         migratedAt: iso(m.migrated_at),
+        completion: completionOf(m.id),
         version: m.version,
       })),
       unmigratedConsumerApplicationIds:
@@ -356,8 +400,9 @@ export class LifecycleService {
 
   // ------------------------------------------------------------------ consumer migration progress
   /**
-   * A consumer team reports progress. `migrated` needs the migration task accepted (reviewed
-   * work, WORK-002) and retires the consumer's edge on the deprecated version.
+   * A consumer team reports progress. Closing a migration (and retiring the old edge) needs the
+   * completion form (`complete`, ADR-0077): an accepted task alone does not show which
+   * replacement the consumer runs.
    */
   async updateMigration(
     ctx: Ctx,
@@ -376,8 +421,6 @@ export class LifecycleService {
           'm.version',
           'm.edge_id',
           'm.interface_version_id',
-          't.state as task_state',
-          't.title as task_title',
           'v.lifecycle',
         ])
         .where('m.id', '=', id)
@@ -386,33 +429,17 @@ export class LifecycleService {
       if (m.version !== expected) throw stale(m.version);
       if (m.lifecycle === 'retired')
         throw new DomainError('conflict', 'The version is retired; its migrations are closed.');
-      if (m.status === 'migrated' || m.status === 'exception')
+      if (m.status !== 'pending' && m.status !== 'in_progress')
         throw new DomainError('conflict', `This migration is already ${m.status}.`);
-      if (input.status === 'in_progress' && m.status !== 'pending')
+      if (m.status !== 'pending')
         throw new DomainError('conflict', 'This migration is already in progress.');
-      if (input.status === 'migrated' && m.task_state !== 'accepted')
-        throw new DomainError(
-          'conflict',
-          `The migration task "${m.task_title}" must be accepted first (it is ${m.task_state.replace(/_/g, ' ')}).`,
-        );
       await trx
         .updateTable('consumer_migrations')
-        .set({
-          status: input.status,
-          status_reason: input.reason,
-          ...(input.status === 'migrated' ? { migrated_at: new Date() } : {}),
-        })
+        .set({ status: input.status, status_reason: input.reason })
         .where('id', '=', id)
         .where('version', '=', m.version)
         .executeTakeFirst()
         .then(changed);
-      if (input.status === 'migrated')
-        await trx
-          .updateTable('dependency_edges')
-          .set({ retired_at: new Date() })
-          .where('id', '=', m.edge_id)
-          .where('retired_at', 'is', null)
-          .execute();
       await this.audit(
         trx,
         ctx,
@@ -423,6 +450,234 @@ export class LifecycleService {
         'ConsumerMigrationChanged',
       );
       return this.view(trx, m.interface_version_id);
+    });
+  }
+
+  // ------------------------------------------------------------------ migration completion (ADR-0077)
+  /**
+   * Closes one consumer migration and retires its old edge in one transaction. `migrated` needs
+   * the accepted migration task, a live pin of the same consumer and environment on an active
+   * sibling version, and passing consumer-test evidence taken in that environment; `removed`
+   * needs the task closed, no other pin on the interface in that environment, and cited evidence
+   * that the consumer stopped using it. Locks: the deprecated version (shared, so retirement
+   * waits for the completion and then counts it), the replacement version (shared, so it cannot
+   * be deprecated underneath) and the migration row.
+   */
+  async complete(
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    input: In<typeof ConsumerMigrationComplete>,
+  ) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const head = await trx
+        .selectFrom('consumer_migrations')
+        .select('interface_version_id')
+        .where('id', '=', id)
+        .executeTakeFirst();
+      if (!head) throw notFound();
+      const old = await trx
+        .selectFrom('interface_versions as v')
+        .innerJoin('interfaces as i', 'i.id', 'v.interface_id')
+        .select(['v.id', 'v.interface_id', 'v.semantic_version', 'v.lifecycle', 'i.name'])
+        .where('v.id', '=', head.interface_version_id)
+        .forShare('v')
+        .executeTakeFirstOrThrow();
+      const m = await trx
+        .selectFrom('consumer_migrations as m')
+        .innerJoin('tasks as t', 't.id', 'm.migration_task_id')
+        .innerJoin('dependency_edges as e', 'e.id', 'm.edge_id')
+        .innerJoin('applications as a', 'a.id', 'm.consumer_application_id')
+        .select([
+          'm.id',
+          'm.company_id',
+          'm.status',
+          'm.version',
+          'm.edge_id',
+          'm.consumer_application_id',
+          'a.name as consumer_name',
+          'e.environment',
+          't.state as task_state',
+          't.title as task_title',
+        ])
+        .where('m.id', '=', id)
+        .forUpdate('m')
+        .executeTakeFirstOrThrow();
+      if (m.version !== expected) throw stale(m.version);
+      if (old.lifecycle === 'retired')
+        throw new DomainError('conflict', 'The version is retired; its migrations are closed.');
+      if (m.status !== 'pending' && m.status !== 'in_progress')
+        throw new DomainError('conflict', `This migration is already ${m.status}.`);
+      const invalid = (path: string, message: string, detail: string) =>
+        new DomainError('validation_failed', detail, { errors: [{ path, message }] });
+      if (input.consumerApplicationId !== m.consumer_application_id)
+        throw invalid(
+          'consumerApplicationId',
+          'not this migration’s consumer',
+          `This migration is for ${m.consumer_name}, not the consumer named.`,
+        );
+      if (input.environment !== m.environment)
+        throw invalid(
+          'environment',
+          `must be ${m.environment}`,
+          `This migration is for ${m.consumer_name} in ${m.environment}, not ${input.environment}.`,
+        );
+      if (input.evidence.environment !== m.environment)
+        throw invalid(
+          'evidence.environment',
+          `must be ${m.environment}, where the dependency being retired is`,
+          `The evidence was taken in ${input.evidence.environment}; the dependency being retired is in ${m.environment}.`,
+        );
+      const taskState = m.task_state.replace(/_/g, ' ');
+      let replacement: { id: string; semantic_version: string; edge_id: string } | null = null;
+      if (input.outcome === 'migrated') {
+        if (m.task_state !== 'accepted')
+          throw new DomainError(
+            'conflict',
+            `The migration task "${m.task_title}" must be accepted first (it is ${taskState}).`,
+          );
+        const r = await trx
+          .selectFrom('interface_versions')
+          .select(['id', 'semantic_version', 'lifecycle'])
+          .where('id', '=', input.replacementVersionId)
+          .where('interface_id', '=', old.interface_id)
+          .where('id', '<>', old.id)
+          .forShare()
+          .executeTakeFirst();
+        if (!r)
+          throw invalid(
+            'replacementVersionId',
+            'not another version of this interface',
+            `The replacement must be another version of ${old.name}.`,
+          );
+        if (r.lifecycle !== 'active')
+          throw new DomainError(
+            'conflict',
+            `${old.name} ${r.semantic_version} is ${r.lifecycle}; migrate onto an active version.`,
+          );
+        const pin = await trx
+          .selectFrom('dependency_edges')
+          .select('id')
+          .where('consumer_application_id', '=', m.consumer_application_id)
+          .where('interface_version_id', '=', r.id)
+          .where('environment', '=', m.environment)
+          .where('retired_at', 'is', null)
+          .where('provenance', '<>', 'inferred_candidate')
+          .orderBy('created_at')
+          .forShare()
+          .executeTakeFirst();
+        if (!pin)
+          throw new DomainError(
+            'conflict',
+            `${m.consumer_name} does not depend on ${old.name} ${r.semantic_version} in ${m.environment}. Record that dependency first.`,
+          );
+        if (input.evidence.result !== 'passed')
+          throw new DomainError(
+            'conflict',
+            'Consumer tests failed against the replacement; a migration completes on passing tests only.',
+          );
+        replacement = { id: r.id, semantic_version: r.semantic_version, edge_id: pin.id };
+      } else {
+        if (m.task_state !== 'accepted' && m.task_state !== 'cancelled')
+          throw new DomainError(
+            'conflict',
+            `The migration task "${m.task_title}" must be accepted or cancelled first (it is ${taskState}).`,
+          );
+        const pins = await trx
+          .selectFrom('dependency_edges as d')
+          .innerJoin('interface_versions as v', 'v.id', 'd.interface_version_id')
+          .select('v.semantic_version')
+          .where('d.consumer_application_id', '=', m.consumer_application_id)
+          .where('d.environment', '=', m.environment)
+          .where('v.interface_id', '=', old.interface_id)
+          .where('d.id', '<>', m.edge_id)
+          .where('d.retired_at', 'is', null)
+          .where('d.provenance', '<>', 'inferred_candidate')
+          .orderBy('v.semantic_version')
+          .execute();
+        if (pins.length)
+          throw new DomainError(
+            'conflict',
+            `${m.consumer_name} still depends on ${old.name} ${pins.map((x) => x.semantic_version).join(', ')} in ${m.environment}; complete it as migrated instead.`,
+          );
+      }
+      const summary = {
+        ...input.evidence.summary,
+        outcome: input.outcome,
+        environment: m.environment,
+        consumerApplicationId: m.consumer_application_id,
+        interfaceVersionId: old.id,
+        ...(input.outcome === 'migrated'
+          ? { result: input.evidence.result, replacementVersionId: input.replacementVersionId }
+          : {}),
+      };
+      const evidence = await trx
+        .insertInto('evidence_records')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: m.company_id,
+          subject_type: 'dependency_edge',
+          subject_id: m.edge_id,
+          evidence_type: input.outcome === 'migrated' ? 'consumer_test' : 'verification',
+          origin: input.evidence.origin,
+          artifact_uri: input.evidence.artifactUri,
+          content_sha256: input.evidence.contentSha256,
+          summary: JSON.stringify(summary),
+          verifier_id: ctx.scope.userId,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await trx
+        .insertInto('consumer_migration_completions')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: m.company_id,
+          consumer_migration_id: m.id,
+          interface_version_id: old.id,
+          retired_edge_id: m.edge_id,
+          consumer_application_id: m.consumer_application_id,
+          environment: m.environment,
+          outcome: input.outcome,
+          replacement_version_id: replacement?.id ?? null,
+          replacement_edge_id: replacement?.edge_id ?? null,
+          evidence_id: evidence.id,
+          reason: input.reason,
+          completed_by: ctx.scope.userId,
+        })
+        .execute();
+      const now = new Date();
+      await trx
+        .updateTable('consumer_migrations')
+        .set({ status: input.outcome, status_reason: input.reason, migrated_at: now })
+        .where('id', '=', id)
+        .where('version', '=', m.version)
+        .executeTakeFirst()
+        .then(changed);
+      await trx
+        .updateTable('dependency_edges')
+        .set({ retired_at: now })
+        .where('id', '=', m.edge_id)
+        .where('retired_at', 'is', null)
+        .execute();
+      await this.audit(
+        trx,
+        ctx,
+        `consumer_migration.${input.outcome}`,
+        'consumer_migration',
+        id,
+        {
+          interfaceVersionId: old.id,
+          consumerApplicationId: m.consumer_application_id,
+          environment: m.environment,
+          retiredEdgeId: m.edge_id,
+          replacementVersionId: replacement?.id ?? null,
+          replacementEdgeId: replacement?.edge_id ?? null,
+          evidenceId: evidence.id,
+          reason: input.reason,
+        },
+        'ConsumerMigrationCompleted',
+      );
+      return this.view(trx, old.id);
     });
   }
 

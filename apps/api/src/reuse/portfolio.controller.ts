@@ -4,6 +4,7 @@ import type { Kysely } from 'kysely';
 import {
   CapabilityConsolidate,
   CapabilitySchedule,
+  ConsumerMigrationComplete,
   ConsumerMigrationUpdate,
   InterfaceVersionDeprecate,
   InterfaceVersionRetire,
@@ -208,6 +209,27 @@ export class PortfolioController {
       parse(ConsumerMigrationUpdate, raw),
     );
     // The ETag is the updated migration's version (If-Match for its next change).
+    const m = v.migrations.find((x) => x.id === migrationId);
+    return m ? this.etag(res, v, m.version) : v;
+  }
+
+  /** Completion form (ADR-0077): binds consumer, environment, replacement pin and evidence. */
+  @Post('consumer-migrations/:migrationId/complete')
+  @HttpCode(200)
+  @RequireAction('catalog.write')
+  async completeMigration(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('migrationId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const migrationId = uuidParam('migrationId', id);
+    const v = await this.lifecycle.complete(
+      this.ctx(req),
+      migrationId,
+      expectedVersion(req.header('if-match')),
+      parse(ConsumerMigrationComplete, raw),
+    );
     const m = v.migrations.find((x) => x.id === migrationId);
     return m ? this.etag(res, v, m.version) : v;
   }

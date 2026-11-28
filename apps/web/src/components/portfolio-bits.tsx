@@ -19,8 +19,9 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { ActionForm } from '@/components/action-form';
+import { ActionForm, type FieldSpec } from '@/components/action-form';
 import {
+  completeMigrationAction,
   deprecateVersionAction,
   migrationStatusAction,
   requestRetireExceptionAction,
@@ -30,6 +31,10 @@ import { api } from '@/server/api';
 import { must } from '@/server/data';
 
 const label = (s: string) => cap(s.replace(/_/g, ' '));
+const ENVIRONMENTS = ['development', 'staging', 'production'].map((e) => ({
+  value: e,
+  label: label(e),
+}));
 
 /** The provider project's queue of open capability requests (CAP-013). */
 export async function CapabilityQueueSection({
@@ -143,6 +148,42 @@ export async function VersionLifecycle({
       ),
   );
   const semver = new Map(versions.map((v) => [v.id, v.semanticVersion]));
+  const siblings = (from: string) =>
+    active.filter((x) => x.id !== from).map((x) => ({ value: x.id, label: x.semanticVersion }));
+  const evidenceFields = (environment: string, urlLabel: string): FieldSpec[] => [
+    {
+      kind: 'select',
+      name: 'evidenceEnvironment',
+      label: 'Evidence taken in',
+      options: ENVIRONMENTS,
+      defaultValue: environment,
+    },
+    {
+      kind: 'text',
+      name: 'evidenceOrigin',
+      label: 'Source',
+      help: 'For example the CI system or repository.',
+      required: true,
+      maxLength: 200,
+    },
+    {
+      kind: 'text',
+      name: 'evidenceArtifactUri',
+      label: urlLabel,
+      help: 'An http(s) link where the run or change can be inspected.',
+      required: true,
+      pattern: 'https?://\\S+',
+      maxLength: 500,
+    },
+    {
+      kind: 'text',
+      name: 'evidenceSha256',
+      label: 'Content digest (optional)',
+      help: 'sha256:<64 hex> of the report, if you have it.',
+      pattern: 'sha256:[0-9a-f]{64}',
+      maxLength: 71,
+    },
+  ];
   return (
     <Section
       id="life-h"
@@ -341,6 +382,25 @@ export async function VersionLifecycle({
                           migration task
                         </Link>{' '}
                         ({label(m.migrationTaskState)})
+                        {m.completion && (
+                          <span className="block text-muted-foreground">
+                            {m.completion.outcome === 'migrated'
+                              ? `Now on ${m.completion.replacementSemanticVersion ?? 'Unknown'}`
+                              : 'No longer uses this interface'}{' '}
+                            · {m.completion.evidenceOrigin}
+                            {m.completion.evidenceArtifactUri && (
+                              <>
+                                {' '}
+                                <a href={m.completion.evidenceArtifactUri} rel="noreferrer">
+                                  {m.completion.outcome === 'migrated'
+                                    ? 'consumer tests'
+                                    : 'evidence'}
+                                  <span className="sr-only"> for {m.consumerName}</span>
+                                </a>
+                              </>
+                            )}
+                          </span>
+                        )}
                         {m.exceptionApprovalId && (
                           <>
                             {' '}
@@ -354,49 +414,137 @@ export async function VersionLifecycle({
                       {write &&
                         d.lifecycle === 'deprecated' &&
                         (m.status === 'pending' || m.status === 'in_progress') && (
-                          <FormOverlay
-                            trigger={
-                              <>
-                                Record progress
-                                <span className="sr-only"> for {m.consumerName}</span>
-                              </>
-                            }
-                            size="sm"
-                            title="Record progress"
-                            description={`${m.consumerName} (${label(m.environment)}), migrating from ${d.semanticVersion}.`}
-                          >
-                            <ActionForm
-                              id={`mig-${m.id}`}
-                              action={migrationStatusAction.bind(
-                                null,
-                                tenantId,
-                                interfaceId,
-                                m.id,
-                                m.version,
-                              )}
-                              submit="Record progress"
-                              pending="Recording…"
-                              fields={[
-                                {
-                                  kind: 'select',
-                                  name: 'status',
-                                  label: 'Status',
-                                  options: [
-                                    ...(m.status === 'pending'
-                                      ? [{ value: 'in_progress', label: 'In progress' }]
-                                      : []),
-                                    { value: 'migrated', label: 'Migrated (task accepted)' },
-                                  ],
-                                },
-                                {
-                                  kind: 'textarea',
-                                  name: 'reason',
-                                  label: 'Notes',
-                                  maxLength: 2000,
-                                },
-                              ]}
-                            />
-                          </FormOverlay>
+                          <div className="flex flex-wrap gap-2">
+                            {m.status === 'pending' && (
+                              <FormOverlay
+                                trigger={
+                                  <>
+                                    Record progress
+                                    <span className="sr-only"> for {m.consumerName}</span>
+                                  </>
+                                }
+                                size="sm"
+                                title="Record progress"
+                                description={`${m.consumerName} (${label(m.environment)}), migrating from ${d.semanticVersion}.`}
+                              >
+                                <ActionForm
+                                  id={`mig-${m.id}`}
+                                  action={migrationStatusAction.bind(
+                                    null,
+                                    tenantId,
+                                    interfaceId,
+                                    m.id,
+                                    m.version,
+                                  )}
+                                  submit="Mark in progress"
+                                  pending="Recording…"
+                                  fields={[
+                                    { kind: 'hidden', name: 'status', value: 'in_progress' },
+                                    {
+                                      kind: 'textarea',
+                                      name: 'reason',
+                                      label: 'Notes',
+                                      maxLength: 2000,
+                                    },
+                                  ]}
+                                />
+                              </FormOverlay>
+                            )}
+                            {siblings(d.interfaceVersionId).length > 0 && (
+                              <FormOverlay
+                                trigger={
+                                  <>
+                                    Complete migration
+                                    <span className="sr-only"> for {m.consumerName}</span>
+                                  </>
+                                }
+                                size="sm"
+                                title="Complete migration"
+                                description={`${m.consumerName} (${label(m.environment)}) moves off ${d.semanticVersion}. The migration task must be accepted, ${m.consumerName} must already depend on the replacement in ${label(m.environment).toLowerCase()}, and its consumer tests must pass there. Completing retires the old dependency.`}
+                              >
+                                <ActionForm
+                                  id={`done-${m.id}`}
+                                  action={completeMigrationAction.bind(
+                                    null,
+                                    tenantId,
+                                    interfaceId,
+                                    m.id,
+                                    m.version,
+                                    {
+                                      outcome: 'migrated',
+                                      consumerApplicationId: m.consumerApplicationId,
+                                      environment: m.environment,
+                                    },
+                                  )}
+                                  submit="Complete migration"
+                                  pending="Completing…"
+                                  fields={[
+                                    {
+                                      kind: 'select',
+                                      name: 'replacementVersionId',
+                                      label: 'Replacement version',
+                                      options: siblings(d.interfaceVersionId),
+                                      ...(d.replacementVersionId
+                                        ? { defaultValue: d.replacementVersionId }
+                                        : {}),
+                                    },
+                                    ...evidenceFields(m.environment, 'Consumer test run URL'),
+                                    {
+                                      kind: 'checkbox',
+                                      name: 'passed',
+                                      label: 'Consumer tests passed against the replacement',
+                                    },
+                                    {
+                                      kind: 'textarea',
+                                      name: 'reason',
+                                      label: 'Summary',
+                                      help: 'What changed for this consumer.',
+                                      maxLength: 2000,
+                                    },
+                                  ]}
+                                />
+                              </FormOverlay>
+                            )}
+                            <FormOverlay
+                              trigger={
+                                <>
+                                  No longer used
+                                  <span className="sr-only"> by {m.consumerName}</span>
+                                </>
+                              }
+                              size="sm"
+                              title="Record that the interface is no longer used"
+                              description={`${m.consumerName} (${label(m.environment)}) stopped using ${d.semanticVersion} and depends on no other version of this interface there. Cite the change or observation that shows it. This retires the old dependency.`}
+                            >
+                              <ActionForm
+                                id={`rm-${m.id}`}
+                                action={completeMigrationAction.bind(
+                                  null,
+                                  tenantId,
+                                  interfaceId,
+                                  m.id,
+                                  m.version,
+                                  {
+                                    outcome: 'removed',
+                                    consumerApplicationId: m.consumerApplicationId,
+                                    environment: m.environment,
+                                  },
+                                )}
+                                submit="Record as removed"
+                                pending="Recording…"
+                                fields={[
+                                  ...evidenceFields(m.environment, 'Evidence URL'),
+                                  {
+                                    kind: 'textarea',
+                                    name: 'reason',
+                                    label: 'Summary',
+                                    help: 'What changed for this consumer.',
+                                    maxLength: 2000,
+                                  },
+                                ]}
+                              />
+                            </FormOverlay>
+                          </div>
                         )}
                     </li>
                   ))}

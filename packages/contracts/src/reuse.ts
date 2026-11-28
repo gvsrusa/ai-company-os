@@ -522,7 +522,31 @@ export const InterfaceVersionRetire = z
   .object({ reason: Reason })
   .strict()
   .meta({ id: 'InterfaceVersionRetire' });
-export const ConsumerMigrationStatus = z.enum(['pending', 'in_progress', 'migrated', 'exception']);
+export const ConsumerMigrationStatus = z.enum([
+  'pending',
+  'in_progress',
+  'migrated',
+  'removed',
+  'exception',
+]);
+/** How a consumer migration closed (ADR-0077): onto a replacement pin, or by no longer using the interface. */
+export const ConsumerMigrationCompletionView = z
+  .object({
+    outcome: z.enum(['migrated', 'removed']),
+    environment: Environment,
+    replacementVersionId: Uuid.nullable(),
+    replacementSemanticVersion: z.string().nullable(),
+    replacementEdgeId: Uuid.nullable(),
+    evidenceId: Uuid,
+    evidenceType: z.enum(['consumer_test', 'verification']),
+    evidenceOrigin: z.string(),
+    evidenceArtifactUri: z.string().nullable(),
+    reason: z.string(),
+    completedBy: Uuid,
+    completedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'ConsumerMigrationCompletion' });
 export const ConsumerMigration = z
   .object({
     id: Uuid,
@@ -538,14 +562,64 @@ export const ConsumerMigration = z
     statusReason: z.string().nullable(),
     exceptionApprovalId: Uuid.nullable(),
     migratedAt: Timestamp.nullable(),
+    /** Set once the migration closed as migrated or removed (ADR-0077). */
+    completion: ConsumerMigrationCompletionView.nullable(),
     version: Version,
   })
   .strict()
   .meta({ id: 'ConsumerMigration' });
+/** Progress only: closing a migration needs the completion form (ADR-0077). */
 export const ConsumerMigrationUpdate = z
-  .object({ status: z.enum(['in_progress', 'migrated']), reason: Reason })
+  .object({ status: z.enum(['in_progress']), reason: Reason })
   .strict()
   .meta({ id: 'ConsumerMigrationUpdate' });
+const CitedEvidence = {
+  /** Environment the evidence was taken in; must be the migration's environment. */
+  environment: Environment,
+  origin: z.string().trim().min(1).max(200),
+  /** Where the run or change can be inspected (CI run, pull request, dashboard). */
+  artifactUri: z
+    .string()
+    .trim()
+    .max(500)
+    .regex(/^https?:\/\/\S+$/, 'must be an http(s) URL'),
+  contentSha256: z
+    .string()
+    .regex(/^sha256:[0-9a-f]{64}$/)
+    .nullable()
+    .default(null),
+  summary: z.record(z.string(), z.unknown()).default({}),
+};
+/**
+ * Completes one consumer migration and retires its old edge in the same transaction (ADR-0077).
+ * The body restates the consumer and environment it is about; the server checks them against the
+ * migration, never takes them as authority. `migrated` names the replacement version the consumer
+ * now pins in that environment and passing consumer-test evidence; `removed` cites evidence that
+ * the consumer no longer uses the interface there.
+ */
+export const ConsumerMigrationComplete = z
+  .discriminatedUnion('outcome', [
+    z
+      .object({
+        outcome: z.literal('migrated'),
+        consumerApplicationId: Uuid,
+        environment: Environment,
+        replacementVersionId: Uuid,
+        reason: Reason,
+        evidence: z.object({ ...CitedEvidence, result: z.enum(['passed', 'failed']) }).strict(),
+      })
+      .strict(),
+    z
+      .object({
+        outcome: z.literal('removed'),
+        consumerApplicationId: Uuid,
+        environment: Environment,
+        reason: Reason,
+        evidence: z.object(CitedEvidence).strict(),
+      })
+      .strict(),
+  ])
+  .meta({ id: 'ConsumerMigrationComplete' });
 export const VersionDeprecation = z
   .object({
     interfaceVersionId: Uuid,

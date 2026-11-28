@@ -22,6 +22,8 @@ import {
 } from '@aicos/application-catalog';
 import { DomainError } from '@aicos/domain';
 import {
+  knownConsumerEdges,
+  versionIdsThatMatter,
   withTenantTx,
   type ChangeProposalsTable,
   type DB as Schema,
@@ -63,34 +65,8 @@ export function consumersByEnvironment(
   );
 }
 
-/**
- * Known consumers of an interface: active dependency edges on ANY of its versions (consumers may
- * migrate at different paces), excluding unconfirmed inferred candidates. Shared by change
- * proposals, simulations and pull request impact checks so they agree on who is a consumer.
- */
-export function knownConsumerEdges(trx: Trx, interfaceId: string) {
-  return trx
-    .selectFrom('dependency_edges as e')
-    .innerJoin('interface_versions as v', 'v.id', 'e.interface_version_id')
-    .innerJoin('applications as a', 'a.id', 'e.consumer_application_id')
-    .select([
-      'e.id',
-      'e.consumer_application_id',
-      'e.interface_version_id',
-      'a.name',
-      'a.owning_project_id',
-      'v.semantic_version',
-      'e.environment',
-      'e.provenance',
-    ])
-    .where('v.interface_id', '=', interfaceId)
-    .where('e.retired_at', 'is', null)
-    .where('e.provenance', '!=', 'inferred_candidate')
-    .orderBy('e.environment')
-    .orderBy('a.name')
-    .orderBy('e.id')
-    .execute();
-}
+/** Known consumers of an interface; one definition, shared with merge targets (ADR-0075). */
+export { knownConsumerEdges };
 
 type Edge = Awaited<ReturnType<typeof knownConsumerEdges>>[number];
 type Compat = In<typeof VersionComparison>['compatibility'];
@@ -146,9 +122,7 @@ export async function versionsThatMatter(
   latestId: string | null,
   edges: Edge[],
 ): Promise<VersionThatMatters[]> {
-  const ids = [
-    ...new Set([...(latestId ? [latestId] : []), ...edges.map((e) => e.interface_version_id)]),
-  ];
+  const ids = versionIdsThatMatter(latestId, edges);
   if (ids.length === 0) return [];
   const rows = await trx
     .selectFrom('interface_versions')

@@ -247,7 +247,8 @@ export const WorkQueueKind = z.enum([
   'failed_handoff',
   /**
    * A live production deployment whose remediation link awaits its first post-release check, or
-   * whose deciding check relied on a withdrawn link (ADR-0072).
+   * whose deciding check relied on a withdrawn link (ADR-0072), or whose deciding check failed
+   * with no recovery action in hand (ADR-0076; link anchor `recovery`).
    */
   'verification_due',
 ]);
@@ -271,9 +272,10 @@ export const WorkQueueLink = z
     tab: z.enum(['proposals', 'access']).nullable(),
     /**
      * A section of the record's page to land on (`handoff`: the task's start/authorize action;
-     * `verification`: the deployment's post-release checks, where a check is recorded or corrected).
+     * `verification`: the deployment's post-release checks, where a check is recorded or corrected;
+     * `recovery`: the recovery of a deployment whose deciding check failed, ADR-0076).
      */
-    anchor: z.enum(['handoff', 'verification']).nullable(),
+    anchor: z.enum(['handoff', 'verification', 'recovery']).nullable(),
   })
   .strict();
 /** One thing the caller can act on now, across every company of the tenant. */
