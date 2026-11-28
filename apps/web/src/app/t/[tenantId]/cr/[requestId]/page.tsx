@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { ApplicationDetail, CapabilityRequest, Company } from '@aicos/contracts';
 import { label as cap, when } from '@/components/chrome';
-import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
+import { PageHead, Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import { Badge } from '@/components/ui/badge';
 import { ActionForm } from '@/components/action-form';
@@ -487,7 +487,8 @@ export default async function CapabilityRequestPage({
           <ol className="m-0 list-none divide-y p-0">
             {r.decisions.map((d) => (
               <li key={d.id} className="px-4 py-2">
-                <strong>{label(d.kind)}</strong> <Mono>{when(d.createdAt)}</Mono>: {d.reason}
+                <strong>{label(d.kind)}</strong>{' '}
+                <span className="tabular-nums">{when(d.createdAt)}</span>: {d.reason}
                 {d.kind === 'scheduled' &&
                   ` (priority ${d.providerPriority}${d.scheduledFor ? `, for ${d.scheduledFor}` : ''})`}
                 {d.relatedRequestId && (

@@ -294,7 +294,7 @@ export default async function InterfaceRecord({
                         {v.requiredScopes.length ? v.requiredScopes.join(', ') : 'None'}
                       </TableCell>
                       <TableCell>
-                        <Mono>{when(v.publishedAt)}</Mono>
+                        <span className="tabular-nums">{when(v.publishedAt)}</span>
                       </TableCell>
                       <TableCell className="pr-4">
                         <StatusBadge status={v.lifecycle} />

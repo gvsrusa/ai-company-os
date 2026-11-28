@@ -86,7 +86,7 @@ export default async function ObjectiveRecord({
             <span>Owner {personLabel(o.ownerUserId, people)}</span>
             <span>Target date {o.targetDate ? <Mono>{o.targetDate}</Mono> : 'none'}</span>
             <span>
-              Changed <Mono>{when(o.updatedAt)}</Mono>
+              Changed <span className="tabular-nums">{when(o.updatedAt)}</span>
             </span>
             <span title="Record version. Edits must start from the latest version.">
               <Mono>v{o.version}</Mono>

@@ -607,7 +607,7 @@ export default async function ProjectRecord({
                 </Link>
                 {adoption.adoptedAt && (
                   <>
-                    , adopted <Mono>{when(adoption.adoptedAt)}</Mono>
+                    , adopted <span className="tabular-nums">{when(adoption.adoptedAt)}</span>
                   </>
                 )}
                 . New design briefs render their concepts and implementation reviews with its
@@ -767,7 +767,7 @@ export default async function ProjectRecord({
                       </TableCell>
                       <TableCell>{n(r.usage.promptTokens + r.usage.completionTokens)}</TableCell>
                       <TableCell className="pr-4">
-                        <Mono>{when(r.createdAt)}</Mono>
+                        <span className="tabular-nums">{when(r.createdAt)}</span>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -821,7 +821,7 @@ export default async function ProjectRecord({
                   {timeline.items.map((i) => (
                     <li key={i.id} className="flex flex-wrap gap-x-3 gap-y-0.5 px-4 py-2">
                       <span className="text-muted-foreground">
-                        <Mono>{when(i.at)}</Mono>
+                        <span className="tabular-nums">{when(i.at)}</span>
                       </span>
                       <span className="min-w-52 flex-1">
                         {i.actorType === 'human' ? personLabel(i.actorId, people) : i.actorType}:{' '}

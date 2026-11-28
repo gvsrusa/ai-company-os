@@ -366,7 +366,7 @@ export default async function ApplicationRecord({
                     {r.observedAt && (
                       <>
                         {' '}
-                        last checked <Mono>{when(r.observedAt)}</Mono>
+                        last checked <span className="tabular-nums">{when(r.observedAt)}</span>
                       </>
                     )}
                   </span>

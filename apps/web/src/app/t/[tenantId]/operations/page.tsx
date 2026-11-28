@@ -131,7 +131,7 @@ export default async function Operations({
                       </Link>
                       {f.endedAt && (
                         <span className="text-muted-foreground">
-                          <Mono>{when(f.endedAt)}</Mono>
+                          <span className="tabular-nums">{when(f.endedAt)}</span>
                         </span>
                       )}
                       <Peek
@@ -153,7 +153,9 @@ export default async function Operations({
               <dt>Oldest open pull request observation</dt>
               <dd>
                 {ops.integrations.openPullRequestsOldestObservation ? (
-                  <Mono>{when(ops.integrations.openPullRequestsOldestObservation)}</Mono>
+                  <span className="tabular-nums">
+                    {when(ops.integrations.openPullRequestsOldestObservation)}
+                  </span>
                 ) : (
                   'No open pull requests'
                 )}
@@ -338,7 +340,7 @@ export default async function Operations({
                     {audit.items.map((e) => (
                       <TableRow key={e.id}>
                         <TableCell className="pl-4">
-                          <Mono>{when(e.createdAt)}</Mono>
+                          <span className="tabular-nums">{when(e.createdAt)}</span>
                         </TableCell>
                         <TableCell title={e.action}>{actionLabel(e.action)}</TableCell>
                         <TableCell>{label(e.resourceType)}</TableCell>

@@ -370,7 +370,11 @@ export async function Releases({
                         ))}
                   </TableCell>
                   <TableCell className="hidden pr-4 sm:table-cell">
-                    {b.finishedAt ? <Mono>{when(b.finishedAt)}</Mono> : 'Not finished'}
+                    {b.finishedAt ? (
+                      <span className="tabular-nums">{when(b.finishedAt)}</span>
+                    ) : (
+                      'Not finished'
+                    )}
                   </TableCell>
                 </TableRow>
               ))}

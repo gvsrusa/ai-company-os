@@ -171,10 +171,21 @@
     font-size: 0.875rem;
     line-height: 1.45;
   }
-  a:where(:not([data-slot])) {
+  a:where(:not([data-slot], [class*='group/button'])) {
     color: var(--teal);
     text-decoration: underline;
     text-underline-offset: 0.18em;
+  }
+  /* Entity links in tables read as names: foreground, medium, underlined on hover and focus.
+     Links inside sentences keep the underline above (WCAG 1.4.1). */
+  [data-slot='table-cell'] a:where(:not([data-slot])) {
+    color: var(--foreground);
+    font-weight: 500;
+    text-decoration: none;
+  }
+  [data-slot='table-cell'] a:where(:not([data-slot])):hover,
+  [data-slot='table-cell'] a:where(:not([data-slot])):focus-visible {
+    text-decoration: underline;
   }
   :focus-visible {
     outline: 3px solid var(--teal);

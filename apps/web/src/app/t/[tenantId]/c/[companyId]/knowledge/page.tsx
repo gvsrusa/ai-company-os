@@ -84,12 +84,12 @@ function Freshness({ f }: { f: Hit['freshness'] }) {
       <StatusBadge status={f.status} text={STATUS[f.status] ?? f.status} />
       {f.isExpired && f.validUntil && (
         <Badge variant="outline">
-          Expired <Mono>{when(f.validUntil)}</Mono>
+          Expired <span className="tabular-nums">{when(f.validUntil)}</span>
         </Badge>
       )}
       {!f.isExpired && f.validUntil && (
         <Badge variant="outline">
-          Valid until <Mono>{when(f.validUntil)}</Mono>
+          Valid until <span className="tabular-nums">{when(f.validUntil)}</span>
         </Badge>
       )}
       <span className="text-muted-foreground">{age}</span>
@@ -475,7 +475,7 @@ export default async function Knowledge({
                           </>
                         )}
                         {', captured '}
-                        <Mono>{when(h.provenance.capturedAt)}</Mono>
+                        <span className="tabular-nums">{when(h.provenance.capturedAt)}</span>
                       </dd>
                     </div>
                     <div>
@@ -537,7 +537,7 @@ export default async function Knowledge({
                 {failures.data.items.map((f) => (
                   <TableRow key={f.id}>
                     <TableCell className="pl-4">
-                      <Mono>{when(f.at)}</Mono>
+                      <span className="tabular-nums">{when(f.at)}</span>
                     </TableCell>
                     <TableCell>
                       {f.subjectType === 'task' ? (

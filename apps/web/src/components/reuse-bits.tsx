@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import { AccessGrantList, ChangeProposalList } from '@aicos/contracts';
 import { label as cap, when } from '@/components/chrome';
-import { Mono, Section, StatusBadge } from '@/components/bits';
+import { Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import { ActionForm } from '@/components/action-form';
 import {
@@ -112,7 +112,7 @@ export async function ChangeProposals({
                     </dd>
                     <dt>Proposed</dt>
                     <dd>
-                      <Mono>{when(p.createdAt)}</Mono>
+                      <span className="tabular-nums">{when(p.createdAt)}</span>
                     </dd>
                     <dt>Checked with</dt>
                     <dd title={p.rulesVersion}>
@@ -387,7 +387,7 @@ export async function AccessGrants({
                     <>
                       <dt>Expires</dt>
                       <dd>
-                        <Mono>{when(g.expiresAt)}</Mono>
+                        <span className="tabular-nums">{when(g.expiresAt)}</span>
                       </dd>
                     </>
                   )}

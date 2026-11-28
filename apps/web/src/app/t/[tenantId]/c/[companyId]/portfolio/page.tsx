@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Plus } from 'lucide-react';
 import { ApplicationPage, Company, ProductPage, ProjectPage } from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
-import { Mono, Section, StatusBadge } from '@/components/bits';
+import { Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import {
   Table,
@@ -166,7 +166,7 @@ export default async function Portfolio({
                       <StatusBadge status={a.lifecycleState} text={label(a.lifecycleState)} />
                     </TableCell>
                     <TableCell className="pr-4">
-                      <Mono>{when(a.createdAt)}</Mono>
+                      <span className="tabular-nums">{when(a.createdAt)}</span>
                     </TableCell>
                   </TableRow>
                 ))}

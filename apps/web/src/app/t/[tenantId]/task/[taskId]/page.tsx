@@ -244,7 +244,7 @@ export default async function TaskRecord({
             {stateTag(d.task.state)}
             <span>Created by {personLabel(d.task.createdBy, people)}</span>
             <span>
-              Changed <Mono>{when(d.task.updatedAt)}</Mono>
+              Changed <span className="tabular-nums">{when(d.task.updatedAt)}</span>
             </span>
             <span title="Record version. Edits must start from the latest version.">
               <Mono>v{d.task.version}</Mono>
@@ -555,7 +555,7 @@ export default async function TaskRecord({
                       </Link>
                     </TableCell>
                     <TableCell>
-                      <Mono>{when(r.createdAt)}</Mono>
+                      <span className="tabular-nums">{when(r.createdAt)}</span>
                     </TableCell>
                     <TableCell>{stateTag(r.state)}</TableCell>
                     <TableCell className="pr-4 text-muted-foreground">
@@ -841,8 +841,8 @@ export default async function TaskRecord({
               <ol className="m-0 list-decimal pl-5">
                 {d.transitions.map((x) => (
                   <li key={x.id}>
-                    <Mono>{when(x.createdAt)}</Mono>: {label(x.fromState.replace('_', ' '))} to{' '}
-                    {x.toState.replace('_', ' ')} by{' '}
+                    <span className="tabular-nums">{when(x.createdAt)}</span>:{' '}
+                    {label(x.fromState.replace('_', ' '))} to {x.toState.replace('_', ' ')} by{' '}
                     {x.actorType === 'agent' ? 'an agent run' : 'a person'}, “{x.reason}”
                   </li>
                 ))}

@@ -155,10 +155,14 @@ export default async function Secrets({
                       <Mono>{s.version}</Mono>
                     </TableCell>
                     <TableCell>
-                      <Mono>{when(s.updatedAt)}</Mono>
+                      <span className="tabular-nums">{when(s.updatedAt)}</span>
                     </TableCell>
                     <TableCell className={s.lastUsedAt ? '' : 'text-muted-foreground'}>
-                      {s.lastUsedAt ? <Mono>{when(s.lastUsedAt)}</Mono> : 'Never'}
+                      {s.lastUsedAt ? (
+                        <span className="tabular-nums">{when(s.lastUsedAt)}</span>
+                      ) : (
+                        'Never'
+                      )}
                     </TableCell>
                     <TableCell className="pr-4">
                       <div

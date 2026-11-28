@@ -150,7 +150,7 @@ export default async function WorkerPools({
                           {p.revokedAt && (
                             <>
                               {' '}
-                              <Mono>{when(p.revokedAt)}</Mono>
+                              <span className="tabular-nums">{when(p.revokedAt)}</span>
                             </>
                           )}
                         </>
@@ -163,7 +163,11 @@ export default async function WorkerPools({
                       />
                     </TableCell>
                     <TableCell className={p.lastSeenAt ? '' : 'text-muted-foreground'}>
-                      {p.lastSeenAt ? <Mono>{when(p.lastSeenAt)}</Mono> : 'Never'}
+                      {p.lastSeenAt ? (
+                        <span className="tabular-nums">{when(p.lastSeenAt)}</span>
+                      ) : (
+                        'Never'
+                      )}
                     </TableCell>
                     <TableCell>{p.lastVersion ? <Mono>{p.lastVersion}</Mono> : '—'}</TableCell>
                     <TableCell

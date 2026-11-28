@@ -312,7 +312,13 @@ export default async function Integrations({
                       <dt>Signed in as</dt>
                       <dd>{c.accountLogin ?? 'Not verified'}</dd>
                       <dt>Last checked</dt>
-                      <dd>{c.lastVerifiedAt ? <Mono>{when(c.lastVerifiedAt)}</Mono> : 'Never'}</dd>
+                      <dd>
+                        {c.lastVerifiedAt ? (
+                          <span className="tabular-nums">{when(c.lastVerifiedAt)}</span>
+                        ) : (
+                          'Never'
+                        )}
+                      </dd>
                       {c.lastError && (
                         <>
                           <dt>Last error</dt>
@@ -460,7 +466,11 @@ export default async function Integrations({
                         <dd>{c.accountLogin ?? 'Not verified'}</dd>
                         <dt>Last checked</dt>
                         <dd>
-                          {c.lastVerifiedAt ? <Mono>{when(c.lastVerifiedAt)}</Mono> : 'Never'}
+                          {c.lastVerifiedAt ? (
+                            <span className="tabular-nums">{when(c.lastVerifiedAt)}</span>
+                          ) : (
+                            'Never'
+                          )}
                         </dd>
                         {c.lastError && (
                           <>

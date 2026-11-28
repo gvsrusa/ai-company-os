@@ -76,7 +76,7 @@ export function DeliveryLog({
               <TableCell>{d.responseStatus ?? d.error ?? '—'}</TableCell>
               <TableCell>{d.durationMs} ms</TableCell>
               <TableCell className="pr-4">
-                <Mono>{when(d.attemptedAt)}</Mono>
+                <span className="tabular-nums">{when(d.attemptedAt)}</span>
               </TableCell>
             </TableRow>
           ))}

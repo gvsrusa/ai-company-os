@@ -210,7 +210,7 @@ export default async function Incidents({
                         {s.applicationId ? appName(s.applicationId) : 'Unassigned'}
                       </TableCell>
                       <TableCell>
-                        <Mono>{when(s.receivedAt)}</Mono>
+                        <span className="tabular-nums">{when(s.receivedAt)}</span>
                       </TableCell>
                       <TableCell>
                         {s.taskId ? (

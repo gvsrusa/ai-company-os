@@ -152,8 +152,9 @@ export default async function DesignSystemPage({
           return (
             <Section key={v.id} id={`v-${v.id}`} title={`Version ${v.version}`}>
               <p className="m-0 border-b px-4 py-3 text-muted-foreground">
-                Published by {personLabel(v.publishedBy, people)}, <Mono>{when(v.createdAt)}</Mono>.
-                Digest <Mono>{v.digest.slice(0, 19)}…</Mono>
+                Published by {personLabel(v.publishedBy, people)},{' '}
+                <span className="tabular-nums">{when(v.createdAt)}</span>. Digest{' '}
+                <Mono>{v.digest.slice(0, 19)}…</Mono>
               </p>
               <h3 className={H3}>Used by</h3>
               {v.adoptedBy.length === 0 ? (

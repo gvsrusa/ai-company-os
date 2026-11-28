@@ -10,7 +10,7 @@ import {
   ReuseProposalList,
 } from '@aicos/contracts';
 import { label as cap, when } from '@/components/chrome';
-import { Mono, Section, StatusBadge } from '@/components/bits';
+import { Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import {
   Table,
@@ -202,7 +202,7 @@ export default async function Requests({
                       <StatusBadge status={r.state} text={label(r.state)} />
                     </TableCell>
                     <TableCell className="pr-4">
-                      <Mono>{when(r.createdAt)}</Mono>
+                      <span className="tabular-nums">{when(r.createdAt)}</span>
                     </TableCell>
                   </TableRow>
                 ))}

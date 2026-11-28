@@ -130,7 +130,7 @@ export default async function DeploymentTracePage({
               <>
                 <dt>Started</dt>
                 <dd>
-                  <Mono>{when(d.startedAt)}</Mono>
+                  <span className="tabular-nums">{when(d.startedAt)}</span>
                 </dd>
               </>
             )}
@@ -191,7 +191,7 @@ export default async function DeploymentTracePage({
                       {pr.task.tests.map((e) => (
                         <li key={e.id}>
                           {e.evidenceType.replace('_', ' ')} from {e.origin},{' '}
-                          <Mono>{when(e.observedAt)}</Mono>
+                          <span className="tabular-nums">{when(e.observedAt)}</span>
                         </li>
                       ))}
                     </ul>
@@ -204,7 +204,7 @@ export default async function DeploymentTracePage({
                       {pr.task.evidence.map((e) => (
                         <li key={e.id}>
                           {e.evidenceType.replace('_', ' ')} from {e.origin},{' '}
-                          <Mono>{when(e.observedAt)}</Mono>
+                          <span className="tabular-nums">{when(e.observedAt)}</span>
                         </li>
                       ))}
                     </ul>

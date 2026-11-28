@@ -185,17 +185,15 @@ export function RailNav({
               <Link href={`${base}/approvals`} aria-current={under(`${base}/approvals`)}>
                 <CircleCheck aria-hidden="true" />
                 Approvals
-                <span className={waiting > 0 ? 'count due' : 'count'}>
-                  <span className="sr-only">, </span>
-                  {waiting > 0 ? (
-                    <>
-                      {waiting}
-                      <span className="sr-only"> waiting for you</span>
-                    </>
-                  ) : (
-                    'None waiting'
-                  )}
-                </span>
+                {waiting > 0 ? (
+                  <span className="count due">
+                    <span className="sr-only">, </span>
+                    {waiting}
+                    <span className="sr-only"> waiting for you</span>
+                  </span>
+                ) : (
+                  <span className="sr-only">, none waiting</span>
+                )}
               </Link>
             </li>
             <li>
@@ -221,7 +219,7 @@ export function RailNav({
                     <Building2 aria-hidden="true" />
                     {c.name}
                     {open && place?.companyId === c.id && (
-                      <span className="here max-w-[55%] min-w-0 truncate" title={place.label}>
+                      <span className="sr-only">
                         <span className="sr-only">, viewing </span>
                         {place.label}
                       </span>

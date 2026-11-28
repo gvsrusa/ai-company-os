@@ -190,10 +190,10 @@ export default async function RunInspector({
                 : live
                   ? 'In progress; this page updates by itself. '
                   : ''}
-              Queued <Mono>{when(run.createdAt)}</Mono>
+              Queued <span className="tabular-nums">{when(run.createdAt)}</span>
               {run.endedAt && (
                 <>
-                  , ended <Mono>{when(run.endedAt)}</Mono>
+                  , ended <span className="tabular-nums">{when(run.endedAt)}</span>
                 </>
               )}
               .
