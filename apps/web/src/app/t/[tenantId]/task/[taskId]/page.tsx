@@ -253,8 +253,11 @@ export default async function TaskRecord({
         }
         readOnly={write ? undefined : 'Read-only: owners, admins and members make changes.'}
         actions={
+          // Not while a run works on it or a reviewer checks it against its criteria.
           write &&
-          !closed && (
+          !closed &&
+          !live &&
+          d.task.state !== 'in_review' && (
             <FormOverlay
               kind="sheet"
               trigger={

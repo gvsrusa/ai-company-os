@@ -55,13 +55,16 @@ export async function Releases({
       `/v1/companies/${encodeURIComponent(companyId)}/approval-requests?status=${status}&limit=100`,
       { tenantId },
     ).then((r) =>
+      // null: the list could not be read, so the page falls back to offering every action and
+      // lets the API decide, rather than hiding Promote from someone who holds an approval.
+      // ponytail: first 100 per status; add a deploymentId filter to the API if that is reached.
       r.ok
         ? new Map(
             r.data.items
               .filter((a) => a.action === 'deployment.promote')
               .map((a) => [String(a.target.deploymentId), a.id]),
           )
-        : new Map<string, string>(),
+        : null,
     );
   const [builds, deployments, pendingFor, approvedFor] = await Promise.all([
     api(BuildList, `/v1/applications/${encodeURIComponent(applicationId)}/builds`, {
@@ -151,17 +154,19 @@ export async function Releases({
                             pending="Promoting…"
                           />
                         )}
-                        {d.status === 'requested' && d.requiresApproval && pendingFor.has(d.id) && (
-                          <Link href={`/t/${tenantId}/approvals/${pendingFor.get(d.id)}`}>
-                            Approval requested, waiting for a decision
-                            <span className="sr-only"> for {row}</span>
-                          </Link>
-                        )}
+                        {d.status === 'requested' &&
+                          d.requiresApproval &&
+                          pendingFor?.has(d.id) && (
+                            <Link href={`/t/${tenantId}/approvals/${pendingFor?.get(d.id)}`}>
+                              Approval requested, waiting for a decision
+                              <span className="sr-only"> for {row}</span>
+                            </Link>
+                          )}
                         {d.status === 'requested' &&
                           d.requiresApproval &&
                           write &&
-                          !pendingFor.has(d.id) &&
-                          !approvedFor.has(d.id) && (
+                          !pendingFor?.has(d.id) &&
+                          !approvedFor?.has(d.id) && (
                             <FormOverlay
                               trigger={
                                 <>
@@ -198,7 +203,7 @@ export async function Releases({
                         {d.status === 'requested' &&
                           d.requiresApproval &&
                           promote &&
-                          approvedFor.has(d.id) && (
+                          (approvedFor === null || approvedFor.has(d.id)) && (
                             <ActionForm
                               id={`promote-${d.id}`}
                               confirm={{

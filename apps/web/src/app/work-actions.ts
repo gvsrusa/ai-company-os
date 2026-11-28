@@ -231,6 +231,7 @@ export async function linkProjectToObjectiveAction(
     canWriteCookies: true,
   });
   revalidatePath(`/t/${tenantId}/o/${objectiveId}`);
+  revalidatePath(`/t/${tenantId}/p/${projectId}`);
   if (!r.ok)
     return r.status === 412
       ? { error: STALE, values: values(fd) }

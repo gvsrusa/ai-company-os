@@ -565,6 +565,7 @@ describe('production promotion (OPS-003)', () => {
     await dave.post(`/v1/deployments/${d.id}/promote`, {}, ifm(d.version + 1)).expect(412);
     const r = await promote(d.id, carol, 409);
     expect(r.body.detail).toMatch(/needs an approved deployment\.promote/);
+    expect(r.body.code).toBe('approval_required');
     expect(github.deployments).toEqual([]);
     expect((await getDeployment(d.id)).status).toBe('requested');
     // A deployment must name an artifact a succeeded build of the application produced.
@@ -678,6 +679,19 @@ describe('production promotion (OPS-003)', () => {
     // The approval of the old digest no longer counts: a new request is needed.
     const r2 = await promote(d.id, dave, 409);
     expect(r2.body.detail).toMatch(/needs an approved deployment\.promote/);
+  });
+
+  it('says integration_not_connected when the GitHub connection is not active (409)', async () => {
+    const d = await requestDeployment('development', MERGE, dg('a'));
+    expect(d.requiresApproval).toBe(false);
+    await db.su.query(`UPDATE connections SET status = 'failed' WHERE id = $1`, [ids.connection]);
+    try {
+      const r = await promote(d.id, dave, 409);
+      expect(r.body.code).toBe('integration_not_connected');
+      expect((await getDeployment(d.id)).status).toBe('requested');
+    } finally {
+      await db.su.query(`UPDATE connections SET status = 'active' WHERE id = $1`, [ids.connection]);
+    }
   });
 
   it('records a provider refusal as a failed deployment, a transient error as no change', async () => {

@@ -77,7 +77,7 @@ export async function executeApprovalAction(
     const state = fromProblem(r.problem, {});
     // The API reports a missing connection as a plain conflict (no dedicated code), and leaves
     // the request approved: connect GitHub, then execute again.
-    if (r.problem.code === 'conflict' && /no active GitHub connection/.test(r.problem.detail))
+    if (r.problem.code === 'integration_not_connected')
       state.fix = {
         href: `/t/${tenantId}/c/${companyId}/integrations`,
         label: 'Connect GitHub for this company',
