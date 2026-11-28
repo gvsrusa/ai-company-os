@@ -24,6 +24,8 @@ import {
 import { DB } from '../tokens.js';
 import { designAcceptanceBlock } from '../design/impl-review.service.js';
 import { recordChange } from '../audit/record.js';
+import { firstOpenDependency } from '../common/dependencies.js';
+import { RuntimeService, type AuthorizedStart } from '../runtime/runtime.service.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -84,6 +86,8 @@ interface Follow {
   providerTaskId?: string | null;
   deliveredVersionId?: string;
   evidenceId?: string | null;
+  /** Runs that run intents started when this delivery released their tasks (ADR-0061 §2). */
+  started?: AuthorizedStart[];
   rejectKind?: 'rejected' | 'alternative_proposed';
   alternativeVersionId?: string;
 }
@@ -96,7 +100,10 @@ interface Follow {
  */
 @Injectable()
 export class CapabilityService {
-  constructor(@Inject(DB) private readonly db: Kysely<Schema>) {}
+  constructor(
+    @Inject(DB) private readonly db: Kysely<Schema>,
+    @Inject(RuntimeService) private readonly runtime: RuntimeService,
+  ) {}
 
   /** The request row (`date` columns arrive as ISO strings, see createDb). */
   private row(trx: Trx, id: string, lock = false) {
@@ -642,7 +649,8 @@ export class CapabilityService {
    * not the requester. Only then are the consumer's blocked tasks released.
    */
   async deliver(ctx: Ctx, id: string, expected: number, input: In<typeof ProviderDelivery>) {
-    return withTenantTx(this.db, ctx.scope, async (trx) => {
+    const started: AuthorizedStart[] = [];
+    const result = await withTenantTx(this.db, ctx.scope, async (trx) => {
       const r = await trx
         .selectFrom('capability_requests')
         .selectAll()
@@ -735,6 +743,8 @@ export class CapabilityService {
           .where('id', '=', r.provider_task_id)
           .executeTakeFirst();
         // A named reviewer accepts the provider task themselves (WORK-002); nobody accepts for them.
+        // Otherwise the delivery is the decision (CAP-007: an owner/admin who is not the
+        // requester, with provider evidence), so it keeps its own rule (ADR-0061 §1).
         const reviewerOk = !pt?.reviewer_user_id || pt.reviewer_user_id === ctx.scope.userId;
         // DES-006: an implementation awaiting design re-review (or with a rejected deviation)
         // keeps the provider task in review; the publish itself stands, with the hold on record.
@@ -760,16 +770,48 @@ export class CapabilityService {
             'provider delivery verified and published',
           );
       }
-      await this.releaseBlocked(trx, ctx, r, `provider published ${r.title}; integrate and verify`);
+      await this.releaseBlocked(
+        trx,
+        ctx,
+        r,
+        `provider published ${r.title}; integrate and verify`,
+        started,
+      );
       await this.propagate(trx, ctx, r, {
         to: 'published',
         reason: input.reason,
         primaryTitle: r.title,
         deliveredVersionId: v.id,
         evidenceId: ev[0]?.id ?? null,
+        started,
       });
+      // Other dependents of the provider task: their intents start the work if nothing else
+      // holds it now (the provider task was accepted, or the delivery released them).
+      if (r.provider_task_id) {
+        const waiting = await trx
+          .selectFrom('task_dependencies as d')
+          .innerJoin('task_run_intents as i', (j) =>
+            j.onRef('i.task_id', '=', 'd.task_id').on('i.state', '=', 'active'),
+          )
+          .select('d.task_id')
+          .where('d.depends_on_task_id', '=', r.provider_task_id)
+          .execute();
+        started.push(
+          ...(
+            await this.runtime.startAuthorizedWork(
+              trx,
+              ctx,
+              waiting.map((w) => w.task_id),
+              { capabilityRequestId: id },
+            )
+          ).starts,
+        );
+      }
       return this.load(trx, id);
     });
+    // The delivery and the release committed; a dispatch failure fails only the intent.
+    await this.runtime.settleAuthorizedStarts(ctx, started);
+    return result;
   }
 
   /**
@@ -964,27 +1006,22 @@ export class CapabilityService {
     ctx: Ctx,
     r: Pick<Selectable<CapabilityRequestsTable>, 'id' | 'company_id'>,
     reason: string,
+    started: AuthorizedStart[] | undefined,
   ) {
     const req = await trx
       .selectFrom('capability_requests')
       .select(['provider_task_id', 'state'])
       .where('id', '=', r.id)
       .executeTakeFirstOrThrow();
-    const providerTask = req.provider_task_id;
     for (const l of await trx
       .selectFrom('capability_request_links')
       .select('blocked_task_id')
       .where('request_id', '=', r.id)
+      .orderBy('blocked_task_id')
       .execute()) {
-      const open = await trx
-        .selectFrom('task_dependencies as d')
-        .innerJoin('tasks as t', 't.id', 'd.depends_on_task_id')
-        .select(['t.id', 't.title', 't.state'])
-        .where('d.task_id', '=', l.blocked_task_id)
-        .where('t.state', 'not in', ['accepted', 'cancelled'])
-        .$if(providerTask !== null, (q) => q.where('t.id', '!=', providerTask as string))
-        .orderBy('d.created_at')
-        .executeTakeFirst();
+      // The shared effective-dependency rule (ADR-0061): this delivered request's provider task,
+      // and any other delivered request's, no longer holds the task.
+      const open = await firstOpenDependency(trx, l.blocked_task_id);
       if (open) {
         const moved = await trx
           .selectFrom('tasks')
@@ -999,6 +1036,18 @@ export class CapabilityService {
             state: open.state,
           });
         continue;
+      }
+      // A run authorized in advance starts now (checked against the task as it was authorized,
+      // before anything moves it); otherwise, or when the intent fails, the task is released.
+      // Only a caller that dispatches the started runs after commit passes `started`.
+      if (started) {
+        const authorized = await this.runtime.startAuthorizedWork(trx, ctx, [l.blocked_task_id], {
+          capabilityRequestId: r.id,
+        });
+        if (authorized.starts.length) {
+          started.push(...authorized.starts);
+          continue;
+        }
       }
       await this.setTask(trx, ctx, l.blocked_task_id, r.company_id, 'blocked', 'ready', reason);
     }
@@ -1271,6 +1320,7 @@ export class CapabilityService {
           ctx,
           c,
           `provider published ${c.title}; integrate and verify`,
+          f.started,
         );
     }
   }

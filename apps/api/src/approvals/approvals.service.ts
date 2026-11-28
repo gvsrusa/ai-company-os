@@ -32,7 +32,7 @@ import type { SecretStore } from '../secrets/secret-store.js';
 import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
 import type { GitHubClientFactory } from '../engineering/engineering.service.js';
-import { actionDef, type ApprovalActionDef } from './actions.js';
+import { actionDef, type ApprovalActionDef, type ExecutionOutcome } from './actions.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -694,6 +694,8 @@ export class ApprovalsService {
         .where('policy_version', '=', r.policy_version)
         .executeTakeFirst();
       if (already) throw new DomainError('conflict', 'You already decided this request.');
+      // The action's own re-check of the live target (e.g. contract evidence, ADR-0063).
+      if (decision === 'approve') await this.def(r.action).beforeApprove?.(trx, r.target);
       await trx
         .insertInto('approval_decisions')
         .values({
@@ -783,7 +785,7 @@ export class ApprovalsService {
           'This request does not have the approvals its policy requires.',
         );
       const def = actionDef(r.action);
-      const outcome =
+      const outcome: ExecutionOutcome =
         digestOf(r.target) !== r.target_digest
           ? {
               kind: 'failed' as const,
@@ -819,7 +821,7 @@ export class ApprovalsService {
           { action: r.action, error: outcome.error, originCorrelationId: r.correlation_id },
           'ApprovalExecutionFailed',
         );
-        return new Committed(undefined, new DomainError('conflict', outcome.error));
+        return new Committed(undefined, new DomainError(outcome.code ?? 'conflict', outcome.error));
       }
       const approvers = await this.approvers(trx, r);
       const ev = await trx

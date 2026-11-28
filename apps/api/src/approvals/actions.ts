@@ -12,6 +12,7 @@ import {
   DomainError,
   type ApprovalActionName,
   type ApprovalPolicyRule,
+  type ErrorCode,
 } from '@aicos/domain';
 import type { DB as Schema, TenantScope } from '@aicos/database';
 import { parseTarget } from './targets.js';
@@ -21,6 +22,7 @@ import { github, type GitHubClientFactory } from '../engineering/engineering.ser
 import type { SecretStore } from '../secrets/secret-store.js';
 import { changeImplement } from '../incidents/change-actions.js';
 import { gatedEnvironments, lockDeployment, promoteDeployment } from '../releases/promotion.js';
+import { bindMergeEvidence, verifyMergeEvidence } from '../engineering/contract-evidence.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -38,7 +40,12 @@ export type ExecutionOutcome =
       result: Record<string, unknown>;
       evidence: { origin: string; artifactUri: string | null; summary: Record<string, unknown> };
     }
-  | { kind: 'failed'; error: string };
+  | {
+      kind: 'failed';
+      error: string;
+      /** The problem code of the refusal (default `conflict`). */
+      code?: ErrorCode;
+    };
 
 export interface ExecutionDeps {
   trx: Trx;
@@ -68,6 +75,8 @@ export interface ApprovalActionDef {
    * version and digest. It must re-read the live target and refuse if it changed.
    */
   execute(deps: ExecutionDeps, target: unknown): Promise<ExecutionOutcome>;
+  /** Optional re-check of the stored target before an approving decision is recorded. */
+  beforeApprove?(trx: Trx, target: unknown): Promise<void>;
 }
 
 // ------------------------------------------------------------------ pull_request.merge
@@ -105,6 +114,8 @@ const pullRequestMerge: ApprovalActionDef = {
         'conflict',
         `Pull request #${pr.number} was last read at ${pr.head_sha.slice(0, 12)}, not ${input.headSha.slice(0, 12)}. Refresh it and review the new head.`,
       );
+    // ADR-0063: a repository that requires contract evidence binds a fresh impact check.
+    const contractEvidence = await bindMergeEvidence(trx, pr);
     const target: MergeTarget = {
       pullRequestId: pr.id,
       repositoryId: pr.repository_id,
@@ -113,8 +124,14 @@ const pullRequestMerge: ApprovalActionDef = {
       number: pr.number,
       headSha: pr.head_sha,
       baseBranch: pr.base_branch,
+      ...(contractEvidence ? { contractEvidence } : {}),
     };
     return target;
+  },
+
+  async beforeApprove(trx, raw) {
+    const v = await verifyMergeEvidence(trx, PullRequestMergeTarget.parse(raw));
+    if (!v.ok) throw new DomainError(v.code, v.error);
   },
 
   title(raw) {
@@ -152,6 +169,13 @@ const pullRequestMerge: ApprovalActionDef = {
         kind: 'failed',
         error: 'The approved target no longer matches the tracked pull request.',
       };
+    // ADR-0063: stale or unbound evidence closes the request; a missing exception leaves it
+    // approved (record the exception, then execute again).
+    const evidence = await verifyMergeEvidence(trx, t);
+    if (!evidence.ok) {
+      if (evidence.final) return { kind: 'failed', error: evidence.error, code: evidence.code };
+      throw new DomainError(evidence.code, evidence.error);
+    }
     // Configuration problems leave the request approved: fix the connection and execute again.
     if (!row.credential_ref || row.connection_status !== 'active')
       throw new DomainError('conflict', 'The repository has no active GitHub connection.');

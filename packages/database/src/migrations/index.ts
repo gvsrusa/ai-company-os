@@ -46,6 +46,9 @@ import * as m0044 from './0044_review_feedback_run_intents.js';
 import * as m0045 from './0045_push_notifications.js';
 import * as m0046 from './0046_plan_drafts.js';
 import * as m0047 from './0047_pull_request_impact_checks.js';
+import * as m0048 from './0048_plan_outcomes_and_launch.js';
+import * as m0049 from './0049_contract_evidence_for_merge.js';
+import * as m0050 from './0050_deployment_verifications.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -96,4 +99,7 @@ export const migrations: Record<string, Migration> = {
   '0045_push_notifications': m0045,
   '0046_plan_drafts': m0046,
   '0047_pull_request_impact_checks': m0047,
+  '0048_plan_outcomes_and_launch': m0048,
+  '0049_contract_evidence_for_merge': m0049,
+  '0050_deployment_verifications': m0050,
 };

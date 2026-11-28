@@ -20,6 +20,7 @@ import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
 import { COVERAGE_NOTE, ImpactService, knownConsumerEdges } from '../reuse/impact.service.js';
 import { EngineeringService, providerError, type Ctx } from './engineering.service.js';
+import { checkStaleReasons, eligibleInterfaces, MAX_INTERFACES } from './contract-evidence.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -28,8 +29,6 @@ type Compat = Result['compatibility'];
 type Env = 'development' | 'staging' | 'production';
 
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
-/** Interfaces one check reads; an application with more is refused rather than half-checked. */
-const MAX_INTERFACES = 25;
 const MAX_FINDINGS = 50;
 const ENV_ORDER: Env[] = ['development', 'staging', 'production'];
 /** Worst first: a definite break outranks "could not decide". */
@@ -57,32 +56,18 @@ export class ImpactCheckService {
     @Inject(ImpactService) private readonly impact: ImpactService,
   ) {}
 
-  /** Interfaces of the application with a source in this repository (registration order). */
-  private eligible(trx: Trx, applicationId: string, repositoryId: string) {
-    return trx
-      .selectFrom('interfaces')
-      .select(['id', 'name', 'source_path'])
-      .where('application_id', '=', applicationId)
-      .where('source_repository_id', '=', repositoryId)
-      .where('source_path', 'is not', null)
-      .orderBy('created_at')
-      .orderBy('id')
-      .limit(MAX_INTERFACES + 1)
-      .execute();
-  }
-
   private async latestVersions(trx: Trx, interfaceIds: string[]) {
-    if (interfaceIds.length === 0) return new Map<string, string>();
+    if (interfaceIds.length === 0) return new Map<string, { id: string; semver: string }>();
     const rows = await trx
       .selectFrom('interface_versions')
-      .select(['id', 'interface_id'])
+      .select(['id', 'interface_id', 'semantic_version'])
       .distinctOn('interface_id')
       .where('interface_id', 'in', interfaceIds)
       .orderBy('interface_id')
       .orderBy('published_at', 'desc')
       .orderBy('id', 'desc')
       .execute();
-    return new Map(rows.map((r) => [r.interface_id, r.id]));
+    return new Map(rows.map((r) => [r.interface_id, { id: r.id, semver: r.semantic_version }]));
   }
 
   private async consumers(trx: Trx, interfaceId: string): Promise<Result['consumers']> {
@@ -115,7 +100,7 @@ export class ImpactCheckService {
         .selectAll()
         .where('id', '=', pr.repository_id)
         .executeTakeFirstOrThrow();
-      const ifaces = await this.eligible(trx, repo.application_id, repo.id);
+      const ifaces = await eligibleInterfaces(trx, repo.application_id, repo.id);
       if (ifaces.length > MAX_INTERFACES)
         throw new DomainError(
           'conflict',
@@ -214,6 +199,20 @@ export class ImpactCheckService {
 
     // 3. Record the check (baseline digests and consumers read in the same transaction).
     return withTenantTx(this.db, ctx.scope, async (trx) => {
+      // An interface that could not be compared still records the baseline published when it was
+      // checked, so the result goes stale (and needs a new check) when that baseline changes.
+      const uncompared = results.filter((r) => !r.baselineVersionId);
+      const published = await this.latestVersions(
+        trx,
+        uncompared.map((r) => r.interfaceId),
+      );
+      for (const r of uncompared) {
+        const v = published.get(r.interfaceId);
+        if (v) {
+          r.baselineVersionId = v.id;
+          r.baselineSemanticVersion = v.semver;
+        }
+      }
       const versionIds = results.flatMap((r) => (r.baselineVersionId ? [r.baselineVersionId] : []));
       const digests = versionIds.length
         ? await trx
@@ -317,23 +316,15 @@ export class ImpactCheckService {
     currentHead: string,
   ): Promise<In<typeof PullRequestImpactCheck>> {
     const results = row.results as Result[];
-    const reasons: In<typeof ImpactCheckStaleReason>[] = [];
-    if (row.head_sha !== currentHead) reasons.push('head_changed');
-    const latest = await this.latestVersions(
-      trx,
-      results.map((r) => r.interfaceId),
-    );
-    if (results.some((r) => (latest.get(r.interfaceId) ?? null) !== r.baselineVersionId))
-      reasons.push('baseline_changed');
-    const repo = await trx
+    const pr = await trx
       .selectFrom('pull_requests')
       .select('repository_id')
       .where('id', '=', row.pull_request_id)
       .executeTakeFirstOrThrow();
-    const now = (await this.eligible(trx, row.application_id, repo.repository_id)).map((i) => i.id);
-    const then = results.map((r) => r.interfaceId);
-    if (now.length !== then.length || now.some((id) => !then.includes(id)))
-      reasons.push('interfaces_changed');
+    const reasons: In<typeof ImpactCheckStaleReason>[] = await checkStaleReasons(trx, row, {
+      head_sha: currentHead,
+      repository_id: pr.repository_id,
+    });
     return {
       id: row.id,
       pullRequestId: row.pull_request_id,

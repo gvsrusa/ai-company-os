@@ -9,6 +9,7 @@ import {
 } from '@aicos/contracts';
 import { ago, label as cap, when } from '@/components/chrome';
 import { Mono, Section, StatusBadge } from '@/components/bits';
+import { VerificationBadge } from '@/components/deployment-verification';
 import { FormOverlay } from '@/components/overlay';
 import {
   Table,
@@ -443,6 +444,7 @@ export function ReleaseCell({
             <span className="sr-only"> {environment.toLowerCase()} deployment</span>
           </Link>
           <StatusBadge status="succeeded" />
+          <VerificationBadge summary={live.verification} />
           <span className="text-[13px] text-muted-foreground tabular-nums">
             {ago(live.finishedAt ?? live.recordedAt)}
           </span>

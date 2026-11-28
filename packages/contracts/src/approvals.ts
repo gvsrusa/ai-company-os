@@ -32,6 +32,18 @@ export const PullRequestMergeTarget = z
     number: z.number().int().positive(),
     headSha: Sha,
     baseBranch: z.string().min(1).max(200),
+    /**
+     * Present when the repository requires contract evidence for merge (ADR-0063): the impact
+     * check the approval is bound to and the digest of what it saw (head, interfaces, baseline
+     * digests and registered consumers). Decisions and execution re-check it.
+     */
+    contractEvidence: z
+      .object({
+        checkId: Uuid,
+        evidenceDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
   .meta({ id: 'PullRequestMergeTarget' });

@@ -21,6 +21,7 @@ import {
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
 import { assertActiveMember, cycle } from '../common/members.js';
+import { RuntimeService } from '../runtime/runtime.service.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -60,7 +61,10 @@ const OBJECTIVE_MOVES: Record<string, readonly string[]> = {
 /** Objectives and generic task dependencies (PRD ORG-003). */
 @Injectable()
 export class WorkService {
-  constructor(@Inject(DB) private readonly db: Kysely<Schema>) {}
+  constructor(
+    @Inject(DB) private readonly db: Kysely<Schema>,
+    @Inject(RuntimeService) private readonly runtime: RuntimeService,
+  ) {}
 
   private audit(
     trx: Trx,
@@ -329,10 +333,11 @@ export class WorkService {
 
   /**
    * Removes a generic dependency. An edge owned by a cross-team capability request is managed by
-   * that request's workflow (CAP-005) and cannot be removed here.
+   * that request's workflow (CAP-005) and cannot be removed here. When it was the task's last
+   * blocker, the task's run intent is evaluated (ADR-0061 §2).
    */
   async removeDependency(ctx: Ctx, taskId: string, dependsOnTaskId: string) {
-    return withTenantTx(this.db, ctx.scope, async (trx) => {
+    const starts = await withTenantTx(this.db, ctx.scope, async (trx) => {
       const managed = await trx
         .selectFrom('capability_request_links as l')
         .innerJoin('capability_requests as r', 'r.id', 'l.request_id')
@@ -361,6 +366,14 @@ export class WorkService {
         'TaskDependencyRemoved',
         { taskId, dependsOnTaskId },
       );
+      // ADR-0061 §2: the removed edge may have been the task's last blocker; a run authorized in
+      // advance starts now. The removal stands whatever the intent's checks or dispatch decide.
+      return (
+        await this.runtime.startAuthorizedWork(trx, ctx, [taskId], {
+          removedDependencyOn: dependsOnTaskId,
+        })
+      ).starts;
     });
+    await this.runtime.settleAuthorizedStarts(ctx, starts);
   }
 }

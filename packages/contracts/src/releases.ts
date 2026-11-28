@@ -2,8 +2,12 @@ import { z } from 'zod';
 import {
   ARTIFACT_KINDS,
   BUILD_STATUSES,
+  CHANGE_STATUSES,
   DEPLOYMENT_PROVIDERS,
   DEPLOYMENT_STATUSES,
+  SEVERITIES,
+  SIGNAL_KINDS,
+  SIGNAL_STATUSES,
 } from '@aicos/domain';
 import { Timestamp, Uuid } from './common.js';
 import { Environment } from './catalog.js';
@@ -309,6 +313,154 @@ const TracePullRequest = z
   })
   .strict();
 
+// ------------------------------------------------------------------ post-release verification
+/**
+ * Post-release verification of a deployment (ADR-0064). `unknown` unless a person recorded a
+ * post-release check: a succeeded deployment is never treated as verified because time passed.
+ */
+// Built from the domain lists, not signals.ts: signals → engineering → releases would be a cycle.
+const SignalKind = z.enum(SIGNAL_KINDS);
+const Severity = z.enum(SEVERITIES);
+const SignalStatus = z.enum(SIGNAL_STATUSES);
+const ChangeStatus = z.enum(CHANGE_STATUSES);
+export const DeploymentVerificationStatus = z.enum(['verified', 'failed', 'unknown']);
+export const DeploymentVerificationSummary = z
+  .object({
+    status: DeploymentVerificationStatus,
+    /** The uncorrected check with the latest observation time; null when unknown. */
+    checkId: Uuid.nullable(),
+    observedAt: Timestamp.nullable(),
+    /** Why the status is what it is, in words. */
+    reason: z.string(),
+  })
+  .strict()
+  .meta({ id: 'DeploymentVerificationSummary' });
+
+/** Link a signal or a remediation change record to the exact deployment meant to fix it. */
+export const DeploymentVerificationLinkCreate = z
+  .object({
+    signalId: Uuid.optional(),
+    changeRecordId: Uuid.optional(),
+    note: z.string().trim().min(1).max(2000).optional(),
+  })
+  .strict()
+  .refine((v) => (v.signalId === undefined) !== (v.changeRecordId === undefined), {
+    message: 'name exactly one of signalId or changeRecordId',
+    path: ['signalId'],
+  })
+  .meta({ id: 'DeploymentVerificationLinkCreate' });
+
+/** One post-release check. A correction names the check it corrects (`correctsId`). */
+export const DeploymentCheckCreate = z
+  .object({
+    /** What was checked, e.g. "Error rate on /checkout under 0.1% for 30 minutes". */
+    checked: z.string().trim().min(1).max(2000),
+    /** When the observation was made: after the deployment finished, not in the future. */
+    observedAt: Timestamp,
+    outcome: z.enum(['verified', 'failed']),
+    /** Evidence records of change records linked to this deployment. */
+    evidenceIds: z.array(Uuid).max(10).default([]),
+    evidenceUrls: z.array(HttpUrl).max(10).default([]),
+    correctsId: Uuid.optional(),
+  })
+  .strict()
+  .meta({ id: 'DeploymentCheckCreate' });
+
+const LinkedSignal = z
+  .object({
+    type: z.literal('signal'),
+    id: Uuid,
+    kind: SignalKind,
+    severity: Severity,
+    /** Untrusted reporter text: shown escaped. */
+    title: z.string(),
+    status: SignalStatus,
+    environment: Environment.nullable(),
+    receivedAt: Timestamp,
+    /** The verified change record the signal was closed with (incident closure rules). */
+    closingChangeRecordId: Uuid.nullable(),
+    /** Remediation change records of this signal (candidates to link to the deployment). */
+    changeRecords: z.array(
+      z.object({ id: Uuid, summary: z.string(), status: ChangeStatus }).strict(),
+    ),
+  })
+  .strict();
+const LinkedChange = z
+  .object({
+    type: z.literal('change_record'),
+    id: Uuid,
+    taskId: Uuid,
+    signalId: Uuid.nullable(),
+    summary: z.string(),
+    status: ChangeStatus,
+    /** Evidence records of this change record (citable by a check of this deployment). */
+    evidenceIds: z.array(Uuid),
+  })
+  .strict();
+export const DeploymentVerificationLink = z
+  .object({
+    id: Uuid,
+    deploymentId: Uuid,
+    target: z.discriminatedUnion('type', [LinkedSignal, LinkedChange]),
+    note: z.string().nullable(),
+    linkedBy: Uuid,
+    createdAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'DeploymentVerificationLink' });
+export const DeploymentCheck = z
+  .object({
+    id: Uuid,
+    deploymentId: Uuid,
+    checked: z.string(),
+    observedAt: Timestamp,
+    outcome: z.enum(['verified', 'failed']),
+    evidenceIds: z.array(Uuid),
+    evidenceUrls: z.array(z.string()),
+    correctsId: Uuid.nullable(),
+    /** The later check that corrects this one; a corrected check no longer counts. */
+    correctedById: Uuid.nullable(),
+    recordedBy: Uuid,
+    createdAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'DeploymentCheck' });
+const NearbySignal = z
+  .object({
+    id: Uuid,
+    kind: SignalKind,
+    severity: Severity,
+    title: z.string(),
+    status: SignalStatus,
+    environment: Environment.nullable(),
+    receivedAt: Timestamp,
+  })
+  .strict();
+export const DeploymentVerification = z
+  .object({
+    deploymentId: Uuid,
+    summary: DeploymentVerificationSummary,
+    links: z.array(DeploymentVerificationLink),
+    /** Newest observation first. */
+    checks: z.array(DeploymentCheck),
+    /**
+     * Unlinked signals of the same application (and environment, or none reported) received in
+     * the window around the deployment. Context only: they are not linked and say nothing about
+     * whether the deployment caused or fixed them.
+     */
+    nearbySignals: z
+      .object({
+        from: Timestamp,
+        to: Timestamp,
+        items: z.array(NearbySignal),
+        /** True when more signals matched than are listed. */
+        truncated: z.boolean(),
+      })
+      .strict(),
+  })
+  .strict()
+  .meta({ id: 'DeploymentVerification' });
+
 export const DeploymentTrace = z
   .object({
     deployment: Deployment,
@@ -349,6 +501,8 @@ export const DeploymentTrace = z
     pullRequests: traceLink(z.array(TracePullRequest)),
     /** How pull requests were matched; containment in a range is not computed. */
     coverage: z.string(),
+    /** Post-release verification: linked signals and changes, checks, nearby signals. */
+    verification: DeploymentVerification,
   })
   .strict()
   .meta({ id: 'DeploymentTrace' });
@@ -366,6 +520,8 @@ const ReleaseSuccess = z
     finishedAt: Timestamp.nullable(),
     /** When the record last changed (the outcome was recorded). */
     recordedAt: Timestamp,
+    /** Post-release verification of this deployment; `unknown` without a recorded check. */
+    verification: DeploymentVerificationSummary,
   })
   .strict();
 /** The most recent deployment attempt, when it is not the live one (e.g. a failed promotion). */

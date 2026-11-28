@@ -1,0 +1,368 @@
+import Link from 'next/link';
+import type { z } from 'zod';
+import type { Deployment, DeploymentVerification } from '@aicos/contracts';
+import { label, when } from '@/components/chrome';
+import { Mono, Section, StatusBadge } from '@/components/bits';
+import { FormOverlay } from '@/components/overlay';
+import { ActionForm } from '@/components/action-form';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { linkToDeploymentAction, recordCheckAction } from '@/app/release-actions';
+
+type Verification = z.infer<typeof DeploymentVerification>;
+type Summary = Verification['summary'];
+
+const H3 = 'm-0 border-b px-4 py-2 text-sm font-semibold';
+const ROW =
+  'max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-y-1 max-sm:py-3 max-sm:[&>td]:border-0';
+
+/** The verification outcome as a badge: green and red only for a recorded check. */
+export function VerificationBadge({ summary }: { summary: Pick<Summary, 'status'> }) {
+  return summary.status === 'verified' ? (
+    <StatusBadge status="verified" text="Verified" />
+  ) : summary.status === 'failed' ? (
+    <StatusBadge status="failed" text="Check failed" />
+  ) : (
+    <StatusBadge status="unknown" text="Not verified" />
+  );
+}
+
+/** "2026-11-28 14:30" in UTC: what the check form accepts. */
+const utcMinute = (d: Date) => d.toISOString().slice(0, 16).replace('T', ' ');
+
+/**
+ * Post-release verification of a deployment (ADR-0064): the signals and change records it is
+ * meant to fix, the checks people recorded after it went live (newest observation first;
+ * corrections are new rows) and, as context only, unlinked signals of the same application near
+ * it. Without a check the deployment is "not verified", whatever time has passed.
+ */
+export function VerificationSection({
+  tenantId,
+  deployment: d,
+  v,
+  write,
+}: {
+  tenantId: string;
+  deployment: z.infer<typeof Deployment>;
+  v: Verification;
+  write: boolean;
+}) {
+  const live = (d.status === 'succeeded' || d.status === 'rolled_back') && !!d.finishedAt;
+  const linkedSignals = new Set(
+    v.links.flatMap((l) => (l.target.type === 'signal' ? [l.target.id] : [])),
+  );
+  const linkedChanges = new Set(
+    v.links.flatMap((l) => (l.target.type === 'change_record' ? [l.target.id] : [])),
+  );
+  const linkOptions = [
+    ...v.nearbySignals.items
+      .filter((s) => !linkedSignals.has(s.id))
+      .map((s) => ({
+        value: `signal:${s.id}`,
+        label: `Signal: ${s.title.slice(0, 80)} (${s.kind}, ${s.severity})`,
+      })),
+    ...v.links.flatMap((l) =>
+      l.target.type === 'signal'
+        ? l.target.changeRecords
+            .filter((c) => !linkedChanges.has(c.id))
+            .map((c) => ({
+              value: `change:${c.id}`,
+              label: `Change record: ${c.summary.slice(0, 80)} (${c.status})`,
+            }))
+        : [],
+    ),
+  ];
+  const evidenceOptions = v.links.flatMap(({ target: t }) =>
+    t.type === 'change_record'
+      ? t.evidenceIds.map((id, i) => ({
+          value: id,
+          label: `Verification evidence ${i + 1} of “${t.summary.slice(0, 60)}”`,
+        }))
+      : [],
+  );
+  const correctable = v.checks.filter((c) => !c.correctedById);
+  const row = `${label(d.environment)} ${d.revision.slice(0, 12)}`;
+
+  return (
+    <Section
+      id="verification-h"
+      title="Post-release verification"
+      action={
+        write &&
+        live && (
+          <FormOverlay
+            trigger={
+              <>
+                Record a check<span className="sr-only"> of {row}</span>
+              </>
+            }
+            size="sm"
+            title="Record a post-release check"
+            description={`What you observed after the deployment to ${row} went live. A check is never edited: to fix one, record a correction.`}
+          >
+            <ActionForm
+              id="record-check"
+              action={recordCheckAction.bind(null, tenantId, d.id)}
+              fields={[
+                {
+                  kind: 'textarea',
+                  name: 'checked',
+                  label: 'What was checked',
+                  help: 'For example: checkout error rate under 0.1% for 30 minutes.',
+                  required: true,
+                  maxLength: 2000,
+                },
+                {
+                  kind: 'text',
+                  name: 'observedAt',
+                  label: 'Observed at (UTC)',
+                  help: `YYYY-MM-DD HH:MM, not before ${d.finishedAt ? utcMinute(new Date(d.finishedAt)) : 'the finish'} when the deployment finished.`,
+                  required: true,
+                  defaultValue: utcMinute(new Date()),
+                },
+                {
+                  kind: 'select',
+                  name: 'outcome',
+                  label: 'Outcome',
+                  options: [
+                    { value: 'verified', label: 'Verified: it works as intended' },
+                    { value: 'failed', label: 'Failed: it does not' },
+                  ],
+                },
+                ...(evidenceOptions.length
+                  ? [
+                      {
+                        kind: 'checkboxes' as const,
+                        name: 'evidenceIds',
+                        label: 'Evidence of linked change records',
+                        options: evidenceOptions,
+                      },
+                    ]
+                  : []),
+                {
+                  kind: 'textarea',
+                  name: 'evidenceUrls',
+                  label: 'Evidence links',
+                  help: 'Optional. One http(s) link per line (dashboards, logs), up to 10.',
+                  maxLength: 5100,
+                },
+                ...(correctable.length
+                  ? [
+                      {
+                        kind: 'select' as const,
+                        name: 'correctsId',
+                        label: 'Corrects',
+                        options: [
+                          { value: '', label: 'Nothing: a new check' },
+                          ...correctable.map((c) => ({
+                            value: c.id,
+                            label: `The ${c.outcome} check observed ${utcMinute(new Date(c.observedAt))} UTC`,
+                          })),
+                        ],
+                      },
+                    ]
+                  : []),
+              ]}
+              submit="Record check"
+              pending="Recording…"
+            />
+          </FormOverlay>
+        )
+      }
+    >
+      <div className="grid gap-1 px-4 py-3">
+        <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1">
+          <VerificationBadge summary={v.summary} />
+          <span>{v.summary.reason}</span>
+        </p>
+        {v.summary.observedAt && (
+          <p className="m-0 text-muted-foreground">
+            Observed <span className="tabular-nums">{when(v.summary.observedAt)}</span>.
+          </p>
+        )}
+      </div>
+
+      <h3 className={`${H3} border-t`}>What this deployment is meant to fix</h3>
+      {v.links.length === 0 ? (
+        <p className="m-0 px-4 py-3 text-muted-foreground">
+          Nothing is linked. Link the incident this deployment is meant to fix, or its change
+          record.
+        </p>
+      ) : (
+        <Table>
+          <TableHeader className="max-sm:hidden">
+            <TableRow>
+              <TableHead className="pl-4">Record</TableHead>
+              <TableHead className="hidden sm:table-cell">Linked</TableHead>
+              <TableHead className="pr-4">Status</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {v.links.map((l) => {
+              const t = l.target;
+              return (
+                <TableRow key={l.id} className={ROW}>
+                  <TableCell className="pl-4 whitespace-normal max-sm:h-auto">
+                    {t.type === 'signal' ? (
+                      <>
+                        <Link href={`/t/${tenantId}/s/${t.id}`}>{t.title}</Link>{' '}
+                        <span className="text-muted-foreground">
+                          {t.kind}, {t.severity}
+                          {t.environment ? `, ${t.environment}` : ''}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Link href={`/t/${tenantId}/task/${t.taskId}`}>{t.summary}</Link>{' '}
+                        <span className="text-muted-foreground">change record</span>
+                      </>
+                    )}
+                    {l.note && <span className="block text-muted-foreground">{l.note}</span>}
+                    <span className="block text-muted-foreground sm:hidden">
+                      linked <span className="tabular-nums">{when(l.createdAt)}</span>
+                    </span>
+                  </TableCell>
+                  <TableCell className="hidden text-muted-foreground sm:table-cell">
+                    <span className="tabular-nums">{when(l.createdAt)}</span>
+                  </TableCell>
+                  <TableCell className="pr-4 whitespace-normal max-sm:h-auto">
+                    <StatusBadge status={t.status} />
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      )}
+      {write && (
+        <div className="border-t px-4 py-3">
+          {linkOptions.length === 0 ? (
+            <p className="m-0 text-muted-foreground">
+              No unlinked signal of this application was received near this deployment, and no
+              linked signal has an unlinked change record.
+            </p>
+          ) : (
+            <FormOverlay
+              trigger="Link a signal or change"
+              size="sm"
+              title="Link to this deployment"
+              description="The deployment is the one meant to fix this record. Linking changes nothing about the record itself: an incident still closes only with a verified change record."
+            >
+              <ActionForm
+                id="link-record"
+                action={linkToDeploymentAction.bind(null, tenantId, d.id)}
+                fields={[
+                  { kind: 'select', name: 'target', label: 'Record', options: linkOptions },
+                  {
+                    kind: 'text',
+                    name: 'note',
+                    label: 'Note',
+                    help: 'Optional.',
+                    maxLength: 2000,
+                  },
+                ]}
+                submit="Link"
+                pending="Linking…"
+              />
+            </FormOverlay>
+          )}
+        </div>
+      )}
+
+      <h3 className={`${H3} border-t`}>Post-release checks</h3>
+      {v.checks.length === 0 ? (
+        <p className="m-0 px-4 py-3 text-muted-foreground">
+          {live
+            ? 'No check is recorded since this deployment went live.'
+            : 'This deployment did not go live, so there is nothing to check.'}
+        </p>
+      ) : (
+        <Table>
+          <TableHeader className="max-sm:hidden">
+            <TableRow>
+              <TableHead className="pl-4">What was checked</TableHead>
+              <TableHead className="hidden sm:table-cell">Observed</TableHead>
+              <TableHead className="pr-4">Outcome</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {v.checks.map((c) => (
+              <TableRow key={c.id} className={ROW}>
+                <TableCell className="pl-4 whitespace-normal max-sm:h-auto">
+                  <span className={c.correctedById ? 'text-muted-foreground' : undefined}>
+                    {c.checked}
+                  </span>
+                  {c.correctsId && (
+                    <span className="block text-muted-foreground">Corrects an earlier check.</span>
+                  )}
+                  {(c.evidenceUrls.length > 0 || c.evidenceIds.length > 0) && (
+                    <ul className="m-0 list-none p-0 text-[13px]">
+                      {c.evidenceUrls.map((u) => (
+                        <li key={u} className="break-all">
+                          <a href={u} rel="noreferrer noopener">
+                            {u}
+                          </a>
+                        </li>
+                      ))}
+                      {c.evidenceIds.map((id) => (
+                        <li key={id} className="text-muted-foreground">
+                          Change record evidence <Mono>{id.slice(0, 8)}</Mono>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <span className="block text-muted-foreground sm:hidden">
+                    observed <span className="tabular-nums">{when(c.observedAt)}</span>
+                  </span>
+                </TableCell>
+                <TableCell className="hidden text-muted-foreground sm:table-cell">
+                  <span className="tabular-nums">{when(c.observedAt)}</span>
+                </TableCell>
+                <TableCell className="pr-4 whitespace-normal max-sm:h-auto">
+                  {c.correctedById ? (
+                    <StatusBadge status="none" text={`Corrected (was ${c.outcome})`} />
+                  ) : (
+                    <VerificationBadge summary={{ status: c.outcome }} />
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+
+      <h3 className={`${H3} border-t`}>Nearby signals (context only)</h3>
+      <p className="m-0 px-4 pt-3 text-muted-foreground">
+        Unlinked signals of this application from {d.environment} (or with no reported environment),
+        received between <span className="tabular-nums">{when(v.nearbySignals.from)}</span> and{' '}
+        <span className="tabular-nums">{when(v.nearbySignals.to)}</span>. They are not linked and
+        say nothing about whether this deployment caused or fixed them.
+      </p>
+      {v.nearbySignals.items.length === 0 ? (
+        <p className="m-0 px-4 py-3 text-muted-foreground">None.</p>
+      ) : (
+        <ul className="m-0 grid list-none gap-1 px-4 py-3">
+          {v.nearbySignals.items.map((s) => (
+            <li key={s.id}>
+              <Link href={`/t/${tenantId}/s/${s.id}`}>{s.title}</Link>{' '}
+              <span className="text-muted-foreground">
+                {s.kind}, {s.severity}, {s.status}
+                {s.environment ? `, ${s.environment}` : ''},{' '}
+                <span className="tabular-nums">{when(s.receivedAt)}</span>
+              </span>
+            </li>
+          ))}
+          {v.nearbySignals.truncated && (
+            <li className="text-muted-foreground">More signals matched; the latest are listed.</li>
+          )}
+        </ul>
+      )}
+    </Section>
+  );
+}

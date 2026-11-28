@@ -123,6 +123,8 @@ export function createPlanningActivities(deps: Deps) {
       { status: 'failed'; reason: string } | { status: 'ready'; tasks: ReturnType<typeof toRows> },
     usage: { promptTokens: number; completionTokens: number; costMicros: number } | null,
     route: string | null,
+    /** Every model call made reported its usage (ADR-0062); false records the usage as unknown. */
+    measured: boolean,
   ): Promise<PlanningOutcome> {
     return withRunTx(db, env, async (trx) => {
       const d = await draftRow(trx, env);
@@ -145,6 +147,7 @@ export function createPlanningActivities(deps: Deps) {
           status: result.status,
           failure_reason: result.status === 'failed' ? short(result.reason, 2000) : null,
           ...(usage ? { usage: JSON.stringify(usage) } : {}),
+          usage_measured: measured,
           ...(route ? { model_route: route } : {}),
           generated_at: new Date(),
         })
@@ -167,6 +170,9 @@ export function createPlanningActivities(deps: Deps) {
       if (d.status !== 'generating') return 'already-finished';
       const messages = planningMessages(d);
       const usage = { promptTokens: 0, completionTokens: 0, costMicros: 0 };
+      // A call that ends without a response (a timeout, a dropped connection) may still have
+      // been billed by the provider: from then on the run's usage is unknown, never zero.
+      let measured = true;
       const deadline = Date.now() + d.limits.maxDurationSeconds * 1000;
       let lastError = 'no model route was tried';
       for (const route of d.model_routes) {
@@ -196,6 +202,7 @@ export function createPlanningActivities(deps: Deps) {
               },
               usage,
               route,
+              measured,
             );
           if (usage.promptTokens + usage.completionTokens > d.limits.maxTotalTokens)
             return finish(
@@ -206,6 +213,7 @@ export function createPlanningActivities(deps: Deps) {
               },
               usage,
               route,
+              measured,
             );
           if (usage.costMicros > d.limits.maxCostMicros)
             return finish(
@@ -216,13 +224,21 @@ export function createPlanningActivities(deps: Deps) {
               },
               usage,
               route,
+              measured,
             );
           const parsed = parsePlanOutput(r.content);
           if (!parsed.ok)
-            return finish(env, { status: 'failed', reason: parsed.reason }, usage, route);
-          return finish(env, { status: 'ready', tasks: toRows(parsed.plan) }, usage, route);
+            return finish(env, { status: 'failed', reason: parsed.reason }, usage, route, measured);
+          return finish(
+            env,
+            { status: 'ready', tasks: toRows(parsed.plan) },
+            usage,
+            route,
+            measured,
+          );
         } catch (e) {
           const transient = e instanceof ModelError && e.transient;
+          measured = false;
           lastError = `model route ${route} failed: ${short((e as Error).message)}`;
           deps.log.warn({ err: e, planningRunId: env.runId, route }, 'planning model call failed');
           if (!transient) break;
@@ -233,6 +249,7 @@ export function createPlanningActivities(deps: Deps) {
         { status: 'failed', reason: `The planner could not be reached: ${lastError}.` },
         usage,
         null,
+        measured,
       );
     },
 
@@ -244,6 +261,7 @@ export function createPlanningActivities(deps: Deps) {
         { status: 'failed', reason: `The planning run failed: ${short(reason)}.` },
         null,
         null,
+        false,
       );
     },
   };

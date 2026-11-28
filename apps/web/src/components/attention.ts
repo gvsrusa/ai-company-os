@@ -20,9 +20,10 @@ export interface AttentionItem {
 const words = (s: string) => s.replace(/_/g, ' ');
 
 /**
- * Only what the signed-in person can act on. Reviews are offered to the named reviewer, or to any
- * member who may review when nobody is named — but never to the person who created the work:
- * nobody is shown a review of their own task or brief (separation of duties, WORK-002/DES-004).
+ * Only what the signed-in person can act on. Whether a review is theirs is the server's one review
+ * rule (`canReview`, ADR-0061): the named reviewer; otherwise anyone who may review except the
+ * person who created the work — who is offered a task review only while nobody else could
+ * review it (WORK-002). A brief is never offered to its creator (DES-004).
  */
 export function attentionItems({
   dash,
@@ -44,14 +45,18 @@ export function attentionItems({
   if (!canAct) return [];
   const items: AttentionItem[] = [];
   for (const r of dash.pendingReviews) {
-    if (r.createdBy === me) continue;
-    if (r.reviewerUserId !== null && r.reviewerUserId !== me) continue;
+    if (!r.canReview) continue;
     items.push({
       key: `review-${r.id}`,
       href: `${base}/${r.kind === 'task' ? 'task' : 'design'}/${r.id}`,
       kind: 'Review',
       title: r.title,
-      owner: r.reviewerUserId ? 'you (named reviewer)' : 'any reviewer',
+      owner:
+        r.reviewerUserId === me
+          ? 'you (named reviewer)'
+          : r.createdBy === me
+            ? 'you (only reviewer)'
+            : 'any reviewer',
       status: `${r.kind === 'task' ? 'in review' : 'concepts waiting'} for ${elapsed(r.since, now)}`,
       action: r.kind === 'task' ? 'Review task' : 'Review designs',
       mine: r.reviewerUserId === me,

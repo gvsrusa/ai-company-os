@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import type { z } from 'zod';
 import type {
   ApprovalItem,
@@ -13,6 +13,7 @@ import type { Role } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB } from '../tokens.js';
 import type { CursorCodec } from '../common/cursor.js';
+import { reviewBasis } from '../common/review-authority.js';
 import { OperationsService } from './operations.service.js';
 
 type Item = z.infer<typeof WorkQueueItem>;
@@ -28,9 +29,10 @@ const role = (r: 'owner' | 'admin' | 'member'): Actor => ({ type: 'role', role: 
  *
  * - Approvals: approval-center items the caller can decide (`canDecide`, the same rule as the
  *   approval center, including gated-action policy and separation of duties).
- * - Task reviews: tasks in review the caller may accept — the named reviewer, or any member with
- *   `task.review` when none is named — never the task's creator (WORK-002). The approval
- *   center's task_review items are replaced by these, so a review appears once.
+ * - Task reviews: tasks in review the caller may accept under the one review rule (ADR-0061,
+ *   `reviewBasis`): the named reviewer; otherwise any member with `task.review` except the
+ *   task's creator, who is offered it only while nobody else could review it (WORK-002). The
+ *   approval center's task_review items are replaced by these, so a review appears once.
  * - Failed runs and blocked tasks: the person who started the failed run (or created the task),
  *   or who blocked the task, decides whether to retry or unblock it; they need `task.review`.
  *
@@ -130,16 +132,20 @@ export class WorkQueueService {
 
       if (!can(callerRole, 'task.review')) return [...out.values()];
 
-      // ---- task reviews: named reviewer, or any reviewer when none is named; never the creator
+      // ---- task reviews: whoever the one review rule lets accept them (ADR-0061)
       if (!q.kind || q.kind === 'task_review') {
         const reviews = await trx
-          .selectFrom('tasks')
-          .select(['id', 'company_id', 'project_id', 'title', 'reviewer_user_id', 'updated_at'])
-          .where('state', '=', 'in_review')
-          .where('created_by', '!=', scope.userId)
-          .where((eb) =>
-            eb.or([eb('reviewer_user_id', 'is', null), eb('reviewer_user_id', '=', scope.userId)]),
-          )
+          .selectFrom('tasks as t')
+          .select([
+            't.id',
+            't.company_id',
+            't.project_id',
+            't.title',
+            't.updated_at',
+            reviewBasis('t', scope.userId).as('basis'),
+          ])
+          .where('t.state', '=', 'in_review')
+          .where(sql<boolean>`${reviewBasis('t', scope.userId)} IS NOT NULL`)
           .execute();
         for (const t of reviews)
           add(
@@ -147,10 +153,13 @@ export class WorkQueueService {
               kind: 'task_review',
               approvalKind: null,
               record: { type: 'task', id: t.id, title: t.title },
-              detail: t.reviewer_user_id
-                ? 'Agent work waits for your review; you are the named reviewer.'
-                : 'Agent work waits for a human review; no reviewer is named.',
-              actor: t.reviewer_user_id ? you : role('member'),
+              detail:
+                t.basis === 'named_reviewer'
+                  ? 'Agent work waits for your review; you are the named reviewer.'
+                  : t.basis === 'sole_reviewer'
+                    ? 'Agent work waits for your review; nobody else here can review it.'
+                    : 'Agent work waits for a human review; no reviewer is named.',
+              actor: t.basis === 'reviewer' ? role('member') : you,
               runId: null,
               waitingSince: iso(t.updated_at),
               link: { resource: 'task', id: t.id, tab: null },

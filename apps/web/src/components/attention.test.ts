@@ -14,6 +14,7 @@ type Review = {
   title: string;
   reviewerUserId: string | null;
   createdBy: string;
+  canReview: boolean;
   since: string;
 };
 const review = (id: string, over: Partial<Review>): Review => ({
@@ -22,6 +23,7 @@ const review = (id: string, over: Partial<Review>): Review => ({
   title: `Task ${id.slice(-2)}`,
   reviewerUserId: null,
   createdBy: OTHER,
+  canReview: true,
   since: SINCE,
   ...over,
 });
@@ -42,18 +44,31 @@ const items = (reviews: Review[], canAct = true) =>
   });
 
 describe('Needs your attention: reviews (separation of duties)', () => {
-  it('never offers creators a review of their own work', () => {
-    const ownUnassigned = review('00000000-0000-4000-8000-0000000000b1', { createdBy: ME });
-    // Owners/admins may name themselves reviewer; it is still their own work, so not offered.
-    const ownNamedSelf = review('00000000-0000-4000-8000-0000000000b2', {
+  it('shows only what the server says the person may review (ADR-0061)', () => {
+    // Their own work while someone else could review it: the server says no.
+    const ownUnassigned = review('00000000-0000-4000-8000-0000000000b1', {
       createdBy: ME,
-      reviewerUserId: ME,
+      canReview: false,
     });
     const ownBrief = review('00000000-0000-4000-8000-0000000000b3', {
       kind: 'design_brief',
       createdBy: ME,
+      canReview: false,
     });
-    expect(items([ownUnassigned, ownNamedSelf, ownBrief])).toEqual([]);
+    expect(items([ownUnassigned, ownBrief])).toEqual([]);
+  });
+
+  it('offers a sole founder the review of their own task, and a self-named reviewer theirs', () => {
+    const sole = review('00000000-0000-4000-8000-0000000000b4', { createdBy: ME });
+    const namedSelf = review('00000000-0000-4000-8000-0000000000b2', {
+      createdBy: ME,
+      reviewerUserId: ME,
+    });
+    expect(items([sole, namedSelf]).map((i) => [i.key, i.owner])).toEqual([
+      // Named reviews (`mine`) sort first.
+      [`review-${namedSelf.id}`, 'you (named reviewer)'],
+      [`review-${sole.id}`, 'you (only reviewer)'],
+    ]);
   });
 
   it('offers the review to an eligible reviewer who did not create the work', () => {
@@ -73,7 +88,10 @@ describe('Needs your attention: reviews (separation of duties)', () => {
   });
 
   it('leaves reviews named for someone else, and offers nothing to read-only roles', () => {
-    const forThird = review('00000000-0000-4000-8000-0000000000d1', { reviewerUserId: THIRD });
+    const forThird = review('00000000-0000-4000-8000-0000000000d1', {
+      reviewerUserId: THIRD,
+      canReview: false,
+    });
     expect(items([forThird])).toEqual([]);
     expect(items([review('00000000-0000-4000-8000-0000000000d2', {})], false)).toEqual([]);
   });

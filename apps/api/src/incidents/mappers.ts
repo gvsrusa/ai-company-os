@@ -25,6 +25,7 @@ export const toSignal = (s: SignalRow): In<typeof Signal> => ({
   externalId: s.external_id,
   severity: s.severity,
   applicationId: s.application_id,
+  environment: s.environment,
   title: s.title,
   details: s.details,
   url: s.url,

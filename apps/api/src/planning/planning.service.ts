@@ -36,6 +36,15 @@ export interface Ctx {
 type DraftRow = Selectable<PlanDraftsTable>;
 type TaskRow = Selectable<PlanDraftTasksTable>;
 
+/**
+ * When a generating draft counts as stranded: past the workflow's own execution timeout (the run
+ * budget + 600 s) with a margin, so a live run always finishes or times out first (ADR-0062).
+ */
+export const dispatchDeadline = (maxDurationSeconds: number, now = Date.now()) =>
+  new Date(now + (Number(maxDurationSeconds) + 900) * 1000);
+/** The deterministic planning workflow id of a draft (ADR-0059). */
+export const planWorkflowId = (planningRunId: string) => `plan-draft-${planningRunId}`;
+
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 const iso = (d: Date) => d.toISOString();
 const isoOrNull = (d: Date | null) => (d ? d.toISOString() : null);
@@ -65,7 +74,9 @@ function base(d: DraftRow) {
       completionTokens: Number(d.usage.completionTokens ?? 0),
       costMicros: Number(d.usage.costMicros ?? 0),
     },
+    usageMeasured: d.usage_measured,
     failureReason: d.failure_reason,
+    dispatchDeadline: isoOrNull(d.dispatch_deadline),
     createdBy: d.created_by,
     version: d.version,
     createdAt: iso(d.created_at),
@@ -269,7 +280,12 @@ export class PlanningService {
       if (cur.status !== 'draft') return null;
       await trx
         .updateTable('plan_drafts')
-        .set({ status: 'generating', updated_by: scope.userId })
+        .set({
+          status: 'generating',
+          // After it, a draft still generating is stranded and reconciled (ADR-0062).
+          dispatch_deadline: dispatchDeadline(cur.limits.maxDurationSeconds),
+          updated_by: scope.userId,
+        })
         .where('id', '=', draftId)
         .execute();
       return cur;
@@ -286,7 +302,7 @@ export class PlanningService {
     try {
       await this.temporal.workflow.start('planDraft', {
         taskQueue: this.env.TEMPORAL_TASK_QUEUE,
-        workflowId: `plan-draft-${d.planning_run_id}`,
+        workflowId: planWorkflowId(d.planning_run_id),
         args: [token, d.limits.maxDurationSeconds],
         workflowExecutionTimeout: `${d.limits.maxDurationSeconds + 600} seconds`,
       });

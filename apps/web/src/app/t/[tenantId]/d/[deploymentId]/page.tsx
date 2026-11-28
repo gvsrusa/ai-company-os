@@ -6,8 +6,9 @@ import { shortDigest } from '@/components/catalog-bits';
 import { RailPlace } from '@/components/rail';
 import { buttonVariants } from '@/components/ui/button';
 import { ReleaseContents, sourceText } from '@/components/releases';
+import { VerificationBadge, VerificationSection } from '@/components/deployment-verification';
 import { api } from '@/server/api';
-import { must } from '@/server/data';
+import { canCreateProjects, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2): the deployment's target; the root layout appends the product name. */
@@ -64,11 +65,12 @@ export default async function DeploymentTracePage({
   );
   const d = t.deployment;
   // Only the breadcrumb needs these names; the page still renders without them.
-  const [application, company] = await Promise.all([
+  const [application, company, tenant] = await Promise.all([
     api(ApplicationDetail, `/v1/applications/${encodeURIComponent(d.applicationId)}`, {
       tenantId,
     }),
     api(Company, `/v1/companies/${encodeURIComponent(d.companyId)}`, { tenantId }),
+    loadTenant(tenantId),
   ]);
   const applicationName = application.ok ? application.data.application.name : 'Application';
   const companyHref = `/t/${tenantId}/c/${d.companyId}`;
@@ -84,7 +86,12 @@ export default async function DeploymentTracePage({
       </nav>
       <PageHead
         title={title}
-        meta={<StatusBadge status={d.status} text={label(d.status.replace('_', ' '))} />}
+        meta={
+          <>
+            <StatusBadge status={d.status} text={label(d.status.replace('_', ' '))} />
+            <VerificationBadge summary={t.verification.summary} />
+          </>
+        }
         actions={
           (d.status === 'requested' || d.status === 'in_progress') && (
             <Link
@@ -157,6 +164,13 @@ export default async function DeploymentTracePage({
             )}
           </div>
         </Section>
+
+        <VerificationSection
+          tenantId={tenantId}
+          deployment={d}
+          v={t.verification}
+          write={canCreateProjects(tenant.role)}
+        />
 
         <ReleaseContents tenantId={tenantId} deploymentId={d.id} />
 

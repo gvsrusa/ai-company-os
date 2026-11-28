@@ -396,7 +396,16 @@ describe('monthly spend by project (ADR-0051)', () => {
       runsWithoutCost: 0,
     });
     expect(by[globexProject]).toMatchObject({ companyName: 'Globex', runs: 1, costMicros: 40 });
-    expect(u.totals).toEqual({ runs: 6, costMicros: 2_450_040, runsWithoutCost: 1 });
+    expect(u.totals).toEqual({
+      runs: 6,
+      costMicros: 2_450_040,
+      runsWithoutCost: 1,
+      // No plan drafts in this tenant (ADR-0062): total = execution.
+      planningRuns: 0,
+      planningCostMicros: 0,
+      planningRunsWithoutCost: 0,
+      totalCostMicros: 2_450_040,
+    });
   });
 
   it('filters by month', async () => {

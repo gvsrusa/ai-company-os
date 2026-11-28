@@ -27,6 +27,7 @@ import { verifyRepositoryAction } from '@/app/engineering-actions';
 import { syncSecurityAlertsAction } from '@/app/incident-actions';
 import { AccessGrants } from '@/components/reuse-bits';
 import { Releases } from '@/components/releases';
+import { MergePolicyControl } from '@/components/contract-evidence';
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -422,6 +423,13 @@ export default async function ApplicationRecord({
                       fields={[{ kind: 'hidden', name: 'repositoryId', value: r.id }]}
                     />
                   )}
+                  <MergePolicyControl
+                    tenantId={tenantId}
+                    applicationId={applicationId}
+                    repositoryId={r.id}
+                    repositoryName={`${r.ownerName}/${r.repoName}`}
+                    manage={manage}
+                  />
                 </li>
               ))}
             </ul>

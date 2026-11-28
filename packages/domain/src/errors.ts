@@ -14,12 +14,18 @@ export const ERROR_CODES = {
   approval_required: 409,
   /** The action needs an integration connection that is missing or not active. */
   integration_not_connected: 409,
+  /** A protected merge needs a fresh impact check, clean or with a recorded exception (ADR-0063). */
+  contract_evidence_required: 409,
+  /** The impact check a merge is bound to no longer describes the pull request (ADR-0063). */
+  contract_evidence_stale: 409,
   conflict: 409,
   precondition_failed: 412,
   payload_too_large: 413,
   idempotency_key_reuse: 422,
   /** Two records that cannot be compared (e.g. deployments of different applications). */
   not_comparable: 422,
+  /** A signal, change record or evidence of another application or environment (ADR-0064). */
+  verification_out_of_scope: 422,
   precondition_required: 428,
   rate_limited: 429,
   internal_error: 500,

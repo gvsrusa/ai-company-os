@@ -319,10 +319,18 @@ export const ProjectMonthUsage = z
     projectName: z.string(),
     /** Runs created in the month. */
     runs: z.number().int().min(0),
-    /** Sum of the recorded cost of those runs (a measured zero counts as recorded). */
+    /** Execution spend: recorded cost of those runs (a measured zero counts as recorded). */
     costMicros: Micros,
     /** Runs whose usage carries no cost figure at all; not counted as zero spend. */
     runsWithoutCost: z.number().int().min(0),
+    /** Planning runs (plan drafts handed to the worker) created in the month (ADR-0062). */
+    planningRuns: z.number().int().min(0),
+    /** Recorded cost of those whose usage was measured (a measured zero counts). */
+    planningCostMicros: Micros,
+    /** Planning runs whose usage is unknown (still generating, timed out, from before 0048). */
+    planningRunsWithoutCost: z.number().int().min(0),
+    /** Execution plus planning; what the advisory target is compared with. */
+    totalCostMicros: Micros,
     /** Advisory monthly target; null when none is set. Nothing blocks runs. */
     monthlyTargetMicros: Micros.nullable(),
     /** Version of the stored target, 0 when none was ever stored (If-Match "0" creates it). */
@@ -343,6 +351,10 @@ export const MonthlyUsage = z
         runs: z.number().int().min(0),
         costMicros: Micros,
         runsWithoutCost: z.number().int().min(0),
+        planningRuns: z.number().int().min(0),
+        planningCostMicros: Micros,
+        planningRunsWithoutCost: z.number().int().min(0),
+        totalCostMicros: Micros,
       })
       .strict(),
     generatedAt: Timestamp,

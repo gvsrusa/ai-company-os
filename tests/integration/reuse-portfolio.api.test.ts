@@ -64,7 +64,9 @@ const accept = async (id: string) => {
   for (const s of ['ready', 'running', 'in_review'])
     await db.su.query(`UPDATE tasks SET state = $2 WHERE id = $1 AND state <> $2`, [id, s]);
   const d = TaskDetail.parse((await alice.get(`/v1/tasks/${id}`, h).expect(200)).body);
-  await alice
+  // Someone other than the task's creator reviews it (ADR-0061).
+  const aliceId = (await alice.get('/v1/me').expect(200)).body.id as string;
+  await (d.task.createdBy === aliceId ? dave : alice)
     .post(
       `/v1/tasks/${id}/transitions`,
       { to: 'accepted', reason: 'migration reviewed' },

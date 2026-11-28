@@ -43,7 +43,9 @@ export function utcMonth(month: string | undefined, now = new Date()) {
  * Monthly spend by project (ADR-0051): the recorded run cost of one UTC calendar month next to
  * each project's advisory target. A run belongs to the month it was created in. A run whose
  * usage carries no cost figure is counted apart, never as zero spend; a measured zero is spend.
- * Targets never block or slow a run.
+ * Planning runs (plan drafts, ADR-0062) are counted next to execution runs, and the target is
+ * compared with their total. Cost per accepted task stays execution runs only. Targets never
+ * block or slow a run.
  */
 @Injectable()
 export class UsageService {
@@ -73,10 +75,31 @@ export class UsageService {
         .where('created_at', '<', period.end)
         .groupBy('project_id')
         .as('u');
+      // Planning runs (ADR-0062): drafts handed to the worker, once each, by project and the
+      // month the draft was created in. Unknown usage is counted apart, never as zero.
+      const plans = trx
+        .selectFrom('plan_drafts')
+        .select([
+          'project_id',
+          sql<number>`count(*)::int`.as('plans'),
+          sql<string>`coalesce(sum((usage->>'costMicros')::numeric)
+                        FILTER (WHERE usage_measured AND jsonb_typeof(usage->'costMicros') = 'number'), 0)::text`.as(
+            'plan_cost',
+          ),
+          sql<number>`count(*) FILTER (WHERE NOT usage_measured OR jsonb_typeof(usage->'costMicros') IS DISTINCT FROM 'number')::int`.as(
+            'plan_no_cost',
+          ),
+        ])
+        .where('status', '!=', 'draft')
+        .where('created_at', '>=', period.start)
+        .where('created_at', '<', period.end)
+        .groupBy('project_id')
+        .as('pl');
       const rows = await trx
         .selectFrom('projects as p')
         .innerJoin('companies as c', 'c.id', 'p.company_id')
         .leftJoin(runs, 'u.project_id', 'p.id')
+        .leftJoin(plans, 'pl.project_id', 'p.id')
         .leftJoin('project_spend_targets as s', 's.project_id', 'p.id')
         .select([
           'p.id',
@@ -86,6 +109,9 @@ export class UsageService {
           'u.runs',
           'u.cost',
           'u.no_cost',
+          'pl.plans',
+          'pl.plan_cost',
+          'pl.plan_no_cost',
           's.monthly_target_micros',
           's.version',
         ])
@@ -94,6 +120,7 @@ export class UsageService {
           eb.or([
             eb('p.status', '!=', 'archived'),
             eb('u.runs', '>', 0),
+            eb('pl.plans', '>', 0),
             eb('s.monthly_target_micros', 'is not', null),
           ]),
         )
@@ -101,17 +128,26 @@ export class UsageService {
         .orderBy('p.name')
         .orderBy('p.id')
         .execute();
-      const items = rows.map((r) => ({
-        companyId: r.company_id,
-        companyName: r.company_name,
-        projectId: r.id,
-        projectName: r.name,
-        runs: r.runs ?? 0,
-        costMicros: Number(r.cost ?? 0),
-        runsWithoutCost: r.no_cost ?? 0,
-        monthlyTargetMicros: micros(r.monthly_target_micros),
-        targetVersion: r.version ?? 0,
-      }));
+      const items = rows.map((r) => {
+        const costMicros = Number(r.cost ?? 0);
+        const planningCostMicros = Number(r.plan_cost ?? 0);
+        return {
+          companyId: r.company_id,
+          companyName: r.company_name,
+          projectId: r.id,
+          projectName: r.name,
+          runs: r.runs ?? 0,
+          costMicros,
+          runsWithoutCost: r.no_cost ?? 0,
+          planningRuns: r.plans ?? 0,
+          planningCostMicros,
+          planningRunsWithoutCost: r.plan_no_cost ?? 0,
+          totalCostMicros: costMicros + planningCostMicros,
+          monthlyTargetMicros: micros(r.monthly_target_micros),
+          targetVersion: r.version ?? 0,
+        };
+      });
+      const sum = (f: (i: (typeof items)[number]) => number) => items.reduce((n, i) => n + f(i), 0);
       return {
         month: period.month,
         periodStart: iso(period.start),
@@ -119,9 +155,13 @@ export class UsageService {
         inProgress: period.inProgress,
         items,
         totals: {
-          runs: items.reduce((n, i) => n + i.runs, 0),
-          costMicros: items.reduce((n, i) => n + i.costMicros, 0),
-          runsWithoutCost: items.reduce((n, i) => n + i.runsWithoutCost, 0),
+          runs: sum((i) => i.runs),
+          costMicros: sum((i) => i.costMicros),
+          runsWithoutCost: sum((i) => i.runsWithoutCost),
+          planningRuns: sum((i) => i.planningRuns),
+          planningCostMicros: sum((i) => i.planningCostMicros),
+          planningRunsWithoutCost: sum((i) => i.planningRunsWithoutCost),
+          totalCostMicros: sum((i) => i.totalCostMicros),
         },
         generatedAt: iso(new Date()),
       };

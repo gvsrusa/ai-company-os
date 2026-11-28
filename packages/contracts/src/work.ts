@@ -334,8 +334,14 @@ export const ProjectDashboard = z
           title: z.string(),
           /** The named reviewer; null means any member with the review permission. */
           reviewerUserId: Uuid.nullable(),
-          /** Who created the work under review (task or brief); never offered its review. */
+          /** Who created the work under review (task or brief). */
           createdBy: Uuid,
+          /**
+           * Whether the caller may review it now: for a task, the one review rule (ADR-0061: the
+           * named reviewer; otherwise anyone who may review except the creator, who may only
+           * while nobody else could); for a design brief, anyone but its creator (DES-004).
+           */
+          canReview: z.boolean(),
           since: Timestamp,
         })
         .strict(),

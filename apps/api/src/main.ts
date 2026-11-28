@@ -4,6 +4,7 @@ import { createMgmtServer } from './health/mgmt-server.js';
 import { ReconciliationScheduler } from './operations/reconciliation.scheduler.js';
 import { TrackerSyncScheduler } from './trackers/tracker-sync.scheduler.js';
 import { PushSender } from './notifications/push.sender.js';
+import { PlanDraftReconciler } from './planning/plan-draft.reconciler.js';
 
 const env = loadEnv();
 const deps = defaultDeps(env);
@@ -30,6 +31,8 @@ const trackerSync =
 if (!trackerSync) deps.log.warn('tracker sync scheduler disabled (TRACKER_SYNC_SCHEDULER=false)');
 // Browser push sender (ADR-0058): leased claims, safe in every API process.
 const pushSender = env.PUSH_SENDER === 'true' ? app.get(PushSender).start(env.PUSH_POLL_MS) : null;
+// Stranded plan drafts (ADR-0062): leased claims, safe in every API process.
+const planReconciler = app.get(PlanDraftReconciler).start(60_000);
 if (!env.VAPID) deps.log.warn('browser push disabled (VAPID_PUBLIC_KEY etc. are not set)');
 
 let stopping = false;
@@ -41,6 +44,7 @@ async function shutdown(signal: string): Promise<void> {
   await scheduler?.stop();
   await trackerSync?.stop();
   await pushSender?.stop();
+  await planReconciler.stop();
   await app.close();
   await deps.db.destroy();
   process.exit(0);

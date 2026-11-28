@@ -362,7 +362,7 @@ describe('push delivery', () => {
     subs.bob = await subscribe(bob, bobB, 'bob', ['task_review'], { 'X-Tenant-Id': bobTenant });
   });
 
-  it('sends a review once to whoever may review it, never to its creator or an auditor', async () => {
+  it('sends a review once to whoever may review it, never to its creator (while others may) or an auditor', async () => {
     const t = await newTask('Rotate the payroll signing keys', dave);
     await intoReview(t.id);
     await drain();
@@ -444,7 +444,9 @@ describe('push delivery', () => {
       [ids.alice, tenant],
     );
     try {
-      expect((await sender().runOnce()).sent).toBe(0);
+      // With alice suspended, dave is the only person left who may review, so his own task is
+      // his to review (ADR-0061 sole reviewer) and is pushed to him instead.
+      expect((await sender().runOnce()).sent).toBe(1);
     } finally {
       await db.su.query(
         `UPDATE memberships SET state = 'active' WHERE user_id = $1 AND tenant_id = $2`,
@@ -452,6 +454,7 @@ describe('push delivery', () => {
       );
     }
     expect(seenAt('alice')).toHaveLength(0);
+    expect(seenAt('dave')).toHaveLength(1);
     expect((await deliveries(subs.alice!)).find((d) => d.record_id === t.id)).toMatchObject({
       status: 'skipped',
       reason: 'not an active member',

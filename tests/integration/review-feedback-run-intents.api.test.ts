@@ -102,11 +102,12 @@ async function reviewed(title: string) {
   await finish(run.id, t.id);
   return { task: t, run, version: (await detail(t.id)).task.version };
 }
+/** Alice creates the work; dave, who may also review here, reviews it (ADR-0061). */
 const rework = (
   taskId: string,
   version: number,
   body: Record<string, unknown>,
-  who = alice,
+  who = dave,
   headers = ifm(version),
 ) =>
   who.post(
@@ -312,9 +313,9 @@ describe('run intents: one employee handoff authorized in advance (ADR-0056)', (
       { agentId: agent.id, expiresAt: inAWeek(), ...body },
       headers,
     );
-  const accept = async (taskId: string, status?: number) => {
+  const accept = async (taskId: string, status?: number, who = dave) => {
     const v = (await detail(taskId)).task.version;
-    const r = alice.post(
+    const r = who.post(
       `/v1/tasks/${taskId}/transitions`,
       { to: 'accepted', reason: 'meets the criteria' },
       ifm(v),
@@ -435,7 +436,8 @@ describe('run intents: one employee handoff authorized in advance (ADR-0056)', (
       [tenant, ids.dave],
     );
     try {
-      await accept(deps[0]!, 200);
+      // Dave is an auditor now, so alice is the only one left who may review her own work.
+      await accept(deps[0]!, 200, alice);
     } finally {
       await db.su.query(
         `UPDATE memberships SET role = 'member' WHERE tenant_id = $1 AND user_id = $2`,

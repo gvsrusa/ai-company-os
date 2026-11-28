@@ -1425,7 +1425,13 @@ export interface DB {
   task_run_intents: TaskRunIntentsTable;
   plan_drafts: PlanDraftsTable;
   plan_draft_tasks: PlanDraftTasksTable;
+  plan_draft_launches: PlanDraftLaunchesTable;
   pull_request_impact_checks: PullRequestImpactChecksTable;
+  repository_merge_policies: RepositoryMergePoliciesTable;
+  contract_evidence_exceptions: ContractEvidenceExceptionsTable;
+  deployment_verification_links: DeploymentVerificationLinksTable;
+  deployment_verifications: DeploymentVerificationsTable;
+  deployment_verification_evidence: DeploymentVerificationEvidenceTable;
   reconciliation_runs: ReconciliationRunsTable;
   drift_findings: DriftFindingsTable;
   builds: BuildsTable;
@@ -1631,6 +1637,8 @@ export interface SignalsTable {
   previous_signal_id: ColumnType<string | null, string | null | undefined, never>;
   /** A Dependabot signal closed by a complete upstream read (0039); only such a signal recurs. */
   closed_upstream: Generated<boolean>;
+  /** Where the signal was reported from (0050); set at insert, immutable; NULL = not reported. */
+  environment: ColumnType<Env | null, Env | null | undefined, never>;
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
@@ -1805,6 +1813,36 @@ export interface PullRequestImpactChecksTable {
   created_at: CreatedAt;
 }
 
+/** Per-repository merge policy (ADR-0063); no row means every option is off. */
+export interface RepositoryMergePoliciesTable {
+  tenant_id: string;
+  company_id: string;
+  repository_id: string;
+  require_contract_evidence: boolean;
+  version: Generated<number>;
+  updated_by: string;
+  updated_at: ColumnType<Date, Date | undefined, Date>;
+}
+
+/** An audited exception for one non-clean impact check (ADR-0063); never changes. */
+export interface ContractEvidenceExceptionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  pull_request_id: string;
+  check_id: string;
+  /** Copied from the check by the database. */
+  head_sha: ColumnType<string, string | undefined, never>;
+  compatibility: ColumnType<
+    'potentially_breaking' | 'breaking' | 'unknown',
+    'potentially_breaking' | 'breaking' | 'unknown' | undefined,
+    never
+  >;
+  reason: string;
+  recorded_by: string;
+  created_at: CreatedAt;
+}
+
 /** Task plan draft from an objective (ADR-0059); scope and snapshot never change. */
 export type PlanDraftStatus = 'draft' | 'generating' | 'ready' | 'failed' | 'applied';
 export interface PlanDraftUsage {
@@ -1841,11 +1879,32 @@ export interface PlanDraftsTable {
   generated_at: Date | null;
   applied_at: Date | null;
   applied_by: string | null;
+  /** 0048: whether the planning run's usage is known (historical rows: unknown). */
+  usage_measured: Generated<boolean>;
+  /** 0048: set once at hand-off; a draft still generating after it is reconciled. */
+  dispatch_deadline: Date | null;
+  reconcile_claim_token: string | null;
+  reconcile_claimed_until: Date | null;
   version: Generated<number>;
   created_by: string;
   updated_by: string;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
+}
+/** A task launched from an applied plan draft: a run started or a run intent recorded (0048). */
+export interface PlanDraftLaunchesTable {
+  tenant_id: string;
+  company_id: string;
+  draft_id: string;
+  task_id: string;
+  task_version: number;
+  agent_id: string;
+  repository_id: string | null;
+  outcome: 'started' | 'authorized';
+  run_id: string | null;
+  intent_id: string | null;
+  created_by: string;
+  created_at: CreatedAt;
 }
 /** A model-proposed task of a plan draft (untrusted data until a person applies it). */
 export interface PlanDraftTasksTable {
@@ -1899,4 +1958,41 @@ export interface PushDeliveriesTable {
   claimed_until: ColumnType<Date | null, never, Date | null>;
   created_at: CreatedAt;
   finished_at: ColumnType<Date | null, never, Date | null>;
+}
+
+/** A signal or change record linked to the deployment meant to fix or carry it (ADR-0064). */
+export interface DeploymentVerificationLinksTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  deployment_id: string;
+  signal_id: string | null;
+  change_record_id: string | null;
+  note: string | null;
+  linked_by: string;
+  created_at: CreatedAt;
+}
+
+/** One immutable post-release check of a deployment (ADR-0064); corrections are new rows. */
+export interface DeploymentVerificationsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  deployment_id: string;
+  checked: string;
+  observed_at: ColumnType<Date, Date, never>;
+  outcome: 'verified' | 'failed';
+  evidence_urls: ColumnType<string[], string[] | undefined, never>;
+  corrects_id: string | null;
+  recorded_by: string;
+  created_at: CreatedAt;
+}
+
+/** Evidence records a post-release check cites (ADR-0064). */
+export interface DeploymentVerificationEvidenceTable {
+  tenant_id: string;
+  company_id: string;
+  verification_id: string;
+  evidence_id: string;
+  created_at: CreatedAt;
 }

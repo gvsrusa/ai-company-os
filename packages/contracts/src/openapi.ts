@@ -188,7 +188,15 @@ import {
   TaskDependencyCreate,
   TimelinePage,
 } from './work.js';
-import { PlanDraft, PlanDraftCreate, PlanDraftList, PlanDraftUpdate } from './planning.js';
+import {
+  PlanDraft,
+  PlanDraftCreate,
+  PlanDraftLaunch,
+  PlanDraftLaunchResult,
+  PlanDraftLaunchView,
+  PlanDraftList,
+  PlanDraftUpdate,
+} from './planning.js';
 import {
   Connection,
   ConnectionCreate,
@@ -218,6 +226,13 @@ import {
   RepositoryVerify,
   TaskEvidence,
 } from './engineering.js';
+import {
+  ContractEvidence,
+  ContractEvidenceException,
+  ContractEvidenceExceptionCreate,
+  RepositoryMergePolicy,
+  RepositoryMergePolicyUpdate,
+} from './contract-evidence.js';
 import {
   Agent,
   AgentCreate,
@@ -305,6 +320,9 @@ import {
   DeploymentCompareQuery,
   DeploymentUpdate,
   ReleaseOverviewPage,
+  DeploymentVerification,
+  DeploymentVerificationLinkCreate,
+  DeploymentCheckCreate,
 } from './releases.js';
 import { SearchPage, SearchQuery } from './search.js';
 import { PushSubscription, PushSubscriptionCreate, PushSubscriptionList } from './notifications.js';
@@ -408,6 +426,11 @@ export const API_ROUTES = [
   ['post', '/v1/pull-requests/:pullRequestId/refresh'],
   ['post', '/v1/pull-requests/:pullRequestId/impact-checks'],
   ['get', '/v1/pull-requests/:pullRequestId/impact-checks/latest'],
+  ['get', '/v1/repositories/:repositoryId/merge-policy'],
+  ['put', '/v1/repositories/:repositoryId/merge-policy'],
+  ['get', '/v1/pull-requests/:pullRequestId/contract-evidence'],
+  ['post', '/v1/pull-requests/:pullRequestId/impact-checks/:checkId/exception'],
+  ['get', '/v1/approval-requests/:requestId/contract-evidence'],
   ['get', '/v1/tasks/:taskId/evidence'],
   ['get', '/v1/artifacts/:artifactId'],
   ['post', '/v1/projects/:projectId/design-briefs'],
@@ -530,6 +553,9 @@ export const API_ROUTES = [
   ['post', '/v1/deployments/:deploymentId/abandon'],
   ['get', '/v1/deployments/:deploymentId/trace'],
   ['get', '/v1/deployments/:deploymentId/compare'],
+  ['get', '/v1/deployments/:deploymentId/verification'],
+  ['post', '/v1/deployments/:deploymentId/verification-links'],
+  ['post', '/v1/deployments/:deploymentId/checks'],
   ['get', '/v1/companies/:companyId/release-overview'],
   ['post', '/v1/companies/:companyId/signals'],
   ['get', '/v1/companies/:companyId/signals'],
@@ -574,6 +600,8 @@ export const API_ROUTES = [
   ['get', '/v1/plan-drafts/:draftId'],
   ['patch', '/v1/plan-drafts/:draftId'],
   ['post', '/v1/plan-drafts/:draftId/apply'],
+  ['get', '/v1/plan-drafts/:draftId/launch'],
+  ['post', '/v1/plan-drafts/:draftId/launch'],
 ] as const;
 
 const tenantPost = (
@@ -808,6 +836,23 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/plan-drafts/{draftId}/apply': {
         post: tenantIfMatch({ draftId: Uuid }, null, PlanDraft),
+      },
+      '/v1/plan-drafts/{draftId}/launch': {
+        get: tenantGet({ draftId: Uuid }, PlanDraftLaunchView),
+        post: op({
+          requestParams: {
+            path: z.object({ draftId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(PlanDraftLaunch),
+          responses: {
+            '200': { description: 'What happened to each task', ...json(PlanDraftLaunchResult) },
+            ...errors,
+            '409': problem('The draft is not applied'),
+            '412': problem('A task changed since it was reviewed'),
+            '422': problem('Idempotency key reused with different body'),
+          },
+        }),
       },
       '/v1/projects/{projectId}/dashboard': {
         get: tenantGet({ projectId: Uuid }, ProjectDashboard),
@@ -1241,6 +1286,40 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/pull-requests/{pullRequestId}/impact-checks/latest': {
         get: tenantGet({ pullRequestId: Uuid }, PullRequestImpactCheckLatest),
+      },
+      // ADR-0063: contract evidence before a protected merge.
+      '/v1/repositories/{repositoryId}/merge-policy': {
+        get: tenantGet({ repositoryId: Uuid }, RepositoryMergePolicy),
+        // policy.manage. If-Match "0" while no policy is stored.
+        put: op({
+          requestParams: {
+            path: z.object({ repositoryId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(RepositoryMergePolicyUpdate),
+          responses: {
+            '200': { description: 'Stored policy', headers: etag, ...json(RepositoryMergePolicy) },
+            ...errors,
+            '409': problem('No registered contracts in this repository'),
+            '412': problem('Stale version ("0" while no policy is stored)'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/pull-requests/{pullRequestId}/contract-evidence': {
+        get: tenantGet({ pullRequestId: Uuid }, ContractEvidence),
+      },
+      '/v1/pull-requests/{pullRequestId}/impact-checks/{checkId}/exception': {
+        // policy.manage. 409 when the check is clean, stale or already excepted.
+        post: tenantPost(
+          { pullRequestId: Uuid, checkId: Uuid },
+          ContractEvidenceExceptionCreate,
+          ContractEvidenceException,
+          '201',
+        ),
+      },
+      '/v1/approval-requests/{requestId}/contract-evidence': {
+        get: tenantGet({ requestId: Uuid }, ContractEvidence),
       },
       '/v1/tasks/{taskId}/evidence': { get: tenantGet({ taskId: Uuid }, TaskEvidence) },
       '/v1/artifacts/{artifactId}': {
@@ -1762,6 +1841,27 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/deployments/{deploymentId}/compare': {
         // 422 not_comparable when the base belongs to another application.
         get: tenantGet({ deploymentId: Uuid }, DeploymentComparison, DeploymentCompareQuery),
+      },
+      // ADR-0064: post-release verification. signal.write for writes; 422 when a signal,
+      // change record or evidence belongs to another application or environment.
+      '/v1/deployments/{deploymentId}/verification': {
+        get: tenantGet({ deploymentId: Uuid }, DeploymentVerification),
+      },
+      '/v1/deployments/{deploymentId}/verification-links': {
+        post: tenantPost(
+          { deploymentId: Uuid },
+          DeploymentVerificationLinkCreate,
+          DeploymentVerification,
+          '201',
+        ),
+      },
+      '/v1/deployments/{deploymentId}/checks': {
+        post: tenantPost(
+          { deploymentId: Uuid },
+          DeploymentCheckCreate,
+          DeploymentVerification,
+          '201',
+        ),
       },
       '/v1/companies/{companyId}/release-overview': {
         get: tenantGet({ companyId: Uuid }, ReleaseOverviewPage, ListQuery),

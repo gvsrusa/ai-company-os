@@ -51,6 +51,10 @@
 | [0058](0058-browser-push-for-actionable-work.md)                        | Browser push for work-queue items: relay plans per episode, API sender re-checks the queue; generic text; RFC 8291/8292 | Accepted                                     |
 | [0059](0059-plan-drafts-from-objectives.md)                             | Task plan drafts from an objective: tool-less metered planning run bound to its draft; strict parse; atomic apply    | Accepted                                     |
 | [0060](0060-pull-request-impact-checks-and-release-compare.md) | Pull request impact checks against registered consumers; release candidate compare with exact PR matching | Accepted |
+| [0061](0061-review-authority-and-authorized-starts-on-release.md) | One task-review rule (named reviewer; else not the creator, unless nobody else may); run intents consumed on delivery and edge removal | Accepted (amends 0051, 0056, 0058) |
+| [0062](0062-planning-spend-stranded-plans-and-plan-launch.md) | Planning spend in monthly usage; leased reconciler fails stranded plan drafts; launch an applied plan in one pass | Accepted (amends 0059, 0051 §7) |
+| [0063](0063-contract-evidence-for-protected-merge.md) | Opt-in per-repository contract evidence for merge: approval binds a fresh impact check; exceptions audited, owner/admin | Accepted |
+| [0064](0064-post-release-deployment-verification.md) | Post-release verification: link signals/changes to the exact deployment; immutable checks; unknown without an observation | Accepted |
 
 Numbers 0007–0012 and 0015 (adapters, object store, graph, product communication, sandboxes,
 Paperclip spike, capability requests) are proposals recorded only in SAD §21. No separate file

@@ -214,6 +214,7 @@ export class SignalsService {
         external_id: input.externalId ?? null,
         severity: input.severity,
         application_id: input.applicationId ?? null,
+        environment: input.environment ?? null,
         title: input.title,
         details: input.details,
         url: input.url ?? null,

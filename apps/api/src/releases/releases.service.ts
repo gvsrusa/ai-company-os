@@ -48,6 +48,7 @@ import {
   type DeploymentRow,
   type ReleaseCtx,
 } from './promotion.js';
+import { DeploymentVerificationService } from './verification.service.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -108,6 +109,8 @@ export class ReleasesService {
     @Inject(GITHUB_CLIENT) private readonly githubClient: GitHubClientFactory,
     @Inject(ApprovalsService) private readonly approvals: ApprovalsService,
     @Inject(SECRET_STORE) private readonly secrets: SecretStore,
+    @Inject(DeploymentVerificationService)
+    private readonly verification: DeploymentVerificationService,
   ) {}
 
   private audit(
@@ -1065,7 +1068,7 @@ export class ReleasesService {
   ): Promise<In<typeof ReleaseOverviewPage>> {
     const listScope = `release-overview:${scope.tenantId}:${companyId}`;
     const after = cursor ? cursors.decode(listScope, cursor) : undefined;
-    const { apps, live, latest } = await withTenantTx(this.db, scope, async (trx) => {
+    const { apps, live, latest, verified } = await withTenantTx(this.db, scope, async (trx) => {
       const company = await trx
         .selectFrom('companies')
         .select('id')
@@ -1085,7 +1088,7 @@ export class ReleasesService {
         .limit(limit + 1)
         .execute();
       const ids = apps.slice(0, limit).map((a) => a.id);
-      if (ids.length === 0) return { apps, live: [], latest: [] };
+      if (ids.length === 0) return { apps, live: [], latest: [], verified: new Map() };
       const base = () =>
         trx
           .selectFrom('deployments')
@@ -1109,7 +1112,8 @@ export class ReleasesService {
           .orderBy('id', 'desc')
           .execute(),
       ]);
-      return { apps, live, latest };
+      // Post-release verification of each live deployment (ADR-0064): unknown without a check.
+      return { apps, live, latest, verified: await this.verification.summaries(trx, live) };
     });
     const key = (r: DeploymentRow) => `${r.application_id}:${r.environment}`;
     const liveBy = new Map(live.map((r) => [key(r), r]));
@@ -1129,6 +1133,12 @@ export class ReleasesService {
                   s.provider === 'github' ? ('github' as const) : ('platform' as const),
                 finishedAt: iso(s.finished_at),
                 recordedAt: s.updated_at.toISOString(),
+                verification: verified.get(s.id) ?? {
+                  status: 'unknown' as const,
+                  checkId: null,
+                  observedAt: null,
+                  reason: 'No post-release check is recorded.',
+                },
               },
             }
           : {
@@ -1286,6 +1296,7 @@ export class ReleasesService {
         pullRequests,
         coverage:
           'Pull requests are matched when the deployed revision is their head commit or the merge commit the platform observed. Whether a revision contains a pull request through later commits is not computed, so an unknown link means "not established", not "absent".',
+        verification: await this.verification.view(trx, d),
       };
     });
   }

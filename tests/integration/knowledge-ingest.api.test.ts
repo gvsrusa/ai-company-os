@@ -132,18 +132,28 @@ const evidenceFor = async (taskId: string) =>
       [p.tenant, p.company, taskId, `sha256:${'ab'.repeat(32)}`, ids.alice],
     )
   ).rows[0]!.id;
-const accept = async (t: { id: string; version: number }) =>
-  TaskTransitionResult.parse(
+/**
+ * Alice accepts her own task. Others here may review work, so she names herself reviewer first
+ * (owners may; ADR-0061), which is what lets the creator accept.
+ */
+const accept = async (t: { id: string; version: number }) => {
+  const named = (
+    await alice
+      .patch(`/v1/tasks/${t.id}`, { reviewerUserId: ids.alice }, ifm(t.version))
+      .expect(200)
+  ).body as { version: number };
+  return TaskTransitionResult.parse(
     (
       await alice
         .post(
           `/v1/tasks/${t.id}/transitions`,
           { to: 'accepted', reason: 'verified' },
-          ifm(t.version),
+          ifm(named.version),
         )
         .expect(200)
     ).body,
   );
+};
 
 beforeAll(async () => {
   github.server = createServer((req, res) => {

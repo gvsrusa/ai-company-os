@@ -7,6 +7,7 @@ import type { Role } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB } from '../tokens.js';
 import type { CursorCodec } from '../common/cursor.js';
+import { reviewBasis } from '../common/review-authority.js';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import { reliability } from '../incidents/reliability.js';
 
@@ -144,10 +145,18 @@ export class OperationsService {
         });
       }
 
+      // canDecide follows the one review rule (ADR-0061), as the work queue does.
       const reviews = await trx
-        .selectFrom('tasks')
-        .select(['id', 'company_id', 'title', 'state', 'created_by', 'updated_at'])
-        .where('state', '=', 'in_review')
+        .selectFrom('tasks as t')
+        .select([
+          't.id',
+          't.company_id',
+          't.title',
+          't.state',
+          't.updated_at',
+          reviewBasis('t', scope.userId).as('basis'),
+        ])
+        .where('t.state', '=', 'in_review')
         .execute();
       for (const t of reviews)
         items.push({
@@ -159,7 +168,7 @@ export class OperationsService {
           state: t.state,
           requestedBy: null,
           requestedAt: iso(t.updated_at),
-          canDecide: can(role, 'task.review'),
+          canDecide: can(role, 'task.review') && t.basis !== null,
           subject: { interfaceId: null, applicationId: null, taskId: t.id },
         });
 

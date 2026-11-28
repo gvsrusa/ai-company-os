@@ -23,6 +23,7 @@ import {
   editPlanTaskAction,
   selectPlanTaskAction,
 } from './plan-actions';
+import { LaunchSection } from './launch-section';
 
 type Draft = z.infer<typeof PlanDraft>;
 
@@ -34,10 +35,13 @@ function DraftBadge({ status }: { status: Draft['status'] }) {
   return <StatusBadge status={status} />;
 }
 
-/** A planning run that outlived its time limit plus the workflow margin never reported back. */
+/** A planning run past its dispatch deadline is stranded; the reconciler gives it an outcome. */
 function overdueRun(d: Draft): boolean {
   if (d.status !== 'generating') return false;
-  return Date.now() - Date.parse(d.updatedAt) > (d.limits.maxDurationSeconds + 600) * 1000;
+  const deadline = d.dispatchDeadline
+    ? Date.parse(d.dispatchDeadline)
+    : Date.parse(d.updatedAt) + (d.limits.maxDurationSeconds + 900) * 1000;
+  return Date.now() > deadline;
 }
 
 const tokens = (d: Draft) => d.usage.promptTokens + d.usage.completionTokens;
@@ -88,6 +92,12 @@ export async function PlanSection({
   const included = draft?.tasks.filter((x) => x.selected) ?? [];
   const self = `/t/${tenantId}/o/${objectiveId}`;
   const overdue = draft !== null && overdueRun(draft);
+  // The same planner and project, when both can still be used.
+  const redraft =
+    canDraft &&
+    draft?.status === 'failed' &&
+    planners.some((a) => a.id === draft.agentId) &&
+    projects.some((p) => p.id === draft.projectId);
 
   const why = !write
     ? ''
@@ -156,7 +166,9 @@ export async function PlanSection({
               <span className="tabular-nums">{when(draft.createdAt)}</span>
               {draft.status !== 'draft' && draft.status !== 'generating' && (
                 <span className="tabular-nums">
-                  {tokens(draft)} tokens · {usd(draft.usage.costMicros)}
+                  {draft.usageMeasured
+                    ? `${tokens(draft)} tokens · ${usd(draft.usage.costMicros)}`
+                    : 'Usage unknown'}
                 </span>
               )}
               <span title="Record version. Edits must start from the latest version.">
@@ -176,8 +188,9 @@ export async function PlanSection({
             )}
             {overdue && (
               <p className="m-0 text-warning">
-                The planning run has not reported back within its time limit; the planning worker
-                may be down. Nothing was proposed. Draft a new plan when it is running again.
+                The planning run has not reported back by its deadline. It is being checked and will
+                be marked failed with the reason; nothing was proposed and no model call will be
+                repeated.
               </p>
             )}
             {draft.status === 'failed' && (
@@ -188,12 +201,35 @@ export async function PlanSection({
                 <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
                   {draft.failureReason}
                 </p>
+                {!draft.usageMeasured && (
+                  <p className="m-0 text-muted-foreground">
+                    The run ended without a usage report, so its model cost is unknown; it is
+                    counted apart in Usage, not as zero.
+                  </p>
+                )}
                 {/model route|endpoint|could not be reached/.test(draft.failureReason ?? '') && (
                   <p className="m-0">
                     <Link href={`/t/${tenantId}/c/${draft.companyId}/agents`}>
                       Check the model endpoints on AI employees
                     </Link>
                   </p>
+                )}
+                {redraft && (
+                  <div>
+                    <ActionForm
+                      id="redraft-plan"
+                      action={draftPlanAction.bind(null, tenantId, objectiveId)}
+                      idempotencyKey={randomUUID()}
+                      fields={[
+                        { kind: 'hidden', name: 'projectId', value: draft.projectId },
+                        { kind: 'hidden', name: 'agentId', value: draft.agentId },
+                      ]}
+                      submit="Draft again"
+                      pending="Starting…"
+                      secondary
+                      compact
+                    />
+                  </div>
                 )}
               </div>
             )}
@@ -388,6 +424,17 @@ export async function PlanSection({
                 })}
               </TableBody>
             </Table>
+          )}
+
+          {draft.status === 'applied' && (
+            <LaunchSection
+              tenantId={tenantId}
+              objectiveId={objectiveId}
+              draftId={draft.id}
+              companyId={draft.companyId}
+              projectId={draft.projectId}
+              write={write}
+            />
           )}
 
           {editable && !staleObjective && (

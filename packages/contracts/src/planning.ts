@@ -66,7 +66,15 @@ const PlanDraftBase = z.object({
   usage: z
     .object({ promptTokens: z.number(), completionTokens: z.number(), costMicros: z.number() })
     .strict(),
+  /**
+   * Whether the planning run's usage is known (ADR-0062): false while generating, for a run that
+   * ended without a usage report (a timeout, a crashed activity) and for drafts from before
+   * migration 0048. Unknown usage is never counted as zero spend.
+   */
+  usageMeasured: z.boolean(),
   failureReason: z.string().nullable(),
+  /** Set at hand-off; a draft still generating after it is failed by the reconciler (ADR-0062). */
+  dispatchDeadline: Timestamp.nullable(),
   createdBy: Uuid,
   version: Version,
   createdAt: Timestamp,
@@ -108,6 +116,86 @@ export const PlanDraftUpdate = z
     path: ['tasks'],
   })
   .meta({ id: 'PlanDraftUpdate' });
+
+// ------------------------------------------------------------------ launch (ADR-0062)
+/** One created task of an applied draft to start now (independent) or authorize in advance. */
+export const PlanLaunchItem = z
+  .object({
+    taskId: Uuid,
+    /** The AI employee who runs it. */
+    agentId: Uuid,
+    /** Attached before the run when the work needs a repository; a repository of the project. */
+    repositoryId: Uuid.optional(),
+    /** Expiry of the run intent of a task that waits for others (default: the longest allowed). */
+    expiresAt: Timestamp.optional(),
+    /** The task version the person reviewed; a changed task is refused (412). */
+    expectedVersion: Version,
+  })
+  .strict();
+export const PlanDraftLaunch = z
+  .object({ items: z.array(PlanLaunchItem).min(1).max(PLAN_MAX_TASKS) })
+  .strict()
+  .refine((v) => new Set(v.items.map((i) => i.taskId)).size === v.items.length, {
+    message: 'each task may appear once',
+    path: ['items'],
+  })
+  .meta({ id: 'PlanDraftLaunch' });
+export const PLAN_LAUNCH_OUTCOMES = [
+  'started',
+  'authorized',
+  'already_launched',
+  'refused',
+] as const;
+export const PlanLaunchOutcome = z
+  .object({
+    taskId: Uuid,
+    /**
+     * started: a run was queued; authorized: a one-shot run intent waits for the task's
+     * dependencies; already_launched: an earlier launch of this draft covered it (nothing new);
+     * refused: nothing was changed for this task, see reasons.
+     */
+    outcome: z.enum(PLAN_LAUNCH_OUTCOMES),
+    runId: Uuid.nullable(),
+    intentId: Uuid.nullable(),
+    reasons: z.array(z.object({ code: z.string(), message: z.string() }).strict()),
+  })
+  .strict()
+  .meta({ id: 'PlanLaunchOutcome' });
+export const PlanDraftLaunchResult = z
+  .object({ draftId: Uuid, items: z.array(PlanLaunchOutcome) })
+  .strict()
+  .meta({ id: 'PlanDraftLaunchResult' });
+/** A created task of an applied draft, as the launch step shows it. */
+export const PlanLaunchTask = z
+  .object({
+    key: PlanTaskKey,
+    taskId: Uuid,
+    title: z.string(),
+    state: z.string(),
+    version: Version,
+    repositoryId: Uuid.nullable(),
+    /** Tasks it waits for that are not accepted yet; empty means it can start now. */
+    waitsFor: z.array(z.object({ taskId: Uuid, title: z.string() }).strict()),
+    launch: z
+      .object({
+        outcome: z.enum(['started', 'authorized']),
+        agentId: Uuid,
+        taskVersion: Version,
+        runId: Uuid.nullable(),
+        intentId: Uuid.nullable(),
+        /** Current state of the recorded run intent (it may since have been used or voided). */
+        intentState: z.enum(['active', 'consumed', 'cancelled', 'failed']).nullable(),
+        createdBy: Uuid,
+        createdAt: Timestamp,
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict();
+export const PlanDraftLaunchView = z
+  .object({ draftId: Uuid, tasks: z.array(PlanLaunchTask) })
+  .strict()
+  .meta({ id: 'PlanDraftLaunchView' });
 
 // ------------------------------------------------------------------ model output
 /** What the planner must answer: JSON only, validated strictly (unknown fields are refused). */

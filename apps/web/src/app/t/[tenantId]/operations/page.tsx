@@ -511,13 +511,18 @@ function MonthlySpend({
       </form>
       <div className="border-b px-4 py-3">
         <p className="m-0 max-w-[80ch] text-muted-foreground">
-          {usage.inProgress ? 'Month to date. ' : ''}Recorded model cost of runs started in this UTC
-          calendar month. Targets are advisory: nothing stops or slows runs when a project goes
-          over.
+          {usage.inProgress ? 'Month to date. ' : ''}Recorded model cost of execution runs and
+          planning runs (task plans drafted from objectives) started in this UTC calendar month.
+          Targets are advisory and compared with the total: nothing stops or slows runs when a
+          project goes over.
           {usage.totals.runsWithoutCost === 1 &&
             ' 1 run recorded no cost; it is not counted as spend.'}
           {usage.totals.runsWithoutCost > 1 &&
             ` ${n(usage.totals.runsWithoutCost)} runs recorded no cost; they are not counted as spend.`}
+          {usage.totals.planningRunsWithoutCost === 1 &&
+            ' 1 planning run has unknown usage; it is not counted as spend.'}
+          {usage.totals.planningRunsWithoutCost > 1 &&
+            ` ${n(usage.totals.planningRunsWithoutCost)} planning runs have unknown usage; they are not counted as spend.`}
         </p>
       </div>
       {usage.items.length === 0 ? (
@@ -527,11 +532,13 @@ function MonthlySpend({
           <TableHeader>
             <TableRow>
               <TableHead className="pl-4">Project</TableHead>
-              <TableHead className={num}>Spend</TableHead>
+              <TableHead className={`${num} max-sm:hidden`}>Execution</TableHead>
+              <TableHead className={`${num} max-sm:hidden`}>Planning</TableHead>
+              <TableHead className={num}>Total</TableHead>
               <TableHead className={`${num} max-sm:hidden`}>Target</TableHead>
               <TableHead className="max-sm:hidden">Used</TableHead>
               <TableHead className={`${num} max-sm:hidden`}>Runs</TableHead>
-              <TableHead className={`${num} max-sm:hidden`}>Runs without cost</TableHead>
+              <TableHead className={`${num} max-sm:hidden`}>Without cost</TableHead>
               {manage && (
                 <TableHead className="pr-4">
                   <span className="sr-only">Actions</span>
@@ -551,19 +558,28 @@ function MonthlySpend({
                   </Link>
                   <span className="block text-[13px] text-muted-foreground">{u.companyName}</span>
                   <span className="mt-1 block text-[13px] text-muted-foreground tabular-nums sm:hidden">
+                    Execution {usd(u.costMicros)} · Planning {usd(u.planningCostMicros)}
+                  </span>
+                  <span className="block text-[13px] text-muted-foreground tabular-nums sm:hidden">
                     {u.monthlyTargetMicros === null
                       ? 'No target'
                       : `Target ${usd(u.monthlyTargetMicros)}`}{' '}
-                    · {n(u.runs)} runs
-                    {u.runsWithoutCost > 0 ? ` (${n(u.runsWithoutCost)} without cost)` : ''}
+                    · {n(u.runs)} runs, {n(u.planningRuns)} plans
+                    {u.runsWithoutCost + u.planningRunsWithoutCost > 0
+                      ? ` (${n(u.runsWithoutCost + u.planningRunsWithoutCost)} without cost)`
+                      : ''}
                   </span>
                   {u.monthlyTargetMicros !== null && (
                     <span className="mt-1 block sm:hidden">
-                      <SpendLevel spent={u.costMicros} target={u.monthlyTargetMicros} />
+                      <SpendLevel spent={u.totalCostMicros} target={u.monthlyTargetMicros} />
                     </span>
                   )}
                 </TableCell>
-                <TableCell className={num}>{usd(u.costMicros)}</TableCell>
+                <TableCell className={`${num} max-sm:hidden`}>{usd(u.costMicros)}</TableCell>
+                <TableCell className={`${num} max-sm:hidden`}>
+                  {usd(u.planningCostMicros)}
+                </TableCell>
+                <TableCell className={num}>{usd(u.totalCostMicros)}</TableCell>
                 <TableCell className={`${num} max-sm:hidden`}>
                   {u.monthlyTargetMicros === null ? (
                     <span className="text-muted-foreground">None</span>
@@ -572,10 +588,17 @@ function MonthlySpend({
                   )}
                 </TableCell>
                 <TableCell className="max-sm:hidden">
-                  <SpendLevel spent={u.costMicros} target={u.monthlyTargetMicros} />
+                  <SpendLevel spent={u.totalCostMicros} target={u.monthlyTargetMicros} />
                 </TableCell>
-                <TableCell className={`${num} max-sm:hidden`}>{n(u.runs)}</TableCell>
-                <TableCell className={`${num} max-sm:hidden`}>{n(u.runsWithoutCost)}</TableCell>
+                <TableCell className={`${num} max-sm:hidden`}>
+                  {n(u.runs)}
+                  <span className="block text-[13px] text-muted-foreground">
+                    {n(u.planningRuns)} {u.planningRuns === 1 ? 'plan' : 'plans'}
+                  </span>
+                </TableCell>
+                <TableCell className={`${num} max-sm:hidden`}>
+                  {n(u.runsWithoutCost + u.planningRunsWithoutCost)}
+                </TableCell>
                 {manage && (
                   <TableCell className="pr-4 text-right">
                     <FormOverlay
@@ -621,7 +644,9 @@ function MonthlySpend({
       )}
       {usage.items.length > 0 && (
         <p className="m-0 border-t px-4 py-2 text-muted-foreground tabular-nums">
-          Total {usd(usage.totals.costMicros)} over {n(usage.totals.runs)} runs
+          Total {usd(usage.totals.totalCostMicros)}: execution {usd(usage.totals.costMicros)} over{' '}
+          {n(usage.totals.runs)} runs, planning {usd(usage.totals.planningCostMicros)} over{' '}
+          {n(usage.totals.planningRuns)} planning runs
         </p>
       )}
     </Section>

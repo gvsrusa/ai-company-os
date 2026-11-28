@@ -502,7 +502,10 @@ export const PullRequestImpactInterface = z
     interfaceId: Uuid,
     interfaceName: z.string(),
     sourcePath: z.string(),
-    /** The published version compared with; null when none is published. */
+    /**
+     * The published version compared with (or, when the spec could not be compared, the latest
+     * published when checked); null when none is published.
+     */
     baselineVersionId: Uuid.nullable(),
     baselineSemanticVersion: z.string().nullable(),
     baselineDigest: z.string().nullable(),
@@ -550,6 +553,8 @@ export const ImpactCheckStaleReason = z.enum([
   'baseline_changed',
   /** Interfaces with a source in this repository were added or removed since. */
   'interfaces_changed',
+  /** A registered consumer of a checked interface was added, retired or changed (ADR-0063). */
+  'consumers_changed',
 ]);
 
 export const PullRequestImpactCheck = z

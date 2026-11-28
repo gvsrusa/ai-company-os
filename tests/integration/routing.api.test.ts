@@ -693,7 +693,8 @@ describe('review outcomes steer observed routing (RUN-009, ADR-0034 amendment)',
   async function review(taskId: string, to: 'accepted' | 'ready') {
     const t = await alice.get(`/v1/tasks/${taskId}`, h).expect(200);
     expect(t.body.task.state).toBe('in_review');
-    await alice
+    // Alice created the task; dave, who may also review here, reviews it (ADR-0061).
+    await dave
       .post(
         `/v1/tasks/${taskId}/transitions`,
         { to, reason: to === 'accepted' ? 'good' : 'needs more work' },

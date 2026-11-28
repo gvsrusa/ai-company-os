@@ -303,7 +303,8 @@ describe('pull request impact checks (ADR-0060)', () => {
       compatibility: 'unknown',
       reason: 'missing',
       candidateDigest: null,
-      baselineVersionId: null,
+      // ADR-0063: the baseline published when checked, so a later publish makes it stale.
+      baselineVersionId: p.ordersV1,
       consumers: [{ consumerApplicationId: p.analyticsApp }],
     });
     // Unparseable content is unknown too.

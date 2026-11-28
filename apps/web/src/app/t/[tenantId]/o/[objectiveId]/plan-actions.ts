@@ -2,7 +2,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
-import { PlanDraft } from '@aicos/contracts';
+import { PlanDraft, PlanDraftLaunchResult } from '@aicos/contracts';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
 
@@ -141,4 +141,82 @@ export async function applyPlanAction(
   revalidatePath(`/t/${tenantId}/p/${r.data.projectId}`);
   const n = r.data.tasks.filter((t) => t.createdTaskId).length;
   return { done: `Created ${n} proposed ${n === 1 ? 'task' : 'tasks'} in ${r.data.projectName}.` };
+}
+
+/**
+ * "Authorize execution" of an applied plan (ADR-0062): for each included task, the employee,
+ * the repository when needed and the version that was reviewed. Tasks that wait for nothing
+ * start now; the others are authorized to start once their dependencies are accepted.
+ */
+export async function launchPlanAction(
+  tenantId: string,
+  objectiveId: string,
+  draftId: string,
+  tasks: { id: string; title: string }[],
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const days = Number(text(fd, 'expiresInDays'));
+  const expiresAt =
+    Number.isFinite(days) && days > 0
+      ? new Date(Date.now() + days * 86_400_000).toISOString()
+      : undefined;
+  const items = tasks
+    .filter((t) => text(fd, `include:${t.id}`) === 'true')
+    .map((t) => {
+      const repositoryId = text(fd, `repo:${t.id}`);
+      return {
+        taskId: t.id,
+        agentId: text(fd, `agent:${t.id}`),
+        expectedVersion: Number(text(fd, `version:${t.id}`)),
+        ...(repositoryId ? { repositoryId } : {}),
+        ...(expiresAt ? { expiresAt } : {}),
+      };
+    });
+  if (items.length === 0)
+    return { error: 'Include at least one task.', values: values(fd), nextKey: randomUUID() };
+  const r = await api(
+    PlanDraftLaunchResult,
+    `/v1/plan-drafts/${encodeURIComponent(draftId)}/launch`,
+    {
+      method: 'POST',
+      body: { items },
+      tenantId,
+      idempotencyKey: text(fd, 'idempotencyKey'),
+      canWriteCookies: true,
+    },
+  );
+  revalidatePath(page(tenantId, objectiveId));
+  if (!r.ok)
+    return r.status === 412
+      ? {
+          error:
+            'A task changed since you opened this. The page now shows the current tasks; review them and authorize again. Nothing was started.',
+          nextKey: randomUUID(),
+        }
+      : { ...fromProblem(r.problem, values(fd)), nextKey: randomUUID() };
+  const title = new Map(tasks.map((t) => [t.id, t.title]));
+  const n = (o: string) => r.data.items.filter((i) => i.outcome === o).length;
+  const parts = [
+    n('started') && `Started ${n('started')} ${n('started') === 1 ? 'task' : 'tasks'}.`,
+    n('authorized') &&
+      `${n('authorized')} ${n('authorized') === 1 ? 'task starts' : 'tasks start'} when the work ${n('authorized') === 1 ? 'it waits' : 'they wait'} for is accepted.`,
+    n('already_launched') &&
+      `${n('already_launched')} ${n('already_launched') === 1 ? 'was' : 'were'} already launched.`,
+  ].filter(Boolean);
+  const refused = r.data.items.filter((i) => i.outcome === 'refused');
+  if (refused.length)
+    return {
+      error: [
+        ...parts,
+        `Not launched: ${refused
+          .map(
+            (i) =>
+              `${title.get(i.taskId) ?? i.taskId} — ${i.reasons.map((x) => x.message).join(' ')}`,
+          )
+          .join('; ')}`,
+      ].join(' '),
+      nextKey: randomUUID(),
+    };
+  return { done: parts.join(' ') || 'Nothing to launch.', nextKey: randomUUID() };
 }

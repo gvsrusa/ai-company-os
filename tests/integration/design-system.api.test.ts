@@ -435,7 +435,8 @@ describe('implemented-UI review (DES-006, DES-008)', () => {
     const t = (await alice.get(`/v1/tasks/${ids.task}`, h).expect(200)).body as {
       task: { version: number };
     };
-    return alice
+    // Dave reviews: alice created the task, and with others here may not accept it (ADR-0061).
+    return dave
       .post(
         `/v1/tasks/${ids.task}/transitions`,
         { to: 'accepted', reason: 'done' },

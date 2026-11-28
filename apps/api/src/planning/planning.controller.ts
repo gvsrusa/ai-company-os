@@ -12,15 +12,18 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import type { Kysely } from 'kysely';
-import { PlanDraftCreate, PlanDraftUpdate } from '@aicos/contracts';
+import { PlanDraftCreate, PlanDraftLaunch, PlanDraftUpdate, type AgentRun } from '@aicos/contracts';
+import type { z } from 'zod';
 import { withTenantTx, type DB as Schema } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
-import { runIdempotent } from '../common/idempotency.js';
+import { priorIdempotent, runIdempotent } from '../common/idempotency.js';
 import { etagFor, expectedVersion, send } from '../common/http.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
+import { RuntimeService } from '../runtime/runtime.service.js';
 import { PlanningService, type Ctx } from './planning.service.js';
+import { PlanLaunchService } from './plan-launch.service.js';
 
 /**
  * Task plan drafts from an objective (ADR-0059). Drafting and applying follow the task-create
@@ -31,6 +34,8 @@ export class PlanningController {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(PlanningService) private readonly planning: PlanningService,
+    @Inject(PlanLaunchService) private readonly launcher: PlanLaunchService,
+    @Inject(RuntimeService) private readonly runtime: RuntimeService,
   ) {}
 
   private ctx(req: AppRequest): Ctx {
@@ -137,6 +142,66 @@ export class PlanningController {
         body: await this.planning.applyDraft(trx, ctx, draftId, expected),
       }),
     );
+    return send(res, result);
+  }
+
+  /** ADR-0062: the created tasks of an applied draft, what each waits for, how it was launched. */
+  @Get('plan-drafts/:draftId/launch')
+  @RequireAction('company.read')
+  launchView(@Req() req: AppRequest, @Param('draftId') id: string) {
+    return this.launcher.view(this.ctx(req).scope, uuidParam('draftId', id));
+  }
+
+  /**
+   * ADR-0062: authorize execution of an applied plan in one pass — start the tasks that wait for
+   * nothing, authorize one run in advance for the others. Starting runs needs `run.start`.
+   * Idempotent: a replay (same Idempotency-Key, or a task already launched from this draft)
+   * creates nothing new. Runs are dispatched after commit, like a start from the task page.
+   */
+  @Post('plan-drafts/:draftId/launch')
+  @HttpCode(200)
+  @RequireAction('run.start')
+  async launch(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('draftId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const draftId = uuidParam('draftId', id);
+    const ctx = this.ctx(req);
+    const input = parse(PlanDraftLaunch, raw);
+    const idem = {
+      userId: ctx.scope.userId,
+      key: req.header('idempotency-key'),
+      method: 'POST',
+      path: req.path,
+      tenantId: ctx.scope.tenantId,
+      body: input,
+    };
+    const prior = await priorIdempotent(this.db, idem);
+    if (prior) return send(res, prior);
+    const ready = await this.launcher.readiness(ctx.scope, draftId, input.items);
+    // Dispatch only runs of a launch that executed AND committed here (not a stored replay).
+    let started: z.infer<typeof AgentRun>[] = [];
+    let ran = false;
+    let committed: z.infer<typeof AgentRun>[] = [];
+    const result = await runIdempotent(
+      this.db,
+      async (fn) => {
+        ran = false;
+        const r = await withTenantTx(this.db, ctx.scope, fn);
+        if (ran) committed = started;
+        return r;
+      },
+      idem,
+      async (trx) => {
+        started = [];
+        const body = await this.launcher.launch(trx, ctx, draftId, input, ready, started);
+        ran = true;
+        return { status: 200, body };
+      },
+    );
+    for (const run of committed) await this.runtime.dispatch(ctx.scope, run);
     return send(res, result);
   }
 }

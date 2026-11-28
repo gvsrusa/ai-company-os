@@ -2,7 +2,7 @@
 
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
-import { ApprovalRequest, Deployment } from '@aicos/contracts';
+import { ApprovalRequest, Deployment, DeploymentVerification } from '@aicos/contracts';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
 
@@ -100,4 +100,88 @@ export async function abandonDeploymentAction(
   revalidatePath(`/t/${tenantId}/a/${applicationId}`);
   if (!r.ok) return fromProblem(r.problem, { reason });
   return { done: 'Abandoned. The environment is free for the next promotion.' };
+}
+
+/**
+ * Links a signal or a remediation change record to this deployment (ADR-0064). The option value
+ * names the kind: `signal:<id>` or `change:<id>`. The API refuses records of another application
+ * or environment (422) and says why.
+ */
+export async function linkToDeploymentAction(
+  tenantId: string,
+  deploymentId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const target = text(fd, 'target');
+  const note = text(fd, 'note').trim();
+  const [kind, id] = target.split(':');
+  if (!id || (kind !== 'signal' && kind !== 'change'))
+    return { error: 'Choose a signal or change record to link.', values: { target, note } };
+  const r = await api(
+    DeploymentVerification,
+    `/v1/deployments/${encodeURIComponent(deploymentId)}/verification-links`,
+    {
+      method: 'POST',
+      body: {
+        ...(kind === 'signal' ? { signalId: id } : { changeRecordId: id }),
+        ...(note ? { note } : {}),
+      },
+      tenantId,
+      canWriteCookies: true,
+    },
+  );
+  revalidatePath(`/t/${tenantId}/d/${deploymentId}`);
+  if (!r.ok) return fromProblem(r.problem, { target, note });
+  return { done: kind === 'signal' ? 'Signal linked.' : 'Change record linked.' };
+}
+
+/** "2026-11-28 14:30" (UTC) or a full ISO timestamp; anything else is sent as typed. */
+function observedAt(raw: string) {
+  const v = raw.trim();
+  const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(:\d{2})?$/.exec(v);
+  return m ? `${m[1]}T${m[2]}${m[3] ?? ':00'}Z` : v;
+}
+
+/** Records a post-release check (or a correction of one) of a deployment that went live. */
+export async function recordCheckAction(
+  tenantId: string,
+  deploymentId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const values = {
+    checked: text(fd, 'checked'),
+    observedAt: text(fd, 'observedAt'),
+    outcome: text(fd, 'outcome'),
+    evidenceUrls: text(fd, 'evidenceUrls'),
+    correctsId: text(fd, 'correctsId'),
+  };
+  const evidenceIds = fd.getAll('evidenceIds').filter((v): v is string => typeof v === 'string');
+  const urls = values.evidenceUrls
+    .split(/\r?\n/)
+    .map((u) => u.trim())
+    .filter(Boolean);
+  const r = await api(
+    DeploymentVerification,
+    `/v1/deployments/${encodeURIComponent(deploymentId)}/checks`,
+    {
+      method: 'POST',
+      body: {
+        checked: values.checked,
+        observedAt: observedAt(values.observedAt),
+        outcome: values.outcome,
+        evidenceIds,
+        evidenceUrls: urls,
+        ...(values.correctsId ? { correctsId: values.correctsId } : {}),
+      },
+      tenantId,
+      canWriteCookies: true,
+    },
+  );
+  revalidatePath(`/t/${tenantId}/d/${deploymentId}`);
+  if (!r.ok) return fromProblem(r.problem, values);
+  return {
+    done: `Recorded. The deployment is ${r.data.summary.status === 'unknown' ? 'not verified' : r.data.summary.status}.`,
+  };
 }

@@ -11,6 +11,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { runImpactCheckAction } from '@/app/pr-impact-actions';
+import { MergeEvidence } from '@/components/contract-evidence';
 import { api } from '@/server/api';
 
 /** Outcome words, and the badge tone that carries them (outcome colour only). */
@@ -34,6 +35,7 @@ const STALE: Record<string, string> = {
   head_changed: 'the pull request head changed',
   baseline_changed: 'a newer contract version was published',
   interfaces_changed: 'interfaces with a source in this repository changed',
+  consumers_changed: 'registered consumers changed',
 };
 
 /**
@@ -203,6 +205,13 @@ export async function PullRequestImpact({
           }
           pending="Reading contracts…"
           secondary
+        />
+      )}
+      {pullRequest.state === 'open' && (
+        <MergeEvidence
+          tenantId={tenantId}
+          path={`/t/${tenantId}/task/${taskId}`}
+          subject={{ kind: 'pull_request', id: pullRequest.id }}
         />
       )}
     </section>

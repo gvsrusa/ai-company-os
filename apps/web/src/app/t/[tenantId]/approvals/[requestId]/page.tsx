@@ -6,6 +6,7 @@ import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
 import { ActionForm } from '@/components/action-form';
 import { personLabel } from '@/components/person';
 import { decideApprovalAction, executeApprovalAction } from '@/app/approval-actions';
+import { MergeEvidence } from '@/components/contract-evidence';
 import { api } from '@/server/api';
 import { canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -269,6 +270,17 @@ export default async function ApprovalRequestPage({
             decide a request you raised, or one raised by an agent run you started, unless the
             company allows a sole approver and nobody else holds the approver role.
           </p>
+          {r.action === 'pull_request.merge' && (
+            <div className="border-t px-4 py-3">
+              <MergeEvidence
+                tenantId={tenantId}
+                path={`/t/${tenantId}/approvals/${r.id}`}
+                subject={{ kind: 'approval', id: r.id }}
+                headingLevel="h3"
+                write={tenant.role !== 'auditor'}
+              />
+            </div>
+          )}
         </Section>
 
         <Section id="decisions-h" title="Decisions" count={r.decisions.length}>

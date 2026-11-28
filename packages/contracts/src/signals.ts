@@ -12,6 +12,7 @@ import {
 } from '@aicos/domain';
 import { DisplayName, Timestamp, Uuid, Version } from './common.js';
 import { SecretRef } from './engineering.js';
+import { Environment } from './catalog.js';
 
 /**
  * Operational signals, remediation change records, service ownership and policy attestations
@@ -92,6 +93,8 @@ export const SignalCreate = z
     /** The sender's id, used to deduplicate (required on webhooks). */
     externalId: ExternalId.optional(),
     applicationId: Uuid.optional(),
+    /** Where the signal was observed; recorded once, never changed (ADR-0064). */
+    environment: Environment.optional(),
     url: HttpUrl.optional(),
   })
   .strict()
@@ -128,6 +131,8 @@ export const Signal = z
     externalId: z.string().nullable(),
     severity: Severity,
     applicationId: Uuid.nullable(),
+    /** Where the signal was observed; null when the reporter did not say. */
+    environment: Environment.nullable(),
     /** Untrusted text from the reporter: shown escaped, never given to an agent as instructions. */
     title: z.string(),
     details: z.string(),

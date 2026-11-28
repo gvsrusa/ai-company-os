@@ -7,6 +7,7 @@ import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/databa
 import { DB } from '../tokens.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { NON_BLOCKING_STATES } from '../runtime/runtime.service.js';
+import { reviewBasis } from '../common/review-authority.js';
 
 type In<T extends z.ZodType> = z.infer<T>;
 type Reason = In<typeof BlockerReason>;
@@ -337,11 +338,18 @@ export class InsightsService {
 
       // ---- pending human reviews: agent work in review, design briefs with concepts to judge
       const taskReviews = await trx
-        .selectFrom('tasks')
-        .select(['id', 'title', 'reviewer_user_id', 'created_by', 'updated_at'])
-        .where('project_id', '=', projectId)
-        .where('state', '=', 'in_review')
-        .orderBy('updated_at')
+        .selectFrom('tasks as t')
+        .select([
+          't.id',
+          't.title',
+          't.reviewer_user_id',
+          't.created_by',
+          't.updated_at',
+          reviewBasis('t', scope.userId).as('basis'),
+        ])
+        .where('t.project_id', '=', projectId)
+        .where('t.state', '=', 'in_review')
+        .orderBy('t.updated_at')
         .execute();
       const briefReviews = await trx
         .selectFrom('design_briefs as b')
@@ -368,6 +376,7 @@ export class InsightsService {
           title: x.title,
           reviewerUserId: x.reviewer_user_id,
           createdBy: x.created_by,
+          canReview: x.basis !== null,
           since: iso(x.updated_at),
         })),
         ...briefReviews.map((x) => ({
@@ -376,6 +385,7 @@ export class InsightsService {
           title: x.title,
           reviewerUserId: null,
           createdBy: x.created_by,
+          canReview: x.created_by !== scope.userId,
           since: iso(new Date(x.since)),
         })),
       ].sort((a, b) => a.since.localeCompare(b.since));
