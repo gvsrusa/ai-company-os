@@ -391,6 +391,7 @@ export default async function Integrations({
                   id="reconcile"
                   action={reconcileAction.bind(null, tenantId, companyId)}
                   submit="Refresh now"
+                  secondary
                   pending="Checking GitHub…"
                   fields={[]}
                 />

@@ -47,10 +47,10 @@ export default async function TenantPage({
   searchParams,
 }: {
   params: Promise<{ tenantId: string }>;
-  searchParams: Promise<{ cursor?: string }>;
+  searchParams: Promise<{ cursor?: string; joined?: string }>;
 }) {
   const { tenantId } = await params;
-  const { cursor } = await searchParams;
+  const { cursor, joined } = await searchParams;
   const t = encodeURIComponent(tenantId);
   const q = new URLSearchParams({ limit: '25' });
   if (cursor) q.set('cursor', cursor);
@@ -106,6 +106,11 @@ export default async function TenantPage({
         }
         actions={manage && !empty && newCompany('New company')}
       />
+      {joined !== undefined && (
+        <p className="notice" role="status">
+          You joined {tenant.name} as {label(tenant.role)}.
+        </p>
+      )}
 
       <Waiting tenantId={tenantId} items={yours} companyName={(id) => names.get(id)} />
 

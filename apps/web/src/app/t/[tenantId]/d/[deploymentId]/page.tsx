@@ -4,6 +4,7 @@ import { label, when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
 import { shortDigest } from '@/components/catalog-bits';
 import { RailPlace } from '@/components/rail';
+import { buttonVariants } from '@/components/ui/button';
 import { sourceText } from '@/components/releases';
 import { api } from '@/server/api';
 import { must } from '@/server/data';
@@ -84,6 +85,17 @@ export default async function DeploymentTracePage({
       <PageHead
         title={title}
         meta={<StatusBadge status={d.status} text={label(d.status.replace('_', ' '))} />}
+        actions={
+          (d.status === 'requested' || d.status === 'in_progress') && (
+            <Link
+              data-slot="button"
+              className={buttonVariants({ variant: 'outline', size: 'lg' })}
+              href={`/t/${tenantId}/a/${d.applicationId}?tab=releases#deployments-h`}
+            >
+              {d.status === 'requested' ? 'Promote or request approval' : 'Report the outcome'}
+            </Link>
+          )
+        }
       />
       {d.statusDetail && <p className="notice">{d.statusDetail}</p>}
 

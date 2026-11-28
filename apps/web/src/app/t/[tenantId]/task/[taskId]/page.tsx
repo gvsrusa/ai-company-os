@@ -396,6 +396,7 @@ export default async function TaskRecord({
                       name: 'reason',
                       label: 'Reason',
                       help: 'Recorded in the task history.',
+                      required: true,
                       maxLength: 2000,
                     },
                   ]}

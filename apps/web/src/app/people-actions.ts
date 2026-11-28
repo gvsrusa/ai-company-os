@@ -49,5 +49,5 @@ export async function joinAction(_p: FormState, fd: FormData): Promise<FormState
   });
   if (!r.ok) return fromProblem(r.problem, { code: text(fd, 'code') });
   revalidatePath('/');
-  redirect(`/t/${r.data.tenantId}`);
+  redirect(`/t/${r.data.tenantId}?joined`);
 }

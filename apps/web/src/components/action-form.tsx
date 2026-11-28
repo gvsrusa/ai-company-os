@@ -35,6 +35,7 @@ export type FieldSpec =
       name: string;
       label: string;
       help?: string;
+      required?: boolean;
       maxLength?: number;
       code?: boolean;
       defaultValue?: string;
@@ -71,6 +72,7 @@ export function ActionForm({
   confirmSubmit,
   confirm,
   destructive,
+  secondary,
   cancelLabel,
 }: {
   id: string;
@@ -83,6 +85,9 @@ export function ActionForm({
   confirmSubmit?: string;
   /** Always ask before submitting: an irreversible action with no server-side question. */
   confirm?: { title: string; description: string; action: ReactNode };
+  /** Style the submit button as a secondary (outline) action, for a form that is not the
+   *  page's main task. */
+  secondary?: boolean;
   /** Style the submit button as destructive. */
   destructive?: boolean;
   /** Inside a dialog or drawer: the Cancel button's label, or false for none. */
@@ -277,6 +282,7 @@ export function ActionForm({
                     label={f.label}
                     help={f.help}
                     maxLength={f.maxLength}
+                    required={f.required}
                     multiline
                     defaultValue={v[f.name] ?? f.defaultValue}
                     error={err}
@@ -410,7 +416,12 @@ export function ActionForm({
           </Button>
         </div>
       ) : (
-        <Submit pending={pending} destructive={destructive} cancelLabel={cancelLabel}>
+        <Submit
+          pending={pending}
+          destructive={destructive}
+          secondary={secondary}
+          cancelLabel={cancelLabel}
+        >
           {submit}
         </Submit>
       )}

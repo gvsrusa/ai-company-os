@@ -136,11 +136,13 @@ export function Submit({
   children,
   pending,
   destructive,
+  secondary,
   cancelLabel = 'Cancel',
 }: {
   children: ReactNode;
   pending: string;
   destructive?: boolean | undefined;
+  secondary?: boolean | undefined;
   /** Inside a dialog or drawer: the Cancel button's label, or false for none. */
   cancelLabel?: string | false | undefined;
 }) {
@@ -150,7 +152,7 @@ export function Submit({
     <Button
       type="submit"
       size="lg"
-      variant={destructive ? 'destructive' : 'default'}
+      variant={destructive ? 'destructive' : secondary ? 'outline' : 'default'}
       className="justify-self-start"
       disabled={isPending}
       aria-disabled={isPending}
