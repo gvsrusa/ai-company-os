@@ -235,7 +235,10 @@ export default async function ProjectRecord({
   };
   const taskRow = (x: (typeof tasks.items)[number]) => (
     <li key={x.id} className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5">
-      <Link className="min-w-40 flex-1 font-semibold" href={`${base}/task/${x.id}`}>
+      <Link
+        className="min-w-40 flex-1 font-medium text-foreground no-underline hover:underline focus-visible:underline"
+        href={`${base}/task/${x.id}`}
+      >
         {x.title}
       </Link>
       <span className="text-muted-foreground">{reasonLine(x.id, x.state, x.updatedAt)}</span>
@@ -389,16 +392,24 @@ export default async function ProjectRecord({
           </Section>
         ) : (
           <div className="grid gap-5">
-            <Section id="tasks-h" title="Active tasks" count={activeTotal}>
-              {(urgent.length > 0 || calm.length > 0) && (
-                <p className="m-0 border-b px-4 py-2 text-muted-foreground">
-                  {urgent.length > 0 && (
-                    <strong className="font-semibold text-destructive">{urgent.join(' · ')}</strong>
-                  )}
-                  {urgent.length > 0 && calm.length > 0 && ' · '}
-                  {calm.join(' · ')}
-                </p>
-              )}
+            <Section
+              id="tasks-h"
+              title="Active tasks"
+              count={activeTotal}
+              action={
+                (urgent.length > 0 || calm.length > 0) && (
+                  <p className="m-0 text-[13px] text-muted-foreground">
+                    {urgent.length > 0 && (
+                      <strong className="font-semibold text-destructive">
+                        {urgent.join(' · ')}
+                      </strong>
+                    )}
+                    {urgent.length > 0 && calm.length > 0 && ' · '}
+                    {calm.join(' · ')}
+                  </p>
+                )
+              }
+            >
               {active.length === 0 ? (
                 <p className="m-0 px-4 py-5 text-muted-foreground">
                   {activeTotal > 0 ? 'No active tasks on this page.' : 'No active tasks.'}

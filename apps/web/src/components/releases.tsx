@@ -101,7 +101,7 @@ export async function Releases({
                 return (
                   <TableRow
                     key={d.id}
-                    className="max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:items-start max-sm:py-2"
+                    className="max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:items-start max-sm:gap-y-2 max-sm:py-3 max-sm:[&>td]:border-0"
                   >
                     <TableCell className="min-w-28 pl-4 font-semibold whitespace-normal max-sm:h-auto">
                       {label(d.environment)}
@@ -133,7 +133,10 @@ export async function Releases({
                     </TableCell>
                     <TableCell className="pr-4 whitespace-normal max-sm:col-span-2 max-sm:h-auto max-sm:pl-4">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Link href={`/t/${tenantId}/d/${d.id}`}>
+                        <Link
+                          className="inline-flex items-center font-normal max-sm:min-h-11"
+                          href={`/t/${tenantId}/d/${d.id}`}
+                        >
                           Trace<span className="sr-only"> of {row}</span>
                         </Link>
                         {d.status === 'requested' && promote && !d.requiresApproval && (

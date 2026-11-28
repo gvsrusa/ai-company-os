@@ -394,7 +394,7 @@ export default async function CompanyRecord({
                 trigger={
                   <>
                     <Plus aria-hidden="true" />
-                    New department
+                    Add<span className="sr-only"> department</span>
                   </>
                 }
                 size="sm"

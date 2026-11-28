@@ -1580,18 +1580,26 @@
   .dept-tree > li {
     border-top: 1px solid var(--line);
     padding: 0.45rem 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 0.5rem;
+  }
+  .dept-tree > li > .dept-tree {
+    grid-column: 1 / -1;
   }
   /* The section header already draws the top rule. */
   :not(li) > .dept-tree > li:first-child {
     border-top: 0;
   }
   .dept-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.25rem 1rem;
+    display: grid;
+    gap: 0.125rem;
     min-height: 1.85rem;
+  }
+  .dept-row .meta {
+    font-size: 0.8125rem;
+    color: var(--slate);
   }
   .dept-edit > summary {
     color: var(--teal);

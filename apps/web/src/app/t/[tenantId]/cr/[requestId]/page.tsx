@@ -416,72 +416,80 @@ export default async function CapabilityRequestPage({
           </div>
         </Section>
 
-        <Section id="blocked-h" title="Blocked work" count={r.blockedTasks.length}>
-          {r.blockedTasks.length === 0 ? (
-            <p className="m-0 px-4 py-5 text-muted-foreground">
-              No tasks are waiting on this request.
-            </p>
-          ) : (
-            <ul className="m-0 list-none divide-y p-0">
-              {r.blockedTasks.map((b) => (
-                <li key={b.id} className="px-4 py-2">
-                  <Link className="font-semibold" href={`/t/${tenantId}/task/${b.id}`}>
-                    {b.title}
-                  </Link>{' '}
-                  — {label(b.state)}
-                </li>
-              ))}
-            </ul>
-          )}
-        </Section>
-
-        <Section
-          id="dup-h"
-          title="Possible duplicates"
-          count={duplicates.length}
-          action={
-            manage &&
-            consolidatable &&
-            duplicates.length > 0 && (
-              <FormOverlay trigger="Consolidate" size="sm" title="Consolidate">
-                <ActionForm
-                  id="consolidate"
-                  action={consolidateCapabilityAction.bind(null, tenantId, r.id, r.version)}
-                  submit="Consolidate"
-                  pending="Consolidating…"
-                  fields={[
-                    {
-                      kind: 'select',
-                      name: 'intoRequestId',
-                      label: 'Serve this request through',
-                      options: duplicates.map((d) => ({ value: d.id, label: d.title })),
-                    },
-                    { kind: 'textarea', name: 'reason', label: 'Reason', maxLength: 2000 },
-                  ]}
-                />
-              </FormOverlay>
-            )
-          }
-        >
-          <p className="m-0 border-b px-4 py-3 text-muted-foreground">
-            Open requests to the same application with a similar title and similar outcomes. A hint
-            for the owning team, never merged automatically.
+        {r.blockedTasks.length === 0 && duplicates.length === 0 ? (
+          <p className="m-0 rounded-lg border px-4 py-3 text-[13px] text-muted-foreground">
+            No tasks are waiting on this request, and there are no similar open requests.
           </p>
-          {duplicates.length === 0 ? (
-            <p className="m-0 px-4 py-5 text-muted-foreground">None found.</p>
-          ) : (
-            <ul className="m-0 list-none divide-y p-0">
-              {duplicates.map((d) => (
-                <li key={d.id} className="px-4 py-2">
-                  <Link className="font-semibold" href={`/t/${tenantId}/cr/${d.id}`}>
-                    {d.title}
-                  </Link>{' '}
-                  — {label(d.state)}
-                </li>
-              ))}
-            </ul>
-          )}
-        </Section>
+        ) : (
+          <>
+            <Section id="blocked-h" title="Blocked work" count={r.blockedTasks.length}>
+              {r.blockedTasks.length === 0 ? (
+                <p className="m-0 px-4 py-5 text-muted-foreground">
+                  No tasks are waiting on this request.
+                </p>
+              ) : (
+                <ul className="m-0 list-none divide-y p-0">
+                  {r.blockedTasks.map((b) => (
+                    <li key={b.id} className="px-4 py-2">
+                      <Link className="font-semibold" href={`/t/${tenantId}/task/${b.id}`}>
+                        {b.title}
+                      </Link>{' '}
+                      — {label(b.state)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Section>
+
+            <Section
+              id="dup-h"
+              title="Possible duplicates"
+              count={duplicates.length}
+              action={
+                manage &&
+                consolidatable &&
+                duplicates.length > 0 && (
+                  <FormOverlay trigger="Consolidate" size="sm" title="Consolidate">
+                    <ActionForm
+                      id="consolidate"
+                      action={consolidateCapabilityAction.bind(null, tenantId, r.id, r.version)}
+                      submit="Consolidate"
+                      pending="Consolidating…"
+                      fields={[
+                        {
+                          kind: 'select',
+                          name: 'intoRequestId',
+                          label: 'Serve this request through',
+                          options: duplicates.map((d) => ({ value: d.id, label: d.title })),
+                        },
+                        { kind: 'textarea', name: 'reason', label: 'Reason', maxLength: 2000 },
+                      ]}
+                    />
+                  </FormOverlay>
+                )
+              }
+            >
+              <p className="m-0 border-b px-4 py-3 text-muted-foreground">
+                Open requests to the same application with a similar title and similar outcomes. A
+                hint for the owning team, never merged automatically.
+              </p>
+              {duplicates.length === 0 ? (
+                <p className="m-0 px-4 py-5 text-muted-foreground">None found.</p>
+              ) : (
+                <ul className="m-0 list-none divide-y p-0">
+                  {duplicates.map((d) => (
+                    <li key={d.id} className="px-4 py-2">
+                      <Link className="font-semibold" href={`/t/${tenantId}/cr/${d.id}`}>
+                        {d.title}
+                      </Link>{' '}
+                      — {label(d.state)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Section>
+          </>
+        )}
 
         <Section id="hist-h" title="History" className="md:col-span-2">
           <ol className="m-0 list-none divide-y p-0">

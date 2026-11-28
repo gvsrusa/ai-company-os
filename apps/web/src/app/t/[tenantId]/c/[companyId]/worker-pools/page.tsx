@@ -102,12 +102,15 @@ export default async function WorkerPools({
 
       <Section id="pools-h" title="Pools">
         {!pools.poolsEnabled && (
-          <p className="m-0 border-b px-4 py-3 text-muted-foreground">
-            Worker pools are off on this server. An operator turns them on by setting{' '}
-            <Mono>WORKER_POOLS_ENABLED=true</Mono> on the API.
-          </p>
+          <div className={`grid gap-1 px-4 py-4 ${pools.items.length ? 'border-b' : ''}`}>
+            <p className="m-0 font-medium">Worker pools are off</p>
+            <p className="m-0 text-muted-foreground">
+              AI employees run on the platform’s own worker. An operator turns private pools on by
+              setting <Mono>WORKER_POOLS_ENABLED=true</Mono> on the API.
+            </p>
+          </div>
         )}
-        {pools.items.length === 0 ? (
+        {pools.items.length === 0 && !pools.poolsEnabled ? null : pools.items.length === 0 ? (
           <Empty>
             <EmptyHeader>
               <EmptyMedia variant="icon">

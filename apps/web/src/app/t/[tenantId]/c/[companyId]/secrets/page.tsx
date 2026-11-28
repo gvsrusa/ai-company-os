@@ -106,12 +106,15 @@ export default async function Secrets({
       {secrets !== null && (
         <Section id="secrets-h" title="Stored secrets">
           {!writable && (
-            <p className="m-0 border-b px-4 py-3 text-muted-foreground">
-              Secret storage is off on this server. An operator turns it on by setting{' '}
-              <Mono>SECRET_STORE_MASTER_KEY_REF</Mono> on the API.
-            </p>
+            <div className={`grid gap-1 px-4 py-4 ${secrets.length ? 'border-b' : ''}`}>
+              <p className="m-0 font-medium">Secret storage is off</p>
+              <p className="m-0 text-muted-foreground">
+                An operator turns it on by setting <Mono>SECRET_STORE_MASTER_KEY_REF</Mono> on the
+                API.
+              </p>
+            </div>
           )}
-          {secrets.length === 0 ? (
+          {secrets.length === 0 && !writable ? null : secrets.length === 0 ? (
             <Empty>
               <EmptyHeader>
                 <EmptyMedia variant="icon">

@@ -171,7 +171,7 @@ export function TabNav({
   return (
     <nav
       aria-label={name}
-      className="mb-5 flex max-w-full gap-x-5 overflow-x-auto border-b [scrollbar-width:none] max-sm:[mask-image:linear-gradient(to_right,black_85%,transparent)] sm:flex-wrap"
+      className="mb-5 flex max-w-full gap-x-5 overflow-x-auto border-b [scrollbar-width:none] sm:flex-wrap"
     >
       {tabs.map((t) => (
         <Link

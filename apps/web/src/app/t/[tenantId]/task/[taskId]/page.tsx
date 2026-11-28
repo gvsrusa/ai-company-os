@@ -323,8 +323,12 @@ export default async function TaskRecord({
               {d.task.state === 'in_review'
                 ? 'This task is waiting for review'
                 : d.task.state === 'failed'
-                  ? 'This task failed'
-                  : `This task is ${label(d.task.state.replace('_', ' ')).toLowerCase()}`}
+                  ? lastRun?.failureReason
+                    ? runFailureText(lastRun.failureReason).replace(/\.$/, '')
+                    : 'The last run failed'
+                  : d.task.state === 'ready' && !live && agents.length === 0
+                    ? 'No active AI employee'
+                    : `This task is ${label(d.task.state.replace('_', ' ')).toLowerCase()}`}
             </h2>
             <p className="m-0 text-muted-foreground">
               {d.task.state === 'in_review'
@@ -334,19 +338,24 @@ export default async function TaskRecord({
                   : d.task.state === 'ready' && live
                     ? 'A run is working on this task now.'
                     : d.task.state === 'ready' && agents.length === 0
-                      ? `No active AI employee in ${company.name}. Add or resume one.`
+                      ? `This task is ready, but nobody in ${company.name} can run it yet.`
                       : d.task.state === 'ready'
                         ? 'Start a run to have an AI employee work on it, or choose what happens next.'
-                        : 'Choose what happens next. The decision and its reason go into the history.'}
+                        : d.task.state === 'failed'
+                          ? null
+                          : 'Choose what happens next. The decision and its reason go into the history.'}
+              {d.task.state === 'failed' && (
+                <>
+                  {lastRun && (
+                    <>
+                      <Link href={`/t/${tenantId}/run/${lastRun.id}`}>Open the run</Link> to see
+                      what happened.{' '}
+                    </>
+                  )}
+                  Retry returns the task to Ready.
+                </>
+              )}
             </p>
-            {d.task.state === 'failed' && lastRun && (
-              <p className="m-0 mt-1 text-muted-foreground">
-                The last run stopped
-                {lastRun.failureReason ? `. ${runFailureText(lastRun.failureReason)}` : '.'}{' '}
-                <Link href={`/t/${tenantId}/run/${lastRun.id}`}>Open the run</Link>. Retry makes the
-                task ready for another run.
-              </p>
-            )}
           </div>
           <div className="flex flex-wrap gap-2">
             {d.task.state === 'ready' &&
