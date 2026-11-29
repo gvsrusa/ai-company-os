@@ -6,11 +6,12 @@ import {
   RUN_KNOWLEDGE_CALLS_MAX,
   RUN_KNOWLEDGE_CHANGES_MAX,
   RUN_KNOWLEDGE_RETRIEVALS_MAX,
+  type KnowledgeAcceptedWork,
   type KnowledgeVersionReceipts,
   type RunKnowledgeChanges,
   type RunKnowledgeReceived,
 } from '@aicos/contracts';
-import { DomainError, type RunState } from '@aicos/domain';
+import { DomainError, type RunState, type TaskState } from '@aicos/domain';
 import {
   withTenantTx,
   type DB as Schema,
@@ -474,6 +475,194 @@ export class KnowledgeReceiptsService {
         })),
         next: rows.length > q.limit && last ? `${last.last_us}.${last.run_id}` : null,
         unrecordedSearches: unrecorded.rows[0]?.n ?? 0,
+      };
+    });
+  }
+
+  /**
+   * ADR-0173: "Accepted work to revisit" on a corrected version: acceptances whose recorded
+   * reviewed run (the exact `reviewed_run_id` on the immutable acceptance receipt) has committed
+   * receipts of this version, recorded before the correction (the successor's write, or the
+   * invalidation). One row per acceptance (its retrievals folded), latest acceptance first. The
+   * lineage visibility rule is applied before the count and the page. Read-only.
+   */
+  async acceptedWork(
+    scope: TenantScope,
+    knowledgeId: string,
+    q: { cursor?: string | undefined; limit: number },
+  ): Promise<In<typeof KnowledgeAcceptedWork>> {
+    const after = itemCursor(q.cursor);
+    return withTenantTx(this.db, scope, async (trx) => {
+      const t = scope.tenantId;
+      // RLS: another tenant's version, or a restricted one for a member, is not found.
+      const item = await trx
+        .selectFrom('knowledge_items')
+        .select(['id', 'status', 'superseded_by', 'invalidated_at', 'invalidation_reason'])
+        .where('tenant_id', '=', t)
+        .where('id', '=', knowledgeId)
+        .executeTakeFirst();
+      if (!item) throw notFound();
+      const empty = { knowledgeId, status: item.status, total: 0, items: [], next: null };
+      if (item.status !== 'superseded' && item.status !== 'invalidated')
+        return { ...empty, correction: null };
+      const iso = (d: Date) => new Date(d).toISOString();
+      let correction: In<typeof KnowledgeAcceptedWork>['correction'];
+      let correctedAt: Date | null;
+      if (item.status === 'superseded') {
+        // A successor (and the lineage head) the reader cannot read hides everything below.
+        const { rows: lineage } = await sql<{
+          id: string;
+          title: string;
+          status: KnowledgeStatus;
+          created_at: Date;
+          depth: number;
+        }>`
+          WITH RECURSIVE walk AS (
+            SELECT k.superseded_by AS cur_id, 1 AS depth
+              FROM knowledge_items k
+             WHERE k.tenant_id = ${t}::uuid AND k.id = ${knowledgeId}::uuid
+            UNION ALL
+            SELECT k.superseded_by, w.depth + 1
+              FROM walk w
+              JOIN knowledge_items k ON k.tenant_id = ${t}::uuid AND k.id = w.cur_id
+             WHERE k.superseded_by IS NOT NULL AND w.depth < 10000
+          )
+          SELECT k.id, k.title, k.status, k.created_at, w.depth
+            FROM walk w
+            LEFT JOIN knowledge_items k ON k.tenant_id = ${t}::uuid AND k.id = w.cur_id
+           ORDER BY w.depth`.execute(trx);
+        const successor = lineage[0];
+        const head = lineage.at(-1);
+        // Every step readable, the last one the head (no further successor).
+        if (
+          !successor ||
+          !head ||
+          lineage.some((l) => l.id === null) ||
+          head.status === 'superseded'
+        )
+          return { ...empty, correction: null };
+        const ref = (r: {
+          id: string;
+          title: string;
+          status: KnowledgeStatus;
+          created_at: Date;
+        }) => ({
+          id: r.id,
+          title: r.title,
+          status: r.status,
+          createdAt: iso(r.created_at),
+        });
+        correctedAt = successor.created_at;
+        correction = {
+          kind: 'superseded',
+          at: iso(successor.created_at),
+          successor: ref(successor),
+          current: ref(head),
+        };
+      } else {
+        correctedAt = item.invalidated_at;
+        correction = {
+          kind: 'invalidated',
+          at: item.invalidated_at ? iso(item.invalidated_at) : null,
+          reason: item.invalidation_reason,
+        };
+      }
+      // Without a correction time nothing can be shown to postdate an acceptance.
+      if (correctedAt === null) return { ...empty, correction };
+      const groups = sql`WITH RECURSIVE ${visibleLineage(t, sql`${knowledgeId}::uuid`)},
+        g AS (
+          SELECT a.transition_id, a.task_id, a.reviewed_run_id AS run_id,
+                 a.created_at AS accepted_at, a.task_version, a.task_title,
+                 (extract(epoch FROM a.created_at) * 1000000)::bigint AS acc_us,
+                 count(*)::int AS n, min(r.received_at) AS first_at, max(r.received_at) AS last_at,
+                 (array_agg(r.event_seq ORDER BY r.received_at DESC, r.event_seq DESC))[1] AS last_seq
+            FROM knowledge_receipts r
+            JOIN visible v ON v.start_id = r.knowledge_item_id
+            JOIN agent_runs ar ON ar.tenant_id = r.tenant_id AND ar.id = r.run_id
+            JOIN task_acceptance_receipts a
+              ON a.tenant_id = r.tenant_id AND a.task_id = ar.task_id
+             AND a.reviewed_run_id = r.run_id
+           WHERE r.tenant_id = ${t}::uuid AND r.knowledge_item_id = ${knowledgeId}::uuid
+             AND a.created_at < ${correctedAt}::timestamptz
+           GROUP BY a.transition_id, a.task_id, a.reviewed_run_id, a.created_at, a.task_version,
+                    a.task_title
+        )`;
+      const total = await sql<{ n: number }>`${groups} SELECT count(*)::int AS n FROM g`.execute(
+        trx,
+      );
+      const { rows } = await sql<{
+        transition_id: string;
+        task_id: string;
+        run_id: string;
+        accepted_at: Date;
+        task_version: number;
+        task_title: string;
+        acc_us: string;
+        n: number;
+        first_at: Date;
+        last_at: Date;
+        last_seq: number;
+        title: string;
+        task_state: TaskState;
+        run_state: RunState;
+        agent_name: string;
+        position: number;
+        page_after: number | null;
+      }>`
+        ${groups}
+        SELECT g.*, ta.title, ta.state AS task_state, ar.state AS run_state, ag.name AS agent_name,
+               pos.position, pa.seq AS page_after
+          FROM g
+          JOIN agent_runs ar ON ar.tenant_id = ${t}::uuid AND ar.id = g.run_id
+          JOIN tasks ta ON ta.tenant_id = ar.tenant_id AND ta.id = g.task_id
+          JOIN agents ag ON ag.tenant_id = ar.tenant_id AND ag.id = ar.agent_id
+          CROSS JOIN LATERAL (
+            SELECT count(*)::int AS position FROM run_events e
+             WHERE e.tenant_id = ${t}::uuid AND e.run_id = g.run_id AND e.seq <= g.last_seq) pos
+          LEFT JOIN LATERAL (
+            SELECT e.seq FROM run_events e
+             WHERE e.tenant_id = ${t}::uuid AND e.run_id = g.run_id
+             ORDER BY e.seq
+             OFFSET greatest(((pos.position - 1) / ${RUN_EVENT_PAGE_MAX}) * ${RUN_EVENT_PAGE_MAX} - 1, 0)
+             LIMIT 1) pa ON true
+         WHERE ${
+           after
+             ? sql`(g.acc_us < ${after.us}::bigint
+                    OR (g.acc_us = ${after.us}::bigint AND g.transition_id < ${after.runId}::uuid))`
+             : sql`true`
+         }
+         ORDER BY g.acc_us DESC, g.transition_id DESC
+         LIMIT ${q.limit + 1}`.execute(trx);
+      const items = rows.slice(0, q.limit);
+      const last = items.at(-1);
+      return {
+        knowledgeId,
+        status: item.status,
+        correction,
+        total: total.rows[0]?.n ?? 0,
+        items: items.map((r) => ({
+          relationship: 'received_by_reviewed_run' as const,
+          acceptance: {
+            transitionId: r.transition_id,
+            acceptedAt: iso(r.accepted_at),
+            taskVersion: r.task_version,
+            taskTitle: r.task_title,
+          },
+          task: { id: r.task_id, title: r.title, state: r.task_state },
+          run: { id: r.run_id, agentName: r.agent_name, state: r.run_state },
+          receipts: r.n,
+          firstReceivedAt: iso(r.first_at),
+          lastReceivedAt: iso(r.last_at),
+          lastRetrieval: {
+            eventSeq: r.last_seq,
+            place: {
+              seq: r.last_seq,
+              position: r.position,
+              pageAfter: r.position <= RUN_EVENT_PAGE_MAX ? -1 : (r.page_after ?? -1),
+            },
+          },
+        })),
+        next: rows.length > q.limit && last ? `${last.acc_us}.${last.transition_id}` : null,
       };
     });
   }

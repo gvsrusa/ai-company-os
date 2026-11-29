@@ -449,6 +449,18 @@ export interface TaskReviewQuestionsTable {
   ended_at: ColumnType<Date | null, never, never>;
   ended_by: ColumnType<string | null, never, never>;
   created_at: CreatedAt;
+  /** ADR-0172 (0155): the stranded question this one was asked again in place of. */
+  replaces_question_id: ColumnType<string | null, string | null | undefined, never>;
+}
+
+/** ADR-0172 (0155): a reviewer marked an answer to their question seen (immutable, own rows). */
+export interface TaskReviewAnswerReadsTable {
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  question_id: string;
+  user_id: string;
+  seen_at: ColumnType<Date, never, never>;
 }
 
 /** Evidence a rework transition cites (0044): a snapshot of the immutable evidence row. */
@@ -545,10 +557,16 @@ export interface TaskRunIntentsTable {
   cancelled_at: Date | null;
   cancelled_by: string | null;
   failed_at: Date | null;
-  failure_code: 'expired' | 'task_changed' | 'author_not_allowed' | 'not_ready' | null;
+  failure_code:
+    'expired' | 'task_changed' | 'author_not_allowed' | 'not_ready' | 'source_unavailable' | null;
   failure_reason: string | null;
   /** 0115: one repair of a failing final test for the run it starts (ADR-0128). */
   test_repair: ColumnType<boolean, boolean | undefined, never>;
+  /** 0153 (ADR-0170): the earlier attempt whose files the run starts from (all four or none). */
+  start_from_run_id: ColumnType<string | null, string | null | undefined, never>;
+  start_from_terminal_seq: ColumnType<number | null, number | null | undefined, never>;
+  start_from_manifest_digest: ColumnType<string | null, string | null | undefined, never>;
+  start_from_base_sha: ColumnType<string | null, string | null | undefined, never>;
 }
 
 export interface RunUsage {
@@ -624,6 +642,8 @@ export interface AgentRunsTable {
   brief_snapshot: ColumnType<RunBriefSnapshot | null, string | null | undefined, never>;
   /** 0109: one repair attempt for a failing final test (ADR-0122); pinned at queue time. */
   test_repair: ColumnType<boolean, boolean | undefined, never>;
+  /** 0152: publish only if the final tests pass (ADR-0169); pinned at queue time. */
+  publish_only_if_green: ColumnType<boolean, boolean | undefined, never>;
   /** 0115: the passing baseline check the run started from (ADR-0128); pinned at queue time. */
   baseline_check_id: ColumnType<string | null, string | null | undefined, never>;
   /** 0115: the commit that check tested; filled by the database from the check. */
@@ -689,6 +709,8 @@ export const RUN_EVENT_TYPES = [
   'TEST_REPAIR_REQUESTED',
   /** 0109 (ADR-0122): a retried publication found code other than the tested tree. */
   'PUBLICATION_CONFLICT',
+  /** 0152 (ADR-0169): the final tests did not pass; nothing was written to the repository. */
+  'PUBLICATION_WITHHELD',
 ] as const;
 export type RunEventType = (typeof RUN_EVENT_TYPES)[number];
 
@@ -870,6 +892,26 @@ export interface PoolJobStopReportsTable {
   worker_version: ColumnType<string | null, never, never>;
   lease_held_at_receipt: ColumnType<boolean, never, never>;
   received_at: ColumnType<Date, never, never>;
+}
+
+/** 0153 (ADR-0170): a verified publication check attached to the run's task (append-only). */
+export interface TaskPublicationEvidenceTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  run_id: string;
+  authorization_kind: ColumnType<'publication', never, never>;
+  authorization_seq: number;
+  selected_check_id: string;
+  observation_check_id: string;
+  evidence_id: string;
+  repository_id: string;
+  pull_request_number: number;
+  pull_request_url: string;
+  head_sha: string;
+  attached_by: string;
+  attached_at: ColumnType<Date, never, never>;
 }
 
 /** 0150 (ADR-0167): a dated, read-only observation of a run's branch and pull request (append-only). */
@@ -1770,6 +1812,7 @@ export interface DB {
   task_transitions: TaskTransitionsTable;
   /** ADR-0163, migration 0146: a reviewer's question to a teammate about one cited record. */
   task_review_questions: TaskReviewQuestionsTable;
+  task_review_answer_reads: TaskReviewAnswerReadsTable;
   task_acceptance_receipts: TaskAcceptanceReceiptsTable;
   task_acceptance_criterion_assessments: TaskAcceptanceCriterionAssessmentsTable;
   task_acceptance_criterion_evidence: TaskAcceptanceCriterionEvidenceTable;
@@ -1822,6 +1865,7 @@ export interface DB {
   pool_job_attempts: PoolJobAttemptsTable;
   pool_job_stop_reports: PoolJobStopReportsTable;
   run_publication_checks: RunPublicationChecksTable;
+  task_publication_evidence: TaskPublicationEvidenceTable;
   worker_pool_versions: WorkerPoolVersionsTable;
   event_subscriptions: EventSubscriptionsTable;
   tenant_secrets: TenantSecretsTable;

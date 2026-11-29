@@ -28,7 +28,7 @@ type Attempt = z.infer<typeof FileStartAttempt>;
  * again from its records (the start is disabled meanwhile, so nothing else is submitted);
  * `refused`: it cannot be used now (the reason is shown; nothing else is substituted).
  */
-type Choice =
+export type Choice =
   | { state: 'none' }
   | { state: 'checking'; runId: string }
   | { state: 'chosen'; from: StartFrom }
@@ -214,6 +214,27 @@ export function StartRunForm({
             </span>
           </div>
         )}
+      {check.state === 'done' &&
+        expectedRepositoryId &&
+        check.preview.effectiveTools.includes('workspace_write') && (
+          <div className="field check">
+            <label>
+              <input
+                type="checkbox"
+                name="publishOnlyIfGreen"
+                value="true"
+                defaultChecked={state.values?.publishOnlyIfGreen === 'true'}
+                aria-describedby="run-publishOnlyIfGreen-help"
+              />{' '}
+              Publish only if final tests pass
+            </label>
+            <span className="help" id="run-publishOnlyIfGreen-help">
+              If the final tests of the run’s last files fail, time out, find no tests or cannot be
+              read, nothing is pushed: no branch and no pull request. The run ends with the report,
+              and a new run can start from its files. The choice is fixed once the run starts.
+            </span>
+          </div>
+        )}
       <Actions
         close={close}
         disabled={
@@ -352,7 +373,7 @@ const PATHS_SHOWN = 12;
  * ADR-0161: what the fresh run inherits: the attempt, its recorded base commit, its final
  * changed paths and its last test result. The run starts at that commit with these files.
  */
-function SourceSummary({ from }: { from: StartFrom }) {
+export function SourceSummary({ from }: { from: StartFrom }) {
   const s = from.source;
   const t = s.lastTest;
   const shown = s.files.slice(0, PATHS_SHOWN);
@@ -434,16 +455,21 @@ const shortSha = (v: string | null) => (v ? v.slice(0, 12) : null);
  * cannot be used. Picking one resolves it again from its records; only that answer is ever
  * submitted, and a refusal is shown instead of falling back to any other attempt.
  */
-function AttemptChooser({
+export function AttemptChooser({
   tenantId,
   taskId,
   choice,
   onChoice,
+  heading = 'Start from an attempt’s files',
+  clean = 'The run starts clean from the default branch.',
 }: {
   tenantId: string;
   taskId: string;
   choice: Choice;
   onChoice: (c: Choice) => void;
+  /** ADR-0170: the authorization form names its own choice. */
+  heading?: string;
+  clean?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Attempt[]>([]);
@@ -509,7 +535,7 @@ function AttemptChooser({
     <section aria-labelledby="attempts-h" className="grid gap-2 border-y py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 id="attempts-h" className="m-0 text-sm font-semibold">
-          Start from an attempt’s files
+          {heading}
         </h3>
         <div className="flex flex-wrap gap-2">
           {choice.state !== 'none' && (
@@ -530,9 +556,7 @@ function AttemptChooser({
         </div>
       </div>
       <div aria-live="polite" className="grid gap-1">
-        {choice.state === 'none' && !open && (
-          <p className="m-0 text-muted-foreground">The run starts clean from the default branch.</p>
-        )}
+        {choice.state === 'none' && !open && <p className="m-0 text-muted-foreground">{clean}</p>}
         {choice.state === 'checking' && (
           <p className="m-0 text-muted-foreground">Checking that attempt’s recorded files…</p>
         )}

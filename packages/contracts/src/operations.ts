@@ -579,6 +579,38 @@ export const WorkQueueItem = z
       })
       .strict()
       .optional(),
+    /**
+     * ADR-0172: on a `task_review` item for its named reviewer, the review questions of that very
+     * review that need them, grouped on the one review row. `answers`: answered questions the
+     * reviewer asked and has not marked seen ("Answer ready"; the answer text stays on the task
+     * page). `needsAnotherTeammate`: open questions whose teammate can no longer answer them.
+     * Derived on every read from the questions, the task's current review and the caller's
+     * current authority; absent when both are empty.
+     */
+    reviewQuestions: z
+      .object({
+        answers: z.array(
+          z
+            .object({
+              questionId: Uuid,
+              assigneeUserId: Uuid,
+              cited: z.enum(['run', 'evidence']),
+              answeredAt: Timestamp,
+            })
+            .strict(),
+        ),
+        needsAnotherTeammate: z.array(
+          z
+            .object({
+              questionId: Uuid,
+              assigneeUserId: Uuid,
+              reason: z.enum(['not_a_member', 'suspended', 'invited', 'role_cannot_answer']),
+            })
+            .strict(),
+        ),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
   .meta({ id: 'WorkQueueItem' });

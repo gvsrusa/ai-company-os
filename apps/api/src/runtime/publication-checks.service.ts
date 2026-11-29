@@ -2,12 +2,20 @@ import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
-import type { RunPublicationCheck, RunPublicationChecks } from '@aicos/contracts';
+import type {
+  PublicationEvidenceAttach,
+  RunPublicationCheck,
+  RunPublicationChecks,
+  TaskPublicationEvidence,
+} from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
 import {
+  isCheckViolation,
+  isUniqueViolation,
   withTenantTx,
   type DB as Schema,
   type RunPublicationChecksTable,
+  type TaskPublicationEvidenceTable,
   type TenantScope,
 } from '@aicos/database';
 import {
@@ -18,11 +26,21 @@ import {
 } from '@aicos/integrations';
 import { DB } from '../tokens.js';
 import { EngineeringService } from '../engineering/engineering.service.js';
+import { recordChange } from '../audit/record.js';
 
 type In<T extends z.ZodType> = z.infer<T>;
 type Trx = Transaction<Schema>;
 type Refusal = NonNullable<In<typeof RunPublicationChecks>['refusal']>;
 type Check = In<typeof RunPublicationCheck>;
+type Attached = In<typeof TaskPublicationEvidence>;
+type AttachedRow = Selectable<TaskPublicationEvidenceTable> & {
+  owner_name: string;
+  repo_name: string;
+  branch: string;
+  expected: unknown;
+  observed: unknown;
+  observed_at: Date;
+};
 
 /** Most observations kept per run (each check is a person's deliberate read). */
 export const PUBLICATION_CHECKS_PER_RUN_MAX = 100;
@@ -38,6 +56,35 @@ const REFUSAL: Record<Refusal['code'], string> = {
     'A recorded file of this run is missing or does not hold its digest, so the expected code is unknown.',
   no_connection: 'The task has no GitHub repository with an active connection to read.',
 };
+
+/** ADR-0170: why a verified pull request was not attached (nothing was recorded). */
+const unattachable = (reason: string, detail: string) =>
+  new DomainError('publication_evidence_unavailable', `${detail} Nothing was attached.`, {
+    reason,
+  });
+
+function toAttached(r: AttachedRow): Attached {
+  const expected = r.expected as Check['expected'];
+  const observed = r.observed as Check['observed'];
+  return {
+    id: r.id,
+    evidenceId: r.evidence_id,
+    taskId: r.task_id,
+    runId: r.run_id,
+    attemptSeq: r.authorization_seq,
+    repository: `${r.owner_name}/${r.repo_name}`,
+    pullRequest: { number: r.pull_request_number, url: r.pull_request_url },
+    headSha: r.head_sha,
+    baseSha: expected.baseSha,
+    treeSha: observed.treeSha,
+    branch: r.branch,
+    selectedCheckId: r.selected_check_id,
+    observationCheckId: r.observation_check_id,
+    observedAt: iso(r.observed_at),
+    attachedBy: r.attached_by,
+    attachedAt: iso(r.attached_at),
+  };
+}
 
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 const iso = (d: Date | string) => new Date(d).toISOString();
@@ -273,8 +320,305 @@ export class PublicationChecksService {
         attempt: attempt ? { seq: attempt.seq, authorizedAt: iso(attempt.authorizedAt) } : null,
         checks: rows.map(toCheck),
         checkCount: Number(count?.n ?? 0),
+        attachments: (
+          await this.attachments(trx, scope.tenantId)
+            .where('e.run_id', '=', runId)
+            .orderBy('e.attached_at', 'desc')
+            .orderBy('e.id', 'desc')
+            .limit(LISTED)
+            .execute()
+        ).map(toAttached),
       };
     });
+  }
+
+  /** Attachments with the repository and the fresh observation they were made from. */
+  private attachments(trx: Trx, tenantId: string) {
+    return trx
+      .selectFrom('task_publication_evidence as e')
+      .innerJoin('repositories as r', (j) =>
+        j.onRef('r.tenant_id', '=', 'e.tenant_id').onRef('r.id', '=', 'e.repository_id'),
+      )
+      .innerJoin('run_publication_checks as o', (j) =>
+        j.onRef('o.tenant_id', '=', 'e.tenant_id').onRef('o.id', '=', 'e.observation_check_id'),
+      )
+      .selectAll('e')
+      .select([
+        'r.owner_name',
+        'r.repo_name',
+        'o.branch',
+        'o.expected',
+        'o.observed',
+        'o.checked_at as observed_at',
+      ])
+      .where('e.tenant_id', '=', tenantId);
+  }
+
+  /**
+   * ADR-0170: "Attach verified PR to task". The selected check must be a verified observation of
+   * the run's latest publication attempt at the pull request and head the person saw. GitHub is
+   * compared again (outside any transaction) against the same run, attempt, base, branch, tree
+   * and pull request head; only an identical verified answer is recorded, as one fresh dated
+   * observation, one task evidence record and the link between them, after the local target is
+   * re-checked under the task lock. A repeated or concurrent attachment returns the one record
+   * (`created: false`). Nothing here records a pull request, emits a run event or changes the
+   * run's outcome, tests, acceptance or merge authority.
+   */
+  async attach(
+    ctx: { scope: TenantScope; correlationId: string },
+    runId: string,
+    checkId: string,
+    input: In<typeof PublicationEvidenceAttach>,
+  ): Promise<{ created: boolean; attached: Attached }> {
+    const { scope } = ctx;
+    const existing = (trx: Trx, sel: Selectable<RunPublicationChecksTable>) =>
+      this.attachments(trx, scope.tenantId)
+        .where('e.run_id', '=', runId)
+        .where('e.authorization_seq', '=', sel.authorization_seq)
+        .where('e.pull_request_number', '=', input.pullRequestNumber)
+        .where('e.head_sha', '=', input.headSha)
+        .executeTakeFirst();
+    // 1. The selected observation and the run's target now.
+    const first = await withTenantTx(this.db, scope, async (trx) => {
+      const sel = await this.selected(trx, scope.tenantId, runId, checkId, input);
+      const done = await existing(trx, sel);
+      if (done) return { kind: 'done' as const, done };
+      const t = await this.target(trx, scope.tenantId, runId);
+      const target = this.sameTarget(t, sel);
+      const client = await this.eng.repositoryClient(trx, scope.tenantId, target.repo);
+      return { kind: 'compare' as const, sel, target, ...client };
+    });
+    if (first.kind === 'done') return { created: false, attached: toAttached(first.done) };
+    const { sel, target, service, secret } = first;
+    if (!isPublicationReader(service)) throw unattachable('no_connection', REFUSAL.no_connection);
+
+    // 2. The provider, compared again (reads only, no transaction held).
+    const { rows: clock } = await sql<{ now: Date }>`SELECT clock_timestamp() AS now`.execute(
+      this.db,
+    );
+    const startedAt = new Date(clock[0]?.now ?? Date.now());
+    const seen = await inspectPublication(service, target.repo.owner_name, target.repo.repo_name, {
+      branch: target.branch,
+      baseSha: target.baseSha,
+      baseBranch: target.baseBranch,
+      changes: target.files,
+    });
+    const was = toCheck(sel);
+    const pr = seen.observed.pullRequest;
+    if (seen.outcome !== 'verified' || !pr)
+      throw unattachable(
+        seen.outcome,
+        `GitHub no longer shows the verified pull request (${seen.outcome.replace(/_/g, ' ')}${
+          seen.detail ? `: ${redact(seen.detail, secret ? [secret] : []).slice(0, 200)}` : ''
+        }).`,
+      );
+    if (
+      pr.number !== input.pullRequestNumber ||
+      pr.headSha !== input.headSha ||
+      pr.url !== was.pullRequest?.url ||
+      pr.baseBranch !== was.expected.baseBranch ||
+      seen.expected.baseSha !== was.expected.baseSha ||
+      seen.expected.treeSha !== was.expected.treeSha ||
+      seen.observed.treeSha !== was.observed.treeSha
+    )
+      throw unattachable(
+        'pull_request_changed',
+        'GitHub now shows another pull request, head, base or tree than the check you selected. Check again.',
+      );
+
+    // 3. Under the task lock: the same local target, then one observation, evidence and link.
+    try {
+      return await withTenantTx(this.db, scope, async (trx) => {
+        const run = await trx
+          .selectFrom('agent_runs')
+          .select(['task_id'])
+          .where('tenant_id', '=', scope.tenantId)
+          .where('id', '=', runId)
+          .executeTakeFirst();
+        if (!run) throw notFound();
+        await trx
+          .selectFrom('tasks')
+          .select('id')
+          .where('tenant_id', '=', scope.tenantId)
+          .where('id', '=', run.task_id)
+          .forUpdate()
+          .executeTakeFirst();
+        const again = await existing(trx, sel);
+        if (again) return { created: false, attached: toAttached(again) };
+        const now = this.sameTarget(await this.target(trx, scope.tenantId, runId), sel);
+        if (now.repo.id !== target.repo.id || now.repo.connection_id !== target.repo.connection_id)
+          throw unattachable(
+            'target_changed',
+            'The task’s repository or its connection changed during the comparison.',
+          );
+        const obs = await trx
+          .insertInto('run_publication_checks')
+          .values({
+            tenant_id: scope.tenantId,
+            company_id: target.companyId,
+            run_id: runId,
+            authorization_seq: sel.authorization_seq,
+            repository_id: target.repo.id,
+            branch: target.branch,
+            outcome: 'verified',
+            expected: JSON.stringify(seen.expected),
+            observed: JSON.stringify(seen.observed),
+            comparison: JSON.stringify(seen.comparison),
+            detail: null,
+            pull_request_number: pr.number,
+            pull_request_url: pr.url.slice(0, 300),
+            checked_by: scope.userId,
+            started_at: startedAt,
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow();
+        const repository = `${target.repo.owner_name}/${target.repo.repo_name}`;
+        const ev = await trx
+          .insertInto('evidence_records')
+          .values({
+            tenant_id: scope.tenantId,
+            company_id: target.companyId,
+            subject_type: 'task',
+            subject_id: run.task_id,
+            evidence_type: 'publication_observation',
+            origin: 'github',
+            artifact_uri: pr.url.slice(0, 300),
+            // What was observed at a time; not a recorded publication (ADR-0170).
+            summary: JSON.stringify({
+              observation: 'verified_pull_request',
+              repository,
+              pullRequest: { number: pr.number, url: pr.url.slice(0, 300) },
+              headSha: pr.headSha,
+              baseSha: seen.expected.baseSha,
+              treeSha: seen.observed.treeSha,
+              branch: target.branch,
+              baseBranch: target.baseBranch,
+              runId,
+              attemptSeq: sel.authorization_seq,
+              selectedCheckId: sel.id,
+              observationCheckId: obs.id,
+            }),
+            verifier_id: scope.userId,
+            observed_at: obs.checked_at,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        const link = await trx
+          .insertInto('task_publication_evidence')
+          .values({
+            tenant_id: scope.tenantId,
+            company_id: target.companyId,
+            task_id: run.task_id,
+            run_id: runId,
+            authorization_seq: sel.authorization_seq,
+            selected_check_id: sel.id,
+            observation_check_id: obs.id,
+            evidence_id: ev.id,
+            repository_id: target.repo.id,
+            pull_request_number: pr.number,
+            pull_request_url: pr.url.slice(0, 300),
+            head_sha: pr.headSha,
+            attached_by: scope.userId,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        await recordChange(trx, {
+          tenantId: scope.tenantId,
+          actorId: scope.userId,
+          correlationId: ctx.correlationId,
+          action: 'task.publication_evidence.attached',
+          resourceType: 'task',
+          resourceId: run.task_id,
+          metadata: {
+            runId,
+            attemptSeq: sel.authorization_seq,
+            evidenceId: ev.id,
+            selectedCheckId: sel.id,
+            observationCheckId: obs.id,
+            repository,
+            pullRequestNumber: pr.number,
+            headSha: pr.headSha,
+          },
+          event: {
+            type: 'TaskPublicationEvidenceAttached',
+            version: 1,
+            payload: { taskId: run.task_id, runId, evidenceId: ev.id },
+          },
+        });
+        const row = await this.attachments(trx, scope.tenantId)
+          .where('e.id', '=', link.id)
+          .executeTakeFirstOrThrow();
+        return { created: true, attached: toAttached(row) };
+      });
+    } catch (e) {
+      // A concurrent attachment of the same observation committed first: return it.
+      if (isUniqueViolation(e)) {
+        const row = await withTenantTx(this.db, scope, (trx) => existing(trx, sel));
+        if (row) return { created: false, attached: toAttached(row) };
+      }
+      // The database re-checks every link and a pull request the run recorded meanwhile.
+      if (isCheckViolation(e))
+        throw unattachable(
+          'pull_request_recorded',
+          'The run recorded its pull request, or the checks changed, while GitHub was compared.',
+        );
+      throw e;
+    }
+  }
+
+  /** The verified check the person selected, as they saw it (412 when it is not that one). */
+  private async selected(
+    trx: Trx,
+    tenantId: string,
+    runId: string,
+    checkId: string,
+    input: In<typeof PublicationEvidenceAttach>,
+  ) {
+    const sel = await trx
+      .selectFrom('run_publication_checks')
+      .selectAll()
+      .where('tenant_id', '=', tenantId)
+      .where('run_id', '=', runId)
+      .where('id', '=', checkId)
+      .executeTakeFirst();
+    if (!sel) throw notFound();
+    const c = toCheck(sel);
+    if (c.outcome !== 'verified' || !c.pullRequest || !c.observed.pullRequest)
+      throw unattachable('not_verified', 'Only a verified check can be attached to the task.');
+    if (
+      c.pullRequest.number !== input.pullRequestNumber ||
+      c.observed.pullRequest.headSha !== input.headSha
+    )
+      throw new DomainError(
+        'precondition_failed',
+        'That check is not at the pull request and head shown. Reload the run; nothing was attached.',
+      );
+    return sel;
+  }
+
+  /** The run's target, held to the attempt, branch and base the selected check compared. */
+  private sameTarget(
+    t: Awaited<ReturnType<PublicationChecksService['target']>>,
+    sel: Selectable<RunPublicationChecksTable>,
+  ): Target {
+    if (!t.target)
+      throw unattachable(
+        t.refusal ?? 'nothing_to_compare',
+        REFUSAL[t.refusal ?? 'nothing_to_compare'],
+      );
+    const expected = sel.expected as Check['expected'];
+    if (
+      t.target.attempt.seq !== sel.authorization_seq ||
+      t.target.branch !== sel.branch ||
+      t.target.baseSha !== expected.baseSha ||
+      t.target.baseBranch !== expected.baseBranch ||
+      t.target.repo.id !== sel.repository_id
+    )
+      throw unattachable(
+        'target_changed',
+        'The run’s publication attempt, branch, base or repository is not the one this check compared.',
+      );
+    return t.target;
   }
 
   async check(scope: TenantScope, runId: string): Promise<Check> {

@@ -28,6 +28,7 @@ import {
   type ToolCall,
   type ToolRefusal,
   type ToolSpec,
+  type WorkspaceRead,
   POOL_MODEL_MAX_MESSAGES,
   HOSTED_MODEL_INPUT_MAX_BYTES,
   type WorkEnvelope,
@@ -91,6 +92,7 @@ import {
   recordedWrites,
   repairRequested,
   repairSummary,
+  withheldAt,
   runContinuation,
   runTestProfile,
   storeArtifact,
@@ -118,6 +120,7 @@ import {
   PoolWorkspaceToolResult,
   repairableFailure,
   repairMessage,
+  withheldReason,
   testLog,
   testReport,
   unsupportedLog,
@@ -138,6 +141,7 @@ import {
   windowEvent,
   windowProblem,
 } from './read-window.js';
+import { readIdentity } from './read-identity.js';
 import { MAX_FILE_BYTES, WorkspacePathError } from './workspace.js';
 import { applyEdit, editRequest, fileRevision } from './workspace-edit.js';
 import {
@@ -234,6 +238,8 @@ interface Decided {
 export type PublishOutcome =
   | { url: string; number: number; testsPassed: boolean | null }
   | { repair: { message: string } }
+  /** ADR-0169: the final tests did not pass; nothing was written to the repository. */
+  | { withheld: { reason: string } }
   | null;
 
 export const PUBLICATION_CONFLICT = 'PublicationConflict';
@@ -531,7 +537,8 @@ async function poolOffers(
       | 'workspace_children'
       | 'write_precondition'
       | 'compact_recovery'
-      | 'workspace_delete',
+      | 'workspace_delete'
+      | 'publish_only_if_green',
   ) => boolean
 > {
   const online = await trx
@@ -911,6 +918,14 @@ export function createActivities(deps: Deps) {
         // ADR-0151: so are the literal search (the read grant) and a page's revision (with the
         // edit), each where the executor implements it.
         const has = run.worker_pool_id ? await poolOffers(trx, run.worker_pool_id) : () => true;
+        // ADR-0169: a private run that publishes only if its final tests pass needs a worker of
+        // its pool that can withhold the publication (the lease also never gives the publish job
+        // to any other); without one it ends here, before any model call or workspace work.
+        if (run.publish_only_if_green && run.worker_pool_id && !has('publish_only_if_green'))
+          throw ApplicationFailure.nonRetryable(
+            `publish_gate_unavailable: this run publishes only if its final tests pass, and no worker of its private pool that can withhold a failing publication (${poolJobRelease(['publish_only_if_green'])} or later) is online; nothing was started. Upgrade the private worker, or start the run without the option.`,
+            'PoolWorkerOutdated',
+          );
         const edit =
           coding && run.effective_tools.includes(WORKSPACE_EDIT_GRANT) && has('workspace_edit');
         const search =
@@ -1323,6 +1338,8 @@ export function createActivities(deps: Deps) {
       };
       /** ADR-0137: a deterministic workspace refusal (absent for any other result). */
       refusal?: ToolRefusal;
+      /** ADR-0169: a successful hosted workspace_read, keyed for the repeated-read cutoff. */
+      read?: WorkspaceRead;
     }> {
       const env = envelope(input.token, envelopeKey);
       // ADR-0092: the tool's effect is authorized (and committed) before anything runs; after
@@ -1646,7 +1663,11 @@ export function createActivities(deps: Deps) {
             resultPreview: preview(JSON.stringify(data)),
           });
           if (receipts) await receipts(trx);
-          return { allowed: true, content: untrusted(name, data) };
+          const read =
+            name === 'workspace_read' && WORKSPACE_OPS.includes(name)
+              ? readIdentity(input.call.arguments, data)
+              : undefined;
+          return { allowed: true, content: untrusted(name, data), ...(read ? { read } : {}) };
         } catch (e) {
           if (e instanceof ApplicationFailure) throw e;
           const message = e instanceof ToolInputError ? e.message : 'tool failed';
@@ -2425,7 +2446,7 @@ export function createActivities(deps: Deps) {
       name: string;
       arguments: Record<string, unknown>;
       result: unknown;
-    }): Promise<{ content: string; refusal?: ToolRefusal }> {
+    }): Promise<{ content: string; refusal?: ToolRefusal; read?: WorkspaceRead }> {
       const env = envelope(input.token, envelopeKey);
       const name = input.name.slice(0, 64);
       const parsed = PoolWorkspaceToolResult.safeParse(input.result);
@@ -2799,7 +2820,9 @@ export function createActivities(deps: Deps) {
           ...extra,
           resultPreview: preview(JSON.stringify(data)),
         });
-        return { content: untrusted(name, data) };
+        // ADR-0169: a re-checked successful read, keyed for the repeated-read cutoff.
+        const read = name === 'workspace_read' ? readIdentity(input.arguments, data) : undefined;
+        return { content: untrusted(name, data), ...(read ? { read } : {}) };
       });
       if ('fail' in outcome) throw outcome.fail;
       return outcome;
@@ -2818,6 +2841,7 @@ export function createActivities(deps: Deps) {
       | { nothing: true }
       | { publish: PoolPublishInput }
       | { repair: { message: string } }
+      | { withheld: { reason: string } }
     > {
       const env = envelope(input.token, envelopeKey);
       // ADR-0092: publication is authorized (committed) before the pool is asked to publish.
@@ -2834,6 +2858,9 @@ export function createActivities(deps: Deps) {
           .where('run_id', '=', env.runId)
           .executeTakeFirst();
         if (existing) return { existing };
+        // ADR-0169: a retried plan of the attempt that withheld the publication returns that.
+        const held = input.seq !== undefined ? await withheldAt(trx, env, input.seq + 1) : null;
+        if (held) return { withheld: { reason: withheldReason(held.report, held.revision) } };
         // ADR-0122: a retried plan of the attempt that offered the repair returns that repair.
         const first = await repairRequested(trx, env);
         if (first && input.seq !== undefined && first.seq === input.seq + 1)
@@ -2890,6 +2917,8 @@ export function createActivities(deps: Deps) {
             testProfile: await runTestProfile(trx, env),
             // ADR-0122: one repair per run, never after one was offered.
             repair: input.repair === true && !first,
+            // ADR-0169: the run's pinned choice; only a release that has it takes the job.
+            onlyIfGreen: run.publish_only_if_green === true,
           }),
         };
       });
@@ -2908,7 +2937,9 @@ export function createActivities(deps: Deps) {
       plan: PoolPublishInput;
       result: unknown;
     }): Promise<
-      { url: string; number: number; testsPassed: boolean | null } | { repair: { message: string } }
+      | { url: string; number: number; testsPassed: boolean | null }
+      | { repair: { message: string } }
+      | { withheld: { reason: string } }
     > {
       const env = envelope(input.token, envelopeKey);
       const r = PoolPublished.safeParse(input.result);
@@ -2925,6 +2956,7 @@ export function createActivities(deps: Deps) {
         ): Promise<
           | { url: string; number: number; testsPassed: boolean | null }
           | { repair: { message: string } }
+          | { withheld: { reason: string } }
           | { conflict: string }
         > => {
           const run = await runRow(trx, env);
@@ -2934,6 +2966,9 @@ export function createActivities(deps: Deps) {
             .where('run_id', '=', env.runId)
             .executeTakeFirst();
           if (existing) return { url: existing.url, number: existing.number, testsPassed: null };
+          // ADR-0169: a retried record of the attempt that withheld the publication returns that.
+          const held = await withheldAt(trx, env, input.seq + 1);
+          if (held) return { withheld: { reason: withheldReason(held.report, held.revision) } };
           const first = await repairRequested(trx, env);
           // A retried record of the attempt that offered the repair returns that repair.
           if (first && first.seq === input.seq + 1)
@@ -3059,6 +3094,18 @@ export function createActivities(deps: Deps) {
             });
             return { repair: { message: repairMessage(report, log) } };
           }
+          // ADR-0169: a withheld publication only when it was asked for and the platform's own
+          // report of the final revision did not pass; a pool that published although it was
+          // asked to withhold a failing tree is refused (its provider writes stay unresolved).
+          const onlyIfGreen = input.plan.onlyIfGreen === true;
+          if (pub.status === 'withheld' && (!onlyIfGreen || passed))
+            throw poolFailure(
+              'the private worker withheld the publication although the run did not ask it to for this report',
+            );
+          if ((pub.status === 'published' || pub.status === 'conflict') && onlyIfGreen && !passed)
+            throw poolFailure(
+              'the private worker published although the run publishes only if the final tests pass and they did not',
+            );
           await emit(trx, env, run.company_id, input.seq, 'SANDBOX_EXECUTED', {
             purpose: 'pre-publish verification',
             exitCode: report.exitCode,
@@ -3068,8 +3115,21 @@ export function createActivities(deps: Deps) {
             revision,
             ...del,
             ...(first ? { repair: 'after_repair' } : {}),
+            ...(pub.status === 'withheld' ? { publication: 'withheld' } : {}),
             workerPool: true,
           });
+          if (pub.status === 'withheld') {
+            await emit(trx, env, run.company_id, input.seq + 1, 'PUBLICATION_WITHHELD', {
+              revision,
+              artifactId: art.id,
+              logSha256: art.sha256,
+              report,
+              ...del,
+              ...(first ? { afterRepair: true } : {}),
+              workerPool: true,
+            });
+            return { withheld: { reason: withheldReason(report, revision) } };
+          }
           if (pub.status === 'conflict') {
             const message = conflictMessage(pub.conflict.kind);
             await emit(trx, env, run.company_id, input.seq + 1, 'PUBLICATION_CONFLICT', {
@@ -3199,6 +3259,8 @@ export function createActivities(deps: Deps) {
       tokenLimit?: { limit: number; used: number };
       /** ADR-0137: the run repeated one deterministic workspace refusal after a correction. */
       repeatedRefusal?: { tool: string; code: string; seqs: number[] };
+      /** ADR-0169: the run repeated the same successful workspace reads after a correction. */
+      repeatedRead?: { tool: string; path: string; seqs: number[] };
       /** ADR-0137: the indispensable model-step job was over the pool job limit. */
       jobTooLarge?: { bytes: number; limitBytes: number; messages: number };
     }): Promise<void> {
@@ -3276,6 +3338,15 @@ export function createActivities(deps: Deps) {
                   tool: input.repeatedRefusal.tool.slice(0, 64),
                   code: input.repeatedRefusal.code.slice(0, 40),
                   seqs: input.repeatedRefusal.seqs.slice(0, 100),
+                },
+              }
+            : {}),
+          ...(input.repeatedRead
+            ? {
+                repeatedRead: {
+                  tool: input.repeatedRead.tool.slice(0, 64),
+                  path: input.repeatedRead.path.slice(0, 1024),
+                  seqs: input.repeatedRead.seqs.slice(0, 100),
                 },
               }
             : {}),
@@ -3423,13 +3494,15 @@ export function createActivities(deps: Deps) {
           input.taskTitle,
           input.seq,
           (seq, type, payload) => emit(trx, env, run.company_id, seq, type, payload),
-          { repair: input.repair === true },
+          // ADR-0169: the run's pinned choice (never the workflow's).
+          { repair: input.repair === true, onlyIfGreen: run.publish_only_if_green === true },
         );
       });
       if (!outcome) return null;
       // ADR-0122: the conflict is recorded (committed above); the run ends failed with it.
       if (outcome.kind === 'conflict') throw publicationConflict(outcome.message);
       if (outcome.kind === 'repair') return { repair: { message: outcome.message } };
+      if (outcome.kind === 'withheld') return { withheld: { reason: outcome.reason } };
       return { url: outcome.url, number: outcome.number, testsPassed: outcome.testsPassed };
     },
   };

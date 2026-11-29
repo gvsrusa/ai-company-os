@@ -21,7 +21,7 @@ import { blockedTasks, failedTasks, receivesFollowUp } from './stranded-work.js'
 import { unknownOutcomes } from './unknown-outcomes.js';
 import { capabilityQuestions, strandedQuestions } from './capability-questions.js';
 import { openTrackerConflicts, TRACKER_CONFLICT_TEXT } from './tracker-conflicts.js';
-import { openReviewQuestions } from './review-questions.js';
+import { openReviewQuestions, reviewFollowUps } from './review-questions.js';
 import {
   failedHandoffs,
   receivesRework,
@@ -732,7 +732,14 @@ export class WorkQueueService {
         if (f.company) reviewQuery = reviewQuery.where('t.company_id', '=', f.company);
         if (f.project) reviewQuery = reviewQuery.where('t.project_id', '=', f.project);
         const reviews = await reviewQuery.execute();
-        for (const t of reviews)
+        // ADR-0172: answers ready and stranded questions of the review, on its one row.
+        const followUps = await reviewFollowUps(
+          trx,
+          scope.userId,
+          reviews.filter((t) => t.basis === 'named_reviewer').map((t) => t.id),
+        );
+        for (const t of reviews) {
+          const fu = t.basis === 'named_reviewer' ? followUps.get(t.id) : undefined;
           add(
             {
               kind: 'task_review',
@@ -748,10 +755,14 @@ export class WorkQueueService {
               runId: null,
               waitingSince: iso(t.updated_at),
               link: { resource: 'task', id: t.id, tab: null, anchor: null },
+              ...(fu && (fu.answers.length || fu.needsAnotherTeammate.length)
+                ? { reviewQuestions: fu }
+                : {}),
             },
             t.company_id,
             t.project_id,
           );
+        }
       }
 
       // ---- failed tasks: the latest run's initiator (or, without a run, the creator) while

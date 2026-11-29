@@ -160,6 +160,8 @@ export async function startRunAction(
         : {}),
       // ADR-0122: one repair of a failing final test, chosen at start and pinned on the run.
       ...(fd.get('testRepair') === 'true' ? { testRepair: true } : {}),
+      // ADR-0169: publish only if the final tests pass, chosen at start and pinned on the run.
+      ...(fd.get('publishOnlyIfGreen') === 'true' ? { publishOnlyIfGreen: true } : {}),
       // ADR-0161: start from an attempt's files exactly as shown (terminal event and manifest).
       ...(fd.has('startFromRunId')
         ? {
@@ -270,6 +272,14 @@ export async function setRunIntentAction(
   _p: FormState,
   fd: FormData,
 ): Promise<FormState> {
+  // ADR-0170: an attempt was picked but is not resolved (still checking, or refused): never
+  // authorize a clean start in its place.
+  if (fd.has('startFromUnresolved'))
+    return {
+      error:
+        'The attempt you chose cannot be used. Choose another attempt or select “Start clean instead”. Nothing was authorized.',
+      values: values(fd),
+    };
   const days = int(fd, 'expiresInDays');
   const expiresAt = new Date(
     Date.now() + (Number.isFinite(days) ? days : 0) * 86_400_000,
@@ -281,6 +291,16 @@ export async function setRunIntentAction(
       expiresAt,
       // ADR-0128: the one-repair choice, pinned on the intent and the run it starts.
       ...(fd.get('testRepair') === 'true' ? { testRepair: true } : {}),
+      // ADR-0170: the earlier attempt's files, exactly as shown.
+      ...(fd.has('startFromRunId')
+        ? {
+            startFrom: {
+              runId: text(fd, 'startFromRunId'),
+              terminalSeq: Number(text(fd, 'startFromSeq')),
+              manifestDigest: text(fd, 'startFromDigest'),
+            },
+          }
+        : {}),
     },
     tenantId,
     ifMatch: version,
@@ -289,7 +309,7 @@ export async function setRunIntentAction(
   revalidatePath(`/t/${tenantId}/task/${taskId}`);
   if (!r.ok) return fromProblem(r.problem, values(fd));
   return {
-    done: `${r.data.agentName} starts as soon as the dependencies clear, if nothing changes first.${r.data.testRepair ? ' The run may repair one failing final test.' : ''}`,
+    done: `${r.data.agentName} starts as soon as the dependencies clear, if nothing changes first.${r.data.testRepair ? ' The run may repair one failing final test.' : ''}${r.data.startFrom ? ` It starts from run ${r.data.startFrom.runId.slice(0, 8)}’s files at ${r.data.startFrom.baseSha.slice(0, 12)}.` : ''}`,
   };
 }
 

@@ -769,6 +769,8 @@ export class SearchService {
    * (exact path → exact basename → literal suffix), across the tenant or kept to one visible
    * project or repository (404 otherwise) before ranking and the keyset. Only successful write
    * and edit paths are read. The cursor is sealed to tenant, reader, text and scope.
+   * ADR-0173: successful deletes are read too, folded per run and path to the latest operation
+   * before the `last` filter; the filter is part of the cursor scope.
    */
   async findFileWrites(
     scope: TenantScope,
@@ -780,6 +782,9 @@ export class SearchService {
       input.q,
       input.projectId ?? null,
       input.repositoryId ?? null,
+      // ADR-0173: the operation filter is in the scope (an unfiltered scope is unchanged, so its
+      // existing cursors still open).
+      ...(input.last === undefined ? [] : [input.last]),
     ])}`;
     const after = input.cursor ? fileKeyOf(this.cursors.open(cursorScope, input.cursor)) : null;
     const rows = await withTenantTx(this.db, scope, async (trx) => {

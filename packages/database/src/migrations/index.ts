@@ -128,6 +128,10 @@ import * as m0146 from './0146_review_questions_and_tracker_conflict_push.js';
 import * as m0147 from './0147_workspace_delete.js';
 import * as m0150 from './0150_run_publication_checks.js';
 import * as m0151 from './0151_review_question_push.js';
+import * as m0152 from './0152_publish_only_if_green.js';
+import * as m0153 from './0153_intent_file_source_and_publication_evidence.js';
+import * as m0155 from './0155_review_answer_reads_and_question_redirects.js';
+import * as m0156 from './0156_run_path_operation_search_index.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -260,4 +264,8 @@ export const migrations: Record<string, Migration> = {
   '0147_workspace_delete': m0147,
   '0150_run_publication_checks': m0150,
   '0151_review_question_push': m0151,
+  '0152_publish_only_if_green': m0152,
+  '0153_intent_file_source_and_publication_evidence': m0153,
+  '0155_review_answer_reads_and_question_redirects': m0155,
+  '0156_run_path_operation_search_index': m0156,
 };

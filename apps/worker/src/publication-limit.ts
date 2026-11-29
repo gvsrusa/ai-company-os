@@ -50,6 +50,8 @@ export function poolPublication(a: {
   taskTitle: string;
   testProfile: PoolPublishInput['testProfile'];
   repair: boolean;
+  /** ADR-0169: the run publishes only if the final tests pass (pinned at start). */
+  onlyIfGreen?: boolean;
 }): PoolPublishInput {
   const p = a.prepared;
   return {
@@ -65,7 +67,18 @@ export function poolPublication(a: {
       ? { number: p.continuation.number, headSha: p.continuation.headSha }
       : null,
     ...(a.repair ? { repair: true } : {}),
+    ...(a.onlyIfGreen ? { onlyIfGreen: true as const } : {}),
   };
+}
+
+/** ADR-0169: the run's pinned choice to publish only if the final tests pass. */
+export async function onlyIfGreenOf(trx: Transaction<DB>, env: WorkEnvelope): Promise<boolean> {
+  const r = await trx
+    .selectFrom('agent_runs')
+    .select('publish_only_if_green')
+    .where('id', '=', env.runId)
+    .executeTakeFirst();
+  return r?.publish_only_if_green === true;
 }
 
 /** The prepare job input that rebuilds a lost working copy: the base plus every write in order. */
@@ -208,6 +221,7 @@ export async function privateWriteRefusal(
       taskTitle: ctx.taskTitle,
       testProfile: await runTestProfile(trx, env),
       repair: ctx.testRepair && !(await repairRequested(trx, env)),
+      onlyIfGreen: await onlyIfGreenOf(trx, env),
     }),
   );
   if (publication > limit)
@@ -278,6 +292,7 @@ export async function privateEditBound(
       taskTitle: ctx.taskTitle,
       testProfile: await runTestProfile(trx, env),
       repair: ctx.testRepair && !(await repairRequested(trx, env)),
+      onlyIfGreen: await onlyIfGreenOf(trx, env),
     }),
   );
   // ADR-0159: a compact run's rebuild carries each changed path's latest content once (the

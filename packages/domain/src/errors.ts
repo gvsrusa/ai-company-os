@@ -77,6 +77,7 @@ export const ERROR_CODES = {
   /** A final-test repair was asked for a run that publishes no pull request: its task has no
    * repository or the employee holds no workspace tools (ADR-0122). */
   test_repair_unavailable: 409,
+  publish_gate_unavailable: 409,
   /** The baseline check to recover already ended: its worker finished it or another recovery
    * replaced it (ADR-0123). */
   baseline_check_already_finished: 409,
@@ -110,6 +111,9 @@ export const ERROR_CODES = {
   /** ADR-0163: the review question is no longer open (answered, withdrawn, or its review ended
    * or changed hands); the problem says which. */
   review_question_closed: 409,
+  /** ADR-0172: the question's teammate can still answer it, so it is not asked of someone else
+   * (they were reinstated, or never lost answering authority). */
+  review_question_not_stranded: 409,
   /** ADR-0148: a plan is drafted only for an open objective and a linked project that is not
    * archived; the objective was closed or the project archived. */
   plan_scope_unavailable: 409,
@@ -131,6 +135,13 @@ export const ERROR_CODES = {
   /** ADR-0167: the run's publication cannot be checked on GitHub (not ended, never authorized, a
    * pull request recorded, nothing to compare, unverified files, no connection, too many checks). */
   publication_check_unavailable: 409,
+  /** ADR-0170: a verified pull request cannot be attached to the task: GitHub no longer shows
+   * the same pull request at the same head, base, branch and tree, the run recorded its own pull
+   * request, or the check is not a verified one (`reason` says which). Nothing was recorded. */
+  publication_evidence_unavailable: 409,
+  /** ADR-0171: a first project was asked for, and the company already has a project (perhaps a
+   * teammate's, created while the form was open); nothing was created. */
+  first_project_exists: 409,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before

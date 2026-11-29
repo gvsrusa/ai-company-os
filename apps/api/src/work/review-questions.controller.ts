@@ -1,7 +1,9 @@
 import { Body, Controller, Get, HttpCode, Inject, Param, Post, Req } from '@nestjs/common';
 import {
+  ReviewAnswerSeen,
   ReviewQuestionAnswer,
   ReviewQuestionCreate,
+  ReviewQuestionRedirect,
   ReviewQuestionWithdraw,
 } from '@aicos/contracts';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
@@ -58,5 +60,31 @@ export class ReviewQuestionsController {
   withdraw(@Req() req: AppRequest, @Param('questionId') id: string, @Body() body: unknown) {
     parse(ReviewQuestionWithdraw, body ?? {});
     return this.questions.withdraw(this.ctx(req), uuidParam('questionId', id));
+  }
+
+  /** ADR-0172: ask a stranded question of another teammate (the original is withdrawn). */
+  @Post('review-questions/:questionId/redirection')
+  @HttpCode(201)
+  @RequireAction('task.review')
+  redirect(@Req() req: AppRequest, @Param('questionId') id: string, @Body() body: unknown) {
+    return this.questions.redirect(
+      this.ctx(req),
+      requireTenant(req).role,
+      uuidParam('questionId', id),
+      parse(ReviewQuestionRedirect, body),
+    );
+  }
+
+  /** ADR-0172: the reviewer marks an answer to their question seen, for themselves only. */
+  @Post('review-questions/:questionId/answer-seen')
+  @HttpCode(200)
+  @RequireAction('task.review')
+  answerSeen(@Req() req: AppRequest, @Param('questionId') id: string, @Body() body: unknown) {
+    parse(ReviewAnswerSeen, body ?? {});
+    return this.questions.markAnswerSeen(
+      this.ctx(req),
+      requireTenant(req).role,
+      uuidParam('questionId', id),
+    );
   }
 }

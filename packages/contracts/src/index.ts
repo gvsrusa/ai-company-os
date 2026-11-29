@@ -44,3 +44,4 @@ export * from './file-start-attempts.js';
 export * from './knowledge-changes.js';
 export * from './runnable-blockers.js';
 export * from './publication-checks.js';
+export * from './knowledge-accepted-work.js';

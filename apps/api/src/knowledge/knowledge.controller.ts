@@ -17,6 +17,7 @@ import {
   KnowledgeCreate,
   KnowledgeIngestFailureQuery,
   KnowledgeInvalidate,
+  KnowledgeAcceptedWorkQuery,
   KnowledgeReceiptsQuery,
   KnowledgeSearchQuery,
   KnowledgeUpdate,
@@ -138,6 +139,17 @@ export class KnowledgeController {
       this.ctx(req).scope,
       uuidParam('knowledgeId', id),
       parse(KnowledgeReceiptsQuery, raw ?? {}),
+    );
+  }
+
+  /** ADR-0173: acceptances whose reviewed run received this version before its correction. */
+  @Get('knowledge/:knowledgeId/accepted-work')
+  @RequireAction('knowledge.read')
+  acceptedWork(@Req() req: AppRequest, @Param('knowledgeId') id: string, @Query() raw: unknown) {
+    return this.receipts.acceptedWork(
+      this.ctx(req).scope,
+      uuidParam('knowledgeId', id),
+      parse(KnowledgeAcceptedWorkQuery, raw ?? {}),
     );
   }
 

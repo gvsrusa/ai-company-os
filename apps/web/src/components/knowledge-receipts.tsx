@@ -2,6 +2,7 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import type { z } from 'zod';
 import {
+  KnowledgeAcceptedWork,
   KnowledgeVersionReceipts,
   RunKnowledgeReceived,
   type KnowledgeFreshnessAtRetrieval,
@@ -287,6 +288,120 @@ export async function KnowledgeRunsSection({
           <Pager
             first={cursor ? `${base}#runs-h` : null}
             next={d.next ? `${base}?runs=${encodeURIComponent(d.next)}#runs-h` : null}
+          />
+        </>
+      )}
+    </Section>
+  );
+}
+
+/**
+ * ADR-0173: "Accepted work to revisit" on a superseded or invalidated version: each acceptance
+ * whose reviewed run received exactly this version (a committed receipt) and that was recorded
+ * before the correction, latest acceptance first. Links open the acceptance receipt and the
+ * reviewed run's latest call that returned the version, so the founder can judge whether the
+ * change matters. A receipt does not show that the material influenced the work.
+ */
+export async function AcceptedWorkSection({
+  tenantId,
+  knowledgeId,
+  cursor,
+  base,
+}: {
+  tenantId: string;
+  knowledgeId: string;
+  cursor: string | undefined;
+  /** This entry page's address. */
+  base: string;
+}) {
+  const res = await api(
+    KnowledgeAcceptedWork,
+    `/v1/knowledge/${encodeURIComponent(knowledgeId)}/accepted-work${
+      cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''
+    }`,
+    { tenantId },
+  );
+  if (!res.ok)
+    return (
+      <p className="m-0 text-muted-foreground">The accepted work to revisit could not be loaded.</p>
+    );
+  const d = res.data;
+  const c = d.correction;
+  if (!c) return null;
+  const corrected =
+    c.kind === 'superseded'
+      ? `superseded ${when(c.at)}`
+      : c.at
+        ? `invalidated ${when(c.at)}`
+        : 'invalidated';
+  const runHref = (runId: string, place: Place) =>
+    `/t/${tenantId}/run/${runId}${place.pageAfter < 0 ? '' : `?after=${place.pageAfter}`}#event-${place.seq}`;
+  return (
+    <Section id="revisit-h" title="Accepted work to revisit" count={d.total}>
+      <p className="m-0 max-w-[80ch] px-4 pt-3 text-[13px] text-muted-foreground">
+        Tasks accepted before this version was {corrected}, whose reviewed run received this
+        version. Receiving it does not show that it influenced the work; open the receipt to judge
+        whether the change matters. The acceptances are unchanged.
+      </p>
+      {c.kind === 'invalidated' && !c.at ? (
+        <p className="m-0 px-4 py-3 text-muted-foreground">
+          The invalidation has no recorded time, so no acceptance can be shown to predate it.
+        </p>
+      ) : d.total === 0 ? (
+        <p className="m-0 px-4 py-3 text-muted-foreground">
+          No task accepted before the correction had a reviewed run that received this version.
+        </p>
+      ) : (
+        <>
+          <Table className="mt-2">
+            <TableHeader>
+              <TableRow>
+                <TableHead className="pl-4">Accepted task</TableHead>
+                <TableHead className="max-sm:hidden">Reviewed run</TableHead>
+                <TableHead className="pr-4 max-sm:hidden">Received by the reviewed run</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {d.items.map((r) => (
+                <TableRow key={r.acceptance.transitionId}>
+                  <TableCell className="pl-4 align-top break-words whitespace-normal">
+                    <Link href={`/t/${tenantId}/task/${r.task.id}#receipt-h`}>
+                      {r.acceptance.taskTitle}
+                    </Link>
+                    <span className="block text-[13px] text-muted-foreground">
+                      accepted <span className="tabular-nums">{when(r.acceptance.acceptedAt)}</span>{' '}
+                      (version {r.acceptance.taskVersion}) · now {r.task.state.replace(/_/g, ' ')}
+                      <span className="sm:hidden">
+                        {' '}
+                        ·{' '}
+                        <Link href={runHref(r.run.id, r.lastRetrieval.place)}>
+                          reviewed run by {r.run.agentName}
+                        </Link>{' '}
+                        received it {r.receipts === 1 ? 'once' : `${r.receipts} times`}
+                      </span>
+                    </span>
+                  </TableCell>
+                  <TableCell className="align-top break-words whitespace-normal max-sm:hidden">
+                    <Link href={runHref(r.run.id, r.lastRetrieval.place)}>
+                      Run by {r.run.agentName}
+                    </Link>
+                    <span className="block text-[13px] text-muted-foreground">
+                      event {r.lastRetrieval.place.position}
+                    </span>
+                  </TableCell>
+                  <TableCell className="pr-4 align-top whitespace-normal max-sm:hidden">
+                    {r.receipts === 1 ? 'Once' : `${r.receipts} times`}
+                    <span className="block text-[13px] text-muted-foreground tabular-nums">
+                      last {when(r.lastReceivedAt)}
+                    </span>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <Pager
+            first={cursor ? `${base}#revisit-h` : null}
+            next={d.next ? `${base}?aw=${encodeURIComponent(d.next)}#revisit-h` : null}
           />
         </>
       )}

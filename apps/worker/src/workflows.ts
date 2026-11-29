@@ -13,17 +13,25 @@ import {
   incompleteAnswer,
   MODEL_STEP_ATTEMPTS,
   MODEL_STEP_SEQS,
+  NO_READ_STREAK,
   NO_REFUSAL_STREAK,
+  nextReadStreak,
   nextRefusalStreak,
+  READ_CORRECTION_AT,
+  READ_STOP_AT,
+  readCorrection,
+  readStopReason,
   REFUSAL_CORRECTION_AT,
   REFUSAL_STOP_AT,
   refusalCorrection,
   refusalStopReason,
   tokensOverLimit,
   toolCallBudgetExhausted,
+  type ReadStreak,
   type RefusalStreak,
   type RunUsage,
   type ToolRefusal,
+  type WorkspaceRead,
 } from '@aicos/agent-runtime/policy';
 import {
   HOSTED_MODEL_INPUT_MAX_BYTES,
@@ -184,6 +192,13 @@ const REPEATED_REFUSAL_PATCH = 'repeated-tool-refusal-v1';
  * recorded.
  */
 const HOSTED_WINDOW_PATCH = 'hosted-bounded-model-window-v1';
+/**
+ * ADR-0169: the same complete batch of successful workspace reads of unchanged pages in
+ * consecutive turns earns one correction, and a third such batch ends the run (hosted and
+ * private alike). Gated so that histories recorded before it (which read until a general budget
+ * expired) replay as recorded.
+ */
+const REPEATED_READ_PATCH = 'repeated-workspace-read-v1';
 /** The largest window record a hosted step carries (measured with the input it goes in). */
 const WINDOW_RECORD_MAX = {
   messages: 999_999_999,
@@ -406,9 +421,11 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
   // ADR-0147: hosted runs, decided once per workflow at the same point on every replay.
   const hostedBounded = ctx.pool ? false : patched(HOSTED_WINDOW_PATCH);
   const refusalCutoff = patched(REPEATED_REFUSAL_PATCH);
+  const readCutoff = patched(REPEATED_READ_PATCH);
   /** Conversation positions the bounded window always keeps (repair requests). */
   const keep: number[] = [];
   let streak: RefusalStreak = NO_REFUSAL_STREAK;
+  let reading: ReadStreak = NO_READ_STREAK;
   const elapsed = () =>
     deadline === null
       ? Date.now() - startedAt
@@ -423,6 +440,7 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       incomplete?: { kind: 'truncated' | 'empty' | 'filtered'; finishReason: string | null };
       tokenLimit?: { limit: number; used: number };
       repeatedRefusal?: { tool: string; code: string; seqs: number[] };
+      repeatedRead?: { tool: string; path: string; seqs: number[] };
       jobTooLarge?: { bytes: number; limitBytes: number; messages: number };
     } = {},
   ) =>
@@ -454,8 +472,12 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
   };
 
   type Published = { url: string; testsPassed: boolean | null } | null;
+  /** ADR-0169: the final tests did not pass; nothing was written to the repository. */
+  type Withheld = { withheld: { reason: string } };
   /** One publication attempt (two sequence numbers); `repair`: the one repair may be offered. */
-  const publish = async (repair: boolean): Promise<Published | { repair: { message: string } }> => {
+  const publish = async (
+    repair: boolean,
+  ): Promise<Published | Withheld | { repair: { message: string } }> => {
     const publishSeq = seq;
     seq += 2;
     const ask = repair ? { repair: true } : {};
@@ -470,6 +492,7 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
     if ('existing' in plan) return { url: plan.existing.url, testsPassed: null };
     if ('nothing' in plan) return null;
     if ('repair' in plan) return plan;
+    if ('withheld' in plan) return plan;
     const result = await withWorkingCopy(publishSeq, () =>
       poolPublish(token, publishSeq, plan.publish),
     );
@@ -481,14 +504,31 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
     pr
       ? `\n\nPull request: ${pr.url} (sandbox tests ${pr.testsPassed === null ? 'previously recorded' : pr.testsPassed ? 'passed' : 'FAILED'}${repairOf !== null && pr.testsPassed !== null ? ' after one repair attempt' : ''}).`
       : '\n\nNo files were changed, so no pull request was opened.';
+  /** ADR-0169: the run ends with the withheld report (its reason) and nothing published. */
+  const endWithheld = async (output: string, w: Withheld, extra: Parameters<typeof finish>[1]) => {
+    await finish('failed', {
+      ...extra,
+      output: `${output}\n\nThe final tests did not pass, so nothing was published: this run publishes only if they pass.`,
+      reason: w.withheld.reason,
+    });
+    return 'failed' as const;
+  };
   /**
    * ADR-0122: the repair ran out of allowance (not time): the workspace is published as it
-   * stands, with its own test result; the run is not offered another repair.
+   * stands, with its own test result; the run is not offered another repair. ADR-0169: unless
+   * the run publishes only if the final tests pass and they did not.
    */
-  const endRepair = async (answer: string, reason: string) => {
-    const pr = (await publish(false)) as Published;
+  const endRepair = async (
+    answer: string,
+    reason: string,
+    extra: Parameters<typeof finish>[1] = {},
+  ): Promise<Outcome> => {
+    const pr = (await publish(false)) as Published | Withheld;
+    const stopped = `${answer}\n\nThe repair attempt stopped before the agent finished it (${reason})`;
+    if (pr && 'withheld' in pr) return endWithheld(`${stopped}.`, pr, extra);
     await finish('completed_unverified', {
-      output: `${answer}\n\nThe repair attempt stopped before the agent finished it (${reason}); the workspace was published as it stands.${prLine(pr)}`,
+      ...extra,
+      output: `${stopped}; the workspace was published as it stands.${prLine(pr)}`,
     });
     return 'completed_unverified' as const;
   };
@@ -598,14 +638,18 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
             keep.push(messages.length);
             messages.push({ role: 'user', content: pr.repair.message });
             streak = NO_REFUSAL_STREAK;
+            reading = NO_READ_STREAK;
             continue;
           }
+          if (pr && 'withheld' in pr) return await endWithheld(output, pr, {});
           output += prLine(pr);
         }
         await finish('completed_unverified', { output });
         return 'completed_unverified';
       }
       const batch: ({ refusal: ToolRefusal; seq: number } | null)[] = [];
+      /** ADR-0169: each call's successful workspace read (null: anything else). */
+      const reads: ({ read: WorkspaceRead; seq: number } | null)[] = [];
       for (const call of res.toolCalls) {
         // ADR-0092: a tool never starts at or after the deadline, even mid-batch.
         if (expired()) {
@@ -630,6 +674,7 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
         });
         let content = r.content;
         let refusal = r.refusal;
+        let read = r.read;
         if (r.delegate && pool) {
           // An allowed workspace tool of a pool run: executed on the pool, recorded here.
           const delegate = r.delegate;
@@ -660,10 +705,12 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
           });
           content = recorded.content;
           refusal = recorded.refusal;
+          read = recorded.read;
         }
         usage.toolCalls += 1;
         messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content });
         batch.push(refusal ? { refusal, seq: toolSeq + 2 } : null);
+        reads.push(read ? { read, seq: toolSeq + 2 } : null);
       }
       // ADR-0137: judged on the complete batch, so a successful sibling resets the streak.
       if (refusalCutoff) {
@@ -683,6 +730,25 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
         }
         if (streak.count === REFUSAL_CORRECTION_AT)
           messages.push({ role: 'user', content: refusalCorrection(streak) });
+      }
+      // ADR-0169: judged on the complete batch: another tool, a write, a different page or
+      // revision resets it. The same decision for hosted and private results (both recorded).
+      if (readCutoff) {
+        reading = nextReadStreak(reading, reads);
+        if (reading.count >= READ_STOP_AT) {
+          const reason = readStopReason(reading);
+          const repeatedRead = {
+            tool: 'workspace_read',
+            path: reading.reads[0]?.path ?? '',
+            seqs: reading.seqs,
+          };
+          // During a repair the run's publication choice decides what happens to its files.
+          if (repairOf !== null) return await endRepair(repairOf, reason, { repeatedRead });
+          await finish('failed', { reason: `${reason} Nothing was published.`, repeatedRead });
+          return 'failed';
+        }
+        if (reading.count === READ_CORRECTION_AT)
+          messages.push({ role: 'user', content: readCorrection(reading) });
       }
     }
   } catch (e) {

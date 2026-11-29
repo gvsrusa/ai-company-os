@@ -8,7 +8,13 @@ import { RunnableBlockers, RunnableBlockersQuery } from './runnable-blockers.js'
 import { RunFileStart } from './file-start.js';
 import { FileStartAttempts, FileStartAttemptsQuery } from './file-start-attempts.js';
 import { RunKnowledgeChanges } from './knowledge-changes.js';
-import { RunPublicationCheck, RunPublicationChecks } from './publication-checks.js';
+import { KnowledgeAcceptedWork, KnowledgeAcceptedWorkQuery } from './knowledge-accepted-work.js';
+import {
+  PublicationEvidenceAttach,
+  RunPublicationCheck,
+  RunPublicationChecks,
+  TaskPublicationEvidence,
+} from './publication-checks.js';
 import {
   RunLeaseAttempts,
   WorkerPoolJobStopped,
@@ -36,6 +42,9 @@ import {
   ReviewQuestionCreate,
   ReviewQuestionList,
   ReviewQuestionWithdraw,
+  ReviewQuestionRedirect,
+  ReviewAnswerSeen,
+  ReviewAnswerRead,
 } from './review-questions.js';
 import { TaskListQuery } from './task-list.js';
 import {
@@ -542,6 +551,8 @@ export const API_ROUTES = [
   // ADR-0167: read-only check of what a terminal publication left on GitHub.
   ['get', '/v1/agent-runs/:runId/publication-checks'],
   ['post', '/v1/agent-runs/:runId/publication-checks'],
+  // ADR-0170: attach a verified pull request to the run's task as dated evidence.
+  ['post', '/v1/agent-runs/:runId/publication-checks/:checkId/task-evidence'],
   ['get', '/v1/agent-runs/:runId/files'],
   // ADR-0157: one recorded write compared with the path's previous write.
   ['get', '/v1/agent-runs/:runId/files/compare'],
@@ -699,6 +710,8 @@ export const API_ROUTES = [
   ['post', '/v1/tasks/:taskId/review-questions'],
   ['post', '/v1/review-questions/:questionId/answer'],
   ['post', '/v1/review-questions/:questionId/withdrawal'],
+  ['post', '/v1/review-questions/:questionId/redirection'],
+  ['post', '/v1/review-questions/:questionId/answer-seen'],
   ['get', '/v1/companies/:companyId/blocker-impact'],
   ['get', '/v1/companies/:companyId/runnable-blockers'],
   ['get', '/v1/projects/:projectId/timeline'],
@@ -726,6 +739,7 @@ export const API_ROUTES = [
   ['patch', '/v1/knowledge/:knowledgeId'],
   ['post', '/v1/knowledge/:knowledgeId/invalidate'],
   ['get', '/v1/knowledge/:knowledgeId/receipts'],
+  ['get', '/v1/knowledge/:knowledgeId/accepted-work'],
   ['get', '/v1/companies/:companyId/knowledge/ingest-failures'],
   ['post', '/v1/knowledge/ingest-failures/:failureId/rebuild'],
   ['post', '/v1/companies/:companyId/asset-relations'],
@@ -1041,7 +1055,9 @@ export function buildOpenApi(): OpenApiDocument {
           responses: {
             '201': { description: 'Created', headers: etag, ...json(Project) },
             ...errors,
-            '409': problem('Slug already used in company'),
+            '409': problem(
+              'Slug already used in company, or `onlyIfFirst` and the company has a project (`first_project_exists`, ADR-0171)',
+            ),
             '422': problem('Idempotency key reused with different body'),
           },
         }),
@@ -1190,6 +1206,13 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/review-questions/{questionId}/withdrawal': {
         post: tenantPost({ questionId: Uuid }, ReviewQuestionWithdraw, ReviewQuestion),
       },
+      // ADR-0172: ask a stranded question of another teammate; mark an answer seen (own only).
+      '/v1/review-questions/{questionId}/redirection': {
+        post: tenantPost({ questionId: Uuid }, ReviewQuestionRedirect, ReviewQuestion, '201'),
+      },
+      '/v1/review-questions/{questionId}/answer-seen': {
+        post: tenantPost({ questionId: Uuid }, ReviewAnswerSeen, ReviewAnswerRead),
+      },
       '/v1/companies/{companyId}/blocker-impact': {
         get: tenantGet({ companyId: Uuid }, BlockerImpact),
       },
@@ -1311,6 +1334,9 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/knowledge/{knowledgeId}/receipts': {
         get: tenantGet({ knowledgeId: Uuid }, KnowledgeVersionReceipts, KnowledgeReceiptsQuery),
+      },
+      '/v1/knowledge/{knowledgeId}/accepted-work': {
+        get: tenantGet({ knowledgeId: Uuid }, KnowledgeAcceptedWork, KnowledgeAcceptedWorkQuery),
       },
       '/v1/knowledge/{knowledgeId}/invalidate': {
         post: op({
@@ -1636,6 +1662,14 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/agent-runs/{runId}/publication-checks': {
         get: tenantGet({ runId: Uuid }, RunPublicationChecks),
         post: tenantPost({ runId: Uuid }, null, RunPublicationCheck, '201'),
+      },
+      '/v1/agent-runs/{runId}/publication-checks/{checkId}/task-evidence': {
+        post: tenantPost(
+          { runId: Uuid, checkId: Uuid },
+          PublicationEvidenceAttach,
+          TaskPublicationEvidence,
+          '201',
+        ),
       },
       '/v1/agent-runs/{runId}/files': {
         get: tenantGet({ runId: Uuid }, RunFilesWritten, RunFilesQuery),

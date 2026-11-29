@@ -12,10 +12,14 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { checkPublicationAction } from '@/app/publication-check-actions';
+import {
+  attachPublicationEvidenceAction,
+  checkPublicationAction,
+} from '@/app/publication-check-actions';
 import { api } from '@/server/api';
 
 type Check = z.infer<typeof RunPublicationCheck>;
+type Attached = z.infer<typeof RunPublicationChecks>['attachments'][number];
 type Outcome = Check['outcome'];
 type Cmp = Check['comparison']['parent'];
 
@@ -132,6 +136,60 @@ function Comparison({ c }: { c: Check }) {
 }
 
 /**
+ * ADR-0170: the verified pull requests attached to the task from this run: what GitHub held
+ * when compared again, and who attached it. An observation at a time, not the run's publication.
+ */
+function Attachments({
+  tenantId,
+  items,
+  people,
+}: {
+  tenantId: string;
+  items: Attached[];
+  people: People;
+}) {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead className="pl-4">Attached to the task</TableHead>
+          <TableHead className="max-sm:hidden">Observed head</TableHead>
+          <TableHead className="max-sm:hidden">Observed</TableHead>
+          <TableHead className="pr-4">Attached by</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {items.map((a) => (
+          <TableRow key={a.id}>
+            <TableCell className="pl-4 whitespace-normal break-all">
+              <a href={a.pullRequest.url} target="_blank" rel="noopener noreferrer">
+                {a.repository} #{a.pullRequest.number}
+              </a>
+              <span className="block text-[13px] text-muted-foreground sm:hidden">
+                Head {a.headSha.slice(0, 12)} · observed {when(a.observedAt)}
+              </span>
+              <span className="block text-[13px]">
+                <a href={`/t/${tenantId}/task/${a.taskId}#evidence-h`}>Task evidence</a>
+              </span>
+            </TableCell>
+            <TableCell className="max-sm:hidden">
+              <Mono>{a.headSha.slice(0, 12)}</Mono>
+            </TableCell>
+            <TableCell className="max-sm:hidden tabular-nums">{when(a.observedAt)}</TableCell>
+            <TableCell className="pr-4 whitespace-normal">
+              {personLabel(a.attachedBy, people)}
+              <span className="block text-[13px] text-muted-foreground tabular-nums">
+                {when(a.attachedAt)}
+              </span>
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+/**
  * ADR-0167: "Check publication on GitHub" on a terminal run whose publication was authorized
  * but recorded no pull request. Shows each dated, read-only observation (newest first): what was
  * expected and what GitHub held. Only a verified match links to the pull request; nothing here
@@ -160,8 +218,22 @@ export async function RunPublicationCheckSection({
       </p>
     );
   const d = r.data;
-  if (!d.checkable && d.checks.length === 0) return null;
+  if (!d.checkable && d.checks.length === 0 && d.attachments.length === 0) return null;
   const [latest, ...earlier] = d.checks;
+  // ADR-0170: a verified latest check not yet attached at its pull request and head.
+  const latestPr = latest?.outcome === 'verified' ? latest.observed.pullRequest : null;
+  const attachable =
+    latest &&
+    latestPr &&
+    latest.pullRequest &&
+    !d.attachments.some(
+      (a) =>
+        a.attemptSeq === latest.attemptSeq &&
+        a.pullRequest.number === latestPr.number &&
+        a.headSha === latestPr.headSha,
+    )
+      ? { check: latest, pr: latestPr }
+      : null;
   return (
     <Section
       id="publication-check-h"
@@ -210,6 +282,31 @@ export async function RunPublicationCheckSection({
                 </a>
               </p>
             )}
+            {attachable && d.checkable && canCheck && (
+              <div className="flex flex-col gap-1">
+                <p className="m-0 text-muted-foreground">
+                  Attaching compares GitHub again and records what it shows now as dated evidence of
+                  the task, which reviewers can cite. It does not record this run’s publication,
+                  change its outcome or tests, or accept or merge anything.
+                </p>
+                <ActionForm
+                  id="publication-attach"
+                  action={attachPublicationEvidenceAction.bind(
+                    null,
+                    tenantId,
+                    runId,
+                    attachable.check.id,
+                    attachable.pr.number,
+                    attachable.pr.headSha,
+                  )}
+                  submit="Attach verified PR to task"
+                  pending="Comparing GitHub again…"
+                  fields={[]}
+                  secondary
+                  compact
+                />
+              </div>
+            )}
             <p className="m-0 text-muted-foreground break-all">
               Branch <Mono>{latest.branch}</Mono>
               {latest.detail && <> · GitHub said: {latest.detail}</>}
@@ -219,6 +316,9 @@ export async function RunPublicationCheckSection({
         </>
       ) : (
         <p className="m-0 border-t px-4 py-3 text-muted-foreground">Not checked yet.</p>
+      )}
+      {d.attachments.length > 0 && (
+        <Attachments tenantId={tenantId} items={d.attachments} people={people} />
       )}
       {earlier.length > 0 && (
         <Table>

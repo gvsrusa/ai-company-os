@@ -2,10 +2,12 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type {
+  ReviewAnswerRead,
   ReviewQuestion,
   ReviewQuestionAnswer,
   ReviewQuestionCreate,
   ReviewQuestionList,
+  ReviewQuestionRedirect,
 } from '@aicos/contracts';
 import { can } from '@aicos/authz';
 import { DomainError, type Role } from '@aicos/domain';
@@ -19,6 +21,7 @@ import {
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
 import { reviewBasis } from '../common/review-authority.js';
+import { REVIEW_TEAMMATE_ROLES, reviewQuestionStranded } from '../operations/review-questions.js';
 import type { Ctx } from './work.service.js';
 
 type Trx = Transaction<Schema>;
@@ -28,7 +31,7 @@ type View = z.infer<typeof ReviewQuestion>;
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 /** Roles that may be asked (and answer): people who write work, never an auditor. */
-const TEAMMATE_ROLES = ['owner', 'admin', 'member'] as const;
+const TEAMMATE_ROLES = REVIEW_TEAMMATE_ROLES;
 
 const CLOSED: Record<Exclude<Row['status'], 'open'>, string> = {
   answered: 'This question was already answered.',
@@ -72,6 +75,37 @@ export class ReviewQuestionsService {
   }
 
   private async view(trx: Trx, rows: Row[], current: string | null): Promise<View[]> {
+    // ADR-0172: who asked each question again of someone else, and whether the teammate of an
+    // open question of the current review can still answer it.
+    const rowIds = rows.map((r) => r.id);
+    const successors = new Map(
+      rowIds.length
+        ? (
+            await trx
+              .selectFrom('task_review_questions')
+              .select(['id', 'replaces_question_id'])
+              .where('replaces_question_id', 'in', rowIds)
+              .execute()
+          ).flatMap((x) =>
+            x.replaces_question_id ? [[x.replaces_question_id, x.id] as const] : [],
+          )
+        : [],
+    );
+    const live = rows.filter(
+      (r) => r.status === 'open' && current !== null && r.review_transition_id === current,
+    );
+    const assignees = [...new Set(live.map((r) => r.assignee_user_id))];
+    const members = new Map(
+      assignees.length
+        ? (
+            await trx
+              .selectFrom('memberships')
+              .select(['user_id', 'role', 'state'])
+              .where('user_id', 'in', assignees)
+              .execute()
+          ).map((m) => [m.user_id, m])
+        : [],
+    );
     const ids = [...new Set(rows.flatMap((r) => (r.evidence_id ? [r.evidence_id] : [])))];
     const types = new Map(
       ids.length
@@ -105,6 +139,12 @@ export class ReviewQuestionsService {
       endedAt: iso(r.ended_at),
       createdAt: r.created_at.toISOString(),
       current: current !== null && r.review_transition_id === current,
+      stranded:
+        r.status === 'open' && current !== null && r.review_transition_id === current
+          ? reviewQuestionStranded(members.get(r.assignee_user_id))
+          : null,
+      replacesQuestionId: r.replaces_question_id,
+      replacedByQuestionId: successors.get(r.id) ?? null,
     }));
   }
 
@@ -165,7 +205,7 @@ export class ReviewQuestionsService {
         .select(['role', 'state'])
         .where('user_id', '=', input.assigneeUserId)
         .executeTakeFirst();
-      if (m?.state !== 'active' || !(TEAMMATE_ROLES as readonly string[]).includes(m.role))
+      if (m?.state !== 'active' || !TEAMMATE_ROLES.includes(m.role))
         throw ineligible(
           'Only an active owner, admin or member of this organization can be asked about evidence.',
         );
@@ -347,6 +387,212 @@ export class ReviewQuestionsService {
       });
       const { transition } = await this.review(trx, q.task_id, me);
       return (await this.view(trx, [updated], transition))[0] as View;
+    });
+  }
+
+  /**
+   * ADR-0172: "Ask someone else". The question's teammate can no longer answer it; its reviewer
+   * withdraws it and asks the same text about the same record of another teammate, in one
+   * transaction under the task lock and the question's row lock: the review the form was opened
+   * in, the reviewer, the question (still open, still stranded) and the new teammate are all
+   * rechecked here and again by the database. A refusal (including a duplicate open question for
+   * that teammate and record) rolls back the withdrawal with it, so the original stays open. The
+   * successor is a new question (a new id: a fresh notification episode); the original keeps its
+   * teammate, text and history.
+   */
+  async redirect(
+    ctx: Ctx,
+    role: Role,
+    questionId: string,
+    input: z.infer<typeof ReviewQuestionRedirect>,
+  ): Promise<View> {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const me = ctx.scope.userId;
+      const forbidden = () =>
+        new DomainError('forbidden', 'Only the reviewer who asked asks someone else instead.');
+      if (!can(role, 'task.review')) throw forbidden();
+      const found = await trx
+        .selectFrom('task_review_questions')
+        .select(['task_id', 'reviewer_user_id'])
+        .where('id', '=', questionId)
+        .executeTakeFirst();
+      if (!found) throw notFound();
+      if (found.reviewer_user_id !== me) throw forbidden();
+      // The task first (the order `ask` and task transitions take), then the question itself.
+      const { t, transition, named } = await this.review(trx, found.task_id, me, true);
+      const q = await trx
+        .selectFrom('task_review_questions')
+        .selectAll()
+        .where('id', '=', questionId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!q) throw notFound();
+      if (input.reviewTransitionId !== transition)
+        throw new DomainError(
+          'review_changed',
+          transition === null
+            ? 'The review this question was asked in has ended. Nothing was changed.'
+            : 'The task entered a new review since this form was opened. Reload the task; nothing was changed.',
+        );
+      if (q.status !== 'open') throw new DomainError('review_question_closed', CLOSED[q.status]);
+      if (!named || q.review_transition_id !== transition) throw forbidden();
+      const member = (userId: string) =>
+        trx
+          .selectFrom('memberships')
+          .select(['role', 'state'])
+          .where('user_id', '=', userId)
+          .executeTakeFirst();
+      if (!reviewQuestionStranded(await member(q.assignee_user_id)))
+        throw new DomainError(
+          'review_question_not_stranded',
+          'The teammate asked can still answer this question. Withdraw it first if you want someone else; nothing was changed.',
+        );
+      const ineligible = (detail: string) =>
+        new DomainError('review_teammate_ineligible', detail, {
+          errors: [{ path: 'assigneeUserId', message: detail }],
+        });
+      if (input.assigneeUserId === me) throw ineligible('Ask a teammate other than yourself.');
+      if (input.assigneeUserId === q.assignee_user_id)
+        throw ineligible('Choose someone other than the teammate who can no longer answer.');
+      const m = await member(input.assigneeUserId);
+      if (m?.state !== 'active' || !TEAMMATE_ROLES.includes(m.role))
+        throw ineligible(
+          'Only an active owner, admin or member of this organization can be asked about evidence.',
+        );
+      await this.close(trx, q, { status: 'withdrawn' });
+      let row: Row;
+      try {
+        row = await trx
+          .insertInto('task_review_questions')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: t.company_id,
+            task_id: q.task_id,
+            review_transition_id: q.review_transition_id,
+            reviewer_user_id: me,
+            assignee_user_id: input.assigneeUserId,
+            run_id: q.run_id,
+            evidence_id: q.evidence_id,
+            question: q.question,
+            replaces_question_id: q.id,
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow();
+      } catch (e) {
+        // Thrown inside the transaction: the withdrawal above rolls back with it.
+        if (isUniqueViolation(e))
+          throw new DomainError(
+            'conflict',
+            'This teammate already has an open question about that record in this review. Nothing was changed.',
+          );
+        if (isCheckViolation(e))
+          throw new DomainError(
+            'precondition_failed',
+            'The review or the teammate changed while you asked. Reload the task; nothing was changed.',
+          );
+        throw e;
+      }
+      // ADR-0163: the question text stays out of audit metadata and events.
+      await recordChange(trx, {
+        tenantId: ctx.scope.tenantId,
+        actorId: me,
+        correlationId: ctx.correlationId,
+        action: 'task.review_question_redirected',
+        resourceType: 'task',
+        resourceId: q.task_id,
+        metadata: {
+          questionId: q.id,
+          successorId: row.id,
+          reviewTransitionId: q.review_transition_id,
+          fromUserId: q.assignee_user_id,
+          toUserId: input.assigneeUserId,
+        },
+        event: {
+          type: 'TaskReviewQuestionWithdrawn',
+          version: 1,
+          payload: { id: q.id, taskId: q.task_id, assigneeUserId: q.assignee_user_id },
+        },
+      });
+      await recordChange(trx, {
+        tenantId: ctx.scope.tenantId,
+        actorId: me,
+        correlationId: ctx.correlationId,
+        action: 'task.review_question_asked',
+        resourceType: 'task',
+        resourceId: q.task_id,
+        metadata: {
+          questionId: row.id,
+          replacesQuestionId: q.id,
+          reviewTransitionId: q.review_transition_id,
+          assigneeUserId: input.assigneeUserId,
+          runId: row.run_id,
+          evidenceId: row.evidence_id,
+        },
+        event: {
+          type: 'TaskReviewQuestionAsked',
+          version: 1,
+          payload: { id: row.id, taskId: q.task_id, assigneeUserId: input.assigneeUserId },
+        },
+      });
+      return (await this.view(trx, [row], transition))[0] as View;
+    });
+  }
+
+  /**
+   * ADR-0172: the reviewer who asked marks the answer seen, for themselves only, while it is
+   * still an answer of the review the task is in with them as its named, eligible reviewer. A
+   * repeat (another tab) records nothing new and returns the first time.
+   */
+  async markAnswerSeen(
+    ctx: Ctx,
+    role: Role,
+    questionId: string,
+  ): Promise<z.infer<typeof ReviewAnswerRead>> {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const me = ctx.scope.userId;
+      const forbidden = () =>
+        new DomainError('forbidden', 'Only the reviewer who asked marks its answer seen.');
+      if (!can(role, 'task.review')) throw forbidden();
+      const q = await trx
+        .selectFrom('task_review_questions')
+        .selectAll()
+        .where('id', '=', questionId)
+        .executeTakeFirst();
+      if (!q) throw notFound();
+      if (q.reviewer_user_id !== me) throw forbidden();
+      if (q.status === 'open')
+        throw new DomainError('conflict', 'This question has not been answered yet.');
+      if (q.status !== 'answered')
+        throw new DomainError('review_question_closed', CLOSED[q.status]);
+      const { transition, named } = await this.review(trx, q.task_id, me);
+      if (!named || transition !== q.review_transition_id)
+        throw new DomainError(
+          'review_question_closed',
+          'The review this answer belongs to has ended or changed hands. Nothing was marked.',
+        );
+      try {
+        await trx
+          .insertInto('task_review_answer_reads')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: q.company_id,
+            task_id: q.task_id,
+            question_id: q.id,
+            user_id: me,
+          })
+          .onConflict((oc) => oc.columns(['tenant_id', 'question_id', 'user_id']).doNothing())
+          .execute();
+      } catch (e) {
+        if (isCheckViolation(e)) throw new DomainError('review_question_closed', CLOSED.ended);
+        throw e;
+      }
+      const read = await trx
+        .selectFrom('task_review_answer_reads')
+        .select('seen_at')
+        .where('question_id', '=', q.id)
+        .where('user_id', '=', me)
+        .executeTakeFirstOrThrow();
+      return { questionId: q.id, seenAt: read.seen_at.toISOString() };
     });
   }
 

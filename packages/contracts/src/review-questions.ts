@@ -44,6 +44,40 @@ export const ReviewQuestionWithdraw = z.object({}).strict().meta({ id: 'ReviewQu
 
 export const ReviewQuestionStatus = z.enum(['open', 'answered', 'withdrawn', 'ended']);
 
+/** ADR-0172: why the teammate asked can no longer answer an open question. */
+export const ReviewQuestionStranded = z.enum([
+  'not_a_member',
+  'suspended',
+  'invited',
+  'role_cannot_answer',
+]);
+
+/**
+ * ADR-0172: "Ask someone else". The reviewer withdraws a stranded question and asks the same
+ * text about the same record of another teammate, in one step, within the review the form was
+ * opened in. The original keeps its teammate, text and history; the successor is a new question.
+ */
+export const ReviewQuestionRedirect = z
+  .object({
+    /** The review the form was opened in; a later review refuses it (`review_changed`). */
+    reviewTransitionId: Uuid,
+    /** The new teammate: an active owner, admin or member other than the reviewer. */
+    assigneeUserId: Uuid,
+  })
+  .strict()
+  .meta({ id: 'ReviewQuestionRedirect' });
+
+/** ADR-0172: the reviewer marks an answer to their question seen, for themselves only. */
+export const ReviewAnswerSeen = z.object({}).strict().meta({ id: 'ReviewAnswerSeen' });
+export const ReviewAnswerRead = z
+  .object({
+    questionId: Uuid,
+    /** When the reader first marked it seen; a repeat returns the same time. */
+    seenAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'ReviewAnswerRead' });
+
 export const ReviewQuestion = z
   .object({
     id: Uuid,
@@ -67,6 +101,16 @@ export const ReviewQuestion = z
     createdAt: Timestamp,
     /** Whether it belongs to the review the task is in now. */
     current: z.boolean(),
+    /**
+     * ADR-0172: an open question of the current review whose teammate can no longer answer it
+     * (suspended, gone, not yet joined, or in a role that cannot write): "Needs another teammate".
+     * Null otherwise. The reviewer may ask someone else (`ReviewQuestionRedirect`).
+     */
+    stranded: ReviewQuestionStranded.nullable(),
+    /** ADR-0172: the withdrawn question this one asks again of another teammate, if any. */
+    replacesQuestionId: Uuid.nullable(),
+    /** ADR-0172: the question that asked this one again of another teammate, if any. */
+    replacedByQuestionId: Uuid.nullable(),
   })
   .strict()
   .meta({ id: 'ReviewQuestion' });

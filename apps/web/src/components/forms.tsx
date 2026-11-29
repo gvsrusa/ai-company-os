@@ -200,11 +200,14 @@ export function CreateProjectForm({
   companyId,
   idempotencyKey,
   objectives = [],
+  onlyIfFirst = false,
 }: {
   tenantId: string;
   companyId: string;
   idempotencyKey: string;
   objectives?: { id: string; title: string }[];
+  /** ADR-0171: create the company's first project only, then open its checklist. */
+  onlyIfFirst?: boolean;
 }) {
   const [state, action] = useActionState(
     createProjectAction.bind(null, tenantId, companyId),
@@ -215,6 +218,7 @@ export function CreateProjectForm({
     <form ref={formRef} action={action} className="stack" noValidate>
       <FormError message={state.error} />
       <input type="hidden" name="idempotencyKey" value={state.nextKey ?? idempotencyKey} />
+      {onlyIfFirst && <input type="hidden" name="onlyIfFirst" value="yes" />}
       <Field
         id="project-name"
         name="name"

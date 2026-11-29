@@ -672,6 +672,15 @@ export function createPoolActivities(deps: PoolDeps) {
       const del = carriesDeletion ? { deleted } : {};
       if (input.repair === true && tests && repairableFailure(report, tests))
         return { status: 'repair', sandbox: tests, testRunner, revision, ...del };
+      // ADR-0169: the founder's choice: a report that did not pass ends here, before any
+      // repository write (the tarball read above is the only provider call).
+      if (input.onlyIfGreen === true && !report.passed) {
+        deps.log.info(
+          { runId: input.repo.runId, outcome: report.outcome },
+          'pool publication withheld: the final tests did not pass',
+        );
+        return { status: 'withheld', sandbox: tests, testRunner, revision, ...del };
+      }
       const text = pullRequestText({
         runId: input.repo.runId,
         taskTitle: input.taskTitle,

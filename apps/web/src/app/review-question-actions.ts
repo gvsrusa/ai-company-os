@@ -1,7 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { ReviewQuestion } from '@aicos/contracts';
+import { ReviewAnswerRead, ReviewQuestion } from '@aicos/contracts';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
 
@@ -71,4 +71,49 @@ export async function withdrawReviewQuestionAction(
   if (!r.ok) return fromProblem(r.problem, {});
   revalidatePath(`/t/${tenantId}/task/${taskId}`);
   return { done: 'Question withdrawn.' };
+}
+
+/**
+ * ADR-0172: "Ask someone else". The reviewer asks a stranded question again of another teammate;
+ * the original is withdrawn in the same step and keeps its teammate, text and history. Bound to
+ * the review the form was rendered in.
+ */
+export async function redirectReviewQuestionAction(
+  tenantId: string,
+  taskId: string,
+  questionId: string,
+  reviewTransitionId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const assigneeUserId = text(fd, 'assigneeUserId');
+  const r = await api(
+    ReviewQuestion,
+    `/v1/review-questions/${encodeURIComponent(questionId)}/redirection`,
+    {
+      method: 'POST',
+      body: { reviewTransitionId, assigneeUserId },
+      tenantId,
+      canWriteCookies: true,
+    },
+  );
+  if (!r.ok) return fromProblem(r.problem, { assigneeUserId });
+  revalidatePath(`/t/${tenantId}/task/${taskId}`);
+  revalidatePath(`/t/${tenantId}`);
+  return { done: 'Question asked again. The earlier one stays in the history.' };
+}
+
+/** ADR-0172: the reviewer marks an answer to their question seen, for themselves only. */
+export async function markReviewAnswerSeenAction(
+  tenantId: string,
+  questionId: string,
+): Promise<FormState> {
+  const r = await api(
+    ReviewAnswerRead,
+    `/v1/review-questions/${encodeURIComponent(questionId)}/answer-seen`,
+    { method: 'POST', body: {}, tenantId, canWriteCookies: true },
+  );
+  if (!r.ok) return fromProblem(r.problem, {});
+  revalidatePath(`/t/${tenantId}`);
+  return { done: 'Marked seen.' };
 }

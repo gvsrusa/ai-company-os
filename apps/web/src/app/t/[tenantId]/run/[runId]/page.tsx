@@ -83,6 +83,7 @@ const EVENT_TEXT: Record<string, string> = {
   PR_OPENED: 'Opened a pull request',
   TEST_REPAIR_REQUESTED: 'Returned failing tests for one repair',
   PUBLICATION_CONFLICT: 'Publication conflict',
+  PUBLICATION_WITHHELD: 'Withheld the publication',
 };
 
 /**
@@ -163,7 +164,8 @@ function detail(type: string, p: Record<string, unknown>): string {
           : p.repair === 'after_repair'
             ? '; after the repair'
             : '';
-      return `${result}exit ${s('exitCode')}${p.timedOut ? ' (timed out)' : ''}${repair}`;
+      const held = p.publication === 'withheld' ? '; publication withheld' : '';
+      return `${result}exit ${s('exitCode')}${p.timedOut ? ' (timed out)' : ''}${repair}${held}`;
     }
     case 'TEST_REPAIR_REQUESTED': {
       const r = report(p);
@@ -171,6 +173,10 @@ function detail(type: string, p: Record<string, unknown>): string {
     }
     case 'PUBLICATION_CONFLICT':
       return `${s('message')}; nothing was recorded as published`;
+    case 'PUBLICATION_WITHHELD': {
+      const r = report(p);
+      return `${r ? `${TEST_NOT_PASSED[r.outcome] ?? 'tests failed'}, ${countText(r)}; ` : ''}nothing was written to the repository`;
+    }
     case 'PR_OPENED':
       return `#${s('number')} ${s('url')}, ${p.testsPassed ? 'tests passed' : `${TEST_NOT_PASSED[s('testOutcome')] ?? 'tests failed'}${p.draft === true ? ', draft' : ''}`}${p.recovered === true ? ', recovered from an earlier attempt' : ''}${typeof p.readyDespiteTests === 'string' ? `. ${p.readyDespiteTests}` : ''}`;
     case 'BUDGET_EXHAUSTED':
@@ -384,6 +390,19 @@ export default async function RunInspector({
   // ADR-0137: a run ended for repeating one refused workspace call: which tool, why, and where.
   // ADR-0149: each cited call links to the page holding it; one never recorded says so.
   const repeated = evidence.refusal;
+  // ADR-0169: the run publishes only if its final tests pass, and they did not: the report it
+  // ended with (worker-written, read defensively) and where to continue from its files.
+  const withheld = evidence.withheld;
+  const held = withheld ? withheld.event.payload : null;
+  const heldReport = held
+    ? (held.report as { command?: unknown; exitCode?: unknown; logSha256?: unknown } | undefined)
+    : undefined;
+  const heldResult = held ? report(held) : null;
+  const digest12 = (v: unknown) =>
+    str(v)
+      .replace(/^sha256:/, '')
+      .slice(0, 12) || '—';
+  const repeatedRead = evidence.repeatedRead;
   return (
     <>
       <LiveRefresh active={live} />
@@ -581,6 +600,48 @@ export default async function RunInspector({
         </div>
       )}
 
+      {withheld && held && (
+        <div className="mb-5">
+          <Section id="withheld-h" title="Publication withheld">
+            <p className="m-0 border-b px-4 py-2">
+              This run publishes only if its final tests pass. They did not, so nothing was written
+              to the repository: no branch, no commit and no pull request. Recorded as{' '}
+              {eventLink(withheld.place)} in What happened.
+            </p>
+            <dl className="kv px-4 py-3">
+              <dt>Result</dt>
+              <dd>
+                {heldResult
+                  ? `${label(TEST_NOT_PASSED[heldResult.outcome] ?? 'tests failed')}, ${countText(heldResult)}`
+                  : 'No report recorded'}
+                {held.afterRepair === true ? ' (after the repair)' : ''}
+              </dd>
+              <dt>Command</dt>
+              <dd>
+                <Mono>{str(heldReport?.command) || '—'}</Mono>, exit{' '}
+                {typeof heldReport?.exitCode === 'number' ? heldReport.exitCode : 'none'}
+              </dd>
+              <dt>Workspace revision</dt>
+              <dd>
+                <Mono>{digest12(held.revision)}</Mono>
+              </dd>
+              <dt>Log digest</dt>
+              <dd>
+                <Mono>{digest12(held.logSha256)}</Mono>
+              </dd>
+            </dl>
+            <p className="m-0 border-t px-4 py-2">
+              <Link href={`/t/${tenantId}/task/${run.taskId}#start-from-files`}>
+                Start a run from these files
+              </Link>{' '}
+              <span className="text-muted-foreground">
+                on the task (once it is ready again): it inherits every edited and deleted path.
+              </span>
+            </p>
+          </Section>
+        </div>
+      )}
+
       {/* Why it stopped (or what it wrote) comes first: it is what the reader came for. */}
       <div className="mb-5">
         {(run.output || run.failureReason) && (
@@ -629,6 +690,30 @@ export default async function RunInspector({
                         </Fragment>
                       ))}
                       {repeated.cited.length ? ' in What happened' : 'none recorded'}
+                    </dd>
+                  </dl>
+                )}
+                {repeatedRead && (
+                  <dl className="kv m-0">
+                    <dt>File read</dt>
+                    <dd>
+                      <Mono>{repeatedRead.path ?? '—'}</Mono>, unchanged between the reads
+                    </dd>
+                    <dt>Repeated reads</dt>
+                    <dd>
+                      {repeatedRead.cited.map((x, i) => (
+                        <Fragment key={x.seq}>
+                          {i > 0 && ', '}
+                          {x.place ? (
+                            eventLink(x.place)
+                          ) : (
+                            <span className="text-muted-foreground">
+                              sequence {x.seq} (not recorded for this run)
+                            </span>
+                          )}
+                        </Fragment>
+                      ))}
+                      {repeatedRead.cited.length ? ' in What happened' : 'none recorded'}
                     </dd>
                   </dl>
                 )}
@@ -719,6 +804,16 @@ export default async function RunInspector({
                 ? 'On: a failing final test goes back to the agent once (chosen at start)'
                 : 'Off'}
             </dd>
+            {run.effectiveTools.includes('workspace_write') && (
+              <>
+                <dt>Publication</dt>
+                <dd>
+                  {run.publishOnlyIfGreen
+                    ? 'Only if the final tests pass (chosen at start)'
+                    : 'A draft pull request when the final tests do not pass'}
+                </dd>
+              </>
+            )}
             <dt>Cost</dt>
             <dd>
               {usd(run.usage.costMicros)} for{' '}
@@ -828,10 +923,11 @@ export default async function RunInspector({
                       : e.payload.repair === 'after_repair'
                         ? 'After the repair'
                         : 'Before publishing';
+                  const shown = e.payload.publication === 'withheld' ? `${name} (withheld)` : name;
                   return (
                     <TableRow key={e.seq}>
                       <TableCell className="pl-4 whitespace-normal">
-                        {eventLink(place, name)}
+                        {eventLink(place, shown)}
                         <span className="block text-[13px] text-muted-foreground sm:hidden">
                           {r ? countText(r) : 'no report'}
                           {rev ? ` · revision ${rev}` : ''}

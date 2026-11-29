@@ -12,6 +12,12 @@ export const ProjectCreate = z
     status: ProjectStatus.default('active'),
     /** Objective this project serves (same company). */
     objectiveId: Uuid.nullable().default(null),
+    /**
+     * ADR-0171: create the project only when the company has none yet (any status counts);
+     * otherwise `first_project_exists` (409) and nothing is created. Onboarding sends it so a
+     * teammate's first project is offered instead of a second one.
+     */
+    onlyIfFirst: z.boolean().optional(),
   })
   .strict()
   .meta({ id: 'ProjectCreate' });

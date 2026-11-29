@@ -160,14 +160,22 @@ export async function resolveSource(
   if (pr || opened) return done('pull_request');
   // A publication authorized but never recorded may have pushed a branch or opened a pull
   // request the platform does not know of.
-  const publication = await trx
-    .selectFrom('run_effect_authorizations')
-    .select('id')
-    .where('tenant_id', '=', tenantId)
-    .where('run_id', '=', runId)
-    .where('kind', '=', 'publication')
-    .executeTakeFirst();
-  if (publication) return done('publication_unresolved');
+  // ADR-0169: except when the run withheld its publication: every publication it authorized was
+  // settled before any repository write, by a recorded withholding (PUBLICATION_WITHHELD) or a
+  // returned repair (TEST_REPAIR_REQUESTED) at the authorization's sequence + 1.
+  const { rows: unsettled } = await sql<{ seq: number }>`
+    SELECT a.seq FROM run_effect_authorizations a
+     WHERE a.tenant_id = ${tenantId}::uuid AND a.run_id = ${runId}::uuid
+       AND a.kind = 'publication'
+       AND (NOT EXISTS (SELECT 1 FROM run_events w
+                         WHERE w.tenant_id = a.tenant_id AND w.run_id = a.run_id
+                           AND w.type = 'PUBLICATION_WITHHELD')
+            OR NOT EXISTS (SELECT 1 FROM run_events e
+                            WHERE e.tenant_id = a.tenant_id AND e.run_id = a.run_id
+                              AND e.seq = a.seq + 1
+                              AND e.type IN ('PUBLICATION_WITHHELD', 'TEST_REPAIR_REQUESTED')))
+     LIMIT 1`.execute(trx);
+  if (unsettled.length > 0) return done('publication_unresolved');
   const prepared = await trx
     .selectFrom('run_events')
     .select('payload')

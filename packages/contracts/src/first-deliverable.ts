@@ -1,12 +1,16 @@
 import { z } from 'zod';
 import { Timestamp, Uuid } from './common.js';
 import { CodingSetupStep } from './work.js';
+import { ProjectStatus } from './projects.js';
 
 const Named = z.object({ id: Uuid, name: z.string() }).strict();
 
-/** ADR-0138: `?project=` asks for that project's next step instead of the most recent one. */
+/**
+ * ADR-0138: `?project=` asks for that project's next step instead of the most recent one.
+ * ADR-0171: `?company=` asks to offer the first project of that company.
+ */
 export const FirstDeliverableQuery = z
-  .object({ project: Uuid.optional() })
+  .object({ project: Uuid.optional(), company: Uuid.optional() })
   .strict()
   .meta({ id: 'FirstDeliverableQuery' });
 
@@ -65,6 +69,25 @@ export const FirstDeliverableResume = z
       })
       .strict()
       .nullable(),
+    /**
+     * ADR-0171: companies (not archived) that have never had a project, by name, at most 25
+     * (`more` when others exist): Home offers to create the first project in one of them. A
+     * project of any status, archived or accepted, counts. `chosen` is the company asked for
+     * when it qualifies, else the first by name; null when none qualifies. `created` answers a
+     * company asked for that has a project now (a teammate created it): its newest project, so
+     * Home offers that one instead of creating another.
+     */
+    firstProject: z
+      .object({
+        companies: z.array(Named),
+        more: z.boolean(),
+        chosen: Named.nullable(),
+        created: z
+          .object({ company: Named, project: Named, status: ProjectStatus })
+          .strict()
+          .nullable(),
+      })
+      .strict(),
     generatedAt: Timestamp,
   })
   .strict()

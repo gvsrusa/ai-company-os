@@ -44,13 +44,14 @@ import {
 import { personLabel, type People } from '@/components/person';
 import { elapsed } from '@/components/time';
 import { PushOptIn, type PushState } from '@/components/push-optin';
+import { ReviewFollowUps } from '@/components/review-follow-ups';
 import { CreateCompanyForm } from '@/components/forms';
 import { ActionForm } from '@/components/action-form';
 import { inviteAction } from '@/app/people-actions';
 import { dismissFailedPlanAction, dismissPlanAction, retryPlanAction } from '@/app/queue-actions';
 import { setDesignRolesAction } from '@/app/design-actions';
 import { api } from '@/server/api';
-import { canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
+import { canCreateProjects, canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
 import { FirstDeliverableSection } from './first-deliverable';
 import type { Metadata } from 'next';
 import type { z } from 'zod';
@@ -331,6 +332,10 @@ function NeedsAttention({
                         </div>
                       </>
                     )}
+                    {/* ADR-0172: answers ready and stranded questions of this review. */}
+                    {i.reviewQuestions && (
+                      <ReviewFollowUps tenantId={tenantId} item={i} people={people} />
+                    )}
                     {i.evidenceLink && (
                       <Link className="block text-[13px]" href={queueHref(tenantId, i, true)}>
                         Open the staging evidence
@@ -465,6 +470,8 @@ export default async function TenantPage({
     next?: string;
     /** ADR-0138: the project in setup to continue the first deliverable of. */
     setup?: string;
+    /** ADR-0171: the company without a project to offer the first project of. */
+    firstProject?: string;
     suspended?: string;
     reinstated?: string;
   }>;
@@ -478,6 +485,7 @@ export default async function TenantPage({
     kind: askedKind,
     next,
     setup: askedSetup,
+    firstProject: askedFirst,
     suspended,
     reinstated,
   } = await searchParams;
@@ -489,6 +497,10 @@ export default async function TenantPage({
   const kind = QUEUE_KINDS.find((k) => k.value === askedKind)?.value;
   const project = askedProject && UUID.test(askedProject) ? askedProject : undefined;
   const setup = askedSetup && UUID.test(askedSetup) ? askedSetup : undefined;
+  const firstProject = askedFirst && UUID.test(askedFirst) ? askedFirst : undefined;
+  const rq = new URLSearchParams();
+  if (setup) rq.set('project', setup);
+  if (firstProject) rq.set('company', firstProject);
   const wq = new URLSearchParams({ limit: '25' });
   if (company) wq.set('company', company);
   if (project) wq.set('project', project);
@@ -506,12 +518,12 @@ export default async function TenantPage({
       return null;
     }),
     // ADR-0138: a project asked for that is not found (another tenant's, or deleted) falls back
-    // to the default choice; reading it starts nothing.
+    // to the default choice; so does a company asked for (ADR-0171). Reading it starts nothing.
     api(
       FirstDeliverableResume,
-      `/v1/tenants/${t}/first-deliverable${setup ? `?project=${setup}` : ''}`,
+      `/v1/tenants/${t}/first-deliverable${rq.size ? `?${rq}` : ''}`,
     ).then(async (r) =>
-      !r.ok && r.status === 404 && setup
+      !r.ok && r.status === 404 && rq.size
         ? must(await api(FirstDeliverableResume, `/v1/tenants/${t}/first-deliverable`))
         : must(r),
     ),
@@ -598,6 +610,8 @@ export default async function TenantPage({
         tenantId={tenantId}
         resume={resume}
         people={people}
+        canCreate={canCreateProjects(tenant.role)}
+        askedCompany={firstProject}
         keep={Object.fromEntries(
           Object.entries({ company, project, kind }).filter(
             (e): e is [string, string] => e[1] !== undefined,

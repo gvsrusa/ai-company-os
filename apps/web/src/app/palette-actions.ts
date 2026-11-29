@@ -651,19 +651,27 @@ const FILE_MATCH: Record<FileWriteSearchPage['items'][number]['match'], string> 
 /**
  * ADR-0157: the palette's Files written mode: runs that committed a write of a path (exact path,
  * then file name, then path ending), one row per run and path, optionally kept to one project or
- * repository. Each row names the run's task, repository, project, recorded state and how many
+ * repository. ADR-0173: deletions are operations too; `last` keeps paths the run left present
+ * (`written`) or absent (`deleted`), and each row opens the run's latest operation on the path. Each row names the run's task, repository, project, recorded state and how many
  * writes it made, and opens the inspector at the latest matching write. `cursor` continues the
  * same search. Paths are recorded agent input: shown as text only.
  */
 export async function findFileWrites(
   tenantId: string,
-  input: { q: string; projectId?: string; repositoryId?: string; cursor?: string },
+  input: {
+    q: string;
+    projectId?: string;
+    repositoryId?: string;
+    last?: 'written' | 'deleted';
+    cursor?: string;
+  },
 ): Promise<RunFinderPage> {
   const text = input.q.trim();
   if (text.length < 2 || text.length > 1024) return { ok: true, items: [], nextCursor: null };
   const params = new URLSearchParams({ q: text, limit: '25' });
   if (input.repositoryId) params.set('repositoryId', input.repositoryId);
   else if (input.projectId) params.set('projectId', input.projectId);
+  if (input.last === 'written' || input.last === 'deleted') params.set('last', input.last);
   if (input.cursor) params.set('cursor', input.cursor);
   const r = await api(
     FileWriteSearchPage,
@@ -674,7 +682,12 @@ export async function findFileWrites(
     ok: true,
     items: r.data.items.map((i) => {
       const { place } = i.latest;
-      const writes = i.writes === 1 ? '1 write' : `${i.writes} writes`;
+      // ADR-0173: the run's successful operations on the path, and what it left.
+      const ops = [
+        ...(i.writes ? [i.writes === 1 ? '1 write' : `${i.writes} writes`] : []),
+        ...(i.deletes ? [i.deletes === 1 ? '1 delete' : `${i.deletes} deletes`] : []),
+      ].join(', ');
+
       return {
         kind: 'run',
         id: `${i.runId}:${i.latest.seq}`,
@@ -687,7 +700,7 @@ export async function findFileWrites(
           i.outcome && i.outcome !== i.state
             ? `${RUN_STATE[i.state]} (${i.outcome.replace(/_/g, ' ')})`
             : RUN_STATE[i.state],
-          `${writes}, latest event ${place.position} ${when(i.latest.recordedAt)}`,
+          `${ops}, ${i.present ? 'latest' : 'deleted last at'} event ${place.position} ${when(i.latest.recordedAt)}`,
           FILE_MATCH[i.match],
         ].join(' · '),
         href: `/t/${tenantId}/run/${i.runId}${place.pageAfter < 0 ? '' : `?after=${place.pageAfter}`}#event-${place.seq}`,

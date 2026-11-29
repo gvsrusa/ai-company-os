@@ -255,6 +255,7 @@ const toRun = (r: RunRow): In<typeof AgentRun> => ({
   instructionsDigest: r.instructions_digest,
   instructionsPinned: typeof r.instructions_snapshot === 'string',
   testRepair: r.test_repair === true,
+  publishOnlyIfGreen: r.publish_only_if_green === true,
   baselineCheckId: r.baseline_check_id ?? null,
   baselineSha: r.baseline_sha ?? null,
   modelProvider: r.model_provider,
@@ -312,7 +313,23 @@ const toIntent = (r: IntentRow, now = new Date()): In<typeof RunIntent> => ({
   failureCode: r.failure_code,
   failureReason: r.failure_reason,
   testRepair: r.test_repair === true,
+  // ADR-0170: all four columns or none (database check).
+  startFrom:
+    typeof r.start_from_run_id === 'string' &&
+    typeof r.start_from_terminal_seq === 'number' &&
+    typeof r.start_from_manifest_digest === 'string' &&
+    typeof r.start_from_base_sha === 'string'
+      ? {
+          runId: r.start_from_run_id,
+          terminalSeq: r.start_from_terminal_seq,
+          manifestDigest: r.start_from_manifest_digest,
+          baseSha: r.start_from_base_sha,
+        }
+      : null,
 });
+/** ADR-0170: the intent's pinned attempt, or null for a clean start. */
+const intentPin = (r: Selectable<TaskRunIntentsTable>) =>
+  toIntent({ ...r, agent_name: '' }).startFrom;
 type IntentOutcome = In<typeof TaskTransitionResult>['runIntents'][number];
 /** A run a run intent started, dispatched after commit (RuntimeService.settleAuthorizedStarts). */
 export interface AuthorizedStart {
@@ -2092,6 +2109,8 @@ export class RuntimeService {
      */
     options: {
       testRepair?: boolean;
+      /** ADR-0169: publish only if the final tests pass (pinned on the run). */
+      publishOnlyIfGreen?: boolean;
       baseline?: { checkId: string; observedHeadSha: string | null };
       /** ADR-0161: the unpublished terminal attempt whose files this run starts from. */
       startFrom?: { runId: string; terminalSeq: number; manifestDigest: string };
@@ -2122,6 +2141,13 @@ export class RuntimeService {
       throw new DomainError(
         'test_repair_unavailable',
         'A repair of failing tests needs a task with a repository and an AI employee with workspace tools.',
+      );
+    // ADR-0169: publishing only if the final tests pass needs a run that tests and publishes.
+    const onlyIfGreen = options.publishOnlyIfGreen === true;
+    if (onlyIfGreen && !(task.repository_id && tools.some((t) => WORKSPACE_TOOLS.includes(t))))
+      throw new DomainError(
+        'publish_gate_unavailable',
+        'Publishing only if the final tests pass needs a task with a repository and an AI employee with workspace tools.',
       );
     // ADR-0128: the tested baseline, re-checked under the task lock and a share lock on the
     // repository's test profile (a concurrent profile change waits for, or beats, this start).
@@ -2205,6 +2231,7 @@ export class RuntimeService {
           execution_route: 'ledger',
           // Written only when chosen; the column's default (false) covers every other run.
           ...(testRepair ? { test_repair: true } : {}),
+          ...(onlyIfGreen ? { publish_only_if_green: true } : {}),
           // ADR-0128: the database fills baseline_sha from the check and re-checks it.
           ...(baseline ? { baseline_check_id: baseline.id } : {}),
         })
@@ -2237,6 +2264,7 @@ export class RuntimeService {
           authz,
           workerPoolId: agent.worker_pool_id,
           ...(testRepair ? { testRepair: true } : {}),
+          ...(onlyIfGreen ? { publishOnlyIfGreen: true } : {}),
           ...(baseline ? { baselineCheckId: baseline.id, baselineSha: baseline.commit_sha } : {}),
           ...(fileStart ? fileStartPayload(fileStart) : {}),
         }),
@@ -2298,6 +2326,7 @@ export class RuntimeService {
         ...(intent ? { runIntentId: intent.id } : {}),
         feedbackTransitionId: feedback?.id ?? null,
         testRepair,
+        ...(onlyIfGreen ? { publishOnlyIfGreen: true } : {}),
         ...(baseline ? { baselineCheckId: baseline.id, baselineSha: baseline.commit_sha } : {}),
         ...(fileStart ? fileStartPayload(fileStart) : {}),
       },
@@ -2384,6 +2413,55 @@ export class RuntimeService {
     return task.repository_id !== null && tools.includes('workspace_write');
   }
 
+  /** The task's latest rework transition (its feedback goes to the next run), or null. */
+  private async latestRework(trx: Trx, taskId: string): Promise<string | null> {
+    const t = await trx
+      .selectFrom('task_transitions')
+      .select('id')
+      .where('task_id', '=', taskId)
+      .where('from_state', '=', 'in_review')
+      .where('to_state', '=', 'ready')
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    return t?.id ?? null;
+  }
+
+  /**
+   * ADR-0170: why an intent's pinned attempt cannot start the run now, or null. The checks of a
+   * direct start (fileStartFor) plus the base commit recorded at authorization.
+   */
+  private async intentSourceProblem(
+    trx: Trx,
+    ctx: Ctx,
+    task: Selectable<TasksTable>,
+    agent: Selectable<AgentsTable>,
+    tools: readonly string[],
+    pin: { runId: string; terminalSeq: number; manifestDigest: string; baseSha: string },
+  ): Promise<string | null> {
+    try {
+      const src = await this.fileStartFor(
+        trx,
+        ctx,
+        task,
+        agent,
+        tools,
+        await this.latestRework(trx, task.id),
+        { startFrom: pin },
+      );
+      if (src.source.baseSha !== pin.baseSha)
+        return 'The authorized attempt’s base commit is not the one recorded. Authorize the run again.';
+      return null;
+    } catch (e) {
+      if (!(e instanceof DomainError)) throw e;
+      if (e.code === 'not_found') return 'The authorized attempt is no longer a run of this task.';
+      if (e.code === 'precondition_failed')
+        return 'The authorized attempt’s files are no longer the ones recorded at authorization. Authorize the run again.';
+      return `The authorized attempt’s files cannot be used: ${e.detail}`;
+    }
+  }
+
   /** Whether the rework `feedbackId` pins a reviewed pull request to continue from. */
   private async continues(trx: Trx, feedbackId: string | null) {
     if (!feedbackId) return false;
@@ -2426,6 +2504,7 @@ export class RuntimeService {
           agentId: input.agentId,
           expiresAt: new Date(input.expiresAt),
           testRepair: input.testRepair === true,
+          ...(input.startFrom ? { startFrom: input.startFrom } : {}),
         },
         { replace: true },
       );
@@ -2444,7 +2523,13 @@ export class RuntimeService {
     trx: Trx,
     ctx: Ctx,
     task: Selectable<TasksTable>,
-    input: { agentId: string; expiresAt: Date; testRepair?: boolean },
+    input: {
+      agentId: string;
+      expiresAt: Date;
+      testRepair?: boolean;
+      /** ADR-0170: the earlier attempt's files the run starts from, as the person saw them. */
+      startFrom?: { runId: string; terminalSeq: number; manifestDigest: string };
+    },
     opts: { replace: boolean; meta?: Record<string, unknown> },
   ): Promise<In<typeof RunIntent>> {
     const taskId = task.id;
@@ -2492,6 +2577,20 @@ export class RuntimeService {
           'A repair of failing tests needs a task with a repository and an AI employee with workspace tools.',
         );
     }
+    // ADR-0170: the pinned attempt is resolved now with the direct start's checks (ownership,
+    // repository, artifacts, deletions, private-worker limits, rework continuation) and must be
+    // the files shown; it is resolved again under the task lock when the last blocker clears.
+    const source = input.startFrom
+      ? await this.fileStartFor(
+          trx,
+          ctx,
+          task,
+          agent,
+          assessed.tools,
+          await this.latestRework(trx, taskId),
+          { startFrom: input.startFrom },
+        )
+      : null;
     if (!opts.replace) {
       const existing = await trx
         .selectFrom('task_run_intents')
@@ -2540,6 +2639,14 @@ export class RuntimeService {
         created_by: ctx.scope.userId,
         // Written only when chosen; the column's default (false) covers every other intent.
         ...(testRepair ? { test_repair: true } : {}),
+        ...(source
+          ? {
+              start_from_run_id: source.runId,
+              start_from_terminal_seq: source.source.terminal?.seq ?? null,
+              start_from_manifest_digest: source.source.manifestDigest,
+              start_from_base_sha: source.source.baseSha,
+            }
+          : {}),
       })
       .returningAll()
       .executeTakeFirstOrThrow()
@@ -2560,6 +2667,7 @@ export class RuntimeService {
         taskVersion: task.version,
         expiresAt: iso(expiresAt),
         testRepair,
+        ...(source ? fileStartPayload(source) : {}),
         ...opts.meta,
       },
       'TaskRunIntentAuthorized',
@@ -2707,9 +2815,18 @@ export class RuntimeService {
         .selectAll()
         .where('id', '=', intent.agent_id)
         .executeTakeFirstOrThrow();
-      const blocking = (await this.assessRun(trx, { ...task, state: 'ready' }, agent)).reasons.find(
-        (r) => r.blocking,
-      );
+      const assessed = await this.assessRun(trx, { ...task, state: 'ready' }, agent);
+      // ADR-0170: the pinned attempt, re-resolved under the task lock with the direct start's
+      // checks. An unusable or changed source fails the intent; nothing else is started.
+      const pin = intentPin(intent);
+      if (pin) {
+        const problem = await this.intentSourceProblem(trx, ctx, task, agent, assessed.tools, pin);
+        if (problem) {
+          await fail('source_unavailable', problem);
+          continue;
+        }
+      }
+      const blocking = assessed.reasons.find((r) => r.blocking);
       if (blocking) {
         await fail('not_ready', blocking.message);
         continue;
@@ -2731,7 +2848,7 @@ export class RuntimeService {
           taskId,
           agent.id,
           { id: intent.id, authorizedBy: intent.created_by, cause },
-          { testRepair: intent.test_repair === true },
+          { testRepair: intent.test_repair === true, ...(pin ? { startFrom: pin } : {}) },
         );
         // In flight: still active, now bound to its run, until the dispatch settles it.
         await trx
@@ -2760,7 +2877,13 @@ export class RuntimeService {
       } catch (e) {
         if (!(e instanceof DomainError)) throw e;
         await sql`ROLLBACK TO SAVEPOINT run_intent`.execute(trx);
-        await fail('not_ready', e.detail);
+        // ADR-0170: a pinned source refused by the run creator fails as the source.
+        await fail(
+          pin && ['file_start_unavailable', 'precondition_failed'].includes(e.code)
+            ? 'source_unavailable'
+            : 'not_ready',
+          e.detail,
+        );
       }
     }
     return { outcomes, starts };

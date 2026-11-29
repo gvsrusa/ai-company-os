@@ -461,6 +461,12 @@ export const AgentRun = z
      */
     testRepair: z.boolean(),
     /**
+     * ADR-0169: chosen at start: the run publishes only when the clean-copy report of its final
+     * workspace revision passes; otherwise it ends with that report and nothing is written to the
+     * repository. False on runs started before it.
+     */
+    publishOnlyIfGreen: z.boolean(),
+    /**
      * ADR-0128: the passing baseline check the run was started from and the commit it tested. The
      * run prepares exactly that commit, whatever the branch does later. Null: the default-branch
      * head at preparation (or a reviewed pull request's head for a continuing rework). A baseline
@@ -526,6 +532,13 @@ export const RunStart = z
      * and remaining limits) before publishing. Only for runs that publish a pull request.
      */
     testRepair: z.boolean().optional(),
+    /**
+     * ADR-0169: publish only if the final tests pass. A failing, timed-out, empty or unreadable
+     * report of the final workspace revision ends the run with that report and no branch or
+     * pull request. Only for runs that publish a pull request; on a private pool it needs a
+     * worker release that implements it.
+     */
+    publishOnlyIfGreen: z.boolean().optional(),
     /**
      * ADR-0128: start from this passing baseline check. The API resolves its facts itself and
      * refuses (409) unless it is a completed passing check of the task's repository, on the
@@ -617,6 +630,27 @@ export const RunEvidence = z
       .object({
         tool: z.string().nullable(),
         code: z.string().nullable(),
+        cited: z.array(
+          z
+            .object({
+              seq: z.number().int(),
+              /** Null when this run recorded no event with that sequence. */
+              place: RunEventPlace.nullable(),
+            })
+            .strict(),
+        ),
+      })
+      .strict()
+      .nullable(),
+    /** ADR-0169: the withheld publication (its report is the test report just before it). */
+    withheld: RunCitedEvent.nullable(),
+    /**
+     * ADR-0169: the run ended for repeating the same successful workspace reads: the repeated
+     * path and every read the cutoff cites (event references only, never file contents).
+     */
+    repeatedRead: z
+      .object({
+        path: z.string().nullable(),
         cited: z.array(
           z
             .object({
@@ -740,6 +774,8 @@ export const RUN_INTENT_FAILURES = [
   'task_changed',
   'author_not_allowed',
   'not_ready',
+  /** ADR-0170: the pinned earlier attempt's files could not be resolved when unblocked. */
+  'source_unavailable',
 ] as const;
 /**
  * A person's advance authorization for one employee to start one run on a task once its
@@ -754,6 +790,13 @@ export const RunIntentPut = z
      * (default false). Needs a task with a repository and an employee with workspace tools.
      */
     testRepair: z.boolean().optional(),
+    /**
+     * ADR-0170: start the authorized run from this unpublished terminal attempt's files (ADR-0161),
+     * as shown. Resolved now (409 file_start_unavailable, 412 when not the files shown) and again
+     * under the task lock when the last blocker clears; a pin that no longer resolves fails the
+     * intent (`source_unavailable`) and never falls back to a clean start or the latest attempt.
+     */
+    startFrom: RunStartFromFiles.optional(),
   })
   .strict()
   .meta({ id: 'RunIntentPut' });
@@ -778,6 +821,16 @@ export const RunIntent = z
     failureReason: z.string().nullable(),
     /** ADR-0128: the run it starts may repair one failing final test; false on older intents. */
     testRepair: z.boolean(),
+    /** ADR-0170: the earlier attempt whose files the run starts from; null = a clean start. */
+    startFrom: z
+      .object({
+        runId: Uuid,
+        terminalSeq: z.number().int().nonnegative(),
+        manifestDigest: z.string(),
+        baseSha: z.string(),
+      })
+      .strict()
+      .nullable(),
   })
   .strict()
   .meta({ id: 'RunIntent' });

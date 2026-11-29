@@ -9,12 +9,21 @@ import { personLabel, type People } from '@/components/person';
 import {
   answerReviewQuestionAction,
   askReviewQuestionAction,
+  redirectReviewQuestionAction,
   withdrawReviewQuestionAction,
 } from '@/app/review-question-actions';
 
 type Question = z.infer<typeof ReviewQuestion>;
 type Run = Pick<z.infer<typeof AgentRun>, 'id' | 'state' | 'outcome' | 'createdAt'>;
 type Evidence = Pick<z.infer<typeof EvidenceItem>, 'id' | 'evidenceType' | 'origin' | 'observedAt'>;
+
+/** ADR-0172: why a question's teammate can no longer answer it. */
+const CANNOT_ANSWER: Record<NonNullable<Question['stranded']>, string> = {
+  not_a_member: 'is no longer a member',
+  suspended: 'is suspended',
+  invited: 'has not joined yet',
+  role_cannot_answer: 'is in a role that cannot answer',
+};
 
 const ENDED: Record<NonNullable<Question['endReason']>, string> = {
   withdrawn: 'Withdrawn by the reviewer.',
@@ -52,6 +61,8 @@ function QuestionItem({
   runs,
   evidence,
   act,
+  all,
+  reviewTransitionId,
 }: {
   tenantId: string;
   taskId: string;
@@ -61,14 +72,34 @@ function QuestionItem({
   evidence: Evidence[];
   /** Offer the answer form (to its teammate) and the withdrawal (to its reviewer). */
   act: boolean;
+  /** Every question of the task, to name who a question was asked again of (ADR-0172). */
+  all: Question[];
+  /** The review the task is in now, which "Ask someone else" is bound to. */
+  reviewTransitionId: string | null;
 }) {
   const me = people.me.id;
+  const successor = q.replacedByQuestionId
+    ? all.find((x) => x.id === q.replacedByQuestionId)
+    : undefined;
+  const predecessor = q.replacesQuestionId
+    ? all.find((x) => x.id === q.replacesQuestionId)
+    : undefined;
+  // ADR-0172: someone else to ask: an active writer other than the reviewer and the stranded one.
+  const others = people.members.filter(
+    (m) =>
+      m.state === 'active' &&
+      m.role !== 'auditor' &&
+      m.userId !== me &&
+      m.userId !== q.assigneeUserId,
+  );
   return (
     <li id={`review-question-${q.id}`} className="scroll-mt-20 px-4 py-3">
       <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1">
         <StatusBadge
           status={q.status === 'open' ? 'pending' : q.status}
-          {...(q.status === 'open' ? { text: 'Waiting for an answer' } : {})}
+          {...(q.status === 'open'
+            ? { text: q.stranded ? 'Needs another teammate' : 'Waiting for an answer' }
+            : {})}
         />
         <span>
           {personLabel(q.reviewerUserId, people)} asked {personLabel(q.assigneeUserId, people)}{' '}
@@ -77,6 +108,17 @@ function QuestionItem({
         <span className="text-muted-foreground tabular-nums">{when(q.createdAt)}</span>
       </p>
       <p className="mt-1 mb-0 whitespace-pre-wrap">{q.question}</p>
+      {predecessor && (
+        <p className="mt-1 mb-0 text-muted-foreground">
+          Asked again in place of the question to {personLabel(predecessor.assigneeUserId, people)}.
+        </p>
+      )}
+      {q.stranded && (
+        <p className="mt-1 mb-0 text-muted-foreground">
+          {personLabel(q.assigneeUserId, people)} {CANNOT_ANSWER[q.stranded]}, so this question
+          cannot be answered. Ask someone else; the question, its record and this history stay.
+        </p>
+      )}
       {q.status === 'answered' && q.answer !== null && (
         <div className="mt-2 border-l-2 pl-3">
           <p className="m-0 text-muted-foreground">
@@ -87,7 +129,57 @@ function QuestionItem({
           <p className="mt-1 mb-0 whitespace-pre-wrap">{q.answer}</p>
         </div>
       )}
-      {q.endReason && <p className="mt-1 mb-0 text-muted-foreground">{ENDED[q.endReason]}</p>}
+      {q.endReason && (
+        <p className="mt-1 mb-0 text-muted-foreground">
+          {successor
+            ? `Withdrawn and asked again of ${personLabel(successor.assigneeUserId, people)}.`
+            : ENDED[q.endReason]}
+        </p>
+      )}
+      {act &&
+        q.status === 'open' &&
+        q.stranded &&
+        q.reviewerUserId === me &&
+        reviewTransitionId !== null &&
+        (others.length === 0 ? (
+          <p className="mt-2 mb-0 text-muted-foreground">
+            No other active teammate can be asked. Withdraw the question, or ask an owner to
+            reinstate or invite someone.
+          </p>
+        ) : (
+          <div className="mt-2">
+            <FormOverlay
+              trigger="Ask someone else"
+              size="sm"
+              title="Ask someone else"
+              description="The same question about the same record goes to the teammate you choose. The question to the unavailable teammate is withdrawn and stays in the history."
+            >
+              <ActionForm
+                id={`redirect-${q.id}`}
+                action={redirectReviewQuestionAction.bind(
+                  null,
+                  tenantId,
+                  taskId,
+                  q.id,
+                  reviewTransitionId,
+                )}
+                submit="Ask this teammate"
+                pending="Sending…"
+                fields={[
+                  {
+                    kind: 'select',
+                    name: 'assigneeUserId',
+                    label: 'Teammate',
+                    options: others.map((m) => ({
+                      value: m.userId,
+                      label: `${m.displayName}, ${m.role}`,
+                    })),
+                  },
+                ]}
+              />
+            </FormOverlay>
+          </div>
+        ))}
       {act && q.status === 'open' && q.assigneeUserId === me && (
         <div className="mt-2 max-w-xl">
           <ActionForm
@@ -231,6 +323,8 @@ export function ReviewQuestions({
               runs={runs}
               evidence={evidence}
               act
+              all={list.items}
+              reviewTransitionId={list.reviewTransitionId}
             />
           ))}
         </ul>
@@ -269,6 +363,8 @@ export function ReviewQuestionHistory({
             runs={runs}
             evidence={evidence}
             act={false}
+            all={list.items}
+            reviewTransitionId={list.reviewTransitionId}
           />
         ))}
       </ul>

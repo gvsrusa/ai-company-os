@@ -55,6 +55,7 @@ import {
 } from '@/app/work-actions';
 import { refreshPullRequestAction } from '@/app/engineering-actions';
 import { cancelRunIntentAction, reworkTaskAction, setRunIntentAction } from '@/app/runtime-actions';
+import { IntentSourcePicker } from './intent-source';
 import { requestMergeAction } from '@/app/approval-actions';
 import { api } from '@/server/api';
 import {
@@ -560,7 +561,12 @@ export default async function TaskRecord({
               ] satisfies FieldSpec[])
             : []),
         ]}
-      />
+      >
+        {/* ADR-0170: pin an earlier attempt's files for the run this authorizes. */}
+        {d.task.repositoryId !== null && d.runs.some((r) => r.endedAt !== null) ? (
+          <IntentSourcePicker tenantId={tenantId} taskId={taskId} />
+        ) : null}
+      </ActionForm>
     </FormOverlay>
   );
   // ADR-0112: requested rework whose replacement run has not started (a run refused at dispatch
@@ -790,6 +796,18 @@ export default async function TaskRecord({
                   {intent.testRepair
                     ? 'The run may repair one failing final test before it publishes.'
                     : 'A failing final test is not returned to the run for repair.'}
+                  {intent.startFrom ? (
+                    <span className="block">
+                      Starts from the files of{' '}
+                      <Link href={`/t/${tenantId}/run/${intent.startFrom.runId}`}>
+                        run <Mono>{intent.startFrom.runId.slice(0, 8)}</Mono>
+                      </Link>{' '}
+                      at base commit <Mono>{intent.startFrom.baseSha.slice(0, 12)}</Mono>. If they
+                      can no longer be used then, nothing starts.
+                    </span>
+                  ) : d.task.repositoryId ? (
+                    <span className="block">Starts clean from the default branch.</span>
+                  ) : null}
                 </>
               ) : intent?.status === 'expired' ? (
                 <>

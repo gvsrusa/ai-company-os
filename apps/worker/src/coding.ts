@@ -19,7 +19,9 @@ import {
   repairMessage,
   testLog,
   testReport,
+  withheldReason,
   type PoolSandboxResult,
+  type PublicationWithheld,
   type TestReportData,
 } from './pool-contract.js';
 import { publicationBranch, publishVerified, runBranch, workspaceRevision } from './publication.js';
@@ -732,7 +734,28 @@ export async function runTests(
 export type HostedPublication =
   | { kind: 'published'; url: string; number: number; draft: boolean; testsPassed: boolean | null }
   | { kind: 'repair'; message: string }
-  | { kind: 'conflict'; message: string };
+  | { kind: 'conflict'; message: string }
+  /** ADR-0169: the final tests did not pass; nothing was written to the repository. */
+  | { kind: 'withheld'; reason: string };
+
+/**
+ * ADR-0169: the publication withheld at `seq` (its PUBLICATION_WITHHELD), or null. A retried
+ * publication of that attempt returns the recorded decision instead of testing again.
+ */
+export async function withheldAt(
+  trx: Trx,
+  env: WorkEnvelope,
+  seq: number,
+): Promise<PublicationWithheld | null> {
+  const r = await trx
+    .selectFrom('run_events')
+    .select('payload')
+    .where('run_id', '=', env.runId)
+    .where('type', '=', 'PUBLICATION_WITHHELD')
+    .where('seq', '=', seq)
+    .executeTakeFirst();
+  return r ? (r.payload as unknown as PublicationWithheld) : null;
+}
 
 /** The first report of a repaired run, as TEST_REPAIR_REQUESTED recorded it. */
 export interface RepairRequested {
@@ -786,7 +809,11 @@ export async function publishChanges(
   taskTitle: string,
   seq: number,
   emit: Emit,
-  opts: { repair?: boolean } = {},
+  opts: {
+    repair?: boolean;
+    /** ADR-0169: the run's pinned choice to publish only if the final tests pass. */
+    onlyIfGreen?: boolean;
+  } = {},
 ): Promise<HostedPublication | null> {
   const existing = await trx
     .selectFrom('pull_requests')
@@ -813,6 +840,9 @@ export async function publishChanges(
     continuation?: PreparedContinuation;
   };
   const branch = publicationBranch(env.runId, prepared.payload as { branch?: unknown });
+  // ADR-0169: a retry of the attempt that withheld the publication returns that decision.
+  const held = await withheldAt(trx, env, seq + 1);
+  if (held) return { kind: 'withheld', reason: withheldReason(held.report, held.revision) };
   // A retry of the attempt that offered the repair returns the same repair (nothing published).
   const first = await repairRequested(trx, env);
   if (first && first.seq === seq + 1)
@@ -856,7 +886,21 @@ export async function publishChanges(
     verifiedIn: 'clean_copy',
     ...(deleted.length ? { deleted } : {}),
     ...(repair ? { repair: 'offered' } : first ? { repair: 'after_repair' } : {}),
+    ...(!repair && opts.onlyIfGreen && !tests.passed ? { publication: 'withheld' } : {}),
   });
+  // ADR-0169: decided on this report of the final revision, before any repository write (an
+  // earlier passing test never counts). The repair, when offered, comes first.
+  if (!repair && opts.onlyIfGreen && !tests.passed) {
+    await emit(seq + 1, 'PUBLICATION_WITHHELD', {
+      revision,
+      artifactId: tests.artifactId,
+      logSha256: tests.sha256,
+      report: tests.report,
+      ...(deleted.length ? { deleted } : {}),
+      ...(first ? { afterRepair: true } : {}),
+    } satisfies PublicationWithheld & Record<string, unknown>);
+    return { kind: 'withheld', reason: withheldReason(tests.report, revision) };
+  }
   if (repair) {
     await emit(seq + 1, 'TEST_REPAIR_REQUESTED', {
       revision,

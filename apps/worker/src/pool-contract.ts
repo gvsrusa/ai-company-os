@@ -548,6 +548,12 @@ export const PoolPublishInput = z
      * returned (`repair`) without publishing anything.
      */
     repair: z.boolean().optional(),
+    /**
+     * ADR-0169: publish only if the clean-copy report of these files passes; otherwise return
+     * `withheld` without any repository write. Every pool worker released before it refuses the
+     * field (strict input), and the lease gives it only to a release that has it (1.2.0).
+     */
+    onlyIfGreen: z.literal(true).optional(),
   })
   .strict();
 export type PoolPublishInput = z.infer<typeof PoolPublishInput>;
@@ -601,6 +607,20 @@ export const PoolPublished = z.discriminatedUnion('status', [
     .object({
       status: z.literal('repair'),
       sandbox: PoolSandboxResult,
+      testRunner: z.enum(TEST_RUNNERS),
+      revision: Revision,
+      deleted: PublishedDeletions,
+    })
+    .strict(),
+  /**
+   * ADR-0169: asked with `onlyIfGreen`, the tests did not pass (or did not run): nothing was
+   * written to the repository (no branch, no commit, no pull request).
+   */
+  z
+    .object({
+      status: z.literal('withheld'),
+      /** null: this pool does not offer the profile's runner, so no test ran. */
+      sandbox: PoolSandboxResult.nullable(),
       testRunner: z.enum(TEST_RUNNERS),
       revision: Revision,
       deleted: PublishedDeletions,
@@ -681,6 +701,32 @@ export function repairableFailure(
     r !== null &&
     `${r.stdout}${r.stderr}`.trim().length > 0
   );
+}
+
+/** ADR-0169: what each report outcome that is not a pass means for a withheld publication. */
+const WITHHELD_OUTCOME: Record<Exclude<TestOutcome, 'passed'>, string> = {
+  failed: 'the tests failed',
+  no_tests: 'no tests ran',
+  all_skipped: 'no test passed (all skipped, TODO or expected failures)',
+  unreadable_report: 'the test report was unreadable',
+  missing_dependencies: 'the test dependencies were missing',
+  timed_out: 'the tests timed out',
+  unsupported_runner: "the tests did not run (this executor does not offer the profile's runner)",
+};
+
+/** ADR-0169: what PUBLICATION_WITHHELD records (the report is the one SANDBOX_EXECUTED holds). */
+export interface PublicationWithheld {
+  revision: string;
+  artifactId: string;
+  logSha256: string;
+  report: TestReportData;
+}
+
+/** ADR-0169: the run's failure reason when its publication was withheld. */
+export function withheldReason(report: TestReportData, revision: string): string {
+  const what =
+    report.outcome === 'passed' ? 'the tests did not pass' : WITHHELD_OUTCOME[report.outcome];
+  return `publication_withheld: the run publishes only if the final tests pass, and on its final workspace revision ${revision} ${what} (\`${report.command}\` exited ${report.exitCode ?? 'without an exit code'}${report.timedOut ? ', timed out' : ''}; ${testCountText(report)}). Nothing was written to the repository: no branch, no commit, no pull request. The report and its log are recorded with the run; a fresh run can start from its files.`;
 }
 
 /** The most output a repair message carries (the end of the log, where failures are summarized). */

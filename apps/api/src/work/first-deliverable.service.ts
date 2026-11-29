@@ -24,7 +24,13 @@ export class FirstDeliverableService {
     @Inject(CodingSetupService) private readonly setup: CodingSetupService,
   ) {}
 
-  async resume(scope: TenantScope, role: Role, requested?: string): Promise<Resume> {
+  async resume(
+    scope: TenantScope,
+    role: Role,
+    requested?: string,
+    company?: string,
+  ): Promise<Resume> {
+    const firstProject = await this.firstProject(scope, company);
     const { candidates, more, asked } = await withTenantTx(this.db, scope, async (trx) => {
       const rows = await trx
         .selectFrom('projects as p')
@@ -138,8 +144,64 @@ export class FirstDeliverableService {
       more,
       selected,
       accepted,
+      firstProject,
       generatedAt: new Date().toISOString(),
     };
+  }
+
+  /**
+   * ADR-0171: companies that have never had a project (any status counts, archived or accepted
+   * included), derived from the projects themselves under tenant scope. A company asked for that
+   * is not found here (another tenant's, under RLS) is not found; one that has a project now
+   * names its newest project, so Home offers it instead of creating a second one.
+   */
+  private firstProject(scope: TenantScope, asked?: string): Promise<Resume['firstProject']> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      const rows = await trx
+        .selectFrom('companies as c')
+        .select(['c.id', 'c.name'])
+        .where('c.status', '<>', 'archived')
+        .where(({ not, exists, selectFrom }) =>
+          not(
+            exists(
+              selectFrom('projects as p').select('p.id').whereRef('p.company_id', '=', 'c.id'),
+            ),
+          ),
+        )
+        .orderBy('c.name')
+        .orderBy('c.id')
+        .limit(BOUND + 1)
+        .execute();
+      const companies = rows.slice(0, BOUND).map((r) => ({ id: r.id, name: r.name }));
+      let chosen = companies.find((c) => c.id === asked) ?? null;
+      let created: Resume['firstProject']['created'] = null;
+      if (asked && !chosen) {
+        const c = await trx
+          .selectFrom('companies')
+          .select(['id', 'name', 'status'])
+          .where('id', '=', asked)
+          .executeTakeFirst();
+        if (!c) throw new DomainError('not_found', 'The requested resource was not found.');
+        const p = await trx
+          .selectFrom('projects')
+          .select(['id', 'name', 'status'])
+          .where('company_id', '=', asked)
+          .orderBy('created_at', 'desc')
+          .orderBy('id', 'desc')
+          .limit(1)
+          .executeTakeFirst();
+        if (p)
+          created = {
+            company: { id: c.id, name: c.name },
+            project: { id: p.id, name: p.name },
+            status: p.status,
+          };
+        // Without a project and beyond the bound, it is still the one asked for.
+        else if (c.status !== 'archived') chosen = { id: c.id, name: c.name };
+      }
+      chosen ??= created ? null : (companies[0] ?? null);
+      return { companies, more: rows.length > BOUND, chosen, created };
+    });
   }
 }
 

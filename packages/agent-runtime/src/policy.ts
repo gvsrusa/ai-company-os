@@ -202,3 +202,4 @@ export function filteredAnswer(res: {
 
 // ADR-0137: the repeated deterministic tool refusal cutoff (workflow-safe, like this module).
 export * from './refusal-streak.js';
+export * from './read-streak.js';

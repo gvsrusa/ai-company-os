@@ -81,6 +81,46 @@ export const RunPublicationCheck = z
   .strict()
   .meta({ id: 'RunPublicationCheck' });
 
+/**
+ * ADR-0170: "Attach verified PR to task". The pull request and head the person saw on the
+ * verified check; the API compares the provider again before anything is recorded.
+ */
+export const PublicationEvidenceAttach = z
+  .object({ pullRequestNumber: z.number().int().positive(), headSha: Sha })
+  .strict()
+  .meta({ id: 'PublicationEvidenceAttach' });
+
+/**
+ * ADR-0170: a verified publication check attached to the run's task as dated evidence. It says
+ * what GitHub held when compared again at `observedAt`; it is not the run's recorded
+ * publication and changes no run outcome, test result, acceptance or merge decision.
+ */
+export const TaskPublicationEvidence = z
+  .object({
+    id: Uuid,
+    /** The task evidence record (citable in review like any other task evidence). */
+    evidenceId: Uuid,
+    taskId: Uuid,
+    runId: Uuid,
+    attemptSeq: z.number().int().min(0),
+    /** `owner/name` of the repository compared. */
+    repository: z.string(),
+    pullRequest: z.object({ number: z.number().int().positive(), url: z.string() }).strict(),
+    headSha: Sha,
+    baseSha: Sha,
+    treeSha: Sha.nullable(),
+    branch: z.string(),
+    /** The verified check the person attached, and the fresh comparison made at attachment. */
+    selectedCheckId: Uuid,
+    observationCheckId: Uuid,
+    /** When the fresh comparison read GitHub (the database's clock). */
+    observedAt: Timestamp,
+    attachedBy: Uuid,
+    attachedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'TaskPublicationEvidence' });
+
 /** ADR-0167: whether a run's publication can be checked on GitHub, and its observations. */
 export const RunPublicationChecks = z
   .object({
@@ -98,6 +138,8 @@ export const RunPublicationChecks = z
     /** Newest first, at most 20. */
     checks: z.array(RunPublicationCheck).max(20),
     checkCount: z.number().int().min(0),
+    /** ADR-0170: verified pull requests attached to the task from this run, newest first. */
+    attachments: z.array(TaskPublicationEvidence).max(20),
   })
   .strict()
   .meta({ id: 'RunPublicationChecks' });

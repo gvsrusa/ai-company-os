@@ -97,14 +97,31 @@ export async function createProjectAction(
     description: text(fd, 'description'),
     objectiveId: text(fd, 'objectiveId'),
   };
+  // ADR-0171: an onboarding form creates the company's first project only, then continues into
+  // the new project's checklist.
+  const first = text(fd, 'onlyIfFirst') === 'yes';
   const r = await api(Project, `/v1/companies/${encodeURIComponent(companyId)}/projects`, {
     method: 'POST',
-    body: { ...values, objectiveId: values.objectiveId || null },
+    body: {
+      ...values,
+      objectiveId: values.objectiveId || null,
+      ...(first ? { onlyIfFirst: true } : {}),
+    },
     tenantId,
     idempotencyKey: text(fd, 'idempotencyKey'),
     canWriteCookies: true,
   });
-  if (!r.ok) return fromProblem(r.problem, values);
-  revalidatePath(`/t/${tenantId}/c/${companyId}`);
-  redirect(`/t/${tenantId}/p/${r.data.id}`);
+  if (!r.ok) {
+    // A teammate created the company's first project meanwhile: nothing was created. Home
+    // recomputes the onboarding choice and offers their project instead of a second one.
+    if (first && r.problem.code === 'first_project_exists') {
+      revalidatePath(`/t/${tenantId}`, 'layout');
+      redirect(`/t/${tenantId}?firstProject=${encodeURIComponent(companyId)}#first-deliverable-h`);
+    }
+    return fromProblem(r.problem, values);
+  }
+  revalidatePath(`/t/${tenantId}`, 'layout');
+  redirect(
+    first ? `/t/${tenantId}/p/${r.data.id}?tab=tasks#setup-h` : `/t/${tenantId}/p/${r.data.id}`,
+  );
 }

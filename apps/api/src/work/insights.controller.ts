@@ -160,7 +160,12 @@ export class InsightsController {
     @Query() raw: unknown,
   ) {
     const q = parse(FirstDeliverableQuery, raw);
-    return this.firstDeliverable.resume(this.ctx(req).scope, requireTenant(req).role, q.project);
+    return this.firstDeliverable.resume(
+      this.ctx(req).scope,
+      requireTenant(req).role,
+      q.project,
+      q.company,
+    );
   }
 
   /** Who a review may be assigned to: the role set assignment writes enforce (ADR-0094). */

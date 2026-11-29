@@ -20,6 +20,29 @@ const Ref = z
   .object({ id: Uuid, title: z.string(), status: KnowledgeStatus, createdAt: Timestamp })
   .strict();
 
+/** How a version was corrected: replaced by a successor, or invalidated (ADR-0166, ADR-0173). */
+export const KnowledgeCorrection = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('superseded'),
+      /** When the replacing version was written. */
+      at: Timestamp,
+      /** The version that directly replaced it. */
+      successor: Ref,
+      /** The lineage's latest version now (the successor itself when nothing followed). */
+      current: Ref,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('invalidated'),
+      at: Timestamp.nullable(),
+      /** The person's stated reason (untrusted text). */
+      reason: z.string().nullable(),
+    })
+    .strict(),
+]);
+
 export const RunKnowledgeChange = z
   .object({
     /** The exact version the run was given. */
@@ -32,27 +55,7 @@ export const RunKnowledgeChange = z
         status: z.enum(['superseded', 'invalidated']),
       })
       .strict(),
-    correction: z.discriminatedUnion('kind', [
-      z
-        .object({
-          kind: z.literal('superseded'),
-          /** When the replacing version was written. */
-          at: Timestamp,
-          /** The version that directly replaced it. */
-          successor: Ref,
-          /** The lineage's latest version now (the successor itself when nothing followed). */
-          current: Ref,
-        })
-        .strict(),
-      z
-        .object({
-          kind: z.literal('invalidated'),
-          at: Timestamp.nullable(),
-          /** The person's stated reason (untrusted text). */
-          reason: z.string().nullable(),
-        })
-        .strict(),
-    ]),
+    correction: KnowledgeCorrection,
     /** Receipts of this version in the run (one per call that returned it). */
     receipts: z.number().int().min(1),
     firstReceivedAt: Timestamp,

@@ -1,4 +1,6 @@
 import Link from 'next/link';
+import { randomUUID } from 'node:crypto';
+import { Plus } from 'lucide-react';
 import type { z } from 'zod';
 import type { FirstDeliverableResume } from '@aicos/contracts';
 import { ago, when } from '@/components/chrome';
@@ -6,6 +8,8 @@ import { Section } from '@/components/bits';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { personLabel, type People } from '@/components/person';
 import { setupLink } from '@/components/setup-actions';
+import { FormOverlay } from '@/components/overlay';
+import { CreateProjectForm } from '@/components/forms';
 
 type Resume = z.infer<typeof FirstDeliverableResume>;
 const where = (x: { company: { name: string }; project: { name: string } }) =>
@@ -22,16 +26,32 @@ export function FirstDeliverableSection({
   resume,
   people,
   keep,
+  canCreate,
+  askedCompany,
 }: {
   tenantId: string;
   resume: Resume;
   people: People;
   /** The page's other query parameters, kept when another project is chosen. */
   keep: Record<string, string>;
+  /** ADR-0171: the caller's role may create projects (the project-create permission). */
+  canCreate: boolean;
+  /** ADR-0171: the company the page asked to offer the first project of. */
+  askedCompany?: string | undefined;
 }) {
-  const { selected, accepted, candidates } = resume;
-  if (!selected && !accepted) return null;
+  const { selected, accepted, candidates, firstProject } = resume;
+  // ADR-0171: a company that has never had a project is offered its first one when nothing is
+  // in setup, or when the founder asked for that company (chosen by name below).
+  const chosen =
+    firstProject.chosen && (!selected || askedCompany === firstProject.chosen.id)
+      ? firstProject.chosen
+      : null;
+  const created = firstProject.created;
+  if (!selected && !accepted && !chosen && !created) return null;
   const base = `/t/${tenantId}`;
+  const companies = [...firstProject.companies];
+  if (chosen && !companies.some((c) => c.id === chosen.id)) companies.push(chosen);
+  companies.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   const options = [...candidates];
   if (selected && !options.some((c) => c.project.id === selected.project.id))
     options.push({ ...selected, lastActivityAt: resume.generatedAt });
@@ -64,6 +84,83 @@ export function FirstDeliverableSection({
             Open the accepted task<span className="sr-only"> “{accepted.taskTitle}”</span>
           </Link>
         </p>
+      )}
+      {created && (
+        <p className="m-0 border-b px-4 py-2 break-words" role="status">
+          {created.company.name} already has a project, “{created.project.name}”, so no other one
+          was created.{' '}
+          <Link href={`${base}/p/${created.project.id}?tab=tasks#setup-h`}>
+            Continue with “{created.project.name}”
+          </Link>
+        </p>
+      )}
+      {chosen && (
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-2 border-b px-4 py-3 last:border-b-0">
+          <div className="min-w-0 flex-1 basis-72">
+            <p className="m-0 font-semibold break-words">{chosen.name}</p>
+            <p className="m-0 text-[13px] text-muted-foreground">
+              No project yet. A project holds the tasks your AI employees work on; its checklist
+              then sets up the first deliverable.
+            </p>
+            {!canCreate && (
+              <p className="m-0 mt-1.5 text-[13px] text-muted-foreground">
+                An owner, admin or member can create it.
+              </p>
+            )}
+          </div>
+          {canCreate && (
+            <FormOverlay
+              trigger={
+                <>
+                  <Plus aria-hidden="true" />
+                  Create the first project<span className="sr-only"> in {chosen.name}</span>
+                </>
+              }
+              variant="default"
+              size="sm"
+              title={`Create the first project in ${chosen.name}`}
+              description={`Created in ${chosen.name}. Its checklist opens next.`}
+            >
+              <CreateProjectForm
+                tenantId={tenantId}
+                companyId={chosen.id}
+                idempotencyKey={randomUUID()}
+                onlyIfFirst
+              />
+            </FormOverlay>
+          )}
+        </div>
+      )}
+      {chosen && companies.length > 1 && (
+        <form
+          method="get"
+          action={`${base}#first-deliverable-h`}
+          aria-label="Choose a company without a project"
+          className="flex flex-wrap items-end gap-3 border-b px-4 py-3 last:border-b-0"
+        >
+          {Object.entries(keep).map(([k, v]) => (
+            <input key={k} type="hidden" name={k} value={v} />
+          ))}
+          <div className="field min-w-44 flex-1 sm:max-w-96">
+            <label htmlFor="first-project-company">Company without a project</label>
+            <select id="first-project-company" name="firstProject" defaultValue={chosen.id}>
+              {companies.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <Button type="submit" variant="outline" size="lg">
+            Show company
+          </Button>
+          {firstProject.more && (
+            <p className="m-0 basis-full text-[13px] text-muted-foreground">
+              Showing the first {firstProject.companies.length} by name; open a company to create
+              its first project there.
+            </p>
+          )}
+        </form>
       )}
       {selected && (
         <div className="flex flex-wrap items-start gap-x-4 gap-y-2 px-4 py-3">

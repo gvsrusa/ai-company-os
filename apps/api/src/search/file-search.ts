@@ -1,10 +1,15 @@
 import { sql, type Transaction } from 'kysely';
-import { RUN_EVENT_PAGE_MAX, type FileWriteSearchResult } from '@aicos/contracts';
+import {
+  RUN_EVENT_PAGE_MAX,
+  type FILE_SEARCH_LAST,
+  type FileWriteSearchResult,
+} from '@aicos/contracts';
 import { DomainError, isUuid, type RunOutcome, type RunState } from '@aicos/domain';
 import type { DB as Schema } from '@aicos/database';
 import { likeEscape } from './ranking.js';
 
 type Trx = Transaction<Schema>;
+type FileSearchLast = (typeof FILE_SEARCH_LAST)[number];
 
 /** ADR-0157: a Files written finder keyset position, as sealed by the cursor codec. */
 export interface FileKey {
@@ -38,6 +43,7 @@ interface Row {
   path: string;
   seq: number;
   writes: number;
+  deletes: number;
   tier: number;
   ts: Date;
   ts_key: string;
@@ -67,6 +73,12 @@ const UUID_RE = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
  * The project or repository scope is in the WHERE before ranking and the keyset; ties order by
  * the latest matching write's time (newest first), run id, then path. Each row's event place is
  * computed for the returned page only.
+ *
+ * ADR-0173: successful `workspace_delete` events are operations too. A run's operations on a
+ * path are folded by event sequence to the latest one before `last` is applied (`written`: the
+ * latest is a write or an edit; `deleted`: it is a delete), so a delete then a recreate is
+ * present and a write then a delete is absent; a refusal (TOOL_FAILED) is never read. The row's
+ * time and inspector place are the latest operation's.
  */
 export async function fileWriteRows(
   trx: Trx,
@@ -75,6 +87,7 @@ export async function fileWriteRows(
     q: string;
     projectId?: string | undefined;
     repositoryId?: string | undefined;
+    last?: FileSearchLast | undefined;
     limit: number;
   },
   after: FileKey | null,
@@ -85,15 +98,17 @@ export async function fileWriteRows(
   const basename = !q.includes('/');
   const { rows } = await sql<Row>`
     WITH w AS (
-      SELECT e.run_id, e.payload->>'path' AS path, max(e.seq) AS seq, count(*)::int AS writes
+      SELECT e.run_id, e.payload->>'path' AS path, max(e.seq) AS seq,
+             (count(*) FILTER (WHERE e.payload->>'tool' <> 'workspace_delete'))::int AS writes,
+             (count(*) FILTER (WHERE e.payload->>'tool' = 'workspace_delete'))::int AS deletes
         FROM run_events e
        WHERE e.tenant_id = ${tenantId}::uuid
          AND e.type = 'TOOL_SUCCEEDED'
-         AND e.payload->>'tool' IN ('workspace_write', 'workspace_edit')
+         AND e.payload->>'tool' IN ('workspace_write', 'workspace_edit', 'workspace_delete')
          AND reverse(e.payload->>'path') LIKE ${pattern}
        GROUP BY e.run_id, e.payload->>'path'
     ), x AS (
-      SELECT w.run_id, w.path, w.seq, w.writes,
+      SELECT w.run_id, w.path, w.seq, w.writes, w.deletes,
              CASE WHEN w.path = ${q} THEN 0
                   WHEN ${basename} AND right(w.path, ${[...q].length + 1}) = ${`/${q}`} THEN 1
                   ELSE 2 END AS tier,
@@ -111,6 +126,13 @@ export async function fileWriteRows(
          AND g.id = CASE WHEN r.test_profile->>'repositoryId' ~* ${UUID_RE}
                          THEN (r.test_profile->>'repositoryId')::uuid ELSE k.repository_id END
        WHERE true
+         ${
+           input.last === 'deleted'
+             ? sql`AND le.payload->>'tool' = 'workspace_delete'`
+             : input.last === 'written'
+               ? sql`AND le.payload->>'tool' <> 'workspace_delete'`
+               : sql``
+         }
          ${input.projectId === undefined ? sql`` : sql`AND r.project_id = ${input.projectId}::uuid`}
          ${input.repositoryId === undefined ? sql`` : sql`AND g.id = ${input.repositoryId}::uuid`}
     ), page AS (
@@ -157,9 +179,16 @@ export function fileWriteResult(r: Row): FileWriteSearchResult {
     state: r.state,
     outcome: r.outcome,
     writes: r.writes,
+    deletes: r.deletes,
+    present: r.tool !== 'workspace_delete',
     latest: {
       seq: r.seq,
-      tool: r.tool === 'workspace_edit' ? 'workspace_edit' : 'workspace_write',
+      tool:
+        r.tool === 'workspace_delete'
+          ? 'workspace_delete'
+          : r.tool === 'workspace_edit'
+            ? 'workspace_edit'
+            : 'workspace_write',
       recordedAt: new Date(r.ts).toISOString(),
       place: { seq: r.seq, position: r.position, pageAfter: r.page_after },
     },

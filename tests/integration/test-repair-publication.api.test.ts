@@ -569,10 +569,15 @@ describe.skipIf(!dockerUp)('one repair of a failing final test', () => {
 
   it('exhausted allowance during the repair publishes the workspace as it stands, once', async () => {
     const { id, s } = await repository('repair-exhausted', BROKEN);
-    // The repair turn only reads, step after step, until the step limit (8) is reached.
-    script = repairing(() => ({ toolCalls: [call('workspace_read', { path: 'src/add.mjs' })] }), {
-      toolCalls: [call('workspace_read', { path: 'src/add.mjs' })],
+    // The repair turn only reads, step after step, until the step limit (8) is reached. ADR-0169:
+    // it alternates two files (the same unchanged page three turns running would end the run).
+    let flip = 0;
+    const alternate = () => ({
+      toolCalls: [
+        call('workspace_read', { path: flip++ % 2 ? 'test/add.test.mjs' : 'src/add.mjs' }),
+      ],
     });
+    script = (step, messages) => (step < 2 ? repairing(alternate)(step, messages) : alternate());
     const r = await run(await codingTask(id, 'Exhausted'), ids.hosted!, true);
     expect(r.state, r.failureReason ?? '').toBe('succeeded');
     expect(r.usage.steps).toBe(8);

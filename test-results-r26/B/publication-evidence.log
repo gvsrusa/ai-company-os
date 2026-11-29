@@ -1,0 +1,9 @@
+
+ RUN  v5.0.5 /Users/gvsrusa/PWA/ai-company-os
+
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  15:34:06
+   Duration  3.56s (tests 78%, import 16%, transform 6%)
+

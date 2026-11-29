@@ -123,6 +123,26 @@ export class RunEvidenceService {
         .orderBy('seq', 'desc')
         .limit(1)
         .executeTakeFirst();
+      // ADR-0169: the withheld publication (at most one: the run ends with it).
+      const withheld = await this.timeline(trx, scope, runId)
+        .where('type', '=', 'PUBLICATION_WITHHELD')
+        .orderBy('seq')
+        .limit(1)
+        .executeTakeFirst();
+      const read = terminal
+        ? ((terminal.payload as Record<string, unknown> | null)?.repeatedRead as
+            { path?: unknown; seqs?: unknown } | undefined)
+        : undefined;
+      const readCited =
+        read && typeof read === 'object'
+          ? [
+              ...new Set(
+                (Array.isArray(read.seqs) ? read.seqs : []).filter(
+                  (x): x is number => Number.isInteger(x) && (x as number) >= 0,
+                ),
+              ),
+            ].slice(0, RUN_EVIDENCE_CITATIONS_MAX)
+          : [];
       const repeated =
         terminal?.type === 'RUN_FAILED'
           ? ((terminal.payload as Record<string, unknown> | null)?.repeatedRefusal as
@@ -141,7 +161,9 @@ export class RunEvidenceService {
         ...reports.map((r) => r.seq),
         ...(conflict ? [conflict.seq] : []),
         ...(terminal ? [terminal.seq] : []),
+        ...(withheld ? [withheld.seq] : []),
         ...cited,
+        ...readCited,
       ]);
       // Every event read above is this run's own, so it always has a place.
       const cite = (e: EventRow) => ({
@@ -163,6 +185,14 @@ export class RunEvidenceService {
               cited: cited.map((seq) => ({ seq, place: places.get(seq) ?? null })),
             }
           : null,
+        withheld: withheld ? cite(withheld) : null,
+        repeatedRead:
+          read && typeof read === 'object'
+            ? {
+                path: str(read.path),
+                cited: readCited.map((seq) => ({ seq, place: places.get(seq) ?? null })),
+              }
+            : null,
       };
     });
   }

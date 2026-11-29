@@ -392,6 +392,7 @@ export class RuntimeController {
       }
       return this.runtime.createRun(trx, ctx, taskId, input.agentId, undefined, {
         testRepair: input.testRepair === true,
+        publishOnlyIfGreen: input.publishOnlyIfGreen === true,
         ...(input.baselineCheckId
           ? { baseline: { checkId: input.baselineCheckId, observedHeadSha } }
           : {}),

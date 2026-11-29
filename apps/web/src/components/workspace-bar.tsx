@@ -185,12 +185,15 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
    */
   const [fileProject, setFileProject] = useState('');
   const [fileRepo, setFileRepo] = useState('');
+  /** ADR-0173: what the run left at the path: '' any, written last (present) or deleted last. */
+  const [fileLast, setFileLast] = useState<'' | 'written' | 'deleted'>('');
   const [seenRepos, setSeenRepos] = useState<Map<string, string>>(new Map());
   const fileAsk = useCallback(
     (q: string, cursor?: string) =>
       findFileWrites(tenantId, {
         q,
         ...(fileRepo ? { repositoryId: fileRepo } : fileProject ? { projectId: fileProject } : {}),
+        ...(fileLast ? { last: fileLast } : {}),
         ...(cursor ? { cursor } : {}),
       }).then((r) => {
         if (r.ok) {
@@ -205,7 +208,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
         }
         return r;
       }),
-    [tenantId, fileProject, fileRepo],
+    [tenantId, fileProject, fileRepo, fileLast],
   );
   const signalAsk = useCallback(
     (q: string, cursor?: string) =>
@@ -227,7 +230,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
         : mode === 'signals'
           ? `signals:${sigCompany}:${sigStatus}:${sigSeverity}`
           : mode === 'files'
-            ? `files:${fileProject}:${fileRepo}`
+            ? `files:${fileProject}:${fileRepo}:${fileLast}`
             : mode === 'drafts'
               ? 'drafts'
               : scopeId
@@ -761,6 +764,22 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                     ))}
                   </select>
                 </label>
+                <label className="flex items-center gap-1.5 whitespace-nowrap">
+                  Last operation
+                  <select
+                    value={fileLast}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setFileLast(v === 'written' || v === 'deleted' ? v : '');
+                      inputRef.current?.focus();
+                    }}
+                    className="h-6 rounded-md border bg-background px-1.5 text-xs text-foreground"
+                  >
+                    <option value="">Any last operation</option>
+                    <option value="written">Written last</option>
+                    <option value="deleted">Deleted last</option>
+                  </select>
+                </label>
               </div>
             ) : null}
             {projectId && mode === 'all' ? (
@@ -842,7 +861,9 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                             : mode === 'files'
                               ? !ready
                                 ? 'Type a file path, a file name or the end of a path to find the runs that wrote it.'
-                                : 'No run recorded a write of a matching path.'
+                                : fileLast === 'deleted'
+                                  ? 'No run left a matching path deleted.'
+                                  : 'No run recorded a write of a matching path.'
                               : mode === 'drafts'
                                 ? !ready
                                   ? 'Type at least two characters of an objective or proposed task title, or paste a draft id.'

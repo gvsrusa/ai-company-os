@@ -185,12 +185,20 @@ export const FILE_WRITE_SEARCH_LIMIT_MAX = 25;
  * literal), across the tenant or kept to one project or one repository (404 when not visible).
  * Only recorded write paths are searched. The keyset cursor is bound to tenant, reader, text and
  * scope.
+ *
+ * ADR-0173: a successful `workspace_delete` is an operation too. Each run and path is folded by
+ * event sequence to its latest successful operation before `last` is applied: `written` keeps
+ * paths the run left present (its latest operation a write or an edit; a delete then a recreate
+ * is present), `deleted` keeps paths the run left absent (a write then a delete is absent). A
+ * refused operation is not an operation. `last` is part of the cursor scope.
  */
+export const FILE_SEARCH_LAST = ['written', 'deleted'] as const;
 export const FileWriteSearchQuery = z
   .object({
     q: z.string().trim().min(2).max(1024),
     projectId: Uuid.optional(),
     repositoryId: Uuid.optional(),
+    last: z.enum(FILE_SEARCH_LAST).optional(),
     cursor: z.string().min(1).max(1024).optional(),
     limit: z.coerce.number().int().min(1).max(FILE_WRITE_SEARCH_LIMIT_MAX).default(20),
   })
@@ -211,6 +219,10 @@ export type FileWriteSearchQuery = z.infer<typeof FileWriteSearchQuery>;
  * repository (the one the run was queued on, else its task's), its recorded state and outcome,
  * and the latest committed write of the path with its inspector place. `writes` counts the run's
  * committed writes of the path.
+ *
+ * ADR-0173: `latest` is the run's latest successful operation on the path (a write, an edit or a
+ * delete) and `deletes` counts its successful deletes of it; `writes` is 0 for a path the run only
+ * deleted. `present` says whether the run left the path present (`latest` not a delete).
  */
 export const FileWriteSearchResult = z
   .object({
@@ -226,11 +238,13 @@ export const FileWriteSearchResult = z
     repository: z.object({ id: Uuid, name: z.string() }).strict().nullable(),
     state: z.enum(RUN_STATES),
     outcome: z.enum(RUN_OUTCOMES).nullable(),
-    writes: z.number().int().positive(),
+    writes: z.number().int().min(0),
+    deletes: z.number().int().min(0),
+    present: z.boolean(),
     latest: z
       .object({
         seq: z.number().int().min(0),
-        tool: z.enum(['workspace_write', 'workspace_edit']),
+        tool: z.enum(['workspace_write', 'workspace_edit', 'workspace_delete']),
         recordedAt: Timestamp,
         place: RunEventPlace,
       })

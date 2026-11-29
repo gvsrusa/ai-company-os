@@ -39,6 +39,24 @@ export class ProjectsService {
       .where('id', '=', companyId)
       .executeTakeFirst();
     if (!company) throw notFound();
+    // ADR-0171: project creation in one company is serialized, so an onboarding "first project"
+    // sees a teammate's project committed just before it rather than adding a second one.
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`project-create:${companyId}`}, 0))`.execute(
+      trx,
+    );
+    if (input.onlyIfFirst) {
+      const existing = await trx
+        .selectFrom('projects')
+        .select('id')
+        .where('company_id', '=', companyId)
+        .limit(1)
+        .executeTakeFirst();
+      if (existing)
+        throw new DomainError(
+          'first_project_exists',
+          'This company already has a project, perhaps created by a teammate while this form was open. Nothing was created.',
+        );
+    }
     let row: Selectable<ProjectsTable>;
     try {
       row = await trx
