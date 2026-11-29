@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { Selectable, Transaction } from 'kysely';
-import type { AcceptanceReceipt, CitedEvidence, RequirementTrace } from '@aicos/contracts';
+import type {
+  AcceptanceReceipt,
+  CitedEvidence,
+  CriterionAssessment,
+  CriterionAssessmentInput,
+  RequirementTrace,
+} from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
 import type {
   DB,
@@ -142,6 +148,158 @@ export async function lockReviewedPullRequest(
   return pr;
 }
 
+type AssessmentInput = z.output<typeof CriterionAssessmentInput>;
+
+const assessmentError = (detail: string, path: string, message: string) =>
+  new DomainError('validation_failed', detail, { errors: [{ path, message }] });
+
+/**
+ * ADR-0105: checks a reviewer's per-criterion assessments before anything is written. Only an
+ * acceptance carries them; when given, each criterion of the locked (accepted) version is listed
+ * once, by its position and its exact text; a supported one names only evidence this acceptance
+ * cites (`citedIds`, already checked to belong to the task), an unassessed one names none.
+ * Anything else is 400 naming the field; the transition, receipt and quality sample are not
+ * written.
+ */
+export function assertCriterionAssessments(
+  task: Pick<Selectable<TasksTable>, 'version' | 'acceptance_criteria'>,
+  accept: boolean,
+  citedIds: readonly string[],
+  input: readonly AssessmentInput[] | undefined,
+): void {
+  if (input === undefined) return;
+  if (!accept)
+    throw assessmentError(
+      'Only an acceptance records which evidence supports each criterion.',
+      'criterionAssessments',
+      'only on acceptance',
+    );
+  const criteria = task.acceptance_criteria;
+  const cited = new Set(citedIds);
+  const seen = new Set<number>();
+  input.forEach((a, i) => {
+    const at = `criterionAssessments.${i}`;
+    const text = criteria[a.position];
+    if (text === undefined)
+      throw assessmentError(
+        `Version ${task.version} has ${criteria.length} acceptance criteri${criteria.length === 1 ? 'on' : 'a'}; there is no criterion ${a.position + 1}.`,
+        `${at}.position`,
+        'No criterion at this position.',
+      );
+    if (text !== a.criterion)
+      throw assessmentError(
+        `Criterion ${a.position + 1} of version ${task.version} reads differently. Reload the task and assess it as it is.`,
+        `${at}.criterion`,
+        'Does not match the criterion at this position.',
+      );
+    if (seen.has(a.position))
+      throw assessmentError(
+        `Criterion ${a.position + 1} is assessed twice.`,
+        `${at}.position`,
+        'Assessed twice.',
+      );
+    seen.add(a.position);
+    const ids = new Set(a.evidenceIds);
+    if (ids.size !== a.evidenceIds.length)
+      throw assessmentError(
+        `Criterion ${a.position + 1} names the same evidence twice.`,
+        `${at}.evidenceIds`,
+        'Duplicate evidence.',
+      );
+    if (a.assessment === 'unassessed' && ids.size > 0)
+      throw assessmentError(
+        `Criterion ${a.position + 1} is marked unassessed but names evidence.`,
+        `${at}.evidenceIds`,
+        'An unassessed criterion names no evidence.',
+      );
+    if (a.assessment === 'supported' && ids.size === 0)
+      throw assessmentError(
+        `Criterion ${a.position + 1} is marked supported but names no evidence.`,
+        `${at}.evidenceIds`,
+        'Name the cited evidence that supports it, or mark it unassessed.',
+      );
+    a.evidenceIds.forEach((id, j) => {
+      if (!cited.has(id))
+        throw assessmentError(
+          `Criterion ${a.position + 1} names evidence this acceptance does not cite. Cite it, or choose among the evidence you cite.`,
+          `${at}.evidenceIds.${j}`,
+          'Not evidence cited by this acceptance.',
+        );
+    });
+  });
+  if (seen.size !== criteria.length)
+    throw assessmentError(
+      `Assess all ${criteria.length} criteria of version ${task.version}, marking any you did not assess as unassessed, or record no assessment.`,
+      'criterionAssessments',
+      'Every criterion must be listed once.',
+    );
+}
+
+/** ADR-0105: writes checked assessments after their receipt, in the acceptance's transaction. */
+async function recordCriterionAssessments(
+  trx: Trx,
+  scope: { tenantId: string; userId: string },
+  receipt: Receipt,
+  input: readonly AssessmentInput[],
+): Promise<void> {
+  if (input.length === 0) return;
+  const key = {
+    tenant_id: scope.tenantId,
+    company_id: receipt.company_id,
+    task_id: receipt.task_id,
+    transition_id: receipt.transition_id,
+    created_by: scope.userId,
+  };
+  await trx
+    .insertInto('task_acceptance_criterion_assessments')
+    .values(
+      input.map((a) => ({
+        ...key,
+        position: a.position,
+        criterion: a.criterion,
+        assessment: a.assessment,
+      })),
+    )
+    .execute();
+  const links = input.flatMap((a) =>
+    a.evidenceIds.map((evidence_id) => ({ ...key, position: a.position, evidence_id })),
+  );
+  if (links.length)
+    await trx.insertInto('task_acceptance_criterion_evidence').values(links).execute();
+}
+
+/** ADR-0105: recorded assessments per acceptance transition, in criterion order. */
+async function assessmentsFor(trx: Trx, transitionIds: string[]) {
+  const out = new Map<string, In<typeof CriterionAssessment>[]>();
+  if (transitionIds.length === 0) return out;
+  const rows = await trx
+    .selectFrom('task_acceptance_criterion_assessments')
+    .select(['transition_id', 'position', 'criterion', 'assessment'])
+    .where('transition_id', 'in', transitionIds)
+    .orderBy('transition_id')
+    .orderBy('position')
+    .execute();
+  const links = await trx
+    .selectFrom('task_acceptance_criterion_evidence')
+    .select(['transition_id', 'position', 'evidence_id'])
+    .where('transition_id', 'in', transitionIds)
+    .orderBy('evidence_id')
+    .execute();
+  for (const r of rows)
+    out.set(r.transition_id, [
+      ...(out.get(r.transition_id) ?? []),
+      {
+        position: r.position,
+        criterion: r.criterion,
+        assessment: r.assessment,
+        evidenceIds: links
+          .filter((l) => l.transition_id === r.transition_id && l.position === r.position)
+          .map((l) => l.evidence_id),
+      },
+    ]);
+  return out;
+}
+
 /**
  * ADR-0073/0080: freezes what an acceptance accepted, in the acceptance's own transaction. The
  * pull request is the one the reviewer named and the acceptance validated (`reviewed`, passed as
@@ -165,6 +323,8 @@ export async function recordAcceptanceReceipt(
     reviewedRunId: string | null;
     evidenceBasis: Receipt['evidence_basis'];
     pullRequest?: { selection: 'reviewed'; row: PrRow } | { selection: 'none_reviewed' };
+    /** ADR-0105: checked by `assertCriterionAssessments` before anything was written. */
+    criterionAssessments?: readonly AssessmentInput[] | undefined;
   },
 ): Promise<Receipt> {
   let pr: PrRow | undefined;
@@ -178,7 +338,7 @@ export async function recordAcceptanceReceipt(
     if (r.reviewedRunId) prs = prs.where('run_id', '=', r.reviewedRunId);
     pr = await prs.orderBy('created_at', 'desc').orderBy('id', 'desc').executeTakeFirst();
   }
-  return trx
+  const receipt = await trx
     .insertInto('task_acceptance_receipts')
     .values({
       tenant_id: scope.tenantId,
@@ -205,6 +365,9 @@ export async function recordAcceptanceReceipt(
     })
     .returningAll()
     .executeTakeFirstOrThrow();
+  if (r.criterionAssessments)
+    await recordCriterionAssessments(trx, scope, receipt, r.criterionAssessments);
+  return receipt;
 }
 
 const kindOf = (r: Receipt | undefined): In<typeof AcceptanceReceipt>['kind'] =>
@@ -273,6 +436,7 @@ export async function taskAcceptance(
   if (!a) return null;
   const { t, receipt: r } = a;
   const evidence = r ? ((await citedFor(trx, [t.id])).get(t.id) ?? []) : [];
+  const assessed = r ? ((await assessmentsFor(trx, [t.id])).get(t.id) ?? null) : null;
   return {
     kind: kindOf(r),
     transitionId: t.id,
@@ -287,6 +451,7 @@ export async function taskAcceptance(
     evidenceBasis: r?.evidence_basis ?? null,
     evidence,
     pullRequestSelection: r?.pr_selection ?? null,
+    criterionAssessments: assessed,
     pullRequest:
       r?.pull_request_id && r.pr_number !== null && r.pr_url !== null && r.pr_head_sha !== null
         ? {
@@ -313,6 +478,7 @@ export async function traceAcceptances(
   const found = await latestAcceptances(trx, taskIds);
   const recorded = found.filter((a) => a.receipt).map((a) => a.t.id);
   const cited = await citedFor(trx, recorded);
+  const assessed = await assessmentsFor(trx, recorded);
   return new Map(
     found.map(({ t, receipt: r }) => [
       t.task_id,
@@ -331,6 +497,7 @@ export async function traceAcceptances(
           contentSha256: e.contentSha256,
           observedAt: e.observedAt,
         })),
+        criterionAssessments: assessed.get(t.id) ?? null,
         pullRequestNumber: r?.pr_number ?? null,
         pullRequestHeadSha: r?.pr_head_sha ?? null,
         pullRequestSelection: r?.pr_selection ?? null,

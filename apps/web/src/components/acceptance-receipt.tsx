@@ -45,6 +45,30 @@ export const evidenceBasisText = (b: Receipt['evidenceBasis']) =>
       ? 'Not stated. The acceptance named no evidence and did not say none informed it.'
       : 'Not recorded.';
 
+/** ADR-0105: shown for historical and workflow acceptances, and when the reviewer recorded none. */
+export const NOT_ASSESSED = 'Criterion assessment not recorded.';
+
+type Assessment = NonNullable<Receipt['criterionAssessments']>[number];
+type Cited = Pick<
+  Receipt['evidence'][number],
+  'evidenceId' | 'evidenceType' | 'origin' | 'observedAt'
+>;
+
+/** One citation in words, with its observation time so two of one type read apart. */
+const citedLabel = (e: Cited) =>
+  `${label(e.evidenceType.replace(/_/g, ' '))} from ${e.origin}${e.observedAt ? `, observed ${when(e.observedAt)}` : ''}`;
+
+/** ADR-0105: what the reviewer recorded for one criterion, naming the citations it rests on. */
+export function assessmentText(a: Assessment, cited: Cited[]): string {
+  if (a.assessment === 'unassessed')
+    return 'Not assessed: the reviewer left this criterion unassessed.';
+  const named = a.evidenceIds.map((id) => {
+    const e = cited.find((x) => x.evidenceId === id);
+    return e ? citedLabel(e) : 'a cited record';
+  });
+  return `Supported, in the reviewer's assessment, by ${named.join('; ')}.`;
+}
+
 /**
  * What exactly was accepted (ADR-0073): frozen when the task was accepted, so later evidence
  * or a CI refresh never changes it.
@@ -66,6 +90,9 @@ export function AcceptanceReceiptSection({
     <Section id="receipt-h" title="Acceptance receipt" className="md:col-span-2">
       <div className="px-4 py-3">
         <p className="m-0 mb-2">{receiptSummary(r, people)}</p>
+        {r.kind === 'historical' && (
+          <p className="m-0 mb-2 text-muted-foreground">{NOT_ASSESSED}</p>
+        )}
         {r.kind !== 'historical' && (
           <dl className="kv">
             <dt>Reason</dt>
@@ -119,14 +146,34 @@ export function AcceptanceReceiptSection({
                 <dd>
                   {r.acceptanceCriteria.length ? (
                     <ol className="m-0 list-decimal pl-5">
-                      {r.acceptanceCriteria.map((c, i) => (
-                        <li key={`${i}-${c}`}>{c}</li>
-                      ))}
+                      {r.acceptanceCriteria.map((c, i) => {
+                        const a = r.criterionAssessments?.find((x) => x.position === i);
+                        return (
+                          <li key={`${i}-${c}`}>
+                            {c}
+                            {a && (
+                              <span className="block text-muted-foreground">
+                                {assessmentText(a, r.evidence)}
+                              </span>
+                            )}
+                          </li>
+                        );
+                      })}
                     </ol>
                   ) : (
                     'None recorded'
                   )}
                 </dd>
+                {r.acceptanceCriteria.length > 0 && (
+                  <>
+                    <dt>Criterion assessment</dt>
+                    <dd>
+                      {r.criterionAssessments
+                        ? "The reviewer's own record of which cited evidence informed each criterion, frozen with the acceptance. It is their judgement, not a verified result."
+                        : NOT_ASSESSED}
+                    </dd>
+                  </>
+                )}
               </>
             )}
             <dt>Evidence cited</dt>

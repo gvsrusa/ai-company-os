@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { RUN_OUTCOMES, RUN_STATES } from '@aicos/domain';
 import { pageOf, Timestamp, Uuid, Version } from './common.js';
-import { RunUsage, TaskState } from './runtime.js';
+import { CriterionAssessment, RunUsage, TaskState } from './runtime.js';
 
 /** Company objectives (PRD ORG-003): versioned goals that projects serve. */
 export const ObjectiveStatus = z.enum(['proposed', 'active', 'achieved', 'abandoned']);
@@ -242,6 +242,8 @@ export const RequirementTrace = z
                   })
                   .strict(),
               ),
+              /** ADR-0105: which cited evidence supports each criterion; null when not recorded. */
+              criterionAssessments: z.array(CriterionAssessment).nullable(),
               pullRequestNumber: z.number().int().nullable(),
               pullRequestHeadSha: z.string().nullable(),
               /** How the pull request was chosen (ADR-0080); null before it or when historical. */
@@ -672,11 +674,31 @@ export const CodingSetupPairing = z
     complete: z.boolean(),
     /** Other ready tasks naming one of the project's repositories, to check instead. */
     alternatives: z.array(z.object({ id: Uuid, title: z.string() }).strict()),
+    /**
+     * ADR-0106: the scan this answer belongs to, across "Check more pairs" pages. `checked`:
+     * previews run in the scan so far, this page included; `judged`: candidate pairs judged so
+     * far (a preview, or skipped by a task or employee blocker already seen). Optional so a
+     * client reads a server from before ADR-0106.
+     */
+    checked: z.number().int().nonnegative().optional(),
+    judged: z.number().int().nonnegative().optional(),
+    /** This answer continues an earlier page of the same scan. */
+    continued: z.boolean().optional(),
+    /**
+     * The continuation asked for no longer matched the candidates (a task, an assignment, an
+     * employee or the policy changed), so this answer is a fresh scan from the first pair.
+     */
+    restarted: z.boolean().optional(),
+    /**
+     * Signed position to continue the scan from (`?cursor=`), bound to the tenant, the project
+     * and the requested task; null when the scan found a runnable pair or judged every candidate.
+     */
+    cursor: z.string().nullable().optional(),
   })
   .strict()
   .meta({ id: 'CodingSetupPairing' });
 export const CodingSetupQuery = z
-  .object({ task: Uuid.optional() })
+  .object({ task: Uuid.optional(), cursor: z.string().min(1).max(4096).optional() })
   .strict()
   .meta({ id: 'CodingSetupQuery' });
 export const CodingSetup = z

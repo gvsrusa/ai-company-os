@@ -66,4 +66,18 @@ describe('runFailureText', () => {
       'The model’s answer was incomplete: the model stopped at its output limit (finish reason "length") before finishing its answer; nothing was published.',
     );
   });
+  it('explains a token limit crossed by an answer and a stale queued employee (ADR-0102)', () => {
+    expect(
+      runFailureText(
+        "token_limit_exceeded: the model's answer brought the run to 12345 tokens, over its limit of 10000; none of its tool calls ran and nothing was published",
+      ),
+    ).toBe(
+      'The model’s answer brought the run to 12,345 tokens, over its limit of 10,000. None of its tool calls ran and nothing was published.',
+    );
+    expect(
+      runFailureText(
+        'InstructionsChanged: instructions_changed: the AI employee was edited (now version 4) after this run was queued with version 3 (sha256:0123456789ab…)',
+      ),
+    ).toMatch(/^The AI employee was edited after this run was queued/);
+  });
 });

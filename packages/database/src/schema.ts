@@ -449,6 +449,32 @@ export interface TaskAcceptanceReceiptsTable {
   created_at: CreatedAt;
 }
 
+/** A reviewer's assessment of one frozen acceptance criterion (0092, ADR-0105). Immutable. */
+export interface TaskAcceptanceCriterionAssessmentsTable {
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  transition_id: string;
+  /** Zero-based position in the receipt's acceptance_criteria. */
+  position: number;
+  criterion: string;
+  assessment: 'supported' | 'unassessed';
+  created_by: string;
+  created_at: CreatedAt;
+}
+
+/** A citation of the same acceptance that supports one assessed criterion (0092, ADR-0105). */
+export interface TaskAcceptanceCriterionEvidenceTable {
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  transition_id: string;
+  position: number;
+  evidence_id: string;
+  created_by: string;
+  created_at: CreatedAt;
+}
+
 /** One person's advance authorization for one run once a task's dependencies clear (0044). */
 export interface TaskRunIntentsTable {
   id: Generated<string>;
@@ -535,6 +561,10 @@ export interface AgentRunsTable {
   cancel_requested_by: ColumnType<string | null, never, string>;
   /** 0079: started_at + limits.maxDurationSeconds, set by the database when the run starts. */
   deadline_at: ColumnType<Date | null, never, never>;
+  /** 0089: prompt inputs pinned at queue time (ADR-0102); null on runs queued before it. */
+  agent_name_snapshot: ColumnType<string | null, string | null | undefined, never>;
+  role_title_snapshot: ColumnType<string | null, string | null | undefined, never>;
+  instructions_snapshot: ColumnType<string | null, string | null | undefined, never>;
   created_at: CreatedAt;
   started_at: Date | null;
   ended_at: Date | null;
@@ -1515,6 +1545,8 @@ export interface DB {
   tasks: TasksTable;
   task_transitions: TaskTransitionsTable;
   task_acceptance_receipts: TaskAcceptanceReceiptsTable;
+  task_acceptance_criterion_assessments: TaskAcceptanceCriterionAssessmentsTable;
+  task_acceptance_criterion_evidence: TaskAcceptanceCriterionEvidenceTable;
   agent_runs: AgentRunsTable;
   run_events: RunEventsTable;
   connections: ConnectionsTable;
@@ -1572,6 +1604,7 @@ export interface DB {
   task_run_intents: TaskRunIntentsTable;
   plan_drafts: PlanDraftsTable;
   plan_draft_tasks: PlanDraftTasksTable;
+  plan_draft_requirements: PlanDraftRequirementsTable;
   plan_draft_launches: PlanDraftLaunchesTable;
   run_dispatches: RunDispatchesTable;
   run_cancellations: RunCancellationsTable;
@@ -2110,6 +2143,8 @@ export interface PlanDraftsTable {
   cancelled_by: ColumnType<string | null, never, string>;
   /** 0078: whether a model call of the planning run was already authorized at cancellation. */
   cancelled_after_call: ColumnType<boolean | null, never, boolean>;
+  /** 0090: the failed draft this one generates again (ADR-0103); set once, at insert. */
+  retry_of: ColumnType<string | null, string | null | undefined, never>;
   version: Generated<number>;
   created_by: string;
   updated_by: string;
@@ -2144,6 +2179,20 @@ export interface PlanDraftTasksTable {
   depends_on: string[];
   selected: ColumnType<boolean, boolean | undefined, boolean>;
   created_task_id: ColumnType<string | null, never, string>;
+  /** 0090: requirements of the draft's snapshot this task is proposed to realize (ADR-0103). */
+  requirement_ids: ColumnType<string[], string[] | undefined, string[]>;
+}
+/** 0090: an agreed requirement selected for a plan draft, as it was at creation (ADR-0103). */
+export interface PlanDraftRequirementsTable {
+  tenant_id: string;
+  company_id: string;
+  draft_id: string;
+  requirement_id: string;
+  position: number;
+  requirement_version: number;
+  key: string;
+  statement: string;
+  created_at: CreatedAt;
 }
 
 /** One browser's Web Push subscription for one person in one tenant (ADR-0058). */
@@ -2169,7 +2218,9 @@ export type PushKind =
   | 'staging_invalidated'
   | 'migration_ready'
   /** ADR-0101, migration 0088. */
-  | 'plan_ready';
+  | 'plan_ready'
+  /** ADR-0103, migration 0090. */
+  | 'plan_failed';
 
 /** One push per (subscription, queue-item episode), planned by the relay (ADR-0058). */
 export interface PushDeliveriesTable {
@@ -2563,6 +2614,8 @@ export interface RunOutcomeChecksTable {
   created_at: CreatedAt;
   /** Moves with every change of what was observed (0084, ADR-0097); set by the database. */
   revision: ColumnType<number, never, never>;
+  /** When the outcome first became unknown in this episode (0091, ADR-0104); set by the database. */
+  unknown_since: ColumnType<Date | null, never, never>;
 }
 
 /** Durable delivery of a task run's cancellation to its workflow (0079, ADR-0092). */

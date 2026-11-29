@@ -141,3 +141,114 @@ export async function receivesPlan(
     ? draft.created_by === userId
     : callerRole === 'owner' || callerRole === 'admin';
 }
+
+export interface PlanFailed {
+  draftId: string;
+  draftVersion: number;
+  companyId: string;
+  projectId: string;
+  objectiveId: string;
+  title: string;
+  detail: string;
+  /** True: routed to the caller as its creator; false: to the caller as an owner/admin. */
+  creator: boolean;
+  since: Date;
+}
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/**
+ * Plans whose generation failed (ADR-0103), with the reason recorded by the worker, the dispatch
+ * or the reconciler; read from the drafts on every call, routed as `plansReady`. A failed draft
+ * leaves the queue once it is generated again (`retry_of`), once a newer plan for the same
+ * objective and project exists (the founder already drafted again), or when the caller dismisses
+ * it at its version. A cancelled draft is never `failed`, so it never appears. Reading writes
+ * nothing.
+ */
+export async function plansFailed(
+  trx: Transaction<Schema>,
+  userId: string,
+  callerRole: Role,
+): Promise<PlanFailed[]> {
+  if (!can(callerRole, 'task.write')) return [];
+  const rows = await trx
+    .selectFrom('plan_drafts as d')
+    .innerJoin('objectives as o', (j) =>
+      j.onRef('o.tenant_id', '=', 'd.tenant_id').onRef('o.id', '=', 'd.objective_id'),
+    )
+    .leftJoin('memberships as m', (j) =>
+      j.onRef('m.tenant_id', '=', 'd.tenant_id').onRef('m.user_id', '=', 'd.created_by'),
+    )
+    .select([
+      'd.id',
+      'd.version',
+      'd.company_id',
+      'd.project_id',
+      'd.project_name',
+      'd.objective_id',
+      'd.planner_name',
+      'd.failure_reason',
+      'd.created_by',
+      'd.updated_at',
+      'o.title as objective_title',
+      'm.role as creator_role',
+      'm.state as creator_state',
+    ])
+    .where('d.status', '=', 'failed')
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('plan_drafts as n')
+            .select('n.id')
+            .whereRef('n.tenant_id', '=', 'd.tenant_id')
+            .where((w) =>
+              w.or([
+                w('n.retry_of', '=', w.ref('d.id')),
+                w.and([
+                  w('n.objective_id', '=', w.ref('d.objective_id')),
+                  w('n.project_id', '=', w.ref('d.project_id')),
+                  w('n.created_at', '>', w.ref('d.created_at')),
+                ]),
+              ]),
+            ),
+        ),
+      ),
+    )
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('plan_draft_queue_dismissals as x')
+            .select('x.draft_id')
+            .whereRef('x.tenant_id', '=', 'd.tenant_id')
+            .whereRef('x.draft_id', '=', 'd.id')
+            .whereRef('x.draft_version', '=', 'd.version')
+            .where('x.user_id', '=', userId),
+        ),
+      ),
+    )
+    .orderBy('d.created_at')
+    .orderBy('d.id')
+    .execute();
+  const out: PlanFailed[] = [];
+  for (const d of rows) {
+    const creatorActs = creatorMayApply({ role: d.creator_role, state: d.creator_state });
+    if (creatorActs ? d.created_by !== userId : callerRole !== 'owner' && callerRole !== 'admin')
+      continue;
+    const routing = creatorActs
+      ? ''
+      : ' The person who drafted it can no longer plan here, so it falls to admins and owners.';
+    out.push({
+      draftId: d.id,
+      draftVersion: d.version,
+      companyId: d.company_id,
+      projectId: d.project_id,
+      objectiveId: d.objective_id,
+      title: `Task plan for ${d.objective_title}`,
+      detail: `${d.planner_name} could not generate the plan for ${d.project_name}: ${clip(d.failure_reason ?? 'no reason was recorded.', 400)} Generate it again, or dismiss this item.${routing}`,
+      creator: creatorActs,
+      // A failed draft is final: its last update is the failure.
+      since: d.updated_at,
+    });
+  }
+  return out;
+}

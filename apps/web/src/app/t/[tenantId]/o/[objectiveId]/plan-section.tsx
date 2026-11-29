@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
 import { Pencil } from 'lucide-react';
-import { AgentList, LedgerWorkerAvailability, PlanDraft, PlanDraftList } from '@aicos/contracts';
+import {
+  AgentList,
+  LedgerWorkerAvailability,
+  PlanDraft,
+  PlanDraftList,
+  RequirementList,
+} from '@aicos/contracts';
 import type { z } from 'zod';
 import { usd, when } from '@/components/chrome';
 import { Mono, Section, StatusBadge } from '@/components/bits';
@@ -24,6 +30,7 @@ import {
   editPlanTaskAction,
   selectPlanTaskAction,
 } from './plan-actions';
+import { retryPlanAction } from '@/app/queue-actions';
 import { LaunchSection } from './launch-section';
 
 type Draft = z.infer<typeof PlanDraft>;
@@ -54,6 +61,7 @@ function overdueRun(d: Draft): boolean {
 }
 
 const tokens = (d: Draft) => d.usage.promptTokens + d.usage.completionTokens;
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 /**
  * "Task plan" on the objective page (ADR-0059): an AI employee drafts tasks for a linked
@@ -115,6 +123,25 @@ export async function PlanSection({
   const shownId = draft?.id;
   const unlisted = shownId !== undefined && !list.items.some((d) => d.id === shownId);
   const canDraft = write && !closedObjective && projects.length > 0 && planners.length > 0;
+  // ADR-0103: agreed requirements of the linked projects, to plan against.
+  const agreed = canDraft
+    ? (
+        await Promise.all(
+          projects.map(async (p) => {
+            const r = await api(
+              RequirementList,
+              `/v1/projects/${encodeURIComponent(p.id)}/requirements`,
+              t,
+            );
+            return r.ok
+              ? r.data.items
+                  .filter((x) => x.status === 'agreed')
+                  .map((x) => ({ ...x, projectName: p.name }))
+              : [];
+          }),
+        )
+      ).flat()
+    : [];
   // ADR-0083: the planning run is queued on the spend-ledger queue; say when it would wait.
   const workers = canDraft
     ? await api(
@@ -134,12 +161,18 @@ export async function PlanSection({
     draft !== null &&
     (draft.status === 'draft' || draft.status === 'generating') &&
     (draft.createdBy === userId || role === 'owner' || role === 'admin');
-  // The same planner and project, when both can still be used.
-  const redraft =
-    canDraft &&
+  // ADR-0103: "Generate again" replaces a failed draft once; the API rechecks eligibility.
+  const retryable =
+    write &&
+    !closedObjective &&
     draft?.status === 'failed' &&
-    planners.some((a) => a.id === draft.agentId) &&
-    projects.some((p) => p.id === draft.projectId);
+    draft.replacedBy === null &&
+    (draft.createdBy === userId || role === 'owner' || role === 'admin');
+  const reqKey = new Map((draft?.requirements ?? []).map((r) => [r.id, r]));
+  // Included tasks mapped to a requirement that is no longer agreed: apply refuses them.
+  const unavailable = (draft?.requirements ?? []).filter(
+    (r) => r.currentStatus !== 'agreed' && included.some((x) => x.requirementIds.includes(r.id)),
+  );
 
   const why = !write
     ? ''
@@ -190,6 +223,19 @@ export async function PlanSection({
                     label: `${a.name} (${a.roleTitle})`,
                   })),
                 },
+                ...(agreed.length
+                  ? [
+                      {
+                        kind: 'checkboxes' as const,
+                        name: 'requirementIds',
+                        label: 'Agreed requirements to plan against (optional)',
+                        options: agreed.map((r) => ({
+                          value: r.id,
+                          label: `${projects.length > 1 ? `${r.projectName} · ` : ''}${r.key}: ${clip(r.statement, 140)}`,
+                        })),
+                      },
+                    ]
+                  : []),
               ]}
             />
           </FormOverlay>
@@ -236,6 +282,35 @@ export async function PlanSection({
                 <Mono>v{draft.version}</Mono>
               </span>
             </p>
+            {draft.retryOf && (
+              <p className="m-0 text-muted-foreground">
+                Generated again from{' '}
+                <Link href={`${self}?draft=${draft.retryOf}`}>a draft whose generation failed</Link>
+                .
+              </p>
+            )}
+            {draft.requirements.length > 0 && (
+              <div className="grid gap-1">
+                <p className="m-0 text-muted-foreground">
+                  Planned against {draft.requirements.length} agreed{' '}
+                  {draft.requirements.length === 1 ? 'requirement' : 'requirements'} of{' '}
+                  {draft.projectName}, as they were when the plan was drafted:
+                </p>
+                <ul className="m-0 grid list-none gap-0.5 p-0">
+                  {draft.requirements.map((r) => (
+                    <li key={r.id} className="[overflow-wrap:anywhere]">
+                      <Link href={`/t/${tenantId}/r/${r.id}`}>
+                        <Mono>{r.key}</Mono>
+                      </Link>{' '}
+                      {r.statement}
+                      {r.currentStatus !== 'agreed' && (
+                        <span className="text-warning"> ({r.currentStatus} since then)</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {confirming && (
               <p className="m-0" role="status">
                 Confirming dispatch: the execution service did not confirm that it accepted this
@@ -333,17 +408,26 @@ export async function PlanSection({
                     </Link>
                   </p>
                 )}
-                {redraft && (
+                {draft.replacedBy && (
+                  <p className="m-0">
+                    Generated again:{' '}
+                    <Link href={`${self}?draft=${draft.replacedBy}`}>open the new draft</Link>.
+                  </p>
+                )}
+                {retryable && (
                   <div>
                     <ActionForm
-                      id="redraft-plan"
-                      action={draftPlanAction.bind(null, tenantId, objectiveId)}
+                      id="retry-plan"
+                      action={retryPlanAction.bind(
+                        null,
+                        tenantId,
+                        draft.id,
+                        draft.version,
+                        objectiveId,
+                      )}
                       idempotencyKey={randomUUID()}
-                      fields={[
-                        { kind: 'hidden', name: 'projectId', value: draft.projectId },
-                        { kind: 'hidden', name: 'agentId', value: draft.agentId },
-                      ]}
-                      submit="Draft again"
+                      fields={[]}
+                      submit="Generate again"
                       pending="Starting…"
                       secondary
                       compact
@@ -379,6 +463,9 @@ export async function PlanSection({
                 <TableRow>
                   <TableHead className="pl-4">Task</TableHead>
                   <TableHead className="max-sm:hidden">Depends on</TableHead>
+                  {draft.requirements.length > 0 && (
+                    <TableHead className="max-sm:hidden">Requirements</TableHead>
+                  )}
                   <TableHead className={`max-sm:hidden ${editable ? '' : 'pr-4'}`}>
                     {draft.status === 'applied' ? 'Result' : 'In plan'}
                   </TableHead>
@@ -392,6 +479,9 @@ export async function PlanSection({
               <TableBody>
                 {draft.tasks.map((task) => {
                   const deps = task.dependsOn.length ? task.dependsOn.join(', ') : 'None';
+                  const reqs = task.requirementIds
+                    .map((id) => reqKey.get(id)?.key)
+                    .filter((k): k is string => k !== undefined);
                   return (
                     <TableRow key={task.key}>
                       <TableCell className="pl-4 whitespace-normal [overflow-wrap:anywhere]">
@@ -416,6 +506,7 @@ export async function PlanSection({
                         )}
                         <span className="mt-0.5 block text-muted-foreground sm:hidden">
                           {task.dependsOn.length > 0 && `Depends on ${deps} · `}
+                          {reqs.length > 0 && `Realizes ${reqs.join(', ')} · `}
                           {draft.status === 'applied'
                             ? task.createdTaskId
                               ? 'Created'
@@ -428,6 +519,11 @@ export async function PlanSection({
                       <TableCell className="whitespace-normal text-muted-foreground max-sm:hidden">
                         {task.dependsOn.length ? <Mono>{deps}</Mono> : 'None'}
                       </TableCell>
+                      {draft.requirements.length > 0 && (
+                        <TableCell className="whitespace-normal text-muted-foreground max-sm:hidden">
+                          {reqs.length ? <Mono>{reqs.join(', ')}</Mono> : 'None'}
+                        </TableCell>
+                      )}
                       <TableCell className={`max-sm:hidden ${editable ? '' : 'pr-4'}`}>
                         {draft.status === 'applied' ? (
                           task.createdTaskId ? (
@@ -526,6 +622,25 @@ export async function PlanSection({
                                         },
                                       ]
                                     : []),
+                                  ...(draft.requirements.length > 0
+                                    ? [
+                                        {
+                                          kind: 'hidden' as const,
+                                          name: 'hasRequirements',
+                                          value: 'true',
+                                        },
+                                        {
+                                          kind: 'checkboxes' as const,
+                                          name: 'requirementIds',
+                                          label: 'Realizes requirements',
+                                          options: draft.requirements.map((r) => ({
+                                            value: r.id,
+                                            label: `${r.key}${r.currentStatus === 'agreed' ? '' : ` (${r.currentStatus})`}: ${clip(r.statement, 140)}`,
+                                          })),
+                                          defaultValues: task.requirementIds,
+                                        },
+                                      ]
+                                    : []),
                                   {
                                     kind: 'checkbox',
                                     name: 'selected',
@@ -556,6 +671,13 @@ export async function PlanSection({
             />
           )}
 
+          {editable && unavailable.length > 0 && (
+            <p className="m-0 border-t px-4 py-3 text-warning">
+              {unavailable.map((r) => `${r.key} is ${r.currentStatus}`).join('; ')} since this plan
+              was drafted. Included tasks still map to {unavailable.length === 1 ? 'it' : 'them'};
+              edit those tasks’ requirements before applying, or the plan is refused.
+            </p>
+          )}
           {editable && !staleObjective && (
             <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3">
               <p className="m-0 text-muted-foreground">
@@ -577,7 +699,7 @@ export async function PlanSection({
                   pending="Creating tasks…"
                   confirm={{
                     title: `Create ${included.length} proposed ${included.length === 1 ? 'task' : 'tasks'}?`,
-                    description: `They are created in ${draft.projectName} as proposed tasks, with the dependencies shown. This cannot be undone here; unwanted tasks can be cancelled afterwards.`,
+                    description: `They are created in ${draft.projectName} as proposed tasks, with the dependencies shown${draft.requirements.length ? ' and linked to the requirements they realize' : ''}. This cannot be undone here; unwanted tasks can be cancelled afterwards.`,
                     action: 'Create tasks',
                   }}
                 />

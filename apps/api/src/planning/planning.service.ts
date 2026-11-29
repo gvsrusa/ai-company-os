@@ -79,7 +79,12 @@ function cancellation(d: DraftRow, charges: Charges) {
   };
 }
 
-function base(d: DraftRow, dispatch: Dispatch, charges: Charges = NO_CHARGES) {
+function base(
+  d: DraftRow,
+  dispatch: Dispatch,
+  charges: Charges = NO_CHARGES,
+  replacedBy: string | null = null,
+) {
   return {
     id: d.id,
     companyId: d.company_id,
@@ -116,6 +121,8 @@ function base(d: DraftRow, dispatch: Dispatch, charges: Charges = NO_CHARGES) {
     generatedAt: isoOrNull(d.generated_at),
     appliedAt: isoOrNull(d.applied_at),
     appliedBy: d.applied_by,
+    retryOf: d.retry_of,
+    replacedBy,
   };
 }
 const toTask = (t: TaskRow) => ({
@@ -127,6 +134,7 @@ const toTask = (t: TaskRow) => ({
   dependsOn: t.depends_on,
   selected: t.selected,
   createdTaskId: t.created_task_id,
+  requirementIds: t.requirement_ids,
 });
 
 /**
@@ -220,13 +228,89 @@ export class PlanningService {
     return out;
   }
 
+  /** ADR-0103: the draft that generates this one again, if any. */
+  private async successor(trx: Trx, id: string): Promise<string | null> {
+    const r = await trx
+      .selectFrom('plan_drafts')
+      .select('id')
+      .where('retry_of', '=', id)
+      .executeTakeFirst();
+    return r?.id ?? null;
+  }
+
+  /** ADR-0103: the requirements selected for a draft, with their current lifecycle. */
+  private async requirements(trx: Trx, draftId: string) {
+    const rows = await trx
+      .selectFrom('plan_draft_requirements as s')
+      .innerJoin('requirements as r', (j) =>
+        j.onRef('r.tenant_id', '=', 's.tenant_id').onRef('r.id', '=', 's.requirement_id'),
+      )
+      .select([
+        's.requirement_id',
+        's.key',
+        's.statement',
+        's.requirement_version',
+        'r.status',
+        'r.version',
+      ])
+      .where('s.draft_id', '=', draftId)
+      .orderBy('s.position')
+      .execute();
+    return rows.map((r) => ({
+      id: r.requirement_id,
+      key: r.key,
+      statement: r.statement,
+      version: r.requirement_version,
+      currentStatus: r.status,
+      currentVersion: r.version,
+    }));
+  }
+
   private async full(trx: Trx, id: string): Promise<In<typeof PlanDraft>> {
     const d = await this.draft(trx, id);
     const charges = d.status === 'cancelled' ? (await this.charges(trx, [id])).get(id) : undefined;
     return {
-      ...base(d, await this.dispatchOf(trx, id), charges),
+      ...base(
+        d,
+        await this.dispatchOf(trx, id),
+        charges,
+        d.status === 'failed' ? await this.successor(trx, id) : null,
+      ),
       tasks: (await this.tasks(trx, id)).map(toTask),
+      requirements: await this.requirements(trx, id),
     };
+  }
+
+  /**
+   * ADR-0103: the selected requirements, checked as agreed requirements of the project, in the
+   * order given. An id that is not a requirement of this project (another project's REQ-n, another
+   * tenant's id, or none) is 404 without saying which; one that is not agreed is refused.
+   */
+  private async selectedRequirements(trx: Trx, projectId: string, ids: readonly string[]) {
+    if (ids.length === 0) return [];
+    const rows = await trx
+      .selectFrom('requirements')
+      .select(['id', 'project_id', 'key', 'statement', 'status', 'version'])
+      .where('id', 'in', [...ids])
+      .forShare()
+      .execute();
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return ids.map((id) => {
+      const r = byId.get(id);
+      if (!r || r.project_id !== projectId)
+        throw new DomainError(
+          'not_found',
+          'A selected requirement was not found among the requirements of this project.',
+          { errors: [{ path: 'requirementIds', message: `unknown requirement ${id}` }] },
+        );
+      if (r.status !== 'agreed')
+        throw new DomainError(
+          'plan_requirement_unavailable',
+          `${r.key} is ${r.status}; only agreed requirements can be planned against.`,
+          { requirementId: r.id, key: r.key, status: r.status },
+        );
+      return r;
+    });
   }
 
   // ------------------------------------------------------------------ create
@@ -241,6 +325,8 @@ export class PlanningService {
     ctx: Ctx,
     objectiveId: string,
     input: In<typeof PlanDraftCreate>,
+    /** ADR-0103: the failed draft this one generates again. */
+    retryOf: string | null = null,
   ): Promise<In<typeof PlanDraft>> {
     const o = await trx
       .selectFrom('objectives')
@@ -296,6 +382,7 @@ export class PlanningService {
         'conflict',
         `${agent.name}'s model ${policy.routing === 'ordered' ? `route ${agent.model_routes[0] ?? ''} is` : 'routes are'} not allowed by the company execution policy.`,
       );
+    const selected = await this.selectedRequirements(trx, project.id, input.requirementIds ?? []);
     // ADR-0083: a provably unaffordable paid-only plan is refused before its draft exists.
     await assertPlanAffordable(trx, o.company_id, project.id, allowed);
     const row = await trx
@@ -324,9 +411,27 @@ export class PlanningService {
         execution_route: 'ledger',
         created_by: ctx.scope.userId,
         updated_by: ctx.scope.userId,
+        retry_of: retryOf,
       })
       .returningAll()
       .executeTakeFirstOrThrow();
+    // ADR-0103: the selected requirements as they are now; the planner gets them as data.
+    if (selected.length)
+      await trx
+        .insertInto('plan_draft_requirements')
+        .values(
+          selected.map((r, position) => ({
+            tenant_id: ctx.scope.tenantId,
+            company_id: row.company_id,
+            draft_id: row.id,
+            requirement_id: r.id,
+            position,
+            requirement_version: r.version,
+            key: r.key,
+            statement: r.statement,
+          })),
+        )
+        .execute();
     // ADR-0086: the dispatch intent commits with the draft, so a crash before the hand-off is
     // recovered on the draft's own planning run id and route instead of stranding a `draft`.
     await trx
@@ -354,11 +459,24 @@ export class PlanningService {
         agentId: agent.id,
         modelRoutes: allowed,
         planningRunId: row.planning_run_id,
+        requirementIds: selected.map((r) => r.id),
+        retryOf,
       },
       'PlanDraftCreated',
       { draftId: row.id, objectiveId, projectId: project.id },
     );
-    return { ...base(row, { state: 'pending', attempts: 0 }), tasks: [] };
+    return {
+      ...base(row, { state: 'pending', attempts: 0 }),
+      tasks: [],
+      requirements: selected.map((r) => ({
+        id: r.id,
+        key: r.key,
+        statement: r.statement,
+        version: r.version,
+        currentStatus: r.status,
+        currentVersion: r.version,
+      })),
+    };
   }
 
   // ------------------------------------------------------------------ dispatch (ADR-0086)
@@ -604,6 +722,13 @@ export class PlanningService {
         .select(['p.state as dispatch_state', 'p.attempts as dispatch_attempts'])
         .select((eb) =>
           eb
+            .selectFrom('plan_drafts as n')
+            .whereRef('n.retry_of', '=', 'd.id')
+            .select('n.id')
+            .as('replaced_by'),
+        )
+        .select((eb) =>
+          eb
             .selectFrom('plan_draft_tasks as t')
             .whereRef('t.draft_id', '=', 'd.id')
             .select((e) => e.fn.countAll<string>().as('n'))
@@ -625,6 +750,7 @@ export class PlanningService {
             ? { state: r.dispatch_state, attempts: Number(r.dispatch_attempts ?? 0) }
             : null,
           charges.get(r.id),
+          r.replaced_by ?? null,
         ),
         taskCount: Number(r.task_count ?? 0),
       }));
@@ -752,10 +878,11 @@ export class PlanningService {
       const prior = await mine();
       if (prior) return view(prior);
       this.stale(d, expected);
-      if (d.status !== 'ready')
+      // ADR-0103: a failed plan waits in the queue too, until it is generated again or dismissed.
+      if (d.status !== 'ready' && d.status !== 'failed')
         throw new DomainError(
           'conflict',
-          `Only a ready plan waits in the queue; this one is ${d.status}.`,
+          `Only a ready or failed plan waits in the queue; this one is ${d.status}.`,
         );
       await trx
         .insertInto('plan_draft_queue_dismissals')
@@ -773,7 +900,7 @@ export class PlanningService {
         'plan_draft.queue_dismissed',
         'plan_draft',
         id,
-        { draftVersion: d.version, objectiveId: d.objective_id },
+        { draftVersion: d.version, objectiveId: d.objective_id, status: d.status },
         'PlanDraftQueueDismissed',
         { draftId: id, objectiveId: d.objective_id, draftVersion: d.version },
       );
@@ -828,6 +955,31 @@ export class PlanningService {
           'conflict',
           `These dependencies would form a cycle (${loop.join(' → ')}).`,
         );
+      // ADR-0103: a task maps only to requirements selected for this draft; a requirement newly
+      // mapped must still be agreed (an existing mapping may stay, to be corrected later).
+      if (input.tasks.some((e) => e.requirementIds !== undefined)) {
+        const snapshot = await this.requirements(trx, id);
+        const byId = new Map(snapshot.map((r) => [r.id, r]));
+        for (const e of input.tasks) {
+          if (!e.requirementIds) continue;
+          const had = new Set(byKey.get(e.key)?.requirement_ids ?? []);
+          for (const rid of e.requirementIds) {
+            const r = byId.get(rid);
+            if (!r)
+              throw new DomainError(
+                'validation_failed',
+                `Task ${e.key} can map only to requirements selected for this plan.`,
+                { errors: [{ path: 'tasks', message: `requirement ${rid} is not in this plan` }] },
+              );
+            if (!had.has(rid) && r.currentStatus !== 'agreed')
+              throw new DomainError(
+                'plan_requirement_unavailable',
+                `${r.key} is ${r.currentStatus}; map task ${e.key} to agreed requirements only.`,
+                { requirementId: r.id, key: r.key, status: r.currentStatus },
+              );
+          }
+        }
+      }
       for (const e of input.tasks) {
         const set: Partial<{
           title: string;
@@ -835,6 +987,7 @@ export class PlanningService {
           acceptance_criteria: string;
           depends_on: string[];
           selected: boolean;
+          requirement_ids: string[];
         }> = {};
         if (e.title !== undefined) set.title = e.title;
         if (e.description !== undefined) set.description = e.description;
@@ -842,6 +995,7 @@ export class PlanningService {
           set.acceptance_criteria = JSON.stringify(e.acceptanceCriteria);
         if (e.dependsOn !== undefined) set.depends_on = [...new Set(e.dependsOn)];
         if (e.selected !== undefined) set.selected = e.selected;
+        if (e.requirementIds !== undefined) set.requirement_ids = e.requirementIds;
         await trx
           .updateTable('plan_draft_tasks')
           .set(set)
@@ -922,6 +1076,29 @@ export class PlanningService {
           );
     const loop = planCycle(chosen.map((t) => ({ key: t.key, dependsOn: t.depends_on })));
     if (loop) throw cycle(`planned tasks (${loop.join(' → ')})`);
+    // ADR-0103: every requirement an included task maps to must still be an agreed requirement
+    // of the project. FOR SHARE orders this apply with a concurrent supersession: one that
+    // committed first is seen here and refuses the whole apply (nothing is created).
+    const mapped = [...new Set(chosen.flatMap((t) => t.requirement_ids))];
+    const reqs = mapped.length
+      ? await trx
+          .selectFrom('requirements')
+          .select(['id', 'project_id', 'key', 'status'])
+          .where('id', 'in', mapped)
+          .forShare()
+          .execute()
+      : [];
+    const reqById = new Map(reqs.map((r) => [r.id, r]));
+    for (const t of chosen)
+      for (const rid of t.requirement_ids) {
+        const r = reqById.get(rid);
+        if (!r || r.project_id !== d.project_id || r.status !== 'agreed')
+          throw new DomainError(
+            'plan_requirement_unavailable',
+            `"${t.title}" is mapped to ${r?.key ?? 'a requirement'}, which is ${r ? (r.project_id !== d.project_id ? 'no longer in this project' : r.status) : 'no longer available'}. Change the task's requirements, then apply.`,
+            { taskKey: t.key, requirementId: rid, key: r?.key ?? null, status: r?.status ?? null },
+          );
+      }
 
     const created = new Map<string, string>();
     for (const t of chosen) {
@@ -985,6 +1162,43 @@ export class PlanningService {
           { taskId, dependsOnTaskId },
         );
       }
+    // ADR-0103: the approved mapping becomes trace links of the created tasks. A link records
+    // traceability only; reviewer-cited coverage still comes from the acceptance receipt.
+    let links = 0;
+    for (const t of chosen)
+      for (const rid of t.requirement_ids) {
+        const taskId = created.get(t.key);
+        if (!taskId) throw new Error('planned requirement link without a task');
+        const link = await trx
+          .insertInto('requirement_links')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: d.company_id,
+            requirement_id: rid,
+            subject_type: 'task',
+            subject_id: taskId,
+            created_by: ctx.scope.userId,
+          })
+          .returning(['id'])
+          .executeTakeFirstOrThrow();
+        links += 1;
+        await this.audit(
+          trx,
+          ctx,
+          'requirement.link_added',
+          'requirement',
+          rid,
+          {
+            linkId: link.id,
+            subjectType: 'task',
+            subjectId: taskId,
+            source: 'plan_draft',
+            draftId: d.id,
+          },
+          'RequirementLinked',
+          { requirementId: rid, linkId: link.id, subjectType: 'task' },
+        );
+      }
     for (const [key, taskId] of created)
       await trx
         .updateTable('plan_draft_tasks')
@@ -1008,10 +1222,76 @@ export class PlanningService {
       'plan_draft.applied',
       'plan_draft',
       id,
-      { objectiveId: d.objective_id, projectId: d.project_id, taskIds: [...created.values()] },
+      {
+        objectiveId: d.objective_id,
+        projectId: d.project_id,
+        taskIds: [...created.values()],
+        requirementLinks: links,
+      },
       'PlanDraftApplied',
       { draftId: id, objectiveId: d.objective_id, taskIds: [...created.values()] },
     );
     return this.full(trx, id);
+  }
+
+  // ------------------------------------------------------------------ generate again (ADR-0103)
+  /**
+   * "Generate again" for a failed draft: a new draft and planning run for the same objective,
+   * project, planner and selected requirements, created through `createDraft`, so the current
+   * eligibility (objective, linked project, active planner, execution policy) and budget checks
+   * apply. Only its creator or an owner/admin (403); If-Match on the failed draft (412); a draft
+   * that is not failed is refused (409). Under the failed draft's row lock, a draft that was
+   * already generated again answers with that replacement (`replaced`): a double submission
+   * never creates two, and the unique `retry_of` backs it. The caller dispatches after commit.
+   */
+  async retryDraft(
+    trx: Trx,
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    role: Role,
+  ): Promise<{ replaced: boolean; draft: In<typeof PlanDraft> }> {
+    const d = await this.draft(trx, id, true);
+    if (d.created_by !== ctx.scope.userId && role !== 'owner' && role !== 'admin')
+      throw new DomainError(
+        'forbidden',
+        'Only the person who drafted this plan, or an owner or admin, can generate it again.',
+      );
+    const prior = await this.successor(trx, id);
+    if (prior) return { replaced: true, draft: await this.full(trx, prior) };
+    this.stale(d, expected);
+    if (d.status !== 'failed')
+      throw new DomainError(
+        'conflict',
+        `Only a plan whose generation failed can be generated again; this one is ${d.status}.`,
+      );
+    const reqs = await trx
+      .selectFrom('plan_draft_requirements')
+      .select('requirement_id')
+      .where('draft_id', '=', id)
+      .orderBy('position')
+      .execute();
+    const next = await this.createDraft(
+      trx,
+      ctx,
+      d.objective_id,
+      {
+        projectId: d.project_id,
+        agentId: d.agent_id,
+        ...(reqs.length ? { requirementIds: reqs.map((r) => r.requirement_id) } : {}),
+      },
+      d.id,
+    );
+    await this.audit(
+      trx,
+      ctx,
+      'plan_draft.retried',
+      'plan_draft',
+      d.id,
+      { replacement: next.id, objectiveId: d.objective_id, fromVersion: expected },
+      'PlanDraftRetried',
+      { draftId: d.id, replacementId: next.id, objectiveId: d.objective_id },
+    );
+    return { replaced: false, draft: next };
   }
 }

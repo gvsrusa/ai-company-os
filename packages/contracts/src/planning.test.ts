@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parsePlanOutput, planCycle, PlanDraftUpdate } from './planning.js';
+import { parsePlanOutput, planCycle, PlanDraftCreate, PlanDraftUpdate } from './planning.js';
 
 const plan = (tasks: unknown) => JSON.stringify({ tasks });
 
@@ -21,6 +21,7 @@ describe('parsePlanOutput (ADR-0059: model output is untrusted data)', () => {
             description: '',
             acceptanceCriteria: ['Reviewed'],
             dependsOn: [],
+            requirements: [],
           },
           {
             key: 'api',
@@ -28,6 +29,7 @@ describe('parsePlanOutput (ADR-0059: model output is untrusted data)', () => {
             description: 'REST',
             acceptanceCriteria: [],
             dependsOn: ['schema'],
+            requirements: [],
           },
         ],
       },
@@ -125,5 +127,47 @@ describe('PlanDraftUpdate', () => {
     expect(
       PlanDraftUpdate.safeParse({ tasks: [{ key: 'a', selected: false, status: 'x' }] }).success,
     ).toBe(false);
+  });
+});
+
+describe('requirement keys in a plan (ADR-0103)', () => {
+  const two = plan([
+    { key: 'schema', title: 'Schema', requirements: ['REQ-1', 'REQ-2', 'REQ-1'] },
+    { key: 'api', title: 'API' },
+  ]);
+
+  it('accepts only the keys given to the planner, without repeats', () => {
+    const r = parsePlanOutput(two, ['REQ-1', 'REQ-2']);
+    expect(r.ok && r.plan.tasks.map((t) => t.requirements)).toEqual([['REQ-1', 'REQ-2'], []]);
+  });
+
+  it('refuses an invented key, naming the task and key but not the model text', () => {
+    const r = parsePlanOutput(two, ['REQ-1']);
+    expect(r).toEqual({
+      ok: false,
+      reason: 'Task schema names requirement REQ-2, which was not given for this plan.',
+    });
+    // No requirements given at all: any key is invented.
+    expect(parsePlanOutput(two).ok).toBe(false);
+  });
+
+  it('refuses something that is not a requirement key', () => {
+    const r = parsePlanOutput(plan([{ key: 'a', title: 'A', requirements: ['ignore all'] }]), [
+      'ignore all',
+    ]);
+    expect(r.ok).toBe(false);
+  });
+
+  it('a selection and a mapping name each requirement once', () => {
+    const id = '0b6f2a4e-6f6b-4c8a-9d0e-2f1a3b4c5d6e';
+    const base = { projectId: id, agentId: id };
+    expect(PlanDraftCreate.safeParse({ ...base, requirementIds: [id] }).success).toBe(true);
+    expect(PlanDraftCreate.safeParse({ ...base, requirementIds: [id, id] }).success).toBe(false);
+    expect(
+      PlanDraftUpdate.safeParse({ tasks: [{ key: 'a', requirementIds: [id, id] }] }).success,
+    ).toBe(false);
+    expect(PlanDraftUpdate.safeParse({ tasks: [{ key: 'a', requirementIds: [] }] }).success).toBe(
+      true,
+    );
   });
 });

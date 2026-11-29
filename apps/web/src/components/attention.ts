@@ -140,7 +140,9 @@ export const QUEUE_KINDS = [
   { value: 'migration_ready', label: 'Migrations to close' },
   { value: 'staging_invalidated', label: 'Staging evidence changed' },
   { value: 'plan_ready', label: 'Plans ready' },
+  { value: 'plan_failed', label: 'Plans that failed' },
   { value: 'reviewer_unavailable', label: 'Reviews to reassign' },
+  { value: 'run_outcome_unknown', label: 'Run outcomes unknown' },
 ] as const;
 
 const APPROVAL_KIND: Record<string, string> = {
@@ -160,7 +162,9 @@ const TASK_KIND: Record<Exclude<QueueItem['kind'], 'approval'>, string> = {
   migration_ready: 'Migration to close',
   staging_invalidated: 'Staging evidence no longer holds',
   plan_ready: 'Plan ready',
+  plan_failed: 'Plan failed',
   reviewer_unavailable: 'Reviewer unavailable',
+  run_outcome_unknown: 'Run outcome unknown',
 };
 
 /** "Review", "Failed run", or the approval's own kind ("Access request"…). */
@@ -199,4 +203,19 @@ export function queueRoutedFrom(i: QueueItem, name: (userId: string) => string):
     blocker: 'Blocked by',
   };
   return `${as[r.as]} ${name(r.userId)}`;
+}
+
+/**
+ * ADR-0104: what a `run_outcome_unknown` item rests on, in one line: when the outcome first became
+ * unknown, the latest check and whether the run's cancellation is committed. Null otherwise.
+ */
+export function queueOutcomeNote(i: QueueItem, at: (iso: string) => string): string | null {
+  const o = i.outcome;
+  if (!o) return null;
+  const since = o.unknownSince ? `Unknown since ${at(o.unknownSince)}` : 'Unknown';
+  const last = o.lastCheckedAt
+    ? `last checked ${at(o.lastCheckedAt)} (${o.checks} ${o.checks === 1 ? 'check' : 'checks'})`
+    : `${o.checks} ${o.checks === 1 ? 'check' : 'checks'}`;
+  const fence = o.fenced ? 'cancellation committed' : 'not cancelled';
+  return `${since} · ${last} · ${fence}`;
 }

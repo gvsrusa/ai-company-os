@@ -83,6 +83,10 @@ import * as m0082 from './0082_identifier_search_and_plan_queue.js';
 import * as m0083 from './0083_member_suspension_and_release_push.js';
 import * as m0084 from './0084_run_abandonment.js';
 import * as m0088 from './0088_plan_ready_push_and_member_reinstatement.js';
+import * as m0092 from './0092_requirement_search_and_criterion_assessments.js';
+import * as m0089 from './0089_run_prompt_snapshot.js';
+import * as m0090 from './0090_plan_requirements_and_failed_plans.js';
+import * as m0091 from './0091_run_outcome_unknown_since.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -170,4 +174,8 @@ export const migrations: Record<string, Migration> = {
   '0083_member_suspension_and_release_push': m0083,
   '0084_run_abandonment': m0084,
   '0088_plan_ready_push_and_member_reinstatement': m0088,
+  '0089_run_prompt_snapshot': m0089,
+  '0090_plan_requirements_and_failed_plans': m0090,
+  '0091_run_outcome_unknown_since': m0091,
+  '0092_requirement_search_and_criterion_assessments': m0092,
 };

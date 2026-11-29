@@ -16,8 +16,9 @@ import type { CursorCodec } from '../common/cursor.js';
 import { reviewBasis, unavailableReviewers } from '../common/review-authority.js';
 import { OperationsService } from './operations.service.js';
 import { DeploymentVerificationService } from '../releases/verification.service.js';
-import { plansReady } from './plan-ready.js';
+import { plansFailed, plansReady } from './plan-ready.js';
 import { blockedTasks, failedTasks, receivesFollowUp } from './stranded-work.js';
+import { unknownOutcomes } from './unknown-outcomes.js';
 import {
   addressedBy,
   stagingInvalidation,
@@ -66,6 +67,12 @@ const role = (r: 'owner' | 'admin' | 'member'): Actor => ({ type: 'role', role: 
  * - Plans ready (ADR-0095): a generated plan draft not yet applied; to its creator while they
  *   may apply it (`task.write`), otherwise to owners and admins. Dismissed per person and draft
  *   version; applying it closes it for everyone.
+ * - Run outcomes unknown (ADR-0104): a live task run whose current outcome check is `unknown`
+ *   (ADR-0093). Owners only, who may close it once its cancellation is committed (ADR-0097); one
+ *   item per run, linking to the run's outcome. Listing it cancels or closes nothing.
+ * - Plans failed (ADR-0103): a plan draft whose generation failed, with its recorded reason;
+ *   routed as a ready plan, until it is generated again (or a newer plan for the same objective
+ *   and project exists) or the recipient dismisses that draft version.
  *
  * Nothing is stored: every item is read from the authoritative records on each call.
  */
@@ -332,6 +339,65 @@ export class WorkQueueService {
             p.companyId,
             p.projectId,
           );
+
+      // ---- plans whose generation failed, to generate again or dismiss (ADR-0103)
+      if (!q.kind || q.kind === 'plan_failed')
+        for (const p of await plansFailed(trx, scope.userId, callerRole))
+          add(
+            {
+              kind: 'plan_failed',
+              approvalKind: null,
+              record: { type: 'plan_draft', id: p.draftId, title: p.title },
+              detail: p.detail,
+              actor: p.creator ? you : role('admin'),
+              runId: null,
+              waitingSince: iso(p.since),
+              link: {
+                resource: 'objective',
+                id: p.objectiveId,
+                tab: null,
+                anchor: 'plan',
+                draftId: p.draftId,
+              },
+              dismissVersion: p.draftVersion,
+            },
+            p.companyId,
+            p.projectId,
+          );
+
+      // ---- live runs whose outcome is unknown: owners decide whether to close them (ADR-0104)
+      if (callerRole === 'owner' && (!q.kind || q.kind === 'run_outcome_unknown'))
+        for (const r of await unknownOutcomes(trx)) {
+          const why =
+            r.workflow_status === 'NOT_FOUND'
+              ? 'the execution service has no history of its workflow'
+              : 'the execution service could not be reached';
+          add(
+            {
+              kind: 'run_outcome_unknown',
+              approvalKind: null,
+              record: { type: 'agent_run', id: r.id, title: r.title },
+              detail: r.cancel_requested_at
+                ? `Whether this run finished is not known: ${why}. Its cancellation is committed, so nothing new can start. Review it and close it, or let the platform keep checking.`
+                : `Whether this run finished is not known: ${why}. The task stays running. Cancel the run first; once the cancellation is committed you can close it.`,
+              actor: role('owner'),
+              runId: r.id,
+              waitingSince: iso(r.unknown_since ?? r.last_checked_at ?? r.created_at),
+              link: { resource: 'run', id: r.id, tab: null, anchor: 'outcome' },
+              outcome: {
+                workflowStatus: r.workflow_status,
+                unknownSince: r.unknown_since ? iso(r.unknown_since) : null,
+                lastCheckedAt: r.last_checked_at ? iso(r.last_checked_at) : null,
+                checks: r.checks,
+                checkRevision: r.revision,
+                fenced: r.cancel_requested_at !== null,
+                cancelRequestedAt: r.cancel_requested_at ? iso(r.cancel_requested_at) : null,
+              },
+            },
+            r.company_id,
+            r.project_id,
+          );
+        }
 
       if (!can(callerRole, 'task.review')) return [...out.values()];
 

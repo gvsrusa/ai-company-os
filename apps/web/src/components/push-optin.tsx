@@ -13,7 +13,8 @@ type Kind =
   | 'verification_due'
   | 'staging_invalidated'
   | 'migration_ready'
-  | 'plan_ready';
+  | 'plan_ready'
+  | 'plan_failed';
 const KINDS: { value: Kind; label: string }[] = [
   { value: 'approval', label: 'Approvals' },
   { value: 'task_review', label: 'Reviews' },
@@ -25,6 +26,8 @@ const KINDS: { value: Kind; label: string }[] = [
   { value: 'migration_ready', label: 'Migrations to close' },
   // ADR-0101: its own opt-in too; opens the exact draft and its review controls.
   { value: 'plan_ready', label: 'Plans ready for review' },
+  // ADR-0103: separate from ready plans; the reason stays on the authenticated page.
+  { value: 'plan_failed', label: 'Plans that failed to generate' },
 ];
 
 export interface PushState {

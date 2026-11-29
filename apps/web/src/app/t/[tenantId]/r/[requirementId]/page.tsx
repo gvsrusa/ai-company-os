@@ -11,7 +11,13 @@ import { RequirementLinkPicker } from '@/components/link-picker';
 import type { LinkCandidateType } from '@/app/requirement-link-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
-import { citationBreakdown, citedText, traceReceiptText } from '@/components/acceptance-receipt';
+import {
+  assessmentText,
+  citationBreakdown,
+  citedText,
+  NOT_ASSESSED,
+  traceReceiptText,
+} from '@/components/acceptance-receipt';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2): the requirement's key; the root layout appends the product name. */
@@ -272,6 +278,17 @@ export default async function RequirementRecord({
                             </li>
                           ))}
                         </ul>
+                      )}
+                      {x.acceptance.criterionAssessments ? (
+                        <ol className="m-0 list-decimal pl-5" aria-label={`Criteria of ${x.title}`}>
+                          {x.acceptance.criterionAssessments.map((a) => (
+                            <li key={a.position}>
+                              {a.criterion}: {assessmentText(a, x.acceptance?.citedEvidence ?? [])}
+                            </li>
+                          ))}
+                        </ol>
+                      ) : (
+                        <p className="m-0">{NOT_ASSESSED}</p>
                       )}
                     </div>
                   )}

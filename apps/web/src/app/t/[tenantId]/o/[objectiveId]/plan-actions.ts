@@ -30,7 +30,18 @@ export async function draftPlanAction(
 ): Promise<FormState> {
   const r = await api(PlanDraft, `/v1/objectives/${encodeURIComponent(objectiveId)}/plan-drafts`, {
     method: 'POST',
-    body: { projectId: text(fd, 'projectId'), agentId: text(fd, 'agentId') },
+    body: {
+      projectId: text(fd, 'projectId'),
+      agentId: text(fd, 'agentId'),
+      // ADR-0103: agreed requirements of the project to plan against (optional).
+      ...(fd.getAll('requirementIds').length
+        ? {
+            requirementIds: fd
+              .getAll('requirementIds')
+              .filter((x): x is string => typeof x === 'string'),
+          }
+        : {}),
+    },
     tenantId,
     idempotencyKey: text(fd, 'idempotencyKey'),
     canWriteCookies: true,
@@ -91,6 +102,14 @@ export async function editPlanTaskAction(
       acceptanceCriteria: lines(text(fd, 'acceptanceCriteria')),
       dependsOn: fd.getAll('dependsOn').filter((x): x is string => typeof x === 'string'),
       selected: text(fd, 'selected') === 'true',
+      // ADR-0103: present only when the draft has requirements to map to.
+      ...(text(fd, 'hasRequirements') === 'true'
+        ? {
+            requirementIds: fd
+              .getAll('requirementIds')
+              .filter((x): x is string => typeof x === 'string'),
+          }
+        : {}),
     },
     fd,
     'Saved the planned task.',

@@ -81,5 +81,14 @@ export function runFailureText(reason: string): string {
   // ADR-0097: an answer cut off at the output limit, or with neither text nor a tool call.
   const incomplete = /^incomplete_model_answer: (.+)$/.exec(r)?.[1];
   if (incomplete) return `The model’s answer was incomplete: ${incomplete.replace(/\.$/, '')}.`;
+  // ADR-0102: an answer over the token limit, and a queued run whose employee changed.
+  const overLimit =
+    /^token_limit_exceeded: the model's answer brought the run to (\d+) tokens, over its limit of (\d+)/.exec(
+      r,
+    );
+  if (overLimit)
+    return `The model’s answer brought the run to ${Number(overLimit[1]).toLocaleString('en')} tokens, over its limit of ${Number(overLimit[2]).toLocaleString('en')}. None of its tool calls ran and nothing was published.`;
+  if (/^(?:InstructionsChanged: )?instructions_changed: /.test(r))
+    return 'The AI employee was edited after this run was queued, and the run kept no copy of the instructions it was authorized with. Nothing was sent to a model. Start a new run to use the current instructions.';
   return r ? r.charAt(0).toUpperCase() + r.slice(1) : reason;
 }

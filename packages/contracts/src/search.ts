@@ -6,7 +6,9 @@ import { KnowledgeFreshness, KnowledgeKind, KnowledgeProvenance } from './knowle
  * Work-record kinds the tenant search covers (ADR-0052). `run` and `build` are found only by an
  * exact identifier (run id; build id, full commit SHA or artifact digest), never by title text
  * (ADR-0095). `knowledge` finds current and stale company knowledge by title or full text, under
- * the knowledge store's classification rules (ADR-0100).
+ * the knowledge store's classification rules (ADR-0100). `requirement` finds a project requirement
+ * by its exact key (`REQ-n`, in every project of the tenant), its id, or its statement text; only
+ * an exact key or id finds a superseded one (ADR-0105).
  */
 export const SEARCH_KINDS = [
   'company',
@@ -20,6 +22,7 @@ export const SEARCH_KINDS = [
   'run',
   'build',
   'knowledge',
+  'requirement',
 ] as const;
 export const SearchKind = z.enum(SEARCH_KINDS).meta({ id: 'SearchKind' });
 export type SearchKind = z.infer<typeof SearchKind>;
@@ -59,9 +62,12 @@ export const SearchContext = z
   .strict()
   .meta({ id: 'SearchContext' });
 
-/** Which exact identifier a result was found by (ADR-0095); null for a title match. */
+/**
+ * Which exact identifier a result was found by (ADR-0095); null for a title match. `key`: a
+ * requirement's project-local key (`REQ-n`, ADR-0105).
+ */
 export const SearchIdentifier = z
-  .enum(['id', 'revision', 'digest'])
+  .enum(['id', 'revision', 'digest', 'key'])
   .meta({ id: 'SearchIdentifier' });
 export type SearchIdentifier = z.infer<typeof SearchIdentifier>;
 
@@ -79,6 +85,19 @@ export const SearchKnowledge = z
   .meta({ id: 'SearchKnowledge' });
 export type SearchKnowledge = z.infer<typeof SearchKnowledge>;
 
+/**
+ * What a requirement result is (ADR-0105): its project-local key, which two projects can share
+ * (the context names the project), and its lifecycle. A superseded one must be labelled.
+ */
+export const SearchRequirement = z
+  .object({
+    key: z.string().regex(/^REQ-[1-9][0-9]*$/),
+    status: z.enum(['draft', 'agreed', 'superseded']),
+  })
+  .strict()
+  .meta({ id: 'SearchRequirement' });
+export type SearchRequirement = z.infer<typeof SearchRequirement>;
+
 export const SearchResult = z
   .object({
     kind: SearchKind,
@@ -92,6 +111,8 @@ export const SearchResult = z
     context: SearchContext,
     /** Set for a `knowledge` result only; null for every other kind. */
     knowledge: SearchKnowledge.nullable(),
+    /** Set for a `requirement` result only (its title is the statement); null otherwise. */
+    requirement: SearchRequirement.nullable(),
     updatedAt: Timestamp,
   })
   .strict()

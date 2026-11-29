@@ -30,6 +30,7 @@ const KIND_LABEL: Record<SearchKind, string> = {
   run: 'Runs',
   build: 'Builds',
   knowledge: 'Knowledge',
+  requirement: 'Requirements',
 };
 
 interface Group {

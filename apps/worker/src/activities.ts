@@ -230,6 +230,51 @@ async function runRow(trx: Transaction<DB>, env: WorkEnvelope) {
 }
 
 /**
+ * ADR-0102: the employee identity and instructions the run was authorized with. A run queued
+ * since migration 0089 carries them pinned (the database checked them against the recorded
+ * version and digest). An older queued run has none: it may use the live employee only while
+ * that row is still the recorded version with the recorded digest; otherwise it is refused here,
+ * before any model call, tool effect or charge, with a reason that says what to do.
+ */
+export async function authorizedPersona(
+  trx: Transaction<DB>,
+  run: {
+    agent_id: string;
+    agent_version: number;
+    instructions_digest: string;
+    agent_name_snapshot: string | null;
+    role_title_snapshot: string | null;
+    instructions_snapshot: string | null;
+  },
+): Promise<{ name: string; roleTitle: string; instructions: string }> {
+  if (
+    run.agent_name_snapshot !== null &&
+    run.role_title_snapshot !== null &&
+    run.instructions_snapshot !== null
+  )
+    return {
+      name: run.agent_name_snapshot,
+      roleTitle: run.role_title_snapshot,
+      instructions: run.instructions_snapshot,
+    };
+  const agent = await trx
+    .selectFrom('agents')
+    .select(['name', 'role_title', 'instructions', 'version', 'instructions_digest'])
+    .where('id', '=', run.agent_id)
+    .executeTakeFirst();
+  if (
+    !agent ||
+    agent.version !== run.agent_version ||
+    agent.instructions_digest !== run.instructions_digest
+  )
+    throw ApplicationFailure.nonRetryable(
+      `instructions_changed: the AI employee was ${agent ? `edited (now version ${agent.version})` : 'removed'} after this run was queued with version ${run.agent_version} (${run.instructions_digest.slice(0, 19)}…), and the run did not keep a copy of those instructions; nothing was sent to a model. Start a new run to use the employee's current instructions.`,
+      'InstructionsChanged',
+    );
+  return { name: agent.name, roleTitle: agent.role_title, instructions: agent.instructions };
+}
+
+/**
  * The rework feedback the run snapshotted when it was queued (ADR-0056). RLS lets the worker read
  * only that one transition and its citations; the text goes to the model as untrusted data.
  */
@@ -505,11 +550,8 @@ export function createActivities(deps: Deps) {
           };
         // ADR-0092: cancellation requested before the workflow took the run; nothing starts.
         if (run.cancel_requested_at) throw cancelRequested();
-        const agent = await trx
-          .selectFrom('agents')
-          .selectAll()
-          .where('id', '=', run.agent_id)
-          .executeTakeFirstOrThrow();
+        // ADR-0102: the prompt the run was authorized with, before anything else is prepared.
+        const persona = await authorizedPersona(trx, run);
         const task = await trx
           .selectFrom('tasks')
           .selectAll()
@@ -582,10 +624,7 @@ export function createActivities(deps: Deps) {
           messages: [
             {
               role: 'system',
-              content: systemPrompt(
-                { name: agent.name, roleTitle: agent.role_title, instructions: agent.instructions },
-                run.effective_tools.map(toolModelName),
-              ),
+              content: systemPrompt(persona, run.effective_tools.map(toolModelName)),
             },
             {
               role: 'user',
@@ -1823,6 +1862,8 @@ export function createActivities(deps: Deps) {
       reason?: string;
       /** ADR-0097: the answer that ended the run could not be acted on. */
       incomplete?: { kind: 'truncated' | 'empty'; finishReason: string | null };
+      /** ADR-0102: the answer that ended the run took it over its token limit. */
+      tokenLimit?: { limit: number; used: number };
     }): Promise<void> {
       const env = envelope(input.token, envelopeKey);
       // ADR-0069: a hold still open at the end may have been sent (a crash after authorization).
@@ -1888,6 +1929,9 @@ export function createActivities(deps: Deps) {
                   ? { finishReason: input.incomplete.finishReason }
                   : {}),
               }
+            : {}),
+          ...(input.tokenLimit
+            ? { tokenLimit: input.tokenLimit.limit, tokensUsed: input.tokenLimit.used }
             : {}),
           usage: input.usage,
         });

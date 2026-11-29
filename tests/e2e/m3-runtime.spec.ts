@@ -130,7 +130,11 @@ test('M3: an AI employee runs a bounded task with a real model; a person accepts
   await expect(page.getByText(/It stays unverified until a person checks it/)).toBeVisible();
   await page.getByRole('button', { name: 'Accept work' }).click();
   const accept = page.getByRole('dialog', { name: 'Accept work' });
-  await accept.getByLabel('Reason').fill('Checked the output; it names a colour.');
+  // The reason is recorded on the acceptance receipt (ADR-0073); this task has no evidence or
+  // pull request, so the dialog's defaults (no evidence cited, no pull request) stand.
+  await accept
+    .getByLabel('Why it meets the criteria')
+    .fill('Checked the output; it names a colour.');
   await accept.getByRole('button', { name: 'Accept work' }).click();
   await expect(page.getByText('The work is accepted.')).toBeVisible();
   await expect(

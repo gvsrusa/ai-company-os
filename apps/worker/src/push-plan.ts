@@ -1,4 +1,6 @@
 import { sql, type Transaction } from 'kysely';
+import { can } from '@aicos/authz';
+import { isRole, type TaskState } from '@aicos/domain';
 import {
   migrationReadiness,
   stagingInvalidationEpisode,
@@ -57,6 +59,10 @@ export const PUSH_EVENT_TYPES = new Set([
   'DeploymentRolledBack',
   // A delegated plan finished generating and waits for a decision (ADR-0101).
   'PlanDraftReady',
+  // A plan's generation failed: worker, dispatch or reconciliation (ADR-0103).
+  'PlanDraftFailed',
+  // A suspension handed the person's open failed or blocked tasks to owners and admins (ADR-0104).
+  'MemberSuspended',
 ]);
 const DEPLOYMENT_EVENTS = new Set([
   'DeploymentSucceeded',
@@ -80,7 +86,10 @@ const TASK_KIND: Partial<Record<string, PushKind>> = {
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-function uuidOf(payload: unknown, key: 'taskId' | 'intentId'): string | null {
+function uuidOf(
+  payload: unknown,
+  key: 'taskId' | 'intentId' | 'id' | 'suspensionId',
+): string | null {
   const id =
     payload && typeof payload === 'object' ? (payload as Record<string, unknown>)[key] : undefined;
   return typeof id === 'string' && UUID.test(id) ? id : null;
@@ -337,9 +346,170 @@ async function planCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | nu
   };
 }
 
+/** The task episode a delivery names (`task:<id>:<transition>`), as the API's queue does. */
+async function taskEpisode(trx: Trx, t: { id: string; state: TaskState; version: number }) {
+  const x = await trx
+    .selectFrom('task_transitions')
+    .select('id')
+    .where('task_id', '=', t.id)
+    .where('to_state', '=', t.state)
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  return `task:${t.id}:${x ? x.id : `v${t.version}`}`;
+}
+
+/**
+ * The takeover episode of one transferred follow-up (ADR-0104): the suspension and the task
+ * episode (its current failure or blocking transition) it hands over. The API's push sender
+ * parses it back (`takeoverOf`); a replayed suspension event names the same episode.
+ */
+export const takeoverEpisode = (suspensionId: string, taskEpisode: string) =>
+  `takeover:${suspensionId}:${taskEpisode}`;
+
+/**
+ * Follow-ups a committed suspension just handed to owners and admins (ADR-0098, ADR-0104): the
+ * failed tasks whose latest run the person started (or, with no run or no initiator, that they
+ * created) and the blocked tasks they blocked (or, blocked by an agent or the system, created),
+ * the same responsible-person rule as the API's work queue (stranded-work.ts). Planned only while
+ * that suspension is still the person's open one and their role holds `task.review`: in a role
+ * without it the item already belonged to owners and admins, so nothing changed hands. One
+ * `failed_run` or `blocked_task` delivery per opted-in subscription per suspension and task
+ * episode; whether the subscriber is an owner or admin, the suspension is still open and the task
+ * still in that episode is the sender's call at send time.
+ */
+async function takeoverCandidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
+  if (ev.event_type !== 'MemberSuspended') return [];
+  const userId = uuidOf(ev.payload, 'id');
+  const suspensionId = uuidOf(ev.payload, 'suspensionId');
+  if (!userId || !suspensionId) return [];
+  const open = await trx
+    .selectFrom('membership_suspensions as s')
+    .innerJoin('memberships as m', (j) =>
+      j.onRef('m.tenant_id', '=', 's.tenant_id').onRef('m.user_id', '=', 's.user_id'),
+    )
+    .select(['s.id', 'm.role', 'm.state'])
+    .where('s.id', '=', suspensionId)
+    .where('s.user_id', '=', userId)
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('membership_reinstatements as r')
+            .select('r.id')
+            .whereRef('r.tenant_id', '=', 's.tenant_id')
+            .whereRef('r.suspension_id', '=', 's.id'),
+        ),
+      ),
+    )
+    .executeTakeFirst();
+  if (!open || open.state !== 'suspended' || !isRole(open.role) || !can(open.role, 'task.review'))
+    return [];
+  const failed = await trx
+    .selectFrom('tasks as t')
+    .leftJoin(
+      (eb) =>
+        eb
+          .selectFrom('agent_runs')
+          .distinctOn('task_id')
+          .select(['task_id', 'initiated_by'])
+          .orderBy('task_id')
+          .orderBy('created_at', 'desc')
+          .orderBy('id', 'desc')
+          .as('r'),
+      (join) => join.onRef('r.task_id', '=', 't.id'),
+    )
+    .select(['t.id', 't.company_id', 't.state', 't.version'])
+    .where('t.state', '=', 'failed')
+    .where(sql<boolean>`coalesce(r.initiated_by, t.created_by) = ${userId}::uuid`)
+    .execute();
+  const blocked = await trx
+    .selectFrom('task_transitions as x')
+    .innerJoin('tasks as t', 't.id', 'x.task_id')
+    .distinctOn('x.task_id')
+    .select([
+      't.id',
+      't.company_id',
+      't.state',
+      't.version',
+      't.created_by',
+      'x.actor_type',
+      'x.actor_id',
+    ])
+    .where('t.state', '=', 'blocked')
+    .where('x.to_state', '=', 'blocked')
+    .orderBy('x.task_id')
+    .orderBy('x.created_at', 'desc')
+    .orderBy('x.id', 'desc')
+    .execute();
+  const out: Candidate[] = [];
+  for (const t of [
+    ...failed.map((f) => ({ ...f, kind: 'failed_run' as const })),
+    ...blocked
+      .filter((b) => (b.actor_type === 'human' ? b.actor_id : b.created_by) === userId)
+      .map((b) => ({ ...b, kind: 'blocked_task' as const })),
+  ])
+    out.push({
+      kind: t.kind,
+      recordType: 'task',
+      recordId: t.id,
+      companyId: t.company_id,
+      episode: takeoverEpisode(suspensionId, await taskEpisode(trx, t)),
+    });
+  return out;
+}
+
+/** The episode of a failed plan: its one generation (the API's push sender names it the same). */
+const planFailedEpisode = (d: { id: string; planning_run_id: string }) =>
+  `plan_failed:${d.id}:${d.planning_run_id}`;
+
+/**
+ * The `plan_failed` item (ADR-0103) a failed generation opened, whichever path failed it (the
+ * worker, a refused dispatch, the reconciler): all announce `PlanDraftFailed` and the planning
+ * run is the episode, so a replayed event plans nothing new. Planned only while the draft is
+ * failed and not already replaced (generated again, or a newer plan for the same objective and
+ * project); routing and dismissals are the API's call at send time.
+ */
+async function planFailedCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> {
+  if (ev.aggregate_type !== 'plan_draft' || !UUID.test(ev.aggregate_id)) return null;
+  const d = await trx
+    .selectFrom('plan_drafts')
+    .select(['id', 'company_id', 'status', 'planning_run_id'])
+    .where('id', '=', ev.aggregate_id)
+    .executeTakeFirst();
+  if (!d || d.status !== 'failed') return null;
+  // Compared in SQL: a timestamp read into JS loses its microseconds.
+  const newer = await trx
+    .selectFrom('plan_drafts as n')
+    .innerJoin('plan_drafts as d', (j) => j.onRef('d.tenant_id', '=', 'n.tenant_id'))
+    .select('n.id')
+    .where('d.id', '=', d.id)
+    .where((w) =>
+      w.or([
+        w('n.retry_of', '=', w.ref('d.id')),
+        w.and([
+          w('n.objective_id', '=', w.ref('d.objective_id')),
+          w('n.project_id', '=', w.ref('d.project_id')),
+          w('n.created_at', '>', w.ref('d.created_at')),
+        ]),
+      ]),
+    )
+    .limit(1)
+    .executeTakeFirst();
+  if (newer) return null;
+  return {
+    kind: 'plan_failed',
+    recordType: 'plan_draft',
+    recordId: d.id,
+    companyId: d.company_id,
+    episode: planFailedEpisode(d),
+  };
+}
+
 /** Every queue item the event points at, as it stands now. */
 async function candidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return [];
+  if (ev.event_type === 'MemberSuspended') return takeoverCandidates(trx, ev);
   const one = await candidate(trx, ev);
   return [
     ...(one ? [one] : []),
@@ -353,6 +523,7 @@ async function candidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> 
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return null;
   if (ev.event_type === 'TaskRunIntentFailed') return handoffCandidate(trx, ev);
   if (ev.event_type === 'PlanDraftReady') return planCandidate(trx, ev);
+  if (ev.event_type === 'PlanDraftFailed') return planFailedCandidate(trx, ev);
   if (DEPLOYMENT_EVENTS.has(ev.event_type)) return verificationCandidate(trx, ev);
   if (ev.event_type === 'TaskTransitioned' || ev.event_type === 'AgentRunFinished') {
     const taskId = ev.aggregate_type === 'task' ? ev.aggregate_id : taskIdOf(ev.payload);
@@ -366,21 +537,12 @@ async function candidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> 
     if (!t || !kind) return null;
     // The transition into the current state names the episode; a later return to the same
     // state is a new transition and so a new episode.
-    const x = await trx
-      .selectFrom('task_transitions')
-      .select('id')
-      .where('task_id', '=', t.id)
-      .where('to_state', '=', t.state)
-      .orderBy('created_at', 'desc')
-      .orderBy('id', 'desc')
-      .limit(1)
-      .executeTakeFirst();
     return {
       kind,
       recordType: 'task',
       recordId: t.id,
       companyId: t.company_id,
-      episode: `task:${t.id}:${x ? x.id : `v${t.version}`}`,
+      episode: await taskEpisode(trx, t),
     };
   }
   if (!ev.company_id) return null;

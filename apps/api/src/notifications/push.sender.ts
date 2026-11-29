@@ -69,11 +69,28 @@ const TEXT: Record<QueueKind, string> = {
   reviewer_unavailable: 'A review needs a new reviewer in',
   // ADR-0101: its own opt-in; the click opens the exact draft (`?draft=<id>#plan-h`).
   plan_ready: 'A task plan is ready for your decision in',
+  // ADR-0103: its own opt-in; the reason stays on the authenticated page.
+  plan_failed: 'A task plan could not be generated in',
+  // Not pushed (ADR-0104); listed so the text table stays complete.
+  run_outcome_unknown: 'A run’s outcome is unknown in',
 };
 /** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
 const FAILED_CHECK_TEXT = 'A production release failed its post-release check in';
 /** ADR-0098: a failed run that fell to owners and admins; the reader did not start it. */
 const STRANDED_FAILED_TEXT = 'A failed run needs someone to act in';
+/** ADR-0104: open work a suspension just handed to the reader (an owner or admin). */
+const TAKEOVER_TEXT = 'Open work from a suspended teammate is now yours in';
+
+const UUID_RE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const TAKEOVER = new RegExp(`^takeover:(${UUID_RE}):(task:${UUID_RE}:.+)$`);
+/**
+ * A takeover delivery's suspension and the task episode it hands over (ADR-0104; planned by
+ * apps/worker push-plan `takeoverEpisode`), or null for any other episode.
+ */
+export function takeoverOf(episode: string): { suspensionId: string; taskEpisode: string } | null {
+  const [, suspensionId, taskEpisode] = TAKEOVER.exec(episode) ?? [];
+  return suspensionId && taskEpisode ? { suspensionId, taskEpisode } : null;
+}
 
 /**
  * The work-queue kind a delivery stands for. A failed handoff (ADR-0056) is delivered under the
@@ -93,15 +110,21 @@ export function itemPath(tenantId: string, item: Pick<Item, 'link' | 'record'>):
 }
 
 /** The encrypted payload for one queue item; validated, so its URL is always an app path. */
-export function payloadFor(tenantId: string, item: Item): z.infer<typeof PushPayload> {
+export function payloadFor(
+  tenantId: string,
+  item: Item,
+  takeover = false,
+): z.infer<typeof PushPayload> {
   return PushPayload.parse({
     title: 'AI Company OS',
     body: `${
-      item.link.anchor === 'recovery'
-        ? FAILED_CHECK_TEXT
-        : item.kind === 'failed_run' && item.routedFrom
-          ? STRANDED_FAILED_TEXT
-          : TEXT[item.kind]
+      takeover
+        ? TAKEOVER_TEXT
+        : item.link.anchor === 'recovery'
+          ? FAILED_CHECK_TEXT
+          : item.kind === 'failed_run' && item.routedFrom
+            ? STRANDED_FAILED_TEXT
+            : TEXT[item.kind]
     } ${company(item.company.name)}.`,
     url: itemPath(tenantId, item),
     tag: `${item.kind}:${item.record.id}`,
@@ -237,6 +260,16 @@ export class PushSender {
           .executeTakeFirst();
         return p?.status === 'ready' && `plan:${p.id}:${p.planning_run_id}` === d.episode;
       });
+    // ADR-0103: one failed generation per draft (`plan_failed:<draft>:<planning run>`).
+    if (d.kind === 'plan_failed')
+      return withTenantTx(this.db, scope, async (trx) => {
+        const p = await trx
+          .selectFrom('plan_drafts')
+          .select(['id', 'status', 'planning_run_id'])
+          .where('id', '=', d.record_id)
+          .executeTakeFirst();
+        return p?.status === 'failed' && `plan_failed:${p.id}:${p.planning_run_id}` === d.episode;
+      });
     // ADR-0098: a failed or blocked task's episode is its transition into that state; a retry
     // that failed again, or an unblock that was blocked again, has its own delivery.
     if (
@@ -246,9 +279,72 @@ export class PushSender {
       return withTenantTx(
         this.db,
         scope,
-        async (trx) => (await taskStateEpisode(trx, d.record_id)) === d.episode,
+        async (trx) =>
+          (await taskStateEpisode(trx, d.record_id)) ===
+          (takeoverOf(d.episode)?.taskEpisode ?? d.episode),
       );
     return true;
+  }
+
+  /**
+   * ADR-0104: one alert per owner or admin for taking over a suspended person's follow-up.
+   *
+   * - A takeover delivery is sent only while the item the subscriber sees fell to them from that
+   *   person because they are suspended, in the suspension the delivery names (still open, not
+   *   ended by a reinstatement), and only when this subscription was not already sent the same
+   *   task episode (the original failure's push, sent to them as a fallback).
+   * - An original delivery for a task whose responsible person is suspended is not sent once a
+   *   takeover delivery for the same subscription, suspension and task episode exists: the
+   *   takeover alert stands for it.
+   *
+   * Returns the reason to skip, or null to send. The task's episode itself was checked by
+   * `episodeCurrent`.
+   */
+  private async takeoverHold(tenantId: string, d: Claimed, item: Item): Promise<string | null> {
+    if (d.kind !== 'failed_run' && d.kind !== 'blocked_task') return null;
+    const t = takeoverOf(d.episode);
+    const from = item.routedFrom;
+    if (!t && from?.reason !== 'suspended') return null;
+    return withServiceTx(this.db, tenantId, async (trx) => {
+      const open =
+        from?.reason === 'suspended'
+          ? await trx
+              .selectFrom('membership_suspensions as s')
+              .select('s.id')
+              .where('s.user_id', '=', from.userId)
+              .where(({ not, exists, selectFrom }) =>
+                not(
+                  exists(
+                    selectFrom('membership_reinstatements as r')
+                      .select('r.id')
+                      .whereRef('r.tenant_id', '=', 's.tenant_id')
+                      .whereRef('r.suspension_id', '=', 's.id'),
+                  ),
+                ),
+              )
+              .orderBy('s.created_at', 'desc')
+              .orderBy('s.id', 'desc')
+              .limit(1)
+              .executeTakeFirst()
+          : undefined;
+      const delivery = (episode: string) =>
+        trx
+          .selectFrom('push_deliveries')
+          .select(['id', 'status'])
+          .where('subscription_id', '=', d.subscription_id)
+          .where('episode', '=', episode)
+          .where('id', '<>', d.id)
+          .executeTakeFirst();
+      if (!t) {
+        if (open && (await delivery(`takeover:${open.id}:${d.episode}`)))
+          return 'superseded by the takeover alert';
+        return null;
+      }
+      if (open?.id !== t.suspensionId) return 'the suspension it hands over no longer applies';
+      if ((await delivery(t.taskEpisode))?.status === 'sent')
+        return 'already alerted for this episode';
+      return null;
+    });
   }
 
   private async send(d: Claimed, payload: string): Promise<Outcome> {
@@ -325,7 +421,15 @@ export class PushSender {
               ? 'a later verification episode replaced it'
               : 'its episode is no longer current',
         };
-      else outcome = await this.send(d, JSON.stringify(payloadFor(c.tenant_id, item)));
+      else {
+        const hold = await this.takeoverHold(c.tenant_id, d, item);
+        outcome = hold
+          ? { status: 'skipped', reason: hold }
+          : await this.send(
+              d,
+              JSON.stringify(payloadFor(c.tenant_id, item, takeoverOf(d.episode) !== null)),
+            );
+      }
     }
     await withServiceTx(this.db, c.tenant_id, async (trx) => {
       if (outcome.status === 'gone') {

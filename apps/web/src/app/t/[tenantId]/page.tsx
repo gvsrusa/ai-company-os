@@ -3,7 +3,7 @@ import { unstable_rethrow } from 'next/navigation';
 import { randomUUID } from 'node:crypto';
 import { ApprovalList, CompanyPage, PushSubscriptionList, WorkQueuePage } from '@aicos/contracts';
 import { Building2, Plus } from 'lucide-react';
-import { ago, label } from '@/components/chrome';
+import { ago, label, when } from '@/components/chrome';
 import { PageHead, Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import {
@@ -28,6 +28,7 @@ import {
   queueActorLabel,
   queueHref,
   queueKindLabel,
+  queueOutcomeNote,
   queueRoutedFrom,
 } from '@/components/attention';
 import { personLabel, type People } from '@/components/person';
@@ -36,7 +37,7 @@ import { PushOptIn, type PushState } from '@/components/push-optin';
 import { CreateCompanyForm } from '@/components/forms';
 import { ActionForm } from '@/components/action-form';
 import { inviteAction } from '@/app/people-actions';
-import { dismissPlanAction } from '@/app/queue-actions';
+import { dismissFailedPlanAction, dismissPlanAction, retryPlanAction } from '@/app/queue-actions';
 import { setDesignRolesAction } from '@/app/design-actions';
 import { api } from '@/server/api';
 import { canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
@@ -183,6 +184,11 @@ function NeedsAttention({
                         {queueRoutedFrom(i, (id) => personLabel(id, people))}
                       </span>
                     )}
+                    {i.outcome && (
+                      <span className="block text-[13px] text-muted-foreground tabular-nums">
+                        {queueOutcomeNote(i, when)}
+                      </span>
+                    )}
                     {i.evidenceLink && (
                       <Link className="block text-[13px]" href={queueHref(tenantId, i, true)}>
                         Open the staging evidence
@@ -213,6 +219,56 @@ function NeedsAttention({
                             title: 'Dismiss this plan from your list?',
                             description:
                               'It leaves only your Needs attention list, for this version of the plan. The plan stays ready on its objective and nothing is applied or started. Others it waits for still see it, and it returns if the plan is edited.',
+                            action: 'Dismiss',
+                          }}
+                        />
+                      </div>
+                    )}
+                    {i.kind === 'plan_failed' && i.dismissVersion !== undefined && (
+                      <div className="mt-1.5 flex flex-wrap gap-2">
+                        <ActionForm
+                          id={`retry-${i.record.id}`}
+                          action={retryPlanAction.bind(
+                            null,
+                            tenantId,
+                            i.record.id,
+                            i.dismissVersion,
+                            i.link.id,
+                          )}
+                          idempotencyKey={randomUUID()}
+                          fields={[]}
+                          submit={
+                            <>
+                              Generate again
+                              <span className="sr-only"> {i.record.title}</span>
+                            </>
+                          }
+                          pending="Starting…"
+                          secondary
+                          compact
+                        />
+                        <ActionForm
+                          id={`dismiss-${i.record.id}`}
+                          action={dismissFailedPlanAction.bind(
+                            null,
+                            tenantId,
+                            i.record.id,
+                            i.dismissVersion,
+                          )}
+                          fields={[]}
+                          submit={
+                            <>
+                              Dismiss
+                              <span className="sr-only"> {i.record.title}</span>
+                            </>
+                          }
+                          pending="Dismissing…"
+                          secondary
+                          compact
+                          confirm={{
+                            title: 'Dismiss this failed plan from your list?',
+                            description:
+                              'It leaves only your Needs attention list. The failed plan stays on its objective, where it can still be generated again, and nothing is started.',
                             action: 'Dismiss',
                           }}
                         />

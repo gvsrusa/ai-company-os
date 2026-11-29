@@ -109,6 +109,7 @@ export class InsightsController {
       requireTenant(req).role,
       uuidParam('projectId', id),
       q.task,
+      q.cursor,
     );
   }
 

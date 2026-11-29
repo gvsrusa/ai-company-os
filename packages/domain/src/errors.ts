@@ -59,6 +59,9 @@ export const ERROR_CODES = {
   run_cancellation_required: 409,
   /** The run's outcome is not unknown (not checked yet, running or ended) (ADR-0097). */
   run_outcome_not_unknown: 409,
+  /** A plan maps a task to a requirement that is no longer agreed in the draft's project, or
+   * the selection names one that is not (ADR-0103): change the mapping or the selection. */
+  plan_requirement_unavailable: 409,
   conflict: 409,
   precondition_failed: 412,
   payload_too_large: 413,

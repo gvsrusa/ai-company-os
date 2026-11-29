@@ -363,6 +363,35 @@ export async function transitionTaskAction(
       },
       values: values(fd),
     };
+  // ADR-0105: with "record criterion assessment" ticked, every criterion shown is sent: ticked
+  // evidence makes it supported, none ticked records it as not assessed. Unticked, none is sent.
+  const criterionAssessments: {
+    position: number;
+    criterion: string;
+    assessment: 'supported' | 'unassessed';
+    evidenceIds: string[];
+  }[] = [];
+  if (accept && fd.get('criterionAssessments') === 'true') {
+    const notCited: Record<string, string> = {};
+    for (let i = 0; fd.has(`criterionText-${i}`); i++) {
+      const ids = fd.getAll(`criterion-${i}`).filter((v): v is string => typeof v === 'string');
+      if (ids.some((id) => !evidenceIds.includes(id)))
+        notCited[`criterion-${i}`] =
+          'Select this evidence under "Evidence that informed your decision" too, or untick it here.';
+      criterionAssessments.push({
+        position: i,
+        criterion: text(fd, `criterionText-${i}`),
+        assessment: ids.length ? 'supported' : 'unassessed',
+        evidenceIds: ids,
+      });
+    }
+    if (Object.keys(notCited).length)
+      return {
+        error: 'Fix the highlighted fields and try again.',
+        fieldErrors: notCited,
+        values: values(fd),
+      };
+  }
   const reviewedRunId = text(fd, 'reviewedRunId');
   // ADR-0080: "<id>:<head>:sha256:<hex>" as shown in the form, or "none" (reviewed no pull request).
   const prField = text(fd, 'reviewedPullRequest');
@@ -374,6 +403,7 @@ export async function transitionTaskAction(
       ? {
           ...(reviewedRunId ? { reviewedRunId } : {}),
           ...(evidenceIds.length ? { evidenceIds } : { noEvidenceCited: true }),
+          ...(criterionAssessments.length ? { criterionAssessments } : {}),
           ...(prField === 'none'
             ? { noPullRequestReviewed: true }
             : prField && pullRequestId && headSha

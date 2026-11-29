@@ -15,6 +15,7 @@ import type {
   AgentCreate,
   AgentRun,
   AgentUpdate,
+  CriterionAssessmentInput,
   ExecutionPolicy,
   ExecutionPolicyUpdate,
   ModelEndpoint,
@@ -98,6 +99,7 @@ import {
   taskReviewBasis,
 } from '../common/review-authority.js';
 import {
+  assertCriterionAssessments,
   lockReviewedPullRequest,
   recordAcceptanceReceipt,
   taskAcceptance,
@@ -232,6 +234,7 @@ const toRun = (r: RunRow): In<typeof AgentRun> => ({
   agentName: r.agent_name,
   agentVersion: r.agent_version,
   instructionsDigest: r.instructions_digest,
+  instructionsPinned: typeof r.instructions_snapshot === 'string',
   modelProvider: r.model_provider,
   modelId: r.model_id,
   adapterId: r.adapter_id,
@@ -1341,6 +1344,7 @@ export class RuntimeService {
       continueFrom?: { pullRequestId: string; headSha: string } | undefined;
       reviewedPullRequest?: PullRequestSelection | undefined;
       noPullRequestReviewed?: boolean | undefined;
+      criterionAssessments?: In<typeof CriterionAssessmentInput>[] | undefined;
     } = {},
   ): Promise<In<typeof TaskTransitionResult>> {
     const { result, starts } = await withTenantTx(this.db, ctx.scope, async (trx) => {
@@ -1399,6 +1403,13 @@ export class RuntimeService {
       const evidence = decision
         ? await this.reviewCitations(trx, id, review.reviewedRunId, evidenceIds)
         : [];
+      // ADR-0105: per-criterion assessments name only this acceptance's citations.
+      assertCriterionAssessments(
+        t,
+        accept,
+        evidence.map((e) => e.id),
+        review.criterionAssessments,
+      );
       // ADR-0080: the pull request the reviewer saw, checked (and locked) before anything is
       // written; or their statement that they reviewed none.
       const noPr = review.noPullRequestReviewed === true;
@@ -1512,6 +1523,7 @@ export class RuntimeService {
               reason,
               reviewedRunId: review.reviewedRunId ?? null,
               evidenceBasis: evidence.length ? 'cited' : noneCited ? 'none_cited' : 'not_stated',
+              criterionAssessments: review.criterionAssessments,
               ...(reviewedPr
                 ? { pullRequest: { selection: 'reviewed' as const, row: reviewedPr } }
                 : noPr
@@ -2026,10 +2038,13 @@ export class RuntimeService {
       .forUpdate()
       .executeTakeFirst();
     if (!task) throw notFound();
+    // ADR-0102: shared lock: an edit of the employee waits for this run, so the prompt pinned
+    // below is exactly the version and digest the run records.
     const agent = await trx
       .selectFrom('agents')
       .selectAll()
       .where('id', '=', agentId)
+      .forShare()
       .executeTakeFirst();
     if (!agent || agent.company_id !== task.company_id)
       throw new DomainError('not_found', 'The agent was not found in this company.');
@@ -2063,6 +2078,11 @@ export class RuntimeService {
           agent_id: agentId,
           agent_version: agent.version,
           instructions_digest: agent.instructions_digest,
+          // ADR-0102: the worker builds the system prompt from these, never the live row. Not
+          // copied to events or audit metadata (instructions are logged by digest only).
+          agent_name_snapshot: agent.name,
+          role_title_snapshot: agent.role_title,
+          instructions_snapshot: agent.instructions,
           model_provider: provider ?? 'unknown',
           model_id: rest.join(':'),
           // The worker records the adapter that actually serves the run (RUN-011).

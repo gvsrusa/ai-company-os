@@ -177,6 +177,8 @@ describe('capability publication writes one workflow receipt (ADR-0073, ADR-0080
       transitionId: d.acceptance!.transitionId,
       citation: 'workflow',
       citedEvidence: [],
+      // ADR-0105: a workflow acceptance records no criterion assessment.
+      criterionAssessments: null,
       pullRequestNumber: null,
       pullRequestHeadSha: null,
       pullRequestSelection: 'not_stated',

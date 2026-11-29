@@ -176,9 +176,17 @@ export function CodingSetupPanel({
   // ADR-0098: when no pair could start, or the search stopped at its bound, the founder may
   // check another ready task; the checklist then judges that task with each employee.
   const pairing = setup.pairing;
+  // ADR-0106: an incomplete scan continues from where it stopped, never from the first pair.
+  const more =
+    pairing?.cursor &&
+    `${base}/p/${setup.projectId}?${new URLSearchParams({
+      tab: 'tasks',
+      ...(pairing.requestedTaskId ? { setupTask: pairing.requestedTaskId } : {}),
+      setupCursor: pairing.cursor,
+    }).toString()}#setup-h`;
   const chooser = pairing &&
     (pairing.outcome === 'blocked' || pairing.requestedTaskId) &&
-    (pairing.alternatives.length > 0 || pairing.requestedTaskId) && (
+    (pairing.alternatives.length > 0 || pairing.requestedTaskId || more) && (
       <form
         method="get"
         action={`${base}/p/${setup.projectId}#setup-h`}
@@ -186,6 +194,22 @@ export function CodingSetupPanel({
         className="flex flex-wrap items-end gap-3 border-t px-4 py-3"
       >
         <input type="hidden" name="tab" value="tasks" />
+        {more && (
+          <p className="m-0 flex basis-full flex-wrap items-center gap-x-3 gap-y-2">
+            <span className="text-muted-foreground tabular-nums">
+              {pairing.judged ?? pairing.evaluated} of {pairing.candidates} pairs judged
+              {pairing.checked !== undefined && ` (${pairing.checked} checked)`}; none can start
+              yet.
+            </span>
+            <Link
+              data-slot="button"
+              className={buttonVariants({ variant: 'default', size: 'sm' })}
+              href={more}
+            >
+              Check more pairs
+            </Link>
+          </p>
+        )}
         {pairing.alternatives.length > 0 && (
           <>
             <div className="field min-w-44 flex-1 sm:max-w-80">

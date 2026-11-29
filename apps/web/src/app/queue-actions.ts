@@ -1,9 +1,10 @@
 'use server';
 
+import { randomUUID } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
-import { PlanDraftQueueDismissal } from '@aicos/contracts';
+import { PlanDraft, PlanDraftQueueDismissal } from '@aicos/contracts';
 import { api } from '@/server/api';
-import { fromProblem, type FormState } from '@/server/forms';
+import { fromProblem, text, type FormState } from '@/server/forms';
 
 /**
  * ADR-0095: removes a ready plan from the signed-in person's own "Needs attention" list for the
@@ -30,4 +31,67 @@ export async function dismissPlanAction(
         }
       : fromProblem(r.problem, {});
   return { done: 'Dismissed from your list. The plan is still ready on its objective.' };
+}
+
+/**
+ * ADR-0103: removes a failed plan from the signed-in person's own list for the draft version they
+ * saw. The failed draft stays on its objective, where it can still be generated again.
+ */
+export async function dismissFailedPlanAction(
+  tenantId: string,
+  draftId: string,
+  version: number,
+  _p: FormState,
+  _fd: FormData,
+): Promise<FormState> {
+  const r = await api(
+    PlanDraftQueueDismissal,
+    `/v1/plan-drafts/${encodeURIComponent(draftId)}/queue-dismissal`,
+    { method: 'POST', body: {}, tenantId, ifMatch: version, canWriteCookies: true },
+  );
+  revalidatePath(`/t/${tenantId}`);
+  if (!r.ok)
+    return r.status === 412
+      ? { error: 'This plan changed since the list was loaded. Reload the list and try again.' }
+      : fromProblem(r.problem, {});
+  return { done: 'Dismissed from your list. The failed plan stays on its objective.' };
+}
+
+/**
+ * ADR-0103: "Generate again" for a failed plan: a new draft and planning run, under the current
+ * eligibility and budget checks. A plan already generated again answers with that replacement,
+ * so a second click never starts a second run.
+ */
+export async function retryPlanAction(
+  tenantId: string,
+  draftId: string,
+  version: number,
+  objectiveId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const r = await api(PlanDraft, `/v1/plan-drafts/${encodeURIComponent(draftId)}/retry`, {
+    method: 'POST',
+    body: {},
+    tenantId,
+    ifMatch: version,
+    idempotencyKey: text(fd, 'idempotencyKey'),
+    canWriteCookies: true,
+  });
+  revalidatePath(`/t/${tenantId}`);
+  revalidatePath(`/t/${tenantId}/o/${objectiveId}`);
+  if (!r.ok)
+    return r.status === 412
+      ? {
+          error: 'This plan changed since the page was loaded. Reload and try again.',
+          nextKey: randomUUID(),
+        }
+      : { ...fromProblem(r.problem, {}), nextKey: randomUUID() };
+  return {
+    nextKey: randomUUID(),
+    done:
+      r.data.status === 'failed'
+        ? `The new planning run could not start: ${r.data.failureReason ?? 'no reason recorded'}`
+        : `${r.data.plannerName} is generating the plan for ${r.data.projectName} again.`,
+  };
 }

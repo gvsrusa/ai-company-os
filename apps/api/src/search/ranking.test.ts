@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { byRelevance, likeEscape, matchTier, type Ranked } from './ranking.js';
+import { byRelevance, likeEscape, matchTier, requirementSeq, type Ranked } from './ranking.js';
 
 describe('matchTier', () => {
   it('ranks the whole title, then its start, then anywhere, case-insensitively', () => {
@@ -39,5 +39,14 @@ describe('byRelevance', () => {
 describe('likeEscape', () => {
   it('makes LIKE metacharacters literal', () => {
     expect(likeEscape('50%_off\\now')).toBe('50\\%\\_off\\\\now');
+  });
+});
+
+describe('requirementSeq', () => {
+  it('reads an exact REQ-n key, case-insensitively, and nothing looser', () => {
+    expect(requirementSeq('REQ-12')).toBe(12);
+    expect(requirementSeq('req-7')).toBe(7);
+    for (const q of ['REQ-0', 'REQ-012', 'REQ-', 'REQ 12', 'REQ-12 export', '12', 'REQ-1234567890'])
+      expect(requirementSeq(q)).toBeNull();
   });
 });

@@ -43,6 +43,28 @@ export class CursorCodec {
     return pos as CursorPosition;
   }
 
+  /**
+   * ADR-0106: the same signed, scope-bound encoding for a small JSON position that is not a
+   * keyset (a checklist scan). `open` returns the parsed value; the caller validates its shape.
+   */
+  seal(scope: string, value: unknown): string {
+    const payload = Buffer.from(JSON.stringify(value)).toString('base64url');
+    return `${payload}.${this.tag(scope, payload)}`;
+  }
+
+  open(scope: string, token: string): unknown {
+    const [payload, tag, extra] = token.split('.');
+    if (!payload || !tag || extra !== undefined) throw invalid();
+    const expected = Buffer.from(this.tag(scope, payload));
+    const given = Buffer.from(tag);
+    if (expected.length !== given.length || !timingSafeEqual(expected, given)) throw invalid();
+    try {
+      return JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as unknown;
+    } catch {
+      throw invalid();
+    }
+  }
+
   private tag(scope: string, payload: string): string {
     return createHmac('sha256', this.key).update(`${scope}\n${payload}`).digest('base64url');
   }

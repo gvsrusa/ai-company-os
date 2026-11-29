@@ -12,6 +12,14 @@ export const PlanTaskKey = z
   .regex(/^[a-z0-9][a-z0-9-]{0,39}$/, 'lowercase letters, digits and dashes (max 40)');
 const Criteria = z.array(z.string().trim().min(1).max(500)).max(20);
 const DependsOn = z.array(PlanTaskKey).max(PLAN_MAX_TASKS);
+/** ADR-0103: at most this many agreed requirements are planned against. */
+export const PLAN_MAX_REQUIREMENTS = 50;
+/** A requirement key as the planner names it (REQ-n of the draft's project). */
+const RequirementKey = z.string().regex(/^REQ-[1-9][0-9]*$/, 'a requirement key such as REQ-3');
+const RequirementIds = z
+  .array(Uuid)
+  .max(PLAN_MAX_REQUIREMENTS)
+  .refine((v) => new Set(v).size === v.length, { message: 'each requirement may appear once' });
 
 /** `cancelled` (ADR-0091): withdrawn by a person before a plan was generated; final. */
 export const PlanDraftStatus = z.enum([
@@ -47,9 +55,30 @@ export const PlanDraftCreate = z
     projectId: Uuid,
     /** The AI employee who plans; it gets no tools at all. */
     agentId: Uuid,
+    /**
+     * ADR-0103: agreed requirements of the project to plan against. Their key and statement are
+     * snapshotted with the draft and given to the planner as data; tasks may map only to them.
+     */
+    requirementIds: RequirementIds.optional(),
   })
   .strict()
   .meta({ id: 'PlanDraftCreate' });
+
+/**
+ * ADR-0103: a requirement selected for a draft, as snapshotted at creation, with its current
+ * lifecycle: apply refuses to link a requirement that is no longer agreed (map it away first).
+ */
+export const PlanDraftRequirement = z
+  .object({
+    id: Uuid,
+    key: z.string(),
+    statement: z.string(),
+    version: Version,
+    currentStatus: z.enum(['draft', 'agreed', 'superseded']),
+    currentVersion: Version,
+  })
+  .strict()
+  .meta({ id: 'PlanDraftRequirement' });
 
 export const PlanDraftTask = z
   .object({
@@ -62,6 +91,8 @@ export const PlanDraftTask = z
     selected: z.boolean(),
     /** Set once the draft is applied and this task was created. */
     createdTaskId: Uuid.nullable(),
+    /** ADR-0103: requirements of the draft this task is proposed to realize (trace links). */
+    requirementIds: z.array(Uuid),
   })
   .strict()
   .meta({ id: 'PlanDraftTask' });
@@ -123,8 +154,16 @@ const PlanDraftBase = z.object({
   generatedAt: Timestamp.nullable(),
   appliedAt: Timestamp.nullable(),
   appliedBy: Uuid.nullable(),
+  /** ADR-0103: the failed draft this one generates again. */
+  retryOf: Uuid.nullable(),
+  /** ADR-0103: the draft that generates this failed one again, once someone did. */
+  replacedBy: Uuid.nullable(),
 });
-export const PlanDraft = PlanDraftBase.extend({ tasks: z.array(PlanDraftTask) })
+export const PlanDraft = PlanDraftBase.extend({
+  tasks: z.array(PlanDraftTask),
+  /** ADR-0103: the requirements selected at creation, in the order chosen. */
+  requirements: z.array(PlanDraftRequirement),
+})
   .strict()
   .meta({ id: 'PlanDraft' });
 export const PlanDraftSummary = PlanDraftBase.extend({ taskCount: z.number().int().min(0) })
@@ -143,6 +182,14 @@ export const PlanDraftCancel = z.object({}).strict().meta({ id: 'PlanDraftCancel
  * Nothing else changes: the draft stays ready and other recipients still see it.
  */
 export const PlanDraftQueueDismiss = z.object({}).strict().meta({ id: 'PlanDraftQueueDismiss' });
+
+/**
+ * ADR-0103: "Generate again" for a failed draft (If-Match): a new draft and planning run for the
+ * same objective, project, planner and requirements, under the current eligibility and budget
+ * checks, naming the failed draft. A failed draft is replaced once; asking again answers with
+ * the same replacement.
+ */
+export const PlanDraftRetry = z.object({}).strict().meta({ id: 'PlanDraftRetry' });
 export const PlanDraftQueueDismissal = z
   .object({
     draftId: Uuid,
@@ -161,6 +208,8 @@ export const PlanDraftTaskEdit = z
     acceptanceCriteria: Criteria.optional(),
     dependsOn: DependsOn.optional(),
     selected: z.boolean().optional(),
+    /** ADR-0103: correct the task's requirement mapping (requirements of this draft only). */
+    requirementIds: RequirementIds.optional(),
   })
   .strict()
   .refine((v) => Object.entries(v).some(([k, x]) => k !== 'key' && x !== undefined), {
@@ -268,6 +317,8 @@ export const PlanModelOutput = z
             description: z.string().trim().max(10000).default(''),
             acceptanceCriteria: Criteria.default([]),
             dependsOn: DependsOn.default([]),
+            /** ADR-0103: keys of the requirements given with the objective that it realizes. */
+            requirements: z.array(RequirementKey).max(PLAN_MAX_REQUIREMENTS).default([]),
           })
           .strict(),
       )
@@ -312,10 +363,15 @@ export type PlanParseResult = { ok: true; plan: PlanModelOutput } | { ok: false;
 
 /**
  * Parses a planner answer. Accepts a bare JSON object, optionally inside one ```json fence.
- * Refuses anything else, duplicate keys, unknown or self dependencies and cycles. The reason
+ * Refuses anything else, duplicate keys, unknown or self dependencies, requirement keys that were
+ * not given (ADR-0103) and cycles. The reason
  * names what was wrong, never the model's text.
  */
-export function parsePlanOutput(text: string): PlanParseResult {
+export function parsePlanOutput(
+  text: string,
+  /** ADR-0103: the requirement keys given to the planner; any other key is refused. */
+  requirementKeys: readonly string[] = [],
+): PlanParseResult {
   const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n?```$/.exec(text.trim());
   const body = (fenced?.[1] ?? text).trim();
   let raw: unknown;
@@ -342,6 +398,14 @@ export function parsePlanOutput(text: string): PlanParseResult {
     for (const d of t.dependsOn)
       if (!keys.includes(d))
         return { ok: false, reason: `Task ${t.key} depends on ${d}, which is not in the plan.` };
+  for (const t of r.data.tasks)
+    for (const k of t.requirements)
+      if (!requirementKeys.includes(k))
+        return {
+          ok: false,
+          reason: `Task ${t.key} names requirement ${k}, which was not given for this plan.`,
+        };
+  for (const t of r.data.tasks) t.requirements = [...new Set(t.requirements)];
   const cyc = planCycle(r.data.tasks);
   if (cyc)
     return { ok: false, reason: `The planned dependencies form a cycle (${cyc.join(' → ')}).` };

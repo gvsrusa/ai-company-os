@@ -12,6 +12,7 @@ import {
   incompleteAnswer,
   MODEL_STEP_ATTEMPTS,
   MODEL_STEP_SEQS,
+  tokensOverLimit,
   toolCallBudgetExhausted,
   type RunUsage,
 } from '@aicos/agent-runtime/policy';
@@ -117,6 +118,11 @@ const RUN_FENCE_PATCH = 'run-deadline-and-cancel-fence-v1';
  * that histories recorded before it replay as recorded.
  */
 const INCOMPLETE_ANSWER_PATCH = 'incomplete-model-answer-v1';
+/**
+ * ADR-0102: a model answer that takes the run over its token limit starts nothing: none of its
+ * tool calls, no publication. Gated so that histories recorded before it replay as recorded.
+ */
+const TOKEN_LIMIT_PATCH = 'post-response-token-limit-v1';
 const RUN_CANCEL_REQUESTED = 'RunCancelRequested';
 const RUN_DEADLINE_PASSED = 'RunDeadlinePassed';
 const failureType = (e: unknown): string | undefined => {
@@ -253,6 +259,7 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       output?: string;
       reason?: string;
       incomplete?: { kind: 'truncated' | 'empty'; finishReason: string | null };
+      tokenLimit?: { limit: number; used: number };
     } = {},
   ) =>
     CancellationScope.nonCancellable(() =>
@@ -316,6 +323,18 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       // no tool. Its usage is already recorded with the step.
       if (expired()) {
         await finish('budget_exhausted', { reason: durationReason(ctx.limits.maxDurationSeconds) });
+        return 'budget_exhausted';
+      }
+      // ADR-0102: an answer over the token limit is not acted on. Its usage (the served route's,
+      // after any fallback) is already recorded with the step; earlier tool results and workspace
+      // writes stay as recorded evidence. Exactly at the limit the answer still counts: a final
+      // answer finishes, a tool batch runs, and the next model step is refused (exhaustedBudget).
+      const overLimit = tokensOverLimit(usage, ctx.limits);
+      if (overLimit && patched(TOKEN_LIMIT_PATCH)) {
+        await finish('budget_exhausted', {
+          reason: overLimit.reason,
+          tokenLimit: { limit: overLimit.limit, used: overLimit.used },
+        });
         return 'budget_exhausted';
       }
       // ADR-0097: checked before the first tool of the batch and before any publication. The

@@ -55,3 +55,9 @@ export function identifierOf(q: string): Identifier | null {
   if (/^sha256:[0-9a-f]{64}$/.test(v)) return { type: 'digest', value: v };
   return null;
 }
+
+/** The sequence number of a requirement key (`REQ-12`, case-insensitive; ADR-0105), else null. */
+export function requirementSeq(q: string): number | null {
+  const m = /^req-([1-9][0-9]{0,8})$/i.exec(q);
+  return m ? Number(m[1]) : null;
+}

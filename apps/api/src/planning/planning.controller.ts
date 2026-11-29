@@ -17,6 +17,7 @@ import {
   PlanDraftCreate,
   PlanDraftLaunch,
   PlanDraftQueueDismiss,
+  PlanDraftRetry,
   PlanDraftUpdate,
   type AgentRun,
 } from '@aicos/contracts';
@@ -166,6 +167,47 @@ export class PlanningController {
       expected,
       requireTenant(req).role,
     );
+  }
+
+  /**
+   * ADR-0103: "Generate again" for a failed draft (If-Match, Idempotency-Key): 201 with the new
+   * draft after its hand-off, or 200 with the draft that already replaced it. The creator, or an
+   * owner/admin; another member is refused 403.
+   */
+  @Post('plan-drafts/:draftId/retry')
+  @RequireAction('task.write')
+  async retry(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('draftId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const draftId = uuidParam('draftId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(PlanDraftRetry, raw ?? {});
+    const ctx = this.ctx(req);
+    const role = requireTenant(req).role;
+    const result = await runIdempotent(
+      this.db,
+      (fn) => withTenantTx(this.db, ctx.scope, fn),
+      {
+        userId: ctx.scope.userId,
+        key: req.header('idempotency-key'),
+        method: 'POST',
+        path: req.path,
+        tenantId: ctx.scope.tenantId,
+        body: { expected, ...input },
+      },
+      async (trx) => {
+        const r = await this.planning.retryDraft(trx, ctx, draftId, expected, role);
+        return { status: r.replaced ? 200 : 201, body: r.draft };
+      },
+    );
+    const next = result.body.id as string;
+    // As after a create: the dispatch record decides whether anything is left to hand off.
+    await this.planning.dispatch({ ...ctx, actorType: 'human' }, next, 'now');
+    const now = await this.planning.getDraft(ctx.scope, next);
+    return send(res, { status: result.status, body: now });
   }
 
   @Post('plan-drafts/:draftId/apply')

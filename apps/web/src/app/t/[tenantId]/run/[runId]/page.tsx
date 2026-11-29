@@ -136,10 +136,11 @@ function Budget({ name, used, limit }: { name: string; used: number; limit: numb
         className={METER}
         max={limit}
         value={Math.min(used, limit)}
-        aria-label={`${name}: ${used} of ${limit}`}
+        aria-label={`${name}: ${used} of ${limit}${used > limit ? ', over the limit' : ''}`}
       />
       <span className="text-right text-muted-foreground tabular-nums max-sm:col-start-2">
         {used.toLocaleString('en')} / {limit.toLocaleString('en')}
+        {used > limit ? ' (over the limit)' : ''}
       </span>
     </div>
   );
@@ -473,6 +474,11 @@ export default async function RunInspector({
             <dd>
               <Mono>{run.agentVersion}</Mono> (
               <span className="digest">{run.instructionsDigest.slice(0, 19)}…</span>)
+              <p className="m-0 text-muted-foreground">
+                {run.instructionsPinned
+                  ? 'Name, role and instructions fixed when the run was queued; later edits apply to later runs.'
+                  : 'Queued before instructions were fixed per run: it runs only if the employee is still this version.'}
+              </p>
             </dd>
             <dt>Cost</dt>
             <dd>

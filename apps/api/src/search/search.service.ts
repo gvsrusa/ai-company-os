@@ -29,6 +29,7 @@ import {
   MATCH_TIERS,
   matchTier,
   identifierOf,
+  requirementSeq,
   type Identifier,
   type MatchTier,
   type Ranked,
@@ -54,6 +55,8 @@ const KIND_ACTION: Record<SearchKind, Action> = {
   run: 'run.read',
   build: 'catalog.read',
   knowledge: 'knowledge.read',
+  // The requirement trace page's own read (ADR-0105).
+  requirement: 'project.read',
 };
 
 /** Kinds found only by an exact identifier, never by title text (ADR-0095). */
@@ -63,7 +66,7 @@ const IDENTIFIER_ONLY: ReadonlySet<SearchKind> = new Set(['run', 'build']);
 export const APPROVAL_BATCH = 500;
 
 /** Kinds read by their own query rather than the shared `base` SELECT. */
-type Own = 'approval' | 'knowledge';
+type Own = 'approval' | 'knowledge' | 'requirement';
 
 /** The alias each kind's SELECT gives its own table (constant SQL, never user input). */
 const ALIAS: Record<Exclude<SearchKind, Own>, string> = {
@@ -222,6 +225,7 @@ function result(
   match: MatchTier,
   identifier: SearchIdentifier | null = null,
   knowledge: SearchResult['knowledge'] = null,
+  requirement: SearchResult['requirement'] = null,
 ): SearchResult {
   return {
     kind,
@@ -240,6 +244,7 @@ function result(
       repositoryName: r.repository_name,
     },
     knowledge,
+    requirement,
     updatedAt: r.ts.toISOString(),
   };
 }
@@ -281,7 +286,9 @@ export class SearchService {
             ? await this.approvals(trx, scope.tenantId, q, ident, take, offset)
             : kind === 'knowledge'
               ? await this.knowledge(trx, scope.tenantId, role, q, ident, take, offset)
-              : await this.records(trx, kind, scope.tenantId, q, ident, take, offset)),
+              : kind === 'requirement'
+                ? await this.requirements(trx, scope.tenantId, q, ident, take, offset)
+                : await this.records(trx, kind, scope.tenantId, q, ident, take, offset)),
         );
       return all;
     });
@@ -399,6 +406,60 @@ export class SearchService {
         { kind: r.kind, ...knowledgeProvenance(r, now) },
       ),
     );
+  }
+
+  /**
+   * Project requirements across the tenant (ADR-0105), opened on their trace page. `REQ-n`
+   * matches that key exactly in every project (keys are project-local, so the context names the
+   * project) and ranks first, as an identifier; then the statement text (exact → prefix →
+   * contains, LIKE metacharacters literal). Superseded requirements are found only by their exact
+   * key or id, and are labelled. Tenant filter and RLS apply before ranking, LIMIT and OFFSET.
+   */
+  private async requirements(
+    trx: Trx,
+    tenantId: string,
+    q: string,
+    ident: Identifier | null,
+    take: number,
+    offset: number,
+  ): Promise<SearchResult[]> {
+    if (ident && ident.type !== 'id') return [];
+    const seq = requirementSeq(q);
+    const lit = likeEscape(q);
+    const key = seq === null ? sql`false` : sql`r.seq = ${seq}`;
+    const match = ident
+      ? sql`r.id = ${ident.value}::uuid`
+      : sql`(${key} OR (r.status <> 'superseded' AND r.statement ILIKE ${`%${lit}%`} ESCAPE '\\'))`;
+    const tier = ident
+      ? sql`0`
+      : sql`CASE WHEN ${key} THEN 0 WHEN lower(r.statement) = lower(${q}) THEN 1
+                 WHEN r.statement ILIKE ${`${lit}%`} ESCAPE '\\' THEN 2 ELSE 3 END`;
+    const { rows } = await sql<
+      Row & { tier: number; key: string; status: 'draft' | 'agreed' | 'superseded' }
+    >`
+      SELECT r.id, r.statement AS title, c.id AS company_id, c.name AS company_name,
+          p.id AS project_id, p.name AS project_name,
+          NULL::uuid AS application_id, NULL::text AS application_name,
+          NULL::uuid AS repository_id, NULL::text AS repository_name, r.updated_at AS ts,
+          r.key, r.status, ${tier} AS tier
+        FROM requirements r
+        JOIN projects p ON p.tenant_id = r.tenant_id AND p.company_id = r.company_id
+          AND p.id = r.project_id
+        JOIN companies c ON c.tenant_id = r.tenant_id AND c.id = r.company_id
+        WHERE r.tenant_id = ${tenantId} AND ${match}
+        ORDER BY tier, r.updated_at DESC, r.id DESC
+        LIMIT ${take} OFFSET ${offset}`.execute(trx);
+    return rows.map((r) => {
+      const byKey = !ident && r.tier === 0;
+      return result(
+        'requirement',
+        r,
+        ident || byKey ? 'exact' : (MATCH_TIERS[r.tier - 1] ?? 'contains'),
+        ident ? 'id' : byKey ? 'key' : null,
+        null,
+        { key: r.key, status: r.status },
+      );
+    });
   }
 
   /**

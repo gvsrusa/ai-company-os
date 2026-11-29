@@ -85,6 +85,8 @@ const RECORD_PATH: Record<SearchKind, string> = {
   build: 'a',
   // Knowledge opens read-only under its company (ADR-0100); see recordHref.
   knowledge: 'c',
+  // A requirement opens on its trace page (ADR-0105).
+  requirement: 'r',
 };
 
 /** Where one result opens: its own page, or for a build, that exact build on its application. */
@@ -101,6 +103,7 @@ const MATCHED: Record<NonNullable<SearchResult['identifier']>, string> = {
   id: 'Matches the id',
   revision: 'Matches the commit',
   digest: 'Matches the artifact digest',
+  key: 'Matches the key',
 };
 
 export interface PaletteRecord extends PaletteItem {
@@ -144,8 +147,37 @@ function knowledgeContext(r: SearchResult, k: NonNullable<SearchResult['knowledg
     .join(' · ');
 }
 
+const REQUIREMENT_STATUS: Record<NonNullable<SearchResult['requirement']>['status'], string> = {
+  draft: 'Draft',
+  agreed: 'Agreed',
+  superseded: 'Superseded: kept for history',
+};
+
+/**
+ * A requirement's company, project and lifecycle (ADR-0105): two projects' `REQ-12` read apart,
+ * and a superseded one says so in words.
+ */
+function requirementContext(r: SearchResult, q: NonNullable<SearchResult['requirement']>): string {
+  return [
+    r.context.companyName,
+    r.context.projectName,
+    REQUIREMENT_STATUS[q.status],
+    r.identifier === 'key' ? MATCHED.key : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** Long statements are cut at a word so the palette row stays one line of reading. */
+function clip(text: string, max = 120): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  return `${cut.slice(0, cut.lastIndexOf(' ') > 60 ? cut.lastIndexOf(' ') : max).trimEnd()}…`;
+}
+
 function contextOf(r: SearchResult): string {
   if (r.knowledge) return knowledgeContext(r, r.knowledge);
+  if (r.requirement) return requirementContext(r, r.requirement);
   const c = r.context;
   // Deployment and build titles already name their application; their repository tells two
   // builds of one commit apart (ADR-0095).
@@ -178,7 +210,7 @@ export async function searchRecords(tenantId: string, q: string): Promise<Record
     items: r.data.items.map((i) => ({
       kind: i.kind,
       id: i.id,
-      label: i.title,
+      label: i.requirement ? `${i.requirement.key}: ${clip(i.title)}` : i.title,
       hint: contextOf(i),
       href: recordHref(tenantId, i),
     })),

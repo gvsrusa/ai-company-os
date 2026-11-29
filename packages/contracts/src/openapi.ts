@@ -222,6 +222,7 @@ import {
   PlanDraftCancel,
   PlanDraftQueueDismiss,
   PlanDraftQueueDismissal,
+  PlanDraftRetry,
 } from './planning.js';
 import {
   Connection,
@@ -694,6 +695,7 @@ export const API_ROUTES = [
   ['post', '/v1/plan-drafts/:draftId/apply'],
   ['post', '/v1/plan-drafts/:draftId/cancel'],
   ['post', '/v1/plan-drafts/:draftId/queue-dismissal'],
+  ['post', '/v1/plan-drafts/:draftId/retry'],
   ['get', '/v1/plan-drafts/:draftId/launch'],
   ['post', '/v1/plan-drafts/:draftId/launch'],
 ] as const;
@@ -933,6 +935,25 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/plan-drafts/{draftId}/queue-dismissal': {
         post: tenantIfMatch({ draftId: Uuid }, PlanDraftQueueDismiss, PlanDraftQueueDismissal),
+      },
+      // ADR-0103: generate a failed draft again (a new draft; 200 when it was already replaced).
+      '/v1/plan-drafts/{draftId}/retry': {
+        post: op({
+          requestParams: {
+            path: z.object({ draftId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape).extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(PlanDraftRetry),
+          responses: {
+            '201': { description: 'The new draft', ...json(PlanDraft) },
+            '200': { description: 'The draft that already replaced it', ...json(PlanDraft) },
+            ...errors,
+            '409': problem('Not a failed draft, or not eligible to plan now'),
+            '412': problem('Stale version'),
+            '422': problem('Idempotency key reused with different body'),
+            '428': problem('If-Match required'),
+          },
+        }),
       },
       '/v1/plan-drafts/{draftId}/apply': {
         post: tenantIfMatch({ draftId: Uuid }, null, PlanDraft),

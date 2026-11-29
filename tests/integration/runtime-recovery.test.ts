@@ -42,6 +42,9 @@ function spawnWorker(): ChildProcess {
       WORKER_ENVELOPE_KEY: TEST_ENVELOPE_KEY,
       OLLAMA_URL: OLLAMA,
       LOG_LEVEL: 'warn',
+      // Not the default 4002: a developer's running worker holds it, and the spawned worker
+      // would exit on EADDRINUSE before polling.
+      WORKER_HEALTH_PORT: String(14_000 + Math.floor(Math.random() * 1000)),
     },
     stdio: ['ignore', 'inherit', 'inherit'],
   });

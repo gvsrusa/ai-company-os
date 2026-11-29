@@ -315,8 +315,9 @@ export default async function TaskRecord({
   // ADR-0080: the pull request the reviewer reviewed, at the head and CI read shown here. The
   // acceptance refuses it if either changed since; the default is the latest run's latest one.
   const prsNewestFirst = [...evidence.pullRequests].sort((a, b) => b.number - a.number);
-  const defaultPr =
-    prsNewestFirst.find((pr) => pr.runId === runsNewestFirst[0]?.id) ?? prsNewestFirst[0];
+  // Only the default run's own pull request is a valid default: the server refuses a pull request
+  // of another run, so with none of its own the default is "I did not review a pull request".
+  const defaultPr = prsNewestFirst.find((pr) => pr.runId === runsNewestFirst[0]?.id);
   const prChecksText = (pr: (typeof prsNewestFirst)[number]) =>
     pr.checksHeadSha === null
       ? 'checks not read'
@@ -356,13 +357,15 @@ export default async function TaskRecord({
                 },
               ] satisfies FieldSpec[])
             : []),
-          ...(defaultPr
+          ...(prsNewestFirst.length > 0
             ? ([
                 {
                   kind: 'select',
                   name: 'reviewedPullRequest',
                   label: 'Pull request you reviewed',
-                  defaultValue: `${defaultPr.id}:${defaultPr.headSha}:${defaultPr.checksObservationSha256}`,
+                  defaultValue: defaultPr
+                    ? `${defaultPr.id}:${defaultPr.headSha}:${defaultPr.checksObservationSha256}`
+                    : 'none',
                   options: [
                     ...prsNewestFirst.map((pr) => ({
                       value: `${pr.id}:${pr.headSha}:${pr.checksObservationSha256}`,
@@ -403,6 +406,29 @@ export default async function TaskRecord({
               : 'Nothing is recorded for this task, its runs or its pull requests yet.',
             defaultChecked: citable.length === 0,
           },
+          // ADR-0105: optionally, which of the cited evidence informed each criterion.
+          ...(citable.length && d.task.acceptanceCriteria.length
+            ? ([
+                {
+                  kind: 'checkbox',
+                  name: 'criterionAssessments',
+                  label: 'Record which evidence supports each criterion',
+                  help: 'Tick the cited evidence under each criterion it informed; one record can support several. Criteria with nothing ticked are recorded as not assessed. Leave this off to record no criterion assessment.',
+                },
+                ...d.task.acceptanceCriteria.flatMap((c, i): FieldSpec[] => [
+                  { kind: 'hidden', name: `criterionText-${i}`, value: c },
+                  {
+                    kind: 'checkboxes',
+                    name: `criterion-${i}`,
+                    label: `Criterion ${i + 1}: ${c}`,
+                    options: citable.map((e) => ({
+                      value: e.id,
+                      label: `${label(e.evidenceType.replace('_', ' '))} from ${e.origin}, ${when(e.observedAt)}`,
+                    })),
+                  },
+                ]),
+              ] satisfies FieldSpec[])
+            : []),
         ]}
       />
     </FormOverlay>

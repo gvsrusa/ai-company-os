@@ -25,6 +25,8 @@ export const PushKind = z.enum([
   'migration_ready',
   /** A generated task plan waiting for a decision (ADR-0095); its own opt-in (ADR-0101). */
   'plan_ready',
+  /** A plan whose generation failed (ADR-0103); its own opt-in. */
+  'plan_failed',
 ]);
 
 const B64URL = /^[A-Za-z0-9_-]+={0,2}$/;
@@ -71,7 +73,7 @@ export const PushSubscriptionCreate = z
     kinds: z
       .array(PushKind)
       .min(1)
-      .max(8)
+      .max(9)
       .refine((k) => new Set(k).size === k.length, 'kinds must not repeat'),
   })
   .strict()
@@ -133,6 +135,7 @@ const ANCHOR_ID: Partial<Record<NonNullable<QueueLink['anchor']>, string>> = {
   verification: 'verification-h',
   recovery: 'recovery-h',
   plan: 'plan-h',
+  outcome: 'outcome-unknown-h',
 };
 
 /**
@@ -156,7 +159,9 @@ export function queueLinkPath(tenantId: string, link: QueueLink, recordId: strin
               ? `${base}/d/${id}`
               : resource === 'objective'
                 ? `${base}/o/${id}`
-                : `${base}/cr/${id}`;
+                : resource === 'run'
+                  ? `${base}/run/${id}`
+                  : `${base}/cr/${id}`;
   // An anchor without its own entry lands on the element of the same id.
   const at =
     anchor === 'migration'

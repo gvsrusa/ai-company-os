@@ -273,6 +273,19 @@ export const WorkQueueKind = z.enum([
    * that draft version. Links to the exact draft on its objective (`link.draftId`).
    */
   'plan_ready',
+  /**
+   * A live run whose current outcome check is `unknown` (ADR-0093, ADR-0104): the execution
+   * service is unreachable or has no history of its workflow. Owners only, the people who may
+   * close it (ADR-0097); one item per run, linking to the run's outcome (`outcome`). A healthy
+   * check, recovery, the run ending or an owner's closure removes it.
+   */
+  'run_outcome_unknown',
+  /**
+   * ADR-0103: a plan whose generation failed (worker, dispatch or reconciliation), with the
+   * recorded reason; same routing as `plan_ready`. Until it is generated again (or a newer plan
+   * for the same objective and project exists), or the recipient dismisses that draft version.
+   */
+  'plan_failed',
 ]);
 /** Who may act on an item: the caller in person, or anyone holding at least this role. */
 export const WorkQueueActor = z.discriminatedUnion('type', [
@@ -290,6 +303,8 @@ export const WorkQueueLink = z
       'approval_request',
       'deployment',
       'objective',
+      /** ADR-0104: a task run's page. */
+      'run',
     ]),
     id: Uuid,
     tab: z.enum(['proposals', 'access', 'lifecycle']).nullable(),
@@ -299,10 +314,11 @@ export const WorkQueueLink = z
      * `recovery`: the recovery of a deployment whose deciding check failed, ADR-0076;
      * `migration`: the item's consumer migration, with its completion form, on the interface's
      * lifecycle tab, ADR-0086; `reviewer`: the task's reviewer assignment, ADR-0094; `plan`:
-     * the objective's task plan showing `draftId`, ADR-0095).
+     * the objective's task plan showing `draftId`, ADR-0095; `outcome`: a run's unknown outcome,
+     * with its cancellation and closure controls, ADR-0104).
      */
     anchor: z
-      .enum(['handoff', 'verification', 'recovery', 'migration', 'reviewer', 'plan'])
+      .enum(['handoff', 'verification', 'recovery', 'migration', 'reviewer', 'plan', 'outcome'])
       .nullable(),
     /** ADR-0095: the plan draft to open on an `objective` (anchor `plan`). */
     draftId: Uuid.optional(),
@@ -325,6 +341,7 @@ export const WorkQueueItem = z
           'deployment',
           'consumer_migration',
           'plan_draft',
+          'agent_run',
         ]),
         id: Uuid,
         title: z.string(),
@@ -334,13 +351,16 @@ export const WorkQueueItem = z
     company: z.object({ id: Uuid, name: z.string() }).strict(),
     project: z.object({ id: Uuid, name: z.string() }).strict().nullable(),
     actor: WorkQueueActor,
-    /** The failed run behind a `failed_run` item; null otherwise. */
+    /** The failed run behind a `failed_run` item, or the run of a `run_outcome_unknown` one. */
     runId: Uuid.nullable(),
     waitingSince: Timestamp,
     link: WorkQueueLink,
     /** The evidence the item is about, when it is another record (ADR-0089: the staging check). */
     evidenceLink: WorkQueueLink.optional(),
-    /** ADR-0095: a `plan_ready` item's draft version, sent as If-Match to dismiss it. */
+    /**
+     * ADR-0095: a `plan_ready` item's draft version, sent as If-Match to dismiss it; for a
+     * `plan_failed` item (ADR-0103) also to generate it again.
+     */
     dismissVersion: z.number().int().positive().optional(),
     /**
      * ADR-0098: the stranded person whose work this is, when a `failed_run` or `blocked_task`
@@ -357,6 +377,24 @@ export const WorkQueueItem = z
       .optional(),
     /** ADR-0098: the blocking transition a `blocked_task` item stands for. */
     transitionId: Uuid.optional(),
+    /**
+     * ADR-0104: a `run_outcome_unknown` item's current observation. `unknownSince` is when the
+     * outcome first became unknown in this episode (null: before this was recorded); rechecks
+     * move `lastCheckedAt`, `checks` and `checkRevision` (the revision a closure confirms), not
+     * the item. `fenced`: the run's cancellation is committed, so an owner may close it.
+     */
+    outcome: z
+      .object({
+        workflowStatus: z.enum(['NOT_FOUND', 'UNREACHABLE']),
+        unknownSince: Timestamp.nullable(),
+        lastCheckedAt: Timestamp.nullable(),
+        checks: z.number().int().min(0),
+        checkRevision: z.number().int().positive(),
+        fenced: z.boolean(),
+        cancelRequestedAt: Timestamp.nullable(),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
   .meta({ id: 'WorkQueueItem' });

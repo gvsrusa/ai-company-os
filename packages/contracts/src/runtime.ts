@@ -241,6 +241,21 @@ export const ReviewedPullRequest = z
   })
   .strict()
   .meta({ id: 'ReviewedPullRequest' });
+/**
+ * ADR-0105: the reviewer's assessment of one acceptance criterion, by its zero-based position and
+ * its text in the version being accepted (both must match). `supported` names the evidence among
+ * this acceptance's own `evidenceIds` that informed it (one record may support several
+ * criteria); `unassessed` states that the reviewer did not assess it against evidence.
+ */
+export const CriterionAssessmentInput = z
+  .object({
+    position: z.number().int().min(0).max(99),
+    criterion: z.string().min(1).max(2000),
+    assessment: z.enum(['supported', 'unassessed']),
+    evidenceIds: z.array(Uuid).max(20).default([]),
+  })
+  .strict()
+  .meta({ id: 'CriterionAssessmentInput' });
 export const TaskTransitionRequest = z
   .object({
     to: TaskState,
@@ -258,6 +273,12 @@ export const TaskTransitionRequest = z
     reviewedPullRequest: ReviewedPullRequest.optional(),
     /** Acceptance only (ADR-0080): the reviewer reviewed no pull request; the receipt has none. */
     noPullRequestReviewed: z.literal(true).optional(),
+    /**
+     * Acceptance only (ADR-0105), optional: which cited evidence informed each criterion. When
+     * given, every criterion of the accepted version is listed exactly once. Omitted, the receipt
+     * records no criterion assessment.
+     */
+    criterionAssessments: z.array(CriterionAssessmentInput).max(100).optional(),
   })
   .strict()
   .meta({ id: 'TaskTransitionRequest' });
@@ -361,6 +382,11 @@ export const AgentRun = z
     agentName: z.string(),
     agentVersion: z.number().int(),
     instructionsDigest: z.string(),
+    /**
+     * ADR-0102: the employee's name, role title and instructions were pinned when the run was
+     * queued; false on runs queued before it (they run only while the employee is unchanged).
+     */
+    instructionsPinned: z.boolean(),
     modelProvider: z.string(),
     modelId: z.string(),
     adapterId: z.string(),
@@ -449,6 +475,20 @@ export const TaskOutcome = z
   .strict()
   .meta({ id: 'TaskOutcome' });
 /**
+ * ADR-0105: the reviewer's assessment of one frozen criterion, as recorded with the acceptance:
+ * its position and text in `acceptanceCriteria`, and the ids of the receipt's own cited evidence
+ * that supports it (empty when `unassessed`). The reviewer's judgement, not a verified result.
+ */
+export const CriterionAssessment = z
+  .object({
+    position: z.number().int().nonnegative(),
+    criterion: z.string(),
+    assessment: z.enum(['supported', 'unassessed']),
+    evidenceIds: z.array(Uuid),
+  })
+  .strict()
+  .meta({ id: 'CriterionAssessment' });
+/**
  * What exactly was accepted (ADR-0073). `recorded`: a person accepted through review and the
  * receipt froze the task version, criteria, reviewer, basis, reason, cited evidence (ids and
  * digests) and the pull request head. `workflow`: the capability-delivery workflow accepted the
@@ -483,6 +523,11 @@ export const AcceptanceReceipt = z
      * before ADR-0080 and when historical.
      */
     pullRequestSelection: z.enum(['reviewed', 'none_reviewed', 'not_stated']).nullable(),
+    /**
+     * ADR-0105: per-criterion assessments in criterion order, or null when none were recorded
+     * (the reviewer did not record any, the workflow accepted, or the receipt predates them).
+     */
+    criterionAssessments: z.array(CriterionAssessment).nullable(),
     /** The task's pull request as it was at acceptance, when it had one. */
     pullRequest: z
       .object({

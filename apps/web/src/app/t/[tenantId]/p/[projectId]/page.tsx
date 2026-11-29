@@ -91,11 +91,25 @@ const TABS = ['tasks', 'plan', 'design', 'activity'] as const;
  * The first-run checklist (ADR-0098), for the task the founder chose to check when they chose
  * one; a choice that is no longer an open task with a repository falls back to the search.
  */
-async function loadCodingSetup(p: string, setupTask: string | undefined, t: { tenantId: string }) {
-  const chosen =
+async function loadCodingSetup(
+  p: string,
+  setupTask: string | undefined,
+  t: { tenantId: string },
+  /** ADR-0106: continue the pair scan ("Check more pairs"); a refused cursor starts afresh. */
+  setupCursor?: string,
+) {
+  const task =
     setupTask && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(setupTask)
-      ? await api(CodingSetup, `/v1/projects/${p}/coding-setup?task=${setupTask}`, t)
-      : null;
+      ? setupTask
+      : undefined;
+  if (setupCursor && setupCursor.length <= 4096) {
+    const q = new URLSearchParams({ ...(task ? { task } : {}), cursor: setupCursor });
+    const more = await api(CodingSetup, `/v1/projects/${p}/coding-setup?${q.toString()}`, t);
+    if (more.ok) return more.data;
+  }
+  const chosen = task
+    ? await api(CodingSetup, `/v1/projects/${p}/coding-setup?task=${task}`, t)
+    : null;
   if (chosen?.ok) return chosen.data;
   return must(await api(CodingSetup, `/v1/projects/${p}/coding-setup`, t));
 }
@@ -114,6 +128,8 @@ export default async function ProjectRecord({
     holdsState?: string;
     /** ADR-0098: a ready task to check in the first-run checklist instead of the search. */
     setupTask?: string;
+    /** ADR-0106: where the first-run pair scan stopped ("Check more pairs"). */
+    setupCursor?: string;
   }>;
 }) {
   const { tenantId, projectId } = await params;
@@ -156,7 +172,7 @@ export default async function ProjectRecord({
       : { items: [], nextCursor: null },
     loadPeople(tenantId),
     // The coding checklist sits on the Tasks tab; other tabs do not read it.
-    tab === 'tasks' ? loadCodingSetup(p, query.setupTask, t) : null,
+    tab === 'tasks' ? loadCodingSetup(p, query.setupTask, t, query.setupCursor) : null,
     // ADR-0094: the reviewer picker offers only who may decide a review.
     loadReviewerIds(tenantId),
   ]);

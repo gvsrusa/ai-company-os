@@ -89,6 +89,26 @@ export function exhaustedBudget(
   return null;
 }
 
+/**
+ * ADR-0102: checked right after a model answer, before any of its tool calls or a publication.
+ * Strictly over the limit only: an answer that brings the run exactly to `maxTotalTokens` may
+ * still be acted on (a final answer finishes; the next model step is refused by
+ * exhaustedBudget, which stops at `>=`). Deterministic (workflow code).
+ */
+export function tokensOverLimit(
+  usage: Pick<RunUsage, 'promptTokens' | 'completionTokens'>,
+  limits: Pick<RunLimits, 'maxTotalTokens'>,
+): { limit: number; used: number; reason: string } | null {
+  const used = usage.promptTokens + usage.completionTokens;
+  const limit = limits.maxTotalTokens;
+  if (used <= limit) return null;
+  return {
+    limit,
+    used,
+    reason: `token_limit_exceeded: the model's answer brought the run to ${used} tokens, over its limit of ${limit}; none of its tool calls ran and nothing was published`,
+  };
+}
+
 export function toolCallBudgetExhausted(usage: RunUsage, limits: RunLimits): string | null {
   return usage.toolCalls >= limits.maxToolCalls
     ? `tool-call limit of ${limits.maxToolCalls} reached`
