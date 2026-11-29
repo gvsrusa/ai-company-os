@@ -609,6 +609,10 @@ describe.skipIf(!dockerUp)('private publication limit at write time (ADR-0136)',
             call('workspace_write', {
               path: 'r.txt',
               content: String.fromCharCode(97 + step).repeat(59_000),
+              // ADR-0159: a whole-file replacement names the revision it replaces.
+              ...(step > 0
+                ? { revision: fileRevision(String.fromCharCode(96 + step).repeat(59_000)) }
+                : {}),
             }),
           ],
         };

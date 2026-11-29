@@ -147,6 +147,7 @@ export const QUEUE_KINDS = [
   { value: 'reviewer_unavailable', label: 'Reviews to reassign' },
   { value: 'run_outcome_unknown', label: 'Run outcomes unknown' },
   { value: 'tracker_conflict', label: 'Issue sync conflicts' },
+  { value: 'review_question', label: 'Review questions' },
 ] as const;
 
 const APPROVAL_KIND: Record<string, string> = {
@@ -173,6 +174,7 @@ const TASK_KIND: Record<Exclude<QueueItem['kind'], 'approval'>, string> = {
   reviewer_unavailable: 'Reviewer unavailable',
   run_outcome_unknown: 'Run outcome unknown',
   tracker_conflict: 'Issue sync conflict',
+  review_question: 'Review question',
 };
 
 /** "Review", "Failed run", or the approval's own kind ("Access request"…). */

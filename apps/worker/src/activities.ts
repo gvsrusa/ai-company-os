@@ -42,15 +42,16 @@ import {
   WORKSPACE_SEARCH_SPEC,
   WORKSPACE_SEARCH_TOOL,
   WORKSPACE_TOOLS,
+  WORKSPACE_WRITE_GUARDED_SPEC,
+  WRITE_PRECONDITION,
+  COMPACT_RECOVERY,
   DESIGN_TOOLS,
   modelTool,
   PULL_REQUEST_TOOLS,
 } from '@aicos/agent-runtime';
 import {
   endRunOnce,
-  knowledgeProvenance,
   searchCatalog,
-  searchKnowledge,
   withRunTx,
   type DB,
   type RunBriefSnapshot,
@@ -58,8 +59,6 @@ import {
 } from '@aicos/database';
 import {
   DEFAULT_ALLOWED_MODEL_ROUTES,
-  KNOWLEDGE_KINDS,
-  KNOWLEDGE_SCOPE_TYPES,
   parseIntegrationToolId,
   toolIdFromModelName,
   toolModelName,
@@ -98,6 +97,7 @@ import {
   type CodingTarget,
   type PreparedContinuation,
 } from './coding.js';
+import { KNOWLEDGE_SEARCH_TOOL, knowledgeSearchTool } from './knowledge-receipts.js';
 import {
   firstIssue,
   publicationProblem,
@@ -106,6 +106,7 @@ import {
   POOL_READ_REVISION_FIELD,
   POOL_READ_WINDOW_FIELD,
   POOL_WORKSPACE_RECOVERY_FIELD,
+  POOL_WRITE_GUARD_FIELD,
   POOL_WORKSPACE_STATE_FIELD,
   PoolModelOutcome,
   PoolPrepared,
@@ -122,7 +123,8 @@ import {
   type PoolRepo,
 } from './pool-contract.js';
 import { poolReadyDespiteTests } from './pool-discrepancy.js';
-import { finalFiles, listingDir, pageProblem } from './working-copy.js';
+import { contentSha, finalFiles, listingDir, pageProblem } from './working-copy.js';
+import { guardHolds, writeGuardRequest, type WriteGuard } from './workspace-write-guard.js';
 import {
   decodeReadCursor,
   isBoundedRead,
@@ -145,9 +147,15 @@ import {
   childrenRequest,
   decodeChildrenCursor,
 } from './workspace-children.js';
-import { poolPublication, privateEditBound, privateWriteRefusal } from './publication-limit.js';
+import {
+  poolCompactRecovery,
+  poolPublication,
+  privateEditBound,
+  privateWriteRefusal,
+} from './publication-limit.js';
 import { argumentsDigest, REFUSABLE_TOOLS, workspaceRefusal } from './tool-refusal.js';
 import { baselinePayload, runBaselinePin } from './baseline-pin.js';
+import { fileStartNotice, inheritedWrites } from './file-start.js';
 import { poolPickupFailure } from './pool-wait.js';
 import { conflictMessage, runBranch, workspaceRevision } from './publication.js';
 import { requestPullRequestMerge } from './approvals.js';
@@ -505,7 +513,15 @@ async function poolOffers(
   trx: Transaction<DB>,
   poolId: string,
 ): Promise<
-  (f: 'workspace_edit' | 'workspace_search' | 'read_revision' | 'workspace_children') => boolean
+  (
+    f:
+      | 'workspace_edit'
+      | 'workspace_search'
+      | 'read_revision'
+      | 'workspace_children'
+      | 'write_precondition'
+      | 'compact_recovery',
+  ) => boolean
 > {
   const online = await trx
     .selectFrom('worker_pool_versions')
@@ -900,6 +916,17 @@ export function createActivities(deps: Deps) {
           ...(search ? [WORKSPACE_SEARCH_TOOL] : []),
           ...(children ? [WORKSPACE_CHILDREN_TOOL] : []),
         ];
+        // ADR-0159: a whole-file write names its precondition (the write grant) where the
+        // executor checks it, and a private copy may be rebuilt from the latest content of each
+        // changed path where the pool's workers can verify such a rebuild.
+        const writeGuard =
+          coding && run.effective_tools.includes('workspace_write') && has('write_precondition');
+        const compact = coding && run.worker_pool_id !== null && has('compact_recovery');
+        const offeredFeatures = [
+          ...(pageRevision ? [PAGE_REVISION] : []),
+          ...(writeGuard ? [WRITE_PRECONDITION] : []),
+          ...(compact ? [COMPACT_RECOVERY] : []),
+        ];
         await emit(trx, env, run.company_id, 1, 'RUN_STARTED', {
           agentVersion: run.agent_version,
           modelRoute: base.modelRoutes[0],
@@ -909,7 +936,7 @@ export function createActivities(deps: Deps) {
           tools: run.effective_tools,
           ...(pool ? { workerPool: pool.task_queue } : {}),
           ...(offeredTools.length ? { offeredTools } : {}),
-          ...(pageRevision ? { offeredFeatures: [PAGE_REVISION] } : {}),
+          ...(offeredFeatures.length ? { offeredFeatures } : {}),
         });
         const offers = await runOffers(trx, env);
         const offered = offers.tools.includes(WORKSPACE_EDIT_TOOL);
@@ -918,6 +945,10 @@ export function createActivities(deps: Deps) {
         const browsable = offers.tools.includes(WORKSPACE_CHILDREN_TOOL);
         const readSpec = offers.features.includes(PAGE_REVISION)
           ? WORKSPACE_READ_REVISION_SPEC
+          : null;
+        // ADR-0159: runs started before it recorded no such offer and keep the plain write.
+        const writeSpec = offers.features.includes(WRITE_PRECONDITION)
+          ? WORKSPACE_WRITE_GUARDED_SPEC
           : null;
         const integ = await integrationCatalog(trx, run.company_id, run.effective_tools);
         // ADR-0107: the brief pinned when the run was queued (a retried start reads the same).
@@ -937,9 +968,10 @@ export function createActivities(deps: Deps) {
                   ? [modelTool(WORKSPACE_CHILDREN_SPEC)]
                   : []),
               ];
+            const own = t === 'workspace_write' && writeSpec ? writeSpec : spec;
             return offered && t === WORKSPACE_EDIT_GRANT
-              ? [modelTool(spec), modelTool(WORKSPACE_EDIT_SPEC)]
-              : [modelTool(spec)];
+              ? [modelTool(own), modelTool(WORKSPACE_EDIT_SPEC)]
+              : [modelTool(own)];
           }),
           messages: [
             {
@@ -965,11 +997,12 @@ export function createActivities(deps: Deps) {
               role: 'user',
               // WORK-003: text copied from a tracker issue reaches the model as untrusted data;
               // ADR-0107: so do the linked requirements, in the user message only.
-              content: taskMessage(brief, brief.acceptanceCriteria, {
-                trackerText: brief.trackerText,
-                feedback,
-                requirements: brief.requirements,
-              }),
+              content:
+                taskMessage(brief, brief.acceptanceCriteria, {
+                  trackerText: brief.trackerText,
+                  feedback,
+                  requirements: brief.requirements,
+                }) + (await fileStartNotice(trx, env.runId)),
             },
           ],
           nextSeq: 2,
@@ -1321,6 +1354,7 @@ export function createActivities(deps: Deps) {
         try {
           let data: unknown;
           let extra: Record<string, unknown> = {};
+          let receipts: ((t: Transaction<DB>) => Promise<void>) | null = null;
           if (WORKSPACE_OPS.includes(name) && run.worker_pool_id) {
             // The working copy lives on the private pool; the result is recorded by poolToolRecord.
             await poolOf(trx, deps, run);
@@ -1350,7 +1384,22 @@ export function createActivities(deps: Deps) {
             // exceed the job limit is refused before it reaches the pool's disk.
             let readWindow: { cursor: string | null; maxBytes: number } | undefined;
             let readRevision = false;
+            let writeGuard: WriteGuard | undefined;
             try {
+              // ADR-0159: a guarded write's precondition is checked here against what the run's
+              // records know (a path it wrote has its last write's revision) and sent with the
+              // job; the pool checks it against its committed copy before anything is pending.
+              if (
+                name === 'workspace_write' &&
+                (await runOffers(trx, env)).features.includes(WRITE_PRECONDITION)
+              ) {
+                writeGuard = writeGuardRequest(args);
+                const rel = readPath(args.path);
+                const known = finalFiles(await recordedWrites(trx, env)).find(
+                  (f) => f.path === rel,
+                );
+                if (known) guardHolds(rel, writeGuard, contentSha(known.content));
+              }
               if (name === 'workspace_read' && isBoundedRead(args)) {
                 const req = readRequest(args);
                 readWindow = { cursor: req.cursor, maxBytes: req.maxBytes };
@@ -1398,6 +1447,8 @@ export function createActivities(deps: Deps) {
                   repo,
                   taskTitle: run.brief_snapshot?.title ?? (await taskTitleOf(trx, run.task_id)),
                   testRepair: run.test_repair === true,
+                  // ADR-0159: measured as the compact rebuild where the run recorded it.
+                  compact: (await runOffers(trx, env)).features.includes(COMPACT_RECOVERY),
                 },
                 args,
                 Math.min(deps.poolWriteLimitBytes ?? POOL_JOB_MAX_BYTES, POOL_JOB_MAX_BYTES),
@@ -1413,6 +1464,9 @@ export function createActivities(deps: Deps) {
                   repo,
                   taskTitle: run.brief_snapshot?.title ?? (await taskTitleOf(trx, run.task_id)),
                   testRepair: run.test_repair === true,
+                  // ADR-0159: measured as the compact rebuild where the run recorded it.
+                  compact: (await runOffers(trx, env)).features.includes(COMPACT_RECOVERY),
+                  ...(writeGuard ? { writeGuard } : {}),
                 },
                 args,
                 Math.min(deps.poolWriteLimitBytes ?? POOL_JOB_MAX_BYTES, POOL_JOB_MAX_BYTES),
@@ -1430,6 +1484,7 @@ export function createActivities(deps: Deps) {
                 ...(readWindow ? { readWindow } : {}),
                 ...(readRevision ? { readRevision: true as const } : {}),
                 ...(edit ? { edit } : {}),
+                ...(writeGuard ? { writeGuard } : {}),
                 // ADR-0074: the pool runs the run's own test profile.
                 ...(name === 'run_tests' ? { testProfile: await runTestProfile(trx, env) } : {}),
               },
@@ -1462,6 +1517,7 @@ export function createActivities(deps: Deps) {
               await runOffers(trx, env).then((o) => ({
                 revision: o.tools.includes(WORKSPACE_EDIT_TOOL),
                 pageRevision: o.features.includes(PAGE_REVISION),
+                writeGuard: o.features.includes(WRITE_PRECONDITION),
               })),
             ));
           } else if (PULL_REQUEST_TOOLS.includes(name)) {
@@ -1490,6 +1546,17 @@ export function createActivities(deps: Deps) {
               run,
               input.call.arguments,
             ));
+          } else if (name === KNOWLEDGE_SEARCH_TOOL) {
+            // ADR-0160: the returned versions are recorded with the success event below.
+            const k = await knowledgeSearchTool(
+              trx,
+              env,
+              run.company_id,
+              input.seq + 2,
+              input.call.arguments,
+            );
+            ({ data, event: extra } = k);
+            receipts = k.record;
           } else {
             data = await executeTool(
               trx,
@@ -1505,6 +1572,7 @@ export function createActivities(deps: Deps) {
             ...extra,
             resultPreview: preview(JSON.stringify(data)),
           });
+          if (receipts) await receipts(trx);
           return { allowed: true, content: untrusted(name, data) };
         } catch (e) {
           if (e instanceof ApplicationFailure) throw e;
@@ -1666,6 +1734,21 @@ export function createActivities(deps: Deps) {
                 status: 'error',
                 message: `the private worker is older than ${poolJobRelease(['workspace_edit'])} and cannot make a targeted edit; nothing was changed. Write the whole file with workspace_write, or ask the company to upgrade the private worker`,
               };
+            // ADR-0159: a pool worker released before the guarded write refuses the call before
+            // writing anything; the agent is told (a tool error), the run goes on.
+            if (
+              job.status === 'failed' &&
+              input.kind === 'workspace_tool' &&
+              reported === 'PoolInputInvalid' &&
+              (input.input as { writeGuard?: unknown }).writeGuard !== undefined &&
+              (job.error_message ?? '').includes(`"${POOL_WRITE_GUARD_FIELD}"`) &&
+              !(job.error_message ?? '').includes(`"${POOL_WORKSPACE_STATE_FIELD}"`) &&
+              !(job.error_message ?? '').includes(`"${POOL_WORKSPACE_RECOVERY_FIELD}"`)
+            )
+              return {
+                status: 'error',
+                message: `the private worker is older than ${poolJobRelease(['write_precondition'])} and cannot check a whole-file write against the file's revision; nothing was written. Change the file with workspace_edit, or ask the company to upgrade the private worker`,
+              };
             // ADR-0151: a pool worker released before the literal search (or the page revision)
             // refuses the call before reading anything; the agent is told, the run goes on.
             if (
@@ -1708,6 +1791,20 @@ export function createActivities(deps: Deps) {
                 status: 'error',
                 message: `the private worker is older than aicos-private-worker/0.5.0 and cannot read part of a file; read the whole file (at most 200000 bytes) without maxBytes and cursor, or ask the company to upgrade the private worker`,
               };
+            // ADR-0159: a worker that cannot verify a compact rebuild refuses it before building
+            // anything.
+            if (
+              job.status === 'failed' &&
+              ['workspace_tool', 'run_tests'].includes(input.kind) &&
+              reported === 'PoolInputInvalid' &&
+              (input.input as { recovery?: { manifest?: unknown } }).recovery?.manifest !==
+                undefined &&
+              /"manifest"|"files"|recovery\.writes/.test(job.error_message ?? '')
+            )
+              throw ApplicationFailure.nonRetryable(
+                `pool_worker_outdated: the private worker is older than this platform and cannot rebuild a lost working copy from the latest content of each file, so it did nothing; upgrade the private worker (${poolJobRelease(['compact_recovery'])} or later)`,
+                'PoolWorkerOutdated',
+              );
             // ADR-0127: a pool worker released before the committed-state check and paged
             // listing, or before clean-copy publication, refuses the field before doing anything.
             // ADR-0132: a worker that cannot take a same-worker recovery refuses it the same way.
@@ -2096,7 +2193,8 @@ export function createActivities(deps: Deps) {
         return {
           repo: poolRepo(env, target),
           baseSha: prior ? (prior.payload as { baseSha: string }).baseSha : (pin?.sha ?? null),
-          writes: prior ? await recordedWrites(trx, env) : [],
+          // ADR-0161: a run started from another attempt's files prepares them with its base.
+          writes: prior ? await recordedWrites(trx, env) : await inheritedWrites(trx, env.runId),
           continuation: cont ? { number: cont.number, headSha: cont.headSha } : null,
         };
       });
@@ -2204,15 +2302,24 @@ export function createActivities(deps: Deps) {
         if (!online.some((v) => !poolWorkerLacks(v.version).includes('workspace_recovery')))
           return { legacy: true as const };
         const p = prepared.payload as { baseSha: string; tarballSha256: string };
-        const recovery = {
-          ...d,
-          recovery: {
-            baseSha: p.baseSha,
-            tarballSha256: p.tarballSha256,
-            writes: await recordedWrites(trx, env),
-            operation: { seq: input.seq },
-          },
-        };
+        const writes = await recordedWrites(trx, env);
+        // ADR-0159: where the run recorded the compact rebuild at start and a worker that
+        // verifies it is online, the job carries the latest content of each changed path and
+        // its manifest instead of every write (the lease claim gives it only to such a worker).
+        const compact =
+          (await runOffers(trx, env)).features.includes(COMPACT_RECOVERY) &&
+          online.some((v) => poolWorkerHas(v.version, 'compact_recovery'));
+        const recovery = compact
+          ? poolCompactRecovery(d, p, writes, input.seq)
+          : {
+              ...d,
+              recovery: {
+                baseSha: p.baseSha,
+                tarballSha256: p.tarballSha256,
+                writes,
+                operation: { seq: input.seq },
+              },
+            };
         if (Buffer.byteLength(JSON.stringify(recovery)) > POOL_JOB_MAX_BYTES)
           return { legacy: true as const };
         return { recovery };
@@ -2438,6 +2545,23 @@ export function createActivities(deps: Deps) {
           const asked = typeof input.arguments.path === 'string' ? input.arguments.path : '';
           if (typeof content !== 'string' || r.path !== path.posix.normalize(asked))
             return invalid('a different file was written');
+          // ADR-0159: a guarded write is recorded only when its precondition holds against what
+          // the run's records know of the file.
+          const guarded = (await runOffers(trx, env)).features.includes(WRITE_PRECONDITION);
+          if (guarded) {
+            let ok: boolean;
+            try {
+              const guard = writeGuardRequest(input.arguments);
+              const known = finalFiles(await recordedWrites(trx, env)).find(
+                (f) => f.path === r.path,
+              );
+              if (known) guardHolds(r.path, guard, contentSha(known.content));
+              ok = true;
+            } catch {
+              ok = false;
+            }
+            if (!ok) return invalid("a write whose precondition the run's records refuse");
+          }
           const art = await storeArtifact(
             trx,
             env,
@@ -2446,8 +2570,28 @@ export function createActivities(deps: Deps) {
             'text/plain; charset=utf-8',
             content,
           );
-          data = { written: r.path, sha256: art.sha256 };
-          extra = { path: r.path, artifactId: art.id, sha256: art.sha256 };
+          data = guarded
+            ? {
+                written: r.path,
+                sha256: art.sha256,
+                revision: art.sha256,
+                ...(r.created !== undefined ? { created: r.created } : {}),
+              }
+            : { written: r.path, sha256: art.sha256 };
+          extra = {
+            path: r.path,
+            artifactId: art.id,
+            sha256: art.sha256,
+            ...(guarded
+              ? {
+                  precondition:
+                    typeof input.arguments.revision === 'string' ? 'revision' : 'absent',
+                  ...(typeof input.arguments.revision === 'string'
+                    ? { replaced: input.arguments.revision }
+                    : {}),
+                }
+              : {}),
+          };
         } else if (name === WORKSPACE_EDIT_TOOL && r.status === 'edited') {
           // ADR-0147: the pool's edited content is recorded only when it is self-consistent and,
           // where the run's records hold the file's content, exactly the edit recomputed here.
@@ -3144,17 +3288,6 @@ export function createActivities(deps: Deps) {
 
 export type Activities = ReturnType<typeof createActivities>;
 
-function optionalEnum<T extends string>(
-  v: unknown,
-  allowed: readonly T[],
-  name: string,
-): T | undefined {
-  if (v === undefined || v === null || v === '') return undefined;
-  if (typeof v !== 'string' || !(allowed as readonly string[]).includes(v))
-    throw new ToolInputError(`${name} must be one of ${allowed.join(', ')}`);
-  return v as T;
-}
-
 async function executeTool(
   trx: Transaction<DB>,
   companyId: string,
@@ -3171,36 +3304,6 @@ async function executeTool(
         throw new ToolInputError('query must be 2-100 characters');
       const r = await searchCatalog(trx, companyId, q, 20);
       return { coverage: 'registered_only', truncated: r.truncated, matches: r.items };
-    }
-    case 'knowledge_search': {
-      const q = typeof args.query === 'string' ? args.query.trim() : '';
-      if (q.length < 2 || q.length > 200)
-        throw new ToolInputError('query must be 2-200 characters');
-      const kind = optionalEnum(args.kind, KNOWLEDGE_KINDS, 'kind');
-      const scopeType = optionalEnum(args.scopeType, KNOWLEDGE_SCOPE_TYPES, 'scopeType');
-      // The run-bound role already hides other companies and restricted items; say so here too.
-      const r = await searchKnowledge(trx, companyId, {
-        q,
-        kind,
-        scopeType,
-        statuses: ['current', 'stale'],
-        includeRestricted: false,
-        limit: 10,
-      });
-      const now = new Date();
-      return {
-        coverage: 'recorded_knowledge_only',
-        truncated: r.truncated,
-        items: r.items.map((h) => ({
-          id: h.id,
-          kind: h.kind,
-          title: h.title,
-          body: h.body.length > 2000 ? `${h.body.slice(0, 2000)}…` : h.body,
-          scope: { type: h.scope_type, id: h.scope_id },
-          classification: h.classification,
-          ...knowledgeProvenance(h, now),
-        })),
-      };
     }
     case 'task_details': {
       const t = await trx

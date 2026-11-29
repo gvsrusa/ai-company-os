@@ -4,7 +4,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
 import { PanelLeft, Search } from 'lucide-react';
-import type { SearchKind, SearchRun, SearchSignal } from '@aicos/contracts';
+import type { RunStopCause, SearchKind, SearchRun, SearchSignal } from '@aicos/contracts';
 import {
   findFileWrites,
   findPullRequests,
@@ -92,6 +92,15 @@ const RUN_STATES: { value: SearchRun['state']; text: string }[] = [
   { value: 'queued', text: 'Queued runs' },
 ];
 
+/** ADR-0162: why a failed run stopped, as its terminal event records it. */
+const STOP_CAUSES: { value: RunStopCause; text: string }[] = [
+  { value: 'repeatedRefusal', text: 'Repeated tool refusal' },
+  { value: 'incompleteAnswer', text: 'Incomplete model answer' },
+  { value: 'tokenLimit', text: 'Token limit reached' },
+  { value: 'jobTooLarge', text: 'Step too large for the private worker' },
+  { value: 'unavailable', text: 'Cause unavailable' },
+];
+
 const matches = (i: PaletteItem, q: string) => i.label.toLowerCase().includes(q.toLowerCase());
 
 /** The project a page belongs to, from its path (`/t/<tenant>/p/<project>`), if any. */
@@ -139,6 +148,8 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   const [mode, setMode] = useState<Mode>('all');
   const [finderState, setFinderState] = useState<SearchRun['state'] | ''>('');
   const [finderProject, setFinderProject] = useState('');
+  /** ADR-0162: the run finder's "Stopped because" cause ('' = any). */
+  const [finderCause, setFinderCause] = useState<RunStopCause | ''>('');
   /** ADR-0154: the pull request finder's project ('' = every project). */
   const [prProject, setPrProject] = useState('');
   const [loadingMore, setLoadingMore] = useState(false);
@@ -189,7 +200,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   /** What one answer was asked for: the mode, project scope and run state. */
   const scopeKey =
     mode === 'runs'
-      ? `runs:${finderState}:${finderProject}`
+      ? `runs:${finderState}:${finderCause}:${finderProject}`
       : mode === 'prs'
         ? `prs:${prProject}`
         : mode === 'signals'
@@ -216,7 +227,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   // The run finder searches by a state alone; text needs two characters everywhere.
   const ready =
     trimmed.length >= 2 ||
-    (mode === 'runs' && trimmed.length === 0 && finderState !== '') ||
+    (mode === 'runs' && trimmed.length === 0 && (finderState !== '' || finderCause !== '')) ||
     (mode === 'signals' && trimmed.length === 0 && sigFiltered);
   const records: Records = !ready
     ? { state: 'idle' }
@@ -267,6 +278,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
           ? findRuns(tenantId, {
               q,
               ...(finderState ? { state: finderState } : {}),
+              ...(finderCause ? { cause: finderCause } : {}),
               ...(finderProject ? { projectId: finderProject } : {}),
             })
           : mode === 'prs'
@@ -313,6 +325,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     ready,
     mode,
     finderState,
+    finderCause,
     finderProject,
     prProject,
     tenantId,
@@ -343,6 +356,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
             : findRuns(tenantId, {
                 q: asked.q,
                 ...(finderState ? { state: finderState } : {}),
+                ...(finderCause ? { cause: finderCause } : {}),
                 ...(finderProject ? { projectId: finderProject } : {}),
                 cursor: records.next,
               })
@@ -470,7 +484,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                 }
                 placeholder={
                   mode === 'runs'
-                    ? 'Task title, or leave empty and choose a state'
+                    ? 'Task title, or leave empty and choose a filter'
                     : mode === 'prs'
                       ? 'Task title, owner/repo#n, #n or a GitHub pull request URL'
                       : mode === 'signals'
@@ -526,6 +540,24 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                     {RUN_STATES.map((s) => (
                       <option key={s.value} value={s.value}>
                         {s.text.replace(' runs', '')}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex min-w-0 items-center gap-1.5">
+                  <span className="whitespace-nowrap">Stopped because</span>
+                  <select
+                    value={finderCause}
+                    onChange={(e) => {
+                      setFinderCause(e.target.value as RunStopCause | '');
+                      inputRef.current?.focus();
+                    }}
+                    className="h-6 max-w-[14rem] min-w-0 rounded-md border bg-background px-1.5 text-xs text-foreground"
+                  >
+                    <option value="">Any cause</option>
+                    {STOP_CAUSES.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.text}
                       </option>
                     ))}
                   </select>
@@ -753,7 +785,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                       ? null
                       : mode === 'runs'
                         ? !ready
-                          ? 'Choose a state, or type at least two characters of a task title, to find runs in every project.'
+                          ? 'Choose a state or a cause, or type at least two characters of a task title, to find runs in every project.'
                           : 'No runs match.'
                         : mode === 'prs'
                           ? !ready

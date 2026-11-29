@@ -104,6 +104,10 @@ export const POOL_JOB_FEATURES = [
   'workspace_search',
   /** workspace_tool naming workspace_children: one directory's immediate entries (ADR-0156). */
   'workspace_children',
+  /** workspace_tool with `writeGuard`: a whole-file write's precondition (ADR-0159). */
+  'write_precondition',
+  /** workspace_tool / run_tests whose `recovery` has a `manifest`: compact rebuild (ADR-0159). */
+  'compact_recovery',
 ] as const;
 export type PoolJobFeature = (typeof POOL_JOB_FEATURES)[number];
 /** The first private worker release that understands each feature. */
@@ -118,6 +122,8 @@ export const POOL_JOB_FEATURE_RELEASES: Record<PoolJobFeature, string> = {
   read_revision: '0.8.0',
   workspace_search: '0.8.0',
   workspace_children: '0.9.0',
+  write_precondition: '1.0.0',
+  compact_recovery: '1.0.0',
 };
 /** Why a worker without the feature leaves the job for another one (completes "it …"). */
 export const POOL_JOB_FEATURE_TEXT: Record<PoolJobFeature, string> = {
@@ -131,6 +137,8 @@ export const POOL_JOB_FEATURE_TEXT: Record<PoolJobFeature, string> = {
   read_revision: "cannot give a file's revision with a bounded page",
   workspace_search: 'cannot search the working copy for a literal',
   workspace_children: "cannot list a directory's immediate entries",
+  write_precondition: "cannot check a whole-file write against the file's revision",
+  compact_recovery: 'cannot rebuild a lost working copy from the latest content of each file',
 };
 
 /**

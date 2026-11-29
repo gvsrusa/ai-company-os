@@ -120,6 +120,11 @@ import * as m0136 from './0136_plan_review_answers.js';
 import * as m0137 from './0137_invitation_redeem_requires_active_or_new_member.js';
 import * as m0139 from './0139_workspace_children_jobs.js';
 import * as m0140 from './0140_run_write_path_search_index.js';
+import * as m0142 from './0142_write_precondition_and_compact_recovery.js';
+import * as m0143 from './0143_knowledge_receipts.js';
+import * as m0144 from './0144_run_file_starts.js';
+import * as m0145 from './0145_pool_job_attempts_and_stop_reports.js';
+import * as m0146 from './0146_review_questions_and_tracker_conflict_push.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -244,4 +249,9 @@ export const migrations: Record<string, Migration> = {
   '0137_invitation_redeem_requires_active_or_new_member': m0137,
   '0139_workspace_children_jobs': m0139,
   '0140_run_write_path_search_index': m0140,
+  '0142_write_precondition_and_compact_recovery': m0142,
+  '0143_knowledge_receipts': m0143,
+  '0144_run_file_starts': m0144,
+  '0145_pool_job_attempts_and_stop_reports': m0145,
+  '0146_review_questions_and_tracker_conflict_push': m0146,
 };

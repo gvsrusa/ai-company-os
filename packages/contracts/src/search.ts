@@ -233,6 +233,57 @@ export const SearchCapabilityRequest = z
 export type SearchCapabilityRequest = z.infer<typeof SearchCapabilityRequest>;
 
 /**
+ * ADR-0162: why a failed run stopped, as its terminal event encodes it structurally:
+ * `incompleteAnswer` (ADR-0097), `repeatedRefusal` (ADR-0137), `tokenLimit` (ADR-0102),
+ * `jobTooLarge` (ADR-0137), or `unavailable` (a failure whose terminal event records none of
+ * them, such as one with only a free-text reason).
+ */
+export const RUN_STOP_CAUSES = [
+  'incompleteAnswer',
+  'repeatedRefusal',
+  'tokenLimit',
+  'jobTooLarge',
+  'unavailable',
+] as const;
+export type RunStopCause = (typeof RUN_STOP_CAUSES)[number];
+/** Most refused calls a finder result cites. */
+export const RUN_STOP_CITED_MAX = 10;
+
+/** Where a cited event sits in the inspector (mirrors RunEventPlace). */
+const SearchEventPlace = z
+  .object({
+    seq: z.number().int().min(0),
+    position: z.number().int().min(1),
+    pageAfter: z.number().int().min(-1),
+  })
+  .strict();
+
+/**
+ * ADR-0162: a failed run's recorded cause with the terminal event that records it and, for a
+ * repeated refusal, the refused calls it cites (resolved in that run; `place` null for a cited
+ * sequence the run never recorded).
+ */
+export const SearchRunStop = z
+  .object({
+    cause: z.enum(RUN_STOP_CAUSES),
+    /** The terminal event; null for a failed run that recorded none. */
+    terminal: SearchEventPlace.nullable(),
+    refusal: z
+      .object({
+        tool: z.string().nullable(),
+        code: z.string().nullable(),
+        cited: z.array(
+          z.object({ seq: z.number().int(), place: SearchEventPlace.nullable() }).strict(),
+        ),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict()
+  .meta({ id: 'SearchRunStop' });
+export type SearchRunStop = z.infer<typeof SearchRunStop>;
+
+/**
  * ADR-0140: what a run result is, so separate attempts at one task read apart: its recorded
  * state and outcome, the employee, when it was queued, started and ended, and its task. The
  * result's title names the task as the run pinned it (`titleSource: 'brief'`), or, for a run
@@ -252,6 +303,8 @@ export const SearchRun = z
     queuedAt: Timestamp,
     startedAt: Timestamp.nullable(),
     endedAt: Timestamp.nullable(),
+    /** ADR-0162: run finder only: why a failed run stopped, from its terminal event. */
+    stoppedBecause: SearchRunStop.optional(),
   })
   .strict()
   .meta({ id: 'SearchRun' });
@@ -370,11 +423,14 @@ export const RUN_SEARCH_LIMIT_MAX = 25;
  * the run's recorded project (404 when not visible). Every filter applies before ranking and
  * paging; results order by title tier (none for a state-only search), then most recent activity,
  * then id. The keyset cursor is bound to tenant, reader, text, state and project.
+ * ADR-0162: `cause` keeps to failed runs whose terminal event records that cause (or none:
+ * `unavailable`); it also stands alone, and binds the cursor too.
  */
 export const RunSearchQuery = z
   .object({
     q: z.string().trim().max(200).default(''),
     state: z.enum(RUN_STATES).optional(),
+    cause: z.enum(RUN_STOP_CAUSES).optional(),
     projectId: Uuid.optional(),
     cursor: z.string().min(1).max(512).optional(),
     limit: z.coerce.number().int().min(1).max(RUN_SEARCH_LIMIT_MAX).default(20),
@@ -383,8 +439,8 @@ export const RunSearchQuery = z
   .superRefine((v, ctx) => {
     if (v.q.length === 1)
       ctx.addIssue({ code: 'custom', path: ['q'], message: 'needs at least two characters' });
-    else if (v.q.length === 0 && v.state === undefined)
-      ctx.addIssue({ code: 'custom', path: ['q'], message: 'give text or a state' });
+    else if (v.q.length === 0 && v.state === undefined && v.cause === undefined)
+      ctx.addIssue({ code: 'custom', path: ['q'], message: 'give text, a state or a cause' });
   })
   .meta({ id: 'RunSearchQuery' });
 export type RunSearchQuery = z.infer<typeof RunSearchQuery>;

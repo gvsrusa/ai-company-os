@@ -26,6 +26,7 @@ import {
   type TestWorker,
 } from '../support/runtime.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
+import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 
 /**
  * ADR-0155: a private worker stops starting effects at its last confirmed lease deadline, and a
@@ -303,7 +304,16 @@ const publishJob = async (runId: string) =>
 /** write FINAL → final answer (the publication runs the suite). */
 const writeOnly = () => (step: number) =>
   step === 0
-    ? { toolCalls: [call('workspace_write', { path: 'src/value.mjs', content: FINAL })] }
+    ? {
+        toolCalls: [
+          // ADR-0159: a whole-file replacement names the revision it replaces.
+          call('workspace_write', {
+            path: 'src/value.mjs',
+            content: FINAL,
+            revision: fileRevision("export const v = 'base';\n"),
+          }),
+        ],
+      }
     : { content: 'Done.' };
 
 beforeAll(async () => {

@@ -2,6 +2,7 @@ import { POOL_JOB_KINDS } from '@aicos/domain';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { LeaseDeadline, LeaseExpired, systemClock, type LeaseClock } from './lease-deadline.js';
+import { mutationsSent } from './lease-mutations.js';
 import { PoolJobError, poolJobHandler, type PoolActivities } from './pool.js';
 
 /**
@@ -44,7 +45,22 @@ export interface PoolClientOptions {
   clock?: LeaseClock;
   /** ADR-0155: margin subtracted from every confirmed lease span (default 2 s). */
   leaseSafetyMs?: number;
+  /** ADR-0162: first retry delay of an undelivered stop report (doubles up to the maximum). */
+  stopReportRetryMs?: number;
+  /** ADR-0162: longest retry delay of an undelivered stop report (default 60 s). */
+  stopReportRetryMaxMs?: number;
 }
+
+/** ADR-0162: how long an undelivered stop report is retried before it is given up (1 hour). */
+export const POOL_STOP_REPORT_TTL_MS = 60 * 60 * 1000;
+/** Most provider writes a stop report names (the platform's limit). */
+const STOP_MUTATIONS_MAX = 20;
+const PROVIDER_MUTATIONS = new Set([
+  'treeWithChanges',
+  'commitToNewBranch',
+  'openPullRequest',
+  'mergePullRequest',
+]);
 
 const MAX_ERROR = 1000;
 /**
@@ -77,6 +93,11 @@ export async function readCapped(res: Response, max = POOL_MAX_RESPONSE_BYTES): 
     chunks.push(value);
   }
   return Buffer.concat(chunks).toString('utf8');
+}
+
+/** An ISO timestamp the platform accepts, else null (a lease answer is not re-validated here). */
+function validTimestamp(v: string | null): string | null {
+  return v !== null && z.iso.datetime({ offset: true }).safeParse(v).success ? v : null;
 }
 
 export function createPoolClient(opts: PoolClientOptions) {
@@ -144,11 +165,62 @@ export function createPoolClient(opts: PoolClientOptions) {
     throw new Error(`job ${path} failed with HTTP ${res.status}`);
   }
 
+  /**
+   * ADR-0162: tells the control plane that this worker stopped one attempt, and what it knew:
+   * the last lease expiry it confirmed and the provider writes it had sent. Delivered in the
+   * background and retried (a partitioned worker reports once it reconnects) until the platform
+   * records it or refuses it, the token is rejected, the worker stops, or an hour has passed. The
+   * platform keeps only the first delivery for an attempt, so a repeat is harmless.
+   */
+  function reportStop(job: LeasedJob, body: Record<string, unknown>) {
+    const ctx = { jobId: job.jobId, attempt: job.attempt };
+    const until = clock.now() + POOL_STOP_REPORT_TTL_MS;
+    let delay = opts.stopReportRetryMs ?? 5_000;
+    const wait = (ms: number) =>
+      new Promise<void>((res) => {
+        const cancel = clock.setTimer(done, ms, { unref: true });
+        function done() {
+          cancel();
+          stop.signal.removeEventListener('abort', done);
+          res();
+        }
+        stop.signal.addEventListener('abort', done, { once: true });
+      });
+    void (async () => {
+      while (!stop.signal.aborted) {
+        try {
+          const res = await post(`/v1/worker-pools/jobs/${job.jobId}/stopped`, body, 15_000);
+          await res.body?.cancel().catch(() => undefined);
+          if (res.ok) {
+            opts.log.info(ctx, 'stop report delivered');
+            return;
+          }
+          if (res.status < 500 && res.status !== 429) {
+            opts.log.warn({ ...ctx, status: res.status }, 'stop report refused; not retried');
+            return;
+          }
+        } catch (e) {
+          if (e instanceof PoolTokenRejected || stop.signal.aborted) return;
+        }
+        if (clock.now() + delay > until) {
+          opts.log.warn(ctx, 'stop report undelivered; given up');
+          return;
+        }
+        await wait(delay);
+        delay = Math.min(delay * 2, opts.stopReportRetryMaxMs ?? 60_000);
+      }
+    })();
+  }
+
   async function work({ job, sentAt, serverDate }: Leased) {
     const ctx = { jobId: job.jobId, kind: job.kind, attempt: job.attempt };
     // The job's own signal: the lease was lost (refused renewal, local expiry) or the worker stops.
     const lost = new AbortController();
     const signal = AbortSignal.any([lost.signal, stop.signal]);
+    // ADR-0162: why this worker stopped the claim (null: it did not), and the last expiry it
+    // confirmed, for its stop report.
+    let stopped: 'lease_expired' | 'renewal_refused' | null = null;
+    let confirmedUntil: string | null = job.leaseExpiresAt;
     // ADR-0155: armed on acquisition; only a validated renewal of this lease moves it.
     const deadline = new LeaseDeadline(
       sentAt,
@@ -156,6 +228,7 @@ export function createPoolClient(opts: PoolClientOptions) {
       serverDate,
       () => {
         opts.log.warn(ctx, 'lease reached its last confirmed deadline; the job stops');
+        stopped ??= 'lease_expired';
         lost.abort(new LeaseExpired());
       },
       { clock, ...(opts.leaseSafetyMs === undefined ? {} : { safetyMs: opts.leaseSafetyMs }) },
@@ -171,6 +244,7 @@ export function createPoolClient(opts: PoolClientOptions) {
         );
         if (res.status === 409 || res.status === 404) {
           // The platform refused this lease: terminal, whatever a later answer says.
+          if (!signal.aborted) stopped ??= 'renewal_refused';
           deadline.close();
           lost.abort(new LeaseExpired('the platform refused the lease renewal'));
           return;
@@ -187,7 +261,8 @@ export function createPoolClient(opts: PoolClientOptions) {
         }
         if (deadline.expired)
           opts.log.warn(ctx, 'lease renewal answered after the deadline; the claim stays lost');
-        else deadline.confirm(sent, body.data.leaseExpiresAt, res.headers.get('date'));
+        else if (deadline.confirm(sent, body.data.leaseExpiresAt, res.headers.get('date')))
+          confirmedUntil = body.data.leaseExpiresAt;
       } catch (e) {
         if (e instanceof PoolTokenRejected) {
           deadline.close();
@@ -243,6 +318,16 @@ export function createPoolClient(opts: PoolClientOptions) {
     } finally {
       renewal.cancel?.();
       deadline.close();
+      if (stopped)
+        reportStop(job, {
+          leaseId: job.leaseId,
+          reason: stopped,
+          confirmedLeaseExpiresAt: validTimestamp(confirmedUntil),
+          mutations: mutationsSent(signal)
+            .filter((m) => PROVIDER_MUTATIONS.has(m.method))
+            .slice(0, STOP_MUTATIONS_MAX),
+          version: opts.version,
+        });
     }
   }
 

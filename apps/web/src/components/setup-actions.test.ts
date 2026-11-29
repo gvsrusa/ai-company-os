@@ -45,7 +45,7 @@ describe('Home setup link (ADR-0144)', () => {
       ),
     ).toEqual({
       kind: 'act',
-      href: `${BASE}/a/${APP}?tab=repositories#repos-h`,
+      href: `${BASE}/a/${APP}?tab=repositories&repo=${REPO}#repo-${REPO}`,
       label: 'Do it',
     });
   });

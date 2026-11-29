@@ -131,10 +131,13 @@ export async function previewRunAction(
   tenantId: string,
   taskId: string,
   agentId: string,
+  /** ADR-0161: preview a start from this attempt's files. */
+  fromRunId?: string,
 ): Promise<{ ok: true; preview: z.infer<typeof RunPreview> } | { ok: false; error: string }> {
+  const from = fromRunId ? `&fromRunId=${encodeURIComponent(fromRunId)}` : '';
   const r = await api(
     RunPreview,
-    `/v1/tasks/${encodeURIComponent(taskId)}/run-preview?agentId=${encodeURIComponent(agentId)}`,
+    `/v1/tasks/${encodeURIComponent(taskId)}/run-preview?agentId=${encodeURIComponent(agentId)}${from}`,
     { tenantId, canWriteCookies: true },
   );
   if (r.ok) return { ok: true, preview: r.data };
@@ -157,6 +160,16 @@ export async function startRunAction(
         : {}),
       // ADR-0122: one repair of a failing final test, chosen at start and pinned on the run.
       ...(fd.get('testRepair') === 'true' ? { testRepair: true } : {}),
+      // ADR-0161: start from an attempt's files exactly as shown (terminal event and manifest).
+      ...(fd.has('startFromRunId')
+        ? {
+            startFrom: {
+              runId: text(fd, 'startFromRunId'),
+              terminalSeq: Number(text(fd, 'startFromSeq')),
+              manifestDigest: text(fd, 'startFromDigest'),
+            },
+          }
+        : {}),
     },
     tenantId,
     idempotencyKey: text(fd, 'idempotencyKey'),

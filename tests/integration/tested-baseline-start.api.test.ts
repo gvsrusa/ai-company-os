@@ -29,6 +29,7 @@ import {
   type TestWorker,
 } from '../support/runtime.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
+import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 
 /**
  * ADR-0128: "Start from this tested baseline". A run started from a passing baseline check is
@@ -431,6 +432,8 @@ describe.skipIf(!dockerUp)('a start from a tested baseline is re-checked (ADR-01
                 call('workspace_write', {
                   path: 'src/add.mjs',
                   content: 'export const add = (a, b) => a * b;\n',
+                  // ADR-0159: a whole-file replacement names the revision it replaces.
+                  revision: fileRevision(PASSING['src/add.mjs']),
                 }),
               ],
             }

@@ -62,6 +62,14 @@ import {
 } from './pool-worker-version.js';
 import { assertTestedBaseline } from './tested-baseline.js';
 import {
+  assertPinned,
+  fileStartPayload,
+  fileStartProblem,
+  pinFileStart,
+  resolveSource,
+  type ResolvedSource,
+} from './file-start.js';
+import {
   DESIGN_TOOLS,
   effectiveTools,
   IMPLEMENTED_TOOLS,
@@ -2002,7 +2010,7 @@ export class RuntimeService {
   }
 
   /** What a run of `agentId` on the task would get, and what would stop it (RUN-013). */
-  async previewRun(scope: TenantScope, taskId: string, agentId: string) {
+  async previewRun(scope: TenantScope, taskId: string, agentId: string, fromRunId?: string) {
     // ADR-0083: the poller observation, read before (never inside) the transaction.
     const workers = await this.ledgerWorkers.state();
     return withTenantTx(this.db, scope, async (trx): Promise<In<typeof RunPreview>> => {
@@ -2020,6 +2028,12 @@ export class RuntimeService {
         .executeTakeFirst();
       if (!agent) throw new DomainError('not_found', 'The agent was not found in this company.');
       const a = await this.assessRun(trx, task, agent);
+      // ADR-0161: a start from an attempt's files is checked as the start checks it.
+      const fileStart = fromRunId
+        ? await this.fileStartProblemFor(trx, scope.tenantId, task, agent, a.tools, fromRunId)
+        : null;
+      if (fileStart)
+        a.reasons.push({ code: 'file_start_refused', blocking: true, message: fileStart });
       return {
         taskId,
         agentId,
@@ -2064,6 +2078,8 @@ export class RuntimeService {
     options: {
       testRepair?: boolean;
       baseline?: { checkId: string; observedHeadSha: string | null };
+      /** ADR-0161: the unpublished terminal attempt whose files this run starts from. */
+      startFrom?: { runId: string; terminalSeq: number; manifestDigest: string };
     } = {},
   ) {
     const task = await trx
@@ -2120,6 +2136,13 @@ export class RuntimeService {
       .orderBy('id', 'desc')
       .limit(1)
       .executeTakeFirst();
+    // ADR-0161: the attempt's files, re-resolved under the task lock from its records.
+    const fileStart = options.startFrom
+      ? await this.fileStartFor(trx, ctx, task, agent, tools, feedback?.id ?? null, {
+          ...options,
+          startFrom: options.startFrom,
+        })
+      : null;
     const [provider, ...rest] = (routes[0] ?? '').split(':');
     let run: Selectable<AgentRunsTable>;
     try {
@@ -2178,6 +2201,7 @@ export class RuntimeService {
       if (isForeignKeyViolation(e)) throw notFound();
       throw e;
     }
+    if (fileStart) await pinFileStart(trx, ctx.scope, run, fileStart);
     await trx
       .insertInto('run_events')
       .values({
@@ -2199,6 +2223,7 @@ export class RuntimeService {
           workerPoolId: agent.worker_pool_id,
           ...(testRepair ? { testRepair: true } : {}),
           ...(baseline ? { baselineCheckId: baseline.id, baselineSha: baseline.commit_sha } : {}),
+          ...(fileStart ? fileStartPayload(fileStart) : {}),
         }),
       })
       .execute();
@@ -2259,11 +2284,100 @@ export class RuntimeService {
         feedbackTransitionId: feedback?.id ?? null,
         testRepair,
         ...(baseline ? { baselineCheckId: baseline.id, baselineSha: baseline.commit_sha } : {}),
+        ...(fileStart ? fileStartPayload(fileStart) : {}),
       },
       'AgentRunQueued',
       { runId, taskId, agentId },
     );
     return toRun({ ...run, agent_name: agent.name, task_title: task.title, cancel_delivery: null });
+  }
+
+  /**
+   * ADR-0161: the source of a start from an attempt's files, or a refusal: a run of another task
+   * or tenant is not found; an ineligible attempt or start is 409 `file_start_unavailable`; an
+   * attempt whose terminal event or manifest is not the one shown is 412.
+   */
+  private async fileStartFor(
+    trx: Trx,
+    ctx: Ctx,
+    task: Selectable<TasksTable>,
+    agent: Selectable<AgentsTable>,
+    tools: readonly string[],
+    feedbackId: string | null,
+    options: {
+      baseline?: unknown;
+      startFrom: { runId: string; terminalSeq: number; manifestDigest: string };
+    },
+  ): Promise<ResolvedSource> {
+    if (options.baseline)
+      throw new DomainError(
+        'file_start_unavailable',
+        'A run starts from a tested baseline or from an attempt’s files, not both.',
+        { reason: 'baseline' },
+      );
+    const src = await resolveSource(
+      trx,
+      ctx.scope.tenantId,
+      options.startFrom.runId,
+      task.repository_id,
+    );
+    if (!src || src.taskId !== task.id) throw notFound();
+    const problem = await fileStartProblem(trx, ctx.scope.tenantId, task, src, {
+      workerPoolId: agent.worker_pool_id,
+      coding: this.coding(task, tools),
+      continuation: await this.continues(trx, feedbackId),
+    });
+    if (problem)
+      throw new DomainError('file_start_unavailable', problem.message, {
+        reason: problem.reason,
+        runId: src.runId,
+      });
+    assertPinned(src, options.startFrom);
+    return src;
+  }
+
+  /** The preview's refusal of a start from `fromRunId`'s files, or null. */
+  private async fileStartProblemFor(
+    trx: Trx,
+    tenantId: string,
+    task: Selectable<TasksTable>,
+    agent: Selectable<AgentsTable>,
+    tools: readonly string[],
+    fromRunId: string,
+  ): Promise<string | null> {
+    const feedback = await trx
+      .selectFrom('task_transitions')
+      .select('id')
+      .where('task_id', '=', task.id)
+      .where('from_state', '=', 'in_review')
+      .where('to_state', '=', 'ready')
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    const src = await resolveSource(trx, tenantId, fromRunId, task.repository_id);
+    const problem = await fileStartProblem(trx, tenantId, task, src, {
+      workerPoolId: agent.worker_pool_id,
+      coding: this.coding(task, tools),
+      continuation: await this.continues(trx, feedback?.id ?? null),
+    });
+    return problem?.message ?? null;
+  }
+
+  /** A run that tests and publishes: a repository and the workspace write tool. */
+  private coding(task: Selectable<TasksTable>, tools: readonly string[]) {
+    return task.repository_id !== null && tools.includes('workspace_write');
+  }
+
+  /** Whether the rework `feedbackId` pins a reviewed pull request to continue from. */
+  private async continues(trx: Trx, feedbackId: string | null) {
+    if (!feedbackId) return false;
+    const c = await trx
+      .selectFrom('rework_continuations')
+      .select('transition_id')
+      .where('transition_id', '=', feedbackId)
+      .executeTakeFirst();
+    return c !== undefined;
   }
 
   // ------------------------------------------------------------------ run intents (ADR-0056)

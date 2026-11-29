@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import {
   Company,
@@ -26,6 +27,7 @@ import {
   setToolPolicyAction,
 } from '@/app/integration-actions';
 import { SectionTitle } from '@/components/catalog-bits';
+import { repositoryRowHref } from '@/components/setup-actions';
 import { api } from '@/server/api';
 import { canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -42,10 +44,18 @@ export default async function Integrations({
   searchParams,
 }: {
   params: Promise<{ tenantId: string; companyId: string }>;
-  searchParams: Promise<{ tab?: string }>;
+  searchParams: Promise<{ tab?: string; application?: string; repository?: string }>;
 }) {
   const { tenantId, companyId } = await params;
-  const asked = (await searchParams).tab;
+  const sp = await searchParams;
+  const asked = sp.tab;
+  // ADR-0163: arrived from a GitHub repository that needs a connection to be verified: the way
+  // back to that repository's row (ids only, so the link stays on this tenant's pages).
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const back =
+    sp.application && sp.repository && uuid.test(sp.application) && uuid.test(sp.repository)
+      ? repositoryRowHref(`/t/${tenantId}`, sp.application, sp.repository)
+      : null;
   const tab = TABS.find((x) => x === asked) ?? 'connections';
   const t = { tenantId };
   const [tenant, company, conns, subs] = await Promise.all([
@@ -278,6 +288,14 @@ export default async function Integrations({
         ]}
       />
 
+      {tab === 'connections' && back && (
+        <p className="notice" role="note">
+          {github.some((c) => c.status === 'active')
+            ? 'A GitHub connection is active. '
+            : 'Add a GitHub connection and verify it, then go back to verify the repository. '}
+          <Link href={back}>Back to the repository to verify it</Link>
+        </p>
+      )}
       {tab === 'connections' && (
         <div className="grid gap-5">
           <Section

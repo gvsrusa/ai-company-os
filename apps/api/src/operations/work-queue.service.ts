@@ -21,6 +21,7 @@ import { blockedTasks, failedTasks, receivesFollowUp } from './stranded-work.js'
 import { unknownOutcomes } from './unknown-outcomes.js';
 import { capabilityQuestions, strandedQuestions } from './capability-questions.js';
 import { openTrackerConflicts, TRACKER_CONFLICT_TEXT } from './tracker-conflicts.js';
+import { openReviewQuestions } from './review-questions.js';
 import {
   failedHandoffs,
   receivesRework,
@@ -689,6 +690,27 @@ export class WorkQueueService {
             c.project_id,
           );
         }
+
+      // ---- review questions asked of the caller (ADR-0163): one item per open question while
+      // its review lasts; answering conveys no approval authority.
+      if (want('review_question') && can(callerRole, 'task.write'))
+        for (const q of await openReviewQuestions(trx, scope.userId, rid, where))
+          add(
+            {
+              kind: 'review_question',
+              approvalKind: null,
+              record: { type: 'review_question', id: q.id, title: q.title },
+              detail: `${q.reviewer_name ?? 'The reviewer'} asks your opinion on ${
+                q.run_id ? 'a run' : 'evidence'
+              } of this task. Your answer is shown beside it; the review decision stays theirs.`,
+              actor: you,
+              runId: q.run_id,
+              waitingSince: iso(q.created_at),
+              link: { resource: 'task', id: q.task_id, tab: null, anchor: 'review_question' },
+            },
+            q.company_id,
+            q.project_id,
+          );
 
       if (!can(callerRole, 'task.review')) return [...out.values()];
 

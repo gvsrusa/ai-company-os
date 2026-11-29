@@ -168,6 +168,111 @@ export async function materialize(
   }
 }
 
+// ------------------------------------------------------------ compact rebuild (ADR-0159)
+
+/** What a compact rebuild's manifest says (pool-contract's CompactManifest, structurally). */
+export interface CompactManifestData {
+  v: 1;
+  baseSha: string;
+  state: string;
+  history: { path: string; sha256: string }[];
+  files: { path: string; sha256: string }[];
+}
+
+/** The last digest of each changed path, in first-write order (as finalFiles). */
+const finalDigests = (history: readonly { path: string; sha256: string }[]) => {
+  const m = new Map<string, string>();
+  for (const w of history) m.set(w.path, w.sha256);
+  return [...m].map(([p, sha256]) => ({ path: p, sha256 }));
+};
+
+/**
+ * ADR-0159: the manifest of a compact rebuild from the run's ordered write history (path and
+ * content digest of every recorded write): the state that history derives from the base, and
+ * the final digest of each changed path.
+ */
+export function compactManifest(
+  baseSha: string,
+  history: readonly { path: string; sha256: string }[],
+): CompactManifestData {
+  return {
+    v: 1,
+    baseSha,
+    state: stateOf(baseSha, history),
+    history: history.map((w) => ({ path: w.path, sha256: w.sha256 })),
+    files: finalDigests(history),
+  };
+}
+
+/**
+ * Checks a compact rebuild's manifest and final contents against the expected base and committed
+ * state before anything is built: the history derives the state from the base, the manifest's
+ * files are exactly the history's last write per path (first-write order), and each content
+ * hashes to its digest. Returns the problem, or null.
+ */
+export function compactProblem(
+  manifest: CompactManifestData,
+  files: readonly { path: string; content: string }[],
+  expected: { baseSha: string; state: string },
+): string | null {
+  if (manifest.baseSha !== expected.baseSha) return 'the manifest names another base commit';
+  if (manifest.state !== expected.state) return "the manifest is not for the run's committed state";
+  if (stateOf(manifest.baseSha, manifest.history) !== manifest.state)
+    return 'the manifest history does not derive its state';
+  const want = finalDigests(manifest.history);
+  if (
+    want.length !== manifest.files.length ||
+    want.some(
+      (w, i) => w.path !== manifest.files[i]?.path || w.sha256 !== manifest.files[i]?.sha256,
+    )
+  )
+    return "the manifest files are not the history's latest writes";
+  if (
+    files.length !== want.length ||
+    files.some((f, i) => f.path !== want[i]?.path || contentSha(f.content) !== want[i]?.sha256)
+  )
+    return 'the files do not match the manifest';
+  return null;
+}
+
+/**
+ * ADR-0159: rebuilds the working copy at `dir` from the base archive plus the final content of
+ * each changed path, in a fresh directory. The rebuilt directory is checked to hold exactly the
+ * manifest's bytes (each changed file read back and hashed) before it replaces the old copy, and
+ * only then is it marked as holding the manifest's state (the state of the complete ordered
+ * history, so cursors and later writes continue exactly as after a full replay).
+ */
+export async function materializeCompact(
+  dir: string,
+  tarball: Uint8Array,
+  manifest: CompactManifestData,
+  files: readonly { path: string; content: string }[],
+): Promise<string> {
+  const problem = compactProblem(manifest, files, manifest);
+  if (problem) throw new WorkspacePathError(problem);
+  await removeLeftovers(dir);
+  const fresh = `${dir}.build-${randomUUID()}`;
+  try {
+    await extractTarball(fresh, tarball);
+    for (const f of files) await writeText(fresh, f.path, f.content);
+    for (const f of manifest.files) {
+      const back = await readFile(path.join(fresh, f.path));
+      if (`sha256:${createHash('sha256').update(back).digest('hex')}` !== f.sha256)
+        throw new WorkspacePathError(
+          `the rebuilt ${f.path.slice(0, 120)} does not match the manifest`,
+        );
+    }
+    await rm(sidecarPath(dir), { force: true });
+    await rm(dir, { recursive: true, force: true });
+    await rename(fresh, dir);
+    await writeSidecar(dir, { v: 1, state: manifest.state, pending: null });
+    return manifest.state;
+  } catch (e) {
+    await rm(fresh, { recursive: true, force: true });
+    throw e;
+  }
+}
+
 /**
  * A clean verification copy (never the working copy): the base archive plus `files`. The caller
  * checks it holds exactly `files` and removes it when done.

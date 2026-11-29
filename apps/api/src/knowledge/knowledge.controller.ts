@@ -17,6 +17,7 @@ import {
   KnowledgeCreate,
   KnowledgeIngestFailureQuery,
   KnowledgeInvalidate,
+  KnowledgeReceiptsQuery,
   KnowledgeSearchQuery,
   KnowledgeUpdate,
 } from '@aicos/contracts';
@@ -29,6 +30,7 @@ import { etagFor, expectedVersion, send } from '../common/http.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
 import { KnowledgeService, type Ctx } from './knowledge.service.js';
 import { KnowledgeIngestService } from './knowledge-ingest.service.js';
+import { KnowledgeReceiptsService } from './knowledge-receipts.service.js';
 
 /** Company knowledge: record, read, search, supersede and invalidate (KNW-001..003, 008, 009). */
 @Controller('v1')
@@ -37,6 +39,7 @@ export class KnowledgeController {
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(KnowledgeService) private readonly knowledge: KnowledgeService,
     @Inject(KnowledgeIngestService) private readonly ingest: KnowledgeIngestService,
+    @Inject(KnowledgeReceiptsService) private readonly receipts: KnowledgeReceiptsService,
   ) {}
 
   private ctx(req: AppRequest): Ctx {
@@ -125,6 +128,28 @@ export class KnowledgeController {
     const item = await this.knowledge.get(ctx.scope, ctx.role, uuidParam('knowledgeId', id));
     res.setHeader('ETag', etagFor(item.version));
     return item;
+  }
+
+  /** ADR-0160: the runs a knowledge_search call returned exactly this version to. */
+  @Get('knowledge/:knowledgeId/receipts')
+  @RequireAction('knowledge.read')
+  versionReceipts(@Req() req: AppRequest, @Param('knowledgeId') id: string, @Query() raw: unknown) {
+    return this.receipts.version(
+      this.ctx(req).scope,
+      uuidParam('knowledgeId', id),
+      parse(KnowledgeReceiptsQuery, raw ?? {}),
+    );
+  }
+
+  /** ADR-0160: the item versions this run's knowledge_search calls returned to it. */
+  @Get('agent-runs/:runId/knowledge-received')
+  @RequireAction('run.read')
+  runReceipts(@Req() req: AppRequest, @Param('runId') id: string, @Query() raw: unknown) {
+    return this.receipts.run(
+      this.ctx(req).scope,
+      uuidParam('runId', id),
+      parse(KnowledgeReceiptsQuery, raw ?? {}),
+    );
   }
 
   @Patch('knowledge/:knowledgeId')

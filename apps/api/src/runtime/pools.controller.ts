@@ -7,6 +7,7 @@ import {
   WorkerPoolJobFailure,
   WorkerPoolJobRenew,
   WorkerPoolJobResult,
+  WorkerPoolJobStopped,
   WorkerPoolLease,
 } from '@aicos/contracts';
 import { withTenantTx, type DB as Schema } from '@aicos/database';
@@ -168,6 +169,28 @@ export class WorkerPoolsController {
       kind: 'complete',
       ...parse(WorkerPoolJobResult, raw),
     }));
+  }
+
+  /**
+   * ADR-0162: a worker's report that it stopped one attempt. Bounded like the other job
+   * endpoints (address bucket first) and by attempts: at most one report stands per attempt.
+   */
+  @Public()
+  @NoTenant()
+  @Post('worker-pools/jobs/:jobId/stopped')
+  @HttpCode(200)
+  async stopped(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('jobId') id: string,
+    @Body() raw: unknown,
+  ) {
+    res.setHeader('Cache-Control', 'no-store');
+    this.limiter.ip.consume(`pool-heartbeat-ip:${req.ip ?? 'unknown'}`);
+    const jobId = uuidParam('jobId', id);
+    return this.pools.stopped(req.header('authorization'), jobId, () =>
+      parse(WorkerPoolJobStopped, raw),
+    );
   }
 
   @Public()

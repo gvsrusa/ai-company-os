@@ -30,6 +30,7 @@ import {
   type TestWorker,
 } from '../support/runtime.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
+import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 
 /**
  * ADR-0128: the one-repair choice of ADR-0122 in plan launches and run intents. The choice is
@@ -425,6 +426,8 @@ describe.skipIf(!dockerUp)('the one-repair choice in plan launches (ADR-0128)', 
                   call('workspace_write', {
                     path: 'src/add.mjs',
                     content: 'export const add = (a, b) => a * b;\n',
+                    // ADR-0159: a whole-file replacement names the revision it replaces.
+                    revision: fileRevision('export const add = (a, b) => a - b;\n'),
                   }),
                 ],
               }

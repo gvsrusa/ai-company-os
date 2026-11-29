@@ -498,7 +498,16 @@ describe.skipIf(!dockerUp)('bounded hosted conversation and targeted edits (ADR-
     const writes = Array.from({ length: 6 }, (_, k) => (m: ChatMessage[]) => {
       if (k === 2) failPrimary = 1; // the next call's primary route is briefly unavailable
       if (k > 0) expect(lastData(m)).toMatchObject({ written: 'data/r.txt' });
-      return { toolCalls: [call('workspace_write', { path: 'data/r.txt', content: big(k) })] };
+      // ADR-0159: a whole-file replacement names the revision it replaces.
+      return {
+        toolCalls: [
+          call('workspace_write', {
+            path: 'data/r.txt',
+            content: big(k),
+            ...(k > 0 ? { revision: fileRevision(big(k - 1)) } : {}),
+          }),
+        ],
+      };
     });
     script = sequence([
       ...writes,
@@ -549,6 +558,7 @@ describe.skipIf(!dockerUp)('bounded hosted conversation and targeted edits (ADR-
             call('workspace_write', {
               path: 'src/value.mjs',
               content: "export const v = 'broken';\n",
+              revision: fileRevision(VALUE),
             }),
           ],
         };
@@ -556,7 +566,15 @@ describe.skipIf(!dockerUp)('bounded hosted conversation and targeted edits (ADR-
       () => ({ content: 'Changed it.' }),
       (m) => {
         repairText = (m.at(-1) as { content: string }).content;
-        return { toolCalls: [call('workspace_write', { path: 'src/value.mjs', content: VALUE })] };
+        return {
+          toolCalls: [
+            call('workspace_write', {
+              path: 'src/value.mjs',
+              content: VALUE,
+              revision: fileRevision("export const v = 'broken';\n"),
+            }),
+          ],
+        };
       },
       (m) => {
         // The kept repair request is still in the conversation after the repair's first turn.

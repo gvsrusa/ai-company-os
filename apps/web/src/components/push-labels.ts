@@ -18,7 +18,8 @@ export type Kind =
   | 'plan_failed'
   | 'rework_requested'
   | 'capability_question'
-  | 'run_outcome_unknown';
+  | 'run_outcome_unknown'
+  | 'tracker_conflict';
 /** `optIn`: never chosen for you; a new subscription starts without it (ADR-0134). */
 export const KINDS: { value: Kind; label: string; optIn?: true }[] = [
   { value: 'approval', label: 'Approvals' },
@@ -39,6 +40,12 @@ export const KINDS: { value: Kind; label: string; optIn?: true }[] = [
   { value: 'capability_question', label: 'Provider questions to answer or recover' },
   // ADR-0134: owners only, off unless chosen; opens the run's outcome panel, nothing else.
   { value: 'run_outcome_unknown', label: 'Run outcomes still unknown (owners)', optIn: true },
+  // ADR-0163: owners and admins, off unless chosen; opens that conflict's side-by-side form.
+  {
+    value: 'tracker_conflict',
+    label: 'Issue sync conflicts to resolve (owners and admins)',
+    optIn: true,
+  },
 ];
 
 export const KIND_LABELS: Record<string, string> = Object.fromEntries(

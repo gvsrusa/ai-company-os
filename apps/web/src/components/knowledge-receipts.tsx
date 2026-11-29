@@ -1,0 +1,295 @@
+import Link from 'next/link';
+import type { ReactNode } from 'react';
+import type { z } from 'zod';
+import {
+  KnowledgeVersionReceipts,
+  RunKnowledgeReceived,
+  type KnowledgeFreshnessAtRetrieval,
+  type RunEventPlace,
+} from '@aicos/contracts';
+import { when } from '@/components/chrome';
+import { Section, StatusBadge } from '@/components/bits';
+import { KindBadge } from '@/components/knowledge-bits';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { api } from '@/server/api';
+
+type Place = z.infer<typeof RunEventPlace>;
+type AtRetrieval = z.infer<typeof KnowledgeFreshnessAtRetrieval>;
+
+/** ADR-0160: what a receipt does and does not establish, said wherever receipts are shown. */
+const MEANING =
+  'A receipt records that a knowledge search returned this entry version to the run. It does not show whether the AI employee read or relied on it.';
+
+const CURSOR = /^[0-9a-f.-]{1,200}$/;
+/** A continuation from the page address, passed on only when it has the cursor's shape. */
+export const receiptCursor = (v: string | string[] | undefined) =>
+  typeof v === 'string' && CURSOR.test(v) ? v : undefined;
+
+function Retrieved({ f }: { f: AtRetrieval }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+      <StatusBadge status={f.status} text={f.status === 'stale' ? 'Stale' : 'Current'} />
+      {f.expired && <span className="text-[13px]">past its valid-until date</span>}
+      <span className="text-[13px] text-muted-foreground tabular-nums">
+        {f.ageDays === 0 ? 'captured that day' : `${f.ageDays} d old`}
+      </span>
+    </span>
+  );
+}
+
+const NOW: Record<string, string> = {
+  current: 'Current',
+  stale: 'Stale',
+  superseded: 'Superseded',
+  invalidated: 'Invalidated',
+};
+
+function Pager({ first, next }: { first: string | null; next: string | null }) {
+  if (!first && !next) return null;
+  return (
+    <p className="m-0 flex flex-wrap gap-x-4 gap-y-1 border-t px-4 py-2.5 text-[13px]">
+      {first && <Link href={first}>First page</Link>}
+      {next && <Link href={next}>Next page</Link>}
+    </p>
+  );
+}
+
+/**
+ * ADR-0160: "Knowledge received" in the run inspector: every item version this run's
+ * knowledge_search calls returned, in call order, with its freshness when retrieved and its
+ * status now. Calls recorded before receipts existed say their result is unavailable; a
+ * recorded call with no visible result is said apart from them. Titles are untrusted text.
+ */
+export async function KnowledgeReceivedSection({
+  tenantId,
+  runId,
+  cursor,
+  granted,
+  eventLink,
+}: {
+  tenantId: string;
+  runId: string;
+  cursor: string | undefined;
+  /** The run was granted knowledge_search. */
+  granted: boolean;
+  eventLink: (place: Place, text?: string) => ReactNode;
+}) {
+  const res = await api(
+    RunKnowledgeReceived,
+    `/v1/agent-runs/${encodeURIComponent(runId)}/knowledge-received${
+      cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''
+    }`,
+    { tenantId },
+  );
+  if (!res.ok)
+    return granted ? (
+      <p className="m-0 text-muted-foreground md:col-span-2">
+        The knowledge this run received could not be loaded.
+      </p>
+    ) : null;
+  const d = res.data;
+  if (!granted && d.calls.length === 0) return null;
+  const base = `/t/${tenantId}/run/${runId}`;
+  const unrecorded = d.calls.filter((c) => !c.recorded);
+  const recorded = d.calls.filter((c) => c.recorded);
+  const place = new Map(d.calls.map((c) => [c.eventSeq, c.place]));
+  const call = (seq: number, text: string) => {
+    const p = place.get(seq);
+    return p ? eventLink(p, text) : text;
+  };
+  const entry = (id: string) => `/t/${tenantId}/c/${d.companyId}/knowledge/${id}`;
+  return (
+    <Section id="knowledge-h" title="Knowledge received" count={d.total} className="md:col-span-2">
+      <p className="m-0 max-w-[80ch] px-4 pt-3 text-[13px] text-muted-foreground">{MEANING}</p>
+      {unrecorded.length > 0 && (
+        <p className="m-0 max-w-[80ch] px-4 pt-2 text-[13px]">
+          {unrecorded.length === 1
+            ? 'One knowledge search'
+            : `${unrecorded.length} knowledge searches`}{' '}
+          (
+          {unrecorded.map((c, i) => (
+            <span key={c.eventSeq}>
+              {i > 0 && ', '}
+              {eventLink(c.place)}
+            </span>
+          ))}
+          ) ran before receipts were recorded; what {unrecorded.length === 1 ? 'it' : 'they'}{' '}
+          returned is unavailable.
+        </p>
+      )}
+      {d.callsTruncated && (
+        <p className="m-0 px-4 pt-2 text-[13px] text-muted-foreground">
+          Only the first {d.calls.length} knowledge searches are listed.
+        </p>
+      )}
+      {d.calls.length === 0 ? (
+        <p className="m-0 px-4 py-3 text-muted-foreground">This run made no knowledge search.</p>
+      ) : d.total === 0 ? (
+        recorded.length > 0 && (
+          <p className="m-0 px-4 py-3 text-muted-foreground">
+            {recorded.length === 1
+              ? 'Its recorded knowledge search'
+              : 'Its recorded knowledge searches'}{' '}
+            returned no entries visible to you.
+          </p>
+        )
+      ) : (
+        <>
+          <Table className="mt-2">
+            <TableHeader>
+              <TableRow>
+                <TableHead className="pl-4">Entry version</TableHead>
+                <TableHead className="max-sm:hidden">Returned by</TableHead>
+                <TableHead className="max-sm:hidden">When retrieved</TableHead>
+                <TableHead className="pr-4 max-sm:hidden">Now</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {d.items.map((r) => (
+                <TableRow key={`${r.eventSeq}-${r.position}`}>
+                  <TableCell className="pl-4 align-top break-words whitespace-normal">
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <Link href={entry(r.item.id)}>{r.item.title}</Link>
+                      <KindBadge kind={r.item.kind} />
+                    </span>
+                    <span className="block text-[13px] text-muted-foreground sm:hidden">
+                      {call(r.eventSeq, 'search')}, result {r.position} ·{' '}
+                      {r.atRetrieval.status === 'stale' ? 'stale' : 'current'} when retrieved
+                      {r.atRetrieval.expired && ', past valid-until'} · now{' '}
+                      {(NOW[r.item.status] ?? r.item.status).toLowerCase()}
+                    </span>
+                  </TableCell>
+                  <TableCell className="align-top whitespace-normal max-sm:hidden">
+                    {call(r.eventSeq, 'search')}, result {r.position}
+                    <span className="block text-[13px] text-muted-foreground tabular-nums">
+                      {when(r.receivedAt)}
+                    </span>
+                  </TableCell>
+                  <TableCell className="align-top whitespace-normal max-sm:hidden">
+                    <Retrieved f={r.atRetrieval} />
+                  </TableCell>
+                  <TableCell className="pr-4 align-top whitespace-normal max-sm:hidden">
+                    {r.item.status === 'superseded' && r.item.supersededBy ? (
+                      <Link href={entry(r.item.supersededBy)}>Superseded; open newer version</Link>
+                    ) : (
+                      (NOW[r.item.status] ?? r.item.status)
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <Pager
+            first={cursor ? `${base}#knowledge-h` : null}
+            next={d.next ? `${base}?kr=${encodeURIComponent(d.next)}#knowledge-h` : null}
+          />
+        </>
+      )}
+    </Section>
+  );
+}
+
+/**
+ * ADR-0160: "Runs that received this version" on a knowledge entry: one row per run (active
+ * or finished) whose knowledge_search returned exactly this version, latest first. Searches
+ * recorded before receipts existed are counted, since whether they returned it is unavailable.
+ */
+export async function KnowledgeRunsSection({
+  tenantId,
+  knowledgeId,
+  cursor,
+  base,
+}: {
+  tenantId: string;
+  knowledgeId: string;
+  cursor: string | undefined;
+  /** This entry page's address. */
+  base: string;
+}) {
+  const res = await api(
+    KnowledgeVersionReceipts,
+    `/v1/knowledge/${encodeURIComponent(knowledgeId)}/receipts${
+      cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''
+    }`,
+    { tenantId },
+  );
+  if (!res.ok)
+    return (
+      <p className="m-0 text-muted-foreground">
+        The runs that received this version could not be loaded.
+      </p>
+    );
+  const d = res.data;
+  return (
+    <Section id="runs-h" title="Runs that received this version" count={d.total}>
+      <p className="m-0 max-w-[80ch] px-4 pt-3 text-[13px] text-muted-foreground">{MEANING}</p>
+      {d.unrecordedSearches > 0 && (
+        <p className="m-0 max-w-[80ch] px-4 pt-2 text-[13px]">
+          {d.unrecordedSearches === 1
+            ? 'One knowledge search in this company ran'
+            : `${d.unrecordedSearches.toLocaleString('en')} knowledge searches in this company ran`}{' '}
+          before receipts were recorded; whether {d.unrecordedSearches === 1 ? 'it' : 'they'}{' '}
+          returned this version is unavailable.
+        </p>
+      )}
+      {d.total === 0 ? (
+        <p className="m-0 px-4 py-3 text-muted-foreground">
+          No recorded run received this version.
+        </p>
+      ) : (
+        <>
+          <Table className="mt-2">
+            <TableHeader>
+              <TableRow>
+                <TableHead className="pl-4">Run</TableHead>
+                <TableHead className="max-sm:hidden">State</TableHead>
+                <TableHead className="max-sm:hidden">Received</TableHead>
+                <TableHead className="pr-4 max-sm:hidden">When last retrieved</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {d.items.map((r) => (
+                <TableRow key={r.runId}>
+                  <TableCell className="pl-4 align-top break-words whitespace-normal">
+                    <Link href={`/t/${tenantId}/run/${r.runId}#knowledge-h`}>{r.taskTitle}</Link>
+                    <span className="block text-[13px] text-muted-foreground">
+                      by {r.agentName}
+                      <span className="sm:hidden">
+                        {' '}
+                        · {r.state} · {r.receipts === 1 ? 'once' : `${r.receipts} times`}, last{' '}
+                        {when(r.lastReceivedAt)}
+                      </span>
+                    </span>
+                  </TableCell>
+                  <TableCell className="align-top max-sm:hidden">
+                    <StatusBadge status={r.state} />
+                  </TableCell>
+                  <TableCell className="align-top whitespace-normal max-sm:hidden">
+                    {r.receipts === 1 ? 'Once' : `${r.receipts} times`}
+                    <span className="block text-[13px] text-muted-foreground tabular-nums">
+                      last {when(r.lastReceivedAt)}
+                    </span>
+                  </TableCell>
+                  <TableCell className="pr-4 align-top whitespace-normal max-sm:hidden">
+                    <Retrieved f={r.atRetrieval} />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <Pager
+            first={cursor ? `${base}#runs-h` : null}
+            next={d.next ? `${base}?runs=${encodeURIComponent(d.next)}#runs-h` : null}
+          />
+        </>
+      )}
+    </Section>
+  );
+}

@@ -377,7 +377,13 @@ export class CodingSetupService {
             observedAt: iso(repo.observed_at),
             subject: repoSubject(repo),
             links: taskLink,
-            nextAction: action('verify_repository', 'Verify the repository', repoSubject(repo)),
+            // ADR-0163: the action opens this repository's row; a local repository needs no
+            // connection there.
+            nextAction: action(
+              'verify_repository',
+              repo.provider === 'local_git' ? 'Verify local repository' : 'Verify the repository',
+              repoSubject(repo),
+            ),
           }),
         );
       if (!repo)

@@ -27,6 +27,7 @@ import {
   type TestWorker,
 } from '../support/runtime.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
+import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 
 /**
  * ADR-0127 on both execution paths (the platform worker and in-process private pools over the
@@ -371,15 +372,23 @@ describe.skipIf(!dockerUp)('the working copy is reproduced from durable records 
           case 1:
             return {
               toolCalls: [
+                // ADR-0159: a whole-file replacement names the revision it replaces.
                 call('workspace_write', {
                   path: 'src/value.mjs',
                   content: "export const v = 'first';\n",
+                  revision: fileRevision("export const v = 'base';\n"),
                 }),
               ],
             };
           case 2:
             return {
-              toolCalls: [call('workspace_write', { path: './src/value.mjs', content: FINAL })],
+              toolCalls: [
+                call('workspace_write', {
+                  path: './src/value.mjs',
+                  content: FINAL,
+                  revision: fileRevision("export const v = 'first';\n"),
+                }),
+              ],
             };
           case 3:
             return { toolCalls: [call('workspace_read', { path: 'src/value.mjs' })] };
@@ -474,7 +483,15 @@ describe.skipIf(!dockerUp)('the working copy is reproduced from durable records 
       };
       script = (step) =>
         step === 0
-          ? { toolCalls: [call('workspace_write', { path: 'src/value.mjs', content: FINAL })] }
+          ? {
+              toolCalls: [
+                call('workspace_write', {
+                  path: 'src/value.mjs',
+                  content: FINAL,
+                  revision: fileRevision("export const v = 'base';\n"),
+                }),
+              ],
+            }
           : { content: 'Done.' };
       const r = await run(await codingTask(id, `Damaged ${mode}`), ids[mode]!);
       expect(r.state).toBe('failed');

@@ -9,7 +9,9 @@ import {
   type SearchKind,
   type SearchPlanDraft,
   type SearchResult,
+  type RunStopCause,
   type SearchRun,
+  type SearchRunStop,
   type SearchSignal,
 } from '@aicos/contracts';
 import { approvalHref, approvalKind } from '@/components/approvals';
@@ -442,6 +444,29 @@ function toRecord(tenantId: string, i: SearchResult, wide = false): PaletteRecor
   };
 }
 
+/** ADR-0162: the "Stopped because" words for each recorded cause. */
+const STOP_CAUSE: Record<RunStopCause, string> = {
+  incompleteAnswer: 'incomplete model answer',
+  repeatedRefusal: 'repeated tool refusal',
+  tokenLimit: 'token limit reached',
+  jobTooLarge: 'step too large for the private worker',
+  unavailable: 'cause unavailable',
+};
+
+/** The inspector link of a cited event (its page, then the event). */
+const eventHref = (tenantId: string, runId: string, place: { seq: number; pageAfter: number }) =>
+  `/t/${tenantId}/run/${runId}${place.pageAfter < 0 ? '' : `?after=${place.pageAfter}`}#event-${place.seq}`;
+
+/** ADR-0162: a failed run's recorded cause, naming the terminal event and any cited calls. */
+function stopText(stop: SearchRunStop): string {
+  const head = `Stopped because: ${STOP_CAUSE[stop.cause]}`;
+  const at = stop.terminal ? ` (event ${stop.terminal.seq})` : ' (no terminal event recorded)';
+  if (!stop.refusal) return `${head}${at}`;
+  const what = [stop.refusal.tool, stop.refusal.code].filter(Boolean).join(', ');
+  const cited = stop.refusal.cited.map((c) => (c.place ? `${c.seq}` : `${c.seq} (not recorded)`));
+  return `${head}${what ? ` of ${what}` : ''}${at}${cited.length ? ` · refused calls: events ${cited.join(', ')}` : ''}`;
+}
+
 export type RunFinderPage =
   { ok: true; items: PaletteRecord[]; nextCursor: string | null } | { ok: false; message: string };
 
@@ -452,15 +477,23 @@ export type RunFinderPage =
  */
 export async function findRuns(
   tenantId: string,
-  input: { q: string; state?: SearchRun['state']; projectId?: string; cursor?: string },
+  input: {
+    q: string;
+    state?: SearchRun['state'];
+    cause?: RunStopCause;
+    projectId?: string;
+    cursor?: string;
+  },
 ): Promise<RunFinderPage> {
   const text = input.q.trim();
   const state = input.state && input.state in RUN_STATE ? input.state : undefined;
-  if (text.length > 200 || text.length === 1 || (text.length === 0 && !state))
+  const cause = input.cause && input.cause in STOP_CAUSE ? input.cause : undefined;
+  if (text.length > 200 || text.length === 1 || (text.length === 0 && !state && !cause))
     return { ok: true, items: [], nextCursor: null };
   const params = new URLSearchParams({ limit: '25' });
   if (text) params.set('q', text);
   if (state) params.set('state', state);
+  if (cause) params.set('cause', cause);
   if (input.projectId) params.set('projectId', input.projectId);
   if (input.cursor) params.set('cursor', input.cursor);
   const r = await api(
@@ -470,7 +503,23 @@ export async function findRuns(
   if (!r.ok) return { ok: false, message: r.problem.detail };
   return {
     ok: true,
-    items: r.data.items.map((i) => toRecord(tenantId, i, true)),
+    items: r.data.items.map((i) => {
+      const rec = toRecord(tenantId, i, true);
+      const stop = i.run?.stoppedBecause;
+      // ADR-0162: a failed run opens at the terminal event that records why it stopped; a
+      // repeated refusal opens at "Why it stopped", which links each cited call and that event.
+      return stop
+        ? {
+            ...rec,
+            ...(stop.refusal?.cited.some((c) => c.place)
+              ? { href: `/t/${tenantId}/run/${i.id}#output-h` }
+              : stop.terminal
+                ? { href: eventHref(tenantId, i.id, stop.terminal) }
+                : {}),
+            excerpt: stopText(stop),
+          }
+        : rec;
+    }),
     nextCursor: r.data.nextCursor,
   };
 }

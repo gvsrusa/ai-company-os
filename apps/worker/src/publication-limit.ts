@@ -8,10 +8,15 @@ import {
   runTestProfile,
   type PreparedContinuation,
 } from './coding.js';
-import type { PoolPrepareInput, PoolPublishInput, PoolRepo } from './pool-contract.js';
+import type {
+  PoolPrepareInput,
+  PoolPublishInput,
+  PoolRepo,
+  PoolWorkspaceToolInput,
+} from './pool-contract.js';
 import { publicationBranch } from './publication.js';
 import { readPath } from './read-window.js';
-import { finalFiles } from './working-copy.js';
+import { compactManifest, contentSha, finalFiles } from './working-copy.js';
 
 /**
  * ADR-0136: a private coding run is told while it still has a turn when a workspace write would
@@ -70,6 +75,88 @@ export const poolRebuild = (
 ): PoolPrepareInput => ({ repo, baseSha, writes, continuation: null });
 
 /**
+ * ADR-0159: the recovery part of a compact rebuild: the latest committed content of each changed
+ * path (first-write order) and the manifest tying it to the base and the committed state.
+ */
+export function compactRecovery(
+  baseSha: string,
+  writes: readonly { path: string; content: string }[],
+) {
+  return {
+    files: finalFiles([...writes]),
+    manifest: compactManifest(
+      baseSha,
+      writes.map((w) => ({ path: w.path, sha256: contentSha(w.content) })),
+    ),
+  };
+}
+
+/** ADR-0159: the same-worker recovery job input of an operation with a compact rebuild. */
+export function poolCompactRecovery(
+  delegate: Record<string, unknown>,
+  prepared: { baseSha: string; tarballSha256: string },
+  writes: readonly { path: string; content: string }[],
+  seq: number,
+): PoolWorkspaceToolInput {
+  return {
+    ...(delegate as unknown as PoolWorkspaceToolInput),
+    recovery: {
+      baseSha: prepared.baseSha,
+      tarballSha256: prepared.tarballSha256,
+      ...compactRecovery(prepared.baseSha, writes),
+      operation: { seq },
+    },
+  };
+}
+
+/** A committed-state placeholder of the real length, for measuring a job before it exists. */
+const STATE_PLACEHOLDER = `sha256:${'0'.repeat(64)}`;
+/** The largest tool call sequence number a run records, for measuring (the digits count). */
+const SEQ_PLACEHOLDER = 999_999_999;
+
+/**
+ * ADR-0159: the serialized size of the compact recovery jobs a private run may need around one
+ * workspace change: recovering that change itself (its arguments plus the files before it) and
+ * recovering the next operation after it (a test run plus the files after it). The larger one
+ * is what the change is measured against.
+ */
+async function compactRebuildBytes(
+  trx: Transaction<DB>,
+  env: WorkEnvelope,
+  repo: PoolRepo,
+  prepared: { baseSha: string; tarballSha256: string },
+  before: readonly { path: string; content: string }[],
+  after: readonly { path: string; content: string }[],
+  change: { name: string; arguments: Record<string, unknown>; extra?: Record<string, unknown> },
+): Promise<number> {
+  const own = poolCompactRecovery(
+    {
+      repo,
+      name: change.name,
+      arguments: change.arguments,
+      workspaceState: STATE_PLACEHOLDER,
+      ...change.extra,
+    },
+    prepared,
+    before,
+    SEQ_PLACEHOLDER,
+  );
+  const next = poolCompactRecovery(
+    {
+      repo,
+      name: 'run_tests',
+      arguments: {},
+      workspaceState: STATE_PLACEHOLDER,
+      testProfile: await runTestProfile(trx, env),
+    },
+    prepared,
+    after,
+    SEQ_PLACEHOLDER,
+  );
+  return Math.max(serializedBytes(own), serializedBytes(next));
+}
+
+/**
  * The refusal of a private workspace write, or null when it fits. Called before the write is
  * dispatched to the pool, so a refused write never touches disk or records a success.
  * `testRepair`: the run may still be offered its repair; the measured publication then carries
@@ -78,7 +165,18 @@ export const poolRebuild = (
 export async function privateWriteRefusal(
   trx: Transaction<DB>,
   env: WorkEnvelope,
-  ctx: { repo: PoolRepo; taskTitle: string; testRepair: boolean },
+  ctx: {
+    repo: PoolRepo;
+    taskTitle: string;
+    testRepair: boolean;
+    /**
+     * ADR-0159: the run's copy is rebuilt from the latest content of each changed path (the
+     * offer recorded at start); the rebuild is then measured as that compact job.
+     */
+    compact?: boolean;
+    /** ADR-0159: the write's precondition as its job carries it. */
+    writeGuard?: Record<string, unknown>;
+  },
   args: Record<string, unknown>,
   limit: number = POOL_JOB_MAX_BYTES,
 ): Promise<string | null> {
@@ -97,8 +195,9 @@ export async function privateWriteRefusal(
     .where('type', '=', 'WORKSPACE_PREPARED')
     .executeTakeFirst();
   if (!prepared) return null;
-  const p = prepared.payload as unknown as PreparedPublication;
-  const writes = [...(await recordedWrites(trx, env)), { path: rel, content }];
+  const p = prepared.payload as unknown as PreparedPublication & { tarballSha256: string };
+  const recorded = await recordedWrites(trx, env);
+  const writes = [...recorded, { path: rel, content }];
   const files = finalFiles(writes);
   if (files.length > POOL_PUBLICATION_MAX_PATHS)
     return `this write would make the run change ${files.length} files, more than the ${POOL_PUBLICATION_MAX_PATHS} one private publication carries; nothing was written. Change fewer files.`;
@@ -117,6 +216,16 @@ export async function privateWriteRefusal(
     return `this write would make the run's publication ${publication} bytes, more than the private worker job limit of ${limit} bytes (it carries the latest content of every changed file, JSON-escaped, with paths and metadata); nothing was written. Make the change smaller by ${publication - limit} bytes or more (write less content or fewer files) and try again.`;
   if (writes.length > POOL_PUBLICATION_MAX_PATHS)
     return `this write would be the run's write number ${writes.length}; a private working copy is rebuilt from at most ${POOL_PUBLICATION_MAX_PATHS} recorded writes; nothing was written. Finish with the changes already written.`;
+  if (ctx.compact) {
+    const rebuilt = await compactRebuildBytes(trx, env, ctx.repo, p, recorded, writes, {
+      name: 'workspace_write',
+      arguments: args,
+      ...(ctx.writeGuard ? { extra: { writeGuard: ctx.writeGuard } } : {}),
+    });
+    if (rebuilt > limit)
+      return `this write would make rebuilding the run's private working copy ${rebuilt} bytes (the latest content of every changed file, JSON-escaped, with the write history's digests and the operation), more than the private worker job limit of ${limit} bytes; nothing was written. Make the change smaller by ${rebuilt - limit} bytes or more and try again.`;
+    return null;
+  }
   const rebuild = serializedBytes(poolRebuild(ctx.repo, p.baseSha, writes));
   if (rebuild > limit)
     return `this write would make the run's recorded write history ${rebuild} bytes, more than the ${limit}-byte limit for rebuilding the private working copy (every write counts, repeated writes to the same file included); nothing was written. The files already written still fit one publication: finish with them, or make only a write smaller than ${Math.max(0, limit - (rebuild - serializedBytes({ path: rel, content })))} serialized bytes.`;
@@ -133,7 +242,7 @@ export async function privateWriteRefusal(
 export async function privateEditBound(
   trx: Transaction<DB>,
   env: WorkEnvelope,
-  ctx: { repo: PoolRepo; taskTitle: string; testRepair: boolean },
+  ctx: { repo: PoolRepo; taskTitle: string; testRepair: boolean; compact?: boolean },
   args: Record<string, unknown>,
   limit: number = POOL_JOB_MAX_BYTES,
 ): Promise<{ maxSerializedBytes: number } | { refusal: string }> {
@@ -150,8 +259,9 @@ export async function privateEditBound(
     .where('type', '=', 'WORKSPACE_PREPARED')
     .executeTakeFirst();
   if (!prepared) return { refusal: 'the working copy is not prepared' };
-  const p = prepared.payload as unknown as PreparedPublication;
-  const writes = [...(await recordedWrites(trx, env)), { path: rel, content: '' }];
+  const p = prepared.payload as unknown as PreparedPublication & { tarballSha256: string };
+  const recorded = await recordedWrites(trx, env);
+  const writes = [...recorded, { path: rel, content: '' }];
   const files = finalFiles(writes);
   if (files.length > POOL_PUBLICATION_MAX_PATHS)
     return {
@@ -172,7 +282,15 @@ export async function privateEditBound(
       repair: ctx.testRepair && !(await repairRequested(trx, env)),
     }),
   );
-  const rebuild = serializedBytes(poolRebuild(ctx.repo, p.baseSha, writes));
+  // ADR-0159: a compact run's rebuild carries each changed path's latest content once (the
+  // edited content replaces the empty one measured here, as in the publication).
+  const rebuild = ctx.compact
+    ? await compactRebuildBytes(trx, env, ctx.repo, p, recorded, writes, {
+        name: 'workspace_edit',
+        arguments: args,
+        extra: { edit: { maxSerializedBytes: limit } },
+      })
+    : serializedBytes(poolRebuild(ctx.repo, p.baseSha, writes));
   // `""`: the empty content measured above, which the edited content replaces.
   const room = limit - Math.max(publication, rebuild) + 2;
   if (room < 2)

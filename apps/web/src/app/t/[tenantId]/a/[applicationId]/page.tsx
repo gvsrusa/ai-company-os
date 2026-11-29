@@ -23,7 +23,7 @@ import {
   createInterfaceAction,
   registerRepositoryAction,
 } from '@/app/catalog-actions';
-import { verifyRepositoryAction } from '@/app/engineering-actions';
+import { VerifyRepository } from '@/components/verify-repository';
 import { syncSecurityAlertsAction } from '@/app/incident-actions';
 import { AccessGrants } from '@/components/reuse-bits';
 import { Releases } from '@/components/releases';
@@ -69,6 +69,7 @@ export default async function ApplicationRecord({
     direction?: string;
     environment?: string;
     build?: string;
+    repo?: string;
   }>;
 }) {
   const { tenantId, applicationId } = await params;
@@ -93,11 +94,16 @@ export default async function ApplicationRecord({
     }).then(must),
   ]);
   const a = d.application;
+  // ADR-0163: a GitHub repository is verified only through an active GitHub connection of its
+  // own company (the list is the company's); the API rechecks status and company on submit.
   const connections = must(
     await api(ConnectionList, `/v1/companies/${encodeURIComponent(a.companyId)}/connections`, {
       tenantId,
     }),
-  ).items.filter((c) => c.status === 'active');
+  ).items.filter((c) => c.provider === 'github' && c.status === 'active');
+  // ADR-0163: the repository a link selected (Home's "Verify the repository"): its row opens its
+  // own verify action. Only a repository of this application is selected.
+  const selected = d.repositories.find((r) => r.id === sp.repo)?.id ?? null;
   const write = canCreateProjects(tenant.role);
   const manage = canManageCompanies(tenant.role);
   const graph = await api(
@@ -375,7 +381,12 @@ export default async function ApplicationRecord({
           ) : (
             <ul className="m-0 list-none divide-y p-0">
               {d.repositories.map((r) => (
-                <li key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2">
+                <li
+                  key={r.id}
+                  id={`repo-${r.id}`}
+                  aria-current={selected === r.id ? 'true' : undefined}
+                  className={`flex scroll-mt-20 flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2 ${selected === r.id ? 'bg-muted' : ''}`}
+                >
                   <span className="min-w-60 flex-1">
                     <a className="font-semibold" href={r.sourceUri} rel="noreferrer noopener">
                       {r.ownerName}/{r.repoName}
@@ -388,38 +399,15 @@ export default async function ApplicationRecord({
                       </>
                     )}
                   </span>
-                  {write && connections.length > 0 && r.verificationStatus !== 'verified' && (
-                    <FormOverlay
-                      trigger={
-                        <>
-                          Verify on GitHub
-                          <span className="sr-only">
-                            : {r.ownerName}/{r.repoName}
-                          </span>
-                        </>
-                      }
-                      size="sm"
-                      title="Verify on GitHub"
-                      description={`Checks ${r.ownerName}/${r.repoName} through a GitHub connection.`}
-                    >
-                      <ActionForm
-                        id={`verify-${r.id}`}
-                        action={verifyRepositoryAction.bind(null, tenantId, applicationId, r.id)}
-                        submit="Verify on GitHub"
-                        pending="Checking GitHub…"
-                        fields={[
-                          {
-                            kind: 'select',
-                            name: 'connectionId',
-                            label: 'Connection',
-                            options: connections.map((c) => ({
-                              value: c.id,
-                              label: `${c.displayName} (${c.accountLogin ?? 'unverified'})`,
-                            })),
-                          },
-                        ]}
-                      />
-                    </FormOverlay>
+                  {write && r.verificationStatus !== 'verified' && (
+                    <VerifyRepository
+                      tenantId={tenantId}
+                      applicationId={applicationId}
+                      companyId={a.companyId}
+                      repository={r}
+                      connections={connections}
+                      selected={selected === r.id}
+                    />
                   )}
                   {manage && r.provider === 'github' && r.verificationStatus === 'verified' && (
                     <ActionForm

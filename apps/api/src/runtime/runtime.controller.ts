@@ -277,10 +277,12 @@ export class RuntimeController {
   @Get('tasks/:taskId/run-preview')
   @RequireAction('run.read')
   previewRun(@Req() req: AppRequest, @Param('taskId') id: string, @Query() raw: unknown) {
+    const q = parse(RunPreviewQuery, raw);
     return this.runtime.previewRun(
       this.scope(req),
       uuidParam('taskId', id),
-      parse(RunPreviewQuery, raw).agentId,
+      q.agentId,
+      q.fromRunId,
     );
   }
 
@@ -393,6 +395,8 @@ export class RuntimeController {
         ...(input.baselineCheckId
           ? { baseline: { checkId: input.baselineCheckId, observedHeadSha } }
           : {}),
+        // ADR-0161: start from an unpublished terminal attempt's files, as shown.
+        ...(input.startFrom ? { startFrom: input.startFrom } : {}),
       });
     });
     await this.runtime.dispatch(this.scope(req), result.body as never);

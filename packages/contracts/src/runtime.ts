@@ -12,6 +12,7 @@ import { DisplayName, pageOf, Slug, Timestamp, Uuid, Version } from './common.js
 import { AgentDesignRole } from './design-system.js';
 import { ReworkContinuationRequest } from './test-profiles.js';
 import { PoolWorkerVersionStatus } from './pools.js';
+import { RunStartFromFiles } from './file-start.js';
 
 export const BuiltinToolName = z.enum([
   'catalog_search',
@@ -532,6 +533,12 @@ export const RunStart = z
      * head the provider reports now. The run is pinned to the tested commit.
      */
     baselineCheckId: Uuid.optional(),
+    /**
+     * ADR-0161: start from the final files of this unpublished terminal attempt of the same task,
+     * at its recorded base commit. Refused (409 file_start_unavailable) unless the attempt is
+     * eligible; 412 when its terminal event or manifest is not the one given.
+     */
+    startFrom: RunStartFromFiles.optional(),
   })
   .strict()
   .meta({ id: 'RunStart' });
@@ -829,7 +836,13 @@ export const TaskTransitionResult = Task.extend({
   .meta({ id: 'TaskTransitionResult' });
 
 /** Run readiness (RUN-013): what a run would get, computed by the same checks a start uses. */
-export const RunPreviewQuery = z.object({ agentId: Uuid }).strict();
+export const RunPreviewQuery = z
+  .object({
+    agentId: Uuid,
+    /** ADR-0161: preview a start from this attempt's files (adds file_start_refused). */
+    fromRunId: Uuid.optional(),
+  })
+  .strict();
 export const RUN_READINESS_CODES = [
   /** The task is not in `ready`. */
   'task_not_ready',
@@ -868,6 +881,9 @@ export const RUN_READINESS_CODES = [
   'ledger_worker_offline',
   /** Not blocking: the execution service could not be asked whether a worker polls. */
   'ledger_worker_unknown',
+  /** ADR-0161: the attempt's files cannot be started from (not eligible, or too large for the
+   * employee's private pool). */
+  'file_start_refused',
 ] as const;
 export const RunReadinessReason = z
   .object({

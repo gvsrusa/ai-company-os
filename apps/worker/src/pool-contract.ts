@@ -222,6 +222,25 @@ export const RelPath = z
     message: 'must be a relative path inside the workspace',
   });
 
+const Digest = z.string().regex(/^sha256:[0-9a-f]{64}$/);
+/**
+ * ADR-0159: the manifest of a compact rebuild. `history` is the path and content digest of every
+ * recorded write in event order (what the committed state is derived from); `files` is the final
+ * digest of each changed path in first-write order. The worker checks that the history derives
+ * `state` from `baseSha`, that `files` is exactly the history's last write per path, and that the
+ * rebuilt directory holds those bytes before it marks the copy current.
+ */
+export const CompactManifest = z
+  .object({
+    v: z.literal(1),
+    baseSha: Sha,
+    state: Digest,
+    history: z.array(z.object({ path: RelPath, sha256: Digest }).strict()).max(1000),
+    files: z.array(z.object({ path: RelPath, sha256: Digest }).strict()).max(1000),
+  })
+  .strict();
+export type CompactManifest = z.infer<typeof CompactManifest>;
+
 export const PoolPrepareInput = z
   .object({
     repo: PoolRepo,
@@ -314,6 +333,19 @@ export const PoolWorkspaceToolInput = z
       .strict()
       .optional(),
     /**
+     * ADR-0159: a guarded workspace_write's precondition (sent only on runs that offer it):
+     * create the file only if it is absent, or replace it only while it is this revision. The
+     * pool checks it against its committed copy before marking anything pending. Every pool
+     * worker released before 1.0.0 refuses the field (strict input), and the lease claim never
+     * gives it to a known-older one.
+     */
+    writeGuard: z
+      .union([
+        z.object({ ifAbsent: z.literal(true) }).strict(),
+        z.object({ revision: z.string().regex(/^sha256:[0-9a-f]{64}$/) }).strict(),
+      ])
+      .optional(),
+    /**
      * ADR-0132: the working copy was reported lost; this job rebuilds it and runs the operation
      * on the same worker. The pinned base (with its archive digest) and the run's verified
      * recorded writes must reproduce exactly `workspaceState`, or nothing runs. `operation` is
@@ -324,13 +356,39 @@ export const PoolWorkspaceToolInput = z
       .object({
         baseSha: Sha,
         tarballSha256: z.string().regex(/^sha256:[0-9a-f]{64}$/),
-        writes: z.array(z.object({ path: RelPath, content: z.string() }).strict()).max(1000),
+        /** Every recorded write in order (ADR-0132). */
+        writes: z
+          .array(z.object({ path: RelPath, content: z.string() }).strict())
+          .max(1000)
+          .optional(),
+        /**
+         * ADR-0159 (compact rebuild, aicos-private-worker/1.0.0): instead of `writes`, the
+         * latest committed content of each changed path, in first-write order, with the
+         * manifest that ties them to the base and the committed state. Older releases refuse
+         * both fields (strict input); the lease claim never gives them to a known-older one.
+         */
+        files: z
+          .array(z.object({ path: RelPath, content: z.string().max(200_000) }).strict())
+          .max(1000)
+          .optional(),
+        manifest: CompactManifest.optional(),
         operation: z.object({ seq: z.number().int().min(0).max(1_000_000_000) }).strict(),
       })
       .strict()
+      .refine(
+        (r) =>
+          r.manifest === undefined
+            ? r.writes !== undefined && r.files === undefined
+            : r.writes === undefined && r.files !== undefined,
+        { message: 'either writes, or files with their manifest' },
+      )
       .optional(),
   })
   .strict();
+/** The workspace_tool input field a pool worker before 1.0.0 does not know (ADR-0159). */
+export const POOL_WRITE_GUARD_FIELD = 'writeGuard';
+/** The recovery field of a compact rebuild a pool worker before 1.0.0 does not know (ADR-0159). */
+export const POOL_COMPACT_MANIFEST_FIELD = 'manifest';
 /** The workspace_tool input field a pool worker before 0.8.0 does not know (ADR-0151). */
 export const POOL_READ_REVISION_FIELD = 'readRevision';
 /** The workspace_tool input field a pool worker before 0.5.0 does not know (ADR-0136). */
@@ -423,7 +481,14 @@ export const PoolWorkspaceToolResult = z.discriminatedUnion('status', [
       next: z.string().regex(CHILDREN_CURSOR_PATTERN).nullable(),
     })
     .strict(),
-  z.object({ status: z.literal('written'), path: RelPath }).strict(),
+  z
+    .object({
+      status: z.literal('written'),
+      path: RelPath,
+      /** ADR-0159 (a guarded write only): whether the write created the file. */
+      created: z.boolean().optional(),
+    })
+    .strict(),
   /** ADR-0147: the edited file's whole content and its digest (the platform records both). */
   z
     .object({

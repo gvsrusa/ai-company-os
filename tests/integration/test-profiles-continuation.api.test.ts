@@ -32,6 +32,7 @@ import {
   type TestWorker,
 } from '../support/runtime.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
+import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 
 /**
  * ADR-0074: repository test profiles at pre-publication, and rework that continues from the
@@ -441,6 +442,8 @@ describe.skipIf(!dockerUp)('pre-publication runs the repository test profile (AD
             call('workspace_write', {
               path: 'calc.py',
               content: 'def add(a, b):\n    return a + b\n',
+              // ADR-0159: a whole-file replacement names the revision it replaces.
+              revision: fileRevision('def add(a, b):\n    return a - b\n'),
             }),
           ],
         };
@@ -658,7 +661,11 @@ describe.skipIf(!dockerUp)('rework continues from the reviewed pull request (ADR
           seen = messages.at(-1)!.content;
           return {
             toolCalls: [
-              call('workspace_write', { path: 'feature.mjs', content: 'export const v = 2;\n' }),
+              call('workspace_write', {
+                path: 'feature.mjs',
+                content: 'export const v = 2;\n',
+                revision: fileRevision('export const v = 1;\n'),
+              }),
             ],
           };
         }

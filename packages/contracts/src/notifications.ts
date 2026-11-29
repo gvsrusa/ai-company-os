@@ -45,6 +45,12 @@ export const PushKind = z.enum([
    * The text names the company only; the click opens the run's outcome panel.
    */
   'run_outcome_unknown',
+  /**
+   * ADR-0163: a GitHub Issues sync conflict newly recorded (ADR-0158), for owners and admins who
+   * may resolve it; its own opt-in, off unless a person turns it on. Once per stored conflict; the
+   * text names the company only and the click opens that conflict's side-by-side form.
+   */
+  'tracker_conflict',
 ]);
 
 const B64URL = /^[A-Za-z0-9_-]+={0,2}$/;
@@ -104,7 +110,7 @@ export const PushSubscriptionCreate = z
     kinds: z
       .array(PushKind)
       .min(1)
-      .max(12)
+      .max(13)
       .refine((k) => new Set(k).size === k.length, 'kinds must not repeat'),
     /** ADR-0141: optional name for this browser; omitted keeps an existing name. */
     label: PushDeviceLabel.nullable().optional(),
@@ -344,9 +350,11 @@ export function queueLinkPath(tenantId: string, link: QueueLink, recordId: strin
       ? `migration-${recordId}`
       : anchor === 'tracker_conflict'
         ? `conflict-${recordId}`
-        : anchor
-          ? (ANCHOR_ID[anchor] ?? anchor)
-          : null;
+        : anchor === 'review_question'
+          ? `review-question-${recordId}`
+          : anchor
+            ? (ANCHOR_ID[anchor] ?? anchor)
+            : null;
   // ADR-0095: an objective link opens one exact plan draft (pushed as `plan_ready`, ADR-0101).
   const query = tab ? `?tab=${tab}` : link.draftId ? `?draft=${link.draftId}` : '';
   return `${path}${query}${at ? `#${at}` : ''}`;

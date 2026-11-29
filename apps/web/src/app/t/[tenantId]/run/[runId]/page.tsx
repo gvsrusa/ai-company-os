@@ -9,6 +9,7 @@ import {
   RunEventList,
   RunEvidence,
   RunFilesWritten,
+  RunLeaseAttempts,
   type RunEventPlace,
   RunAbandonmentReview,
   RunContinuation,
@@ -37,6 +38,9 @@ import { RunOutcomeCheckNote } from '@/components/run-outcome-check';
 import { RunAbandonPanel } from '@/components/run-abandon';
 import { RunBriefSection } from '@/components/run-brief';
 import { FilesWrittenSection } from '@/components/run-files';
+import { LeaseAttemptsSection } from '@/components/run-lease-attempts';
+import { RunFileStartSection } from '@/components/run-file-start';
+import { KnowledgeReceivedSection, receiptCursor } from '@/components/knowledge-receipts';
 import { cancelRunAction } from '@/app/runtime-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
@@ -210,10 +214,12 @@ const REFUSAL_TEXT: Record<string, string> = {
   stale_cursor: 'a read continuation that no longer applies',
   invalid_input: 'invalid input',
   // ADR-0147: targeted edits.
-  stale_revision: 'the file changed since the revision the edit names',
+  stale_revision: 'the file changed since the revision the call names',
   split_character: 'an offset inside a character',
   text_mismatch: 'the text to replace is not in the file',
   ambiguous_text: 'the text to replace occurs more than once',
+  // ADR-0159: guarded whole-file writes (a stale revision reads as for an edit).
+  file_exists: 'the file to create already exists',
 };
 
 const ids = (list: string[]) =>
@@ -239,7 +245,8 @@ export default async function RunInspector({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { tenantId, runId } = await params;
-  const after = afterOf((await searchParams).after);
+  const sp = await searchParams;
+  const after = afterOf(sp.after);
   const t = { tenantId };
   const run$ = `/v1/agent-runs/${encodeURIComponent(runId)}`;
   const [tenant, run, ev, evidence, feedback, people] = await Promise.all([
@@ -259,6 +266,10 @@ export default async function RunInspector({
     `${run$}/files${evidence.lastSeq === null ? '' : `?upTo=${evidence.lastSeq}`}`,
     t,
   );
+  // ADR-0162: a private-worker run's lease timeline (only steps whose leases need explaining).
+  const leasesRes = run.workerPoolId
+    ? await api(RunLeaseAttempts, `${run$}/lease-attempts`, t)
+    : null;
   // ADR-0074: the pull request this run continued from (404: it started from the default branch).
   const contRes = feedback.given
     ? await api(RunContinuation, `/v1/agent-runs/${encodeURIComponent(runId)}/continuation`, t)
@@ -746,6 +757,9 @@ export default async function RunInspector({
           </div>
         </Section>
 
+        {/* ADR-0161: the files this run inherited from another attempt, if it started from them. */}
+        <RunFileStartSection tenantId={tenantId} runId={runId} />
+
         {filesRes.ok ? (
           (filesRes.data.files.length > 0 ||
             run.authzCtx.tools.some((x) => x === 'workspace_write' || x === 'workspace_edit')) && (
@@ -761,6 +775,26 @@ export default async function RunInspector({
             The files this run wrote could not be loaded.
           </p>
         )}
+
+        {/* ADR-0160: the knowledge versions this run's searches returned. */}
+        <KnowledgeReceivedSection
+          tenantId={tenantId}
+          runId={runId}
+          cursor={receiptCursor(sp.kr)}
+          granted={run.authzCtx.tools.includes('knowledge_search')}
+          eventLink={eventLink}
+        />
+
+        {leasesRes &&
+          (leasesRes.ok ? (
+            leasesRes.data.jobs.length > 0 && (
+              <LeaseAttemptsSection leases={leasesRes.data} eventLink={eventLink} />
+            )
+          ) : (
+            <p className="m-0 text-muted-foreground md:col-span-2">
+              The private worker lease history could not be loaded.
+            </p>
+          ))}
 
         {testReports.length > 0 && (
           <Section id="tests-h" title="Tests before publishing" className="md:col-span-2">

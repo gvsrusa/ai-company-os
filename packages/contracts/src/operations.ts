@@ -320,6 +320,14 @@ export const WorkQueueKind = z.enum([
    * conflict's side-by-side versions on the task's evidence tab.
    */
   'tracker_conflict',
+  /**
+   * ADR-0163: a reviewer's question about one cited record of a task in review, for the teammate
+   * it was asked of while they are an active owner, admin or member. One item per open question
+   * (its id is the item's identity). Answering, the reviewer withdrawing it, or the review ending
+   * or changing hands removes it. Answering conveys no approval authority. Link anchor
+   * `review_question`: the question and its answer form on the task page.
+   */
+  'review_question',
 ]);
 /** Who may act on an item: the caller in person, or anyone holding at least this role. */
 export const WorkQueueActor = z.discriminatedUnion('type', [
@@ -369,6 +377,8 @@ export const WorkQueueLink = z
         'question',
         /** ADR-0158: one tracker conflict's versions and resolution on the task's evidence tab. */
         'tracker_conflict',
+        /** ADR-0163: one review question and its answer form on the task page. */
+        'review_question',
       ])
       .nullable(),
     /** ADR-0095: the plan draft to open on an `objective` (anchor `plan`). */
@@ -395,6 +405,8 @@ export const WorkQueueItem = z
           'agent_run',
           /** ADR-0158: a stored GitHub Issues sync conflict (its title is the task's). */
           'tracker_conflict',
+          /** ADR-0163: a reviewer's question to a teammate (its title is the task's). */
+          'review_question',
         ]),
         id: Uuid,
         title: z.string(),

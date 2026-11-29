@@ -2,7 +2,7 @@
 
 import { useActionState, useEffect, useState } from 'react';
 import { useFormStatus } from 'react-dom';
-import type { RunPreview } from '@aicos/contracts';
+import type { RunFileStart, RunPreview } from '@aicos/contracts';
 import type { z } from 'zod';
 import type { FormState } from '@/server/forms';
 import { Button } from '@/components/ui/button';
@@ -13,6 +13,13 @@ import { ago } from '@/components/time';
 import { previewRunAction, startRunAction } from '@/app/runtime-actions';
 
 type Preview = z.infer<typeof RunPreview>;
+type FileSource = z.infer<typeof RunFileStart>['source'];
+/** ADR-0161: the attempt whose final files the run starts from, as shown to the person. */
+export interface StartFrom {
+  runId: string;
+  href: string;
+  source: FileSource;
+}
 type Check =
   { state: 'loading' } | { state: 'done'; preview: Preview } | { state: 'failed'; error: string };
 
@@ -30,6 +37,7 @@ export function StartRunForm({
   agents,
   idempotencyKey,
   expectedRepositoryId,
+  startFrom,
 }: {
   tenantId: string;
   taskId: string;
@@ -37,8 +45,11 @@ export function StartRunForm({
   idempotencyKey: string;
   /** ADR-0114: the repository the task was checked with (null: none); the start refuses another. */
   expectedRepositoryId?: string | null;
+  /** ADR-0161: start from this attempt's files (pinned: its terminal event and manifest). */
+  startFrom?: StartFrom;
 }) {
   const close = useCloseOverlay();
+  const fromRunId = startFrom?.runId;
   const [state, formAction] = useActionState(
     startRunAction.bind(null, tenantId, taskId),
     {} as FormState,
@@ -52,7 +63,7 @@ export function StartRunForm({
     if (!agentId) return;
     let live = true;
     const done = (c: Check) => live && setResult({ agentId, check: c });
-    previewRunAction(tenantId, taskId, agentId).then(
+    previewRunAction(tenantId, taskId, agentId, fromRunId).then(
       (r) =>
         done(r.ok ? { state: 'done', preview: r.preview } : { state: 'failed', error: r.error }),
       () => done({ state: 'failed', error: 'The check could not be made.' }),
@@ -60,7 +71,7 @@ export function StartRunForm({
     return () => {
       live = false;
     };
-  }, [tenantId, taskId, agentId]);
+  }, [tenantId, taskId, agentId, fromRunId]);
   const blocking = check.state === 'done' ? check.preview.reasons.filter((r) => r.blocking) : [];
   const notes = check.state === 'done' ? check.preview.reasons.filter((r) => !r.blocking) : [];
   const err = state.fieldErrors?.agentId;
@@ -70,6 +81,14 @@ export function StartRunForm({
       <input type="hidden" name="idempotencyKey" value={state.nextKey ?? idempotencyKey} />
       {expectedRepositoryId !== undefined && (
         <input type="hidden" name="expectedRepositoryId" value={expectedRepositoryId ?? ''} />
+      )}
+      {startFrom?.source.terminal && startFrom.source.manifestDigest && (
+        <>
+          <input type="hidden" name="startFromRunId" value={startFrom.runId} />
+          <input type="hidden" name="startFromSeq" value={startFrom.source.terminal.seq} />
+          <input type="hidden" name="startFromDigest" value={startFrom.source.manifestDigest} />
+          <SourceSummary from={startFrom} />
+        </>
       )}
       <div className="field">
         <label htmlFor="run-agentId">AI employee</label>
@@ -149,6 +168,7 @@ export function StartRunForm({
       <Actions
         close={close}
         disabled={check.state === 'loading' || blocking.length > 0 || !agentId}
+        label={startFrom ? 'Start from these files' : 'Start run'}
       />
     </form>
   );
@@ -238,7 +258,15 @@ function Summary({ preview: p }: { preview: Preview }) {
 }
 
 /** Cancel and Start, pinned to the dialog's end like the other forms' actions. */
-function Actions({ close, disabled }: { close: (() => void) | null; disabled: boolean }) {
+function Actions({
+  close,
+  disabled,
+  label,
+}: {
+  close: (() => void) | null;
+  disabled: boolean;
+  label: string;
+}) {
   const { pending } = useFormStatus();
   const off = disabled || pending;
   return (
@@ -249,8 +277,96 @@ function Actions({ close, disabled }: { close: (() => void) | null; disabled: bo
         </Button>
       )}
       <Button type="submit" size="lg" disabled={off} aria-disabled={off}>
-        {pending ? 'Starting…' : 'Start run'}
+        {pending ? 'Starting…' : label}
       </Button>
     </div>
   );
 }
+
+const TERMINAL_TEXT: Record<string, string> = {
+  BUDGET_EXHAUSTED: 'stopped at its budget',
+  RUN_FAILED: 'failed',
+  RUN_CANCELLED: 'was cancelled',
+  RUN_COMPLETED: 'finished',
+};
+const kb = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`);
+/** Paths listed before the rest are summarized (all of them are inherited). */
+const PATHS_SHOWN = 12;
+
+/**
+ * ADR-0161: what the fresh run inherits: the attempt, its recorded base commit, its final
+ * changed paths and its last test result. The run starts at that commit with these files.
+ */
+function SourceSummary({ from }: { from: StartFrom }) {
+  const s = from.source;
+  const t = s.lastTest;
+  const shown = s.files.slice(0, PATHS_SHOWN);
+  return (
+    <dl className="kv" aria-label="Files this run starts from">
+      <dt>From attempt</dt>
+      <dd>
+        <a href={from.href}>
+          Run <code>{from.runId.slice(0, 8)}</code>
+        </a>{' '}
+        <span className="text-muted-foreground">
+          {TERMINAL_TEXT[s.terminal?.type ?? ''] ?? 'ended'} without a pull request
+        </span>
+      </dd>
+      <dt>Base commit</dt>
+      <dd>
+        <code>{s.baseSha?.slice(0, 12)}</code>
+        <span className="block text-muted-foreground">
+          The run starts here, not at the branch’s current head.
+        </span>
+      </dd>
+      <dt>Changed files</dt>
+      <dd>
+        <span className="text-muted-foreground">
+          {s.files.length} {s.files.length === 1 ? 'file' : 'files'}, {kb(s.totalBytes)}
+        </span>
+        <ul className="m-0 list-none p-0">
+          {shown.map((f) => (
+            <li key={f.path} className="break-all">
+              <code>{f.path}</code>
+              {f.writes > 1 && <span className="text-muted-foreground"> ({f.writes} writes)</span>}
+            </li>
+          ))}
+        </ul>
+        {s.files.length > shown.length && (
+          <span className="block text-muted-foreground">
+            and {s.files.length - shown.length} more
+          </span>
+        )}
+      </dd>
+      <dt>Last test</dt>
+      <dd>
+        {t ? (
+          <>
+            {t.outcome ? outcomeText(t.outcome) : 'No result'}
+            <span className="block text-muted-foreground">
+              {t.source === 'pre_publish' ? 'Final test before publishing' : 'Run by the agent'}
+              {t.afterLastWrite ? ', after the last change' : ', before later changes'}. The new run
+              tests again.
+            </span>
+          </>
+        ) : (
+          <span className="text-muted-foreground">
+            None recorded. The new run tests before publishing.
+          </span>
+        )}
+      </dd>
+    </dl>
+  );
+}
+
+const outcomeText = (outcome: string) =>
+  ({
+    passed: 'Passed',
+    failed: 'Tests failing',
+    no_tests: 'No tests ran',
+    all_skipped: 'All tests skipped',
+    unreadable_report: 'Report unreadable',
+    missing_dependencies: 'Dependencies missing from the sandbox image',
+    timed_out: 'Timed out',
+    unsupported_runner: 'Runner not available',
+  })[outcome] ?? outcome.replace(/_/g, ' ');

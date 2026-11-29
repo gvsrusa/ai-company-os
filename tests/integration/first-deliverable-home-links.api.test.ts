@@ -182,7 +182,8 @@ describe('Home links to the next setup action (ADR-0144)', () => {
     });
     expect(link).toMatchObject({
       kind: 'act',
-      href: `${base()}/a/${app}?tab=repositories#repos-h`,
+      // ADR-0163: the exact repository row.
+      href: `${base()}/a/${app}?tab=repositories&repo=${repo}#repo-${repo}`,
       label: 'Verify the repository',
     });
     // Following it reads the application page's records only.

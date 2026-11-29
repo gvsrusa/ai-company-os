@@ -24,11 +24,13 @@ import {
 } from './pool-contract.js';
 import { publicationBranch, publishVerified, runBranch, workspaceRevision } from './publication.js';
 import { baselineFailure, baselinePayload, runBaselinePin } from './baseline-pin.js';
+import { inheritedDigests, inheritedWrites } from './file-start.js';
 import { countFiles, readText, workspaceDir, writeText, WorkspacePathError } from './workspace.js';
 import { isBoundedRead, readRequest, readWindow, windowEvent } from './read-window.js';
 import { searchEvent, searchRequest, searchWorkspace } from './workspace-search.js';
 import { childrenEvent, childrenPage, childrenRequest } from './workspace-children.js';
 import { editFile, editRequest, fileRevision } from './workspace-edit.js';
+import { checkGuardedWrite, writeGuardRequest } from './workspace-write-guard.js';
 import {
   beginWrite,
   cacheTarball,
@@ -360,11 +362,15 @@ async function recordedWriteDigests(
     FROM run_events e
     WHERE e.run_id = ${env.runId} AND e.type = 'TOOL_SUCCEEDED' AND e.payload->>'tool' IN ('workspace_write', 'workspace_edit')
     ORDER BY e.seq`.execute(trx);
-  return rows.rows.map((r) => {
-    if (typeof r.path !== 'string' || typeof r.sha256 !== 'string')
-      throw recordInvalid('a recorded write has no path or content digest');
-    return { path: r.path, sha256: r.sha256 };
-  });
+  // ADR-0161: a run started from another attempt's files applies them first, in pinned order.
+  return [
+    ...(await inheritedDigests(trx, env.runId)),
+    ...rows.rows.map((r) => {
+      if (typeof r.path !== 'string' || typeof r.sha256 !== 'string')
+        throw recordInvalid('a recorded write has no path or content digest');
+      return { path: r.path, sha256: r.sha256 };
+    }),
+  ];
 }
 
 /**
@@ -446,18 +452,22 @@ export async function recordedWrites(
     LEFT JOIN artifacts a ON a.id = (e.payload->>'artifactId')::uuid AND a.run_id = e.run_id
     WHERE e.run_id = ${env.runId} AND e.type = 'TOOL_SUCCEEDED' AND e.payload->>'tool' IN ('workspace_write', 'workspace_edit')
     ORDER BY e.seq`.execute(trx);
-  return rows.rows.map((r) => {
-    if (typeof r.path !== 'string' || typeof r.sha256 !== 'string')
-      throw recordInvalid(`the write recorded at #${r.seq} has no path or content digest`);
-    if (!r.bytes)
-      throw recordInvalid(`the content of the write to ${r.path.slice(0, 120)} is missing`);
-    const content = Buffer.from(r.bytes).toString('utf8');
-    if (sha(r.bytes) !== r.sha256 || r.stored !== r.sha256 || contentSha(content) !== r.sha256)
-      throw recordInvalid(
-        `the stored content of the write to ${r.path.slice(0, 120)} does not match its digest`,
-      );
-    return { path: r.path, content };
-  });
+  // ADR-0161: inherited files (verified the same way) come first, in pinned order.
+  return [
+    ...(await inheritedWrites(trx, env.runId)),
+    ...rows.rows.map((r) => {
+      if (typeof r.path !== 'string' || typeof r.sha256 !== 'string')
+        throw recordInvalid(`the write recorded at #${r.seq} has no path or content digest`);
+      if (!r.bytes)
+        throw recordInvalid(`the content of the write to ${r.path.slice(0, 120)} is missing`);
+      const content = Buffer.from(r.bytes).toString('utf8');
+      if (sha(r.bytes) !== r.sha256 || r.stored !== r.sha256 || contentSha(content) !== r.sha256)
+        throw recordInvalid(
+          `the stored content of the write to ${r.path.slice(0, 120)} does not match its digest`,
+        );
+      return { path: r.path, content };
+    }),
+  ];
 }
 
 export class ToolInputError extends Error {}
@@ -473,8 +483,9 @@ export async function workspaceTool(
   /**
    * ADR-0147: the run offers workspace_edit; reads of a whole file then give its revision.
    * ADR-0151 (`pageRevision`): a bounded read may ask for the file's revision too.
+   * ADR-0159 (`writeGuard`): a whole-file write must name its precondition.
    */
-  opts: { revision?: boolean; pageRevision?: boolean } = {},
+  opts: { revision?: boolean; pageRevision?: boolean; writeGuard?: boolean } = {},
 ): Promise<{ data: unknown; event: Record<string, unknown> }> {
   const prepared = await trx
     .selectFrom('run_events')
@@ -571,6 +582,10 @@ export async function workspaceTool(
         };
       }
       case 'workspace_write': {
+        // ADR-0159: on a guarded run the precondition is checked against the committed working
+        // copy (ensured above) before the write is marked pending; a refusal changes nothing.
+        const guard = opts.writeGuard ? writeGuardRequest(args) : null;
+        const checked = guard ? await checkGuardedWrite(dir, args.path, args.content, guard) : null;
         // ADR-0127: marked pending before disk changes; current only once this run commits it.
         await beginWrite(dir, args.path, args.content);
         const rel = await writeText(dir, args.path, args.content);
@@ -583,8 +598,20 @@ export async function workspaceTool(
           String(args.content),
         );
         return {
-          data: { written: rel, sha256: art.sha256 },
-          event: { path: rel, artifactId: art.id, sha256: art.sha256 },
+          data: checked
+            ? { written: rel, sha256: art.sha256, revision: art.sha256, created: checked.created }
+            : { written: rel, sha256: art.sha256 },
+          event: {
+            path: rel,
+            artifactId: art.id,
+            sha256: art.sha256,
+            ...(guard
+              ? {
+                  precondition: 'ifAbsent' in guard ? 'absent' : 'revision',
+                  ...('revision' in guard ? { replaced: guard.revision } : {}),
+                }
+              : {}),
+          },
         };
       }
       case 'run_tests': {

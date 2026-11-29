@@ -425,6 +425,32 @@ export interface TaskTransitionsTable {
   created_at: CreatedAt;
 }
 
+/**
+ * ADR-0163 (migration 0146): a task's named reviewer asks one teammate about one cited record (a
+ * run of the task, or evidence of the task, its runs or pull requests), bound to the review the
+ * task is in. Final once it leaves `open`; `ended` only by the database when the review ends or
+ * changes hands. Never deleted.
+ */
+export interface TaskReviewQuestionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  review_transition_id: string;
+  reviewer_user_id: string;
+  assignee_user_id: string;
+  run_id: string | null;
+  evidence_id: string | null;
+  question: string;
+  status: ColumnType<'open' | 'answered' | 'withdrawn' | 'ended', never, 'answered' | 'withdrawn'>;
+  answer: ColumnType<string | null, never, string | null>;
+  answered_at: ColumnType<Date | null, never, never>;
+  end_reason: ColumnType<'withdrawn' | 'review_ended' | 'reviewer_changed' | null, never, never>;
+  ended_at: ColumnType<Date | null, never, never>;
+  ended_by: ColumnType<string | null, never, never>;
+  created_at: CreatedAt;
+}
+
 /** Evidence a rework transition cites (0044): a snapshot of the immutable evidence row. */
 export interface TaskTransitionEvidenceTable {
   tenant_id: string;
@@ -811,6 +837,40 @@ export type PoolJobKind =
   /** 0129 (ADR-0143): one tool-free planning call of a plan draft. */
   | 'plan_step';
 export type PoolJobStatus = 'queued' | 'leased' | 'completed' | 'failed' | 'expired' | 'cancelled';
+
+/** 0145 (ADR-0162): one lease of a pool job, recorded by a trigger on pool_jobs (read-only). */
+export interface PoolJobAttemptsTable {
+  tenant_id: ColumnType<string, never, never>;
+  company_id: ColumnType<string, never, never>;
+  pool_id: ColumnType<string, never, never>;
+  job_id: ColumnType<string, never, never>;
+  run_id: ColumnType<string | null, never, never>;
+  attempt: ColumnType<number, never, never>;
+  lease_id: ColumnType<string, never, never>;
+  leased_at: ColumnType<Date, never, never>;
+  /** The platform's last granted deadline of this lease. */
+  granted_until: ColumnType<Date, never, never>;
+  renewals: ColumnType<number, never, never>;
+  last_renewed_at: ColumnType<Date | null, never, never>;
+  ended_at: ColumnType<Date | null, never, never>;
+  ended_as: ColumnType<'completed' | 'failed' | 'cancelled' | 'lease_ran_out' | null, never, never>;
+}
+
+/** 0145 (ADR-0162): a worker's report that it stopped one attempt (append-only, worker-attributed). */
+export interface PoolJobStopReportsTable {
+  tenant_id: ColumnType<string, never, never>;
+  company_id: ColumnType<string, never, never>;
+  pool_id: ColumnType<string, never, never>;
+  job_id: ColumnType<string, never, never>;
+  attempt: ColumnType<number, never, never>;
+  lease_id: ColumnType<string, never, never>;
+  reason: ColumnType<'lease_expired' | 'renewal_refused', never, never>;
+  confirmed_until: ColumnType<Date | null, never, never>;
+  mutations: ColumnType<unknown, never, never>;
+  worker_version: ColumnType<string | null, never, never>;
+  lease_held_at_receipt: ColumnType<boolean, never, never>;
+  received_at: ColumnType<Date, never, never>;
+}
 
 /**
  * One unit of private-pool work (RUN-012, ADR-0046): inserted by the run-bound worker, leased and
@@ -1527,6 +1587,23 @@ export interface KnowledgeEvidenceTable {
   created_at: CreatedAt;
 }
 
+/** ADR-0160: one item version a knowledge_search call returned to a run (references only). */
+export interface KnowledgeReceiptsTable {
+  tenant_id: string;
+  company_id: string;
+  run_id: string;
+  /** The call's TOOL_SUCCEEDED event. */
+  event_seq: number;
+  /** 1-based position in the call's result. */
+  position: number;
+  knowledge_item_id: string;
+  /** Freshness at retrieval. */
+  item_status: 'current' | 'stale';
+  age_days: number;
+  expired: boolean;
+  received_at: CreatedAt;
+}
+
 export type KnowledgeIngestSubjectType = 'task' | 'interface_version' | 'pull_request';
 
 /** Automatic ingestion that failed; the triggering operation still succeeded (KNW-005). */
@@ -1658,6 +1735,8 @@ export interface DB {
   execution_policies: ExecutionPoliciesTable;
   tasks: TasksTable;
   task_transitions: TaskTransitionsTable;
+  /** ADR-0163, migration 0146: a reviewer's question to a teammate about one cited record. */
+  task_review_questions: TaskReviewQuestionsTable;
   task_acceptance_receipts: TaskAcceptanceReceiptsTable;
   task_acceptance_criterion_assessments: TaskAcceptanceCriterionAssessmentsTable;
   task_acceptance_criterion_evidence: TaskAcceptanceCriterionEvidenceTable;
@@ -1696,6 +1775,7 @@ export interface DB {
   requirement_links: RequirementLinksTable;
   knowledge_items: KnowledgeItemsTable;
   knowledge_evidence: KnowledgeEvidenceTable;
+  knowledge_receipts: KnowledgeReceiptsTable;
   knowledge_ingest_failures: KnowledgeIngestFailuresTable;
   asset_relations: AssetRelationsTable;
   approval_policies: ApprovalPoliciesTable;
@@ -1706,6 +1786,8 @@ export interface DB {
   model_quality_stats: ModelQualityStatsTable;
   worker_pools: WorkerPoolsTable;
   pool_jobs: PoolJobsTable;
+  pool_job_attempts: PoolJobAttemptsTable;
+  pool_job_stop_reports: PoolJobStopReportsTable;
   worker_pool_versions: WorkerPoolVersionsTable;
   event_subscriptions: EventSubscriptionsTable;
   tenant_secrets: TenantSecretsTable;
@@ -1743,6 +1825,8 @@ export interface DB {
   repository_test_profiles: RepositoryTestProfilesTable;
   repository_baseline_checks: RepositoryBaselineChecksTable;
   rework_continuations: ReworkContinuationsTable;
+  run_file_starts: RunFileStartsTable;
+  run_file_start_files: RunFileStartFilesTable;
   contract_evidence_exceptions: ContractEvidenceExceptionsTable;
   deployment_verification_links: DeploymentVerificationLinksTable;
   deployment_verifications: DeploymentVerificationsTable;
@@ -2460,7 +2544,9 @@ export type PushKind =
   /** ADR-0125, migration 0112: a provider question waiting for the person who must answer it. */
   | 'capability_question'
   /** ADR-0134, migration 0121: a live run whose outcome stayed unknown, for owners. */
-  | 'run_outcome_unknown';
+  | 'run_outcome_unknown'
+  /** ADR-0163, migration 0146: a newly recorded tracker conflict, for owners and admins. */
+  | 'tracker_conflict';
 
 /** One push per (subscription, queue-item episode), planned by the relay (ADR-0058). */
 export interface PushDeliveriesTable {
@@ -2478,7 +2564,8 @@ export interface PushDeliveriesTable {
     | 'deployment'
     | 'consumer_migration'
     | 'plan_draft'
-    | 'agent_run';
+    | 'agent_run'
+    | 'tracker_conflict';
   record_id: string;
   episode: string;
   event_id: string;
@@ -3014,4 +3101,36 @@ export interface ChangeReviewsTable {
   source_type: string;
   source_id: string;
   reviewed_at: CreatedAt;
+}
+
+/** 0144 (ADR-0161): a run started from the files of an unpublished terminal attempt. */
+export interface RunFileStartsTable {
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  run_id: string;
+  source_run_id: string;
+  source_terminal_seq: number;
+  source_terminal_type: string;
+  repository_id: string;
+  base_sha: string;
+  manifest_digest: string;
+  file_count: number;
+  total_bytes: number;
+  created_by: string;
+  created_at: CreatedAt;
+}
+
+/** 0144 (ADR-0161): one inherited file of such a run, in the source's first-write order. */
+export interface RunFileStartFilesTable {
+  tenant_id: string;
+  company_id: string;
+  run_id: string;
+  ordinal: number;
+  path: string;
+  sha256: string;
+  size_bytes: number;
+  source_seq: number;
+  source_artifact_id: string;
+  artifact_id: string;
 }

@@ -10,13 +10,16 @@ import {
   ApplicationPage,
   Project,
   ReviewerAssignment,
+  ReviewQuestionList,
   RunBrief,
+  RunFileStart,
   TaskDetail,
   TaskEvidence,
   TrackerConflictList,
   TrackerLink,
 } from '@aicos/contracts';
 import { TrackerSection } from '@/components/tracker';
+import { ReviewQuestionHistory, ReviewQuestions } from '@/components/review-questions';
 import { PullRequestImpact } from '@/components/pr-impact';
 import { ChecksSummary, ciEvidenceCoverage } from '@/components/ci-checks';
 import { CircleX, Pencil, Play, TriangleAlert } from 'lucide-react';
@@ -169,6 +172,10 @@ export default async function TaskRecord({
   ).items.filter((a) => a.status === 'active');
   const evidence = must(
     await api(TaskEvidence, `/v1/tasks/${encodeURIComponent(taskId)}/evidence`, t),
+  );
+  // ADR-0163: questions the reviewer asked teammates about this task's evidence.
+  const questions = must(
+    await api(ReviewQuestionList, `/v1/tasks/${encodeURIComponent(taskId)}/review-questions`, t),
   );
   const write = canCreateProjects(tenant.role);
   // Issue tracker link (404 = not linked) and its conflicts; GitHub repositories of the
@@ -576,6 +583,39 @@ export default async function TaskRecord({
       />
     </FormOverlay>
   );
+  // ADR-0161: the latest attempt ended without a pull request: a fresh run may start from its
+  // final files (offered only when the records show it is eligible; the start re-checks).
+  const fileSourceRes =
+    write && d.task.state === 'ready' && !live && agents.length > 0 && lastRun?.endedAt
+      ? await api(RunFileStart, `/v1/agent-runs/${encodeURIComponent(lastRun.id)}/file-start`, t)
+      : null;
+  const fileSource =
+    fileSourceRes?.ok && fileSourceRes.data.source.eligible ? fileSourceRes.data : null;
+  const startFromFiles = fileSource && (
+    <FormOverlay
+      openOnHash="start-from-files"
+      trigger="Start from these files"
+      variant="outline"
+      title="Start from these files"
+      description="A fresh run of this task starts at the attempt’s base commit with its final files applied. It gets its own tests, costs and review."
+    >
+      <StartRunForm
+        tenantId={tenantId}
+        taskId={taskId}
+        idempotencyKey={randomUUID()}
+        expectedRepositoryId={d.task.repositoryId}
+        startFrom={{
+          runId: fileSource.runId,
+          href: `/t/${tenantId}/run/${fileSource.runId}`,
+          source: fileSource.source,
+        }}
+        agents={[
+          ...agents.filter((a) => a.id === lastRun?.agentId),
+          ...agents.filter((a) => a.id !== lastRun?.agentId),
+        ].map((a) => ({ id: a.id, label: `${a.name} (${a.roleTitle})` }))}
+      />
+    </FormOverlay>
+  );
   return (
     <>
       <RailPlace companyId={d.task.companyId} label={project.name} />
@@ -827,6 +867,14 @@ export default async function TaskRecord({
                 </>
               )}
             </p>
+            {fileSource && (
+              <p className="mt-1 mb-0 text-muted-foreground">
+                The <Link href={`/t/${tenantId}/run/${fileSource.runId}`}>last attempt</Link> ended
+                with {fileSource.source.files.length} changed{' '}
+                {fileSource.source.files.length === 1 ? 'file' : 'files'} and no pull request. Start
+                from these files to keep them, or start a clean run.
+              </p>
+            )}
             {d.task.state === 'in_review' && !mayReview && (
               <p className="mt-1 mb-0 text-muted-foreground">{whoReviews}</p>
             )}
@@ -869,7 +917,10 @@ export default async function TaskRecord({
                   Open the run
                 </Link>
               ) : agents.length > 0 ? (
-                startRun
+                <>
+                  {startRun}
+                  {startFromFiles}
+                </>
               ) : (
                 <Link
                   href={`/t/${tenantId}/c/${company.id}/agents`}
@@ -926,6 +977,15 @@ export default async function TaskRecord({
           </div>
         </section>
       )}
+
+      <ReviewQuestions
+        tenantId={tenantId}
+        taskId={taskId}
+        list={questions}
+        people={people}
+        runs={d.runs}
+        evidence={evidence.evidence}
+      />
 
       <TabNav
         label="Task sections"
@@ -1392,25 +1452,35 @@ export default async function TaskRecord({
       )}
 
       {tab === 'history' && (
-        <Section id="history-h" title="History">
-          <div className="px-4 py-3">
-            {d.transitions.length === 0 ? (
-              <p className="m-0 text-muted-foreground">
-                Created {when(d.task.createdAt)}. No changes yet.
-              </p>
-            ) : (
-              <ol className="m-0 list-decimal pl-5">
-                {d.transitions.map((x) => (
-                  <li key={x.id}>
-                    <span className="tabular-nums">{when(x.createdAt)}</span>:{' '}
-                    {label(x.fromState.replace('_', ' '))} to {x.toState.replace('_', ' ')} by{' '}
-                    {x.actorType === 'agent' ? 'an agent run' : 'a person'}, “{x.reason}”
-                  </li>
-                ))}
-              </ol>
-            )}
-          </div>
-        </Section>
+        <div className="grid gap-5">
+          <Section id="history-h" title="History">
+            <div className="px-4 py-3">
+              {d.transitions.length === 0 ? (
+                <p className="m-0 text-muted-foreground">
+                  Created {when(d.task.createdAt)}. No changes yet.
+                </p>
+              ) : (
+                <ol className="m-0 list-decimal pl-5">
+                  {d.transitions.map((x) => (
+                    <li key={x.id}>
+                      <span className="tabular-nums">{when(x.createdAt)}</span>:{' '}
+                      {label(x.fromState.replace('_', ' '))} to {x.toState.replace('_', ' ')} by{' '}
+                      {x.actorType === 'agent' ? 'an agent run' : 'a person'}, “{x.reason}”
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          </Section>
+          <ReviewQuestionHistory
+            tenantId={tenantId}
+            taskId={taskId}
+            list={questions}
+            people={people}
+            runs={d.runs}
+            evidence={evidence.evidence}
+          />
+        </div>
       )}
     </>
   );

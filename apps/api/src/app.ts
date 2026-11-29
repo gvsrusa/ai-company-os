@@ -91,11 +91,14 @@ import { BlockerImpactService } from './work/blocker-impact.service.js';
 import { CodingSetupService } from './work/coding-setup.service.js';
 import { FirstDeliverableService } from './work/first-deliverable.service.js';
 import { ReviewerAssignmentService } from './work/reviewer-assignment.service.js';
+import { ReviewQuestionsService } from './work/review-questions.service.js';
+import { ReviewQuestionsController } from './work/review-questions.controller.js';
 import { RequirementsService } from './work/requirements.service.js';
 import { MembersController } from './people/members.controller.js';
 import { KnowledgeController } from './knowledge/knowledge.controller.js';
 import { KnowledgeService } from './knowledge/knowledge.service.js';
 import { KnowledgeIngestService } from './knowledge/knowledge-ingest.service.js';
+import { KnowledgeReceiptsService } from './knowledge/knowledge-receipts.service.js';
 import { AssetGraphService } from './knowledge/asset-graph.service.js';
 import { AssetsController } from './knowledge/assets.controller.js';
 import { ApprovalsController } from './approvals/approvals.controller.js';
@@ -136,6 +139,9 @@ import { SecretStore } from './secrets/secret-store.js';
 import { SearchController } from './search/search.controller.js';
 import { RunEvidenceController } from './runtime/run-evidence.controller.js';
 import { RunEvidenceService } from './runtime/run-evidence.service.js';
+import { RunLeaseAttemptsController } from './runtime/run-lease-attempts.controller.js';
+import { RunLeaseAttemptsService } from './runtime/run-lease-attempts.service.js';
+import { FileStartController, FileStartService } from './runtime/file-start.js';
 import { SearchService } from './search/search.service.js';
 import { NotificationsController } from './notifications/notifications.controller.js';
 import { NotificationsService } from './notifications/notifications.service.js';
@@ -210,6 +216,8 @@ function appModule(deps: AppDeps) {
       CatalogController,
       RuntimeController,
       RunEvidenceController,
+      RunLeaseAttemptsController,
+      FileStartController,
       WorkerPoolsController,
       EngineeringController,
       DesignController,
@@ -220,6 +228,7 @@ function appModule(deps: AppDeps) {
       OperationsController,
       WorkController,
       InsightsController,
+      ReviewQuestionsController,
       MembersController,
       KnowledgeController,
       AssetsController,
@@ -276,13 +285,17 @@ function appModule(deps: AppDeps) {
       CodingSetupService,
       FirstDeliverableService,
       ReviewerAssignmentService,
+      ReviewQuestionsService,
       RequirementsService,
       KnowledgeService,
       KnowledgeIngestService,
+      KnowledgeReceiptsService,
       AssetGraphService,
       CatalogService,
       RuntimeService,
       RunEvidenceService,
+      RunLeaseAttemptsService,
+      FileStartService,
       DesignService,
       DesignSystemService,
       ImplReviewService,

@@ -37,3 +37,6 @@ export * from './first-deliverable.js';
 export * from './task-list.js';
 export * from './runnable-work.js';
 export * from './run-files.js';
+export * from './file-start.js';
+export * from './review-questions.js';
+export * from './pool-attempts.js';

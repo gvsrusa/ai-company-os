@@ -77,22 +77,31 @@ export async function verifyRepositoryAction(
   tenantId: string,
   applicationId: string,
   repositoryId: string,
+  provider: 'github' | 'local_git',
   _p: FormState,
   fd: FormData,
 ): Promise<FormState> {
+  // ADR-0163: a local git repository is verified without a connection (the API refuses one);
+  // a GitHub one names the connection chosen, which the API rechecks (status, company).
   const r = await api(Repository, `/v1/repositories/${encodeURIComponent(repositoryId)}/verify`, {
     method: 'POST',
-    body: { connectionId: text(fd, 'connectionId') },
+    body: provider === 'local_git' ? {} : { connectionId: text(fd, 'connectionId') },
     tenantId,
     canWriteCookies: true,
   });
   if (!r.ok) return fromProblem(r.problem, {});
   revalidatePath(`/t/${tenantId}/a/${applicationId}`);
+  const local = r.data.provider === 'local_git';
   return r.data.verificationStatus === 'verified'
-    ? { done: `Verified on GitHub (default branch ${r.data.defaultBranch}, ${r.data.visibility}).` }
+    ? {
+        done: local
+          ? `Verified the local repository (default branch ${r.data.defaultBranch}).`
+          : `Verified on GitHub (default branch ${r.data.defaultBranch}, ${r.data.visibility}).`,
+      }
     : {
-        error:
-          'GitHub could not find this repository with that connection. It is marked unreachable.',
+        error: local
+          ? 'The local repository could not be read. It is marked unreachable.'
+          : 'GitHub could not find this repository with that connection. It is marked unreachable.',
       };
 }
 

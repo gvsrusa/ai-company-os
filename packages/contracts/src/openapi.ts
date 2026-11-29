@@ -4,6 +4,12 @@ import { createDocument, type ZodOpenApiOperationObject } from 'zod-openapi';
 export type OpenApiDocument = ReturnType<typeof createDocument>;
 import { ListQuery, Problem, Uuid } from './common.js';
 import { RunnableWork, RunnableWorkQuery } from './runnable-work.js';
+import { RunFileStart } from './file-start.js';
+import {
+  RunLeaseAttempts,
+  WorkerPoolJobStopped,
+  WorkerPoolJobStopRecorded,
+} from './pool-attempts.js';
 import {
   FileWriteSearchPage,
   FileWriteSearchQuery,
@@ -20,6 +26,13 @@ import {
   RunOutcomeCheck,
 } from './run-outcome.js';
 import { ReviewerAssignment, ReviewerCandidates } from './review-assignment.js';
+import {
+  ReviewQuestion,
+  ReviewQuestionAnswer,
+  ReviewQuestionCreate,
+  ReviewQuestionList,
+  ReviewQuestionWithdraw,
+} from './review-questions.js';
 import { TaskListQuery } from './task-list.js';
 import {
   ChangeRecord,
@@ -111,6 +124,9 @@ import {
   KnowledgeSearchQuery,
   KnowledgeSearchResult,
   KnowledgeUpdate,
+  KnowledgeReceiptsQuery,
+  KnowledgeVersionReceipts,
+  RunKnowledgeReceived,
 } from './knowledge.js';
 import {
   AssetGraph,
@@ -504,6 +520,8 @@ export const API_ROUTES = [
   ['post', '/v1/worker-pools/jobs/:jobId/renew'],
   ['post', '/v1/worker-pools/jobs/:jobId/result'],
   ['post', '/v1/worker-pools/jobs/:jobId/fail'],
+  // ADR-0162: a worker's report that it stopped one attempt (diagnostic, append-only).
+  ['post', '/v1/worker-pools/jobs/:jobId/stopped'],
   ['post', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/projects/:projectId/tasks'],
   ['get', '/v1/tasks/:taskId'],
@@ -515,9 +533,14 @@ export const API_ROUTES = [
   ['get', '/v1/agent-runs/:runId'],
   ['get', '/v1/agent-runs/:runId/events'],
   ['get', '/v1/agent-runs/:runId/evidence'],
+  // ADR-0162: the run's private-worker lease timeline.
+  ['get', '/v1/agent-runs/:runId/lease-attempts'],
   ['get', '/v1/agent-runs/:runId/files'],
   // ADR-0157: one recorded write compared with the path's previous write.
   ['get', '/v1/agent-runs/:runId/files/compare'],
+  // ADR-0161: whether a fresh run can start from this attempt's files, and what it inherited.
+  ['get', '/v1/agent-runs/:runId/file-start'],
+  ['get', '/v1/agent-runs/:runId/knowledge-received'],
   ['get', '/v1/agent-runs/:runId/review-feedback'],
   ['get', '/v1/agent-runs/:runId/brief'],
   ['post', '/v1/agent-runs/:runId/cancel'],
@@ -662,6 +685,10 @@ export const API_ROUTES = [
   ['get', '/v1/projects/:projectId/runnable-work'],
   ['get', '/v1/tenants/:tenantId/reviewer-candidates'],
   ['get', '/v1/tasks/:taskId/reviewer-assignment'],
+  ['get', '/v1/tasks/:taskId/review-questions'],
+  ['post', '/v1/tasks/:taskId/review-questions'],
+  ['post', '/v1/review-questions/:questionId/answer'],
+  ['post', '/v1/review-questions/:questionId/withdrawal'],
   ['get', '/v1/companies/:companyId/blocker-impact'],
   ['get', '/v1/projects/:projectId/timeline'],
   ['get', '/v1/companies/:companyId/changes'],
@@ -687,6 +714,7 @@ export const API_ROUTES = [
   ['get', '/v1/knowledge/:knowledgeId'],
   ['patch', '/v1/knowledge/:knowledgeId'],
   ['post', '/v1/knowledge/:knowledgeId/invalidate'],
+  ['get', '/v1/knowledge/:knowledgeId/receipts'],
   ['get', '/v1/companies/:companyId/knowledge/ingest-failures'],
   ['post', '/v1/knowledge/ingest-failures/:failureId/rebuild'],
   ['post', '/v1/companies/:companyId/asset-relations'],
@@ -1140,6 +1168,17 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/tasks/{taskId}/reviewer-assignment': {
         get: tenantGet({ taskId: Uuid }, ReviewerAssignment),
       },
+      // ADR-0163: a reviewer's question to a teammate about one cited record, and its answer.
+      '/v1/tasks/{taskId}/review-questions': {
+        get: tenantGet({ taskId: Uuid }, ReviewQuestionList),
+        post: tenantPost({ taskId: Uuid }, ReviewQuestionCreate, ReviewQuestion, '201'),
+      },
+      '/v1/review-questions/{questionId}/answer': {
+        post: tenantPost({ questionId: Uuid }, ReviewQuestionAnswer, ReviewQuestion),
+      },
+      '/v1/review-questions/{questionId}/withdrawal': {
+        post: tenantPost({ questionId: Uuid }, ReviewQuestionWithdraw, ReviewQuestion),
+      },
       '/v1/companies/{companyId}/blocker-impact': {
         get: tenantGet({ companyId: Uuid }, BlockerImpact),
       },
@@ -1254,6 +1293,9 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
         patch: tenantPatch({ knowledgeId: Uuid }, KnowledgeUpdate, KnowledgeItem),
+      },
+      '/v1/knowledge/{knowledgeId}/receipts': {
+        get: tenantGet({ knowledgeId: Uuid }, KnowledgeVersionReceipts, KnowledgeReceiptsQuery),
       },
       '/v1/knowledge/{knowledgeId}/invalidate': {
         post: op({
@@ -1427,6 +1469,25 @@ export function buildOpenApi(): OpenApiDocument {
           },
         },
       },
+      '/v1/worker-pools/jobs/{jobId}/stopped': {
+        post: {
+          // Pool token only. Recorded at most once per attempt, also after the lease ended.
+          security: [{ bearer: [] }],
+          requestParams: { path: z.object({ jobId: Uuid }) },
+          requestBody: json(WorkerPoolJobStopped),
+          responses: {
+            '200': {
+              description: 'Stop report recorded, or one already stood for the attempt',
+              ...json(WorkerPoolJobStopRecorded),
+            },
+            '400': errors['400'],
+            '401': errors['401'],
+            '404': errors['404'],
+            '409': problem('Worker pools are disabled on this deployment'),
+            '429': problem('Rate limited'),
+          },
+        },
+      },
       '/v1/worker-pools/jobs/{jobId}/fail': {
         post: {
           security: [{ bearer: [] }],
@@ -1554,11 +1615,20 @@ export function buildOpenApi(): OpenApiDocument {
         ),
       },
       '/v1/agent-runs/{runId}/evidence': { get: tenantGet({ runId: Uuid }, RunEvidence) },
+      '/v1/agent-runs/{runId}/lease-attempts': {
+        get: tenantGet({ runId: Uuid }, RunLeaseAttempts),
+      },
       '/v1/agent-runs/{runId}/files': {
         get: tenantGet({ runId: Uuid }, RunFilesWritten, RunFilesQuery),
       },
       '/v1/agent-runs/{runId}/files/compare': {
         get: tenantGet({ runId: Uuid }, RunFileComparison, RunFileCompareQuery),
+      },
+      '/v1/agent-runs/{runId}/file-start': {
+        get: tenantGet({ runId: Uuid }, RunFileStart),
+      },
+      '/v1/agent-runs/{runId}/knowledge-received': {
+        get: tenantGet({ runId: Uuid }, RunKnowledgeReceived, KnowledgeReceiptsQuery),
       },
       '/v1/agent-runs/{runId}/review-feedback': {
         get: tenantGet({ runId: Uuid }, RunReviewFeedback),

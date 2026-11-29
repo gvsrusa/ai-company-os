@@ -27,6 +27,7 @@ import { fetchHistory } from '../support/history.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, waitForRun, type TestWorker } from '../support/runtime.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
+import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 
 /**
  * ADR-0137 with real PostgreSQL, Keycloak tokens, Temporal, git fixtures, private pools over the
@@ -595,7 +596,16 @@ describe('repeated deterministic tool refusal (ADR-0137)', () => {
           case 6:
             return { toolCalls: [w('.git/hooks/b', 'x')] };
           case 7:
-            return { toolCalls: [w('ok.txt', '2')] };
+            // ADR-0159: a whole-file replacement names the revision it replaces.
+            return {
+              toolCalls: [
+                call('workspace_write', {
+                  path: 'ok.txt',
+                  content: '2',
+                  revision: fileRevision('1'),
+                }),
+              ],
+            };
           case 8: // oversized, then a smaller write
           case 9:
             return { toolCalls: [w('big.txt', 'p'.repeat(200_001))] };

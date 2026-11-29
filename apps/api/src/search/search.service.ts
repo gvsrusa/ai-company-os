@@ -16,7 +16,7 @@ import type {
   SearchQuery,
   SearchResult,
 } from '@aicos/contracts';
-import { PROJECT_SCOPED_KINDS, SEARCH_KINDS } from '@aicos/contracts';
+import { PROJECT_SCOPED_KINDS, RUN_STOP_CITED_MAX, SEARCH_KINDS } from '@aicos/contracts';
 import { DomainError, isUuid, type Role, type RunOutcome, type RunState } from '@aicos/domain';
 import {
   knowledgeProvenance,
@@ -47,6 +47,8 @@ import {
   type Ranked,
 } from './ranking.js';
 import { fileKeyOf, fileWriteResult, fileWriteRows } from './file-search.js';
+import { runStopFrom, stopOf, type RunStopFields } from './run-stop.js';
+import { eventPlaces } from '../runtime/event-places.js';
 import {
   signalFrom,
   signalResult,
@@ -680,17 +682,25 @@ export class SearchService {
       q.toLowerCase(),
       input.state ?? null,
       input.projectId ?? null,
+      // ADR-0162: the cause binds the cursor too (absent keeps earlier cursors valid).
+      ...(input.cause === undefined ? [] : [input.cause]),
     ])}`;
     const after = input.cursor ? runKeyOf(this.cursors.open(cursorScope, input.cursor)) : null;
-    const rows = await withTenantTx(this.db, scope, async (trx) => {
+    const { rows, places } = await withTenantTx(this.db, scope, async (trx) => {
       await sql`SET LOCAL statement_timeout = '2s'`.execute(trx);
       if (input.projectId !== undefined) await this.visibleProject(trx, input.projectId);
-      const from = runFrom(scope.tenantId, { projectId: input.projectId, state: input.state });
+      // ADR-0162: every failed run carries its terminal event's recorded cause; the cause filter
+      // is in the same WHERE as text, state and project, before the keyset and LIMIT.
+      const from = runStopFrom(
+        scope.tenantId,
+        runFrom(scope.tenantId, { projectId: input.projectId, state: input.state }),
+      );
       const tier = q ? runTier(q) : sql`0`;
-      const { rows } = await sql<RunRow & { tier: number; ts_key: string }>`
+      const { rows } = await sql<RunRow & RunStopFields & { tier: number; ts_key: string }>`
         SELECT x.* FROM (
           SELECT b.*, b.ts::text AS ts_key, ${tier} AS tier FROM (${from}) b
-           WHERE ${q ? runTextWhere(q) : sql`true`}) x
+           WHERE ${q ? runTextWhere(q) : sql`true`}
+             AND ${input.cause === undefined ? sql`true` : sql`b.stop_cause = ${input.cause}`}) x
         WHERE ${
           after
             ? sql`(x.tier > ${after.tier} OR (x.tier = ${after.tier} AND (x.ts < ${after.ts}::timestamptz
@@ -699,12 +709,32 @@ export class SearchService {
         }
         ORDER BY x.tier, x.ts DESC, x.id DESC
         LIMIT ${input.limit + 1}`.execute(trx);
-      return rows;
+      // The inspector places of each shown terminal event and the refused calls it cites.
+      const places = await eventPlaces(
+        trx,
+        scope.tenantId,
+        rows.slice(0, input.limit).flatMap((r) =>
+          r.stop_seq === null
+            ? []
+            : [
+                { runId: r.id, seq: r.stop_seq },
+                ...stopOf(r, new Map(), RUN_STOP_CITED_MAX).citedSeqs.map((seq) => ({
+                  runId: r.id,
+                  seq,
+                })),
+              ],
+        ),
+      );
+      return { rows, places };
     });
     const page = rows.slice(0, input.limit);
     const last = page.at(-1);
     return {
-      items: page.map((r) => runResult(r, q ? (MATCH_TIERS[r.tier] ?? 'contains') : 'state')),
+      items: page.map((r) => {
+        const res = runResult(r, q ? (MATCH_TIERS[r.tier] ?? 'contains') : 'state');
+        const stop = stopOf(r, places, RUN_STOP_CITED_MAX).stop;
+        return stop && res.run ? { ...res, run: { ...res.run, stoppedBecause: stop } } : res;
+      }),
       nextCursor:
         rows.length > input.limit && last
           ? this.cursors.seal(cursorScope, { v: 1, tier: last.tier, ts: last.ts_key, id: last.id })

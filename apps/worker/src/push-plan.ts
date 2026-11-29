@@ -47,7 +47,8 @@ interface Candidate {
     | 'deployment'
     | 'consumer_migration'
     | 'plan_draft'
-    | 'agent_run';
+    | 'agent_run'
+    | 'tracker_conflict';
   recordId: string;
   companyId: string;
   /** The queue item's episode: the same item becoming actionable again is a new episode. */
@@ -58,6 +59,9 @@ interface Candidate {
    */
   userIds?: string[];
 }
+
+/** The event a newly stored tracker conflict announces (apps/api trackers.service). */
+export const TRACKER_CONFLICT_DETECTED = 'TrackerConflictDetected';
 
 /** Events after which a work-queue item may have become actionable (ADR-0058). */
 export const PUSH_EVENT_TYPES = new Set([
@@ -93,6 +97,8 @@ export const PUSH_EVENT_TYPES = new Set([
   'CapabilityQuestionAssigned',
   // A live run's outcome stayed unknown for a second consecutive check: tell owners (ADR-0134).
   RUN_OUTCOME_UNKNOWN_PERSISTED,
+  // A GitHub Issues sync conflict was recorded: tell owners and admins who may resolve it (ADR-0163).
+  TRACKER_CONFLICT_DETECTED,
 ]);
 const DEPLOYMENT_EVENTS = new Set([
   'DeploymentSucceeded',
@@ -118,7 +124,7 @@ const TASK_KIND: Partial<Record<string, PushKind>> = {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function uuidOf(
   payload: unknown,
-  key: 'taskId' | 'intentId' | 'id' | 'suspensionId' | 'episode',
+  key: 'taskId' | 'intentId' | 'id' | 'suspensionId' | 'episode' | 'conflictId',
 ): string | null {
   const id =
     payload && typeof payload === 'object' ? (payload as Record<string, unknown>)[key] : undefined;
@@ -808,9 +814,52 @@ async function outcomeUnknownCandidate(trx: Trx, ev: PlannedEvent): Promise<Cand
   };
 }
 
+/** The platform's policy for resolving a tracker conflict (`tracker.resolve`). */
+const mayResolve = (role: string) => isRole(role) && can(role, 'tracker.resolve');
+
+/**
+ * ADR-0163: the `tracker_conflict` item a newly recorded GitHub Issues sync conflict opened
+ * (ADR-0158), planned only while that stored conflict is still open, for the active members who
+ * may resolve it (owners and admins). The conflict itself is the episode, so a replayed event plans
+ * nothing new and a later conflict on the same link is its own episode. Whether each recipient
+ * still may resolve it, still wants the kind and the conflict is still open is the sender's call
+ * at send, retry and click time. Nothing of the issue text is read here.
+ */
+async function trackerConflictCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> {
+  if (ev.event_type !== TRACKER_CONFLICT_DETECTED) return null;
+  const conflictId = uuidOf(ev.payload, 'conflictId');
+  if (!conflictId) return null;
+  const c = await trx
+    .selectFrom('tracker_conflicts')
+    .select(['id', 'company_id', 'status'])
+    .where('id', '=', conflictId)
+    .executeTakeFirst();
+  if (c?.status !== 'open') return null;
+  const people = await trx
+    .selectFrom('memberships')
+    .select(['user_id', 'role'])
+    .where('tenant_id', '=', sql<string>`auth.current_tenant_id()`)
+    .where('state', '=', 'active')
+    .execute();
+  const userIds = people.filter((m) => mayResolve(m.role)).map((m) => m.user_id);
+  if (!userIds.length) return null;
+  return {
+    kind: 'tracker_conflict',
+    recordType: 'tracker_conflict',
+    recordId: c.id,
+    companyId: c.company_id,
+    episode: `tracker_conflict:${c.id}`,
+    userIds,
+  };
+}
+
 /** Every queue item the event points at, as it stands now. */
 async function candidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return [];
+  if (ev.event_type === TRACKER_CONFLICT_DETECTED) {
+    const c = await trackerConflictCandidate(trx, ev);
+    return c ? [c] : [];
+  }
   if (ev.event_type === RUN_OUTCOME_UNKNOWN_PERSISTED) {
     const c = await outcomeUnknownCandidate(trx, ev);
     return c ? [c] : [];

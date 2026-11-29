@@ -33,6 +33,7 @@ import {
   type TestWorker,
 } from '../support/runtime.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
+import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 
 /**
  * ADR-0122, on both execution paths (the platform worker and an in-process private pool over the
@@ -159,6 +160,7 @@ const BROKEN = {
   'test/add.test.mjs': ADD_TEST,
 };
 const FIXED = 'export const add = (a, b) => a + b;\n';
+const BROKEN_REV = fileRevision(BROKEN['src/add.mjs']);
 
 async function repository(name: string, files: Record<string, string>) {
   const id = (
@@ -303,7 +305,10 @@ const repairing =
 let repairPrompt = '';
 const fixWith = (content: string) => (messages: { role: string; content: string }[]) => {
   repairPrompt = messages.at(-1)!.content;
-  return { toolCalls: [call('workspace_write', { path: 'src/add.mjs', content })] };
+  // ADR-0159: a whole-file replacement names the revision it replaces.
+  return {
+    toolCalls: [call('workspace_write', { path: 'src/add.mjs', content, revision: BROKEN_REV })],
+  };
 };
 
 beforeAll(async () => {
@@ -659,7 +664,11 @@ describe.skipIf(!dockerUp)('one repair of a failing final test', () => {
 describe.skipIf(!dockerUp)('verified publication recovery', () => {
   const oneWrite = (step: number): Step =>
     step === 0
-      ? { toolCalls: [call('workspace_write', { path: 'src/add.mjs', content: FIXED })] }
+      ? {
+          toolCalls: [
+            call('workspace_write', { path: 'src/add.mjs', content: FIXED, revision: BROKEN_REV }),
+          ],
+        }
       : { content: 'Fixed add.' };
 
   for (const mode of ['hosted', 'pooled'] as const)

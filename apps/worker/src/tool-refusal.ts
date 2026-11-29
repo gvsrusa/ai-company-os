@@ -36,6 +36,8 @@ export function canonicalJson(v: unknown): string {
 export function refusalCode(message: string): string {
   // ADR-0147: the targeted edit's own refusals.
   if (/^the file changed since revision /.test(message)) return 'stale_revision';
+  // ADR-0159: a guarded whole-file write that would create a file that already exists.
+  if (/\(file exists; its revision is /.test(message)) return 'file_exists';
   if (/\(split character\)/.test(message)) return 'split_character';
   if (/\(text mismatch\)/.test(message)) return 'text_mismatch';
   if (/^oldText occurs (?:\d+|more than 5) times in the file/.test(message))

@@ -1,0 +1,368 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
+import type { z } from 'zod';
+import type {
+  ReviewQuestion,
+  ReviewQuestionAnswer,
+  ReviewQuestionCreate,
+  ReviewQuestionList,
+} from '@aicos/contracts';
+import { can } from '@aicos/authz';
+import { DomainError, type Role } from '@aicos/domain';
+import {
+  isCheckViolation,
+  isUniqueViolation,
+  withTenantTx,
+  type DB as Schema,
+  type TaskReviewQuestionsTable,
+} from '@aicos/database';
+import { DB } from '../tokens.js';
+import { recordChange } from '../audit/record.js';
+import { reviewBasis } from '../common/review-authority.js';
+import type { Ctx } from './work.service.js';
+
+type Trx = Transaction<Schema>;
+type Row = Selectable<TaskReviewQuestionsTable>;
+type View = z.infer<typeof ReviewQuestion>;
+
+const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
+const iso = (d: Date | null) => (d ? d.toISOString() : null);
+/** Roles that may be asked (and answer): people who write work, never an auditor. */
+const TEAMMATE_ROLES = ['owner', 'admin', 'member'] as const;
+
+const CLOSED: Record<Exclude<Row['status'], 'open'>, string> = {
+  answered: 'This question was already answered.',
+  withdrawn: 'The reviewer withdrew this question.',
+  ended: 'The review this question was asked in has ended or changed hands.',
+};
+
+/**
+ * ADR-0163: "Ask about this evidence". The task's named reviewer (still eligible, the task in
+ * review) asks one teammate about one cited record of the task; the teammate answers once while
+ * that review is open; the reviewer may withdraw it. The database binds each question to the
+ * review it was asked in and ends it when that review ends or changes hands (migration 0146), so
+ * a later review never revives it. Nothing here decides a review: acceptance and rework keep the
+ * existing reviewer rule. Question and answer text stay out of events and audit metadata.
+ */
+@Injectable()
+export class ReviewQuestionsService {
+  constructor(@Inject(DB) private readonly db: Kysely<Schema>) {}
+
+  /** The task in its current review, and whether `userId` is its named, eligible reviewer. */
+  private async review(trx: Trx, taskId: string, userId: string) {
+    const t = await trx
+      .selectFrom('tasks as t')
+      .select([
+        't.id',
+        't.company_id',
+        't.state',
+        't.reviewer_user_id',
+        reviewBasis('t', userId).as('basis'),
+        sql<string | null>`task_review_transition(t.tenant_id, t.id)`.as('review_transition_id'),
+      ])
+      .where('t.id', '=', taskId)
+      .executeTakeFirst();
+    if (!t) throw notFound();
+    const transition = t.state === 'in_review' ? t.review_transition_id : null;
+    return { t, transition, named: t.basis === 'named_reviewer' && transition !== null };
+  }
+
+  private async view(trx: Trx, rows: Row[], current: string | null): Promise<View[]> {
+    const ids = [...new Set(rows.flatMap((r) => (r.evidence_id ? [r.evidence_id] : [])))];
+    const types = new Map(
+      ids.length
+        ? (
+            await trx
+              .selectFrom('evidence_records')
+              .select(['id', 'evidence_type'])
+              .where('id', 'in', ids)
+              .execute()
+          ).map((e) => [e.id, e.evidence_type])
+        : [],
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      taskId: r.task_id,
+      reviewTransitionId: r.review_transition_id,
+      reviewerUserId: r.reviewer_user_id,
+      assigneeUserId: r.assignee_user_id,
+      cited: r.run_id
+        ? { type: 'run' as const, id: r.run_id }
+        : {
+            type: 'evidence' as const,
+            id: r.evidence_id ?? '',
+            evidenceType: types.get(r.evidence_id ?? '') ?? 'evidence',
+          },
+      question: r.question,
+      status: r.status,
+      answer: r.answer,
+      answeredAt: iso(r.answered_at),
+      endReason: r.end_reason,
+      endedAt: iso(r.ended_at),
+      createdAt: r.created_at.toISOString(),
+      current: current !== null && r.review_transition_id === current,
+    }));
+  }
+
+  async list(ctx: Ctx, role: Role, taskId: string): Promise<z.infer<typeof ReviewQuestionList>> {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const { transition, named } = await this.review(trx, taskId, ctx.scope.userId);
+      const rows = await trx
+        .selectFrom('task_review_questions')
+        .selectAll()
+        .where('task_id', '=', taskId)
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .execute();
+      const items = await this.view(trx, rows, transition);
+      return {
+        reviewTransitionId: transition,
+        mayAsk: named && can(role, 'task.review'),
+        items,
+      };
+    });
+  }
+
+  async ask(
+    ctx: Ctx,
+    role: Role,
+    taskId: string,
+    input: z.infer<typeof ReviewQuestionCreate>,
+  ): Promise<View> {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const me = ctx.scope.userId;
+      const { t, transition, named } = await this.review(trx, taskId, me);
+      if (!can(role, 'task.review') || !named || !transition)
+        throw new DomainError(
+          'forbidden',
+          'Only the named reviewer of a task in review asks a teammate about its evidence.',
+        );
+      const ineligible = (detail: string) =>
+        new DomainError('review_teammate_ineligible', detail, {
+          errors: [{ path: 'assigneeUserId', message: detail }],
+        });
+      if (input.assigneeUserId === me) throw ineligible('Ask a teammate other than yourself.');
+      const m = await trx
+        .selectFrom('memberships')
+        .select(['role', 'state'])
+        .where('user_id', '=', input.assigneeUserId)
+        .executeTakeFirst();
+      if (m?.state !== 'active' || !(TEAMMATE_ROLES as readonly string[]).includes(m.role))
+        throw ineligible(
+          'Only an active owner, admin or member of this organization can be asked about evidence.',
+        );
+      // The cited record must be the task's own (re-checked by the database on insert).
+      if (input.runId) {
+        const run = await trx
+          .selectFrom('agent_runs')
+          .select('id')
+          .where('id', '=', input.runId)
+          .where('task_id', '=', taskId)
+          .executeTakeFirst();
+        if (!run)
+          throw new DomainError('not_found', 'The cited run is not a run of this task.', {
+            errors: [{ path: 'runId', message: 'Not a run of this task.' }],
+          });
+      }
+      if (input.evidenceId) {
+        const e = await trx
+          .selectFrom('evidence_records as e')
+          .select('e.id')
+          .where('e.id', '=', input.evidenceId)
+          .where((eb) =>
+            eb.or([
+              eb.and([eb('e.subject_type', '=', 'task'), eb('e.subject_id', '=', taskId)]),
+              eb.and([
+                eb('e.subject_type', '=', 'run'),
+                eb(
+                  'e.subject_id',
+                  'in',
+                  eb.selectFrom('agent_runs').select('id').where('task_id', '=', taskId),
+                ),
+              ]),
+              eb.and([
+                eb('e.subject_type', '=', 'pull_request'),
+                eb(
+                  'e.subject_id',
+                  'in',
+                  eb.selectFrom('pull_requests').select('id').where('task_id', '=', taskId),
+                ),
+              ]),
+            ]),
+          )
+          .executeTakeFirst();
+        if (!e)
+          throw new DomainError(
+            'not_found',
+            'Cited evidence must be recorded for this task, its runs or its pull requests.',
+            {
+              errors: [
+                {
+                  path: 'evidenceId',
+                  message: 'Not evidence of this task, its runs or its pull requests.',
+                },
+              ],
+            },
+          );
+      }
+      let row: Row;
+      try {
+        row = await trx
+          .insertInto('task_review_questions')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: t.company_id,
+            task_id: taskId,
+            review_transition_id: transition,
+            reviewer_user_id: me,
+            assignee_user_id: input.assigneeUserId,
+            run_id: input.runId ?? null,
+            evidence_id: input.evidenceId ?? null,
+            question: input.question,
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow();
+      } catch (e) {
+        if (isUniqueViolation(e))
+          throw new DomainError(
+            'conflict',
+            'This teammate already has an open question about that record in this review.',
+          );
+        // The database re-checks the review, the reviewer, the teammate and the citation.
+        if (isCheckViolation(e))
+          throw new DomainError(
+            'precondition_failed',
+            'The review or the teammate changed while you asked. Reload the task; nothing was recorded.',
+          );
+        throw e;
+      }
+      await recordChange(trx, {
+        tenantId: ctx.scope.tenantId,
+        actorId: me,
+        correlationId: ctx.correlationId,
+        action: 'task.review_question_asked',
+        resourceType: 'task',
+        resourceId: taskId,
+        // ADR-0163: the question text stays out of audit metadata and events.
+        metadata: {
+          questionId: row.id,
+          reviewTransitionId: transition,
+          assigneeUserId: input.assigneeUserId,
+          runId: row.run_id,
+          evidenceId: row.evidence_id,
+        },
+        event: {
+          type: 'TaskReviewQuestionAsked',
+          version: 1,
+          payload: { id: row.id, taskId, assigneeUserId: input.assigneeUserId },
+        },
+      });
+      return (await this.view(trx, [row], transition))[0] as View;
+    });
+  }
+
+  /** The question as the caller may change it now: theirs to answer or withdraw, and open. */
+  private async open(trx: Trx, questionId: string): Promise<Row> {
+    const q = await trx
+      .selectFrom('task_review_questions')
+      .selectAll()
+      .where('id', '=', questionId)
+      .executeTakeFirst();
+    if (!q) throw notFound();
+    if (q.status !== 'open') throw new DomainError('review_question_closed', CLOSED[q.status]);
+    return q;
+  }
+
+  async answer(
+    ctx: Ctx,
+    role: Role,
+    questionId: string,
+    input: z.infer<typeof ReviewQuestionAnswer>,
+  ): Promise<View> {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const me = ctx.scope.userId;
+      const q = await this.open(trx, questionId);
+      if (q.assignee_user_id !== me || !can(role, 'task.write'))
+        throw new DomainError(
+          'forbidden',
+          'Only the teammate who was asked answers this question.',
+        );
+      const updated = await this.close(trx, q, { status: 'answered', answer: input.answer });
+      await recordChange(trx, {
+        tenantId: ctx.scope.tenantId,
+        actorId: me,
+        correlationId: ctx.correlationId,
+        action: 'task.review_question_answered',
+        resourceType: 'task',
+        resourceId: q.task_id,
+        metadata: { questionId: q.id, reviewTransitionId: q.review_transition_id },
+        event: {
+          type: 'TaskReviewQuestionAnswered',
+          version: 1,
+          payload: { id: q.id, taskId: q.task_id, reviewerUserId: q.reviewer_user_id },
+        },
+      });
+      return (await this.view(trx, [updated], q.review_transition_id))[0] as View;
+    });
+  }
+
+  async withdraw(ctx: Ctx, questionId: string): Promise<View> {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const me = ctx.scope.userId;
+      const q = await this.open(trx, questionId);
+      if (q.reviewer_user_id !== me)
+        throw new DomainError('forbidden', 'Only the reviewer who asked withdraws this question.');
+      const updated = await this.close(trx, q, { status: 'withdrawn' });
+      await recordChange(trx, {
+        tenantId: ctx.scope.tenantId,
+        actorId: me,
+        correlationId: ctx.correlationId,
+        action: 'task.review_question_withdrawn',
+        resourceType: 'task',
+        resourceId: q.task_id,
+        metadata: { questionId: q.id, reviewTransitionId: q.review_transition_id },
+        event: {
+          type: 'TaskReviewQuestionWithdrawn',
+          version: 1,
+          payload: { id: q.id, taskId: q.task_id, assigneeUserId: q.assignee_user_id },
+        },
+      });
+      const { transition } = await this.review(trx, q.task_id, me);
+      return (await this.view(trx, [updated], transition))[0] as View;
+    });
+  }
+
+  /**
+   * One final change, only while still open: a concurrent answer, withdrawal or end of the review
+   * leaves nothing to update (the database re-checks that the review is still the one asked in).
+   */
+  private async close(
+    trx: Trx,
+    q: Row,
+    set: { status: 'answered'; answer: string } | { status: 'withdrawn' },
+  ): Promise<Row> {
+    let row: Row | undefined;
+    try {
+      row = await trx
+        .updateTable('task_review_questions')
+        .set(set)
+        .where('id', '=', q.id)
+        .where('status', '=', 'open')
+        .returningAll()
+        .executeTakeFirst();
+    } catch (e) {
+      if (isCheckViolation(e)) throw new DomainError('review_question_closed', CLOSED.ended);
+      throw e;
+    }
+    if (row) return row;
+    const now = await trx
+      .selectFrom('task_review_questions')
+      .select('status')
+      .where('id', '=', q.id)
+      .executeTakeFirst();
+    throw new DomainError(
+      'review_question_closed',
+      now && now.status !== 'open' ? CLOSED[now.status] : CLOSED.ended,
+    );
+  }
+}

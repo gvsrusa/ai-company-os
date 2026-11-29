@@ -815,3 +815,77 @@ describe('every version-sensitive pool job is matched at lease time (ADR-0132)',
     }
   });
 });
+
+/**
+ * ADR-0159 (migration 0142): a guarded whole-file write and a compact rebuild need a 1.0.0
+ * worker. A 0.9.0 worker passes both over without an attempt; a 1.0.0 worker takes them.
+ */
+describe('guarded writes and compact rebuilds are matched at lease time (ADR-0159)', () => {
+  const V09 = 'aicos-private-worker/0.9.0';
+  const V10 = 'aicos-private-worker/1.0.0';
+  const STATE = `sha256:${'a'.repeat(64)}`;
+  const DIGEST = `sha256:${'d'.repeat(64)}`;
+  const needs = async (id: string) =>
+    (await q<{ needs: string[] }>('SELECT needs FROM pool_jobs WHERE id = $1', [id]))[0]!.needs;
+
+  it('a 0.9.0 worker passes both over; a 1.0.0 worker takes each once', async () => {
+    const pl = await pool('Guard claim');
+    const a = await agent('lease-guard', pl.id);
+    await heartbeat(pl.token!, V10);
+    const write = await placeJob(await queuedRun(a, 'G write'), pl.id, 'workspace_tool', {
+      name: 'workspace_write',
+      arguments: { path: 'src/value.mjs', content: 'x', revision: DIGEST },
+      workspaceState: STATE,
+      writeGuard: { revision: DIGEST },
+    });
+    const compact = await placeJob(await queuedRun(a, 'G compact'), pl.id, 'run_tests', {
+      name: 'run_tests',
+      arguments: {},
+      workspaceState: STATE,
+      recovery: {
+        baseSha: 'b'.repeat(40),
+        tarballSha256: DIGEST,
+        files: [{ path: 'src/value.mjs', content: 'x' }],
+        manifest: {
+          v: 1,
+          baseSha: 'b'.repeat(40),
+          state: STATE,
+          history: [{ path: 'src/value.mjs', sha256: DIGEST }],
+          files: [{ path: 'src/value.mjs', sha256: DIGEST }],
+        },
+        operation: { seq: 7 },
+      },
+    });
+    const full = await placeJob(await queuedRun(a, 'G full'), pl.id, 'run_tests', {
+      name: 'run_tests',
+      arguments: {},
+      workspaceState: STATE,
+      recovery: {
+        baseSha: 'b'.repeat(40),
+        tarballSha256: DIGEST,
+        writes: [],
+        operation: { seq: 7 },
+      },
+    });
+    expect(await needs(write)).toEqual(['workspace_state', 'write_precondition']);
+    expect(await needs(compact)).toEqual([
+      'workspace_state',
+      'workspace_recovery',
+      'compact_recovery',
+    ]);
+    expect(await needs(full)).toEqual(['workspace_state', 'workspace_recovery']);
+    // The 0.9.0 worker takes only the full-history recovery.
+    expect(await leased(pl.token!, V09)).toMatchObject({ jobId: full, attempt: 1 });
+    expect(await leased(pl.token!, V09)).toBeNull();
+    for (const id of [write, compact])
+      expect(await job(id)).toMatchObject({
+        status: 'queued',
+        attempts: 0,
+        leased_at: null,
+        passed_over_version: V09,
+      });
+    expect(await leased(pl.token!, V10)).toMatchObject({ jobId: write, attempt: 1 });
+    expect(await leased(pl.token!, V10)).toMatchObject({ jobId: compact, attempt: 1 });
+    expect(await leased(pl.token!, V10)).toBeNull();
+  });
+});

@@ -9,7 +9,7 @@ import { pino } from 'pino';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentRun, ExecutionPolicy, WorkerPoolIssued, WorkerPoolJob } from '@aicos/contracts';
 import type { ChatMessage, ModelResponse } from '@aicos/agent-runtime';
-import { PRIVATE_WORKER_REQUIRED } from '@aicos/domain';
+import { poolJobRelease } from '@aicos/domain';
 import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations';
 import {
   createPoolActivities,
@@ -30,6 +30,7 @@ import {
   type TestWorker,
 } from '../support/runtime.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
+import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 
 /**
  * ADR-0132: a lost private working copy is rebuilt by the worker that runs the pending
@@ -341,7 +342,16 @@ const writeReadTest = (seen: Record<string, unknown>[]) => (step: number, m: Cha
   if (step > 0) seen.push(lastTool(m));
   switch (step) {
     case 0:
-      return { toolCalls: [call('workspace_write', { path: 'src/value.mjs', content: FINAL })] };
+      // ADR-0159: a whole-file replacement names the revision it replaces.
+      return {
+        toolCalls: [
+          call('workspace_write', {
+            path: 'src/value.mjs',
+            content: FINAL,
+            revision: fileRevision(BASE_FILES['src/value.mjs']),
+          }),
+        ],
+      };
     case 1:
       return { toolCalls: [call('workspace_read', { path: 'src/value.mjs' })] };
     case 2:
@@ -392,9 +402,21 @@ describe.skipIf(!dockerUp)(
       const recoveries = jobs.filter(isRecovery);
       expect(recoveries.map(toolName)).toEqual(['workspace_read', 'run_tests']);
       for (const j of recoveries) {
-        const rec = (j.input as { recovery: { writes: { path: string; content: string }[] } })
-          .recovery;
-        expect(rec.writes).toEqual([{ path: 'src/value.mjs', content: FINAL }]);
+        // ADR-0159: on a 1.0.0 worker the rebuild carries the latest content and its manifest.
+        const rec = (
+          j.input as {
+            recovery: {
+              files: { path: string; content: string }[];
+              manifest: { history: { path: string; sha256: string }[] };
+              writes?: unknown;
+            };
+          }
+        ).recovery;
+        expect(rec.writes).toBeUndefined();
+        expect(rec.files).toEqual([{ path: 'src/value.mjs', content: FINAL }]);
+        expect(rec.manifest.history).toEqual([
+          { path: 'src/value.mjs', sha256: fileRevision(FINAL) },
+        ]);
         expect(j.attempt).toBe(1);
       }
       const rows = await q<{ kind: string; attempts: number; status: string }>(
@@ -534,7 +556,8 @@ describe.skipIf(!dockerUp)(
       await d.stop();
       expect(r.state).toBe('failed');
       expect(r.failureReason).toContain(
-        `PoolWorkerOutdated: pool_worker_outdated: no private worker of the pool at ${PRIVATE_WORKER_REQUIRED} or later took the workspace write`,
+        // ADR-0159: the guarded write needs the release of its precondition.
+        `PoolWorkerOutdated: pool_worker_outdated: no private worker of the pool at ${poolJobRelease(['write_precondition'])} or later took the workspace write`,
       );
       expect(r.failureReason).toContain(OLD);
       expect(r.failureReason).not.toMatch(/output allowance/);

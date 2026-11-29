@@ -342,6 +342,14 @@ export class RunEvidenceService {
              OR ev.type IN ('PR_OPENED', 'WORKSPACE_PREPARED')
              OR ev.position % ${RUN_EVENT_PAGE_MAX} = 0)
          ORDER BY ev.seq`.execute(trx);
+    // ADR-0161: files the run started from (another attempt's) are part of every revision.
+    const inherited = await trx
+      .selectFrom('run_file_start_files')
+      .select(['path', 'sha256'])
+      .where('tenant_id', '=', scope.tenantId)
+      .where('run_id', '=', runId)
+      .orderBy('ordinal')
+      .execute();
     // The `after` of each fixed page: the sequence of the event numbered start (1-based).
     const pageSeq = new Map<number, number>();
     for (const r of rows) if (r.position % RUN_EVENT_PAGE_MAX === 0) pageSeq.set(r.position, r.seq);
@@ -395,10 +403,13 @@ export class RunEvidenceService {
       if (!report && r.type !== 'PR_OPENED') continue;
       // Label only when the recorded revision is exactly the state recomputed from the
       // verified writes recorded before this event.
-      if (!base || !r.revision || !state.size) continue;
+      if (!base || !r.revision || (!state.size && !inherited.length)) continue;
       const current = [...state.values()];
       if (current.some((v) => v.status !== 'available' || !v.sha256)) continue;
-      const digests = new Map([...state].map(([p, v]) => [p, v.sha256 ?? '']));
+      const digests = new Map([
+        ...inherited.map((f): [string, string] => [f.path, f.sha256]),
+        ...[...state].map(([p, v]): [string, string] => [p, v.sha256 ?? '']),
+      ]);
       if (revisionOf(base, digests) !== r.revision) continue;
       for (const v of current)
         if (report) v.tested = { seq: r.seq, place: place(r), outcome: r.outcome };

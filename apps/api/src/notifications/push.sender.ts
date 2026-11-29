@@ -130,8 +130,11 @@ const TEXT: Record<QueueKind, string> = {
   capability_question: 'A provider question is waiting for your answer in',
   // ADR-0130: delivered under the `capability_question` opt-in; nothing about the question.
   capability_question_stranded: 'A provider question needs an owner to reassign it in',
-  // ADR-0158: not pushed; listed so the text table stays complete.
+  // ADR-0163: owners' and admins' own opt-in, once per stored conflict; the issue text and both
+  // snapshots stay on the authenticated page, which opens that conflict's side-by-side form.
   tracker_conflict: 'A GitHub issue sync conflict waits for a decision in',
+  // ADR-0163: not pushed; listed so the text table stays complete.
+  review_question: 'A reviewer asks your opinion on evidence in',
 };
 /** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
 const FAILED_CHECK_TEXT = 'A production release failed its post-release check in';
@@ -249,7 +252,8 @@ type Outcome =
  *    `capability_question` one only while the subscriber still holds that question in that
  *    assignment (`question:<decision>:<assignment|requester>`, ADR-0125). A `run_outcome_unknown` one only
  *    while the run is still in the unknown period its episode names (`outcome_unknown:<period>`),
- *    to an owner whose queue still shows it (ADR-0134).
+ *    to an owner whose queue still shows it (ADR-0134). A `tracker_conflict` one only while the
+ *    stored conflict its episode names is open and the subscriber may resolve it (ADR-0163).
  * 3. The message is generic text plus the queue link's same-origin app path (page, tab and
  *    anchor, so the click lands on the action), encrypted to the browser; the
  *    request goes through the guarded HTTP client (public addresses only). A 404/410 from the
@@ -332,6 +336,12 @@ export class PushSender {
         this.db,
         scope,
         async (trx) => (await persistentUnknownOutcome(trx, d.record_id))?.episode === d.episode,
+      );
+    // ADR-0163: one stored conflict is the episode. The one-record queue lookup already found it
+    // open and resolvable by the subscriber; a later conflict on the same link is its own record.
+    if (d.kind === 'tracker_conflict')
+      return (
+        item.tracker?.conflictId === d.record_id && d.episode === `tracker_conflict:${d.record_id}`
       );
     if (d.kind === 'verification_due') return this.currentEpisode(scope, d.record_id, d.episode);
     if (d.kind === 'staging_invalidated')

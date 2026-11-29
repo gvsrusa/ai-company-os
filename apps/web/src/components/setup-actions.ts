@@ -18,7 +18,8 @@ export function actionHref(base: string, companyId: string, a: Action) {
     case 'register_repository':
       return `${base}/a/${a.target.id}?tab=repositories#repos-h`;
     case 'verify_repository':
-      return `${base}/a/${a.target.applicationId ?? ''}?tab=repositories#repos-h`;
+      // ADR-0163: the exact repository row, whose verify action fits its provider.
+      return repositoryRowHref(base, a.target.applicationId ?? '', a.target.id);
     case 'connect_github':
       return `${c}/integrations#conns-h`;
     case 'configure_employee':
@@ -50,6 +51,15 @@ export function actionHref(base: string, companyId: string, a: Action) {
         ? taskHref(base, a.target)
         : `${base}/p/${a.target.id}?tab=tasks#tasks-h`;
   }
+}
+
+/**
+ * ADR-0163: one repository's row on its application's Repositories tab, selected (`repo`) so the
+ * row opens its own verify action: local git without a connection, GitHub through an eligible one.
+ */
+export function repositoryRowHref(base: string, applicationId: string, repositoryId: string) {
+  const q = new URLSearchParams({ tab: 'repositories', repo: repositoryId });
+  return `${base}/a/${applicationId}?${q}#repo-${repositoryId}`;
 }
 
 /** A task to start, with the employee and repository the checklist judged it on. */

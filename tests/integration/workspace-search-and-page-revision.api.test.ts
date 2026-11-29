@@ -491,7 +491,12 @@ function fullScript(seen: Record<string, unknown>, lose: () => void) {
       return {
         toolCalls: [
           // A write between the read and the edit: the edit's revision is stale.
-          call('workspace_write', { path: 'src/span.txt', content: SPAN_REWRITTEN }),
+          // ADR-0159: a whole-file replacement names the revision it replaces.
+          call('workspace_write', {
+            path: 'src/span.txt',
+            content: SPAN_REWRITTEN,
+            revision: fileRevision(SPAN),
+          }),
           call('workspace_edit', {
             path: 'src/span.txt',
             revision: span!.revision,
@@ -648,7 +653,8 @@ describe.skipIf(!dockerUp)('workspace search and page revision (ADR-0151)', () =
     expect(ev.find((e) => e.type === 'RUN_STARTED')!.payload).toMatchObject({
       // ADR-0156: the hosted worker also lists a directory's immediate entries.
       offeredTools: ['workspace_edit', 'workspace_search', 'workspace_children'],
-      offeredFeatures: ['read_revision'],
+      // ADR-0159: and checks a whole-file write's precondition.
+      offeredFeatures: ['read_revision', 'write_precondition'],
     });
     await expectPublished(r.id, s);
   }, 600_000);

@@ -104,6 +104,12 @@ export const ERROR_CODES = {
   /** The invitation is no longer open: it was redeemed, revoked or expired; the problem says
    * which (ADR-0150). */
   invitation_not_open: 409,
+  /** ADR-0163: the teammate cannot be asked about a review's evidence: not an active owner,
+   * admin or member here, or the reviewer themselves. */
+  review_teammate_ineligible: 409,
+  /** ADR-0163: the review question is no longer open (answered, withdrawn, or its review ended
+   * or changed hands); the problem says which. */
+  review_question_closed: 409,
   /** ADR-0148: a plan is drafted only for an open objective and a linked project that is not
    * archived; the objective was closed or the project archived. */
   plan_scope_unavailable: 409,
@@ -116,6 +122,9 @@ export const ERROR_CODES = {
   /** ADR-0154: the blueprint plan recomputed at apply time is not the one confirmed (another
    * company, version or policy choice, or a relevant target changed); nothing was written. */
   blueprint_plan_changed: 409,
+  /** ADR-0161: a run cannot start from that attempt's files (`reason`): not an eligible
+   * unpublished terminal attempt of the task, or not a start that can inherit them. */
+  file_start_unavailable: 409,
   conflict: 409,
   precondition_failed: 412,
   payload_too_large: 413,

@@ -1,0 +1,80 @@
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/integration/guarded-write-compact-rebuild.api.test.ts > guarded whole-file writes (ADR-0159) > hosted: a replacement built from an older read is refused and the later edit survives a rebuild
+AssertionError: expected 'export const v = \'final\';' to be 'export const v = \'final\';\n' // Object.is equality
+
+- Expected
++ Received
+
+  export const v = 'final';
+-
+
+ ❯ expectStale tests/integration/guarded-write-compact-rebuild.api.test.ts:472:45
+    470|   expect(s.pulls).toHaveLength(1);
+    471|   const head = s.commits.at(-1)!;
+    472|   expect(s.show(head.sha, 'src/value.mjs')).toBe(FINAL);
+       |                                             ^
+    473|   expect(s.show(head.sha, 'src/new.mjs')).toBe('one\n');
+    474| }
+ ❯ tests/integration/guarded-write-compact-rebuild.api.test.ts:483:5
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯
+
+ FAIL  tests/integration/guarded-write-compact-rebuild.api.test.ts > guarded whole-file writes (ADR-0159) > 1.0.0 private pool: the same, checked before any pool job where the records know the file
+AssertionError: PoolWorkerOutdated: pool_worker_outdated: the private worker is older than this platform and cannot rebuild a lost working copy from the latest content of each file, so it did nothing; upgrade the private worker (aicos-private-worker/1.0.0 or later): expected 'failed' to be 'succeeded' // Object.is equality
+
+Expected: "succeeded"
+Received: "failed"
+
+ ❯ tests/integration/guarded-write-compact-rebuild.api.test.ts:491:44
+    489|     script = staleScript(seen, 'current');
+    490|     const r = await run(await codingTask(id, 'Guarded pool write'), id…
+    491|     expect(r.state, r.failureReason ?? '').toBe('succeeded');
+       |                                            ^
+    492|     await expectStale(r.id, seen, s);
+    493|     const jobs = await q<{ input: Record<string, unknown>; status: str…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯
+
+ FAIL  tests/integration/guarded-write-compact-rebuild.api.test.ts > guarded whole-file writes (ADR-0159) > a run that recorded no offer when it started keeps the plain whole-file write
+AssertionError: expected 'export const v = \'final\';' to be 'export const v = \'final\';\n' // Object.is equality
+
+- Expected
++ Received
+
+  export const v = 'final';
+-
+
+ ❯ tests/integration/guarded-write-compact-rebuild.api.test.ts:555:60
+    553|     expect(r.state, r.failureReason ?? '').toBe('succeeded');
+    554|     expect(seen.write).toEqual({ written: 'src/value.mjs', sha256: fil…
+    555|     expect(s.show(s.commits.at(-1)!.sha, 'src/value.mjs')).toBe(FINAL);
+       |                                                            ^
+    556|   }, 300_000);
+    557| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯
+
+ FAIL  tests/integration/guarded-write-compact-rebuild.api.test.ts > compact private rebuild (ADR-0159) > 1.0.0: repeated repairs past the history limit; the copy is rebuilt from the latest content and published
+AssertionError: expected 'completed' to be 'succeeded' // Object.is equality
+
+Expected: "succeeded"
+Received: "completed"
+
+ ❯ tests/integration/guarded-write-compact-rebuild.api.test.ts:639:24
+    637|     const rec = recoveries.find((j) => j.input.name === 'workspace_rea…
+    638|     expect(rec).toBeDefined();
+    639|     expect(rec.status).toBe('succeeded');
+       |                        ^
+    640|     expect(rec.needs).toContain('compact_recovery');
+    641|     expect(rec.input.recovery.writes).toBeUndefined();
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  4 failed | 4 passed (8)
+   Start at  12:30:56
+   Duration  47.50s (tests 94%, import 4%, transform 2%)
+

@@ -5,6 +5,7 @@ import { label, when } from '@/components/chrome';
 import { Mono, PageHead, Section } from '@/components/bits';
 import { Badge } from '@/components/ui/badge';
 import { AUTHOR, Freshness, KIND, KindBadge, Provenance } from '@/components/knowledge-bits';
+import { KnowledgeRunsSection, receiptCursor } from '@/components/knowledge-receipts';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -21,10 +22,13 @@ export const dynamic = 'force-dynamic';
  */
 export default async function KnowledgeEntry({
   params,
+  searchParams,
 }: {
   params: Promise<{ tenantId: string; companyId: string; knowledgeId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { tenantId, companyId, knowledgeId } = await params;
+  const runsCursor = receiptCursor((await searchParams).runs);
   const t = { tenantId };
   const [tenant, company, item] = await Promise.all([
     loadTenant(tenantId),
@@ -166,6 +170,13 @@ export default async function KnowledgeEntry({
             )}
           </dl>
         </Section>
+        {/* ADR-0160: the runs a knowledge search returned exactly this version to. */}
+        <KnowledgeRunsSection
+          tenantId={tenantId}
+          knowledgeId={item.id}
+          cursor={runsCursor}
+          base={`${list}/${item.id}`}
+        />
       </div>
     </>
   );

@@ -7,9 +7,11 @@ import {
   KNOWLEDGE_SCOPE_TYPES,
   KNOWLEDGE_SOURCE_TYPES,
   KNOWLEDGE_STATUSES,
+  RUN_STATES,
 } from '@aicos/domain';
 import { Timestamp, Uuid, Version } from './common.js';
 import { Classification } from './catalog.js';
+import { RunEventPlace } from './runtime.js';
 
 /** KNW-008: authoritative fact, human decision, derived summary, agent inference. */
 export const KnowledgeKind = z.enum(KNOWLEDGE_KINDS);
@@ -246,3 +248,119 @@ export const KnowledgeIngestFailureList = z
   .object({ items: z.array(KnowledgeIngestFailure), truncated: z.boolean() })
   .strict()
   .meta({ id: 'KnowledgeIngestFailureList' });
+
+// ------------------------------------------------------------------ ADR-0160: receipts
+/**
+ * A receipt establishes that a `knowledge_search` call returned an item version to a run. It
+ * does not establish that the model read, used or relied on it.
+ */
+export const KNOWLEDGE_RECEIPTS_PAGE_MAX = 100;
+/** Most knowledge_search calls of one run the run view lists. */
+export const RUN_KNOWLEDGE_CALLS_MAX = 200;
+export const KnowledgeReceiptsQuery = z
+  .object({
+    /** Opaque continuation from a previous page's `next`. */
+    cursor: z.string().min(1).max(200).optional(),
+    limit: z.coerce.number().int().min(1).max(KNOWLEDGE_RECEIPTS_PAGE_MAX).default(50),
+  })
+  .strict();
+
+/** The version's freshness when the call retrieved it (only current or stale are returned). */
+export const KnowledgeFreshnessAtRetrieval = z
+  .object({
+    status: z.enum(['current', 'stale']),
+    ageDays: z.number().int().min(0),
+    expired: z.boolean(),
+  })
+  .strict()
+  .meta({ id: 'KnowledgeFreshnessAtRetrieval' });
+
+/**
+ * One successful knowledge_search call of the run. `recorded`: false for a call that succeeded
+ * before receipts were recorded (what it returned is unavailable); `received`: the receipts of
+ * the call the reader can see (0 for a recorded call that returned nothing), null when not
+ * recorded.
+ */
+export const RunKnowledgeCall = z
+  .object({
+    eventSeq: z.number().int().min(0),
+    place: RunEventPlace,
+    at: Timestamp,
+    recorded: z.boolean(),
+    received: z.number().int().min(0).nullable(),
+  })
+  .strict()
+  .meta({ id: 'RunKnowledgeCall' });
+
+export const RunKnowledgeReceipt = z
+  .object({
+    eventSeq: z.number().int().min(0),
+    /** 1-based position in the call's result. */
+    position: z.number().int().min(1).max(10),
+    receivedAt: Timestamp,
+    atRetrieval: KnowledgeFreshnessAtRetrieval,
+    item: z
+      .object({
+        id: Uuid,
+        kind: KnowledgeKind,
+        title: z.string(),
+        classification: Classification,
+        /** The version's status now. */
+        status: KnowledgeStatus,
+        supersededBy: Uuid.nullable(),
+      })
+      .strict(),
+  })
+  .strict()
+  .meta({ id: 'RunKnowledgeReceipt' });
+
+/** `GET /v1/agent-runs/{runId}/knowledge-received`: receipts in call order, paged. */
+export const RunKnowledgeReceived = z
+  .object({
+    runId: Uuid,
+    companyId: Uuid,
+    calls: z.array(RunKnowledgeCall),
+    callsTruncated: z.boolean(),
+    /** Receipts the reader can see, over all pages. */
+    total: z.number().int().min(0),
+    items: z.array(RunKnowledgeReceipt),
+    next: z.string().nullable(),
+  })
+  .strict()
+  .meta({ id: 'RunKnowledgeReceived' });
+
+/** One run that received an item version, with how often and when. */
+export const KnowledgeVersionRun = z
+  .object({
+    runId: Uuid,
+    taskId: Uuid,
+    taskTitle: z.string(),
+    agentId: Uuid,
+    agentName: z.string(),
+    state: z.enum(RUN_STATES),
+    /** Receipts of this version in the run (one per call that returned it). */
+    receipts: z.number().int().min(1),
+    firstReceivedAt: Timestamp,
+    lastReceivedAt: Timestamp,
+    lastEventSeq: z.number().int().min(0),
+    /** Freshness at the latest retrieval. */
+    atRetrieval: KnowledgeFreshnessAtRetrieval,
+  })
+  .strict()
+  .meta({ id: 'KnowledgeVersionRun' });
+
+/**
+ * `GET /v1/knowledge/{knowledgeId}/receipts`: the runs that received exactly this version,
+ * latest first. `unrecordedSearches`: the company's successful knowledge_search calls recorded
+ * before receipts existed (whether they returned this version is unavailable).
+ */
+export const KnowledgeVersionReceipts = z
+  .object({
+    knowledgeId: Uuid,
+    total: z.number().int().min(0),
+    items: z.array(KnowledgeVersionRun),
+    next: z.string().nullable(),
+    unrecordedSearches: z.number().int().min(0),
+  })
+  .strict()
+  .meta({ id: 'KnowledgeVersionReceipts' });

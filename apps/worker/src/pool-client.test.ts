@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createPoolClient, POOL_MAX_RESPONSE_BYTES, readCapped } from './pool-client.js';
 import type { PoolActivities } from './pool.js';
 import { manualClock } from './test-clock.js';
+import { trackMutations } from './lease-mutations.js';
 
 /** A local control-plane stand-in: only the HTTP shape of the job protocol, no platform logic. */
 let server: Server | undefined;
@@ -140,7 +141,13 @@ describe('pool client lease deadline (ADR-0155, controlled clock)', () => {
    * the controlled clock), so every granted span is exact: 10 s per lease or renewal. The step
    * ignores its signal unless told otherwise, so the client itself must abandon it.
    */
-  async function harness(opts: { grantMs?: number; honorSignal?: boolean } = {}) {
+  async function harness(
+    opts: {
+      grantMs?: number;
+      honorSignal?: boolean;
+      mutations?: { method: string; acknowledged: boolean }[];
+    } = {},
+  ) {
     const clock = manualClock(0);
     const grant = opts.grantMs ?? 10_000;
     const serverNow = () => SERVER + clock.now();
@@ -150,6 +157,11 @@ describe('pool client lease deadline (ADR-0155, controlled clock)', () => {
       answers: [] as string[],
       held: [] as ServerResponse[],
       leased: 0,
+      /** ADR-0162: stop reports received, and how the stand-in answers them. */
+      stops: [] as Record<string, unknown>[],
+      stopPosts: 0,
+      stopMode: 'ok' as 'ok' | 'drop' | 'gone',
+      leaseExpiresAt: '',
     };
     const answerRenewal = (res: ServerResponse, body: unknown) => {
       res.writeHead(200, {
@@ -158,7 +170,7 @@ describe('pool client lease deadline (ADR-0155, controlled clock)', () => {
       });
       res.end(JSON.stringify(body));
     };
-    const url = await serve((req, res) => {
+    const url = await serve((req, res, body) => {
       const path = req.url ?? '';
       if (path === '/v1/worker-pools/jobs/lease') {
         st.leased += 1;
@@ -170,6 +182,7 @@ describe('pool client lease deadline (ADR-0155, controlled clock)', () => {
           'content-type': 'application/json',
           date: new Date(serverNow()).toUTCString(),
         });
+        st.leaseExpiresAt = new Date(serverNow() + grant).toISOString();
         res.end(
           JSON.stringify({
             jobId: randomUUID(),
@@ -177,9 +190,18 @@ describe('pool client lease deadline (ADR-0155, controlled clock)', () => {
             kind: 'model_step',
             input: {},
             attempt: 1,
-            leaseExpiresAt: new Date(serverNow() + grant).toISOString(),
+            leaseExpiresAt: st.leaseExpiresAt,
           }),
         );
+        return;
+      }
+      if (path.endsWith('/stopped')) {
+        st.stopPosts += 1;
+        if (st.stopMode === 'drop') return void req.socket.destroy();
+        if (st.stopMode === 'gone') return void res.writeHead(404).end();
+        st.stops.push(JSON.parse(body) as Record<string, unknown>);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ outcome: 'recorded' }));
         return;
       }
       if (path.endsWith('/renew')) {
@@ -188,9 +210,8 @@ describe('pool client lease deadline (ADR-0155, controlled clock)', () => {
         if (st.mode === 'hold') return void st.held.push(res);
         if (st.mode === 'refuse') return void res.writeHead(409).end();
         if (st.mode === 'invalid') return answerRenewal(res, { leaseExpiresAt: 'tomorrow' });
-        return answerRenewal(res, {
-          leaseExpiresAt: new Date(serverNow() + grant).toISOString(),
-        });
+        st.leaseExpiresAt = new Date(serverNow() + grant).toISOString();
+        return answerRenewal(res, { leaseExpiresAt: st.leaseExpiresAt });
       }
       st.answers.push(path.replace(/^.*\//, ''));
       res.writeHead(204).end();
@@ -201,6 +222,7 @@ describe('pool client lease deadline (ADR-0155, controlled clock)', () => {
     const step = new Promise<AbortSignal>((r) => (started = r));
     const activities = {
       poolModelCall: async (_raw: unknown, signal: AbortSignal) => {
+        if (opts.mutations) trackMutations(signal, opts.mutations);
         started(signal);
         await (opts.honorSignal
           ? Promise.race([
@@ -221,6 +243,7 @@ describe('pool client lease deadline (ADR-0155, controlled clock)', () => {
       concurrency: 1,
       waitSeconds: 1,
       renewEveryMs: 3_000,
+      stopReportRetryMs: 5_000,
       clock,
     });
     const running = client.run();
@@ -357,5 +380,94 @@ describe('pool client lease deadline (ADR-0155, controlled clock)', () => {
     h.finish();
     expect(await h.running).toBe('stopped');
     expect(h.st.answers).toEqual(['result']);
+  });
+
+  // ------------------------------------------------------------ ADR-0162: stop reports
+  it('a lost renewal answer: the stop report names the last expiry the worker confirmed, not the one the platform granted', async () => {
+    const h = await harness();
+    await h.step;
+    await h.tick(3_000); // renewal 1 answered: confirmed until 13 s (server time)
+    const confirmed = h.st.leaseExpiresAt;
+    h.st.mode = 'drop';
+    await h.tick(3_000); // renewal 2 lost in transit
+    await h.tick(5_000); // 11 s: past the confirmed deadline (13 s - 2 s margin)
+    expect(h.said('lease reached its last confirmed deadline')).toBe(true);
+    await settle();
+    expect(h.st.stops).toEqual([
+      {
+        leaseId: expect.any(String),
+        reason: 'lease_expired',
+        confirmedLeaseExpiresAt: confirmed,
+        mutations: [],
+        version: 'test/1',
+      },
+    ]);
+    // Reported once; a job finishing afterwards changes nothing.
+    h.finish();
+    await h.tick(60_000);
+    expect(h.st.stops).toHaveLength(1);
+    expect(h.st.answers).toEqual([]);
+    await h.end();
+  });
+
+  it('partitioned: the stop report is retried and delivered once the worker reconnects', async () => {
+    const h = await harness({
+      mutations: [
+        { method: 'commitToNewBranch', acknowledged: true },
+        { method: 'openPullRequest', acknowledged: false },
+        { method: 'listBranchPullRequests', acknowledged: true },
+      ],
+    });
+    await h.step;
+    h.st.mode = 'drop';
+    h.st.stopMode = 'drop';
+    await h.tick(8_000);
+    await settle();
+    expect(h.st.stopPosts).toBe(1);
+    expect(h.st.stops).toEqual([]);
+    await h.tick(5_000); // retry 1, still partitioned
+    expect(h.st.stopPosts).toBe(2);
+    h.st.stopMode = 'ok';
+    await h.tick(10_000); // retry 2 (doubled delay): delivered
+    expect(h.st.stops).toHaveLength(1);
+    expect(h.st.stops[0]).toMatchObject({
+      reason: 'lease_expired',
+      // Only provider writes, with each acknowledgement as the worker saw it.
+      mutations: [
+        { method: 'commitToNewBranch', acknowledged: true },
+        { method: 'openPullRequest', acknowledged: false },
+      ],
+    });
+    await h.tick(120_000);
+    expect(h.st.stopPosts).toBe(3); // nothing after it was recorded
+    expect(h.said('stop report delivered')).toBe(true);
+    h.finish();
+    await h.end();
+  });
+
+  it('a refused renewal is reported as such; a refused report (404) is not retried', async () => {
+    const h = await harness({ honorSignal: true });
+    await h.step;
+    h.st.mode = 'refuse';
+    h.st.stopMode = 'gone';
+    await h.tick(3_000);
+    await settle();
+    expect(h.st.stopPosts).toBe(1);
+    await h.tick(120_000);
+    expect(h.st.stopPosts).toBe(1);
+    expect(h.said('stop report refused; not retried')).toBe(true);
+    await h.end();
+  });
+
+  it('an answered job sends no stop report', async () => {
+    const h = await harness();
+    await h.step;
+    await h.tick(3_000);
+    h.finish();
+    await settle();
+    expect(h.st.answers).toEqual(['result']);
+    await h.tick(60_000);
+    expect(h.st.stopPosts).toBe(0);
+    await h.end();
   });
 });

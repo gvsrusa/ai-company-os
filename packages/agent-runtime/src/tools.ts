@@ -276,6 +276,47 @@ export const WORKSPACE_CHILDREN_SPEC: CatalogTool = {
   },
 };
 
+/**
+ * ADR-0159: workspace_write on runs whose executor checks a whole-file write's precondition (the
+ * platform worker, or a private pool with a worker at aicos-private-worker/1.0.0 or later online
+ * when the run starts; recorded as the offered feature `write_precondition`). Every call either
+ * creates a new file (`ifAbsent`, the default without a revision) or replaces one named revision
+ * of an existing file (`revision`); a call built from an older read is refused instead of erasing
+ * a later write. Runs started without the offer keep the plain workspace_write.
+ */
+export const WRITE_PRECONDITION = 'write_precondition';
+export const WORKSPACE_WRITE_GUARDED_SPEC: CatalogTool = {
+  name: 'workspace_write',
+  risk: 'sandboxed',
+  description:
+    "Create or replace a whole text file in the working copy with the full new content. Without `revision` the write only creates a file that does not exist yet (`ifAbsent` true says so explicitly). To replace an existing file, set `revision` to the revision of the file you are replacing (the `revision` of your workspace_read of it, or the `sha256` returned by your last workspace_write or workspace_edit of it). Nothing is written when a file to create already exists, or when the file to replace is missing or changed since that revision; the refusal gives the file's current revision, so read it again and decide. The result gives the file's new `revision` (its `sha256`), the revision for your next write or edit.",
+  parameters: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'Relative file path' },
+      content: { type: 'string', description: 'Complete file content' },
+      ifAbsent: {
+        type: 'boolean',
+        description:
+          'true (the default without revision): create a new file; refused when the file already exists',
+      },
+      revision: {
+        type: 'string',
+        description:
+          'Replace the existing file only while it is this revision, sha256:<64 hex characters>',
+      },
+    },
+    required: ['path', 'content'],
+  },
+};
+
+/**
+ * ADR-0159: a private run whose working copy may be rebuilt from the pinned base plus the latest
+ * committed content of each changed path, with a verified manifest (a private pool with a worker
+ * at aicos-private-worker/1.0.0 or later online when the run starts). Not model-facing.
+ */
+export const COMPACT_RECOVERY = 'compact_recovery';
+
 /** Tools that need the task's repository working copy. */
 export const WORKSPACE_TOOLS = ['workspace_list', 'workspace_read', 'workspace_write', 'run_tests'];
 /** Tools that need the task's design brief. */

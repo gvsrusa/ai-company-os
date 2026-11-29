@@ -28,6 +28,7 @@ import { readWindow } from './read-window.js';
 import { searchRequest, searchWorkspace } from './workspace-search.js';
 import { childrenPage, childrenRequest } from './workspace-children.js';
 import { editFile, editRequest } from './workspace-edit.js';
+import { checkGuardedWrite } from './workspace-write-guard.js';
 import {
   countFiles,
   LIST_PAGE_SIZE,
@@ -45,6 +46,7 @@ import {
   forgetWorkingCopy,
   listingPage,
   materialize,
+  materializeCompact,
   workingCopyCurrent,
 } from './working-copy.js';
 import {
@@ -65,6 +67,7 @@ import {
   type PoolSandboxResult,
   type PoolWorkspaceToolResult,
 } from './pool-contract.js';
+import { trackMutations } from './lease-mutations.js';
 
 /**
  * Work of a private worker pool (RUN-012, ADR-0035, ADR-0046). It runs on customer-hosted
@@ -397,7 +400,17 @@ export function createPoolActivities(deps: PoolDeps) {
           }
           let rebuilt: string;
           try {
-            rebuilt = await materialize(dir, rec.baseSha, tar, rec.writes);
+            // ADR-0159: a compact rebuild (the latest content of each changed path) is verified
+            // against its manifest, the pinned base and the committed state before anything is
+            // built, and its directory is checked before it is marked current.
+            if (rec.manifest && rec.files) {
+              if (rec.manifest.baseSha !== rec.baseSha || rec.manifest.state !== state)
+                throw new PoolJobError(
+                  'PoolInputInvalid',
+                  "invalid pool job input: recovery.manifest: not for the run's base and committed state",
+                );
+              rebuilt = await materializeCompact(dir, tar, rec.manifest, rec.files);
+            } else rebuilt = await materialize(dir, rec.baseSha, tar, rec.writes ?? []);
             await cacheTarball(dir, rec.baseSha, tar);
           } catch (e) {
             if (e instanceof WorkspacePathError)
@@ -413,7 +426,13 @@ export function createPoolActivities(deps: PoolDeps) {
             );
           }
           deps.log.info(
-            { runId: input.repo.runId, seq: rec.operation.seq, writes: rec.writes.length },
+            {
+              runId: input.repo.runId,
+              seq: rec.operation.seq,
+              ...(rec.manifest
+                ? { files: rec.manifest.files.length, writes: rec.manifest.history.length }
+                : { writes: rec.writes?.length ?? 0 }),
+            },
             'pool rebuilt the working copy for the pending operation',
           );
         }
@@ -471,10 +490,21 @@ export function createPoolActivities(deps: PoolDeps) {
               path: String(args.path),
               content: await readText(dir, args.path),
             };
-          case 'workspace_write':
+          case 'workspace_write': {
+            // ADR-0159: a guarded write's precondition is checked against the committed copy
+            // before anything is pending or written; a refusal changes nothing.
+            if (input.writeGuard && !state)
+              return { status: 'error', message: 'a guarded write needs the committed state' };
+            const guarded = input.writeGuard
+              ? await checkGuardedWrite(dir, args.path, args.content, input.writeGuard)
+              : null;
             // ADR-0127: pending until the platform records it (the next job's state says so).
             if (state) await beginWrite(dir, args.path, args.content);
-            return { status: 'written', path: await writeText(dir, args.path, args.content) };
+            const written = await writeText(dir, args.path, args.content);
+            return guarded
+              ? { status: 'written', path: written, created: guarded.created }
+              : { status: 'written', path: written };
+          }
           case 'workspace_edit': {
             // ADR-0147: checked against the file's revision and text (and the platform's bound
             // for the run's publication and rebuild) before anything is written; pending until
@@ -555,6 +585,7 @@ export function createPoolActivities(deps: PoolDeps) {
       // acknowledgement stays uncertain and is reconciled by the next attempt's verified
       // recovery (ADR-0122) against the exact tested revision, never assumed either way.
       const sent: SentMutation[] = [];
+      if (signal) trackMutations(signal, sent); // ADR-0162: named in the worker's stop report
       const { gh, token } = repo(input.repo, signal, sent);
       signal?.addEventListener(
         'abort',

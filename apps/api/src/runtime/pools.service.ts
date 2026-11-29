@@ -8,6 +8,7 @@ import type {
   WorkerPoolHeartbeatResult,
   WorkerPoolJob,
   WorkerPoolJobFailure,
+  WorkerPoolJobStopped,
   WorkerPoolLease,
 } from '@aicos/contracts';
 import {
@@ -451,5 +452,33 @@ export class WorkerPoolsService {
     const problem = reportProblem(r.outcome);
     if (problem) throw problem;
     return { leaseExpiresAt: r.lease_expires_at ? r.lease_expires_at.toISOString() : null };
+  }
+
+  /**
+   * ADR-0162: a private worker's report that it stopped one attempt of its pool's job (named by
+   * that attempt's lease id). Recorded as the worker's own diagnostic account, at most once per
+   * attempt and whenever it arrives, also after the lease ended or another attempt answered:
+   * it never touches the job, its lease or its result. Another pool's or tenant's job, or a
+   * lease id that was never this job's, is 404.
+   */
+  async stopped(
+    authorization: string | undefined,
+    jobId: string,
+    body: () => In<typeof WorkerPoolJobStopped>,
+  ): Promise<{ outcome: 'recorded' | 'duplicate' }> {
+    this.assertEnabled();
+    const digest = sha(bearer(authorization));
+    const r = body();
+    const rows = await sql<{
+      pool_id: string;
+      outcome: string;
+    }>`SELECT * FROM auth.worker_pool_job_stopped(${digest}, ${jobId}::uuid, ${r.leaseId}::uuid,
+         ${r.reason}, ${r.confirmedLeaseExpiresAt}::timestamptz, ${JSON.stringify(r.mutations)}::jsonb,
+         ${r.version ?? null})`.execute(this.db);
+    const row = rows.rows[0];
+    if (!row) throw unauthenticated();
+    if (row.outcome === 'recorded' || row.outcome === 'duplicate') return { outcome: row.outcome };
+    if (row.outcome === 'not_found') throw notFound();
+    throw new DomainError('validation_failed', 'The stop report is invalid.');
   }
 }
