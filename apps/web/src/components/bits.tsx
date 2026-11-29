@@ -198,24 +198,34 @@ export function ListPages({
   cursor,
   nextCursor,
   anchor,
+  param = 'cursor',
+  keep = {},
 }: {
   label: string;
   base: string;
   cursor: string | undefined;
   nextCursor: string | null;
   anchor: string;
+  /** The query parameter carrying this list's cursor (a page with two pageable lists). */
+  param?: string;
+  /** Other query parameters to keep on both links (another list's cursor, a filter). */
+  keep?: Record<string, string>;
 }) {
   if (!cursor && !nextCursor) return null;
+  const href = (c?: string) => {
+    const q = new URLSearchParams(keep);
+    if (c) q.set(param, c);
+    const s = q.toString();
+    return `${base}${s ? `?${s}` : ''}#${anchor}`;
+  };
   return (
     <nav
       aria-label={label}
       className="flex flex-wrap items-center justify-end gap-4 border-t px-4 py-3"
     >
       <FocusOnHash key={cursor ?? 'first'} id={anchor} />
-      {cursor && <Link href={`${base}#${anchor}`}>First page</Link>}
-      {nextCursor && (
-        <Link href={`${base}?cursor=${encodeURIComponent(nextCursor)}#${anchor}`}>Next page</Link>
-      )}
+      {cursor && <Link href={href()}>First page</Link>}
+      {nextCursor && <Link href={href(nextCursor)}>Next page</Link>}
     </nav>
   );
 }

@@ -83,6 +83,25 @@ export const MemberSuspensionImpact = z
     ),
     /** True when more open named reviews exist than are listed (at most 100 are). */
     namedReviewsTruncated: z.boolean(),
+    /**
+     * ADR-0145: ready plans whose decision waits for them (the latest handoff names them, or
+     * they drafted a plan never handed off). Suspended, these fall to owners and admins.
+     */
+    readyPlans: z.array(
+      z
+        .object({
+          draftId: Uuid,
+          objectiveId: Uuid,
+          title: z.string(),
+          projectName: z.string(),
+          companyId: Uuid,
+          companyName: z.string(),
+          heldAs: z.enum(['creator', 'assignee']),
+        })
+        .strict(),
+    ),
+    /** True when more held ready plans exist than are listed (at most 100 are). */
+    readyPlansTruncated: z.boolean(),
   })
   .strict()
   .meta({ id: 'MemberSuspensionImpact' });
@@ -120,6 +139,14 @@ export const MemberReinstatementImpact = z
     namedReviews: MemberSuspensionImpact.shape.namedReviews,
     /** True when more open named reviews exist than are listed (at most 100 are). */
     namedReviewsTruncated: z.boolean(),
+    /** ADR-0145: True when the retained role may apply plans (held plans become theirs again). */
+    roleCanApplyPlans: z.boolean(),
+    /**
+     * ADR-0145: ready plans they still hold (not handed to someone else meanwhile), which wait
+     * for them again once reinstated when `roleCanApplyPlans`.
+     */
+    readyPlans: MemberSuspensionImpact.shape.readyPlans,
+    readyPlansTruncated: z.boolean(),
   })
   .strict()
   .meta({ id: 'MemberReinstatementImpact' });

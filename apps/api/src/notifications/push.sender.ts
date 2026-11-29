@@ -38,7 +38,11 @@ import { DB, ENV, LOGGER } from '../tokens.js';
 import type { Env } from '../config/env.js';
 import { WorkQueueService } from '../operations/work-queue.service.js';
 import { taskStateEpisode } from '../operations/stranded-work.js';
-import { planReadyEpisodeCurrent } from '../operations/plan-ready.js';
+import {
+  planReadyEpisodeCurrent,
+  planTakeoverHold,
+  planTakeoverOf,
+} from '../operations/plan-ready.js';
 import { DeploymentVerificationService } from '../releases/verification.service.js';
 import { pushRequest } from './web-push.js';
 
@@ -577,7 +581,8 @@ export class PushSender {
       else {
         const hold =
           (await this.takeoverHold(c.tenant_id, d, item)) ??
-          (await this.handoffHold(c.tenant_id, d));
+          (await this.handoffHold(c.tenant_id, d)) ??
+          (await withServiceTx(this.db, c.tenant_id, (trx) => planTakeoverHold(trx, d)));
         // ADR-0141: the eligibility checks above take time; the subscriber may have revoked this
         // browser (from any of their browsers) meanwhile. Its deliveries went with it.
         const live = hold ? null : await this.liveKinds(c.tenant_id, d.subscription_id);
@@ -588,7 +593,13 @@ export class PushSender {
         else {
           outcome = await this.send(
             d,
-            JSON.stringify(payloadFor(c.tenant_id, item, takeoverOf(d.episode) !== null)),
+            JSON.stringify(
+              payloadFor(
+                c.tenant_id,
+                item,
+                takeoverOf(d.episode) !== null || planTakeoverOf(d.episode) !== null,
+              ),
+            ),
           );
           sent = outcome.status !== 'skipped';
         }
@@ -601,6 +612,8 @@ export class PushSender {
         return;
       }
       const attempts = sent ? d.attempts + 1 : d.attempts;
+      // ADR-0142: when this attempt was made, so the subscriber's device list can say so.
+      const attempted = sent ? { last_attempt_at: new Date() } : {};
       if (outcome.status === 'retried') {
         // ADR-0109: the same row stays pending (subscription, episode, created_at kept), due again
         // at `not_before`; releasing the claim lets any sender's later claim take it.
@@ -610,6 +623,7 @@ export class PushSender {
             reason: outcome.reason,
             response_status: outcome.code,
             attempts,
+            ...attempted,
             not_before: outcome.notBefore,
             claim_token: null,
             claimed_until: null,
@@ -626,6 +640,7 @@ export class PushSender {
           reason: 'reason' in outcome ? outcome.reason : null,
           response_status: 'code' in outcome ? outcome.code : null,
           attempts,
+          ...attempted,
           finished_at: new Date(),
           claim_token: null,
           claimed_until: null,

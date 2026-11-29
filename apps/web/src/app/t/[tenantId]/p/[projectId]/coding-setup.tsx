@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { ChevronRight } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { z } from 'zod';
-import type { CodingSetup, CodingSetupStep, CodingSetupSubject } from '@aicos/contracts';
+import type { CodingSetup, CodingSetupStep } from '@aicos/contracts';
 import { ago, when } from '@/components/chrome';
 import { Section, StatusBadge } from '@/components/bits';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -10,10 +10,10 @@ import { BaselineCheckPanel } from '@/components/baseline-check';
 import { FormOverlay } from '@/components/overlay';
 import { ActionForm } from '@/components/action-form';
 import { retryFromSetupAction } from '@/app/setup-recovery-actions';
+import { actionHref, subjectHref } from '@/components/setup-actions';
 
 type Setup = z.infer<typeof CodingSetup>;
 type Step = z.infer<typeof CodingSetupStep>;
-type Subject = z.infer<typeof CodingSetupSubject>;
 
 const STATE_TEXT: Record<Step['state'], string> = {
   done: 'Done',
@@ -22,58 +22,6 @@ const STATE_TEXT: Record<Step['state'], string> = {
   not_applicable: 'Not needed',
 };
 
-/** Where each next action is taken: the existing page and form for it. */
-function actionHref(base: string, companyId: string, a: NonNullable<Step['nextAction']>) {
-  const c = `${base}/c/${companyId}`;
-  switch (a.kind) {
-    case 'register_application':
-      return `${c}/portfolio`;
-    case 'register_repository':
-      return `${base}/a/${a.target.id}?tab=repositories#repos-h`;
-    case 'verify_repository':
-      return `${base}/a/${a.target.applicationId ?? ''}?tab=repositories#repos-h`;
-    case 'connect_github':
-      return `${c}/integrations#conns-h`;
-    case 'configure_employee':
-      return `${c}/agents#agents-h`;
-    case 'edit_policy':
-      return `${c}/agents#policy-h`;
-    case 'prepare_task':
-      return `${base}/task/${a.target.id}`;
-    case 'retry_task':
-      // ADR-0133: without the in-place form (an older answer), the task page's own Retry.
-      return `${base}/task/${a.target.id}#decide-h`;
-    case 'start_run':
-      // ADR-0098: the start form opens on the employee the preview passed for; it rechecks.
-      // ADR-0114: and on the repository the checklist judged; a changed one is refused.
-      return taskHref(base, a.target);
-    case 'raise_spend_limit':
-      return `${base}/p/${a.target.id}?tab=activity#spend-limit-h`;
-    case 'create_task':
-      return `${base}/p/${a.target.id}`;
-    case 'inspect_run':
-      return `${base}/run/${a.target.id}`;
-    case 'review_task':
-      return `${base}/task/${a.target.id}#decide-h`;
-    case 'reassign_reviewer':
-      return `${base}/task/${a.target.id}#reviewer`;
-    case 'choose_task':
-      // ADR-0108: the next task the resumed scan can start, or the project's tasks to choose from.
-      return a.target.type === 'task'
-        ? taskHref(base, a.target)
-        : `${base}/p/${a.target.id}?tab=tasks#tasks-h`;
-  }
-}
-
-/** A task to start, with the employee and repository the checklist judged it on. */
-function taskHref(base: string, t: Subject) {
-  const q = new URLSearchParams({
-    ...(t.agentId ? { agent: t.agentId } : {}),
-    ...(t.repositoryId ? { repo: t.repositoryId } : {}),
-  }).toString();
-  return `${base}/task/${t.id}${q ? `?${q}` : ''}`;
-}
-
 const BASIS_TEXT: Record<NonNullable<Setup['repositoryBasis']>['source'], string> = {
   requested: 'the task you chose to check',
   pair: 'the task the checklist found to run',
@@ -81,32 +29,6 @@ const BASIS_TEXT: Record<NonNullable<Setup['repositoryBasis']>['source'], string
   run: 'the task of the coding run followed here',
   project: '',
 };
-
-/** The record a done step was judged on. */
-function subjectHref(base: string, companyId: string, s: Subject): string | null {
-  switch (s.type) {
-    case 'application':
-      return `${base}/a/${s.id}`;
-    case 'repository':
-      return s.applicationId ? `${base}/a/${s.applicationId}?tab=repositories` : null;
-    case 'connection':
-      return `${base}/c/${companyId}/integrations`;
-    case 'agent':
-      return `${base}/c/${companyId}/agents`;
-    case 'company':
-      return `${base}/c/${companyId}/agents#policy-h`;
-    case 'task':
-      return `${base}/task/${s.id}`;
-    case 'run':
-      return `${base}/run/${s.id}`;
-    case 'task_evidence':
-      return `${base}/task/${s.id}?tab=evidence#evidence-h`;
-    case 'pull_request':
-      return s.taskId ? `${base}/task/${s.taskId}?tab=evidence#pr-${s.id}` : null;
-    case 'project':
-      return null;
-  }
-}
 
 /**
  * "Set up coding" (RUN-013) and the first deliverable (ADR-0094): the prerequisites of the

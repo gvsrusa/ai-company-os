@@ -713,10 +713,18 @@ test('company projects and project tasks remain reachable after the first hundre
   await page.goto(`/t/${tenant}/c/${company}`);
   await page.getByRole('navigation', { name: 'Project pages' }).getByText('Next page').click();
   await page.getByRole('link', { name: 'Project 101', exact: true }).click();
+  // Active tasks list newest change first, 50 per page (ADR-0144): the newest is on the first
+  // page and the oldest is reached by paging forward.
   const pages = page.getByRole('navigation', { name: 'Task pages' });
-  await pages.getByText('Next page').click();
+  const first = page.getByRole('link', { name: 'Task 1', exact: true });
   await expect(page.getByRole('link', { name: 'Task 101', exact: true })).toBeVisible();
+  for (let i = 0; i < 3 && !(await first.isVisible()); i++) {
+    const before = page.url();
+    await pages.getByText('Next page').click();
+    await page.waitForURL((u) => u.toString() !== before);
+  }
+  await expect(first).toBeVisible();
   await pages.getByText('First page').click();
-  await expect(page.getByRole('link', { name: 'Task 1', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Task 101', exact: true })).toBeVisible();
   await page.context().close();
 });

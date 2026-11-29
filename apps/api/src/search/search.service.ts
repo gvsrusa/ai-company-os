@@ -5,14 +5,16 @@ import type {
   ProjectRequirementSearchPage,
   SearchRun,
   ProjectRequirementSearchQuery,
+  RunSearchQuery,
   SearchIdentifier,
+  SearchPlanDraft,
   SearchKind,
   SearchPage,
   SearchQuery,
   SearchResult,
 } from '@aicos/contracts';
 import { PROJECT_SCOPED_KINDS, SEARCH_KINDS } from '@aicos/contracts';
-import { DomainError, type Role, type RunOutcome, type RunState } from '@aicos/domain';
+import { DomainError, isUuid, type Role, type RunOutcome, type RunState } from '@aicos/domain';
 import {
   knowledgeProvenance,
   withTenantTx,
@@ -101,6 +103,8 @@ const KIND_ACTION: Record<SearchKind, Action> = {
   pull_request: 'project.read',
   // The capability request detail route's own read (ADR-0134).
   capability_request: 'catalog.read',
+  // ADR-0146: the plan draft detail route's own read.
+  plan_draft: 'company.read',
 };
 
 /**
@@ -113,7 +117,14 @@ const IDENTIFIER_ONLY: ReadonlySet<SearchKind> = new Set(['run', 'build']);
 export const APPROVAL_BATCH = 500;
 
 /** Kinds read by their own query rather than the shared `base` SELECT. */
-type Own = 'approval' | 'knowledge' | 'requirement' | 'pull_request' | 'capability_request' | 'run';
+type Own =
+  | 'approval'
+  | 'knowledge'
+  | 'requirement'
+  | 'pull_request'
+  | 'capability_request'
+  | 'run'
+  | 'plan_draft';
 
 /** The alias each kind's SELECT gives its own table (constant SQL, never user input). */
 const ALIAS: Record<Exclude<SearchKind, Own>, string> = {
@@ -262,6 +273,96 @@ function base(kind: Exclude<SearchKind, Own>, t: string): RawBuilder<Row> {
   }
 }
 
+/**
+ * ADR-0140, ADR-0146: the runs of the tenant with their task, project, company and employee,
+ * kept to the recorded project, state and id given. Only titles and structured state are read;
+ * prompts, tool arguments, output and workspace contents are not.
+ */
+function runFrom(
+  t: string,
+  f: { projectId?: string | undefined; state?: RunState | undefined; id?: string | undefined },
+): RawBuilder<RunRow> {
+  return sql<RunRow>`SELECT r.id, coalesce(r.brief_snapshot->>'title', k.title) AS title,
+          c.id AS company_id, c.name AS company_name, p.id AS project_id, p.name AS project_name,
+          NULL::uuid AS application_id, NULL::text AS application_name,
+          NULL::uuid AS repository_id, NULL::text AS repository_name,
+          coalesce(r.ended_at, r.started_at, r.created_at) AS ts,
+          r.brief_snapshot->>'title' AS brief_title, k.id AS task_id, k.title AS task_title,
+          r.state, r.outcome, r.agent_id, a.name AS agent_name,
+          r.created_at, r.started_at, r.ended_at
+        FROM agent_runs r
+        JOIN tasks k ON k.tenant_id = r.tenant_id AND k.id = r.task_id
+        JOIN projects p ON p.tenant_id = r.tenant_id AND p.id = r.project_id
+        JOIN companies c ON c.tenant_id = r.tenant_id AND c.id = r.company_id
+        JOIN agents a ON a.tenant_id = r.tenant_id AND a.id = r.agent_id
+        WHERE r.tenant_id = ${t}
+          ${f.projectId === undefined ? sql`` : sql`AND r.project_id = ${f.projectId}::uuid`}
+          ${f.state === undefined ? sql`` : sql`AND r.state = ${f.state}`}
+          ${f.id === undefined ? sql`` : sql`AND r.id = ${f.id}::uuid`}`;
+}
+
+/** A run's title tier: the better of its pinned brief title and its task's current title. */
+function runTier(q: string): RawBuilder<number> {
+  const lit = likeEscape(q);
+  const tierOf = (col: RawBuilder<unknown>) =>
+    sql`CASE WHEN ${col} IS NULL THEN 3 WHEN lower(${col}) = lower(${q}) THEN 0
+             WHEN ${col} ILIKE ${`${lit}%`} ESCAPE '\\' THEN 1
+             WHEN ${col} ILIKE ${`%${lit}%`} ESCAPE '\\' THEN 2 ELSE 3 END`;
+  return sql<number>`LEAST(${tierOf(sql`b.brief_title`)}, ${tierOf(sql`b.task_title`)})`;
+}
+
+/** Either title of a run (`b`) contains q, literally. */
+function runTextWhere(q: string): RawBuilder<boolean> {
+  const any = `%${likeEscape(q)}%`;
+  return sql<boolean>`(b.brief_title ILIKE ${any} ESCAPE '\\' OR b.task_title ILIKE ${any} ESCAPE '\\')`;
+}
+
+function runResult(r: RunRow, match: MatchTier, identifier: SearchIdentifier | null = null) {
+  const run: SearchRun = {
+    state: r.state,
+    outcome: r.outcome,
+    taskId: r.task_id,
+    taskTitle: r.task_title,
+    titleSource: r.brief_title === null ? 'task' : 'brief',
+    agentId: r.agent_id,
+    agentName: r.agent_name,
+    queuedAt: new Date(r.created_at).toISOString(),
+    startedAt: r.started_at ? new Date(r.started_at).toISOString() : null,
+    endedAt: r.ended_at ? new Date(r.ended_at).toISOString() : null,
+  };
+  return result(
+    'run',
+    { ...r, title: `Run of ${r.title}` },
+    match,
+    identifier,
+    null,
+    null,
+    null,
+    null,
+    null,
+    run,
+  );
+}
+
+/** ADR-0146: a run finder keyset position, as sealed by the cursor codec. */
+function runKeyOf(v: unknown): { tier: number; ts: string; id: string } {
+  const o = v as { v?: unknown; tier?: unknown; ts?: unknown; id?: unknown } | null;
+  if (
+    typeof o !== 'object' ||
+    o === null ||
+    o.v !== 1 ||
+    !Number.isInteger(o.tier) ||
+    (o.tier as number) < 0 ||
+    (o.tier as number) > 2 ||
+    typeof o.ts !== 'string' ||
+    Number.isNaN(Date.parse(o.ts)) ||
+    typeof o.id !== 'string' ||
+    !isUuid(o.id)
+  )
+    throw new DomainError('invalid_cursor', 'The pagination cursor is invalid.');
+  return { tier: o.tier as number, ts: o.ts, id: o.id };
+}
+
 const ranked = (r: SearchResult): Ranked => ({
   id: r.id,
   match: r.match,
@@ -280,6 +381,7 @@ function result(
   taskMatch: SearchResult['taskMatch'] = null,
   capabilityRequest: SearchResult['capabilityRequest'] = null,
   run: SearchResult['run'] = null,
+  planDraft: SearchResult['planDraft'] = null,
 ): SearchResult {
   return {
     kind,
@@ -303,6 +405,7 @@ function result(
     taskMatch,
     capabilityRequest,
     run,
+    planDraft,
     updatedAt: r.ts.toISOString(),
   };
 }
@@ -379,7 +482,10 @@ export class SearchService {
             ? // ADR-0140: by task title only within a project; by id anywhere (not a SHA/digest).
               ident?.type === 'id' ||
               (ident === null && pr === null && input.projectId !== undefined)
-            : ident !== null || !IDENTIFIER_ONLY.has(k)),
+            : k === 'plan_draft'
+              ? // ADR-0146: by title text only when asked for; by its exact id in any search.
+                ident?.type === 'id' || (ident === null && input.kind === 'plan_draft')
+              : ident !== null || !IDENTIFIER_ONLY.has(k)),
     );
     // One more than the page so we know whether another page exists.
     const take = input.kind ? input.limit + 1 : Math.min(input.limit, PER_KIND_CAP);
@@ -418,31 +524,33 @@ export class SearchService {
                       offset,
                       input.projectId,
                     )
-                  : kind === 'run'
-                    ? await this.runs(trx, scope.tenantId, q, ident, take, offset, {
-                        projectId: input.projectId,
-                        state: input.runState,
-                      })
-                    : kind === 'pull_request'
-                      ? await this.pullRequests(
-                          trx,
-                          scope.tenantId,
-                          ident,
-                          pr,
-                          take,
-                          offset,
-                          input.projectId,
-                        )
-                      : await this.records(
-                          trx,
-                          kind,
-                          scope.tenantId,
-                          q,
-                          ident,
-                          take,
-                          offset,
-                          input.projectId,
-                        )),
+                  : kind === 'plan_draft'
+                    ? await this.planDrafts(trx, scope.tenantId, q, ident, take, offset)
+                    : kind === 'run'
+                      ? await this.runs(trx, scope.tenantId, q, ident, take, offset, {
+                          projectId: input.projectId,
+                          state: input.runState,
+                        })
+                      : kind === 'pull_request'
+                        ? await this.pullRequests(
+                            trx,
+                            scope.tenantId,
+                            ident,
+                            pr,
+                            take,
+                            offset,
+                            input.projectId,
+                          )
+                        : await this.records(
+                            trx,
+                            kind,
+                            scope.tenantId,
+                            q,
+                            ident,
+                            take,
+                            offset,
+                            input.projectId,
+                          )),
         );
       return all;
     });
@@ -518,55 +626,158 @@ export class SearchService {
   ): Promise<SearchResult[]> {
     if (ident && ident.type !== 'id') return [];
     if (!ident && f.projectId === undefined) return [];
-    const from = sql<RunRow>`SELECT r.id, coalesce(r.brief_snapshot->>'title', k.title) AS title,
-          c.id AS company_id, c.name AS company_name, p.id AS project_id, p.name AS project_name,
-          NULL::uuid AS application_id, NULL::text AS application_name,
-          NULL::uuid AS repository_id, NULL::text AS repository_name,
-          coalesce(r.ended_at, r.started_at, r.created_at) AS ts,
-          r.brief_snapshot->>'title' AS brief_title, k.id AS task_id, k.title AS task_title,
-          r.state, r.outcome, r.agent_id, a.name AS agent_name,
-          r.created_at, r.started_at, r.ended_at
-        FROM agent_runs r
-        JOIN tasks k ON k.tenant_id = r.tenant_id AND k.id = r.task_id
-        JOIN projects p ON p.tenant_id = r.tenant_id AND p.id = r.project_id
-        JOIN companies c ON c.tenant_id = r.tenant_id AND c.id = r.company_id
-        JOIN agents a ON a.tenant_id = r.tenant_id AND a.id = r.agent_id
-        WHERE r.tenant_id = ${tenantId}
-          ${f.projectId === undefined ? sql`` : sql`AND r.project_id = ${f.projectId}::uuid`}
-          ${f.state === undefined ? sql`` : sql`AND r.state = ${f.state}`}
-          ${ident ? sql`AND r.id = ${ident.value}::uuid` : sql``}`;
-    const lit = likeEscape(q);
-    const any = `%${lit}%`;
-    const tierOf = (col: RawBuilder<unknown>) =>
-      sql`CASE WHEN ${col} IS NULL THEN 3 WHEN lower(${col}) = lower(${q}) THEN 0
-               WHEN ${col} ILIKE ${`${lit}%`} ESCAPE '\\' THEN 1
-               WHEN ${col} ILIKE ${any} ESCAPE '\\' THEN 2 ELSE 3 END`;
+    const from = runFrom(tenantId, { ...f, id: ident?.value });
     const { rows } = ident
       ? await sql<RunRow & { tier: number }>`
           SELECT b.*, 0 AS tier FROM (${from}) b
           ORDER BY b.ts DESC, b.id DESC LIMIT ${take} OFFSET ${offset}`.execute(trx)
       : await sql<RunRow & { tier: number }>`
-          SELECT b.*, LEAST(${tierOf(sql`b.brief_title`)}, ${tierOf(sql`b.task_title`)}) AS tier
+          SELECT b.*, ${runTier(q)} AS tier
             FROM (${from}) b
-           WHERE b.brief_title ILIKE ${any} ESCAPE '\\' OR b.task_title ILIKE ${any} ESCAPE '\\'
+           WHERE ${runTextWhere(q)}
            ORDER BY tier, b.ts DESC, b.id DESC
            LIMIT ${take} OFFSET ${offset}`.execute(trx);
+    return rows.map((r) =>
+      runResult(r, ident ? 'exact' : (MATCH_TIERS[r.tier] ?? 'contains'), ident ? 'id' : null),
+    );
+  }
+
+  /**
+   * ADR-0146: the explicit run finder. Runs across every project of the tenant (or the one
+   * recorded project given), by task title as the project-scoped run search matches it (pinned
+   * brief title or current title, exact → prefix → contains, LIKE metacharacters literal), by
+   * recorded state, or both. Every filter is in the WHERE, before ranking and the keyset; ties
+   * order by time, then id. The cursor is sealed to tenant, reader, text, state and project.
+   */
+  async findRuns(scope: TenantScope, input: RunSearchQuery): Promise<SearchPage> {
+    const q = input.q;
+    const cursorScope = `run-search:${JSON.stringify([
+      scope.tenantId,
+      scope.userId,
+      q.toLowerCase(),
+      input.state ?? null,
+      input.projectId ?? null,
+    ])}`;
+    const after = input.cursor ? runKeyOf(this.cursors.open(cursorScope, input.cursor)) : null;
+    const rows = await withTenantTx(this.db, scope, async (trx) => {
+      await sql`SET LOCAL statement_timeout = '2s'`.execute(trx);
+      if (input.projectId !== undefined) await this.visibleProject(trx, input.projectId);
+      const from = runFrom(scope.tenantId, { projectId: input.projectId, state: input.state });
+      const tier = q ? runTier(q) : sql`0`;
+      const { rows } = await sql<RunRow & { tier: number; ts_key: string }>`
+        SELECT x.* FROM (
+          SELECT b.*, b.ts::text AS ts_key, ${tier} AS tier FROM (${from}) b
+           WHERE ${q ? runTextWhere(q) : sql`true`}) x
+        WHERE ${
+          after
+            ? sql`(x.tier > ${after.tier} OR (x.tier = ${after.tier} AND (x.ts < ${after.ts}::timestamptz
+                  OR (x.ts = ${after.ts}::timestamptz AND x.id < ${after.id}::uuid))))`
+            : sql`true`
+        }
+        ORDER BY x.tier, x.ts DESC, x.id DESC
+        LIMIT ${input.limit + 1}`.execute(trx);
+      return rows;
+    });
+    const page = rows.slice(0, input.limit);
+    const last = page.at(-1);
+    return {
+      items: page.map((r) => runResult(r, q ? (MATCH_TIERS[r.tier] ?? 'contains') : 'state')),
+      nextCursor:
+        rows.length > input.limit && last
+          ? this.cursors.seal(cursorScope, { v: 1, tier: last.tier, ts: last.ts_key, id: last.id })
+          : null,
+    };
+  }
+
+  /**
+   * ADR-0146: plan drafts, by their exact id or by text: the objective's title as the draft
+   * snapshotted it and as it is now, and the titles of the draft's proposed tasks (exact → prefix
+   * → contains, LIKE metacharacters literal). One row per draft: the best tier of any of those
+   * titles stands for it, so several matching tasks never repeat it; a failed draft with no
+   * proposed tasks still matches by its objective. Project, objective and company come from the
+   * draft's own row; the tenant is in the WHERE and RLS applies on top, before ranking and paging.
+   * A retry is its own draft and its own result, naming the draft it generates again.
+   */
+  private async planDrafts(
+    trx: Trx,
+    tenantId: string,
+    q: string,
+    ident: Identifier | null,
+    take: number,
+    offset: number,
+  ): Promise<SearchResult[]> {
+    if (ident && ident.type !== 'id') return [];
+    const lit = likeEscape(q);
+    const any = `%${lit}%`;
+    const tierOf = (col: RawBuilder<unknown>) =>
+      sql`CASE WHEN lower(${col}) = lower(${q}) THEN 0
+               WHEN ${col} ILIKE ${`${lit}%`} ESCAPE '\\' THEN 1
+               WHEN ${col} ILIKE ${any} ESCAPE '\\' THEN 2 ELSE 3 END`;
+    const { rows } = await sql<
+      Row & {
+        objective_id: string;
+        objective_title: string;
+        status: SearchPlanDraft['status'];
+        planner_name: string;
+        created_at: Date;
+        retry_of: string | null;
+        replaced_by: string | null;
+        task_count: number;
+        task_title: string | null;
+        task_tier: number | null;
+        objective_tier: number;
+        tier: number;
+      }
+    >`
+      SELECT b.*, LEAST(b.objective_tier, coalesce(b.task_tier, 3)) AS tier FROM (
+        SELECT d.id, 'Plan: ' || d.objective_title AS title,
+               c.id AS company_id, c.name AS company_name, p.id AS project_id, p.name AS project_name,
+               NULL::uuid AS application_id, NULL::text AS application_name,
+               NULL::uuid AS repository_id, NULL::text AS repository_name, d.updated_at AS ts,
+               d.objective_id, o.title AS objective_title, d.status, d.planner_name, d.created_at,
+               d.retry_of, n.id AS replaced_by,
+               (SELECT count(*)::int FROM plan_draft_tasks t
+                 WHERE t.tenant_id = d.tenant_id AND t.draft_id = d.id) AS task_count,
+               m.title AS task_title, m.tier AS task_tier,
+               ${ident ? sql`0` : sql`LEAST(${tierOf(sql`o.title`)}, ${tierOf(sql`d.objective_title`)})`} AS objective_tier
+          FROM plan_drafts d
+          JOIN objectives o ON o.tenant_id = d.tenant_id AND o.id = d.objective_id
+          JOIN projects p ON p.tenant_id = d.tenant_id AND p.id = d.project_id
+          JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id
+          LEFT JOIN plan_drafts n ON n.tenant_id = d.tenant_id AND n.retry_of = d.id
+          LEFT JOIN LATERAL (
+            SELECT t.title, ${tierOf(sql`t.title`)} AS tier
+              FROM plan_draft_tasks t
+             WHERE ${ident ? sql`false` : sql`true`}
+               AND t.tenant_id = d.tenant_id AND t.draft_id = d.id
+               AND t.title ILIKE ${any} ESCAPE '\\'
+             ORDER BY 2, t.position LIMIT 1) m ON true
+         WHERE d.tenant_id = ${tenantId}
+           ${
+             ident
+               ? sql`AND d.id = ${ident.value}::uuid`
+               : sql`AND (o.title ILIKE ${any} ESCAPE '\\' OR d.objective_title ILIKE ${any} ESCAPE '\\'
+                          OR m.title IS NOT NULL)`
+           }) b
+      ORDER BY tier, b.ts DESC, b.id DESC
+      LIMIT ${take} OFFSET ${offset}`.execute(trx);
     return rows.map((r) => {
-      const run: SearchRun = {
-        state: r.state,
-        outcome: r.outcome,
-        taskId: r.task_id,
-        taskTitle: r.task_title,
-        titleSource: r.brief_title === null ? 'task' : 'brief',
-        agentId: r.agent_id,
-        agentName: r.agent_name,
-        queuedAt: new Date(r.created_at).toISOString(),
-        startedAt: r.started_at ? new Date(r.started_at).toISOString() : null,
-        endedAt: r.ended_at ? new Date(r.ended_at).toISOString() : null,
+      const byTask = !ident && r.task_tier !== null && r.task_tier < r.objective_tier;
+      const planDraft: SearchPlanDraft = {
+        objectiveId: r.objective_id,
+        objectiveTitle: r.objective_title,
+        status: r.status,
+        plannerName: r.planner_name,
+        createdAt: new Date(r.created_at).toISOString(),
+        retryOf: r.retry_of,
+        replacedBy: r.replaced_by,
+        taskCount: Number(r.task_count),
+        field: ident ? 'id' : byTask ? 'task' : 'objective',
+        taskTitle: byTask ? r.task_title : null,
       };
       return result(
-        'run',
-        { ...r, title: `Run of ${r.title}` },
+        'plan_draft',
+        r,
         ident ? 'exact' : (MATCH_TIERS[r.tier] ?? 'contains'),
         ident ? 'id' : null,
         null,
@@ -574,7 +785,8 @@ export class SearchService {
         null,
         null,
         null,
-        run,
+        null,
+        planDraft,
       );
     });
   }

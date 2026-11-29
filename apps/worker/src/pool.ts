@@ -23,6 +23,7 @@ import type { ModelRegistry } from './models.js';
 import { runTestRunner } from './sandbox.js';
 import { publishVerified, workspaceRevision } from './publication.js';
 import { poolBaselineTests } from './pool-baseline.js';
+import { poolPlanCall } from './pool-planning.js';
 import { readWindow } from './read-window.js';
 import {
   countFiles,
@@ -187,6 +188,18 @@ export function createPoolActivities(deps: PoolDeps) {
         invalid: (m) => new PoolJobError('PoolInputInvalid', m),
         provider: providerFailure,
         notReady: (m) => new PoolJobError('RepositoryNotReady', m),
+      }),
+
+    /**
+     * ADR-0143: one tool-free planning call of a plan draft on the pool's own models; provider
+     * failures are returned as data, as for a run's model step.
+     */
+    poolPlanCall: (raw: unknown, signal: AbortSignal) =>
+      poolPlanCall(raw, signal, {
+        ownTenant,
+        adapterFor: (route, tenantId, endpoint) => deps.modelFor(route, { tenantId, endpoint }),
+        allowance: (platform) => poolOutputAllowance(platform, deps.maxOutputTokens) ?? platform,
+        invalid: (m) => new PoolJobError('PoolInputInvalid', m),
       }),
 
     /** One model call on the pool's own models; provider failures are returned as data. */
@@ -547,5 +560,7 @@ export function poolJobHandler(
       return (i) => activities.poolPublish(i);
     case 'baseline_tests':
       return (i) => activities.poolBaselineTests(i);
+    case 'plan_step':
+      return (i, s) => activities.poolPlanCall(i, s);
   }
 }

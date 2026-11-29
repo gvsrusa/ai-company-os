@@ -11,6 +11,7 @@ import {
   RunOutcomeCheck,
 } from './run-outcome.js';
 import { ReviewerAssignment, ReviewerCandidates } from './review-assignment.js';
+import { TaskListQuery } from './task-list.js';
 import {
   ChangeRecord,
   ChangeRecordCreate,
@@ -398,6 +399,7 @@ import {
 import {
   ProjectRequirementSearchPage,
   ProjectRequirementSearchQuery,
+  RunSearchQuery,
   SearchPage,
   SearchQuery,
 } from './search.js';
@@ -600,6 +602,7 @@ export const API_ROUTES = [
   ['get', '/.well-known/aicos-service-jwks.json'],
   ['get', '/v1/tenants/:tenantId/approvals'],
   ['get', '/v1/tenants/:tenantId/search'],
+  ['get', '/v1/tenants/:tenantId/run-search'],
   ['get', '/v1/projects/:projectId/requirement-search'],
   ['get', '/v1/tenants/:tenantId/audit-events'],
   ['get', '/v1/tenants/:tenantId/operations'],
@@ -1394,7 +1397,7 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/projects/{projectId}/tasks': {
         post: tenantCreate({ projectId: Uuid }, TaskCreate, Task),
-        get: tenantGet({ projectId: Uuid }, TaskPage, ListQuery),
+        get: tenantGet({ projectId: Uuid }, TaskPage, TaskListQuery),
       },
       '/v1/tasks/{taskId}': {
         get: tenantGet({ taskId: Uuid }, TaskDetail),
@@ -2086,6 +2089,18 @@ export function buildOpenApi(): OpenApiDocument {
           responses: {
             '200': {
               description: 'Work records the caller may open (ADR-0052)',
+              ...json(SearchPage),
+            },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tenants/{tenantId}/run-search': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }), query: RunSearchQuery },
+          responses: {
+            '200': {
+              description: 'Agent runs across the tenant by task title and/or state (ADR-0146)',
               ...json(SearchPage),
             },
             ...errors,

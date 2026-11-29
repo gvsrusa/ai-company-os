@@ -403,6 +403,11 @@ export const WorkQueueItem = z
      */
     dismissVersion: z.number().int().positive().optional(),
     /**
+     * ADR-0145: a `plan_ready` item's review assignment revision (0: never handed off), sent
+     * with `dismissVersion` so a dismissal binds to the handoff the reader saw.
+     */
+    dismissRevision: z.number().int().min(0).optional(),
+    /**
      * ADR-0098: the stranded person whose work this is, when a `failed_run` or `blocked_task`
      * item fell to owners and admins because that person can no longer act on it (`as`: they
      * started the latest run, created the task, or blocked it). Naming them grants nothing.

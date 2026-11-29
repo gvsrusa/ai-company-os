@@ -23,6 +23,7 @@ import { authorizeEffect } from '../../apps/worker/src/run-fence.js';
 import { workflowsPath } from '../../apps/worker/src/worker.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { fetchHistory } from '../support/history.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { pgUrl } from '../support/env.js';
 import {
@@ -743,7 +744,7 @@ describe('the run deadline before every effect (ADR-0092)', () => {
     const histories = await Promise.all(
       runs.map(async ({ id }) => ({
         workflowId: `agent-run-${id}`,
-        history: await wf(id).fetchHistory(),
+        history: await fetchHistory(`agent-run-${id}`),
       })),
     );
     let replayed = 0;

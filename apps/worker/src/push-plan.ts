@@ -84,7 +84,8 @@ export const PUSH_EVENT_TYPES = new Set([
   'PlanDraftFailed',
   // A ready plan's review was handed to a teammate: tell its new recipient (ADR-0139).
   'PlanReviewHandedOff',
-  // A suspension handed the person's open failed or blocked tasks to owners and admins (ADR-0104).
+  // A suspension handed the person's open failed or blocked tasks to owners and admins (ADR-0104),
+  // and the ready plans they held (ADR-0145).
   'MemberSuspended',
   // An open review changed hands: tell the incoming reviewer (ADR-0109).
   REVIEWER_CHANGED_EVENT,
@@ -432,23 +433,9 @@ async function taskEpisode(trx: Trx, t: { id: string; state: TaskState; version:
 export const takeoverEpisode = (suspensionId: string, taskEpisode: string) =>
   `takeover:${suspensionId}:${taskEpisode}`;
 
-/**
- * Follow-ups a committed suspension just handed to owners and admins (ADR-0098, ADR-0104): the
- * failed tasks whose latest run the person started (or, with no run or no initiator, that they
- * created) and the blocked tasks they blocked (or, blocked by an agent or the system, created),
- * the same responsible-person rule as the API's work queue (stranded-work.ts). Planned only while
- * that suspension is still the person's open one and their role holds `task.review`: in a role
- * without it the item already belonged to owners and admins, so nothing changed hands. One
- * `failed_run` or `blocked_task` delivery per opted-in subscription per suspension and task
- * episode; whether the subscriber is an owner or admin, the suspension is still open and the task
- * still in that episode is the sender's call at send time.
- */
-async function takeoverCandidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
-  if (ev.event_type !== 'MemberSuspended') return [];
-  const userId = uuidOf(ev.payload, 'id');
-  const suspensionId = uuidOf(ev.payload, 'suspensionId');
-  if (!userId || !suspensionId) return [];
-  const open = await trx
+/** The suspension named, while it is the person's and no reinstatement ended it, with their role. */
+const openSuspension = (trx: Trx, userId: string, suspensionId: string) =>
+  trx
     .selectFrom('membership_suspensions as s')
     .innerJoin('memberships as m', (j) =>
       j.onRef('m.tenant_id', '=', 's.tenant_id').onRef('m.user_id', '=', 's.user_id'),
@@ -467,6 +454,24 @@ async function takeoverCandidates(trx: Trx, ev: PlannedEvent): Promise<Candidate
       ),
     )
     .executeTakeFirst();
+
+/**
+ * Follow-ups a committed suspension just handed to owners and admins (ADR-0098, ADR-0104): the
+ * failed tasks whose latest run the person started (or, with no run or no initiator, that they
+ * created) and the blocked tasks they blocked (or, blocked by an agent or the system, created),
+ * the same responsible-person rule as the API's work queue (stranded-work.ts). Planned only while
+ * that suspension is still the person's open one and their role holds `task.review`: in a role
+ * without it the item already belonged to owners and admins, so nothing changed hands. One
+ * `failed_run` or `blocked_task` delivery per opted-in subscription per suspension and task
+ * episode; whether the subscriber is an owner or admin, the suspension is still open and the task
+ * still in that episode is the sender's call at send time.
+ */
+async function takeoverCandidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
+  if (ev.event_type !== 'MemberSuspended') return [];
+  const userId = uuidOf(ev.payload, 'id');
+  const suspensionId = uuidOf(ev.payload, 'suspensionId');
+  if (!userId || !suspensionId) return [];
+  const open = await openSuspension(trx, userId, suspensionId);
   if (!open || open.state !== 'suspended' || !isRole(open.role) || !can(open.role, 'task.review'))
     return [];
   const failed = await trx
@@ -521,6 +526,63 @@ async function takeoverCandidates(trx: Trx, ev: PlannedEvent): Promise<Candidate
       episode: takeoverEpisode(suspensionId, await taskEpisode(trx, t)),
     });
   return out;
+}
+
+/**
+ * ADR-0145: ready plans a committed suspension just handed to owners and admins. The holder is
+ * the latest review assignment's assignee, or (only for a plan never handed off) its creator, the
+ * same rule as the API's queue (plan-ready.ts `reviewRoute`); a creator who handed the plan away
+ * holds nothing. Planned only while that suspension is still the person's open one and their role
+ * holds `task.write`: in a role without it the plan already fell to owners and admins. One
+ * `plan_ready` delivery per opted-in subscription of an active owner or admin (the suspended
+ * person excluded) per suspension, draft and review assignment
+ * (`takeover:<suspension>:plan:<draft>:<run>[:review:<assignment>]`), so a replayed event plans
+ * nothing new. Whether the plan is still ready in that episode and still falls to them, and the
+ * suspension still open, is the sender's call at send time.
+ */
+async function planTakeoverCandidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
+  if (ev.event_type !== 'MemberSuspended') return [];
+  const userId = uuidOf(ev.payload, 'id');
+  const suspensionId = uuidOf(ev.payload, 'suspensionId');
+  if (!userId || !suspensionId) return [];
+  const open = await openSuspension(trx, userId, suspensionId);
+  if (!open || open.state !== 'suspended' || !isRole(open.role) || !can(open.role, 'task.write'))
+    return [];
+  const held = await sql<{
+    id: string;
+    company_id: string;
+    planning_run_id: string;
+    assignment_id: string | null;
+  }>`
+    SELECT d.id, d.company_id, d.planning_run_id, a.id AS assignment_id
+      FROM plan_drafts d
+      LEFT JOIN LATERAL (
+        SELECT x.id, x.assignee_id FROM plan_review_assignments x
+         WHERE x.tenant_id = d.tenant_id AND x.draft_id = d.id
+         ORDER BY x.revision DESC LIMIT 1) a ON true
+     WHERE d.status = 'ready' AND coalesce(a.assignee_id, d.created_by) = ${userId}::uuid
+     ORDER BY d.created_at, d.id`.execute(trx);
+  if (!held.rows.length) return [];
+  const managers = await trx
+    .selectFrom('memberships')
+    .select('user_id')
+    .where('tenant_id', '=', sql<string>`auth.current_tenant_id()`)
+    .where('role', 'in', ['owner', 'admin'])
+    .where('state', '=', 'active')
+    .where('user_id', '<>', userId)
+    .execute();
+  if (!managers.length) return [];
+  return held.rows.map((d) => ({
+    kind: 'plan_ready' as const,
+    recordType: 'plan_draft' as const,
+    recordId: d.id,
+    companyId: d.company_id,
+    episode: takeoverEpisode(
+      suspensionId,
+      `${planEpisode(d)}${d.assignment_id ? `:review:${d.assignment_id}` : ''}`,
+    ),
+    userIds: managers.map((m) => m.user_id),
+  }));
 }
 
 /** The episode of a failed plan: its one generation (the API's push sender names it the same). */
@@ -754,7 +816,11 @@ async function candidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
     return c ? [c] : [];
   }
   if (ev.event_type === 'MemberSuspended')
-    return [...(await takeoverCandidates(trx, ev)), ...(await strandedCandidates(trx, ev))];
+    return [
+      ...(await takeoverCandidates(trx, ev)),
+      ...(await planTakeoverCandidates(trx, ev)),
+      ...(await strandedCandidates(trx, ev)),
+    ];
   const one = await candidate(trx, ev);
   const question = await questionCandidate(trx, ev);
   return [

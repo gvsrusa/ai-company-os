@@ -807,7 +807,9 @@ export type PoolJobKind =
   | 'run_tests'
   | 'prepare_workspace'
   | 'publish'
-  | 'baseline_tests';
+  | 'baseline_tests'
+  /** 0129 (ADR-0143): one tool-free planning call of a plan draft. */
+  | 'plan_step';
 export type PoolJobStatus = 'queued' | 'leased' | 'completed' | 'failed' | 'expired' | 'cancelled';
 
 /**
@@ -823,6 +825,8 @@ export interface PoolJobsTable {
   run_id: ColumnType<string | null, string | undefined, never>;
   /** 0105: the baseline check the job belongs to (kind `baseline_tests`); null for a run's job. */
   baseline_check_id: ColumnType<string | null, string | undefined, never>;
+  /** 0129 (ADR-0143): the plan draft the job belongs to (kind `plan_step`); null otherwise. */
+  plan_draft_id: ColumnType<string | null, string | undefined, never>;
   seq: number;
   kind: PoolJobKind;
   input: ColumnType<unknown, string, never>;
@@ -2309,6 +2313,8 @@ export interface PlanDraftsTable {
   cancelled_after_call: ColumnType<boolean | null, never, boolean>;
   /** 0090: the failed draft this one generates again (ADR-0103); set once, at insert. */
   retry_of: ColumnType<string | null, string | null | undefined, never>;
+  /** 0129 (ADR-0143): the planner's private worker pool, pinned at creation; never updated. */
+  worker_pool_id: ColumnType<string | null, string | null | undefined, never>;
   version: Generated<number>;
   created_by: string;
   updated_by: string;
@@ -2486,6 +2492,8 @@ export interface PushDeliveriesTable {
   /** 0095: HTTP attempts made; a 429/503 keeps the row pending until `not_before`. */
   attempts: ColumnType<number, never, number>;
   not_before: ColumnType<Date | null, never, Date | null>;
+  /** 0128: when the sender last made an HTTP request for this delivery (ADR-0142). */
+  last_attempt_at: ColumnType<Date | null, never, Date | null>;
 }
 
 /** A signal or change record linked to the deployment meant to fix or carry it (ADR-0064). */

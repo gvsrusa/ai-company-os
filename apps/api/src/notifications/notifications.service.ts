@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import type { z } from 'zod';
 import type {
   PushSubscription,
@@ -12,6 +12,7 @@ import { DomainError } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB, ENV } from '../tokens.js';
 import type { Env } from '../config/env.js';
+import { explainDelivery } from './delivery-explanation.js';
 
 type Sub = z.infer<typeof PushSubscription>;
 interface Row {
@@ -65,19 +66,52 @@ export class NotificationsService {
   ) {}
 
   async list(scope: TenantScope): Promise<z.infer<typeof PushSubscriptionList>> {
-    const rows = await withTenantTx(this.db, scope, (trx) =>
-      trx
+    const { rows, last } = await withTenantTx(this.db, scope, async (trx) => {
+      const rows = await trx
         .selectFrom('push_subscriptions')
         .select(COLUMNS)
         .where('user_id', '=', scope.userId)
         .orderBy('created_at')
         .orderBy('id')
-        .execute(),
-    );
+        .execute();
+      // ADR-0142: each browser's most recent recorded delivery, by its latest activity (finished,
+      // else last attempted, else planned). RLS returns only the caller's own subscriptions'.
+      const last = rows.length
+        ? await trx
+            .selectFrom('push_deliveries')
+            .distinctOn('subscription_id')
+            .select([
+              'subscription_id',
+              'kind',
+              'status',
+              'reason',
+              'response_status',
+              'attempts',
+              'not_before',
+              'created_at',
+              'finished_at',
+              'last_attempt_at',
+            ])
+            .where(
+              'subscription_id',
+              'in',
+              rows.map((r) => r.id),
+            )
+            .orderBy('subscription_id')
+            .orderBy(sql`coalesce(finished_at, last_attempt_at, created_at)`, 'desc')
+            .orderBy('created_at', 'desc')
+            .orderBy('id', 'desc')
+            .execute()
+        : [];
+      return { rows, last: new Map(last.map((d) => [d.subscription_id, d])) };
+    });
     return {
       available: this.env.VAPID !== null,
       publicKey: this.env.VAPID?.publicKey ?? null,
-      items: rows.map(toSub),
+      items: rows.map((r) => {
+        const d = last.get(r.id);
+        return { ...toSub(r), lastDelivery: d ? explainDelivery(d) : null };
+      }),
     };
   }
 

@@ -4,7 +4,6 @@ import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { pino } from 'pino';
-import { Client, Connection } from '@temporalio/client';
 import { Worker } from '@temporalio/worker';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentRun, ExecutionPolicy, Objective, Project, WorkerPoolIssued } from '@aicos/contracts';
@@ -20,6 +19,7 @@ import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { workflowsPath } from '../../apps/worker/src/worker.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { fetchHistory } from '../support/history.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
   call,
@@ -43,7 +43,6 @@ let db: TestDatabase;
 let api: TestApi;
 let apiUrl: string;
 let worker: TestWorker;
-let temporal: Client;
 let alice: ApiClient;
 let p: Portfolio;
 let tenant: string;
@@ -232,11 +231,6 @@ beforeAll(async () => {
   await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
   apiUrl = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
   worker = await startTestWorker(db, taskQueue, () => current, { repoFor });
-  const tc = await Connection.connect({
-    address: process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
-  });
-  temporal = new Client({ connection: tc, namespace: 'aicos' });
-  stops.push(() => tc.close());
   alice = await api.as('alice@alpha.test');
   tenant = await createTenant(alice, 'content-filter');
   p = await seedPortfolio(alice, tenant);
@@ -638,7 +632,7 @@ describe('workflow replay (ADR-0113)', () => {
     const histories = await Promise.all(
       runs.map(async ({ id }) => ({
         workflowId: `agent-run-${id}`,
-        history: await temporal.workflow.getHandle(`agent-run-${id}`).fetchHistory(),
+        history: await fetchHistory(`agent-run-${id}`),
       })),
     );
     let replayed = 0;

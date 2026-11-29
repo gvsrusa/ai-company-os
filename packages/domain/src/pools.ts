@@ -94,6 +94,8 @@ export const POOL_JOB_FEATURES = [
   'workspace_recovery',
   /** workspace_tool with `readWindow`: one bounded page of a file (ADR-0136). */
   'read_window',
+  /** plan_step: one tool-free planning call of a plan draft (ADR-0143). */
+  'plan_call',
 ] as const;
 export type PoolJobFeature = (typeof POOL_JOB_FEATURES)[number];
 /** The first private worker release that understands each feature. */
@@ -103,6 +105,7 @@ export const POOL_JOB_FEATURE_RELEASES: Record<PoolJobFeature, string> = {
   publish_files: '0.4.0',
   workspace_recovery: '0.5.0',
   read_window: '0.5.0',
+  plan_call: '0.6.0',
 };
 /** Why a worker without the feature leaves the job for another one (completes "it …"). */
 export const POOL_JOB_FEATURE_TEXT: Record<PoolJobFeature, string> = {
@@ -111,17 +114,21 @@ export const POOL_JOB_FEATURE_TEXT: Record<PoolJobFeature, string> = {
   publish_files: 'cannot publish from a clean copy of the recorded changes',
   workspace_recovery: 'cannot rebuild a lost working copy and run the operation in the same job',
   read_window: 'cannot read one bounded page of a file',
+  plan_call: 'cannot make a tool-free planning call',
 };
 
 /**
  * ADR-0132: the features a polling worker's version lacks. A recognized release older than a
  * feature's release lacks it; an unrecognized version lacks nothing (ADR-0129: the platform
- * cannot judge it, so the worker's own strict input check decides).
+ * cannot judge it, so the worker's own strict input check decides). ADR-0143: except a planning
+ * call, which only a recognized release that has it may take (a planning call is leased once,
+ * so a worker that would refuse it after leasing must never get it).
  */
 export function poolWorkerLacks(version: string | null): PoolJobFeature[] {
-  return POOL_JOB_FEATURES.filter(
-    (f) => releaseStatus(version, POOL_JOB_FEATURE_RELEASES[f]) === 'outdated',
-  );
+  return POOL_JOB_FEATURES.filter((f) => {
+    const status = releaseStatus(version, POOL_JOB_FEATURE_RELEASES[f]);
+    return f === 'plan_call' ? status !== 'compatible' : status === 'outdated';
+  });
 }
 
 /**
@@ -147,6 +154,7 @@ export const POOL_JOB_OPERATIONS = [
   'run_tests',
   'publish',
   'baseline_tests',
+  'plan_step',
 ] as const;
 export type PoolJobOperation = (typeof POOL_JOB_OPERATIONS)[number];
 export const POOL_JOB_OPERATION_TEXT: Record<PoolJobOperation, string> = {
@@ -159,6 +167,7 @@ export const POOL_JOB_OPERATION_TEXT: Record<PoolJobOperation, string> = {
   run_tests: 'test run',
   publish: 'publication',
   baseline_tests: 'baseline test check',
+  plan_step: 'planning call',
 };
 export function poolJobOperation(v: string): PoolJobOperation {
   return (POOL_JOB_OPERATIONS as readonly string[]).includes(v)
@@ -178,6 +187,8 @@ export const POOL_JOB_KINDS = [
   'publish',
   /** ADR-0118: a baseline check of the repository's test profile (no run, no model call). */
   'baseline_tests',
+  /** ADR-0143: one tool-free planning call of a plan draft (no run, no tools). */
+  'plan_step',
 ] as const;
 export type PoolJobKind = (typeof POOL_JOB_KINDS)[number];
 /** A lease lasts this long and is renewable while the pool works on the job. */

@@ -4,6 +4,7 @@ import { Timestamp, Uuid } from './common.js';
 import { KnowledgeFreshness, KnowledgeKind, KnowledgeProvenance } from './knowledge.js';
 import { ChecksStatus } from './engineering.js';
 import { CapabilityState } from './reuse.js';
+import { PlanDraftStatus } from './planning.js';
 
 /**
  * Work-record kinds the tenant search covers (ADR-0052). `run` and `build` are found only by an
@@ -17,6 +18,10 @@ import { CapabilityState } from './reuse.js';
  * cross-team capability request by its id, its title or its requested outcome text, in every
  * state, consolidated ones included (ADR-0134). ADR-0140: within one project (`projectId`), a
  * `run` is also found by its task title, as pinned in its brief or, for older runs, as current.
+ * ADR-0146: `plan_draft` finds a plan draft by its objective's title (as snapshotted or current),
+ * one of its proposed tasks' titles or its exact id; by title text only with `kind=plan_draft`, so
+ * the mixed search keeps its results (an exact draft id is found there too). Tenant-wide run
+ * lookup by title or state alone is the separate run finder (`RunSearchQuery`).
  */
 export const SEARCH_KINDS = [
   'company',
@@ -33,6 +38,8 @@ export const SEARCH_KINDS = [
   'requirement',
   'pull_request',
   'capability_request',
+  // ADR-0146: a plan draft, by its objective's title, a proposed task's title or its exact id.
+  'plan_draft',
 ] as const;
 export const SearchKind = z.enum(SEARCH_KINDS).meta({ id: 'SearchKind' });
 export type SearchKind = z.infer<typeof SearchKind>;
@@ -238,6 +245,30 @@ export const SearchRun = z
   .meta({ id: 'SearchRun' });
 export type SearchRun = z.infer<typeof SearchRun>;
 
+/**
+ * ADR-0146: what a plan draft result is, so two drafts of one objective (a failed attempt and its
+ * retry) read apart: its objective (where it opens), state, planner and when it was created, the
+ * failed draft it generates again and the draft that replaced it. `field` says where it matched;
+ * for a proposed task, `taskTitle` is the first matching one (model-proposed, untrusted text,
+ * shown as text only). The result's context names the draft's project as it is now.
+ */
+export const SearchPlanDraft = z
+  .object({
+    objectiveId: Uuid,
+    objectiveTitle: z.string(),
+    status: PlanDraftStatus,
+    plannerName: z.string(),
+    createdAt: Timestamp,
+    retryOf: Uuid.nullable(),
+    replacedBy: Uuid.nullable(),
+    taskCount: z.number().int().min(0),
+    field: z.enum(['id', 'objective', 'task']),
+    taskTitle: z.string().nullable(),
+  })
+  .strict()
+  .meta({ id: 'SearchPlanDraft' });
+export type SearchPlanDraft = z.infer<typeof SearchPlanDraft>;
+
 export const SearchResult = z
   .object({
     kind: SearchKind,
@@ -250,7 +281,16 @@ export const SearchResult = z
      * `description` = its description; these rank after every title match. ADR-0134, capability
      * requests only: `outcome` = its requested outcome text, after every title match.
      */
-    match: z.enum(['exact', 'prefix', 'contains', 'criterion', 'description', 'outcome']),
+    match: z.enum([
+      'exact',
+      'prefix',
+      'contains',
+      'criterion',
+      'description',
+      'outcome',
+      // ADR-0146: the run finder listed it by its recorded state alone (no text was given).
+      'state',
+    ]),
     /** Set when q was this record's id, commit SHA or artifact digest; these rank first. */
     identifier: SearchIdentifier.nullable(),
     context: SearchContext,
@@ -266,6 +306,8 @@ export const SearchResult = z
     capabilityRequest: SearchCapabilityRequest.nullable(),
     /** ADR-0140: set for a `run` result only; null otherwise. */
     run: SearchRun.nullable(),
+    /** ADR-0146: set for a `plan_draft` result only; null otherwise. */
+    planDraft: SearchPlanDraft.nullable(),
     updatedAt: Timestamp,
   })
   .strict()
@@ -277,6 +319,36 @@ export const SearchPage = z
   .strict()
   .meta({ id: 'SearchPage' });
 export type SearchPage = z.infer<typeof SearchPage>;
+
+// ------------------------------------------------------------------ run finder (ADR-0146)
+/** Largest page of the run finder. */
+export const RUN_SEARCH_LIMIT_MAX = 25;
+
+/**
+ * ADR-0146: the explicit run finder ("Runs" in the palette): agent runs across every project of
+ * the tenant, by task title (the title the run pinned in its brief, or the current title; two or
+ * more characters), by recorded state, or both; text or a state is required. `projectId` keeps to
+ * the run's recorded project (404 when not visible). Every filter applies before ranking and
+ * paging; results order by title tier (none for a state-only search), then most recent activity,
+ * then id. The keyset cursor is bound to tenant, reader, text, state and project.
+ */
+export const RunSearchQuery = z
+  .object({
+    q: z.string().trim().max(200).default(''),
+    state: z.enum(RUN_STATES).optional(),
+    projectId: Uuid.optional(),
+    cursor: z.string().min(1).max(512).optional(),
+    limit: z.coerce.number().int().min(1).max(RUN_SEARCH_LIMIT_MAX).default(20),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.q.length === 1)
+      ctx.addIssue({ code: 'custom', path: ['q'], message: 'needs at least two characters' });
+    else if (v.q.length === 0 && v.state === undefined)
+      ctx.addIssue({ code: 'custom', path: ['q'], message: 'give text or a state' });
+  })
+  .meta({ id: 'RunSearchQuery' });
+export type RunSearchQuery = z.infer<typeof RunSearchQuery>;
 
 // ------------------------------------------------------------------ project requirement picker
 /** Largest page of the project requirement search (ADR-0108). */

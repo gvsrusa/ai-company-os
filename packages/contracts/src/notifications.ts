@@ -137,13 +137,98 @@ export const PushSubscription = z
   .strict()
   .meta({ id: 'PushSubscription' });
 
+/**
+ * ADR-0142: what happened to a browser's most recent recorded delivery, as an allowlisted state.
+ * The push service's own error text, the endpoint, the keys and the item's content never leave
+ * the server; a 2xx is acceptance by the push service only, not proof the browser showed it.
+ */
+export const PushDeliveryState = z.enum([
+  /** The push service answered 2xx: it accepted the message for this browser. */
+  'accepted',
+  /** Planned, not attempted yet (the sender picks it up within seconds). */
+  'waiting',
+  /** The push service asked to try later (429/503); `nextRetryAt` says when. */
+  'retry_scheduled',
+  /** The push service kept asking to try later until the attempts or the hour ran out. */
+  'retries_exhausted',
+  /** The push service refused it with another HTTP status (`httpStatus`). */
+  'rejected',
+  /** The connection failed or timed out: it may or may not have arrived; not retried. */
+  'network_uncertain',
+  /** Not sent: by sending time the work had moved (handled, reassigned, superseded). */
+  'skipped_work_moved',
+  /** Not sent: this browser was already alerted about the same work. */
+  'skipped_already_alerted',
+  /** Not sent: this browser had that kind of notification turned off. */
+  'skipped_kind_off',
+  /** Not sent: it waited more than an hour for a sender and was no longer news. */
+  'skipped_expired',
+  /** Not sent: the subscriber was not an active member at sending time. */
+  'skipped_not_member',
+  /** Not sent: browser push was not configured on the server at sending time. */
+  'skipped_not_configured',
+  /** Not sent, for another recorded reason. */
+  'skipped',
+]);
+
+/** ADR-0142: the plain-language sentence for each delivery state (shared by API and web). */
+export const PUSH_DELIVERY_EXPLANATION: Record<z.infer<typeof PushDeliveryState>, string> = {
+  accepted:
+    'Accepted by the push service. Whether the browser then showed it depends on the browser and the device.',
+  waiting: 'Waiting to be sent; not attempted yet.',
+  retry_scheduled: 'The push service asked to try again later; a retry is scheduled.',
+  retries_exhausted:
+    'The push service kept asking to try again later; it was not delivered before the retries ran out.',
+  rejected: 'Refused by the push service; not retried.',
+  network_uncertain:
+    'The connection to the push service failed; it may or may not have arrived, so it was not retried.',
+  skipped_work_moved:
+    'Skipped because the work moved: by sending time it was handled, reassigned or superseded.',
+  skipped_already_alerted: 'Skipped because this browser was already alerted about the same work.',
+  skipped_kind_off: 'Skipped because this kind of notification was turned off for this browser.',
+  skipped_expired: 'Skipped because it waited more than an hour to be sent and was no longer news.',
+  skipped_not_member: 'Skipped because you were not an active member of this organization then.',
+  skipped_not_configured: 'Skipped because browser notifications were not set up on the server.',
+  skipped: 'Skipped; it was not sent.',
+};
+
+/** ADR-0142: a browser's most recent recorded delivery (null on the device: no recorded attempt). */
+export const PushLastDelivery = z
+  .object({
+    state: PushDeliveryState,
+    /** PUSH_DELIVERY_EXPLANATION[state]. */
+    explanation: z.string().min(1).max(200),
+    /** The notification kind it was about (the item itself stays on the authenticated page). */
+    kind: PushKind,
+    plannedAt: Timestamp,
+    /** When the last request to the push service was made; null when none was or it predates ADR-0142. */
+    attemptedAt: Timestamp.nullable(),
+    /** When it reached a final state; null while waiting or retrying. */
+    finishedAt: Timestamp.nullable(),
+    /** The scheduled retry (`retry_scheduled` only). */
+    nextRetryAt: Timestamp.nullable(),
+    /** HTTP requests made to the push service for it. */
+    attempts: z.number().int().min(0),
+    /** The push service's HTTP status for the last request; null when none answered. */
+    httpStatus: z.number().int().min(100).max(599).nullable(),
+  })
+  .strict()
+  .meta({ id: 'PushLastDelivery' });
+
+/** A device in the caller's list, with its most recent recorded delivery (ADR-0142). */
+export const PushDevice = PushSubscription.extend({
+  lastDelivery: PushLastDelivery.nullable(),
+})
+  .strict()
+  .meta({ id: 'PushDevice' });
+
 export const PushSubscriptionList = z
   .object({
     /** False when the deployment has no VAPID keys configured: push is off. */
     available: z.boolean(),
     /** The VAPID application server key (base64url) to subscribe with; null when unavailable. */
     publicKey: z.string().nullable(),
-    items: z.array(PushSubscription),
+    items: z.array(PushDevice),
   })
   .strict()
   .meta({ id: 'PushSubscriptionList' });

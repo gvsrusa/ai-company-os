@@ -1,5 +1,5 @@
 import { Controller, Get, Inject, Param, Query, Req } from '@nestjs/common';
-import { ProjectRequirementSearchQuery, SearchQuery } from '@aicos/contracts';
+import { ProjectRequirementSearchQuery, RunSearchQuery, SearchQuery } from '@aicos/contracts';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
@@ -18,6 +18,20 @@ export class SearchController {
       { userId: requireActor(req).userId, tenantId: tenant.tenantId },
       tenant.role,
       parse(SearchQuery, raw),
+    );
+  }
+
+  /**
+   * ADR-0146: the explicit run finder: runs across the tenant's projects by task title, recorded
+   * state or both, optionally kept to one recorded project. Under the run pages' own read.
+   */
+  @Get('tenants/:tenantId/run-search')
+  @RequireAction('run.read')
+  runs(@Req() req: AppRequest, @Query() raw: unknown) {
+    const tenant = requireTenant(req);
+    return this.search.findRuns(
+      { userId: requireActor(req).userId, tenantId: tenant.tenantId },
+      parse(RunSearchQuery, raw),
     );
   }
 

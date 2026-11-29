@@ -7,7 +7,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "tsx watch --env-file-if-exists=../../.env src/main.ts",
-    "start": "node --env-file-if-exists=../../.env dist/main.js"
+    "start": "node --env-file-if-exists=../../.env dist/main.js",
+    "replay": "tsx --env-file-if-exists=../../.env src/replay-main.ts"
   },
   "dependencies": {
     "@aicos/agent-runtime": "workspace:*",
@@ -17,6 +18,7 @@
     "@aicos/domain": "workspace:*",
     "@aicos/integrations": "workspace:*",
     "@temporalio/activity": "1.25.0",
+    "@temporalio/client": "1.25.0",
     "@temporalio/common": "1.25.0",
     "@temporalio/worker": "1.25.0",
     "@temporalio/workflow": "1.25.0",

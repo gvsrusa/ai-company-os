@@ -178,7 +178,7 @@ const toAgent = (r: Selectable<AgentsTable>): In<typeof Agent> => ({
   createdAt: iso(r.created_at),
 });
 
-const toTask = (r: Selectable<TasksTable>): In<typeof Task> => ({
+export const toTask = (r: Selectable<TasksTable>): In<typeof Task> => ({
   id: r.id,
   projectId: r.project_id,
   companyId: r.company_id,

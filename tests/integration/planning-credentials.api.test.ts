@@ -7,6 +7,7 @@ import { ExecutionPolicy, Objective, PlanDraft, Project } from '@aicos/contracts
 import { masterKeyringFromEnv, type MasterKeyring } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { fetchHistory } from '../support/history.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { pgUrl } from '../support/env.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
@@ -375,9 +376,7 @@ describe('no credential value leaks', () => {
     const histories: string[] = [];
     for (const id of [readyDraft, revokedDraft]) {
       const run = await runIdOf(id);
-      const history = await api.deps.temporal.workflow
-        .getHandle(`plan-draft-${run}`)
-        .fetchHistory();
+      const history = await fetchHistory(`plan-draft-${run}`);
       // Payload bytes decoded as text, so a value carried in any payload would show.
       histories.push(
         JSON.stringify(history, (_k, v: unknown) =>

@@ -477,6 +477,7 @@ export class WorkQueueService {
                 draftId: p.draftId,
               },
               dismissVersion: p.draftVersion,
+              dismissRevision: p.assignmentRevision,
             },
             p.companyId,
             p.projectId,

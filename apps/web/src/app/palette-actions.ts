@@ -6,6 +6,7 @@ import {
   ProjectPage,
   SearchPage,
   type SearchKind,
+  type SearchPlanDraft,
   type SearchResult,
   type SearchRun,
 } from '@aicos/contracts';
@@ -98,6 +99,8 @@ const RECORD_PATH: Record<SearchKind, string> = {
   pull_request: 'task',
   // A capability request opens on its own detail page (ADR-0134).
   capability_request: 'cr',
+  // A plan draft opens on its objective's page, at that exact draft (ADR-0146); see recordHref.
+  plan_draft: 'o',
 };
 
 /** Where one result opens: its own page, or for a build, that exact build on its application. */
@@ -106,6 +109,8 @@ function recordHref(tenantId: string, r: SearchResult): string {
     return `/t/${tenantId}/a/${r.context.applicationId}?build=${r.id}#build-${r.id}`;
   if (r.kind === 'knowledge' && r.context.companyId)
     return `/t/${tenantId}/c/${r.context.companyId}/knowledge/${r.id}`;
+  if (r.kind === 'plan_draft' && r.planDraft)
+    return `/t/${tenantId}/o/${r.planDraft.objectiveId}?draft=${r.id}#plan-h`;
   if (r.kind === 'pull_request' && r.pullRequest)
     return `/t/${tenantId}/task/${r.pullRequest.taskId}#pr-${r.id}`;
   return `/t/${tenantId}/${RECORD_PATH[r.kind]}/${r.id}`;
@@ -268,13 +273,15 @@ const RUN_STATE: Record<SearchRun['state'], string> = {
  * apart, and where its title came from: the brief it pinned (with the task's current title when
  * the task was renamed since) or, for a run from before briefs were pinned, the current title.
  */
-function runContext(r: SearchResult, run: SearchRun): string {
+function runContext(r: SearchResult, run: SearchRun, withCompany = false): string {
   const at = run.endedAt
     ? `ended ${when(run.endedAt)}`
     : run.startedAt
       ? `started ${when(run.startedAt)}`
       : `queued ${when(run.queuedAt)}`;
   return [
+    // ADR-0146: across projects, the company tells identically named projects apart.
+    withCompany ? r.context.companyName : null,
     r.context.projectName,
     run.agentName,
     `${RUN_STATE[run.state]}, ${at}`,
@@ -289,7 +296,39 @@ function runContext(r: SearchResult, run: SearchRun): string {
     .join(' · ');
 }
 
+/** The plan section's own words for a draft's state (ADR-0146). */
+const DRAFT_STATUS: Record<SearchPlanDraft['status'], string> = {
+  draft: 'Not started',
+  generating: 'Generating',
+  ready: 'Ready',
+  failed: 'Failed',
+  applied: 'Applied',
+  cancelled: 'Cancelled',
+};
+
+/**
+ * ADR-0146: a plan draft's project, state, planner and date, so a failed attempt and its retry
+ * read apart: a retry says it generates an earlier draft again, a replaced draft says so.
+ */
+function planDraftContext(r: SearchResult, d: SearchPlanDraft): string {
+  return [
+    r.context.companyName,
+    r.context.projectName,
+    `${DRAFT_STATUS[d.status]}, drafted ${when(d.createdAt)}`,
+    d.plannerName,
+    d.retryOf ? 'Retry of a failed draft' : null,
+    d.replacedBy ? 'Replaced by a retry' : null,
+    r.title !== `Plan: ${d.objectiveTitle}`
+      ? `Objective now “${clip(d.objectiveTitle, 60)}”`
+      : null,
+    r.identifier === 'id' ? MATCHED.id : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 function contextOf(r: SearchResult): string {
+  if (r.planDraft) return planDraftContext(r, r.planDraft);
   if (r.run) return runContext(r, r.run);
   if (r.capabilityRequest) return capabilityContext(r, r.capabilityRequest);
   if (r.knowledge) return knowledgeContext(r, r.knowledge);
@@ -336,22 +375,70 @@ export async function searchRecords(
   }
   const r = await api(SearchPage, `/v1/tenants/${encodeURIComponent(tenantId)}/search?${params}`);
   if (!r.ok) return { ok: false, message: r.problem.detail };
+  return { ok: true, items: r.data.items.map((i) => toRecord(tenantId, i)) };
+}
+
+function toRecord(tenantId: string, i: SearchResult, wide = false): PaletteRecord {
+  return {
+    kind: i.kind,
+    id: i.id,
+    label: i.requirement
+      ? `${i.requirement.key}: ${clip(i.title)}`
+      : i.pullRequest
+        ? `${i.title}: ${clip(i.pullRequest.taskTitle)}`
+        : i.title,
+    hint: i.run && wide ? runContext(i, i.run, true) : contextOf(i),
+    href: recordHref(tenantId, i),
+    ...(i.taskMatch ? { excerpt: taskMatchText(i.taskMatch) } : {}),
+    ...(i.capabilityRequest?.excerpt
+      ? { excerpt: `Requested outcome: ${i.capabilityRequest.excerpt}` }
+      : {}),
+    ...(i.planDraft?.taskTitle ? { excerpt: `Proposed task: ${clip(i.planDraft.taskTitle)}` } : {}),
+  };
+}
+
+export type RunFinderPage =
+  { ok: true; items: PaletteRecord[]; nextCursor: string | null } | { ok: false; message: string };
+
+/**
+ * ADR-0146: the palette's Runs mode: runs in every project of the tenant by task title (two or
+ * more characters), recorded state or both, optionally kept to one project; each row names its
+ * company, project, employee, time and state. `cursor` continues the same search.
+ */
+export async function findRuns(
+  tenantId: string,
+  input: { q: string; state?: SearchRun['state']; projectId?: string; cursor?: string },
+): Promise<RunFinderPage> {
+  const text = input.q.trim();
+  const state = input.state && input.state in RUN_STATE ? input.state : undefined;
+  if (text.length > 200 || text.length === 1 || (text.length === 0 && !state))
+    return { ok: true, items: [], nextCursor: null };
+  const params = new URLSearchParams({ limit: '25' });
+  if (text) params.set('q', text);
+  if (state) params.set('state', state);
+  if (input.projectId) params.set('projectId', input.projectId);
+  if (input.cursor) params.set('cursor', input.cursor);
+  const r = await api(
+    SearchPage,
+    `/v1/tenants/${encodeURIComponent(tenantId)}/run-search?${params}`,
+  );
+  if (!r.ok) return { ok: false, message: r.problem.detail };
   return {
     ok: true,
-    items: r.data.items.map((i) => ({
-      kind: i.kind,
-      id: i.id,
-      label: i.requirement
-        ? `${i.requirement.key}: ${clip(i.title)}`
-        : i.pullRequest
-          ? `${i.title}: ${clip(i.pullRequest.taskTitle)}`
-          : i.title,
-      hint: contextOf(i),
-      href: recordHref(tenantId, i),
-      ...(i.taskMatch ? { excerpt: taskMatchText(i.taskMatch) } : {}),
-      ...(i.capabilityRequest?.excerpt
-        ? { excerpt: `Requested outcome: ${i.capabilityRequest.excerpt}` }
-        : {}),
-    })),
+    items: r.data.items.map((i) => toRecord(tenantId, i, true)),
+    nextCursor: r.data.nextCursor,
   };
+}
+
+/**
+ * ADR-0146: the palette's Plan drafts mode: drafts by their objective's title, a proposed task's
+ * title or an exact draft id; each opens that exact draft on its objective's page.
+ */
+export async function searchPlanDrafts(tenantId: string, q: string): Promise<RecordSearch> {
+  const text = q.trim();
+  if (text.length < 2 || text.length > 200) return { ok: true, items: [] };
+  const params = new URLSearchParams({ q: text, kind: 'plan_draft', limit: '25' });
+  const r = await api(SearchPage, `/v1/tenants/${encodeURIComponent(tenantId)}/search?${params}`);
+  if (!r.ok) return { ok: false, message: r.problem.detail };
+  return { ok: true, items: r.data.items.map((i) => toRecord(tenantId, i)) };
 }

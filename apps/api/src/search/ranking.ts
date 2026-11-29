@@ -13,6 +13,8 @@ export const MATCH_TIERS = [
   'criterion',
   'description',
   'outcome',
+  // ADR-0146: the run finder listed it by recorded state alone; never mixed with text matches.
+  'state',
 ] as const;
 export type MatchTier = (typeof MATCH_TIERS)[number];
 /** The tiers of a title (or statement) match alone. */

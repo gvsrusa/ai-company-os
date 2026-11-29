@@ -166,6 +166,11 @@ const PlanDraftBase = z.object({
   agentId: Uuid,
   agentVersion: Version,
   plannerName: z.string(),
+  /**
+   * ADR-0143: the private worker pool the planner's call runs on, pinned when the draft was
+   * created (null: the platform worker). Its name as it is now.
+   */
+  workerPool: z.object({ id: Uuid, name: z.string() }).strict().nullable().default(null),
   status: PlanDraftStatus,
   planningRunId: Uuid,
   modelRoutes: z.array(z.string()),

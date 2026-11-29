@@ -6,7 +6,9 @@ import { Combobox } from '@base-ui/react/combobox';
 import { PanelLeft, Search } from 'lucide-react';
 import type { SearchKind, SearchRun } from '@aicos/contracts';
 import {
+  findRuns,
   paletteItems,
+  searchPlanDrafts,
   searchRecords,
   type PaletteItem,
   type PaletteRecord,
@@ -33,7 +35,19 @@ const KIND_LABEL: Record<SearchKind, string> = {
   requirement: 'Requirements',
   pull_request: 'Pull requests',
   capability_request: 'Capability requests',
+  plan_draft: 'Plan drafts',
 };
+
+/**
+ * ADR-0146: what the palette searches: everything (places and the mixed record search), the run
+ * finder (every project, by task title and/or recorded state) or plan drafts.
+ */
+type Mode = 'all' | 'runs' | 'drafts';
+const MODES: { value: Mode; text: string }[] = [
+  { value: 'all', text: 'Everything' },
+  { value: 'runs', text: 'Runs' },
+  { value: 'drafts', text: 'Plan drafts' },
+];
 
 interface Group {
   value: string;
@@ -43,7 +57,7 @@ interface Group {
 type Records =
   | { state: 'idle' }
   | { state: 'searching' }
-  | { state: 'done'; items: PaletteRecord[] }
+  | { state: 'done'; items: PaletteRecord[]; next?: string | null }
   | { state: 'failed'; message: string };
 
 /** ADR-0140: run states a project search can keep to (recorded state words). */
@@ -95,8 +109,20 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   /** ADR-0140: in a project, keep to that project's runs in one recorded state; '' = any. */
   const [runState, setRunState] = useState<SearchRun['state'] | ''>('');
   const stateIn = scopeId ? runState : '';
-  /** What one answer was asked for: the project scope and run state. */
-  const scopeKey = scopeId ? `${scopeId}:${stateIn}` : null;
+  /** ADR-0146: the palette mode, and the run finder's state and project ('' = any). */
+  const [mode, setMode] = useState<Mode>('all');
+  const [finderState, setFinderState] = useState<SearchRun['state'] | ''>('');
+  const [finderProject, setFinderProject] = useState('');
+  const [loadingMore, setLoadingMore] = useState(false);
+  /** What one answer was asked for: the mode, project scope and run state. */
+  const scopeKey =
+    mode === 'runs'
+      ? `runs:${finderState}:${finderProject}`
+      : mode === 'drafts'
+        ? 'drafts'
+        : scopeId
+          ? `${scopeId}:${stateIn}`
+          : null;
   const [railHidden, setRailHidden] = useState(collapsed);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<PaletteItem[] | null>(null);
@@ -109,16 +135,25 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     records: Records;
   } | null>(null);
   const trimmed = query.trim();
-  const records: Records =
-    trimmed.length < 2
-      ? { state: 'idle' }
-      : answer?.q === trimmed && answer.scope === scopeKey
-        ? answer.records
-        : { state: 'searching' };
+  // The run finder searches by a state alone; text needs two characters everywhere.
+  const ready =
+    trimmed.length >= 2 || (mode === 'runs' && trimmed.length === 0 && finderState !== '');
+  const records: Records = !ready
+    ? { state: 'idle' }
+    : answer?.q === trimmed && answer.scope === scopeKey
+      ? answer.records
+      : { state: 'searching' };
   const buttonRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const projectName =
     (projectId && items?.find((i) => i.href === `/t/${tenantId}/p/${projectId}`)?.label) || null;
+  /** The run finder's project choices: every project the palette lists, with its company. */
+  const projectChoices = (items ?? []).flatMap((i) => {
+    const id = i.href.match(/^\/t\/[^/]+\/p\/([0-9a-f-]{36})$/i)?.[1];
+    return id && i.hint.startsWith('Project · ')
+      ? [{ id, text: `${i.label} · ${i.hint.slice('Project · '.length)}` }]
+      : [];
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -139,17 +174,31 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   // Record search: debounced, and a newer keystroke discards an older answer.
   useEffect(() => {
     const q = query.trim();
-    if (!open || q.length < 2) return;
+    if (!open || !ready) return;
     let current = true;
     const timer = setTimeout(() => {
-      searchRecords(tenantId, q, scopeId ?? undefined, stateIn || undefined).then(
+      const ask =
+        mode === 'runs'
+          ? findRuns(tenantId, {
+              q,
+              ...(finderState ? { state: finderState } : {}),
+              ...(finderProject ? { projectId: finderProject } : {}),
+            })
+          : mode === 'drafts'
+            ? searchPlanDrafts(tenantId, q)
+            : searchRecords(tenantId, q, scopeId ?? undefined, stateIn || undefined);
+      ask.then(
         (r) => {
           if (current)
             setAnswer({
               q,
               scope: scopeKey,
               records: r.ok
-                ? { state: 'done', items: r.items }
+                ? {
+                    state: 'done',
+                    items: r.items,
+                    next: 'nextCursor' in r ? (r.nextCursor as string | null) : null,
+                  }
                 : { state: 'failed', message: r.message },
             });
         },
@@ -167,9 +216,36 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
       current = false;
       clearTimeout(timer);
     };
-  }, [open, query, tenantId, scopeId, stateIn, scopeKey]);
+  }, [open, query, ready, mode, finderState, finderProject, tenantId, scopeId, stateIn, scopeKey]);
 
-  const groups = items ? groupsOf(items, trimmed, records, scopeId !== null) : [];
+  const groups = items ? groupsOf(items, trimmed, records, scopeId !== null || mode !== 'all') : [];
+  /** ADR-0146: the next page of the same run finder search, appended. */
+  const moreRuns = async () => {
+    if (records.state !== 'done' || !records.next || !answer) return;
+    setLoadingMore(true);
+    const asked = answer;
+    const r = await findRuns(tenantId, {
+      q: asked.q,
+      ...(finderState ? { state: finderState } : {}),
+      ...(finderProject ? { projectId: finderProject } : {}),
+      cursor: records.next,
+    }).catch(() => null);
+    setLoadingMore(false);
+    setAnswer((now) =>
+      now !== asked
+        ? now
+        : {
+            ...now,
+            records: r?.ok
+              ? { state: 'done', items: [...records.items, ...r.items], next: r.nextCursor }
+              : { state: 'failed', message: r ? r.message : 'Record search is unavailable.' },
+          },
+    );
+  };
+  const chooseMode = (m: Mode) => {
+    setMode(m);
+    inputRef.current?.focus();
+  };
   const scopeTo = (project: boolean) => {
     setInProject(project);
     inputRef.current?.focus();
@@ -189,6 +265,9 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     setAnswer(null);
     setInProject(false);
     setRunState('');
+    setMode('all');
+    setFinderState('');
+    setFinderProject('');
     setOpen(true);
   };
 
@@ -252,19 +331,91 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                 ref={inputRef}
                 data-slot="palette-input"
                 aria-label={
-                  scopeId ? `Search ${projectName ?? 'this project'}` : 'Search or jump to…'
+                  mode === 'runs'
+                    ? 'Find runs by task title'
+                    : mode === 'drafts'
+                      ? 'Find plan drafts'
+                      : scopeId
+                        ? `Search ${projectName ?? 'this project'}`
+                        : 'Search or jump to…'
                 }
                 placeholder={
-                  scopeId
-                    ? stateIn
-                      ? 'Find a run in this project by its task’s title'
-                      : 'Find a task, run, requirement, pull request or knowledge in this project'
-                    : 'Find a task, project, application, approval… or paste an id, commit, digest or pull request'
+                  mode === 'runs'
+                    ? 'Task title, or leave empty and choose a state'
+                    : mode === 'drafts'
+                      ? 'Objective or proposed task title, or paste a draft id'
+                      : scopeId
+                        ? stateIn
+                          ? 'Find a run in this project by its task’s title'
+                          : 'Find a task, run, requirement, pull request or knowledge in this project'
+                        : 'Find a task, project, application, approval… or paste an id, commit, digest or pull request'
                 }
                 className="h-12 w-full bg-transparent outline-none placeholder:text-muted-foreground"
               />
             </div>
-            {projectId ? (
+            <div
+              role="group"
+              aria-label="Search for"
+              className="flex flex-wrap items-center gap-1 border-b px-3 py-1.5 text-xs text-muted-foreground"
+            >
+              {MODES.map((m) => (
+                <Button
+                  key={m.value}
+                  type="button"
+                  size="xs"
+                  variant={mode === m.value ? 'secondary' : 'ghost'}
+                  aria-pressed={mode === m.value}
+                  onClick={() => chooseMode(m.value)}
+                >
+                  {m.text}
+                </Button>
+              ))}
+            </div>
+            {mode === 'runs' ? (
+              <div
+                role="group"
+                aria-label="Run filters"
+                className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-3 py-1.5 text-xs text-muted-foreground"
+              >
+                <label className="flex items-center gap-1.5">
+                  State
+                  <select
+                    value={finderState}
+                    onChange={(e) => {
+                      setFinderState(e.target.value as SearchRun['state'] | '');
+                      inputRef.current?.focus();
+                    }}
+                    className="h-6 rounded-md border bg-background px-1.5 text-xs text-foreground"
+                  >
+                    <option value="">Any state</option>
+                    {RUN_STATES.map((s) => (
+                      <option key={s.value} value={s.value}>
+                        {s.text.replace(' runs', '')}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex min-w-0 items-center gap-1.5">
+                  Project
+                  <select
+                    value={finderProject}
+                    onChange={(e) => {
+                      setFinderProject(e.target.value);
+                      inputRef.current?.focus();
+                    }}
+                    className="h-6 max-w-[14rem] min-w-0 rounded-md border bg-background px-1.5 text-xs text-foreground"
+                  >
+                    <option value="">Every project</option>
+                    {projectChoices.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.text}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            ) : null}
+            {projectId && mode === 'all' ? (
               <div
                 role="group"
                 aria-label="Search scope"
@@ -328,13 +479,21 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                   <Combobox.Empty className="px-3 py-6 text-center text-muted-foreground empty:hidden">
                     {records.state === 'searching'
                       ? null
-                      : scopeId
-                        ? trimmed.length < 2
-                          ? 'Type at least two characters to search this project’s tasks, runs, requirements, pull requests and knowledge.'
-                          : stateIn
-                            ? `No ${RUN_STATES.find((s) => s.value === stateIn)?.text.toLowerCase() ?? 'runs'} in this project match.`
-                            : 'No matches in this project.'
-                        : 'No matches.'}
+                      : mode === 'runs'
+                        ? !ready
+                          ? 'Choose a state, or type at least two characters of a task title, to find runs in every project.'
+                          : 'No runs match.'
+                        : mode === 'drafts'
+                          ? !ready
+                            ? 'Type at least two characters of an objective or proposed task title, or paste a draft id.'
+                            : 'No plan drafts match.'
+                          : scopeId
+                            ? trimmed.length < 2
+                              ? 'Type at least two characters to search this project’s tasks, runs, requirements, pull requests and knowledge.'
+                              : stateIn
+                                ? `No ${RUN_STATES.find((s) => s.value === stateIn)?.text.toLowerCase() ?? 'runs'} in this project match.`
+                                : 'No matches in this project.'
+                            : 'No matches.'}
                   </Combobox.Empty>
                   <Combobox.List>
                     {(g: Group) => (
@@ -375,7 +534,20 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                       Couldn’t search records: {records.message}
                     </p>
                   ) : null}
-                  {scopeId && records.state === 'done' ? (
+                  {mode === 'runs' && records.state === 'done' && records.next ? (
+                    <p className="m-0 flex justify-center px-3 py-2">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={loadingMore}
+                        onClick={moreRuns}
+                      >
+                        {loadingMore ? 'Loading…' : 'Show more runs'}
+                      </Button>
+                    </p>
+                  ) : null}
+                  {scopeId && mode === 'all' && records.state === 'done' ? (
                     <p className="m-0 flex flex-wrap items-center justify-center gap-x-2 px-3 py-2 text-xs text-muted-foreground">
                       Only {projectName ?? 'this project'}.
                       <Button

@@ -121,6 +121,12 @@ export class FirstDeliverableService {
             s.steps.find((x) => x.state === 'todo') ??
             s.steps.find((x) => x.state === 'waiting') ??
             null,
+          // ADR-0144: the checklist offers a done step's action too (Start beside a clean preview).
+          actionStep:
+            s.steps.find((x) => x.state === 'todo' && x.nextAction) ??
+            (s.steps.some((x) => x.state === 'todo')
+              ? null
+              : (s.steps.find((x) => x.state === 'done' && x.nextAction) ?? null)),
         };
       }
     }

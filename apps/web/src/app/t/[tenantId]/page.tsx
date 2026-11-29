@@ -317,35 +317,38 @@ function NeedsAttention({
                         <span className="sr-only"> for {i.record.title}</span>
                       </Link>
                     )}
-                    {i.kind === 'plan_ready' && i.dismissVersion !== undefined && (
-                      <div className="mt-1.5">
-                        <ActionForm
-                          id={`dismiss-${i.record.id}`}
-                          action={dismissPlanAction.bind(
-                            null,
-                            tenantId,
-                            i.record.id,
-                            i.dismissVersion,
-                          )}
-                          fields={[]}
-                          submit={
-                            <>
-                              Dismiss
-                              <span className="sr-only"> {i.record.title}</span>
-                            </>
-                          }
-                          pending="Dismissing…"
-                          secondary
-                          compact
-                          confirm={{
-                            title: 'Dismiss this plan from your list?',
-                            description:
-                              'It leaves only your Needs attention list, for this version of the plan. The plan stays ready on its objective and nothing is applied or started. Others it waits for still see it, and it returns if the plan is edited.',
-                            action: 'Dismiss',
-                          }}
-                        />
-                      </div>
-                    )}
+                    {i.kind === 'plan_ready' &&
+                      i.dismissVersion !== undefined &&
+                      i.dismissRevision !== undefined && (
+                        <div className="mt-1.5">
+                          <ActionForm
+                            id={`dismiss-${i.record.id}`}
+                            action={dismissPlanAction.bind(
+                              null,
+                              tenantId,
+                              i.record.id,
+                              i.dismissVersion,
+                              i.dismissRevision,
+                            )}
+                            fields={[]}
+                            submit={
+                              <>
+                                Dismiss
+                                <span className="sr-only"> {i.record.title}</span>
+                              </>
+                            }
+                            pending="Dismissing…"
+                            secondary
+                            compact
+                            confirm={{
+                              title: 'Dismiss this plan from your list?',
+                              description:
+                                'It leaves only your Needs attention list, for this version of the plan. The plan stays ready on its objective and nothing is applied or started. Others it waits for still see it, and it returns if the plan is edited.',
+                              action: 'Dismiss',
+                            }}
+                          />
+                        </div>
+                      )}
                     {i.kind === 'plan_failed' && i.dismissVersion !== undefined && (
                       <div className="mt-1.5 flex flex-wrap gap-2">
                         <ActionForm
@@ -603,6 +606,7 @@ export default async function TenantPage({
                   endpointDigest: s.endpointDigest,
                   kinds: s.kinds,
                   createdAt: s.createdAt,
+                  lastDelivery: s.lastDelivery,
                 })),
               }
             : null

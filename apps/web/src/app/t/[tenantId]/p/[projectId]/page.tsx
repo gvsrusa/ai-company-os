@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { Peek } from '@/components/peek';
 import { randomUUID } from 'node:crypto';
 import {
+  ACTIVE_TASK_STATES,
   ApplicationDetail,
   ApplicationPage,
   CodingSetup,
@@ -82,8 +83,13 @@ const words = (s: string) => label(s.replace(/_/g, ' '));
 const n = (v: number) => v.toLocaleString('en-US');
 const plural = (c: number, one: string, many = `${one}s`) => `${n(c)} ${c === 1 ? one : many}`;
 
-/** Active states, in the order people should look at them (failed and blocked first). */
-const ACTIVE = ['failed', 'blocked', 'in_review', 'running', 'ready', 'proposed'] as const;
+/**
+ * ADR-0144: active states, in the order people should look at them (failed and blocked first).
+ * The API orders the Active view by the same list, so the counts and the rows agree.
+ */
+const ACTIVE = ACTIVE_TASK_STATES;
+type ActiveState = (typeof ACTIVE)[number];
+const FINISHED = ['accepted', 'cancelled'] as const;
 const stateWord = (s: string) => s.replace(/_/g, ' ');
 const TABS = ['tasks', 'plan', 'design', 'activity'] as const;
 
@@ -122,7 +128,12 @@ export default async function ProjectRecord({
   searchParams: Promise<{
     tab?: string;
     timeline?: string;
+    /** ADR-0144: the Active view's cursor. */
     cursor?: string;
+    /** ADR-0144: the Finished view's own cursor. */
+    finished?: string;
+    /** ADR-0144: one active state to list (a state count opens it). */
+    taskState?: string;
     holds?: string;
     holdsMonth?: string;
     holdsState?: string;
@@ -139,14 +150,21 @@ export default async function ProjectRecord({
   // An older page of the timeline lives on the Activity tab.
   const tab = TABS.find((x) => x === asked) ?? (olderThan ? 'activity' : 'tasks');
   const cursor = tab === 'tasks' ? requestedCursor : undefined;
-  const taskQuery = new URLSearchParams({ limit: '100' });
-  if (cursor) taskQuery.set('cursor', cursor);
+  const finishedCursor = tab === 'tasks' ? query.finished : undefined;
+  const filter = ACTIVE.find((s) => s === query.taskState);
+  // ADR-0144: two project-wide views, each filtered and ordered by the API before its limit.
+  const activeQuery = new URLSearchParams({ view: 'active', limit: '50' });
+  if (filter) activeQuery.set('state', filter);
+  if (cursor) activeQuery.set('cursor', cursor);
+  const finishedQuery = new URLSearchParams({ view: 'finished', limit: '25' });
+  if (finishedCursor) finishedQuery.set('cursor', finishedCursor);
   const t = { tenantId };
   const p = encodeURIComponent(projectId);
   const [
     tenant,
     project,
-    tasks,
+    activeTasks,
+    finishedTasks,
     briefs,
     dash,
     requirements,
@@ -157,7 +175,12 @@ export default async function ProjectRecord({
   ] = await Promise.all([
     loadTenant(tenantId),
     api(Project, `/v1/projects/${encodeURIComponent(projectId)}`, t).then(must),
-    api(TaskPage, `/v1/projects/${encodeURIComponent(projectId)}/tasks?${taskQuery}`, t).then(must),
+    tab === 'tasks'
+      ? api(TaskPage, `/v1/projects/${p}/tasks?${activeQuery}`, t).then(must)
+      : { items: [], nextCursor: null },
+    tab === 'tasks'
+      ? api(TaskPage, `/v1/projects/${p}/tasks?${finishedQuery}`, t).then(must)
+      : { items: [], nextCursor: null },
     api(DesignBriefList, `/v1/projects/${encodeURIComponent(projectId)}/design-briefs`, t).then(
       must,
     ),
@@ -222,8 +245,11 @@ export default async function ProjectRecord({
     })),
   );
   const base = `/t/${tenantId}`;
+  const here = `${base}/p/${projectId}`;
   const me = people.me.id;
-  const empty = !cursor && tasks.items.length === 0;
+  const byState = dash.counts.tasksByState;
+  const total = Object.values(byState).reduce((sum, c) => sum + c, 0);
+  const empty = total === 0 && activeTasks.items.length === 0 && finishedTasks.items.length === 0;
 
   // ---- Needs your attention: only items the signed-in person can act on (spec §2).
   const attention = attentionItems({ dash, me, canAct: write, projectId, base });
@@ -246,21 +272,42 @@ export default async function ProjectRecord({
     </li>
   );
 
-  // ---- Active tasks: failed and blocked first (spec §3).
-  const rank = (s: string) => ACTIVE.indexOf(s as (typeof ACTIVE)[number]);
-  const active = tasks.items
-    .filter((x) => rank(x.state) >= 0)
-    .sort((a, b) => rank(a.state) - rank(b.state) || b.updatedAt.localeCompare(a.updatedAt));
-  const finished = tasks.items.filter((x) => rank(x.state) < 0);
-  const byState = dash.counts.tasksByState;
+  // ---- Active tasks: the API's project-wide Active view, failed and blocked first (ADR-0144).
+  const active = activeTasks.items;
+  const finished = finishedTasks.items;
   const activeTotal = ACTIVE.reduce((sum, s) => sum + (byState[s] ?? 0), 0);
-  const counted = (states: readonly (typeof ACTIVE)[number][]) =>
+  const finishedTotal = FINISHED.reduce((sum, s) => sum + (byState[s] ?? 0), 0);
+  // The other list's cursor and the filter survive paging either list.
+  const keepActive = {
+    ...(filter ? { taskState: filter } : {}),
+    ...(cursor ? { cursor } : {}),
+  };
+  const keepFinished = {
+    ...(filter ? { taskState: filter } : {}),
+    ...(finishedCursor ? { finished: finishedCursor } : {}),
+  };
+  const stateHref = (s: ActiveState) =>
+    `${here}?${new URLSearchParams({
+      taskState: s,
+      ...(finishedCursor ? { finished: finishedCursor } : {}),
+    })}#tasks-h`;
+  // Each count opens the list of that state; the one shown is marked current.
+  const counted = (states: readonly ActiveState[], urgentText: boolean) =>
     states.flatMap((s) => {
       const c = byState[s] ?? 0;
-      return c > 0 ? [`${n(c)} ${stateWord(s)}`] : [];
+      if (c === 0) return [];
+      return [
+        <Link
+          key={s}
+          href={stateHref(s)}
+          aria-current={filter === s ? 'true' : undefined}
+          className={`${urgentText ? 'font-semibold text-destructive' : 'text-muted-foreground'} ${filter === s ? 'underline' : 'no-underline hover:underline focus-visible:underline'}`}
+        >
+          {n(c)} {stateWord(s)}
+        </Link>,
+      ];
     });
-  const urgent = counted(['failed', 'blocked']);
-  const calm = counted(['in_review', 'running', 'ready', 'proposed']);
+  const counts = [...counted(['failed', 'blocked'], true), ...counted(ACTIVE.slice(2), false)];
   const blockerOf = new Map(dash.blockers.map((b) => [b.task.id, b]));
   const reasonLine = (taskId: string, state: string, updatedAt: string) => {
     const r = blockerOf.get(taskId)?.reasons[0];
@@ -301,7 +348,7 @@ export default async function ProjectRecord({
       <>Updated {ago(updatedAt)}</>
     );
   };
-  const taskRow = (x: (typeof tasks.items)[number]) => (
+  const taskRow = (x: (typeof active)[number]) => (
     <li key={x.id} className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5">
       <Link
         className="min-w-40 flex-1 font-medium text-foreground no-underline hover:underline focus-visible:underline"
@@ -318,7 +365,6 @@ export default async function ProjectRecord({
   const verified = requirements.items.filter((r) => r.trace === 'verified').length;
   const asConsumer = dash.capabilityRequests.asConsumer;
   const asProvider = dash.capabilityRequests.asProvider;
-  const here = `${base}/p/${projectId}`;
   const showTimeline = timeline.items.length > 0 || Boolean(olderThan);
   const quiet =
     dash.counts.runs === 0 && asConsumer.length === 0 && asProvider.length === 0 && !showTimeline;
@@ -468,46 +514,71 @@ export default async function ProjectRecord({
           <div className="grid gap-5">
             <Section
               id="tasks-h"
-              title="Active tasks"
-              count={activeTotal}
+              title={filter ? `${label(stateWord(filter))} tasks` : 'Active tasks'}
+              count={filter ? (byState[filter] ?? 0) : activeTotal}
               action={
-                (urgent.length > 0 || calm.length > 0) && (
-                  <p className="m-0 text-[13px] text-muted-foreground">
-                    {urgent.length > 0 && (
-                      <strong className="font-semibold text-destructive">
-                        {urgent.join(' · ')}
-                      </strong>
+                counts.length > 0 && (
+                  <p className="m-0 flex flex-wrap gap-x-1 text-[13px] text-muted-foreground">
+                    {counts.map((c, i) => (
+                      <span key={c.key}>
+                        {i > 0 && <span aria-hidden="true">· </span>}
+                        {c}
+                      </span>
+                    ))}
+                    {filter && (
+                      <span>
+                        <span aria-hidden="true">· </span>
+                        <Link
+                          href={`${here}${finishedCursor ? `?${new URLSearchParams({ finished: finishedCursor })}` : ''}#tasks-h`}
+                        >
+                          All active
+                        </Link>
+                      </span>
                     )}
-                    {urgent.length > 0 && calm.length > 0 && ' · '}
-                    {calm.join(' · ')}
                   </p>
                 )
               }
             >
               {active.length === 0 ? (
                 <p className="m-0 px-4 py-5 text-muted-foreground">
-                  {activeTotal > 0 ? 'No active tasks on this page.' : 'No active tasks.'}
+                  {cursor
+                    ? 'No more tasks here. They may have changed since the last page.'
+                    : filter
+                      ? `No ${stateWord(filter)} tasks.`
+                      : 'No active tasks.'}
                 </p>
               ) : (
                 <ul className="m-0 list-none divide-y p-0">{active.map(taskRow)}</ul>
               )}
+              <ListPages
+                label={filter ? `${label(stateWord(filter))} task pages` : 'Active task pages'}
+                base={here}
+                anchor="tasks-h"
+                cursor={cursor}
+                nextCursor={activeTasks.nextCursor}
+                keep={keepFinished}
+              />
             </Section>
-            {finished.length > 0 && (
-              <Section
-                id="finished-h"
-                title="Finished tasks"
-                {...(cursor || tasks.nextCursor ? {} : { count: finished.length })}
-              >
-                <ul className="m-0 list-none divide-y p-0">{finished.map(taskRow)}</ul>
+            {(finishedTotal > 0 || finished.length > 0 || finishedCursor) && (
+              <Section id="finished-h" title="Finished tasks" count={finishedTotal}>
+                {finished.length === 0 ? (
+                  <p className="m-0 px-4 py-5 text-muted-foreground">
+                    No more finished tasks here.
+                  </p>
+                ) : (
+                  <ul className="m-0 list-none divide-y p-0">{finished.map(taskRow)}</ul>
+                )}
+                <ListPages
+                  label="Finished task pages"
+                  base={here}
+                  anchor="finished-h"
+                  param="finished"
+                  cursor={finishedCursor}
+                  nextCursor={finishedTasks.nextCursor}
+                  keep={keepActive}
+                />
               </Section>
             )}
-            <ListPages
-              label="Task pages"
-              base={here}
-              anchor="tasks-h"
-              cursor={cursor}
-              nextCursor={tasks.nextCursor}
-            />
           </div>
         ))}
 

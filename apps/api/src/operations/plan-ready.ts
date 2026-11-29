@@ -3,6 +3,8 @@ import { can } from '@aicos/authz';
 import { isRole, type Role } from '@aicos/domain';
 import type { DB as Schema } from '@aicos/database';
 
+const UUID_RE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+
 /**
  * Who a ready plan draft waits for (ADR-0095): its creator while they are an active member who
  * may apply plans (`task.write`); otherwise owners and admins.
@@ -94,6 +96,9 @@ export async function planReadyEpisodeCurrent(
   draftId: string,
   episode: string,
 ): Promise<boolean> {
+  // ADR-0145: a takeover alert for a plan a suspension handed to owners and admins.
+  const t = planTakeoverOf(episode);
+  if (t) return planTakeoverCurrent(trx, draftId, t);
   const p = await trx
     .selectFrom('plan_drafts')
     .select(['id', 'status', 'planning_run_id'])
@@ -102,6 +107,132 @@ export async function planReadyEpisodeCurrent(
   if (p?.status !== 'ready') return false;
   const a = (await latestReviewAssignments(trx, [p.id])).get(p.id);
   return episode === planReadyEpisode(p, a ?? null);
+}
+
+/**
+ * ADR-0145: a plan takeover alert's episode, `takeover:<suspension>:<plan episode>` (planned by
+ * apps/worker push-plan `planTakeoverCandidates`): one suspension of the plan's holder and the
+ * queue episode (generation, or latest handoff) it handed to owners and admins.
+ */
+const PLAN_TAKEOVER = new RegExp(
+  `^takeover:(${UUID_RE}):(plan:${UUID_RE}:${UUID_RE}(?::review:${UUID_RE})?)$`,
+);
+export function planTakeoverOf(episode: string): { suspensionId: string; plan: string } | null {
+  const [, suspensionId, plan] = PLAN_TAKEOVER.exec(episode) ?? [];
+  return suspensionId && plan ? { suspensionId, plan } : null;
+}
+
+/**
+ * ADR-0145: whether a plan takeover alert still stands for what it announced, at send time: the
+ * plan is still ready in the same queue episode (no newer handoff, not applied or cancelled), it
+ * still falls to owners and admins, and its holder (the latest assignee, or the creator of a plan
+ * never handed off) is still suspended in the suspension the alert names (no reinstatement).
+ */
+async function planTakeoverCurrent(
+  trx: Transaction<Schema>,
+  draftId: string,
+  t: { suspensionId: string; plan: string },
+): Promise<boolean> {
+  if (!(await planReadyEpisodeCurrent(trx, draftId, t.plan))) return false;
+  const d = await trx
+    .selectFrom('plan_drafts')
+    .select(['id', 'tenant_id', 'created_by'])
+    .where('id', '=', draftId)
+    .executeTakeFirst();
+  if (!d) return false;
+  const route = await currentReviewRoute(trx, d);
+  if (route.routing !== 'fallback') return false;
+  const holder = route.assignment?.assignee_id ?? d.created_by;
+  const open = await openSuspension(trx, holder);
+  return open?.id === t.suspensionId;
+}
+
+/** The suspension a person is in: their latest one that no reinstatement ended. */
+async function openSuspension(trx: Transaction<Schema>, userId: string) {
+  const m = await trx
+    .selectFrom('memberships')
+    .select('state')
+    .where('tenant_id', '=', sql<string>`auth.current_tenant_id()`)
+    .where('user_id', '=', userId)
+    .executeTakeFirst();
+  if (m?.state !== 'suspended') return null;
+  const s = await trx
+    .selectFrom('membership_suspensions as s')
+    .select('s.id')
+    .where('s.user_id', '=', userId)
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('membership_reinstatements as r')
+            .select('r.id')
+            .whereRef('r.tenant_id', '=', 's.tenant_id')
+            .whereRef('r.suspension_id', '=', 's.id'),
+        ),
+      ),
+    )
+    .orderBy('s.created_at', 'desc')
+    .orderBy('s.id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  return s ?? null;
+}
+
+/** ADR-0145: a ready plan a person holds now (see `plansHeldBy`). */
+export interface HeldPlan {
+  draftId: string;
+  objectiveId: string;
+  title: string;
+  projectName: string;
+  companyId: string;
+  companyName: string;
+  /** `assignee`: its latest handoff names them; `creator`: never handed off, they drafted it. */
+  heldAs: 'creator' | 'assignee';
+}
+
+/**
+ * ADR-0145: the ready plans whose queue item waits for this person: the latest review assignment
+ * names them, or (only for a plan never handed off) they created it. A creator who handed the
+ * plan away does not hold it. Read under the caller's RLS; writes nothing. At most `limit` plans,
+ * oldest first, and whether more exist.
+ */
+export async function plansHeldBy(
+  trx: Transaction<Schema>,
+  userId: string,
+  limit: number,
+): Promise<{ plans: HeldPlan[]; truncated: boolean }> {
+  const r = await sql<{
+    id: string;
+    objective_id: string;
+    objective_title: string;
+    project_name: string;
+    company_id: string;
+    company_name: string;
+    assignee_id: string | null;
+  }>`
+    SELECT d.id, d.objective_id, o.title AS objective_title, d.project_name, d.company_id,
+           c.name AS company_name, a.assignee_id
+      FROM plan_drafts d
+      JOIN objectives o ON o.tenant_id = d.tenant_id AND o.id = d.objective_id
+      JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id
+      LEFT JOIN LATERAL (
+        SELECT x.assignee_id FROM plan_review_assignments x
+         WHERE x.tenant_id = d.tenant_id AND x.draft_id = d.id
+         ORDER BY x.revision DESC LIMIT 1) a ON true
+     WHERE d.status = 'ready' AND coalesce(a.assignee_id, d.created_by) = ${userId}::uuid
+     ORDER BY d.created_at, d.id
+     LIMIT ${limit + 1}`.execute(trx);
+  return {
+    plans: r.rows.slice(0, limit).map((x) => ({
+      draftId: x.id,
+      objectiveId: x.objective_id,
+      title: `Task plan for ${x.objective_title}`,
+      projectName: x.project_name,
+      companyId: x.company_id,
+      companyName: x.company_name,
+      heldAs: x.assignee_id ? 'assignee' : 'creator',
+    })),
+    truncated: r.rows.length > limit,
+  };
 }
 
 /** The episode of a ready plan's queue item now: its generation, then each handoff. */
@@ -397,4 +528,36 @@ export async function plansFailed(
     });
   }
   return out;
+}
+
+/**
+ * ADR-0145: one alert per subscription for a plan a suspension handed over.
+ *
+ * - A plan takeover alert is not sent when this subscription was already sent the plan's own
+ *   alert for the same queue episode: they already know about this plan.
+ * - The plan's own alert (`plan_ready`, not a takeover) is not sent once a takeover alert for the
+ *   same subscription and queue episode is planned or sent: the takeover alert stands for it.
+ *
+ * Read in the sender's service transaction. Returns the reason to skip, or null.
+ */
+export async function planTakeoverHold(
+  trx: Transaction<Schema>,
+  d: { id: string; subscription_id: string; kind: string; episode: string },
+): Promise<string | null> {
+  if (d.kind !== 'plan_ready') return null;
+  const t = planTakeoverOf(d.episode);
+  const prior = await trx
+    .selectFrom('push_deliveries')
+    .select('id')
+    .where('subscription_id', '=', d.subscription_id)
+    .where('id', '<>', d.id)
+    .$if(t !== null, (q) => q.where('episode', '=', t?.plan ?? '').where('status', '=', 'sent'))
+    .$if(t === null, (q) =>
+      q
+        .where('episode', 'like', `takeover:%:${d.episode}`)
+        .where('status', 'in', ['pending', 'sent']),
+    )
+    .executeTakeFirst();
+  if (!prior) return null;
+  return t ? 'already alerted for this plan' : 'superseded by the takeover alert';
 }

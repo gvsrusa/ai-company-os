@@ -3,6 +3,7 @@ import { MemberReinstatementImpact } from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
 import { PageHead, Section, StatusBadge } from '@/components/bits';
 import { ActionForm } from '@/components/action-form';
+import { HeldPlans } from '@/components/held-plans';
 import {
   Table,
   TableBody,
@@ -143,6 +144,19 @@ export default async function ReinstateMemberPage({
             </>
           )}
         </Section>
+
+        <HeldPlans
+          tenantId={tenantId}
+          name={m.displayName}
+          plans={impact.readyPlans}
+          truncated={impact.readyPlansTruncated}
+          title="Ready plans they still hold"
+          intro={
+            impact.roleCanApplyPlans
+              ? 'These wait with owners and admins during the suspension. Once reinstated they wait for their decision again. Plans handed to someone else meanwhile stay with that person and are not listed.'
+              : `As ${article(m.role)} ${role.toLowerCase()} they cannot apply plans, so these stay with owners and admins.`
+          }
+        />
 
         <Section id="reinstate-h" title="Reinstate membership">
           <div className="px-4 py-3">

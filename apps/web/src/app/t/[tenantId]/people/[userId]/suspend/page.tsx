@@ -3,6 +3,7 @@ import { MemberSuspensionImpact } from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
 import { PageHead, Section, StatusBadge } from '@/components/bits';
 import { ActionForm } from '@/components/action-form';
+import { HeldPlans } from '@/components/held-plans';
 import {
   Table,
   TableBody,
@@ -23,7 +24,8 @@ export const dynamic = 'force-dynamic';
 /**
  * Suspend a teammate (ADR-0096). Owners only (the API refuses anyone else). Before the owner
  * confirms, the open tasks that name the person reviewer are listed: they need another reviewer,
- * which an owner or admin assigns on each task. Nothing is reassigned or deleted here.
+ * which an owner or admin assigns on each task. ADR-0145: the ready plans waiting for them are
+ * listed too; those fall to owners and admins. Nothing is reassigned or deleted here.
  */
 export default async function SuspendMemberPage({
   params,
@@ -43,6 +45,7 @@ export default async function SuspendMemberPage({
   const name = (id: string) =>
     people.members.find((p) => p.userId === id)?.displayName ?? 'A former owner';
   const reviews = impact.namedReviews;
+  const plans = impact.readyPlans;
   return (
     <>
       <nav aria-label="Breadcrumb" className="crumbs">
@@ -101,6 +104,15 @@ export default async function SuspendMemberPage({
           )}
         </Section>
 
+        <HeldPlans
+          tenantId={tenantId}
+          name={m.displayName}
+          plans={impact.readyPlans}
+          truncated={impact.readyPlansTruncated}
+          title="Ready plans that wait for them"
+          intro="These plans wait for their decision. Once they are suspended, each falls to owners and admins, who see it in Needs attention and can apply it or hand its review to a teammate. Owners and admins who turned on plan alerts are notified."
+        />
+
         <Section id="suspend-h" title="Suspend membership">
           <div className="px-4 py-3">
             {m.state === 'suspended' && m.suspension ? (
@@ -119,10 +131,15 @@ export default async function SuspendMemberPage({
                 destructive
                 confirm={{
                   title: `Suspend ${m.displayName}?`,
-                  description:
+                  description: `They lose access to ${tenant.name} at their next request.${
                     reviews.length > 0
-                      ? `They lose access to ${tenant.name} at their next request. ${reviews.length === 1 ? 'One open task names' : `${reviews.length}${impact.namedReviewsTruncated ? '+' : ''} open tasks name`} them reviewer and will need another reviewer.`
-                      : `They lose access to ${tenant.name} at their next request.`,
+                      ? ` ${reviews.length === 1 ? 'One open task names' : `${reviews.length}${impact.namedReviewsTruncated ? '+' : ''} open tasks name`} them reviewer and will need another reviewer.`
+                      : ''
+                  }${
+                    plans.length > 0
+                      ? ` ${plans.length === 1 ? 'One ready plan falls' : `${plans.length}${impact.readyPlansTruncated ? '+' : ''} ready plans fall`} to owners and admins.`
+                      : ''
+                  }`,
                   action: 'Suspend',
                 }}
                 fields={[

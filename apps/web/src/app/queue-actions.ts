@@ -8,28 +8,42 @@ import { fromProblem, text, type FormState } from '@/server/forms';
 
 /**
  * ADR-0095: removes a ready plan from the signed-in person's own "Needs attention" list for the
- * draft version they saw. The plan stays ready on its objective; nothing is applied or started.
+ * draft version they saw. ADR-0145: also for the review handoff they saw (`revision`, 0 when it
+ * was never handed off), so a form loaded before the plan changed hands dismisses nothing. The
+ * plan stays ready on its objective; nothing is applied or started.
  */
 export async function dismissPlanAction(
   tenantId: string,
   draftId: string,
   version: number,
+  revision: number,
   _p: FormState,
   _fd: FormData,
 ): Promise<FormState> {
   const r = await api(
     PlanDraftQueueDismissal,
     `/v1/plan-drafts/${encodeURIComponent(draftId)}/queue-dismissal`,
-    { method: 'POST', body: {}, tenantId, ifMatch: version, canWriteCookies: true },
+    {
+      method: 'POST',
+      body: { assignmentRevision: revision },
+      tenantId,
+      ifMatch: version,
+      canWriteCookies: true,
+    },
   );
   revalidatePath(`/t/${tenantId}`);
   if (!r.ok)
     return r.status === 412
       ? {
           error:
-            'This plan changed since the list was loaded. The list now shows its current version; open it to review the changes, or dismiss it again.',
+            'This plan changed or was handed off since the list was loaded, so nothing was dismissed. Reload the list to see its current version and who it waits for, then dismiss it again if it is still yours.',
         }
-      : fromProblem(r.problem, {});
+      : r.status === 403
+        ? {
+            error:
+              'This plan no longer waits for you: it was handed off since the list was loaded, so nothing was dismissed. Reload the list.',
+          }
+        : fromProblem(r.problem, {});
   return { done: 'Dismissed from your list. The plan is still ready on its objective.' };
 }
 

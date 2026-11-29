@@ -5,6 +5,7 @@ import { ago, when } from '@/components/chrome';
 import { Section } from '@/components/bits';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { personLabel, type People } from '@/components/person';
+import { setupLink } from '@/components/setup-actions';
 
 type Resume = z.infer<typeof FirstDeliverableResume>;
 const where = (x: { company: { name: string }; project: { name: string } }) =>
@@ -41,7 +42,9 @@ export function FirstDeliverableSection({
       a.project.id.localeCompare(b.project.id),
   );
   const next = selected?.next;
-  const action = next?.nextAction;
+  // ADR-0144: the checklist's own resolver and permission result pick the destination.
+  const link =
+    selected && setupLink(base, selected.company.id, selected.project.id, selected.actionStep);
   return (
     <Section
       id="first-deliverable-h"
@@ -82,19 +85,41 @@ export function FirstDeliverableSection({
                 <p className="m-0 text-[13px] break-words text-muted-foreground line-clamp-3">
                   {next.evidence}
                 </p>
-                {action && !action.permitted && (
-                  <p className="m-0 text-[13px] text-muted-foreground">{action.label}</p>
+                {link?.kind === 'other' && (
+                  <p className="m-0 text-[13px] text-muted-foreground">
+                    {link.who}
+                    {link.evidence && (
+                      <>
+                        {' '}
+                        <Link href={link.evidence}>
+                          View the record<span className="sr-only">: {next.title}</span>
+                        </Link>
+                      </>
+                    )}
+                  </p>
                 )}
               </>
             )}
           </div>
-          <Link
-            href={`${base}/p/${selected.project.id}?tab=tasks#setup-h`}
-            className={buttonVariants({ variant: 'default', size: 'sm' })}
-          >
-            Continue first deliverable
-            <span className="sr-only"> in {where(selected)}</span>
-          </Link>
+          {link?.kind === 'act' ? (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <Link href={link.href} className={buttonVariants({ variant: 'default', size: 'sm' })}>
+                {link.label}
+                <span className="sr-only"> in {where(selected)}</span>
+              </Link>
+              <Link href={`${base}/p/${selected.project.id}?tab=tasks#setup-h`}>
+                Full checklist<span className="sr-only"> for {where(selected)}</span>
+              </Link>
+            </div>
+          ) : (
+            <Link
+              href={`${base}/p/${selected.project.id}?tab=tasks#setup-h`}
+              className={buttonVariants({ variant: 'default', size: 'sm' })}
+            >
+              Continue first deliverable
+              <span className="sr-only"> in {where(selected)}</span>
+            </Link>
+          )}
         </div>
       )}
       {options.length > 1 && (

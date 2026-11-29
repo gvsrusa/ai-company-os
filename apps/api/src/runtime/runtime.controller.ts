@@ -20,7 +20,6 @@ import {
   AgentCreate,
   AgentUpdate,
   ExecutionPolicyUpdate,
-  ListQuery,
   ModelEndpointCreate,
   ModelEndpointUpdate,
   RunEventsQuery,
@@ -28,6 +27,7 @@ import {
   RunPreviewQuery,
   RunStart,
   TaskCreate,
+  TaskListQuery,
   TaskTransitionRequest,
   TaskUpdate,
 } from '@aicos/contracts';
@@ -42,6 +42,7 @@ import type { CursorCodec } from '../common/cursor.js';
 import { RuntimeService, type Ctx } from './runtime.service.js';
 import { BaselineCheckService } from '../engineering/test-profile-baseline.service.js';
 import { DomainError } from '@aicos/domain';
+import { listTaskView } from '../work/task-list.js';
 
 /** If-Match parser that also accepts "0" (create-from-defaults for policies). */
 function ifMatch(header: string | undefined): number {
@@ -250,14 +251,15 @@ export class RuntimeController {
   @Get('projects/:projectId/tasks')
   @RequireAction('project.read')
   listTasks(@Req() req: AppRequest, @Param('projectId') id: string, @Query() raw: unknown) {
-    const q = parse(ListQuery, raw);
-    return this.runtime.listTasks(
-      this.scope(req),
-      uuidParam('projectId', id),
-      this.cursors,
-      q.limit,
-      q.cursor,
-    );
+    const q = parse(TaskListQuery, raw);
+    const projectId = uuidParam('projectId', id);
+    // ADR-0144: the Active and Finished views; the default keeps the creation-order listing.
+    if (q.view !== 'created')
+      return listTaskView(this.db, this.scope(req), projectId, this.cursors, {
+        ...q,
+        view: q.view,
+      });
+    return this.runtime.listTasks(this.scope(req), projectId, this.cursors, q.limit, q.cursor);
   }
 
   @Get('tasks/:taskId')

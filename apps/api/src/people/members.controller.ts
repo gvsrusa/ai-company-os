@@ -21,7 +21,8 @@ import {
   type MemberReinstatementImpact,
   type MemberSuspensionImpact,
 } from '@aicos/contracts';
-import { DomainError } from '@aicos/domain';
+import { can } from '@aicos/authz';
+import { DomainError, isRole } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type DesignRole } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
@@ -30,6 +31,7 @@ import { etagFor, expectedVersion } from '../common/http.js';
 import { recordChange } from '../audit/record.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
 import { REVIEW_ROLES } from '../common/review-authority.js';
+import { plansHeldBy } from '../operations/plan-ready.js';
 
 /** At most this many open named reviews are listed before a suspension. */
 const MAX_REVIEWS = 100;
@@ -139,6 +141,12 @@ export class MembersController {
     };
   }
 
+  /** ADR-0145: ready plans whose decision waits for this person (read-only). */
+  private static async readyPlans(trx: Transaction<Schema>, userId: string) {
+    const r = await plansHeldBy(trx, userId, MAX_REVIEWS);
+    return { readyPlans: r.plans, readyPlansTruncated: r.truncated };
+  }
+
   /**
    * Before an owner confirms a suspension (ADR-0096): the member, whether they can be suspended,
    * and the open tasks naming them reviewer. Owners only; the service identity is not a member
@@ -164,6 +172,7 @@ export class MembersController {
         canSuspend: blockedReason === null,
         blockedReason,
         ...(await this.namedReviews(trx, userId)),
+        ...(await MembersController.readyPlans(trx, userId)),
       };
     });
   }
@@ -191,6 +200,7 @@ export class MembersController {
     const scope = { userId: requireActor(req).userId, tenantId: requireTenant(req).tenantId };
     const member = await withTenantTx(this.db, scope, async (trx) => {
       const reviews = await this.namedReviews(trx, userId);
+      const plans = await MembersController.readyPlans(trx, userId);
       const r = await sql<{
         outcome: string;
         version: number | null;
@@ -243,6 +253,8 @@ export class MembersController {
           version: o.version,
           openNamedReviews: reviews.namedReviews.length,
           openNamedReviewsTruncated: reviews.namedReviewsTruncated,
+          heldReadyPlans: plans.readyPlans.length,
+          heldReadyPlansTruncated: plans.readyPlansTruncated,
         },
         event: {
           type: 'MemberSuspended',
@@ -315,6 +327,8 @@ export class MembersController {
         elevatedRole: member.role === 'owner' || member.role === 'admin',
         roleCanReview: (REVIEW_ROLES as readonly string[]).includes(member.role),
         ...(await this.namedReviews(trx, userId)),
+        roleCanApplyPlans: isRole(member.role) && can(member.role, 'task.write'),
+        ...(await MembersController.readyPlans(trx, userId)),
       };
     });
   }

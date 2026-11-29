@@ -10,6 +10,7 @@ import {
   verifyEnvelope,
   type ChatMessage,
   type ModelAdapter,
+  type ModelResponse,
   type WorkEnvelope,
 } from '@aicos/agent-runtime';
 import { parsePlanOutput, PLAN_MAX_TASKS } from '@aicos/contracts';
@@ -19,6 +20,7 @@ import type { Selectable } from 'kysely';
 import type { Deps } from './activities.js';
 import { resolveInTx } from './vault.js';
 import { authorizedChat, closeRunHolds, isSpendRefusal } from './spend.js';
+import { poolPlanningCall } from './planning-pool.js';
 
 /**
  * Planning run (ADR-0059): one bounded model call that proposes tasks for an objective. The
@@ -331,7 +333,143 @@ export function createPlanningActivities(deps: Deps) {
       let lastError = 'no model route was tried';
       // A credential the founder must fix; reported as is, not as an unreachable planner.
       let credentialProblem: string | null = null;
-      for (const [i, route] of d.model_routes.entries()) {
+      /**
+       * The answer of one call, wherever it was made (ADR-0143: the platform or the planner's
+       * pool): metered against the snapshot budget, checked for completion and parsed strictly.
+       */
+      const judge = (
+        r: Pick<
+          ModelResponse,
+          'content' | 'toolCalls' | 'promptTokens' | 'completionTokens' | 'finishReason'
+        >,
+        costMicros: number,
+        route: string,
+      ): Promise<PlanningOutcome> => {
+        usage.promptTokens += r.promptTokens;
+        usage.completionTokens += r.completionTokens;
+        usage.costMicros += costMicros;
+        if (r.toolCalls.length)
+          return finish(
+            env,
+            {
+              status: 'failed',
+              reason: 'The planner asked to call a tool; planning has no tools.',
+            },
+            usage,
+            route,
+            measured,
+          );
+        if (usage.promptTokens + usage.completionTokens > d.limits.maxTotalTokens)
+          return finish(
+            env,
+            {
+              status: 'failed',
+              reason: `The planning run used ${usage.promptTokens + usage.completionTokens} tokens, over the ${d.limits.maxTotalTokens}-token limit of the execution policy.`,
+            },
+            usage,
+            route,
+            measured,
+          );
+        if (usage.costMicros > d.limits.maxCostMicros)
+          return finish(
+            env,
+            {
+              status: 'failed',
+              reason: `The planning run cost ${usage.costMicros} micro-dollars, over the ${d.limits.maxCostMicros} limit of the execution policy.`,
+            },
+            usage,
+            route,
+            measured,
+          );
+        // ADR-0107: the same completion check a task run makes. An answer the provider cut off
+        // at its output limit is not a plan, even when the text so far parses; an empty one is
+        // not either. The call's usage and route stay recorded; Generate again starts afresh.
+        // ADR-0113: an explicit content-filter outcome is checked first, so surviving JSON is
+        // never offered for approval.
+        const cut = filteredAnswer(r) ?? incompleteAnswer(r);
+        if (cut)
+          return finish(
+            env,
+            { status: 'failed', reason: plannerIncomplete(cut) },
+            usage,
+            route,
+            measured,
+          );
+        const parsed = parsePlanOutput(r.content, [...requirementId.keys()]);
+        if (!parsed.ok)
+          return finish(env, { status: 'failed', reason: parsed.reason }, usage, route, measured);
+        return finish(
+          env,
+          { status: 'ready', tasks: toRows(parsed.plan, requirementId) },
+          usage,
+          route,
+          measured,
+        );
+      };
+      // ADR-0143: a planner on a private worker pool makes its call there, never here.
+      if (d.worker_pool_id)
+        for (const [i, route] of d.model_routes.entries()) {
+          if ((await withRunTx(db, env, (trx) => draftRow(trx, env))).status !== 'generating')
+            return finish(env, { status: 'failed', reason: 'cancelled' }, usage, null, measured);
+          if (Date.now() >= deadline) {
+            lastError = 'the planning run reached its time limit';
+            break;
+          }
+          let out;
+          try {
+            out = await poolPlanningCall(deps, env, d, {
+              index: i + 1,
+              route,
+              messages,
+              maxOutputTokens: stepOutputAllowance(d.limits.maxTotalTokens, usage),
+              deadline,
+            });
+          } catch (e) {
+            if (generationStopped(e))
+              return finish(env, { status: 'failed', reason: 'cancelled' }, usage, null, measured);
+            if (isSpendRefusal(e))
+              return finish(
+                env,
+                {
+                  status: 'failed',
+                  reason: `The planning run was not started on ${route}: ${(e as Error).message}.`,
+                },
+                usage,
+                null,
+                measured,
+              );
+            throw e;
+          }
+          if (out.kind === 'refused') {
+            credentialProblem = out.credential ? out.message : null;
+            if (out.credential) {
+              lastError = `model route ${route} is unavailable: its credential cannot be used on the pool`;
+              continue;
+            }
+            return finish(env, { status: 'failed', reason: out.message }, usage, null, measured);
+          }
+          credentialProblem = null;
+          if (out.kind === 'stopped') {
+            if (out.sent) measured = false;
+            return finish(env, { status: 'failed', reason: 'cancelled' }, usage, null, measured);
+          }
+          if (out.kind === 'unsent')
+            return finish(env, { status: 'failed', reason: out.message }, usage, null, measured);
+          if (out.kind === 'lost') {
+            // ADR-0143: it may have reached the model; never sent again, usage unknown.
+            measured = false;
+            return finish(env, { status: 'failed', reason: out.message }, usage, route, measured);
+          }
+          if (out.kind === 'provider') {
+            measured = false;
+            lastError = `model route ${route} failed on the private worker: ${short(out.message)}`;
+            if (!out.transient) break;
+            continue;
+          }
+          return judge(out.res, out.costMicros, route);
+        }
+      const hosted = d.worker_pool_id ? [] : [...d.model_routes.entries()];
+      for (const [i, route] of hosted) {
         let chosen;
         try {
           chosen = await withRunTx(db, env, (trx) => adapterFor(trx, deps, env, d, route));
@@ -375,66 +513,7 @@ export function createPlanningActivities(deps: Deps) {
               maxOutputTokens: stepOutputAllowance(d.limits.maxTotalTokens, usage),
             },
           });
-          usage.promptTokens += r.promptTokens;
-          usage.completionTokens += r.completionTokens;
-          usage.costMicros += costMicros;
-          if (r.toolCalls.length)
-            return finish(
-              env,
-              {
-                status: 'failed',
-                reason: 'The planner asked to call a tool; planning has no tools.',
-              },
-              usage,
-              route,
-              measured,
-            );
-          if (usage.promptTokens + usage.completionTokens > d.limits.maxTotalTokens)
-            return finish(
-              env,
-              {
-                status: 'failed',
-                reason: `The planning run used ${usage.promptTokens + usage.completionTokens} tokens, over the ${d.limits.maxTotalTokens}-token limit of the execution policy.`,
-              },
-              usage,
-              route,
-              measured,
-            );
-          if (usage.costMicros > d.limits.maxCostMicros)
-            return finish(
-              env,
-              {
-                status: 'failed',
-                reason: `The planning run cost ${usage.costMicros} micro-dollars, over the ${d.limits.maxCostMicros} limit of the execution policy.`,
-              },
-              usage,
-              route,
-              measured,
-            );
-          // ADR-0107: the same completion check a task run makes. An answer the provider cut off
-          // at its output limit is not a plan, even when the text so far parses; an empty one is
-          // not either. The call's usage and route stay recorded; Generate again starts afresh.
-          // ADR-0113: an explicit content-filter outcome is checked first, so surviving JSON is
-          // never offered for approval.
-          const cut = filteredAnswer(r) ?? incompleteAnswer(r);
-          if (cut)
-            return finish(
-              env,
-              { status: 'failed', reason: plannerIncomplete(cut) },
-              usage,
-              route,
-              measured,
-            );
-          const parsed = parsePlanOutput(r.content, [...requirementId.keys()]);
-          if (!parsed.ok)
-            return finish(env, { status: 'failed', reason: parsed.reason }, usage, route, measured);
-          return finish(
-            env,
-            { status: 'ready', tasks: toRows(parsed.plan, requirementId) },
-            usage,
-            route,
-            measured,
-          );
+          return await judge(r, costMicros, route);
         } catch (e) {
           if (generationStopped(e))
             // Refused at authorization: nothing was sent on this route.

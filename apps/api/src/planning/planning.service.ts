@@ -18,7 +18,13 @@ import {
   type PlanDraftUpdate,
   type PlanReviewHandoff,
 } from '@aicos/contracts';
-import { DomainError, taskQueueFor, type Role } from '@aicos/domain';
+import {
+  DomainError,
+  poolJobRelease,
+  poolWorkerLacks,
+  taskQueueFor,
+  type Role,
+} from '@aicos/domain';
 import { signEnvelope } from '@aicos/agent-runtime';
 import {
   isCheckViolation,
@@ -34,6 +40,7 @@ import { recordChange } from '../audit/record.js';
 import { cycle } from '../common/members.js';
 import { DEFAULT_POLICY, startFailure } from '../runtime/runtime.service.js';
 import { assertPlanAffordable } from '../runtime/spend-assessment.js';
+import { onlinePoolVersions } from '../runtime/pool-worker-version.js';
 import { currentReviewRoute, receivesPlan } from '../operations/plan-ready.js';
 import { handOffReview, reviewView } from './plan-review.js';
 
@@ -87,6 +94,8 @@ function base(
   dispatch: Dispatch,
   charges: Charges = NO_CHARGES,
   replacedBy: string | null = null,
+  /** ADR-0143: the pinned pool's current name. */
+  poolName: string | null = null,
 ) {
   return {
     id: d.id,
@@ -98,6 +107,7 @@ function base(
     agentId: d.agent_id,
     agentVersion: d.agent_version,
     plannerName: d.planner_name,
+    workerPool: d.worker_pool_id ? { id: d.worker_pool_id, name: poolName ?? '' } : null,
     status: d.status,
     planningRunId: d.planning_run_id,
     modelRoutes: d.model_routes,
@@ -339,6 +349,56 @@ export class PlanningService {
     }));
   }
 
+  /** ADR-0143: names of the pools drafts are pinned to (members read their tenant's pools). */
+  private async poolNames(trx: Trx, ids: readonly (string | null)[]) {
+    const wanted = [...new Set(ids.filter((x): x is string => typeof x === 'string'))];
+    if (wanted.length === 0) return new Map<string, string>();
+    const rows = await trx
+      .selectFrom('worker_pools')
+      .select(['id', 'name'])
+      .where('id', 'in', wanted)
+      .execute();
+    return new Map(rows.map((r) => [r.id, r.name]));
+  }
+
+  /**
+   * ADR-0143: the planner's private worker pool, checked for a planning call: pools enabled, the
+   * pool active, and a worker online whose release can make a tool-free planning call (a
+   * planning call is leased once, so only a recognized release that has the feature takes it).
+   */
+  private async plannerPool(trx: Trx, plannerName: string, poolId: string) {
+    if (!this.env.POOLS_ENABLED)
+      throw new DomainError(
+        'conflict',
+        `${plannerName} runs on a private worker pool, and private worker pools are disabled on this deployment (WORKER_POOLS_ENABLED is not true).`,
+      );
+    const pool = await trx
+      .selectFrom('worker_pools')
+      .select(['id', 'name', 'status'])
+      .where('id', '=', poolId)
+      .executeTakeFirst();
+    if (!pool || pool.status !== 'active')
+      throw new DomainError(
+        'conflict',
+        `${plannerName} runs on a private worker pool that was revoked; assign another pool or the platform worker to plan.`,
+      );
+    const online = (await onlinePoolVersions(trx, [pool.id])).get(pool.id) ?? [];
+    const release = poolJobRelease(['plan_call']);
+    if (online.length === 0)
+      throw new DomainError(
+        'pool_offline',
+        `No worker of the private worker pool "${pool.name}" has been seen recently, and ${plannerName} plans there. Start a worker of the pool (${release} or later), then draft the plan again.`,
+        { poolId: pool.id, requiredVersion: release },
+      );
+    if (!online.some((v) => !poolWorkerLacks(v.version).includes('plan_call')))
+      throw new DomainError(
+        'pool_worker_outdated',
+        `The workers of the private worker pool "${pool.name}" cannot make a planning call: ${plannerName} plans there, which needs ${release} or later (running now: ${online.map((v) => v.version).join(', ')}). Upgrade a worker of the pool, then draft the plan again.`,
+        { poolId: pool.id, requiredVersion: release, onlineVersions: online.map((v) => v.version) },
+      );
+    return pool;
+  }
+
   private async full(trx: Trx, id: string): Promise<In<typeof PlanDraft>> {
     const d = await this.draft(trx, id);
     const charges = d.status === 'cancelled' ? (await this.charges(trx, [id])).get(id) : undefined;
@@ -349,6 +409,7 @@ export class PlanningService {
         await this.dispatchOf(trx, id),
         charges,
         d.status === 'failed' ? await this.successor(trx, id) : null,
+        (await this.poolNames(trx, [d.worker_pool_id])).get(d.worker_pool_id ?? '') ?? null,
       ),
       tasks: (await this.tasks(trx, id)).map(toTask),
       requirements,
@@ -393,8 +454,8 @@ export class PlanningService {
   /**
    * Records the draft with its snapshot (objective version, project, planner, routes and budget
    * of the execution policy). The planning run is handed to the worker after commit (dispatch).
-   * The planner never gets tools; a private-pool planner is refused (planning runs on the
-   * platform worker only).
+   * The planner never gets tools. ADR-0143: a planner on a private worker pool plans there; its
+   * pool is pinned on the draft and needs a worker online that can make the planning call.
    */
   async createDraft(
     trx: Trx,
@@ -430,11 +491,10 @@ export class PlanningService {
     if (!agent) throw new DomainError('not_found', 'The agent was not found in this company.');
     if (agent.status !== 'active')
       throw new DomainError('conflict', `${agent.name} is ${agent.status} and cannot plan.`);
-    if (agent.worker_pool_id)
-      throw new DomainError(
-        'conflict',
-        `${agent.name} runs on a private worker pool; planning runs only on the platform worker.`,
-      );
+    // ADR-0143: a planner on a private worker pool plans there; the pool is pinned now.
+    const pool = agent.worker_pool_id
+      ? await this.plannerPool(trx, agent.name, agent.worker_pool_id)
+      : null;
     const p = await trx
       .selectFrom('execution_policies')
       .selectAll()
@@ -488,6 +548,8 @@ export class PlanningService {
         created_by: ctx.scope.userId,
         updated_by: ctx.scope.userId,
         retry_of: retryOf,
+        // Set only for a pool planner (a platform draft leaves the column at its default).
+        ...(pool ? { worker_pool_id: pool.id } : {}),
       })
       .returningAll()
       .executeTakeFirstOrThrow();
@@ -537,12 +599,13 @@ export class PlanningService {
         planningRunId: row.planning_run_id,
         requirementIds: selected.map((r) => r.id),
         retryOf,
+        workerPoolId: pool?.id ?? null,
       },
       'PlanDraftCreated',
       { draftId: row.id, objectiveId, projectId: project.id },
     );
     return {
-      ...base(row, { state: 'pending', attempts: 0 }),
+      ...base(row, { state: 'pending', attempts: 0 }, NO_CHARGES, null, pool?.name ?? null),
       tasks: [],
       requirements: selected.map((r) => ({
         id: r.id,
@@ -821,6 +884,10 @@ export class PlanningService {
         trx,
         rows.filter((r) => r.status === 'cancelled').map((r) => r.id),
       );
+      const pools = await this.poolNames(
+        trx,
+        rows.map((r) => r.worker_pool_id),
+      );
       const items: In<typeof PlanDraftSummary>[] = rows.map((r) => ({
         ...base(
           r,
@@ -829,6 +896,7 @@ export class PlanningService {
             : null,
           charges.get(r.id),
           r.replaced_by ?? null,
+          pools.get(r.worker_pool_id ?? '') ?? null,
         ),
         taskCount: Number(r.task_count ?? 0),
       }));

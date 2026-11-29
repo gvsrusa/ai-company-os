@@ -1,7 +1,9 @@
 'use client';
 
+import type { z } from 'zod';
+import type { PushLastDelivery } from '@aicos/contracts';
 import { ActionForm } from '@/components/action-form';
-import { Mono } from '@/components/bits';
+import { Mono, StatusBadge } from '@/components/bits';
 import { when } from '@/components/chrome';
 import { FormOverlay } from '@/components/overlay';
 import { Badge } from '@/components/ui/badge';
@@ -23,6 +25,64 @@ export interface PushDevice {
   endpointDigest: string;
   kinds: string[];
   createdAt: string;
+  /** ADR-0142: the most recent recorded delivery to this browser; null when none is recorded. */
+  lastDelivery: z.infer<typeof PushLastDelivery> | null;
+}
+
+type Last = z.infer<typeof PushLastDelivery>;
+/** ADR-0142: a short word for each state, and the badge tone it takes (outcomes only coloured). */
+const STATE: Record<Last['state'], { status: string; text: string }> = {
+  accepted: { status: 'accepted', text: 'Accepted by push service' },
+  waiting: { status: 'queued', text: 'Waiting to send' },
+  retry_scheduled: { status: 'pending', text: 'Retry scheduled' },
+  retries_exhausted: { status: 'failed', text: 'Not delivered' },
+  rejected: { status: 'failed', text: 'Refused by push service' },
+  network_uncertain: { status: 'unknown', text: 'Not confirmed' },
+  skipped_work_moved: { status: 'skipped', text: 'Skipped: the work moved' },
+  skipped_already_alerted: { status: 'skipped', text: 'Skipped: already alerted' },
+  skipped_kind_off: { status: 'skipped', text: 'Skipped: kind turned off' },
+  skipped_expired: { status: 'skipped', text: 'Skipped: too old to send' },
+  skipped_not_member: { status: 'skipped', text: 'Skipped: not an active member' },
+  skipped_not_configured: { status: 'skipped', text: 'Skipped: push not set up' },
+  skipped: { status: 'skipped', text: 'Skipped' },
+};
+
+/** The last notification attempt for one browser, in plain language (ADR-0142). */
+function LastDelivery({ d, kindLabels }: { d: Last | null; kindLabels: Record<string, string> }) {
+  if (!d) return <span className="text-muted-foreground">No recorded attempt</span>;
+  const s = STATE[d.state];
+  const at = d.attemptedAt ?? d.finishedAt;
+  return (
+    <span className="grid justify-items-start gap-1">
+      <StatusBadge status={s.status} text={s.text} />
+      <span className="text-[13px] text-muted-foreground">
+        {d.explanation}
+        {d.httpStatus !== null && (d.state === 'rejected' || d.state === 'retries_exhausted') && (
+          <> (HTTP {d.httpStatus})</>
+        )}
+      </span>
+      <span className="text-[13px] text-muted-foreground">
+        About: {kindLabels[d.kind] ?? d.kind}.{' '}
+        {at ? (
+          <>
+            {d.attemptedAt ? 'Last attempt' : 'Recorded'}{' '}
+            <span className="tabular-nums">{when(at)}</span>
+          </>
+        ) : (
+          <>
+            Planned <span className="tabular-nums">{when(d.plannedAt)}</span>
+          </>
+        )}
+        {d.attempts > 1 && <>, {d.attempts} attempts</>}
+        {d.nextRetryAt && (
+          <>
+            ; next try <span className="tabular-nums">{when(d.nextRetryAt)}</span>
+          </>
+        )}
+        .
+      </span>
+    </span>
+  );
 }
 
 /** A short opaque id that tells unnamed browsers apart (the subscription id's first 8 digits). */
@@ -59,8 +119,9 @@ export function PushDevices({
         </span>
       </h3>
       <p className="m-0 text-[13px] text-muted-foreground">
-        Every browser you turned notifications on in, for this organization. Revoke one you lost or
-        replaced; it stops receiving notifications from here at once.
+        Every browser you turned notifications on in, for this organization, and what happened to
+        the last notification for it. Revoke one you lost or replaced; it stops receiving
+        notifications from here at once.
       </p>
       {devices.length === 0 ? (
         <p className="m-0 text-muted-foreground">No browser is subscribed in this organization.</p>
@@ -72,6 +133,7 @@ export function PushDevices({
                 <TableHead className="pl-3">Browser</TableHead>
                 <TableHead className="max-sm:hidden">Registered</TableHead>
                 <TableHead className="max-sm:hidden">Notifies about</TableHead>
+                <TableHead className="max-sm:hidden">Last notification</TableHead>
                 <TableHead className="pr-3 text-right">
                   <span className="sr-only">Actions</span>
                 </TableHead>
@@ -95,12 +157,18 @@ export function PushDevices({
                         Registered <span className="tabular-nums">{when(d.createdAt)}</span> ·{' '}
                         {kinds(d)}
                       </span>
+                      <span className="mt-1 block sm:hidden">
+                        <LastDelivery d={d.lastDelivery} kindLabels={kindLabels} />
+                      </span>
                     </TableCell>
                     <TableCell className="align-top tabular-nums max-sm:hidden">
                       {when(d.createdAt)}
                     </TableCell>
                     <TableCell className="align-top text-[13px] whitespace-normal max-sm:hidden">
                       {kinds(d)}
+                    </TableCell>
+                    <TableCell className="align-top whitespace-normal max-sm:hidden">
+                      <LastDelivery d={d.lastDelivery} kindLabels={kindLabels} />
                     </TableCell>
                     <TableCell className="pr-3 align-top">
                       <div className="flex flex-wrap justify-end gap-2">

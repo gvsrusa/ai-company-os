@@ -4,7 +4,6 @@ import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { pino } from 'pino';
-import { Client, Connection } from '@temporalio/client';
 import { Worker } from '@temporalio/worker';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -29,6 +28,7 @@ import { firstIssue, PoolModelInput } from '../../apps/worker/src/pool-contract.
 import { workflowsPath } from '../../apps/worker/src/worker.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { fetchHistory } from '../support/history.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { startTestWorker, waitForRun } from '../support/runtime.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
@@ -64,7 +64,6 @@ let platformStub: OllamaStub;
 let poolStub: OllamaStub;
 let standIn: RepoStandIn | null = null;
 let repoId = '';
-let temporal: Client;
 const pools: Record<'current' | 'capped' | 'legacy', string> = {
   current: '',
   capped: '',
@@ -292,11 +291,6 @@ beforeAll(async () => {
     repoFor,
   });
   stops.push(() => worker.stop());
-  const tc = await Connection.connect({
-    address: process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
-  });
-  temporal = new Client({ connection: tc, namespace: 'aicos' });
-  stops.push(() => tc.close());
 }, 180_000);
 
 afterAll(async () => {
@@ -535,7 +529,7 @@ describe('workflow replay (ADR-0119)', () => {
     const histories = await Promise.all(
       runs.map(async ({ id }) => ({
         workflowId: `agent-run-${id}`,
-        history: await temporal.workflow.getHandle(`agent-run-${id}`).fetchHistory(),
+        history: await fetchHistory(`agent-run-${id}`),
       })),
     );
     let replayed = 0;

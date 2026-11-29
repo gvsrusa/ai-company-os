@@ -45,6 +45,12 @@ export const FirstDeliverableResume = z
         delivering: z.boolean(),
         /** The first step still to do, else the first one waiting; null when none is left. */
         next: CodingSetupStep.nullable(),
+        /**
+         * ADR-0144: the step whose next action Home links to: the first step to do, else a done
+         * step that still offers its action (a clean run preview offers the start, with the
+         * employee and repository it judged); null when no step offers one.
+         */
+        actionStep: CodingSetupStep.nullable(),
       })
       .strict()
       .nullable(),

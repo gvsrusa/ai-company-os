@@ -105,7 +105,8 @@ export async function PlanSection({
       ? api(AgentList, `/v1/companies/${encodeURIComponent(companyId)}/agents`, t).then(must)
       : Promise.resolve({ items: [] }),
   ]);
-  const planners = agents.items.filter((a) => a.status === 'active' && !a.workerPoolId);
+  // ADR-0143: a planner on a private worker pool plans there (one tool-free call).
+  const planners = agents.items.filter((a) => a.status === 'active');
   const projects = linked.filter((p) => p.status !== 'archived');
   // ADR-0095: a requested draft is read by its id, whatever its age, and shown only when it
   // belongs to this objective. Otherwise nothing is shown in its place: never another draft.
@@ -183,7 +184,7 @@ export async function PlanSection({
       : projects.length === 0
         ? ' Link a project first: a plan is drafted for one linked project.'
         : planners.length === 0
-          ? ' No active AI employee on the platform worker can plan; add or resume one on AI employees.'
+          ? ' No active AI employee can plan; add or resume one on AI employees.'
           : ' Use “Draft a task plan” to have an AI employee propose tasks.';
 
   return (
@@ -196,7 +197,7 @@ export async function PlanSection({
             trigger="Draft a task plan"
             size="sm"
             title="Draft a task plan"
-            description="An AI employee proposes tasks for one linked project. It has no tools and changes nothing; you review every task before any is created. The run is metered against the company execution policy."
+            description="An AI employee proposes tasks for one linked project. It has no tools and changes nothing; you review every task before any is created. The run is metered against the company execution policy; an employee on a private worker pool makes its one call on that pool."
           >
             {workers?.message && (
               <p className="notice m-0 mb-3" id="draft-plan-workers">
@@ -215,7 +216,10 @@ export async function PlanSection({
               <PlanDraftFields
                 tenantId={tenantId}
                 projects={projects.map((p) => ({ id: p.id, name: p.name }))}
-                planners={planners.map((a) => ({ id: a.id, label: `${a.name} (${a.roleTitle})` }))}
+                planners={planners.map((a) => ({
+                  id: a.id,
+                  label: `${a.name} (${a.roleTitle})${a.workerPoolId ? ' · private worker pool' : ''}`,
+                }))}
               />
             </ActionForm>
           </FormOverlay>
@@ -245,6 +249,11 @@ export async function PlanSection({
                 {draft.plannerName} for{' '}
                 <Link href={`/t/${tenantId}/p/${draft.projectId}`}>{draft.projectName}</Link>
               </span>
+              {draft.workerPool && (
+                <span className="[overflow-wrap:anywhere]">
+                  on private worker pool {draft.workerPool.name || 'no longer listed'}
+                </span>
+              )}
               <span>
                 from objective <Mono>v{draft.objectiveVersion}</Mono>
               </span>

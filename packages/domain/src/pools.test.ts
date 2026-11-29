@@ -67,24 +67,39 @@ describe('worker pools (RUN-012)', () => {
       'publish_files',
       'workspace_recovery',
       'read_window',
+      'plan_call',
     ]);
     expect(lacks('aicos-private-worker/0.3.4')).toEqual([
       'workspace_state',
       'publish_files',
       'workspace_recovery',
       'read_window',
+      'plan_call',
     ]);
-    expect(lacks('aicos-private-worker/0.4.0')).toEqual(['workspace_recovery', 'read_window']);
-    expect(lacks('aicos-private-worker/0.4.0-rc.1')).toEqual(['workspace_recovery', 'read_window']);
-    expect(lacks('aicos-private-worker/0.5.0')).toEqual([]);
-    expect(lacks('aicos-private-worker/0.5.0-rc.1')).toEqual([]);
-    expect(lacks('test-pool/1')).toEqual([]);
-    expect(lacks(null)).toEqual([]);
+    expect(lacks('aicos-private-worker/0.4.0')).toEqual([
+      'workspace_recovery',
+      'read_window',
+      'plan_call',
+    ]);
+    expect(lacks('aicos-private-worker/0.4.0-rc.1')).toEqual([
+      'workspace_recovery',
+      'read_window',
+      'plan_call',
+    ]);
+    expect(lacks('aicos-private-worker/0.5.0')).toEqual(['plan_call']);
+    expect(lacks('aicos-private-worker/0.5.0-rc.1')).toEqual(['plan_call']);
+    expect(lacks('aicos-private-worker/0.6.0')).toEqual([]);
+    expect(lacks('aicos-private-worker/0.10.2+build.7')).toEqual([]);
+    // ADR-0143: only a recognized release with the feature plans; anything else may still work.
+    expect(lacks('aicos-private-worker/0.6.0-rc.1')).toEqual(['plan_call']);
+    expect(lacks('test-pool/1')).toEqual(['plan_call']);
+    expect(lacks(null)).toEqual(['plan_call']);
     expect(poolJobRelease([])).toBe(PRIVATE_WORKER_REQUIRED);
     expect(poolJobRelease(['output_allowance'])).toBe(PRIVATE_WORKER_REQUIRED);
     expect(poolJobRelease(['workspace_state', 'workspace_recovery'])).toBe(
       'aicos-private-worker/0.5.0',
     );
     expect(poolJobRelease(['bogus'])).toBe(PRIVATE_WORKER_REQUIRED);
+    expect(poolJobRelease(['plan_call'])).toBe('aicos-private-worker/0.6.0');
   });
 });
