@@ -7,7 +7,7 @@ import { ago, when } from '@/components/chrome';
 import { Section } from '@/components/bits';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { personLabel, type People } from '@/components/person';
-import { setupLink } from '@/components/setup-actions';
+import { continueSummary, setupLink } from '@/components/setup-actions';
 import { FormOverlay } from '@/components/overlay';
 import { CreateProjectForm } from '@/components/forms';
 
@@ -65,6 +65,10 @@ export function FirstDeliverableSection({
   // ADR-0144: the checklist's own resolver and permission result pick the destination.
   const link =
     selected && setupLink(base, selected.company.id, selected.project.id, selected.actionStep);
+  // ADR-0175: a failed first attempt whose files can be kept: its final test, and the way on.
+  const recovery = selected?.actionStep?.recovery;
+  const continuing =
+    recovery?.continueFrom?.pin && recovery.permitted && link?.kind === 'checklist';
   return (
     <Section
       id="first-deliverable-h"
@@ -182,6 +186,11 @@ export function FirstDeliverableSection({
                 <p className="m-0 text-[13px] break-words text-muted-foreground line-clamp-3">
                   {next.evidence}
                 </p>
+                {recovery?.continueFrom && (
+                  <p className="m-0 text-[13px] break-words">
+                    {continueSummary(recovery.continueFrom)}
+                  </p>
+                )}
                 {link?.kind === 'other' && (
                   <p className="m-0 text-[13px] text-muted-foreground">
                     {link.who}
@@ -213,7 +222,7 @@ export function FirstDeliverableSection({
               href={`${base}/p/${selected.project.id}?tab=tasks#setup-h`}
               className={buttonVariants({ variant: 'default', size: 'sm' })}
             >
-              Continue first deliverable
+              {continuing ? 'Continue from this attempt' : 'Continue first deliverable'}
               <span className="sr-only"> in {where(selected)}</span>
             </Link>
           )}

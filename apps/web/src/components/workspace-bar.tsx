@@ -14,6 +14,7 @@ import type {
 import {
   findFileWrites,
   findPullRequests,
+  findReviewQuestions,
   findRuns,
   findSignals,
   paletteItems,
@@ -52,7 +53,7 @@ const KIND_LABEL: Record<SearchKind, string> = {
  * ADR-0146: what the palette searches: everything (places and the mixed record search), the run
  * finder (every project, by task title and/or recorded state) or plan drafts.
  */
-type Mode = 'all' | 'runs' | 'prs' | 'drafts' | 'signals' | 'files';
+type Mode = 'all' | 'runs' | 'prs' | 'drafts' | 'signals' | 'files' | 'questions';
 const MODES: { value: Mode; text: string }[] = [
   { value: 'all', text: 'Everything' },
   { value: 'runs', text: 'Runs' },
@@ -63,6 +64,16 @@ const MODES: { value: Mode; text: string }[] = [
   { value: 'signals', text: 'Signals' },
   // ADR-0157: runs by a file path they wrote.
   { value: 'files', text: 'Files written' },
+  // ADR-0178: stored review question and answer text, opening the exact question.
+  { value: 'questions', text: 'Review questions and answers' },
+];
+
+/** ADR-0178: the review question finder's status choices (the task page's words). */
+const QUESTION_STATUSES: { value: 'open' | 'answered' | 'withdrawn' | 'ended'; text: string }[] = [
+  { value: 'answered', text: 'Answered' },
+  { value: 'open', text: 'Open' },
+  { value: 'withdrawn', text: 'Withdrawn' },
+  { value: 'ended', text: 'Ended with the review' },
 ];
 
 /** ADR-0149: the signal finder's status and severity choices (recorded words). */
@@ -210,6 +221,19 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
       }),
     [tenantId, fileProject, fileRepo, fileLast],
   );
+  /** ADR-0178: the review question finder's project and status ('' = any). */
+  const [qProject, setQProject] = useState('');
+  const [qStatus, setQStatus] = useState<(typeof QUESTION_STATUSES)[number]['value'] | ''>('');
+  const questionAsk = useCallback(
+    (q: string, cursor?: string) =>
+      findReviewQuestions(tenantId, {
+        q,
+        ...(qProject ? { projectId: qProject } : {}),
+        ...(qStatus ? { status: qStatus } : {}),
+        ...(cursor ? { cursor } : {}),
+      }),
+    [tenantId, qProject, qStatus],
+  );
   const signalAsk = useCallback(
     (q: string, cursor?: string) =>
       findSignals(tenantId, {
@@ -231,11 +255,13 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
           ? `signals:${sigCompany}:${sigStatus}:${sigSeverity}`
           : mode === 'files'
             ? `files:${fileProject}:${fileRepo}:${fileLast}`
-            : mode === 'drafts'
-              ? 'drafts'
-              : scopeId
-                ? `${scopeId}:${stateIn}`
-                : null;
+            : mode === 'questions'
+              ? `questions:${qProject}:${qStatus}`
+              : mode === 'drafts'
+                ? 'drafts'
+                : scopeId
+                  ? `${scopeId}:${stateIn}`
+                  : null;
   const [railHidden, setRailHidden] = useState(collapsed);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<PaletteItem[] | null>(null);
@@ -314,9 +340,11 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
               ? signalAsk(q)
               : mode === 'files'
                 ? fileAsk(q)
-                : mode === 'drafts'
-                  ? searchPlanDrafts(tenantId, q)
-                  : searchRecords(tenantId, q, scopeId ?? undefined, stateIn || undefined);
+                : mode === 'questions'
+                  ? questionAsk(q)
+                  : mode === 'drafts'
+                    ? searchPlanDrafts(tenantId, q)
+                    : searchRecords(tenantId, q, scopeId ?? undefined, stateIn || undefined);
       ask.then(
         (r) => {
           if (current)
@@ -362,6 +390,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     scopeKey,
     signalAsk,
     fileAsk,
+    questionAsk,
   ]);
 
   const groups = items ? groupsOf(items, trimmed, records, scopeId !== null || mode !== 'all') : [];
@@ -375,20 +404,22 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
         ? signalAsk(asked.q, records.next)
         : mode === 'files'
           ? fileAsk(asked.q, records.next)
-          : mode === 'prs'
-            ? findPullRequests(tenantId, {
-                q: asked.q,
-                ...(prProject ? { projectId: prProject } : {}),
-                cursor: records.next,
-              })
-            : findRuns(tenantId, {
-                q: asked.q,
-                ...(finderState ? { state: finderState } : {}),
-                ...(finderCause ? { cause: finderCause } : {}),
-                ...(finderTest ? { testResult: finderTest } : {}),
-                ...(finderProject ? { projectId: finderProject } : {}),
-                cursor: records.next,
-              })
+          : mode === 'questions'
+            ? questionAsk(asked.q, records.next)
+            : mode === 'prs'
+              ? findPullRequests(tenantId, {
+                  q: asked.q,
+                  ...(prProject ? { projectId: prProject } : {}),
+                  cursor: records.next,
+                })
+              : findRuns(tenantId, {
+                  q: asked.q,
+                  ...(finderState ? { state: finderState } : {}),
+                  ...(finderCause ? { cause: finderCause } : {}),
+                  ...(finderTest ? { testResult: finderTest } : {}),
+                  ...(finderProject ? { projectId: finderProject } : {}),
+                  cursor: records.next,
+                })
     ).catch(() => null);
     setLoadingMore(false);
     setAnswer((now) =>
@@ -434,6 +465,8 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     setSigSeverity('');
     setFileProject('');
     setFileRepo('');
+    setQProject('');
+    setQStatus('');
     setOpen(true);
   };
 
@@ -505,11 +538,13 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                         ? 'Find signals by title or id'
                         : mode === 'files'
                           ? 'Find runs by a file path they wrote'
-                          : mode === 'drafts'
-                            ? 'Find plan drafts'
-                            : scopeId
-                              ? `Search ${projectName ?? 'this project'}`
-                              : 'Search or jump to…'
+                          : mode === 'questions'
+                            ? 'Find review questions and answers by their text'
+                            : mode === 'drafts'
+                              ? 'Find plan drafts'
+                              : scopeId
+                                ? `Search ${projectName ?? 'this project'}`
+                                : 'Search or jump to…'
                 }
                 placeholder={
                   mode === 'runs'
@@ -520,13 +555,15 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                         ? 'Reported title or signal id, or leave empty and choose a filter'
                         : mode === 'files'
                           ? 'File path or name, such as src/billing/rounding.ts'
-                          : mode === 'drafts'
-                            ? 'Objective or proposed task title, or paste a draft id'
-                            : scopeId
-                              ? stateIn
-                                ? 'Find a run in this project by its task’s title'
-                                : 'Find a task, run, requirement, pull request or knowledge in this project'
-                              : 'Find a task, project, application, approval… or paste an id, commit, digest or pull request'
+                          : mode === 'questions'
+                            ? 'A phrase from a review question or its answer'
+                            : mode === 'drafts'
+                              ? 'Objective or proposed task title, or paste a draft id'
+                              : scopeId
+                                ? stateIn
+                                  ? 'Find a run in this project by its task’s title'
+                                  : 'Find a task, run, requirement, pull request or knowledge in this project'
+                                : 'Find a task, project, application, approval… or paste an id, commit, digest or pull request'
                 }
                 className="h-12 w-full bg-transparent outline-none placeholder:text-muted-foreground"
               />
@@ -782,6 +819,51 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                 </label>
               </div>
             ) : null}
+            {mode === 'questions' ? (
+              <div
+                role="group"
+                aria-label="Review question filters"
+                className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-3 py-1.5 text-xs text-muted-foreground"
+              >
+                <label className="flex min-w-0 items-center gap-1.5">
+                  Project
+                  <select
+                    value={qProject}
+                    onChange={(e) => {
+                      setQProject(e.target.value);
+                      inputRef.current?.focus();
+                    }}
+                    className="h-6 max-w-[14rem] min-w-0 rounded-md border bg-background px-1.5 text-xs text-foreground"
+                  >
+                    <option value="">Every project</option>
+                    {projectChoices.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.text}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex items-center gap-1.5">
+                  Status
+                  <select
+                    value={qStatus}
+                    onChange={(e) => {
+                      const v = QUESTION_STATUSES.find((x) => x.value === e.target.value);
+                      setQStatus(v ? v.value : '');
+                      inputRef.current?.focus();
+                    }}
+                    className="h-6 rounded-md border bg-background px-1.5 text-xs text-foreground"
+                  >
+                    <option value="">Any status</option>
+                    {QUESTION_STATUSES.map((x) => (
+                      <option key={x.value} value={x.value}>
+                        {x.text}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            ) : null}
             {projectId && mode === 'all' ? (
               <div
                 role="group"
@@ -864,17 +946,21 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                                 : fileLast === 'deleted'
                                   ? 'No run left a matching path deleted.'
                                   : 'No run recorded a write of a matching path.'
-                              : mode === 'drafts'
+                              : mode === 'questions'
                                 ? !ready
-                                  ? 'Type at least two characters of an objective or proposed task title, or paste a draft id.'
-                                  : 'No plan drafts match.'
-                                : scopeId
-                                  ? trimmed.length < 2
-                                    ? 'Type at least two characters to search this project’s tasks, runs, requirements, pull requests and knowledge.'
-                                    : stateIn
-                                      ? `No ${RUN_STATES.find((s) => s.value === stateIn)?.text.toLowerCase() ?? 'runs'} in this project match.`
-                                      : 'No matches in this project.'
-                                  : 'No matches.'}
+                                  ? 'Type at least two characters of a review question or its answer.'
+                                  : 'No review questions or answers match.'
+                                : mode === 'drafts'
+                                  ? !ready
+                                    ? 'Type at least two characters of an objective or proposed task title, or paste a draft id.'
+                                    : 'No plan drafts match.'
+                                  : scopeId
+                                    ? trimmed.length < 2
+                                      ? 'Type at least two characters to search this project’s tasks, runs, requirements, pull requests and knowledge.'
+                                      : stateIn
+                                        ? `No ${RUN_STATES.find((s) => s.value === stateIn)?.text.toLowerCase() ?? 'runs'} in this project match.`
+                                        : 'No matches in this project.'
+                                    : 'No matches.'}
                   </Combobox.Empty>
                   <Combobox.List>
                     {(g: Group) => (
@@ -915,7 +1001,11 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                       Couldn’t search records: {records.message}
                     </p>
                   ) : null}
-                  {(mode === 'runs' || mode === 'signals' || mode === 'prs' || mode === 'files') &&
+                  {(mode === 'runs' ||
+                    mode === 'signals' ||
+                    mode === 'prs' ||
+                    mode === 'files' ||
+                    mode === 'questions') &&
                   records.state === 'done' &&
                   records.next ? (
                     <p className="m-0 flex justify-center px-3 py-2">
@@ -932,9 +1022,11 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                             ? 'Show more signals'
                             : mode === 'files'
                               ? 'Show more files'
-                              : mode === 'prs'
-                                ? 'Show more pull requests'
-                                : 'Show more runs'}
+                              : mode === 'questions'
+                                ? 'Show more questions'
+                                : mode === 'prs'
+                                  ? 'Show more pull requests'
+                                  : 'Show more runs'}
                       </Button>
                     </p>
                   ) : null}

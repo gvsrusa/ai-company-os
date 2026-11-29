@@ -83,3 +83,92 @@ export function readStopReason(s: ReadStreak): string {
   const at = s.seqs.map((x) => `#${x}`).join(', ');
   return `repeated_workspace_read: the agent repeated the same workspace_read of ${r?.path ?? 'a file'}${r ? ` (bytes ${r.start}-${r.end})` : ''}${others(s)} after one correction while the file stayed unchanged; read at events ${at}.`;
 }
+
+/**
+ * ADR-0177: an agent alternating between the same two unchanged pages (`A B A B`). Each complete
+ * batch of successful workspace reads has the signature above; the cycle is the run of batches
+ * ending at the latest one that alternates between exactly two different signatures. Only a
+ * bounded window of batches is kept (event references, never contents). Any other batch (another
+ * tool, a refusal, a write, a test run, a final answer) clears it; a new page, a changed revision
+ * or the same batch twice in a row (the consecutive streak's case) starts a new one.
+ */
+export interface ReadBatch {
+  signature: string;
+  reads: WorkspaceRead[];
+  /** The success event sequence numbers of the batch's reads, in order. */
+  seqs: number[];
+}
+
+export interface ReadCycle {
+  /** The alternating batches, oldest first (at most READ_CYCLE_STOP_AT). */
+  window: ReadBatch[];
+}
+
+export const NO_READ_CYCLE: ReadCycle = { window: [] };
+
+/** `A B A B` earns one correction; completing the same cycle again (`A B A B A B`) ends it. */
+export const READ_CYCLE_CORRECTION_AT = 4;
+export const READ_CYCLE_STOP_AT = 6;
+
+/** The cycle after one complete batch (entries as for `nextReadStreak`). */
+export function nextReadCycle(
+  prev: ReadCycle,
+  batch: readonly ({ read: WorkspaceRead; seq: number } | null)[],
+): ReadCycle {
+  if (batch.length === 0 || batch.some((b) => b === null)) return NO_READ_CYCLE;
+  const entries = batch as readonly { read: WorkspaceRead; seq: number }[];
+  const b: ReadBatch = {
+    signature: entries.map((e) => e.read.key).join('|'),
+    reads: entries.map((e) => e.read),
+    seqs: entries.map((e) => e.seq),
+  };
+  const w = prev.window;
+  const last = w.at(-1);
+  if (!last || last.signature === b.signature) return { window: [b] };
+  const before = w.at(-2);
+  if (before && before.signature === b.signature)
+    return { window: [...w, b].slice(-READ_CYCLE_STOP_AT) };
+  return { window: [last, b] };
+}
+
+const pageName = (r: WorkspaceRead) => `${r.path} bytes ${r.start}-${r.end}`;
+const batchName = (b: ReadBatch | undefined) => {
+  const r = b?.reads[0];
+  if (!b || !r) return 'a page';
+  const more = b.reads.length - 1;
+  return `${pageName(r)}${more > 0 ? ` (with ${more} other read${more === 1 ? '' : 's'} in the same turn)` : ''}`;
+};
+/** The two alternating batches, in the order they first appeared in the window. */
+const pair = (c: ReadCycle) => [c.window.at(-2), c.window.at(-1)] as const;
+
+function pageContinuation(r: WorkspaceRead): string {
+  return r.nextCursor
+    ? `After ${pageName(r)}, the next page continues with cursor ${r.nextCursor} (call workspace_read with the same path and that cursor).`
+    : `${pageName(r)} reaches the end of the file.`;
+}
+
+/** The one correction for a cycle (platform text; the pages are in the tool results above). */
+export function readCycleCorrection(c: ReadCycle): string {
+  const [a, b] = pair(c);
+  const conts = [a, b]
+    .map((x) => x?.reads[0])
+    .filter((r): r is WorkspaceRead => r !== undefined)
+    .map(pageContinuation)
+    .join(' ');
+  return `[Platform note] Your last ${c.window.length} turns alternated between the same two unchanged pages, ${batchName(a)} and ${batchName(b)}, and got the same content each time; reading them again returns the same content. ${conts} Use what the pages say: change a file, run the tests, read something else or give your final answer. If your next two turns read these two pages again, the run ends.`;
+}
+
+/** The run's failure reason when the cycle is completed again after the correction. */
+export function readCycleStopReason(c: ReadCycle): string {
+  const [a, b] = pair(c);
+  const at = c.window
+    .flatMap((x) => x.seqs)
+    .map((x) => `#${x}`)
+    .join(', ');
+  return `repeated_workspace_read: the agent kept alternating between the same workspace_read of ${batchName(a)} and ${batchName(b)} after one correction while the files stayed unchanged; read at events ${at}.`;
+}
+
+/** The paths the cycle read (for the terminal record), each once, in order. */
+export function readCyclePath(c: ReadCycle): string {
+  return [...new Set(pair(c).flatMap((x) => x?.reads.map((r) => r.path) ?? []))].join(', ');
+}

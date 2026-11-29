@@ -2,6 +2,7 @@ import { Controller, Get, Inject, Param, Query, Req } from '@nestjs/common';
 import {
   FileWriteSearchQuery,
   ProjectRequirementSearchQuery,
+  ReviewQuestionSearchQuery,
   RunSearchQuery,
   SearchQuery,
   SignalSearchQuery,
@@ -66,6 +67,20 @@ export class SearchController {
     return this.search.findFileWrites(
       { userId: requireActor(req).userId, tenantId: tenant.tenantId },
       parse(FileWriteSearchQuery, raw),
+    );
+  }
+
+  /**
+   * ADR-0178: review questions and answers by their stored text, optionally kept to one project
+   * and status. Under the task discussion's own read (`GET /v1/tasks/:taskId/review-questions`).
+   */
+  @Get('tenants/:tenantId/review-question-search')
+  @RequireAction('project.read')
+  reviewQuestions(@Req() req: AppRequest, @Query() raw: unknown) {
+    const tenant = requireTenant(req);
+    return this.search.findReviewQuestions(
+      { userId: requireActor(req).userId, tenantId: tenant.tenantId },
+      parse(ReviewQuestionSearchQuery, raw),
     );
   }
 

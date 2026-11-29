@@ -21,6 +21,7 @@ import { RuntimeService } from '../runtime/runtime.service.js';
 import { CODING_REPOSITORY_CODES } from '../runtime/coding-readiness.js';
 import { BlockerImpactService } from './blocker-impact.service.js';
 import { firstOpenDependency } from '../common/dependencies.js';
+import { resolveSource, type ResolvedSource } from '../runtime/file-start.js';
 import {
   eligibleReviewers,
   taskReviewBasis,
@@ -1602,7 +1603,15 @@ export class CodingSetupService {
           trx
             .selectFrom('task_run_intents as i')
             .innerJoin('agents as a', 'a.id', 'i.agent_id')
-            .select(['i.id', 'i.task_version', 'i.expires_at', 'a.name as agent_name'])
+            .select([
+              'i.id',
+              'i.task_version',
+              'i.expires_at',
+              'a.name as agent_name',
+              'i.start_from_run_id',
+              'i.start_from_terminal_seq',
+              'i.start_from_manifest_digest',
+            ])
             .where('i.task_id', '=', focusTaskId)
             .where('i.state', '=', 'active')
             .where('i.run_id', 'is', null)
@@ -1611,6 +1620,22 @@ export class CodingSetupService {
           firstOpenDependency(trx, focusTaskId),
         ])
       : [undefined, undefined];
+    // ADR-0175: whether a fresh run can continue from the failed run's files, by the same
+    // resolver the start uses (it re-checks at start), and whether its publication was withheld.
+    const source =
+      failedLatest && latest
+        ? await resolveSource(trx, scope.tenantId, latest.id, task.repository_id)
+        : null;
+    const withheld =
+      source !== null &&
+      (await trx
+        .selectFrom('run_events')
+        .select('seq')
+        .where('tenant_id', '=', scope.tenantId)
+        .where('run_id', '=', source.runId)
+        .where('type', '=', 'PUBLICATION_WITHHELD')
+        .limit(1)
+        .executeTakeFirst()) !== undefined;
     const inReview = task.state === 'in_review';
     const [reviewers, myBasis, stranded] = inReview
       ? await Promise.all([
@@ -1634,6 +1659,7 @@ export class CodingSetupService {
         stranded: stranded[0] ?? null,
         intent: intent ?? null,
         waits: waits ? { id: waits.id, title: waits.title } : null,
+        source: source ? { resolved: source, withheld } : null,
       },
     };
   }
@@ -1803,7 +1829,7 @@ export class CodingSetupService {
         nextAction: action('inspect_run', 'Follow the run', { type: 'run', id: run.id }),
       });
     } else if (run.state !== 'succeeded') {
-      const r = recoveryFor(role, task, run, f.intent, f.waits);
+      const r = recoveryFor(role, task, run, f.intent, f.waits, continueFromOf(f.source));
       inspect = step('inspect_result', INSPECT, {
         state: 'todo',
         evidence: `${run.agentName}'s ${replacement ?? 'coding run'} ${run.state}${
@@ -1900,7 +1926,79 @@ type FocusTask = {
   repository_id: string | null;
 };
 type FailedRun = { id: string; agentId: string };
-type ActiveIntent = { id: string; task_version: number; expires_at: Date; agent_name: string };
+type ActiveIntent = {
+  id: string;
+  task_version: number;
+  expires_at: Date;
+  agent_name: string;
+  start_from_run_id: string | null;
+  start_from_terminal_seq: number | null;
+  start_from_manifest_digest: string | null;
+};
+type ContinueFrom = NonNullable<Recovery['continueFrom']>;
+/**
+ * ADR-0175: refusals worth saying beside a failed run: its files exist but cannot be used. The
+ * others (no file written, no working copy, a pull request, a continuation) leave nothing to
+ * continue from, so the checklist says nothing about files.
+ */
+const SHOWN_REFUSALS = new Set([
+  'publication_unresolved',
+  'artifact_missing',
+  'digest_mismatch',
+  'too_large',
+  'repository_changed',
+]);
+
+/** ADR-0175: the failed run as a source to continue from, as the file-source resolver reads it. */
+function continueFromOf(
+  s: { resolved: ResolvedSource; withheld: boolean } | null,
+): ContinueFrom | null {
+  if (!s) return null;
+  const src = s.resolved.source;
+  if (!src.eligible && !(src.refusal && SHOWN_REFUSALS.has(src.refusal.code))) return null;
+  return {
+    runId: s.resolved.runId,
+    eligible: src.eligible,
+    refusal: src.refusal,
+    pin:
+      src.eligible && src.terminal && src.manifestDigest
+        ? {
+            runId: s.resolved.runId,
+            terminalSeq: src.terminal.seq,
+            manifestDigest: src.manifestDigest,
+          }
+        : null,
+    withheld: s.withheld,
+    files: src.files.length,
+    deletions: src.files.filter((f) => f.deleted).length,
+    totalBytes: src.totalBytes,
+    lastTest: src.lastTest,
+  };
+}
+
+const TEST_WORDS: Record<string, string> = {
+  passed: 'passed',
+  failed: 'failed',
+  no_tests: 'ran no tests',
+  all_skipped: 'skipped every test',
+  unreadable_report: 'left an unreadable report',
+  missing_dependencies: 'could not run (dependencies missing)',
+  timed_out: 'timed out',
+  unsupported_runner: 'could not run (runner not available)',
+};
+/** "Its final test failed (exit 1)." in words, or "No test was recorded." */
+function testSentence(t: ContinueFrom['lastTest']): string {
+  if (!t) return 'No test result was recorded.';
+  const what = t.source === 'pre_publish' ? 'final test before publishing' : 'last test';
+  const how = t.outcome
+    ? (TEST_WORDS[t.outcome] ?? t.outcome.replace(/_/g, ' '))
+    : 'gave no result';
+  const exit = t.exitCode !== null ? ` (exit ${t.exitCode})` : '';
+  return `Its ${what} ${how}${exit}${t.afterLastWrite ? '' : ', before later changes'}.`;
+}
+/** "3 files (1 deleted)". */
+const filesText = (c: ContinueFrom) =>
+  `${c.files} ${c.files === 1 ? 'file' : 'files'}${c.deletions ? ` (${c.deletions} deleted)` : ''}`;
 type Act = (kind: Kind, label: string, target: Subject) => Step['nextAction'];
 
 /**
@@ -1917,6 +2015,13 @@ type Act = (kind: Kind, label: string, target: Subject) => Step['nextAction'];
  *
  * The endpoints re-check everything: a stale tab is refused (412 on the transition, one live run
  * per task on the start), so two tabs make at most one transition and one start.
+ *
+ * ADR-0175: when the file-source resolver finds the failed run's final files intact and
+ * unpublished, the action continues from them: "Continue from this attempt" moves a failed task to
+ * Ready and then opens the run preview on that attempt (`startFrom`: its terminal event and
+ * manifest digest), and opens it directly for a task already Ready. The person confirms the start
+ * there and the start re-checks the pin, so a newer attempt never replaces it. A waiting
+ * authorization is kept and its terms said; the checklist itself starts nothing.
  */
 function recoveryFor(
   role: Role,
@@ -1924,6 +2029,7 @@ function recoveryFor(
   run: FailedRun,
   intent: ActiveIntent | null,
   waits: { id: string; title: string } | null,
+  continueFrom: ContinueFrom | null = null,
 ): {
   recovery: Recovery | null;
   note: string | null;
@@ -1936,6 +2042,16 @@ function recoveryFor(
         taskVersion: intent.task_version,
         expiresAt: intent.expires_at.toISOString(),
         current: intent.task_version === task.version,
+        startsFrom:
+          intent.start_from_run_id &&
+          intent.start_from_terminal_seq !== null &&
+          intent.start_from_manifest_digest
+            ? {
+                runId: intent.start_from_run_id,
+                terminalSeq: intent.start_from_terminal_seq,
+                manifestDigest: intent.start_from_manifest_digest,
+              }
+            : null,
       }
     : null;
   const base = {
@@ -1946,7 +2062,18 @@ function recoveryFor(
     failedRunId: run.id,
     waitsFor: waits ? { taskId: waits.id, title: waits.title } : null,
     authorization,
+    continueFrom,
   };
+  // ADR-0175: what the failed run left, in words: the final test and the files that can be kept.
+  const pin = continueFrom?.pin ?? null;
+  const facts = continueFrom
+    ? `${continueFrom.withheld ? 'Its publication was withheld, so nothing reached the repository. ' : ''}${testSentence(continueFrom.lastTest)} ${
+        pin
+          ? `Its ${filesText(continueFrom)} are recorded intact and a new run can continue from them.`
+          : `Its files cannot be continued from: ${continueFrom.refusal?.message ?? 'they are not usable.'}`
+      }`
+    : null;
+  const join = (...xs: (string | null)[]) => xs.filter(Boolean).join(' ') || null;
   const openWaits = (a: Act) =>
     a('prepare_task', `Open "${waits?.title ?? ''}", which it waits for`, {
       type: 'task',
@@ -1957,14 +2084,29 @@ function recoveryFor(
     if (!authorization)
       return {
         recovery: null,
-        note: `It waits for "${waits.title}", so it cannot run again until that is accepted.`,
+        note: join(
+          `It waits for "${waits.title}", so it cannot run again until that is accepted.`,
+          facts,
+        ),
         next: openWaits,
       };
+    // ADR-0175: the authorization's own terms, kept as they are.
+    const terms = `The authorization expires ${authorization.expiresAt.slice(0, 10)} and ${
+      authorization.startsFrom
+        ? authorization.startsFrom.runId === run.id
+          ? 'continues from this attempt’s files'
+          : `continues from the files of run ${authorization.startsFrom.runId.slice(0, 8)}`
+        : 'starts a clean run'
+    }.`;
     return {
       recovery: { ...base, kind: 'await_authorization', permitted: false },
-      note: authorization.current
-        ? `${authorization.agentName}'s start is authorized and waits for "${waits.title}". When that is accepted, the authorization moves "${task.title}" to Ready and starts the run itself; you do not need to move it.`
-        : `${authorization.agentName}'s start was authorized for version ${authorization.taskVersion} of the task, which has changed since (now ${task.version}), so it will not start when "${waits.title}" is accepted. Authorize the start again on the task.`,
+      note: join(
+        authorization.current
+          ? `${authorization.agentName}'s start is authorized and waits for "${waits.title}". When that is accepted, the authorization moves "${task.title}" to Ready and starts the run itself; you do not need to move it.`
+          : `${authorization.agentName}'s start was authorized for version ${authorization.taskVersion} of the task, which has changed since (now ${task.version}), so it will not start when "${waits.title}" is accepted. Authorize the start again on the task.`,
+        authorization.current ? terms : null,
+        facts,
+      ),
       next: (a, t) =>
         authorization.current
           ? openWaits(a)
@@ -1975,22 +2117,41 @@ function recoveryFor(
     const permitted = can(role, NEEDS.retry_task);
     return {
       recovery: { ...base, kind: 'move_to_ready', permitted },
-      note: authorization
-        ? `Moving it to Ready changes the task, so the start authorized for ${authorization.agentName} at version ${authorization.taskVersion} will not run; start the run from its preview instead.`
-        : null,
-      next: (a, t) => a('retry_task', 'Move task to Ready', t(task.id)),
+      note: join(
+        facts,
+        authorization
+          ? `Moving it to Ready changes the task, so the start authorized for ${authorization.agentName} at version ${authorization.taskVersion} will not run; start the run from its preview instead.`
+          : null,
+      ),
+      // ADR-0175: with the attempt to continue from, the target carries what the preview opens on.
+      next: (a, t) =>
+        pin
+          ? a('retry_task', 'Continue from this attempt', {
+              type: 'task',
+              id: task.id,
+              agentId: run.agentId,
+              ...(task.repository_id ? { repositoryId: task.repository_id } : {}),
+              startFrom: pin,
+            })
+          : a('retry_task', 'Move task to Ready', t(task.id)),
     };
   }
   if (task.state === 'ready')
     return {
       recovery: { ...base, kind: 'start_run', permitted: can(role, NEEDS.start_run) },
-      note: 'It is back in Ready; a new run can start from its preview.',
+      note: join(
+        facts,
+        pin
+          ? 'It is back in Ready; the run preview opens on this attempt’s files and you confirm the start there.'
+          : 'It is back in Ready; a new run can start from its preview.',
+      ),
       next: (a) =>
-        a('start_run', 'Open the run preview', {
+        a('start_run', pin ? 'Continue from this attempt' : 'Open the run preview', {
           type: 'task',
           id: task.id,
           agentId: run.agentId,
           ...(task.repository_id ? { repositoryId: task.repository_id } : {}),
+          ...(pin ? { startFrom: pin } : {}),
         }),
     };
   return {

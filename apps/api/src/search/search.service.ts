@@ -8,6 +8,8 @@ import type {
   SearchRun,
   ProjectRequirementSearchQuery,
   RunSearchQuery,
+  ReviewQuestionSearchPage,
+  ReviewQuestionSearchQuery,
   SignalSearchQuery,
   SearchIdentifier,
   SearchPlanDraft,
@@ -47,6 +49,7 @@ import {
   type Ranked,
 } from './ranking.js';
 import { fileKeyOf, fileWriteResult, fileWriteRows } from './file-search.js';
+import { reviewQuestionResult, reviewQuestionRows } from './review-question-search.js';
 import { runStopFrom, stopOf, type RunStopFields } from './run-stop.js';
 import { finalTestOf, runTestFrom, type RunTestFields } from './run-test-result.js';
 import { eventPlaces } from '../runtime/event-places.js';
@@ -1387,6 +1390,43 @@ export class SearchService {
   }
 
   /** A project the caller can see under tenant RLS, or 404 (ADR-0120). */
+  /**
+   * ADR-0178: the palette's Review questions and answers finder: review questions whose stored
+   * question or answer text contains `q`, under the task discussion's own read (the caller's RLS,
+   * the same task join), optionally kept to one visible project and one status. Every filter is
+   * in the WHERE before the keyset; one result per question; newest first, then id. The cursor is
+   * sealed to tenant, reader, text, project and status, so it never continues another search.
+   */
+  async findReviewQuestions(
+    scope: TenantScope,
+    input: ReviewQuestionSearchQuery,
+  ): Promise<ReviewQuestionSearchPage> {
+    const cursorScope = `review-question-search:${JSON.stringify([
+      scope.tenantId,
+      scope.userId,
+      input.q.toLowerCase(),
+      input.projectId ?? null,
+      input.status ?? null,
+    ])}`;
+    const after = input.cursor ? this.cursors.decode(cursorScope, input.cursor) : null;
+    if (after && (Number.isNaN(Date.parse(after.ts)) || !isUuid(after.id)))
+      throw new DomainError('invalid_cursor', 'The pagination cursor is invalid.');
+    const rows = await withTenantTx(this.db, scope, async (trx) => {
+      await sql`SET LOCAL statement_timeout = '2s'`.execute(trx);
+      if (input.projectId !== undefined) await this.visibleProject(trx, input.projectId);
+      return reviewQuestionRows(trx, scope.tenantId, input, after, input.limit + 1);
+    });
+    const page = rows.slice(0, input.limit);
+    const last = page.at(-1);
+    return {
+      items: page.map((r) => reviewQuestionResult(r, input.q)),
+      nextCursor:
+        rows.length > input.limit && last
+          ? this.cursors.encode(cursorScope, { ts: last.ts_key, id: last.id })
+          : null,
+    };
+  }
+
   private async visibleProject(trx: Trx, projectId: string): Promise<void> {
     const project = await trx
       .selectFrom('projects')

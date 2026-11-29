@@ -10,6 +10,7 @@ import {
   answerReviewQuestionAction,
   askReviewQuestionAction,
   redirectReviewQuestionAction,
+  returnReviewQuestionAction,
   withdrawReviewQuestionAction,
 } from '@/app/review-question-actions';
 
@@ -63,7 +64,9 @@ function QuestionItem({
   act,
   all,
   reviewTransitionId,
+  anchor = true,
 }: {
+  anchor?: boolean;
   tenantId: string;
   taskId: string;
   q: Question;
@@ -84,6 +87,8 @@ function QuestionItem({
   const predecessor = q.replacesQuestionId
     ? all.find((x) => x.id === q.replacesQuestionId)
     : undefined;
+  // ADR-0178: the teammate returned it; the reviewer may ask someone else, as when stranded.
+  const askAgain = q.stranded !== null || q.returned !== null;
   // ADR-0172: someone else to ask: an active writer other than the reviewer and the stranded one.
   const others = people.members.filter(
     (m) =>
@@ -93,12 +98,18 @@ function QuestionItem({
       m.userId !== q.assigneeUserId,
   );
   return (
-    <li id={`review-question-${q.id}`} className="scroll-mt-20 px-4 py-3">
+    <li id={anchor ? `review-question-${q.id}` : undefined} className="scroll-mt-20 px-4 py-3">
       <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1">
         <StatusBadge
           status={q.status === 'open' ? 'pending' : q.status}
           {...(q.status === 'open'
-            ? { text: q.stranded ? 'Needs another teammate' : 'Waiting for an answer' }
+            ? {
+                text: q.returned
+                  ? 'Returned to reviewer'
+                  : q.stranded
+                    ? 'Needs another teammate'
+                    : 'Waiting for an answer',
+              }
             : {})}
         />
         <span>
@@ -119,6 +130,16 @@ function QuestionItem({
           cannot be answered. Ask someone else; the question, its record and this history stay.
         </p>
       )}
+      {q.returned && (
+        <div className="mt-1 text-muted-foreground">
+          <p className="m-0">
+            {personLabel(q.assigneeUserId, people)} returned it to the reviewer
+            <span className="tabular-nums">, {when(q.returned.returnedAt)}</span>
+            {q.status === 'open' ? ', so it cannot be answered here. Ask someone else.' : '.'}
+          </p>
+          <p className="mt-1 mb-0 whitespace-pre-wrap">Reason: {q.returned.reason}</p>
+        </div>
+      )}
       {q.status === 'answered' && q.answer !== null && (
         <div className="mt-2 border-l-2 pl-3">
           <p className="m-0 text-muted-foreground">
@@ -138,7 +159,7 @@ function QuestionItem({
       )}
       {act &&
         q.status === 'open' &&
-        q.stranded &&
+        askAgain &&
         q.reviewerUserId === me &&
         reviewTransitionId !== null &&
         (others.length === 0 ? (
@@ -152,7 +173,11 @@ function QuestionItem({
               trigger="Ask someone else"
               size="sm"
               title="Ask someone else"
-              description="The same question about the same record goes to the teammate you choose. The question to the unavailable teammate is withdrawn and stays in the history."
+              description={
+                q.returned
+                  ? 'The same question about the same record goes to the teammate you choose. The returned question is withdrawn and stays in the history with its reason.'
+                  : 'The same question about the same record goes to the teammate you choose. The question to the unavailable teammate is withdrawn and stays in the history.'
+              }
             >
               <ActionForm
                 id={`redirect-${q.id}`}
@@ -180,7 +205,7 @@ function QuestionItem({
             </FormOverlay>
           </div>
         ))}
-      {act && q.status === 'open' && q.assigneeUserId === me && (
+      {act && q.status === 'open' && !q.returned && q.assigneeUserId === me && (
         <div className="mt-2 max-w-xl">
           <ActionForm
             id={`answer-${q.id}`}
@@ -200,6 +225,43 @@ function QuestionItem({
           />
         </div>
       )}
+      {act &&
+        q.status === 'open' &&
+        !q.returned &&
+        q.assigneeUserId === me &&
+        reviewTransitionId !== null && (
+          <div className="mt-2">
+            <FormOverlay
+              trigger="Return to reviewer"
+              size="sm"
+              title="Return to reviewer"
+              description="Say why someone else should answer. The reviewer can send this question and its record to another teammate; your reason stays on this page."
+            >
+              <ActionForm
+                id={`return-${q.id}`}
+                action={returnReviewQuestionAction.bind(
+                  null,
+                  tenantId,
+                  taskId,
+                  q.id,
+                  reviewTransitionId,
+                )}
+                submit="Return question"
+                pending="Returning…"
+                fields={[
+                  {
+                    kind: 'textarea',
+                    name: 'reason',
+                    label: 'Reason',
+                    help: 'Plain text, up to 500 characters. Only people in this organization see it.',
+                    required: true,
+                    maxLength: 500,
+                  },
+                ]}
+              />
+            </FormOverlay>
+          </div>
+        )}
       {act && q.status === 'open' && q.reviewerUserId === me && (
         <div className="mt-2">
           <ActionForm
@@ -365,6 +427,8 @@ export function ReviewQuestionHistory({
             act={false}
             all={list.items}
             reviewTransitionId={list.reviewTransitionId}
+            // The current review's questions carry their anchor in the section above the tabs.
+            anchor={!q.current}
           />
         ))}
       </ul>

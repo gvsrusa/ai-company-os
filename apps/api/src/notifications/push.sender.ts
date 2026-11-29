@@ -45,7 +45,11 @@ import {
 } from '../operations/plan-ready.js';
 import { DeploymentVerificationService } from '../releases/verification.service.js';
 import { pushRequest } from './web-push.js';
-import { reviewAnswerAlert, reviewQuestionEpisode } from './review-question-push.js';
+import {
+  reviewAnswerAlert,
+  reviewAnswerSeen,
+  reviewQuestionEpisode,
+} from './review-question-push.js';
 
 type Item = z.infer<typeof WorkQueueItem>;
 type QueueKind = z.infer<typeof WorkQueueKind>;
@@ -114,6 +118,8 @@ const TEXT: Record<QueueKind, string> = {
   failed_run: 'A run you started failed in',
   blocked_task: 'A blocked task is waiting for you in',
   failed_handoff: 'An authorized run did not start in',
+  // ADR-0174: not pushed (derived on read, nothing records it); listed so the table is complete.
+  authorization_expired: 'An authorization to start a run expired in',
   verification_due: 'A production release needs a post-release check in',
   migration_ready: 'A consumer migration is ready to complete in',
   staging_invalidated: 'A live release’s staging evidence no longer holds in',
@@ -140,6 +146,8 @@ const TEXT: Record<QueueKind, string> = {
 };
 /** ADR-0168: "Answer ready" for the reviewer who asked; the answer stays on the task page. */
 const ANSWER_TEXT = 'A teammate answered your review question in';
+/** ADR-0178: the recorded skip reason once the reviewer marked that answer seen. */
+export const ALREADY_SEEN = 'already seen';
 /** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
 const FAILED_CHECK_TEXT = 'A production release failed its post-release check in';
 /** ADR-0098: a failed run that fell to owners and admins; the reader did not start it. */
@@ -643,6 +651,13 @@ export class PushSender {
         const live = await this.liveKinds(c.tenant_id, d.subscription_id);
         if (!live) return null;
         if (!live.includes(d.kind)) outcome = { status: 'skipped', reason: 'kind turned off' };
+        // ADR-0178: last, right before the request: the reviewer's committed "Mark seen" for this
+        // answer (from any device) means none of their browsers is alerted again, a retry
+        // included. A delivery already handed to the push service keeps its recorded outcome.
+        else if (
+          await reviewAnswerSeen(this.db, { tenantId: c.tenant_id, userId: d.user_id }, d.record_id)
+        )
+          outcome = { status: 'skipped', reason: ALREADY_SEEN };
         else {
           outcome = await this.send(
             d,

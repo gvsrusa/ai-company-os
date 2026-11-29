@@ -409,6 +409,13 @@ export const PlanLaunchItem = z
      */
     testRepair: z.boolean().optional(),
     /**
+     * ADR-0174: publish only if the final tests pass (ADR-0169) for the run this item starts, now
+     * or when its dependencies clear (default false). A coding task only, as testRepair; for a
+     * deferred start, on a private pool, an online worker with the feature is needed now and
+     * again when the last blocker clears. An ineligible item is refused alone.
+     */
+    publishOnlyIfGreen: z.boolean().optional(),
+    /**
      * ADR-0133: start this item now from a passing baseline check (ADR-0128), by its id only. The
      * API reads the provider head before the launch transaction and re-checks the check under the
      * item's task lock, as a direct start does. An item that would wait for other work, or whose
@@ -446,6 +453,11 @@ export const PlanLaunchOutcome = z
     runId: Uuid.nullable(),
     intentId: Uuid.nullable(),
     reasons: z.array(z.object({ code: z.string(), message: z.string() }).strict()),
+    /**
+     * ADR-0174: on a started or authorized item, the publish-only-if-green choice recorded on its
+     * run or run intent; absent otherwise.
+     */
+    publishOnlyIfGreen: z.boolean().optional(),
   })
   .strict()
   .meta({ id: 'PlanLaunchOutcome' });
@@ -475,6 +487,8 @@ export const PlanLaunchTask = z
         intentState: z.enum(['active', 'consumed', 'cancelled', 'failed']).nullable(),
         /** ADR-0128: the one-repair choice recorded on the run or run intent it launched. */
         testRepair: z.boolean(),
+        /** ADR-0174: the publish-only-if-green choice recorded on the run or run intent. */
+        publishOnlyIfGreen: z.boolean(),
         /** ADR-0133: the tested commit the started run is pinned to, or null. */
         baselineSha: z.string().nullable(),
         createdBy: Uuid,

@@ -9,8 +9,8 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { BaselineCheckPanel } from '@/components/baseline-check';
 import { FormOverlay } from '@/components/overlay';
 import { ActionForm } from '@/components/action-form';
-import { retryFromSetupAction } from '@/app/setup-recovery-actions';
-import { actionHref, subjectHref } from '@/components/setup-actions';
+import { continueFromSetupAction, retryFromSetupAction } from '@/app/setup-recovery-actions';
+import { actionHref, continueSummary, subjectHref } from '@/components/setup-actions';
 
 type Setup = z.infer<typeof CodingSetup>;
 type Step = z.infer<typeof CodingSetupStep>;
@@ -95,6 +95,12 @@ export function CodingSetupPanel({
                   ) : null;
                 })}
               </span>
+              {/* ADR-0175: the failed attempt's final test and the files a new run can keep. */}
+              {s.recovery?.continueFrom && (
+                <span className="mt-0.5 block text-[13px] break-words">
+                  {continueSummary(s.recovery.continueFrom)}
+                </span>
+              )}
             </span>
             <StatusBadge
               status={s.state === 'done' ? 'done' : s.state}
@@ -104,6 +110,42 @@ export function CodingSetupPanel({
               (a.permitted ? (
                 a.kind === 'create_task' ? (
                   createTask
+                ) : a.kind === 'retry_task' &&
+                  s.recovery?.kind === 'move_to_ready' &&
+                  a.target.startFrom &&
+                  a.target.agentId ? (
+                  // ADR-0175: the same move, then the run preview on this attempt's files.
+                  <FormOverlay
+                    trigger={a.label}
+                    variant="default"
+                    size="sm"
+                    title="Continue from this attempt"
+                    description={`“${s.recovery.taskTitle}” returns to Ready, then its run preview opens with this attempt’s ${s.recovery.continueFrom?.files ?? 0} recorded files. Nothing starts until you confirm the run there.`}
+                  >
+                    <ActionForm
+                      id={`setup-continue-${s.recovery.taskId}`}
+                      action={continueFromSetupAction.bind(null, tenantId, setup.projectId, {
+                        taskId: s.recovery.taskId,
+                        version: s.recovery.taskVersion,
+                        agentId: a.target.agentId,
+                        repositoryId: a.target.repositoryId ?? null,
+                        startFrom: a.target.startFrom,
+                      })}
+                      submit="Move to Ready and open the preview"
+                      pending="Saving…"
+                      fields={[
+                        { kind: 'hidden', name: 'to', value: 'ready' },
+                        {
+                          kind: 'textarea',
+                          name: 'reason',
+                          label: 'Reason',
+                          help: 'Recorded in the task history.',
+                          required: true,
+                          maxLength: 2000,
+                        },
+                      ]}
+                    />
+                  </FormOverlay>
                 ) : a.kind === 'retry_task' && s.recovery?.kind === 'move_to_ready' ? (
                   // ADR-0133: the task page's Retry, in place, with the same confirmation.
                   <FormOverlay

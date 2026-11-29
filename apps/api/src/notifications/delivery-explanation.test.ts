@@ -40,6 +40,7 @@ describe('ADR-0142 delivery explanation', () => {
       ['superseded by the takeover alert', 'skipped_work_moved'],
       ['already alerted for this review', 'skipped_already_alerted'],
       ['kind turned off', 'skipped_kind_off'],
+      ['already seen', 'skipped_already_seen'],
       ['expired before sending', 'skipped_expired'],
       ['not an active member', 'skipped_not_member'],
       ['push is not configured', 'skipped_not_configured'],

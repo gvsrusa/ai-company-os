@@ -8,6 +8,7 @@ import type {
   ReviewQuestionCreate,
   ReviewQuestionList,
   ReviewQuestionRedirect,
+  ReviewQuestionReturn,
 } from '@aicos/contracts';
 import { can } from '@aicos/authz';
 import { DomainError, type Role } from '@aicos/domain';
@@ -29,6 +30,12 @@ type Row = Selectable<TaskReviewQuestionsTable>;
 type View = z.infer<typeof ReviewQuestion>;
 
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
+/** ADR-0178: the teammate returned the question to its reviewer; it is not answered now. */
+const returnedError = () =>
+  new DomainError(
+    'review_question_returned',
+    'This question was returned to the reviewer to ask someone else. Nothing was recorded.',
+  );
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 /** Roles that may be asked (and answer): people who write work, never an auditor. */
 const TEAMMATE_ROLES = REVIEW_TEAMMATE_ROLES;
@@ -145,6 +152,10 @@ export class ReviewQuestionsService {
           : null,
       replacesQuestionId: r.replaces_question_id,
       replacedByQuestionId: successors.get(r.id) ?? null,
+      returned:
+        r.return_reason !== null && r.returned_at
+          ? { reason: r.return_reason, returnedAt: r.returned_at.toISOString() }
+          : null,
     }));
   }
 
@@ -345,6 +356,7 @@ export class ReviewQuestionsService {
           'forbidden',
           'Only the teammate who was asked answers this question.',
         );
+      if (q.return_reason !== null) throw returnedError();
       const updated = await this.close(trx, q, { status: 'answered', answer: input.answer });
       await recordChange(trx, {
         tenantId: ctx.scope.tenantId,
@@ -442,10 +454,11 @@ export class ReviewQuestionsService {
           .select(['role', 'state'])
           .where('user_id', '=', userId)
           .executeTakeFirst();
-      if (!reviewQuestionStranded(await member(q.assignee_user_id)))
+      // ADR-0178: or its teammate returned it as the wrong person to ask.
+      if (q.return_reason === null && !reviewQuestionStranded(await member(q.assignee_user_id)))
         throw new DomainError(
           'review_question_not_stranded',
-          'The teammate asked can still answer this question. Withdraw it first if you want someone else; nothing was changed.',
+          'The teammate asked can still answer this question and has not returned it. Withdraw it first if you want someone else; nothing was changed.',
         );
       const ineligible = (detail: string) =>
         new DomainError('review_teammate_ineligible', detail, {
@@ -453,7 +466,11 @@ export class ReviewQuestionsService {
         });
       if (input.assigneeUserId === me) throw ineligible('Ask a teammate other than yourself.');
       if (input.assigneeUserId === q.assignee_user_id)
-        throw ineligible('Choose someone other than the teammate who can no longer answer.');
+        throw ineligible(
+          q.return_reason === null
+            ? 'Choose someone other than the teammate who can no longer answer.'
+            : 'Choose someone other than the teammate who returned this question.',
+        );
       const m = await member(input.assigneeUserId);
       if (m?.state !== 'active' || !TEAMMATE_ROLES.includes(m.role))
         throw ineligible(
@@ -539,6 +556,94 @@ export class ReviewQuestionsService {
   }
 
   /**
+   * ADR-0178: "Return to reviewer". The teammate asked an open question of the review the task is
+   * in now says they are the wrong person to answer it, with a short reason, once. Under the task
+   * lock, then the question's (the order `ask`, `redirect` and task transitions take): the review
+   * the form was opened in, the assignee, the question (still open, not yet returned) are rechecked
+   * here and again by the database. The question stays open, so it still ends with its review,
+   * but it is no longer answered and leaves the teammate's My Work; its reviewer sees it on the
+   * review's row and may ask the same question of someone else (`redirect`). The reason stays on
+   * the question: never in events or audit metadata.
+   */
+  async returnToReviewer(
+    ctx: Ctx,
+    role: Role,
+    questionId: string,
+    input: z.infer<typeof ReviewQuestionReturn>,
+  ): Promise<View> {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const me = ctx.scope.userId;
+      const forbidden = () =>
+        new DomainError(
+          'forbidden',
+          'Only the teammate who was asked returns this question to its reviewer.',
+        );
+      if (!can(role, 'task.write')) throw forbidden();
+      const found = await trx
+        .selectFrom('task_review_questions')
+        .select(['task_id', 'assignee_user_id'])
+        .where('id', '=', questionId)
+        .executeTakeFirst();
+      if (!found) throw notFound();
+      if (found.assignee_user_id !== me) throw forbidden();
+      const { transition } = await this.review(trx, found.task_id, me, true);
+      const q = await trx
+        .selectFrom('task_review_questions')
+        .selectAll()
+        .where('id', '=', questionId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!q) throw notFound();
+      if (input.reviewTransitionId !== transition)
+        throw new DomainError(
+          'review_changed',
+          transition === null
+            ? 'The review this question was asked in has ended. Nothing was changed.'
+            : 'The task entered a new review since this form was opened. Reload the task; nothing was changed.',
+        );
+      if (q.status !== 'open') throw new DomainError('review_question_closed', CLOSED[q.status]);
+      if (q.review_transition_id !== transition)
+        throw new DomainError('review_question_closed', CLOSED.ended);
+      if (q.return_reason !== null)
+        throw new DomainError(
+          'review_question_returned',
+          'You already returned this question to the reviewer.',
+        );
+      let row: Row | undefined;
+      try {
+        row = await trx
+          .updateTable('task_review_questions')
+          .set({ return_reason: input.reason })
+          .where('id', '=', q.id)
+          .where('status', '=', 'open')
+          .where('return_reason', 'is', null)
+          .returningAll()
+          .executeTakeFirst();
+      } catch (e) {
+        if (isCheckViolation(e)) throw new DomainError('review_question_closed', CLOSED.ended);
+        throw e;
+      }
+      if (!row) throw new DomainError('review_question_closed', CLOSED.ended);
+      await recordChange(trx, {
+        tenantId: ctx.scope.tenantId,
+        actorId: me,
+        correlationId: ctx.correlationId,
+        action: 'task.review_question_returned',
+        resourceType: 'task',
+        resourceId: q.task_id,
+        // ADR-0178: the reason, like the question text, stays out of audit metadata and events.
+        metadata: { questionId: q.id, reviewTransitionId: q.review_transition_id },
+        event: {
+          type: 'TaskReviewQuestionReturned',
+          version: 1,
+          payload: { id: q.id, taskId: q.task_id, reviewerUserId: q.reviewer_user_id },
+        },
+      });
+      return (await this.view(trx, [row], transition))[0] as View;
+    });
+  }
+
+  /**
    * ADR-0172: the reviewer who asked marks the answer seen, for themselves only, while it is
    * still an answer of the review the task is in with them as its named, eligible reviewer. A
    * repeat (another tab) records nothing new and returns the first time.
@@ -612,6 +717,8 @@ export class ReviewQuestionsService {
         .set(set)
         .where('id', '=', q.id)
         .where('status', '=', 'open')
+        // ADR-0178: a question returned meanwhile is not answered (the database re-checks it).
+        .$if(set.status === 'answered', (u) => u.where('return_reason', 'is', null))
         .returningAll()
         .executeTakeFirst();
     } catch (e) {
@@ -621,9 +728,11 @@ export class ReviewQuestionsService {
     if (row) return row;
     const now = await trx
       .selectFrom('task_review_questions')
-      .select('status')
+      .select(['status', 'return_reason'])
       .where('id', '=', q.id)
       .executeTakeFirst();
+    if (set.status === 'answered' && now?.status === 'open' && now.return_reason !== null)
+      throw returnedError();
     throw new DomainError(
       'review_question_closed',
       now && now.status !== 'open' ? CLOSED[now.status] : CLOSED.ended,

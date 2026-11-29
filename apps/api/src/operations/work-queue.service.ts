@@ -19,6 +19,7 @@ import { DeploymentVerificationService } from '../releases/verification.service.
 import { plansFailed, plansReady } from './plan-ready.js';
 import { blockedTasks, failedTasks, receivesFollowUp } from './stranded-work.js';
 import { unknownOutcomes } from './unknown-outcomes.js';
+import { expiredAuthorizations } from './expired-authorizations.js';
 import { capabilityQuestions, strandedQuestions } from './capability-questions.js';
 import { openTrackerConflicts, TRACKER_CONFLICT_TEXT } from './tracker-conflicts.js';
 import { openReviewQuestions, reviewFollowUps } from './review-questions.js';
@@ -279,7 +280,10 @@ export class WorkQueueService {
                 ? 'question:'
                 : it.kind === 'capability_question_stranded'
                   ? 'stranded-question:'
-                  : '';
+                  : // ADR-0174: an expired authorization is its own item beside the task's others.
+                    it.kind === 'authorization_expired'
+                    ? 'authorization:'
+                    : '';
         const key = `${prefix}${it.record.type}:${it.record.id}`;
         if (!out.has(key))
           out.set(key, { ...it, company: { id: companyId, name }, project: project(projectId) });
@@ -853,6 +857,48 @@ export class WorkQueueService {
             },
             f.company_id,
             f.project_id,
+          );
+        }
+      }
+
+      // ---- expired authorizations (ADR-0174): an active intent past its expiry, with no bound
+      // run, while the work it waits for is still open. Derived here; nothing is recorded. The
+      // failed-handoff routing: its author while they hold run.start, otherwise anyone who does.
+      if (want('authorization_expired') && can(callerRole, 'run.start')) {
+        for (const x of await expiredAuthorizations(trx, {
+          ...(rid ? { taskId: rid } : {}),
+          ...(f.company ? { companyId: f.company } : {}),
+          ...(f.project ? { projectId: f.project } : {}),
+        })) {
+          const authorMay =
+            x.author_state === 'active' && isRole(x.author_role) && can(x.author_role, 'run.start');
+          if (authorMay && x.created_by !== scope.userId) continue;
+          const others =
+            x.open_blockers > 1 ? ` and ${x.open_blockers - 1} other open task(s)` : '';
+          add(
+            {
+              kind: 'authorization_expired',
+              approvalKind: null,
+              record: { type: 'task', id: x.id, title: x.title },
+              detail: authorMay
+                ? `The run you authorized for ${x.agent_name} expired while the task still waits for "${x.blocker_title}"${others}, so it will not start when that work is accepted. Review the terms and renew it.`
+                : `A run authorized for ${x.agent_name} expired while the task still waits for "${x.blocker_title}"${others}, and the person who authorized it can no longer start runs. Review the terms and renew it.`,
+              actor: authorMay ? you : role('member'),
+              runId: null,
+              waitingSince: iso(x.expires_at),
+              link: { resource: 'task', id: x.id, tab: null, anchor: 'handoff' },
+              authorization: {
+                intentId: x.intent_id,
+                agentId: x.agent_id,
+                agentName: x.agent_name,
+                expiredAt: iso(x.expires_at),
+                authorizedBy: x.created_by,
+                blocker: { taskId: x.blocker_id, title: x.blocker_title, state: x.blocker_state },
+                openBlockers: x.open_blockers,
+              },
+            },
+            x.company_id,
+            x.project_id,
           );
         }
       }

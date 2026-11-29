@@ -14,6 +14,8 @@ const CANNOT_ANSWER = {
   suspended: 'is suspended',
   invited: 'has not joined yet',
   role_cannot_answer: 'is in a role that cannot answer',
+  // ADR-0178: the reason stays on the task page.
+  returned: 'returned it to you as the wrong person to ask',
 } as const;
 
 /**

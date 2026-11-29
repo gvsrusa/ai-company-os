@@ -69,6 +69,7 @@ export const DELIVERY_STATE: Record<Last['state'], { status: string; text: strin
   skipped_work_moved: { status: 'skipped', text: 'Skipped: the work moved' },
   skipped_already_alerted: { status: 'skipped', text: 'Skipped: already alerted' },
   skipped_kind_off: { status: 'skipped', text: 'Skipped: kind turned off' },
+  skipped_already_seen: { status: 'skipped', text: 'Already seen' },
   skipped_expired: { status: 'skipped', text: 'Skipped: too old to send' },
   skipped_not_member: { status: 'skipped', text: 'Skipped: not an active member' },
   skipped_not_configured: { status: 'skipped', text: 'Skipped: push not set up' },

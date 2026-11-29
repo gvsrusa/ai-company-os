@@ -332,6 +332,34 @@ function NeedsAttention({
                         </div>
                       </>
                     )}
+                    {/* ADR-0174: an authorization that expired while its blocker is open. */}
+                    {i.authorization && (
+                      <>
+                        <span className="block text-[13px] text-muted-foreground">
+                          Waits for{' '}
+                          <Link href={`/t/${tenantId}/task/${i.authorization.blocker.taskId}`}>
+                            {i.authorization.blocker.title}
+                          </Link>{' '}
+                          ({i.authorization.blocker.state.replace('_', ' ')})
+                          {i.authorization.openBlockers > 1
+                            ? ` and ${i.authorization.openBlockers - 1} more`
+                            : ''}
+                          {' · '}
+                          {i.authorization.agentName}, authorized by{' '}
+                          {personLabel(i.authorization.authorizedBy, people)}, expired{' '}
+                          <span className="tabular-nums">{when(i.authorization.expiredAt)}</span>
+                        </span>
+                        <div className="mt-1.5">
+                          <Link
+                            href={queueHref(tenantId, i)}
+                            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                          >
+                            Review terms and renew
+                            <span className="sr-only"> the authorization for {i.record.title}</span>
+                          </Link>
+                        </div>
+                      </>
+                    )}
                     {/* ADR-0172: answers ready and stranded questions of this review. */}
                     {i.reviewQuestions && (
                       <ReviewFollowUps tenantId={tenantId} item={i} people={people} />

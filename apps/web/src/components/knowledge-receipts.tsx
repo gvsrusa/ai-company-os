@@ -4,12 +4,17 @@ import type { z } from 'zod';
 import {
   KnowledgeAcceptedWork,
   KnowledgeVersionReceipts,
+  type KnowledgeAcceptedWorkCorrectionRef,
   RunKnowledgeReceived,
   type KnowledgeFreshnessAtRetrieval,
   type RunEventPlace,
 } from '@aicos/contracts';
 import { when } from '@/components/chrome';
 import { Section, StatusBadge } from '@/components/bits';
+import { ActionForm } from '@/components/action-form';
+import { FormOverlay } from '@/components/overlay';
+import { personLabel, type People } from '@/components/person';
+import { reviewFollowUpAction, reviewNoChangeAction } from '@/app/knowledge-review-actions';
 import { KindBadge } from '@/components/knowledge-bits';
 import {
   Table,
@@ -307,12 +312,18 @@ export async function AcceptedWorkSection({
   knowledgeId,
   cursor,
   base,
+  people,
+  canDecide,
 }: {
   tenantId: string;
   knowledgeId: string;
   cursor: string | undefined;
   /** This entry page's address. */
   base: string;
+  /** For naming who decided (ADR-0176). */
+  people: People;
+  /** UI hint only (the API decides): the reader's role may record decisions. */
+  canDecide: boolean;
 }) {
   const res = await api(
     KnowledgeAcceptedWork,
@@ -334,6 +345,15 @@ export async function AcceptedWorkSection({
       : c.at
         ? `invalidated ${when(c.at)}`
         : 'invalidated';
+  const shown: CorrectionRef =
+    c.kind === 'superseded'
+      ? {
+          kind: 'superseded',
+          successorId: c.successor.id,
+          currentId: c.current.id,
+          currentInvalidated: c.current.status === 'invalidated',
+        }
+      : { kind: 'invalidated' };
   const runHref = (runId: string, place: Place) =>
     `/t/${tenantId}/run/${runId}${place.pageAfter < 0 ? '' : `?after=${place.pageAfter}`}#event-${place.seq}`;
   return (
@@ -341,7 +361,8 @@ export async function AcceptedWorkSection({
       <p className="m-0 max-w-[80ch] px-4 pt-3 text-[13px] text-muted-foreground">
         Tasks accepted before this version was {corrected}, whose reviewed run received this
         version. Receiving it does not show that it influenced the work; open the receipt to judge
-        whether the change matters. The acceptances are unchanged.
+        whether the change matters. The acceptances are unchanged. Record what you found on each row
+        so teammates know it was looked at; a later correction asks again.
       </p>
       {c.kind === 'invalidated' && !c.at ? (
         <p className="m-0 px-4 py-3 text-muted-foreground">
@@ -358,7 +379,8 @@ export async function AcceptedWorkSection({
               <TableRow>
                 <TableHead className="pl-4">Accepted task</TableHead>
                 <TableHead className="max-sm:hidden">Reviewed run</TableHead>
-                <TableHead className="pr-4 max-sm:hidden">Received by the reviewed run</TableHead>
+                <TableHead className="max-sm:hidden">Received by the reviewed run</TableHead>
+                <TableHead className="pr-4">Review</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -389,11 +411,21 @@ export async function AcceptedWorkSection({
                       event {r.lastRetrieval.place.position}
                     </span>
                   </TableCell>
-                  <TableCell className="pr-4 align-top whitespace-normal max-sm:hidden">
+                  <TableCell className="align-top whitespace-normal max-sm:hidden">
                     {r.receipts === 1 ? 'Once' : `${r.receipts} times`}
                     <span className="block text-[13px] text-muted-foreground tabular-nums">
                       last {when(r.lastReceivedAt)}
                     </span>
+                  </TableCell>
+                  <TableCell className="pr-4 align-top break-words whitespace-normal">
+                    <Decision
+                      tenantId={tenantId}
+                      knowledgeId={knowledgeId}
+                      row={r}
+                      correction={shown}
+                      people={people}
+                      canDecide={canDecide}
+                    />
                   </TableCell>
                 </TableRow>
               ))}
@@ -406,5 +438,122 @@ export async function AcceptedWorkSection({
         </>
       )}
     </Section>
+  );
+}
+
+type CorrectionRef = z.infer<typeof KnowledgeAcceptedWorkCorrectionRef>;
+type AcceptedRow = z.infer<typeof KnowledgeAcceptedWork>['items'][number];
+
+/**
+ * ADR-0176: one row's review: the team's decision for the correction shown (who, when, why, or
+ * the follow-up task), or the two ways to record one. The follow-up form starts empty: nothing
+ * from the knowledge entry is copied into a task every teammate can read. Reasons and titles are
+ * untrusted text, rendered as text.
+ */
+function Decision({
+  tenantId,
+  knowledgeId,
+  row,
+  correction,
+  people,
+  canDecide,
+}: {
+  tenantId: string;
+  knowledgeId: string;
+  row: AcceptedRow;
+  correction: CorrectionRef;
+  people: People;
+  canDecide: boolean;
+}) {
+  const v = row.review;
+  if (v) {
+    const by = (
+      <span className="block text-[13px] text-muted-foreground">
+        by {personLabel(v.decidedBy, people)},{' '}
+        <span className="tabular-nums">{when(v.decidedAt)}</span>
+      </span>
+    );
+    return v.outcome === 'follow_up' ? (
+      <>
+        <span className="block font-medium">Follow-up task</span>
+        {v.followUp ? (
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <Link href={`/t/${tenantId}/task/${v.followUp.taskId}`}>{v.followUp.title}</Link>
+            <StatusBadge status={v.followUp.state} />
+          </span>
+        ) : (
+          <span className="block text-muted-foreground">The task is not available to you.</span>
+        )}
+        {by}
+      </>
+    ) : (
+      <>
+        <span className="block font-medium">Reviewed — no change needed</span>
+        <span className="block max-w-[48ch] whitespace-pre-wrap">{v.reason}</span>
+        {by}
+      </>
+    );
+  }
+  if (!canDecide) return <span className="text-muted-foreground">Not reviewed yet</span>;
+  const id = row.acceptance.transitionId;
+  const task = row.acceptance.taskTitle;
+  return (
+    <span className="flex flex-wrap gap-2">
+      <FormOverlay
+        trigger={
+          <>
+            Reviewed — no change needed<span className="sr-only">: “{task}”</span>
+          </>
+        }
+        size="sm"
+        variant="outline"
+        title={`No change needed for “${task}”`}
+        description="Say why this correction does not affect the accepted work. Teammates who can read this entry see your reason and name; the acceptance is unchanged."
+      >
+        <ActionForm
+          id={`no-change-${id}`}
+          action={reviewNoChangeAction.bind(null, tenantId, knowledgeId, id, correction)}
+          submit="Record review"
+          pending="Recording…"
+          fields={[
+            {
+              kind: 'textarea',
+              name: 'reason',
+              label: 'Why no change is needed',
+              required: true,
+              maxLength: 2000,
+            },
+          ]}
+        />
+      </FormOverlay>
+      <FormOverlay
+        trigger={
+          <>
+            Create follow-up task<span className="sr-only">: “{task}”</span>
+          </>
+        }
+        size="sm"
+        variant="outline"
+        title={`Follow up “${task}”`}
+        description="A new backlog task in the accepted task's project, linked to this review. Every teammate who can read the project sees the task, so write it without restricted details. The acceptance and its runs stay as they are."
+      >
+        <ActionForm
+          id={`follow-up-${id}`}
+          action={reviewFollowUpAction.bind(null, tenantId, knowledgeId, id, correction)}
+          submit="Create task"
+          pending="Creating…"
+          fields={[
+            { kind: 'text', name: 'title', label: 'Title', required: true, maxLength: 300 },
+            {
+              kind: 'textarea',
+              name: 'acceptanceCriteria',
+              label: 'Acceptance criteria',
+              help: 'One per line, up to 20.',
+              required: true,
+            },
+          ]}
+        />
+      </FormOverlay>
+    </span>
   );
 }

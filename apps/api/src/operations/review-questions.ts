@@ -36,6 +36,8 @@ export async function openReviewQuestions(
     ])
     .where('q.status', '=', 'open')
     .where('q.assignee_user_id', '=', userId)
+    // ADR-0178: a question its teammate returned is the reviewer's again (their review row).
+    .where('q.return_reason', 'is', null)
     .where('t.state', '=', 'in_review')
     .whereRef('t.reviewer_user_id', '=', 'q.reviewer_user_id')
     .where(sql<boolean>`q.review_transition_id = task_review_transition(q.tenant_id, q.task_id)`);
@@ -72,14 +74,15 @@ export interface ReviewFollowUps {
   needsAnotherTeammate: {
     questionId: string;
     assigneeUserId: string;
-    reason: NonNullable<ReturnType<typeof reviewQuestionStranded>>;
+    /** ADR-0178: `returned`: the teammate returned it as the wrong person to ask. */
+    reason: NonNullable<ReturnType<typeof reviewQuestionStranded>> | 'returned';
   }[];
 }
 
 /**
  * ADR-0172: for tasks `userId` reviews as their named reviewer, the questions of the review each
  * task is in now that need them: answers they have not marked seen, and open questions whose
- * teammate can no longer answer. Only questions `userId` asked, of the task's latest move into
+ * teammate can no longer answer or (ADR-0178) returned them. Only questions `userId` asked, of the task's latest move into
  * review, while the task is in review with them as its reviewer; the caller decides the
  * reviewer's current authority (`reviewBasis`). Answer and question text are not read.
  */
@@ -105,6 +108,7 @@ export async function reviewFollowUps(
       'q.assignee_user_id',
       'q.run_id',
       'q.answered_at',
+      sql<boolean>`q.return_reason IS NOT NULL`.as('returned'),
       'm.role',
       'm.state',
     ])
@@ -148,9 +152,10 @@ export async function reviewFollowUps(
         answeredAt: r.answered_at.toISOString(),
       });
     else if (r.status === 'open') {
-      const reason = reviewQuestionStranded(
-        r.role && r.state ? { role: r.role, state: r.state } : null,
-      );
+      // ADR-0178: returned by its teammate (the reason stays on the task page), or stranded.
+      const reason = r.returned
+        ? ('returned' as const)
+        : reviewQuestionStranded(r.role && r.state ? { role: r.role, state: r.state } : null);
       if (reason)
         of(r.task_id).needsAnotherTeammate.push({
           questionId: r.id,

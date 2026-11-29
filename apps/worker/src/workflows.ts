@@ -13,13 +13,20 @@ import {
   incompleteAnswer,
   MODEL_STEP_ATTEMPTS,
   MODEL_STEP_SEQS,
+  NO_READ_CYCLE,
   NO_READ_STREAK,
   NO_REFUSAL_STREAK,
+  nextReadCycle,
   nextReadStreak,
   nextRefusalStreak,
   READ_CORRECTION_AT,
+  READ_CYCLE_CORRECTION_AT,
+  READ_CYCLE_STOP_AT,
   READ_STOP_AT,
   readCorrection,
+  readCycleCorrection,
+  readCyclePath,
+  readCycleStopReason,
   readStopReason,
   REFUSAL_CORRECTION_AT,
   REFUSAL_STOP_AT,
@@ -27,6 +34,7 @@ import {
   refusalStopReason,
   tokensOverLimit,
   toolCallBudgetExhausted,
+  type ReadCycle,
   type ReadStreak,
   type RefusalStreak,
   type RunUsage,
@@ -199,6 +207,13 @@ const HOSTED_WINDOW_PATCH = 'hosted-bounded-model-window-v1';
  * expired) replay as recorded.
  */
 const REPEATED_READ_PATCH = 'repeated-workspace-read-v1';
+/**
+ * ADR-0177: complete read-only batches alternating between the same two unchanged pages
+ * (`A B A B`) earn one correction naming both, and completing the same cycle again ends the run
+ * (or the repair attempt, by the run's publication choice). Gated so that histories recorded
+ * before it (which went on alternating) replay as recorded.
+ */
+const READ_CYCLE_PATCH = 'workspace-read-cycle-v1';
 /** The largest window record a hosted step carries (measured with the input it goes in). */
 const WINDOW_RECORD_MAX = {
   messages: 999_999_999,
@@ -422,10 +437,12 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
   const hostedBounded = ctx.pool ? false : patched(HOSTED_WINDOW_PATCH);
   const refusalCutoff = patched(REPEATED_REFUSAL_PATCH);
   const readCutoff = patched(REPEATED_READ_PATCH);
+  const cycleCutoff = patched(READ_CYCLE_PATCH);
   /** Conversation positions the bounded window always keeps (repair requests). */
   const keep: number[] = [];
   let streak: RefusalStreak = NO_REFUSAL_STREAK;
   let reading: ReadStreak = NO_READ_STREAK;
+  let cycling: ReadCycle = NO_READ_CYCLE;
   const elapsed = () =>
     deadline === null
       ? Date.now() - startedAt
@@ -639,6 +656,7 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
             messages.push({ role: 'user', content: pr.repair.message });
             streak = NO_REFUSAL_STREAK;
             reading = NO_READ_STREAK;
+            cycling = NO_READ_CYCLE;
             continue;
           }
           if (pr && 'withheld' in pr) return await endWithheld(output, pr, {});
@@ -749,6 +767,24 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
         }
         if (reading.count === READ_CORRECTION_AT)
           messages.push({ role: 'user', content: readCorrection(reading) });
+      }
+      // ADR-0177: the same complete batches, judged on the alternation of the last few. A batch
+      // repeated in a row is the streak's case above, so the two never fire on the same batch.
+      if (cycleCutoff) {
+        cycling = nextReadCycle(cycling, reads);
+        if (cycling.window.length >= READ_CYCLE_STOP_AT) {
+          const reason = readCycleStopReason(cycling);
+          const repeatedRead = {
+            tool: 'workspace_read',
+            path: readCyclePath(cycling),
+            seqs: cycling.window.flatMap((b) => b.seqs),
+          };
+          if (repairOf !== null) return await endRepair(repairOf, reason, { repeatedRead });
+          await finish('failed', { reason: `${reason} Nothing was published.`, repeatedRead });
+          return 'failed';
+        }
+        if (cycling.window.length === READ_CYCLE_CORRECTION_AT)
+          messages.push({ role: 'user', content: readCycleCorrection(cycling) });
       }
     }
   } catch (e) {

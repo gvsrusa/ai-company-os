@@ -199,6 +199,8 @@ export async function launchPlanAction(
         ...(expiresAt ? { expiresAt } : {}),
         // ADR-0128: one repair of a failing final test, now or when the task's dependencies clear.
         ...(text(fd, `testRepair:${t.id}`) === 'true' ? { testRepair: true } : {}),
+        // ADR-0174: publish only if the final tests pass, now or when its dependencies clear.
+        ...(text(fd, `publishOnlyIfGreen:${t.id}`) === 'true' ? { publishOnlyIfGreen: true } : {}),
         // ADR-0133, ADR-0139: start from the tested revision previewed for this row's employee
         // and repository; only the check id is sent and the API resolves and re-checks it.
         ...(UUID.test(text(fd, `baseline:${t.id}`))
@@ -237,6 +239,10 @@ export async function launchPlanAction(
     n('already_launched') &&
       `${n('already_launched')} ${n('already_launched') === 1 ? 'was' : 'were'} already launched.`,
   ].filter(Boolean);
+  // ADR-0174: the publish gate recorded on the runs and authorizations this launch made.
+  const gated = r.data.items.filter((i) => i.publishOnlyIfGreen === true).length;
+  if (gated)
+    parts.push(`${gated} ${gated === 1 ? 'publishes' : 'publish'} only if the final tests pass.`);
   const refused = r.data.items.filter((i) => i.outcome === 'refused');
   if (refused.length)
     return {

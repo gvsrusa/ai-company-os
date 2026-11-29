@@ -5,6 +5,7 @@ import {
   CompanyPage,
   FileWriteSearchPage,
   ProjectPage,
+  ReviewQuestionSearchPage,
   SearchPage,
   type SearchKind,
   type SearchPlanDraft,
@@ -707,6 +708,76 @@ export async function findFileWrites(
         repository: i.repository,
       };
     }),
+    nextCursor: r.data.nextCursor,
+  };
+}
+
+type QuestionResult = ReviewQuestionSearchPage['items'][number];
+
+/** ADR-0178: how a found question stands, in the task page's own words, with its date. */
+function questionStatus(i: QuestionResult): string {
+  if (i.status === 'answered') return `Answered ${when(i.answeredAt ?? i.askedAt)}`;
+  if (i.status === 'open')
+    return `${i.returned ? 'Returned to reviewer' : 'Waiting for an answer'}, asked ${when(i.askedAt)}`;
+  const at = i.endedAt ? ` ${when(i.endedAt)}` : '';
+  if (i.status === 'withdrawn')
+    return i.replacedByQuestionId ? `Asked again of someone else${at}` : `Withdrawn${at}`;
+  return i.endReason === 'reviewer_changed'
+    ? `Review changed hands before an answer${at}`
+    : `Review ended before an answer${at}`;
+}
+
+const QUESTION_MATCH: Record<QuestionResult['matched'], string> = {
+  question: 'Question',
+  answer: 'Answer',
+  both: 'Question and answer',
+};
+
+/**
+ * ADR-0178: the palette's Review questions and answers mode: stored question and answer text (two
+ * or more characters, matched literally) under the task discussion's own read, optionally kept to
+ * one project and one status. Each row names the task, its company and project, how the question
+ * stands and when, and which review episode it belongs to (an earlier review says so; a question
+ * asked again, or asked in place of another, says so too), and opens that exact question on the
+ * task page: the History tab for an earlier review. Opening one marks nothing seen. Question and
+ * answer text are untrusted, shown as text only. `cursor` continues the same search.
+ */
+export async function findReviewQuestions(
+  tenantId: string,
+  input: { q: string; projectId?: string; status?: QuestionResult['status']; cursor?: string },
+): Promise<RunFinderPage> {
+  const text = input.q.trim();
+  if (text.length < 2 || text.length > 200) return { ok: true, items: [], nextCursor: null };
+  const params = new URLSearchParams({ q: text, limit: '25' });
+  if (input.projectId) params.set('projectId', input.projectId);
+  if (input.status) params.set('status', input.status);
+  if (input.cursor) params.set('cursor', input.cursor);
+  const r = await api(
+    ReviewQuestionSearchPage,
+    `/v1/tenants/${encodeURIComponent(tenantId)}/review-question-search?${params}`,
+  );
+  if (!r.ok) return { ok: false, message: r.problem.detail };
+  return {
+    ok: true,
+    items: r.data.items.map((i) => ({
+      kind: 'task',
+      id: i.questionId,
+      group: 'Review questions and answers',
+      label: i.taskTitle,
+      hint: [
+        `${i.companyName} · ${i.projectName}`,
+        questionStatus(i),
+        i.current
+          ? `Current review, since ${when(i.reviewStartedAt)}`
+          : `Earlier review, from ${when(i.reviewStartedAt)}`,
+        i.replacesQuestionId ? 'Asked in place of an earlier question' : null,
+        i.returned && i.status !== 'open' ? 'Returned to reviewer' : null,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      excerpt: `${QUESTION_MATCH[i.matched]}: ${i.excerpt}`,
+      href: `/t/${tenantId}/task/${i.taskId}${i.current ? '' : '?tab=history'}#review-question-${i.questionId}`,
+    })),
     nextCursor: r.data.nextCursor,
   };
 }

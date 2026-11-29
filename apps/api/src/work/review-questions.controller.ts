@@ -4,6 +4,7 @@ import {
   ReviewQuestionAnswer,
   ReviewQuestionCreate,
   ReviewQuestionRedirect,
+  ReviewQuestionReturn,
   ReviewQuestionWithdraw,
 } from '@aicos/contracts';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
@@ -72,6 +73,19 @@ export class ReviewQuestionsController {
       requireTenant(req).role,
       uuidParam('questionId', id),
       parse(ReviewQuestionRedirect, body),
+    );
+  }
+
+  /** ADR-0178: the teammate asked returns the question to its reviewer, with a short reason. */
+  @Post('review-questions/:questionId/return')
+  @HttpCode(200)
+  @RequireAction('task.write')
+  returnToReviewer(@Req() req: AppRequest, @Param('questionId') id: string, @Body() body: unknown) {
+    return this.questions.returnToReviewer(
+      this.ctx(req),
+      requireTenant(req).role,
+      uuidParam('questionId', id),
+      parse(ReviewQuestionReturn, body),
     );
   }
 

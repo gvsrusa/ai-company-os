@@ -11,7 +11,7 @@ import {
   receiptCursor,
 } from '@/components/knowledge-receipts';
 import { api } from '@/server/api';
-import { canCreateProjects, loadTenant, must } from '@/server/data';
+import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
 
 export const metadata: Metadata = { title: 'Knowledge entry' };
@@ -67,6 +67,8 @@ export default async function KnowledgeEntry({
   const closed = status === 'superseded' || status === 'invalidated';
   const list = `/t/${tenantId}/c/${companyId}/knowledge`;
   const write = canCreateProjects(tenant.role);
+  // ADR-0176: who recorded each accepted-work review, named from the member directory.
+  const people = closed ? await loadPeople(tenantId) : null;
   return (
     <>
       <nav aria-label="Breadcrumb" className="crumbs">
@@ -177,12 +179,14 @@ export default async function KnowledgeEntry({
           </dl>
         </Section>
         {/* ADR-0173: acceptances whose reviewed run received this version before its correction. */}
-        {closed && (
+        {people && (
           <AcceptedWorkSection
             tenantId={tenantId}
             knowledgeId={item.id}
             cursor={revisitCursor}
             base={`${list}/${item.id}`}
+            people={people}
+            canDecide={write}
           />
         )}
         {/* ADR-0160: the runs a knowledge search returned exactly this version to. */}

@@ -451,6 +451,10 @@ export interface TaskReviewQuestionsTable {
   created_at: CreatedAt;
   /** ADR-0172 (0155): the stranded question this one was asked again in place of. */
   replaces_question_id: ColumnType<string | null, string | null | undefined, never>;
+  /** ADR-0178 (0161): why its teammate returned it to the reviewer (once; never cleared). */
+  return_reason: ColumnType<string | null, never, string>;
+  /** ADR-0178 (0161): when it was returned (set by the database with the reason). */
+  returned_at: ColumnType<Date | null, never, never>;
 }
 
 /** ADR-0172 (0155): a reviewer marked an answer to their question seen (immutable, own rows). */
@@ -461,6 +465,26 @@ export interface TaskReviewAnswerReadsTable {
   question_id: string;
   user_id: string;
   seen_at: ColumnType<Date, never, never>;
+}
+
+/** ADR-0176 (0159): a team's decision on accepted work after a knowledge correction (immutable). */
+export interface KnowledgeAcceptanceReviewsTable {
+  tenant_id: string;
+  id: Generated<string>;
+  company_id: string;
+  knowledge_item_id: string;
+  transition_id: string;
+  task_id: string;
+  reviewed_run_id: string;
+  correction_kind: 'superseded' | 'invalidated';
+  successor_id: string | null;
+  head_id: string | null;
+  head_invalidated: Generated<boolean>;
+  outcome: 'no_change' | 'follow_up';
+  reason: string | null;
+  follow_up_task_id: string | null;
+  created_by: string;
+  created_at: CreatedAt;
 }
 
 /** Evidence a rework transition cites (0044): a snapshot of the immutable evidence row. */
@@ -558,7 +582,14 @@ export interface TaskRunIntentsTable {
   cancelled_by: string | null;
   failed_at: Date | null;
   failure_code:
-    'expired' | 'task_changed' | 'author_not_allowed' | 'not_ready' | 'source_unavailable' | null;
+    | 'expired'
+    | 'task_changed'
+    | 'author_not_allowed'
+    | 'not_ready'
+    | 'source_unavailable'
+    /** 0157 (ADR-0174): the run could no longer withhold a failing publication. */
+    | 'publish_gate_unavailable'
+    | null;
   failure_reason: string | null;
   /** 0115: one repair of a failing final test for the run it starts (ADR-0128). */
   test_repair: ColumnType<boolean, boolean | undefined, never>;
@@ -567,6 +598,8 @@ export interface TaskRunIntentsTable {
   start_from_terminal_seq: ColumnType<number | null, number | null | undefined, never>;
   start_from_manifest_digest: ColumnType<string | null, string | null | undefined, never>;
   start_from_base_sha: ColumnType<string | null, string | null | undefined, never>;
+  /** 0157 (ADR-0174): publish only if the final tests pass, for the run it starts (ADR-0169). */
+  publish_only_if_green: ColumnType<boolean, boolean | undefined, never>;
 }
 
 export interface RunUsage {
@@ -1813,6 +1846,7 @@ export interface DB {
   /** ADR-0163, migration 0146: a reviewer's question to a teammate about one cited record. */
   task_review_questions: TaskReviewQuestionsTable;
   task_review_answer_reads: TaskReviewAnswerReadsTable;
+  knowledge_acceptance_reviews: KnowledgeAcceptanceReviewsTable;
   task_acceptance_receipts: TaskAcceptanceReceiptsTable;
   task_acceptance_criterion_assessments: TaskAcceptanceCriterionAssessmentsTable;
   task_acceptance_criterion_evidence: TaskAcceptanceCriterionEvidenceTable;

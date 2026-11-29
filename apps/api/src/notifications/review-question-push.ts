@@ -68,3 +68,26 @@ export async function reviewAnswerAlert(
     };
   });
 }
+
+/**
+ * ADR-0178: whether the reviewer already marked this answer seen: their own committed mark for
+ * this exact tenant, question and reader (read as them; RLS keeps it to their own marks). Only the
+ * sender asks, right before a request: a mark suppresses every later attempt on any of their
+ * devices. `reviewAnswerAlert` does not, so an alert already shown still opens its discussion.
+ */
+export async function reviewAnswerSeen(
+  db: Kysely<Schema>,
+  scope: TenantScope,
+  questionId: string,
+): Promise<boolean> {
+  return withTenantTx(db, scope, async (trx) => {
+    const r = await trx
+      .selectFrom('task_review_answer_reads')
+      .select('question_id')
+      .where('tenant_id', '=', scope.tenantId)
+      .where('question_id', '=', questionId)
+      .where('user_id', '=', scope.userId)
+      .executeTakeFirst();
+    return r !== undefined;
+  });
+}

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { RUN_OUTCOMES, RUN_STATES } from '@aicos/domain';
 import { pageOf, Timestamp, Uuid, Version } from './common.js';
 import { CriterionAssessment, RunUsage, TaskState } from './runtime.js';
+import { FILE_START_REFUSALS, FileStartLastTest, RunStartFromFiles } from './file-start.js';
 
 /** Company objectives (PRD ORG-003): versioned goals that projects serve. */
 export const ObjectiveStatus = z.enum(['proposed', 'active', 'achieved', 'abandoned']);
@@ -843,6 +844,12 @@ export const CodingSetupSubject = z
      * back, so a repository changed on the task since is refused rather than run unseen.
      */
     repositoryId: Uuid.optional(),
+    /**
+     * ADR-0175: for a task to start: continue from this unpublished attempt's files, exactly as the
+     * checklist read them. The preview opens on that attempt (never a newer one) and the start
+     * re-checks its terminal event and manifest.
+     */
+    startFrom: RunStartFromFiles.optional(),
   })
   .strict();
 /** A record a step's evidence refers to, by name ("Run of Cody", "Pull request #12"). */
@@ -880,9 +887,39 @@ export const CodingSetupRecovery = z
         expiresAt: Timestamp,
         /** It still matches the task: it starts the run itself when the dependencies clear. */
         current: z.boolean(),
+        /** ADR-0175: the attempt whose files it starts from (ADR-0170), or null: a clean run. */
+        startsFrom: RunStartFromFiles.nullable().optional(),
       })
       .strict()
       .nullable(),
+    /**
+     * ADR-0175: whether a fresh run can continue from the failed run's final files, from the
+     * file-source resolver (ADR-0161). Null when the attempt left nothing to continue from (it
+     * wrote no file, never prepared a working copy, opened a pull request, or continued one).
+     */
+    continueFrom: z
+      .object({
+        runId: Uuid,
+        eligible: z.boolean(),
+        /** Why its files cannot be used (an unresolved publication, a damaged artifact, …). */
+        refusal: z
+          .object({ code: z.enum(FILE_START_REFUSALS), message: z.string() })
+          .strict()
+          .nullable(),
+        /** What a start pins when eligible: its terminal event and manifest digest. */
+        pin: RunStartFromFiles.nullable(),
+        /** The attempt recorded that its publication was withheld (ADR-0169). */
+        withheld: z.boolean(),
+        /** Final changed paths, of which deletions. */
+        files: z.number().int().nonnegative(),
+        deletions: z.number().int().nonnegative(),
+        totalBytes: z.number().int().nonnegative(),
+        /** The attempt's final test result before it ended. */
+        lastTest: FileStartLastTest.nullable(),
+      })
+      .strict()
+      .nullable()
+      .optional(),
   })
   .strict()
   .meta({ id: 'CodingSetupRecovery' });

@@ -26,6 +26,29 @@ export const KnowledgeAcceptedWorkQuery = z
   })
   .strict();
 
+/**
+ * ADR-0176: a teammate's decision on one accepted-work row, for the correction shown: reviewed with
+ * no change needed (and why), or a follow-up task created with it. Immutable; a later correction
+ * of the lineage is a fresh review, so only the decision for the current correction is shown.
+ */
+export const KnowledgeAcceptedWorkReview = z
+  .object({
+    id: Uuid,
+    transitionId: Uuid,
+    outcome: z.enum(['no_change', 'follow_up']),
+    /** Why no change is needed (untrusted text); null for a follow-up. */
+    reason: z.string().nullable(),
+    /** The follow-up task (its current title and state); null for "no change". */
+    followUp: z
+      .object({ taskId: Uuid, title: z.string(), state: z.enum(TASK_STATES) })
+      .strict()
+      .nullable(),
+    decidedBy: Uuid,
+    decidedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'KnowledgeAcceptedWorkReview' });
+
 export const KnowledgeAcceptedWorkItem = z
   .object({
     relationship: z.literal('received_by_reviewed_run'),
@@ -48,6 +71,8 @@ export const KnowledgeAcceptedWorkItem = z
     lastReceivedAt: Timestamp,
     /** The latest call that returned it, and its place in the run inspector. */
     lastRetrieval: z.object({ eventSeq: z.number().int().min(0), place: RunEventPlace }).strict(),
+    /** ADR-0176: the team's decision for the correction shown; null while nobody has decided. */
+    review: KnowledgeAcceptedWorkReview.nullable(),
   })
   .strict()
   .meta({ id: 'KnowledgeAcceptedWorkItem' });
@@ -67,3 +92,57 @@ export const KnowledgeAcceptedWork = z
   })
   .strict()
   .meta({ id: 'KnowledgeAcceptedWork' });
+
+/**
+ * ADR-0176: the correction a decision is made against, exactly as the row showed it. The API
+ * rechecks it (and the receipt relationship, and the visibility of the whole lineage) when the
+ * decision is submitted; any difference is `knowledge_correction_changed` (409).
+ */
+export const KnowledgeAcceptedWorkCorrectionRef = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('superseded'),
+      /** The version that directly replaced the received one. */
+      successorId: Uuid,
+      /** The lineage's latest version shown. */
+      currentId: Uuid,
+      /** Whether that latest version was shown invalidated. */
+      currentInvalidated: z.boolean(),
+    })
+    .strict(),
+  z.object({ kind: z.literal('invalidated') }).strict(),
+]);
+
+/**
+ * `POST /v1/knowledge/{knowledgeId}/accepted-work/reviews`: one decision on one row. A follow-up
+ * is a new backlog task in the accepted task's project with only the title and criteria the
+ * person wrote (no knowledge text is copied), created with its provenance in one transaction.
+ */
+export const KnowledgeAcceptedWorkReviewCreate = z.discriminatedUnion('outcome', [
+  z
+    .object({
+      outcome: z.literal('no_change'),
+      transitionId: Uuid,
+      correction: KnowledgeAcceptedWorkCorrectionRef,
+      reason: z.string().trim().min(1).max(2000),
+    })
+    .strict(),
+  z
+    .object({
+      outcome: z.literal('follow_up'),
+      transitionId: Uuid,
+      correction: KnowledgeAcceptedWorkCorrectionRef,
+      title: z.string().trim().min(1).max(300),
+      acceptanceCriteria: z.array(z.string().trim().min(1).max(500)).min(1).max(20),
+    })
+    .strict(),
+]);
+
+/**
+ * The decision now on the row. `created` is false when another teammate decided first (the
+ * second of two concurrent decisions): the body is then the winning decision, unchanged.
+ */
+export const KnowledgeAcceptedWorkReviewResult = z
+  .object({ created: z.boolean(), review: KnowledgeAcceptedWorkReview })
+  .strict()
+  .meta({ id: 'KnowledgeAcceptedWorkReviewResult' });

@@ -481,6 +481,211 @@ describe('repeated successful workspace reads (ADR-0169)', () => {
   );
 });
 
+/** ADR-0177: the correction for two pages read in turn. */
+const cycleCorrected = (messages: ChatMessage[]) => {
+  const last = messages.at(-1);
+  return (
+    last?.role === 'user' &&
+    last.content.startsWith('[Platform note] Your last 4 turns alternated between the same two')
+  );
+};
+/** Reads the first page, then (from `from`) the first and second pages in turn. */
+const alternate = (from: number) => {
+  let second: string | undefined;
+  return (i: number, messages: ChatMessage[]) => {
+    if (i === from + 1) second = String(lastData(messages)?.nextCursor);
+    return { toolCalls: [(i - from) % 2 === 0 ? read() : read(second)] };
+  };
+};
+
+describe('two unchanged pages read in turn (ADR-0177)', () => {
+  for (const mode of ['hosted', 'pooled'] as const)
+    it(`${mode}: A B A B is corrected once naming both pages, A B again ends the run`, async () => {
+      const { id, s } = await repository(`rc-stop-${mode}`);
+      const seen: ChatMessage[][] = [];
+      const ab = alternate(0);
+      script = (i, messages) => {
+        seen.push(messages);
+        return ab(i, messages);
+      };
+      const r = await run(await codingTask(id, `Cycle ${mode}`), ids[mode]!);
+      expect(r.state).toBe('failed');
+      // Six answered model calls, the one correction before the fifth, none after the cutoff.
+      expect(calls).toBe(6);
+      expect(seen.map(cycleCorrected)).toEqual([false, false, false, false, true, false]);
+      expect(seen.map(corrected)).toEqual([false, false, false, false, false, false]);
+      const note = seen[4]!.at(-1)!.content;
+      expect(note).toContain(
+        'pages, src/big.txt bytes 0-64 and src/big.txt bytes 64-128, and got the same content',
+      );
+      const second = lastData(seen[4]!.slice(0, -1))!;
+      expect(second).toMatchObject({ path: 'src/big.txt', start: 64, end: 128 });
+      expect(note).toContain(
+        `After src/big.txt bytes 64-128, the next page continues with cursor ${String(second.nextCursor)}`,
+      );
+      expect(note).toMatch(/After src\/big\.txt bytes 0-64, the next page continues with cursor /);
+      const ev = await eventsOf(r.id);
+      const reads = ev.filter(
+        (e) => e.type === 'TOOL_SUCCEEDED' && e.payload.tool === 'workspace_read',
+      );
+      expect(reads).toHaveLength(6);
+      expect(r.failureReason).toBe(
+        `repeated_workspace_read: the agent kept alternating between the same workspace_read of src/big.txt bytes 0-64 and src/big.txt bytes 64-128 after one correction while the files stayed unchanged; read at events ${reads.map((e) => `#${e.seq}`).join(', ')}. Nothing was published.`,
+      );
+      const end = ev.at(-1)!;
+      expect(end.type).toBe('RUN_FAILED');
+      expect(end.payload.repeatedRead).toEqual({
+        tool: 'workspace_read',
+        path: 'src/big.txt',
+        seqs: reads.map((e) => e.seq),
+      });
+      expect(JSON.stringify(end.payload)).not.toContain('line 00');
+      expect(ev.filter((e) => e.type === 'MODEL_REQUESTED')).toHaveLength(6);
+      expect(r.usage).toMatchObject({ steps: 6, toolCalls: 6 });
+      expect(s.pulls).toHaveLength(0);
+      const evidence = RunEvidence.parse(
+        (await alice.get(`/v1/agent-runs/${r.id}/evidence`, h).expect(200)).body,
+      );
+      expect(evidence.repeatedRead).toEqual({
+        path: 'src/big.txt',
+        cited: reads.map((e) => ({ seq: e.seq, place: expect.objectContaining({ seq: e.seq }) })),
+      });
+      await bob.get(`/v1/agent-runs/${r.id}/evidence`, bh).expect(404);
+    }, 300_000);
+
+  for (const mode of ['hosted', 'pooled'] as const)
+    it.skipIf(!dockerUp)(
+      `${mode}: a test between reads, a reread after an edit, a changed second page and pagination go on`,
+      async () => {
+        const { id, s } = await repository(`rc-go-${mode}`);
+        const corrections: number[] = [];
+        const ab = alternate(0);
+        let second: string | undefined;
+        script = (i, messages) => {
+          if (cycleCorrected(messages) || corrected(messages)) corrections.push(i);
+          const last = lastData(messages);
+          switch (i) {
+            case 0:
+            case 1:
+            case 2:
+            case 3: // A B A B: one correction
+            case 5:
+            case 6:
+            case 7: // A B A after a test run: the cycle starts over
+              return ab(i < 4 ? i : i - 5, messages);
+            case 4: // a test run between reads clears it
+              return { toolCalls: [call('run_tests', {})] };
+            case 8: // an edit of the read file: both pages change
+              return {
+                toolCalls: [
+                  call('workspace_write', {
+                    path: 'src/big.txt',
+                    content: `changed\n${BIG}`,
+                    revision: fileRevision(BIG),
+                  }),
+                ],
+              };
+            case 9:
+            case 11: // the useful reread of the changed first page
+              return { toolCalls: [read()] };
+            case 10:
+              return { toolCalls: [read(String(last?.nextCursor))] };
+            case 12: // the second page's own continuation: a changed second page
+              second = String(last?.nextCursor);
+              return { toolCalls: [read(String(lastData(messages.slice(0, -2))?.nextCursor))] };
+            case 13:
+              return { toolCalls: [read()] };
+            case 14:
+            case 15:
+            case 16: // pagination through the rest of the file
+              return { toolCalls: [read(i === 14 ? second : String(last?.nextCursor))] };
+            default:
+              return { content: 'Done.' };
+          }
+        };
+        const r = await run(await codingTask(id, `Cycle go ${mode}`), ids[mode]!);
+        expect(r.state, r.failureReason ?? '').toBe('succeeded');
+        expect(corrections).toEqual([4]);
+        expect(calls).toBe(18);
+        const ev = await eventsOf(r.id);
+        const reads = ev.filter(
+          (e) => e.type === 'TOOL_SUCCEEDED' && e.payload.tool === 'workspace_read',
+        );
+        expect(reads.map((e) => [e.payload.start, e.payload.end])).toEqual([
+          [0, 64],
+          [64, 128],
+          [0, 64],
+          [64, 128],
+          [0, 64],
+          [64, 128],
+          [0, 64],
+          [0, 64],
+          [64, 128],
+          [0, 64],
+          [128, 192],
+          [0, 64],
+          [64, 128],
+          [128, 192],
+          [192, 248],
+        ]);
+        expect(reads.at(-1)!.payload).toMatchObject({ complete: true });
+        expect(
+          ev.filter((e) => e.type === 'TOOL_SUCCEEDED' && e.payload.tool === 'run_tests'),
+        ).toHaveLength(1);
+        expect(s.pulls).toHaveLength(1);
+      },
+      420_000,
+    );
+
+  it.skipIf(!dockerUp)(
+    'hosted, during a gated repair: the completed cycle ends the attempt and the choice withholds it',
+    async () => {
+      const { id, s } = await repository('rc-repair-gated');
+      const ab = alternate(2);
+      script = (i, messages) =>
+        i === 0
+          ? {
+              toolCalls: [
+                call('workspace_write', {
+                  path: 'src/add.mjs',
+                  content: BROKEN,
+                  revision: fileRevision(FILES['src/add.mjs']),
+                }),
+              ],
+            }
+          : i === 1
+            ? { content: 'Done.' }
+            : ab(i, messages);
+      const r = await run(await codingTask(id, 'Repair cycle gated'), ids.hosted!, {
+        testRepair: true,
+        publishOnlyIfGreen: true,
+      });
+      expect(r.state).toBe('failed');
+      expect(r.failureReason).toMatch(/^publication_withheld: /);
+      expect(r.output).toContain(
+        'The repair attempt stopped before the agent finished it (repeated_workspace_read: the agent kept alternating between the same workspace_read of src/big.txt bytes 0-64 and src/big.txt bytes 64-128',
+      );
+      expect(calls).toBe(8);
+      const ev = await eventsOf(r.id);
+      expect(ev.filter((e) => e.type === 'TEST_REPAIR_REQUESTED')).toHaveLength(1);
+      expect(ev.filter((e) => e.type === 'PUBLICATION_WITHHELD')).toHaveLength(1);
+      const reads = ev.filter(
+        (e) => e.type === 'TOOL_SUCCEEDED' && e.payload.tool === 'workspace_read',
+      );
+      const end = ev.at(-1)!;
+      expect(end.type).toBe('RUN_FAILED');
+      expect(end.payload.repeatedRead).toEqual({
+        tool: 'workspace_read',
+        path: 'src/big.txt',
+        seqs: reads.map((e) => e.seq),
+      });
+      expect(s.pulls).toHaveLength(0);
+      expect(s.commits).toHaveLength(0);
+    },
+    300_000,
+  );
+});
+
 describe('workflow replay (ADR-0169)', () => {
   for (const name of [
     'agent-run-pre-test-repair',
@@ -489,6 +694,9 @@ describe('workflow replay (ADR-0169)', () => {
     'agent-run-hosted-pre-window',
     'agent-run-pre-token-limit',
     'agent-run-pre-content-filter',
+    // ADR-0177: A B A B A B then a final answer, recorded before the cycle cutoff.
+    'agent-run-pre-read-cycle',
+    'agent-run-pool-pre-read-cycle',
   ])
     it(`${name}: a run recorded before the change replays unchanged`, async () => {
       const file = fileURLToPath(new URL(`../fixtures/histories/${name}.json`, import.meta.url));

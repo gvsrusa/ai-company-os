@@ -132,6 +132,9 @@ import * as m0152 from './0152_publish_only_if_green.js';
 import * as m0153 from './0153_intent_file_source_and_publication_evidence.js';
 import * as m0155 from './0155_review_answer_reads_and_question_redirects.js';
 import * as m0156 from './0156_run_path_operation_search_index.js';
+import * as m0157 from './0157_intent_publish_gate.js';
+import * as m0159 from './0159_knowledge_acceptance_reviews.js';
+import * as m0161 from './0161_review_question_returns.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -268,4 +271,7 @@ export const migrations: Record<string, Migration> = {
   '0153_intent_file_source_and_publication_evidence': m0153,
   '0155_review_answer_reads_and_question_redirects': m0155,
   '0156_run_path_operation_search_index': m0156,
+  '0157_intent_publish_gate': m0157,
+  '0159_knowledge_acceptance_reviews': m0159,
+  '0161_review_question_returns': m0161,
 };

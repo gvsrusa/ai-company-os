@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import type { CodingSetupStep } from '@aicos/contracts';
-import { setupLink } from './setup-actions';
+import { continueSummary, setupLink } from './setup-actions';
 
 type Step = z.infer<typeof CodingSetupStep>;
 type Action = NonNullable<Step['nextAction']>;
@@ -194,5 +194,97 @@ describe('Home setup link (ADR-0144)', () => {
         }),
       ),
     ).toMatchObject({ kind: 'other', href: CHECKLIST, evidence: null });
+  });
+});
+
+describe('continue from a failed attempt (ADR-0175)', () => {
+  const pin = { runId: RUN, terminalSeq: 17, manifestDigest: `sha256:${'b'.repeat(64)}` };
+  const continueFrom = {
+    runId: RUN,
+    eligible: true,
+    refusal: null,
+    pin,
+    withheld: true,
+    files: 2,
+    deletions: 1,
+    totalBytes: 30,
+    lastTest: {
+      seq: 15,
+      source: 'pre_publish' as const,
+      outcome: 'failed',
+      exitCode: 1,
+      afterLastWrite: true,
+      recordedAt: '2026-11-29T10:00:00.000Z',
+    },
+  };
+  const recovery = {
+    kind: 'start_run' as const,
+    taskId: TASK,
+    taskTitle: 'Fix checkout',
+    taskState: 'ready' as const,
+    taskVersion: 4,
+    failedRunId: RUN,
+    permitted: true,
+    waitsFor: null,
+    authorization: null,
+    continueFrom,
+  };
+
+  it('a ready task opens the preview on the chosen attempt, pinned', () => {
+    const s = step(
+      act('start_run', {
+        type: 'task',
+        id: TASK,
+        agentId: AGENT,
+        repositoryId: REPO,
+        startFrom: pin,
+      }),
+      { key: 'inspect_result', recovery },
+    );
+    const link = setupLink(BASE, CO, PROJECT, s);
+    expect(link.kind).toBe('act');
+    const url = new URL(link.href, 'https://x.test');
+    expect(url.pathname).toBe(`${BASE}/task/${TASK}`);
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      agent: AGENT,
+      repo: REPO,
+      from: RUN,
+      seq: '17',
+      digest: pin.manifestDigest,
+    });
+    expect(url.hash).toBe('#start-from-files');
+  });
+
+  it('a failed task continues through the checklist’s own move to Ready', () => {
+    const s = step(
+      act('retry_task', {
+        type: 'task',
+        id: TASK,
+        agentId: AGENT,
+        repositoryId: REPO,
+        startFrom: pin,
+      }),
+      {
+        key: 'inspect_result',
+        recovery: { ...recovery, kind: 'move_to_ready', taskState: 'failed' },
+      },
+    );
+    expect(setupLink(BASE, CO, PROJECT, s)).toEqual({ kind: 'checklist', href: CHECKLIST });
+  });
+
+  it('says the final test and what can be kept, or why the files cannot be used', () => {
+    expect(continueSummary(continueFrom)).toBe(
+      'Publication withheld · Final test: failed, exit 1 · 2 files (1 deleted) to keep',
+    );
+    expect(
+      continueSummary({
+        ...continueFrom,
+        eligible: false,
+        pin: null,
+        withheld: false,
+        lastTest: null,
+        refusal: { code: 'digest_mismatch', message: 'The stored content does not match.' },
+      }),
+    ).toBe('No test recorded · Files cannot be used: The stored content does not match.');
   });
 });

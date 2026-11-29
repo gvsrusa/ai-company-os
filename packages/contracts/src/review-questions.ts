@@ -67,6 +67,22 @@ export const ReviewQuestionRedirect = z
   .strict()
   .meta({ id: 'ReviewQuestionRedirect' });
 
+/**
+ * ADR-0178: "Return to reviewer". The teammate asked an open question of the review the task is
+ * in now says they are the wrong person to answer it, with a short reason, once. The question
+ * stays open but can no longer be answered; its reviewer may ask the same question about the same
+ * record of someone else (`ReviewQuestionRedirect`). The reason stays in the task discussion.
+ */
+export const ReviewQuestionReturn = z
+  .object({
+    /** The review the form was opened in; a later review refuses it (`review_changed`). */
+    reviewTransitionId: Uuid,
+    /** Why someone else should answer; plain text, shown only on the authenticated task page. */
+    reason: PlainText(500),
+  })
+  .strict()
+  .meta({ id: 'ReviewQuestionReturn' });
+
 /** ADR-0172: the reviewer marks an answer to their question seen, for themselves only. */
 export const ReviewAnswerSeen = z.object({}).strict().meta({ id: 'ReviewAnswerSeen' });
 export const ReviewAnswerRead = z
@@ -111,6 +127,11 @@ export const ReviewQuestion = z
     replacesQuestionId: Uuid.nullable(),
     /** ADR-0172: the question that asked this one again of another teammate, if any. */
     replacedByQuestionId: Uuid.nullable(),
+    /**
+     * ADR-0178: its teammate returned it to the reviewer: why (plain text, discussion only) and
+     * when. Null when it was not returned. A returned question is not answered.
+     */
+    returned: z.object({ reason: z.string(), returnedAt: Timestamp }).strict().nullable(),
   })
   .strict()
   .meta({ id: 'ReviewQuestion' });
@@ -126,3 +147,62 @@ export const ReviewQuestionList = z
   })
   .strict()
   .meta({ id: 'ReviewQuestionList' });
+
+/**
+ * ADR-0178: the palette's "Review questions and answers" finder. Stored question and answer text
+ * that contains `q` literally (LIKE metacharacters are plain characters), under the task
+ * discussion's own read rule, optionally kept to one project (404 when not visible) and one
+ * status. Filters apply before ordering and the keyset; one result per question even when both
+ * sides match; newest question first, then id. The cursor is bound to the reader, text and filters.
+ */
+export const REVIEW_QUESTION_SEARCH_LIMIT_MAX = 25;
+export const ReviewQuestionSearchQuery = z
+  .object({
+    q: z.string().trim().min(2).max(200),
+    projectId: Uuid.optional(),
+    status: ReviewQuestionStatus.optional(),
+    cursor: z.string().min(1).max(512).optional(),
+    limit: z.coerce.number().int().min(1).max(REVIEW_QUESTION_SEARCH_LIMIT_MAX).default(20),
+  })
+  .strict()
+  .meta({ id: 'ReviewQuestionSearchQuery' });
+export type ReviewQuestionSearchQuery = z.infer<typeof ReviewQuestionSearchQuery>;
+
+export const ReviewQuestionSearchResult = z
+  .object({
+    questionId: Uuid,
+    taskId: Uuid,
+    taskTitle: z.string(),
+    projectId: Uuid,
+    projectName: z.string(),
+    companyId: Uuid,
+    companyName: z.string(),
+    /** Where `q` was found: the question, the answer, or both (still one result). */
+    matched: z.enum(['question', 'answer', 'both']),
+    /** A plain-text excerpt around the match (the answer's when only the answer matched). */
+    excerpt: z.string(),
+    status: ReviewQuestionStatus,
+    endReason: z.enum(['withdrawn', 'review_ended', 'reviewer_changed']).nullable(),
+    askedAt: Timestamp,
+    answeredAt: Timestamp.nullable(),
+    endedAt: Timestamp.nullable(),
+    /** The review episode it was asked in: that move into review, and when it happened. */
+    reviewTransitionId: Uuid,
+    reviewStartedAt: Timestamp,
+    /** Whether that review is the one the task is in now (false: a historical question). */
+    current: z.boolean(),
+    /** ADR-0172: the question it asked again, and the one that asked it again, if any. */
+    replacesQuestionId: Uuid.nullable(),
+    replacedByQuestionId: Uuid.nullable(),
+    /** ADR-0178: its teammate returned it to the reviewer (the reason stays on the task page). */
+    returned: z.boolean(),
+  })
+  .strict()
+  .meta({ id: 'ReviewQuestionSearchResult' });
+export type ReviewQuestionSearchResult = z.infer<typeof ReviewQuestionSearchResult>;
+
+export const ReviewQuestionSearchPage = z
+  .object({ items: z.array(ReviewQuestionSearchResult), nextCursor: z.string().nullable() })
+  .strict()
+  .meta({ id: 'ReviewQuestionSearchPage' });
+export type ReviewQuestionSearchPage = z.infer<typeof ReviewQuestionSearchPage>;

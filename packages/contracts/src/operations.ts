@@ -328,6 +328,14 @@ export const WorkQueueKind = z.enum([
    * `review_question`: the question and its answer form on the task page.
    */
   'review_question',
+  /**
+   * ADR-0174: a run authorized in advance whose authorization expired while the work it waits for
+   * is still open: an active intent with no bound run, past its expiry, on an open task with an
+   * open dependency. Derived on every read (nothing is recorded); same routing as
+   * `failed_handoff`. Renewing (with the intent id), cancelling, the blocker clearing or the task
+   * closing removes it. Link anchor `handoff`: the task's authorization form.
+   */
+  'authorization_expired',
 ]);
 /** Who may act on an item: the caller in person, or anyone holding at least this role. */
 export const WorkQueueActor = z.discriminatedUnion('type', [
@@ -604,10 +612,34 @@ export const WorkQueueItem = z
             .object({
               questionId: Uuid,
               assigneeUserId: Uuid,
-              reason: z.enum(['not_a_member', 'suspended', 'invited', 'role_cannot_answer']),
+              /** ADR-0178: `returned`: the teammate returned it as the wrong person to ask. */
+              reason: z.enum([
+                'not_a_member',
+                'suspended',
+                'invited',
+                'role_cannot_answer',
+                'returned',
+              ]),
             })
             .strict(),
         ),
+      })
+      .strict()
+      .optional(),
+    /**
+     * ADR-0174: an `authorization_expired` item's authorization: the intent (renewal names it as
+     * `replacesIntentId`), its employee, when it expired, who authorized it, and the open work it
+     * still waits for (the oldest open dependency, and how many there are).
+     */
+    authorization: z
+      .object({
+        intentId: Uuid,
+        agentId: Uuid,
+        agentName: z.string(),
+        expiredAt: Timestamp,
+        authorizedBy: Uuid,
+        blocker: z.object({ taskId: Uuid, title: z.string(), state: z.string() }).strict(),
+        openBlockers: z.number().int().min(1),
       })
       .strict()
       .optional(),

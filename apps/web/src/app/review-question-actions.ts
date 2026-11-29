@@ -103,6 +103,30 @@ export async function redirectReviewQuestionAction(
   return { done: 'Question asked again. The earlier one stays in the history.' };
 }
 
+/**
+ * ADR-0178: the teammate asked returns the question to its reviewer with a short reason; the
+ * reviewer may then ask someone else. Bound to the review the form was rendered in.
+ */
+export async function returnReviewQuestionAction(
+  tenantId: string,
+  taskId: string,
+  questionId: string,
+  reviewTransitionId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const reason = text(fd, 'reason');
+  const r = await api(
+    ReviewQuestion,
+    `/v1/review-questions/${encodeURIComponent(questionId)}/return`,
+    { method: 'POST', body: { reviewTransitionId, reason }, tenantId, canWriteCookies: true },
+  );
+  if (!r.ok) return fromProblem(r.problem, { reason });
+  revalidatePath(`/t/${tenantId}/task/${taskId}`);
+  revalidatePath(`/t/${tenantId}`);
+  return { done: 'Returned to the reviewer. It has left your work.' };
+}
+
 /** ADR-0172: the reviewer marks an answer to their question seen, for themselves only. */
 export async function markReviewAnswerSeenAction(
   tenantId: string,

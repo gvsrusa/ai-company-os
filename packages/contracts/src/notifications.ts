@@ -178,6 +178,8 @@ export const PushDeliveryState = z.enum([
   'skipped_already_alerted',
   /** Not sent: this browser had that kind of notification turned off. */
   'skipped_kind_off',
+  /** ADR-0178: not sent: the reviewer had already marked that answer seen. */
+  'skipped_already_seen',
   /** Not sent: it waited more than an hour for a sender and was no longer news. */
   'skipped_expired',
   /** Not sent: the subscriber was not an active member at sending time. */
@@ -203,6 +205,8 @@ export const PUSH_DELIVERY_EXPLANATION: Record<z.infer<typeof PushDeliveryState>
     'Skipped because the work moved: by sending time it was handled, reassigned or superseded.',
   skipped_already_alerted: 'Skipped because this browser was already alerted about the same work.',
   skipped_kind_off: 'Skipped because this kind of notification was turned off for this browser.',
+  skipped_already_seen:
+    'Skipped because you had already marked that answer seen, on this or another device.',
   skipped_expired: 'Skipped because it waited more than an hour to be sent and was no longer news.',
   skipped_not_member: 'Skipped because you were not an active member of this organization then.',
   skipped_not_configured: 'Skipped because browser notifications were not set up on the server.',

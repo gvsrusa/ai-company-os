@@ -8,7 +8,12 @@ import { RunnableBlockers, RunnableBlockersQuery } from './runnable-blockers.js'
 import { RunFileStart } from './file-start.js';
 import { FileStartAttempts, FileStartAttemptsQuery } from './file-start-attempts.js';
 import { RunKnowledgeChanges } from './knowledge-changes.js';
-import { KnowledgeAcceptedWork, KnowledgeAcceptedWorkQuery } from './knowledge-accepted-work.js';
+import {
+  KnowledgeAcceptedWork,
+  KnowledgeAcceptedWorkQuery,
+  KnowledgeAcceptedWorkReviewCreate,
+  KnowledgeAcceptedWorkReviewResult,
+} from './knowledge-accepted-work.js';
 import {
   PublicationEvidenceAttach,
   RunPublicationCheck,
@@ -43,6 +48,9 @@ import {
   ReviewQuestionList,
   ReviewQuestionWithdraw,
   ReviewQuestionRedirect,
+  ReviewQuestionReturn,
+  ReviewQuestionSearchPage,
+  ReviewQuestionSearchQuery,
   ReviewAnswerSeen,
   ReviewAnswerRead,
 } from './review-questions.js';
@@ -712,6 +720,9 @@ export const API_ROUTES = [
   ['post', '/v1/review-questions/:questionId/withdrawal'],
   ['post', '/v1/review-questions/:questionId/redirection'],
   ['post', '/v1/review-questions/:questionId/answer-seen'],
+  // ADR-0178: the teammate returns a question to its reviewer; review question search.
+  ['post', '/v1/review-questions/:questionId/return'],
+  ['get', '/v1/tenants/:tenantId/review-question-search'],
   ['get', '/v1/companies/:companyId/blocker-impact'],
   ['get', '/v1/companies/:companyId/runnable-blockers'],
   ['get', '/v1/projects/:projectId/timeline'],
@@ -740,6 +751,7 @@ export const API_ROUTES = [
   ['post', '/v1/knowledge/:knowledgeId/invalidate'],
   ['get', '/v1/knowledge/:knowledgeId/receipts'],
   ['get', '/v1/knowledge/:knowledgeId/accepted-work'],
+  ['post', '/v1/knowledge/:knowledgeId/accepted-work/reviews'],
   ['get', '/v1/companies/:companyId/knowledge/ingest-failures'],
   ['post', '/v1/knowledge/ingest-failures/:failureId/rebuild'],
   ['post', '/v1/companies/:companyId/asset-relations'],
@@ -1213,6 +1225,10 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/review-questions/{questionId}/answer-seen': {
         post: tenantPost({ questionId: Uuid }, ReviewAnswerSeen, ReviewAnswerRead),
       },
+      // ADR-0178: the teammate asked returns the question to its reviewer, with a reason.
+      '/v1/review-questions/{questionId}/return': {
+        post: tenantPost({ questionId: Uuid }, ReviewQuestionReturn, ReviewQuestion),
+      },
       '/v1/companies/{companyId}/blocker-impact': {
         get: tenantGet({ companyId: Uuid }, BlockerImpact),
       },
@@ -1337,6 +1353,21 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/knowledge/{knowledgeId}/accepted-work': {
         get: tenantGet({ knowledgeId: Uuid }, KnowledgeAcceptedWork, KnowledgeAcceptedWorkQuery),
+      },
+      '/v1/knowledge/{knowledgeId}/accepted-work/reviews': {
+        post: op({
+          requestParams: { path: z.object({ knowledgeId: Uuid }), header: tenantHeader },
+          requestBody: json(KnowledgeAcceptedWorkReviewCreate),
+          responses: {
+            '201': { description: 'Decision recorded', ...json(KnowledgeAcceptedWorkReviewResult) },
+            '200': {
+              description: 'Another teammate decided first: the winning decision',
+              ...json(KnowledgeAcceptedWorkReviewResult),
+            },
+            ...errors,
+            '409': problem('The correction shown changed (knowledge_correction_changed)'),
+          },
+        }),
       },
       '/v1/knowledge/{knowledgeId}/invalidate': {
         post: op({
@@ -2309,6 +2340,21 @@ export function buildOpenApi(): OpenApiDocument {
             '200': {
               description: 'Agent runs across the tenant by task title and/or state (ADR-0146)',
               ...json(SearchPage),
+            },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tenants/{tenantId}/review-question-search': {
+        get: op({
+          requestParams: {
+            path: z.object({ tenantId: Uuid }),
+            query: ReviewQuestionSearchQuery,
+          },
+          responses: {
+            '200': {
+              description: 'Review questions and answers by their stored text (ADR-0178)',
+              ...json(ReviewQuestionSearchPage),
             },
             ...errors,
           },

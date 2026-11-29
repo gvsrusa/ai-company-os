@@ -776,6 +776,12 @@ export const RUN_INTENT_FAILURES = [
   'not_ready',
   /** ADR-0170: the pinned earlier attempt's files could not be resolved when unblocked. */
   'source_unavailable',
+  /**
+   * ADR-0174: the run publishes only if its final tests pass, and when unblocked it could no
+   * longer withhold a failing publication (no repository or workspace tools, or no online worker
+   * of the employee's private pool with that feature). Nothing started.
+   */
+  'publish_gate_unavailable',
 ] as const;
 /**
  * A person's advance authorization for one employee to start one run on a task once its
@@ -797,6 +803,20 @@ export const RunIntentPut = z
      * intent (`source_unavailable`) and never falls back to a clean start or the latest attempt.
      */
     startFrom: RunStartFromFiles.optional(),
+    /**
+     * ADR-0174: the publish-only-if-green choice of ADR-0169 for the run this authorization
+     * starts (default false), an immutable term of the intent. Needs a task with a repository, an
+     * employee with workspace tools and, on a private pool, an online worker with the feature;
+     * all three are checked again when the last blocker clears.
+     */
+    publishOnlyIfGreen: z.boolean().optional(),
+    /**
+     * ADR-0174: the pending authorization this one replaces, exactly as the person saw it (null:
+     * they saw none). When given, a task whose pending authorization is another one (a teammate
+     * replaced or cancelled it, or it was used) is refused (412) and nothing changes. Omitted:
+     * whatever authorization is pending is replaced (older clients).
+     */
+    replacesIntentId: Uuid.nullable().optional(),
   })
   .strict()
   .meta({ id: 'RunIntentPut' });
@@ -821,6 +841,8 @@ export const RunIntent = z
     failureReason: z.string().nullable(),
     /** ADR-0128: the run it starts may repair one failing final test; false on older intents. */
     testRepair: z.boolean(),
+    /** ADR-0174: the run it starts publishes only if its final tests pass; false on older intents. */
+    publishOnlyIfGreen: z.boolean(),
     /** ADR-0170: the earlier attempt whose files the run starts from; null = a clean start. */
     startFrom: z
       .object({

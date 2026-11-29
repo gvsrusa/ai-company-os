@@ -131,12 +131,27 @@ export default async function TaskRecord({
   searchParams,
 }: {
   params: Promise<{ tenantId: string; taskId: string }>;
-  searchParams: Promise<{ tab?: string; agent?: string; repo?: string }>;
+  searchParams: Promise<{
+    tab?: string;
+    agent?: string;
+    repo?: string;
+    from?: string;
+    seq?: string;
+    digest?: string;
+  }>;
 }) {
   const { tenantId, taskId } = await params;
   // ADR-0098: `agent` preselects the employee the first-run checklist's preview passed for.
   // ADR-0114: `repo` is the repository the checklist judged the task on; the start rechecks it.
-  const { tab: asked, agent: preferredAgent, repo: checkedRepo } = await searchParams;
+  // ADR-0175: `from`/`seq`/`digest`: the attempt the checklist offered to continue from, pinned.
+  const {
+    tab: asked,
+    agent: preferredAgent,
+    repo: checkedRepo,
+    from: pinnedRun,
+    seq: pinnedSeq,
+    digest: pinnedDigest,
+  } = await searchParams;
   const tab = TABS.find((x) => x === asked) ?? 'overview';
   const t = { tenantId };
   const [tenant, d, people, assignment, reviewerIds] = await Promise.all([
@@ -517,24 +532,36 @@ export default async function TaskRecord({
     waitingOn.length === 0 &&
     intent?.status === 'failed' &&
     !d.runs.some((r) => intent.failedAt !== null && r.createdAt > intent.failedAt);
+  // ADR-0174: the pending authorization a change or renewal replaces (active, or expired unused).
+  const pendingIntent = intent?.status === 'active' || intent?.status === 'expired' ? intent : null;
+  const renewing = intent?.status === 'expired';
   const intentForm = (
     <FormOverlay
-      trigger={intent?.status === 'active' ? 'Change' : 'Authorize a start'}
+      trigger={
+        intent?.status === 'active'
+          ? 'Change'
+          : renewing
+            ? 'Review terms and renew'
+            : 'Authorize a start'
+      }
       variant={intent?.status === 'active' ? 'outline' : 'default'}
-      title="Start when dependencies clear"
-      description={`The run starts on your authority once everything this task waits for is accepted or cancelled. It is for version ${d.task.version}: any change to the task before then cancels the start.`}
+      title={renewing ? 'Renew the authorization' : 'Start when dependencies clear'}
+      description={`The run starts on your authority once everything this task waits for is accepted or cancelled. It is for version ${d.task.version}: any change to the task before then cancels the start.${renewing ? ' The expired terms are filled in; choose a new expiry.' : ''}`}
     >
       <ActionForm
         id="run-intent"
         action={setRunIntentAction.bind(null, tenantId, taskId, d.task.version)}
-        submit="Authorize start"
+        submit={renewing ? 'Renew authorization' : 'Authorize start'}
         pending="Saving…"
         fields={[
+          // ADR-0174: the pending authorization this form replaces, as shown (empty: none). A
+          // teammate's replacement or cancellation in the meantime refuses the save (412).
+          { kind: 'hidden', name: 'replacesIntentId', value: pendingIntent?.id ?? '' },
           {
             kind: 'select',
             name: 'agentId',
             label: 'AI employee',
-            defaultValue: intent?.status === 'active' ? intent.agentId : (agents[0]?.id ?? ''),
+            defaultValue: pendingIntent ? pendingIntent.agentId : (agents[0]?.id ?? ''),
             options: agents.map((a) => ({ value: a.id, label: `${a.name} (${a.roleTitle})` })),
           },
           {
@@ -556,7 +583,15 @@ export default async function TaskRecord({
                   name: 'testRepair',
                   label: 'Let the agent fix a failing final test once',
                   help: 'If the tests before publishing fail with a readable assertion failure, the report goes back to that run for one repair attempt within the same limits. Needs an AI employee with workspace tools. The choice is fixed when you authorize.',
-                  defaultChecked: intent?.status === 'active' && intent.testRepair,
+                  defaultChecked: pendingIntent?.testRepair === true,
+                },
+                // ADR-0174: the publish gate of a direct start (ADR-0169), an immutable term.
+                {
+                  kind: 'checkbox',
+                  name: 'publishOnlyIfGreen',
+                  label: 'Publish only if the final tests pass',
+                  help: 'If the final tests fail, time out or do not run, the run ends with their report and nothing is written to the repository: no branch, no pull request. Needs an AI employee with workspace tools and, on a private worker pool, a worker that supports it, both now and when the run starts.',
+                  defaultChecked: pendingIntent?.publishOnlyIfGreen === true,
                 },
               ] satisfies FieldSpec[])
             : []),
@@ -619,12 +654,43 @@ export default async function TaskRecord({
   );
   // ADR-0161: the latest attempt ended without a pull request: a fresh run may start from its
   // final files (offered only when the records show it is eligible; the start re-checks).
-  const fileSourceRes =
-    write && d.task.state === 'ready' && !live && agents.length > 0 && lastRun?.endedAt
-      ? await api(RunFileStart, `/v1/agent-runs/${encodeURIComponent(lastRun.id)}/file-start`, t)
+  // ADR-0175: a pinned attempt (from the checklist) is resolved instead of the latest one, and
+  // only offered when it is still exactly what was shown; otherwise the page says why and offers
+  // no substitute.
+  const pin =
+    pinnedRun && /^[0-9a-f-]{36}$/i.test(pinnedRun)
+      ? { runId: pinnedRun, seq: Number(pinnedSeq), digest: pinnedDigest ?? '' }
       : null;
+  const sourceRunId = pin ? pin.runId : lastRun?.endedAt ? lastRun.id : null;
+  const fileSourceRes =
+    write && d.task.state === 'ready' && !live && agents.length > 0 && sourceRunId
+      ? await api(RunFileStart, `/v1/agent-runs/${encodeURIComponent(sourceRunId)}/file-start`, t)
+      : null;
+  const pinProblem = !pin
+    ? null
+    : !write
+      ? null
+      : d.task.state !== 'ready'
+        ? `“${d.task.title}” is ${d.task.state.replace('_', ' ')} now, so no run can start from the attempt you chose.`
+        : live
+          ? 'A run is already working on this task, so no other run can start now.'
+          : agents.length === 0
+            ? `Nobody in ${company.name} can run it yet, so no run can start from it.`
+            : !fileSourceRes?.ok || fileSourceRes.data.taskId !== taskId
+              ? 'That attempt is not a run of this task.'
+              : !fileSourceRes.data.source.eligible
+                ? (fileSourceRes.data.source.refusal?.message ?? 'Its files cannot be used now.')
+                : fileSourceRes.data.source.terminal?.seq !== pin.seq ||
+                    fileSourceRes.data.source.manifestDigest !== pin.digest
+                  ? 'Its recorded files are no longer the ones you were shown.'
+                  : null;
   const fileSource =
-    fileSourceRes?.ok && fileSourceRes.data.source.eligible ? fileSourceRes.data : null;
+    fileSourceRes?.ok && fileSourceRes.data.source.eligible && !(pin && pinProblem)
+      ? fileSourceRes.data
+      : null;
+  // ADR-0175: a newer attempt than the one chosen is named, never silently used instead.
+  const newerAttempt =
+    pin && fileSource && lastRun && lastRun.id !== pin.runId ? lastRun : undefined;
   const startFromFiles = fileSource && (
     <FormOverlay
       openOnHash="start-from-files"
@@ -645,8 +711,8 @@ export default async function TaskRecord({
           source: fileSource.source,
         }}
         agents={[
-          ...agents.filter((a) => a.id === lastRun?.agentId),
-          ...agents.filter((a) => a.id !== lastRun?.agentId),
+          ...agents.filter((a) => a.id === (pin ? preferredAgent : lastRun?.agentId)),
+          ...agents.filter((a) => a.id !== (pin ? preferredAgent : lastRun?.agentId)),
         ].map((a) => ({ id: a.id, label: `${a.name} (${a.roleTitle})` }))}
       />
     </FormOverlay>
@@ -795,7 +861,13 @@ export default async function TaskRecord({
                   task before then cancels the start.{' '}
                   {intent.testRepair
                     ? 'The run may repair one failing final test before it publishes.'
-                    : 'A failing final test is not returned to the run for repair.'}
+                    : 'A failing final test is not returned to the run for repair.'}{' '}
+                  {/* ADR-0174: the recorded publish gate, a term of this authorization. */}
+                  {intent.publishOnlyIfGreen
+                    ? 'It publishes only if the final tests pass; otherwise nothing is written to the repository.'
+                    : d.task.repositoryId
+                      ? 'It publishes its draft whatever the final tests report.'
+                      : null}
                   {intent.startFrom ? (
                     <span className="block">
                       Starts from the files of{' '}
@@ -812,8 +884,12 @@ export default async function TaskRecord({
               ) : intent?.status === 'expired' ? (
                 <>
                   The authorization for {intent.agentName} expired on{' '}
-                  <span className="tabular-nums">{when(intent.expiresAt)}</span>. Authorize again to
+                  <span className="tabular-nums">{when(intent.expiresAt)}</span> while the work it
+                  waits for is still open, so nothing will start. Review its terms and renew it to
                   start automatically.
+                  {intent.publishOnlyIfGreen
+                    ? ' It was to publish only if the final tests pass.'
+                    : ''}
                 </>
               ) : intent?.status === 'failed' ? (
                 <>
@@ -854,6 +930,18 @@ export default async function TaskRecord({
             </div>
           )}
         </section>
+      )}
+      {/* ADR-0175: the attempt chosen to continue from no longer resolves as shown: say why and
+          start nothing, rather than open a clean start or a newer attempt in its place. */}
+      {pin && pinProblem && (
+        <div id="start-from-files" role="alert" className="notice error mb-5">
+          <p className="m-0 font-semibold">The attempt you chose cannot be continued from now</p>
+          <p className="m-0 mt-1 break-words">
+            {pinProblem} Nothing was started.{' '}
+            <Link href={`/t/${tenantId}/run/${pin.runId}`}>Open the attempt</Link> to see what it
+            recorded, or choose how to go on below.
+          </p>
+        </div>
       )}
       {intentFailedLater && intent && (
         <p id="handoff" className="notice">
@@ -914,12 +1002,28 @@ export default async function TaskRecord({
                 </>
               )}
             </p>
-            {fileSource && (
+            {fileSource && !pin && (
               <p className="mt-1 mb-0 text-muted-foreground">
                 The <Link href={`/t/${tenantId}/run/${fileSource.runId}`}>last attempt</Link> ended
                 with {fileSource.source.files.length} changed{' '}
                 {fileSource.source.files.length === 1 ? 'file' : 'files'} and no pull request. Start
                 from these files to keep them, or start a clean run.
+              </p>
+            )}
+            {fileSource && pin && (
+              <p className="mt-1 mb-0 text-muted-foreground">
+                Continuing from the{' '}
+                <Link href={`/t/${tenantId}/run/${fileSource.runId}`}>attempt you chose</Link>, with
+                its {fileSource.source.files.length} recorded{' '}
+                {fileSource.source.files.length === 1 ? 'file' : 'files'}. Confirm the run in Start
+                from these files; it checks them again.
+                {newerAttempt && (
+                  <>
+                    {' '}
+                    A <Link href={`/t/${tenantId}/run/${newerAttempt.id}`}>newer attempt</Link>{' '}
+                    exists; it is not used unless you choose it.
+                  </>
+                )}
               </p>
             )}
             {d.task.state === 'in_review' && !mayReview && (

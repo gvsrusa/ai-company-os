@@ -64,13 +64,52 @@ export function repositoryRowHref(base: string, applicationId: string, repositor
   return `${base}/a/${applicationId}?${q}#repo-${repositoryId}`;
 }
 
-/** A task to start, with the employee and repository the checklist judged it on. */
+/**
+ * A task to start, with the employee and repository the checklist judged it on. ADR-0175: with
+ * `startFrom`, the attempt to continue from (its run, terminal event and manifest digest), opening
+ * that attempt's start form; the task page resolves it again and never substitutes another.
+ */
 export function taskHref(base: string, t: Subject) {
   const q = new URLSearchParams({
     ...(t.agentId ? { agent: t.agentId } : {}),
     ...(t.repositoryId ? { repo: t.repositoryId } : {}),
+    ...(t.startFrom
+      ? {
+          from: t.startFrom.runId,
+          seq: String(t.startFrom.terminalSeq),
+          digest: t.startFrom.manifestDigest,
+        }
+      : {}),
   }).toString();
-  return `${base}/task/${t.id}${q ? `?${q}` : ''}`;
+  return `${base}/task/${t.id}${q ? `?${q}` : ''}${t.startFrom ? '#start-from-files' : ''}`;
+}
+
+type ContinueFrom = NonNullable<NonNullable<Step['recovery']>['continueFrom']>;
+const TEST_TEXT: Record<string, string> = {
+  passed: 'passed',
+  failed: 'failed',
+  no_tests: 'no tests ran',
+  all_skipped: 'all tests skipped',
+  unreadable_report: 'report unreadable',
+  missing_dependencies: 'dependencies missing',
+  timed_out: 'timed out',
+  unsupported_runner: 'runner not available',
+};
+/**
+ * ADR-0175: the failed attempt's final test and what can be kept, in one line ("Final test:
+ * failed, exit 1 · 2 files to keep (1 deleted)"), or why its files cannot be used.
+ */
+export function continueSummary(c: ContinueFrom): string {
+  const t = c.lastTest;
+  const test = t
+    ? `${t.source === 'pre_publish' ? 'Final test' : 'Last test'}: ${
+        t.outcome ? (TEST_TEXT[t.outcome] ?? t.outcome.replace(/_/g, ' ')) : 'no result'
+      }${t.exitCode !== null ? `, exit ${t.exitCode}` : ''}`
+    : 'No test recorded';
+  const files = `${c.files} ${c.files === 1 ? 'file' : 'files'}${c.deletions ? ` (${c.deletions} deleted)` : ''}`;
+  return c.pin
+    ? `${c.withheld ? 'Publication withheld · ' : ''}${test} · ${files} to keep`
+    : `${test} · Files cannot be used: ${c.refusal?.message ?? 'not usable.'}`;
 }
 
 /** The record a step was judged on. */

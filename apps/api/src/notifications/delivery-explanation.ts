@@ -39,6 +39,8 @@ const SKIP = new Map<string, State>(
     'the suspension it hands over no longer applies': 'skipped_work_moved',
     'already alerted for this episode': 'skipped_already_alerted',
     'already alerted for this review': 'skipped_already_alerted',
+    // ADR-0178: the reviewer marked that answer seen before it was sent.
+    'already seen': 'skipped_already_seen',
   } satisfies Record<string, State>),
 );
 /** The push service's explicit "try again later" answers (ADR-0109). */

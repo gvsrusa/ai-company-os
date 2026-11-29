@@ -99,6 +99,7 @@ function LaunchRowFields({
   const [agentId, setAgentId] = useState(defaultAgentId);
   const [repo, setRepo] = useState('');
   const [testRepair, setTestRepair] = useState(false);
+  const [onlyIfGreen, setOnlyIfGreen] = useState(false);
   const [pin, setPin] = useState(false);
   const initialKey: Key = {
     version: row.version,
@@ -245,6 +246,27 @@ function LaunchRowFields({
             {row.waits
               ? 'Applies to the run that starts when its dependencies clear. Needs a repository and an employee with workspace tools.'
               : 'Needs a repository and an employee with workspace tools.'}
+          </span>
+        </div>
+      )}
+      {/* ADR-0174: publish only if the final tests pass, now or when it starts. */}
+      {(row.repositoryId || repositories.length > 0) && (
+        <div className="field check">
+          <label>
+            <input
+              type="checkbox"
+              name={`publishOnlyIfGreen:${row.taskId}`}
+              value="true"
+              checked={onlyIfGreen}
+              onChange={(e) => setOnlyIfGreen(e.target.checked)}
+              aria-describedby={`${id}-gate-help`}
+            />{' '}
+            Publish “{row.title}” only if the final tests pass
+          </label>
+          <span className="help" id={`${id}-gate-help`}>
+            {row.waits
+              ? 'Applies to the run that starts when its dependencies clear: if the final tests fail, nothing is written to the repository. Needs a repository, an employee with workspace tools and, on a private pool, a worker that supports it, now and when it starts.'
+              : 'If the final tests fail, nothing is written to the repository. Needs a repository and an employee with workspace tools; on a private pool, a worker that supports it.'}
           </span>
         </div>
       )}

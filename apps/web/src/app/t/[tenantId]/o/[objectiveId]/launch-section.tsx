@@ -43,6 +43,10 @@ function Execution({
   const repair = l?.testRepair ? (
     <span className="text-muted-foreground">May repair one failing final test</span>
   ) : null;
+  // ADR-0174: the publish gate recorded for the run or the authorization.
+  const gate = l?.publishOnlyIfGreen ? (
+    <span className="text-muted-foreground">Publishes only if the final tests pass</span>
+  ) : null;
   if (l?.outcome === 'started')
     return (
       <span className="inline-flex flex-wrap items-center gap-x-2">
@@ -55,6 +59,7 @@ function Execution({
           </span>
         )}
         {repair}
+        {gate}
       </span>
     );
   if (l?.outcome === 'authorized') {
@@ -72,6 +77,7 @@ function Execution({
       <span className="inline-flex flex-wrap items-center gap-x-2">
         <StatusBadge status="pending" text="Starts when ready" />
         {repair}
+        {gate}
       </span>
     );
   }

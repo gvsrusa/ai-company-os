@@ -18,6 +18,7 @@ import {
   KnowledgeIngestFailureQuery,
   KnowledgeInvalidate,
   KnowledgeAcceptedWorkQuery,
+  KnowledgeAcceptedWorkReviewCreate,
   KnowledgeReceiptsQuery,
   KnowledgeSearchQuery,
   KnowledgeUpdate,
@@ -151,6 +152,23 @@ export class KnowledgeController {
       uuidParam('knowledgeId', id),
       parse(KnowledgeAcceptedWorkQuery, raw ?? {}),
     );
+  }
+
+  /**
+   * ADR-0176: a teammate's decision on one accepted-work row (no change needed, or a follow-up
+   * task). 201 when recorded; 200 with the existing decision when someone decided first.
+   */
+  @Post('knowledge/:knowledgeId/accepted-work/reviews')
+  @RequireAction('task.write')
+  async reviewAcceptedWork(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('knowledgeId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const knowledgeId = uuidParam('knowledgeId', id);
+    const input = parse(KnowledgeAcceptedWorkReviewCreate, raw);
+    return send(res, await this.receipts.decide(this.ctx(req), knowledgeId, input));
   }
 
   /** ADR-0160: the item versions this run's knowledge_search calls returned to it. */

@@ -291,6 +291,12 @@ export async function setRunIntentAction(
       expiresAt,
       // ADR-0128: the one-repair choice, pinned on the intent and the run it starts.
       ...(fd.get('testRepair') === 'true' ? { testRepair: true } : {}),
+      // ADR-0174: the publish gate, an immutable term of the intent and the run it starts.
+      ...(fd.get('publishOnlyIfGreen') === 'true' ? { publishOnlyIfGreen: true } : {}),
+      // ADR-0174: the pending authorization the form replaced, as shown (empty: none).
+      ...(fd.has('replacesIntentId')
+        ? { replacesIntentId: text(fd, 'replacesIntentId') || null }
+        : {}),
       // ADR-0170: the earlier attempt's files, exactly as shown.
       ...(fd.has('startFromRunId')
         ? {
@@ -309,7 +315,7 @@ export async function setRunIntentAction(
   revalidatePath(`/t/${tenantId}/task/${taskId}`);
   if (!r.ok) return fromProblem(r.problem, values(fd));
   return {
-    done: `${r.data.agentName} starts as soon as the dependencies clear, if nothing changes first.${r.data.testRepair ? ' The run may repair one failing final test.' : ''}${r.data.startFrom ? ` It starts from run ${r.data.startFrom.runId.slice(0, 8)}’s files at ${r.data.startFrom.baseSha.slice(0, 12)}.` : ''}`,
+    done: `${r.data.agentName} starts as soon as the dependencies clear, if nothing changes first.${r.data.testRepair ? ' The run may repair one failing final test.' : ''}${r.data.publishOnlyIfGreen ? ' It publishes only if the final tests pass.' : ''}${r.data.startFrom ? ` It starts from run ${r.data.startFrom.runId.slice(0, 8)}’s files at ${r.data.startFrom.baseSha.slice(0, 12)}.` : ''}`,
   };
 }
 

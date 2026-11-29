@@ -47,6 +47,8 @@ import {
   DomainError,
   parseIntegrationToolId,
   POOL_OFFLINE_AFTER_SECONDS,
+  poolJobRelease,
+  poolWorkerHas,
   TERMINAL_TASK_STATES,
   taskQueueFor,
   type PrincipalRole,
@@ -313,6 +315,7 @@ const toIntent = (r: IntentRow, now = new Date()): In<typeof RunIntent> => ({
   failureCode: r.failure_code,
   failureReason: r.failure_reason,
   testRepair: r.test_repair === true,
+  publishOnlyIfGreen: r.publish_only_if_green === true,
   // ADR-0170: all four columns or none (database check).
   startFrom:
     typeof r.start_from_run_id === 'string' &&
@@ -2496,6 +2499,28 @@ export class RuntimeService {
         .executeTakeFirst();
       if (!task) throw notFound();
       if (task.version !== expected) throw stale('task', task.version);
+      // ADR-0174: a renewal or change names the pending authorization it replaces. Another tab
+      // can replace or cancel it without changing the task version, so the version alone cannot
+      // tell a stale form from a current one. The pending row is locked: a cancellation waits for
+      // (and then finds nothing to cancel) or beats this, and a clearance holds the task lock.
+      const replaces = input.replacesIntentId;
+      if (replaces !== undefined) {
+        const pending = await trx
+          .selectFrom('task_run_intents')
+          .select(['id', 'run_id'])
+          .where('task_id', '=', taskId)
+          .where('state', '=', 'active')
+          .forUpdate()
+          .executeTakeFirst();
+        if ((pending?.id ?? null) !== replaces || (pending && pending.run_id !== null))
+          throw new DomainError(
+            'precondition_failed',
+            pending?.run_id
+              ? 'The authorization you were changing was just used: its run is starting. Nothing was changed.'
+              : 'The run authorization changed since you opened it (a teammate replaced, cancelled or used it). Review the current authorization; nothing was changed.',
+            { intentId: pending?.id ?? null },
+          );
+      }
       return this.putRunIntentTx(
         trx,
         ctx,
@@ -2504,9 +2529,13 @@ export class RuntimeService {
           agentId: input.agentId,
           expiresAt: new Date(input.expiresAt),
           testRepair: input.testRepair === true,
+          publishOnlyIfGreen: input.publishOnlyIfGreen === true,
           ...(input.startFrom ? { startFrom: input.startFrom } : {}),
         },
-        { replace: true },
+        {
+          replace: true,
+          ...(replaces ? { replaceId: replaces, meta: { replacesIntentId: replaces } } : {}),
+        },
       );
     });
   }
@@ -2527,10 +2556,17 @@ export class RuntimeService {
       agentId: string;
       expiresAt: Date;
       testRepair?: boolean;
+      /** ADR-0174: publish only if the final tests pass (ADR-0169), for the run it starts. */
+      publishOnlyIfGreen?: boolean;
       /** ADR-0170: the earlier attempt's files the run starts from, as the person saw them. */
       startFrom?: { runId: string; terminalSeq: number; manifestDigest: string };
     },
-    opts: { replace: boolean; meta?: Record<string, unknown> },
+    opts: {
+      replace: boolean;
+      /** ADR-0174: replace exactly this pending intent (checked by the caller under lock). */
+      replaceId?: string;
+      meta?: Record<string, unknown>;
+    },
   ): Promise<In<typeof RunIntent>> {
     const taskId = task.id;
     if (!INTENT_STARTABLE.includes(task.state))
@@ -2577,6 +2613,13 @@ export class RuntimeService {
           'A repair of failing tests needs a task with a repository and an AI employee with workspace tools.',
         );
     }
+    // ADR-0174: the publish gate needs a run that tests and publishes and, on a private pool, an
+    // online worker that can withhold a failing publication: now, and again when it is unblocked.
+    const onlyIfGreen = input.publishOnlyIfGreen === true;
+    if (onlyIfGreen) {
+      const problem = await this.publishGateProblem(trx, task, agent, assessed.tools);
+      if (problem) throw new DomainError('publish_gate_unavailable', problem);
+    }
     // ADR-0170: the pinned attempt is resolved now with the direct start's checks (ownership,
     // repository, artifacts, deletions, private-worker limits, rework continuation) and must be
     // the files shown; it is resolved again under the task lock when the last blocker clears.
@@ -2613,7 +2656,8 @@ export class RuntimeService {
           .where('state', '=', 'active')
           // An intent whose run was started is being dispatched: it is no longer pending.
           .where('run_id', 'is', null)
-          .returning('id')
+          .$if(opts.replaceId !== undefined, (q) => q.where('id', '=', opts.replaceId ?? ''))
+          .returning(['id', 'expires_at'])
           .executeTakeFirst()
       : undefined;
     if (replaced)
@@ -2623,7 +2667,12 @@ export class RuntimeService {
         'task.run_intent.cancelled',
         'task',
         taskId,
-        { intentId: replaced.id, replaced: true },
+        {
+          intentId: replaced.id,
+          replaced: true,
+          // ADR-0174: a renewal replaces an authorization that had expired.
+          ...(replaced.expires_at <= new Date() ? { expired: true } : {}),
+        },
         'TaskRunIntentCancelled',
         { taskId, intentId: replaced.id },
       );
@@ -2639,6 +2688,7 @@ export class RuntimeService {
         created_by: ctx.scope.userId,
         // Written only when chosen; the column's default (false) covers every other intent.
         ...(testRepair ? { test_repair: true } : {}),
+        ...(onlyIfGreen ? { publish_only_if_green: true } : {}),
         ...(source
           ? {
               start_from_run_id: source.runId,
@@ -2667,6 +2717,7 @@ export class RuntimeService {
         taskVersion: task.version,
         expiresAt: iso(expiresAt),
         testRepair,
+        ...(onlyIfGreen ? { publishOnlyIfGreen: true } : {}),
         ...(source ? fileStartPayload(source) : {}),
         ...opts.meta,
       },
@@ -2831,6 +2882,18 @@ export class RuntimeService {
         await fail('not_ready', blocking.message);
         continue;
       }
+      // ADR-0174: the publish gate chosen at authorization (false on older intents), re-checked
+      // now: the repository, the workspace tools and, on a private pool, an online worker that
+      // can withhold a failing publication. Without them the intent fails here, before any run
+      // or dispatch; it never starts a run that could publish a failing draft.
+      const onlyIfGreen = intent.publish_only_if_green === true;
+      if (onlyIfGreen) {
+        const problem = await this.publishGateProblem(trx, task, agent, assessed.tools);
+        if (problem) {
+          await fail('publish_gate_unavailable', problem);
+          continue;
+        }
+      }
       await sql`SAVEPOINT run_intent`.execute(trx);
       try {
         await this.markReadyTx(
@@ -2848,7 +2911,11 @@ export class RuntimeService {
           taskId,
           agent.id,
           { id: intent.id, authorizedBy: intent.created_by, cause },
-          { testRepair: intent.test_repair === true, ...(pin ? { startFrom: pin } : {}) },
+          {
+            testRepair: intent.test_repair === true,
+            ...(onlyIfGreen ? { publishOnlyIfGreen: true } : {}),
+            ...(pin ? { startFrom: pin } : {}),
+          },
         );
         // In flight: still active, now bound to its run, until the dispatch settles it.
         await trx
@@ -2881,12 +2948,38 @@ export class RuntimeService {
         await fail(
           pin && ['file_start_unavailable', 'precondition_failed'].includes(e.code)
             ? 'source_unavailable'
-            : 'not_ready',
+            : e.code === 'publish_gate_unavailable'
+              ? 'publish_gate_unavailable'
+              : 'not_ready',
           e.detail,
         );
       }
     }
     return { outcomes, starts };
+  }
+
+  /**
+   * ADR-0174: why a run of `agent` on `task` could not withhold a failing publication now, or
+   * null. The run must test and publish (a repository and workspace tools, as at a direct start,
+   * ADR-0169) and, on a private pool, an online worker of the pool must be a release with the
+   * feature (the lease never gives such a publish job to any other).
+   */
+  private async publishGateProblem(
+    trx: Trx,
+    task: Selectable<TasksTable>,
+    agent: Selectable<AgentsTable>,
+    tools: readonly string[],
+  ): Promise<string | null> {
+    if (!(task.repository_id && tools.some((t) => WORKSPACE_TOOLS.includes(t))))
+      return 'Publishing only if the final tests pass needs a task with a repository and an AI employee with workspace tools.';
+    if (!agent.worker_pool_id) return null;
+    const online =
+      (await onlinePoolVersions(trx, [agent.worker_pool_id])).get(agent.worker_pool_id) ?? [];
+    if (online.some((v) => poolWorkerHas(v.version, 'publish_only_if_green'))) return null;
+    const release = poolJobRelease(['publish_only_if_green']);
+    return online.length === 0
+      ? `Publishing only if the final tests pass needs an online worker of ${agent.name}’s private worker pool (${release} or later), and none has been seen recently.`
+      : `Publishing only if the final tests pass needs a worker of ${agent.name}’s private worker pool that can withhold a failing publication (${release} or later); running now: ${online.map((v) => v.version).join(', ')}.`;
   }
 
   private async failIntent(

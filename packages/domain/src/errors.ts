@@ -69,6 +69,9 @@ export const ERROR_CODES = {
   /** The task cannot be followed up on this successor: not a task of the project linked to the
    * predecessor, still eligible to carry forward, or already followed up (ADR-0126). */
   follow_up_source_ineligible: 409,
+  /** The knowledge correction shown on an accepted-work row changed (a new lineage head, or the
+   * head invalidated) before the decision was submitted (ADR-0176). */
+  knowledge_correction_changed: 409,
   /** A baseline check of this repository on this execution environment is still open (ADR-0118). */
   baseline_check_in_progress: 409,
   /** The repository or the employee's execution environment cannot run a baseline check now:
@@ -114,6 +117,9 @@ export const ERROR_CODES = {
   /** ADR-0172: the question's teammate can still answer it, so it is not asked of someone else
    * (they were reinstated, or never lost answering authority). */
   review_question_not_stranded: 409,
+  /** ADR-0178: its teammate returned the question to the reviewer: it is not answered, and is
+   * returned once. */
+  review_question_returned: 409,
   /** ADR-0148: a plan is drafted only for an open objective and a linked project that is not
    * archived; the objective was closed or the project archived. */
   plan_scope_unavailable: 409,

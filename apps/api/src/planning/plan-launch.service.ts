@@ -135,6 +135,8 @@ export class PlanLaunchService {
           'i.state as intent_state',
           'i.test_repair as intent_test_repair',
           'r.test_repair as run_test_repair',
+          'i.publish_only_if_green as intent_publish_only_if_green',
+          'r.publish_only_if_green as run_publish_only_if_green',
           'r.baseline_sha',
         ])
         .where('l.draft_id', '=', draftId)
@@ -161,6 +163,9 @@ export class PlanLaunchService {
                 intentId: l.intent_id,
                 intentState: l.intent_state ?? null,
                 testRepair: (l.intent_test_repair ?? l.run_test_repair) === true,
+                // ADR-0174: the publish-only-if-green choice recorded on the run or intent.
+                publishOnlyIfGreen:
+                  (l.intent_publish_only_if_green ?? l.run_publish_only_if_green) === true,
                 baselineSha: l.baseline_sha ?? null,
                 createdBy: l.created_by,
                 createdAt: iso(l.created_at),
@@ -524,6 +529,8 @@ export class PlanLaunchService {
           intentId: x.intentId,
           codes: x.reasons.map((y) => y.code),
           testRepair: input.items.find((i) => i.taskId === x.taskId)?.testRepair === true,
+          publishOnlyIfGreen:
+            input.items.find((i) => i.taskId === x.taskId)?.publishOnlyIfGreen === true,
           baselineCheckId: input.items.find((i) => i.taskId === x.taskId)?.baselineCheckId ?? null,
         })),
       },
@@ -619,13 +626,22 @@ export class PlanLaunchService {
       // ADR-0133: and the item's tested revision, re-checked by the same start validation.
       const run = await this.runtime.createRun(trx, ctx, task.id, item.agentId, undefined, {
         testRepair: item.testRepair === true,
+        // ADR-0174: and the item's publish-only-if-green choice, checked as at a direct start.
+        publishOnlyIfGreen: item.publishOnlyIfGreen === true,
         ...(item.baselineCheckId
           ? { baseline: { checkId: item.baselineCheckId, observedHeadSha } }
           : {}),
       });
       await record('started', run.id, null);
       started.push(run);
-      return { taskId: task.id, outcome: 'started', runId: run.id, intentId: null, reasons: [] };
+      return {
+        taskId: task.id,
+        outcome: 'started',
+        runId: run.id,
+        intentId: null,
+        reasons: [],
+        publishOnlyIfGreen: run.publishOnlyIfGreen,
+      };
     }
     // It waits for other work: authorize one run in advance (ADR-0056), bound to this version.
     const expiresAt = item.expiresAt
@@ -635,7 +651,13 @@ export class PlanLaunchService {
       trx,
       ctx,
       task,
-      { agentId: item.agentId, expiresAt, testRepair: item.testRepair === true },
+      {
+        agentId: item.agentId,
+        expiresAt,
+        testRepair: item.testRepair === true,
+        // ADR-0174: an immutable term of the intent, re-checked when the last blocker clears.
+        publishOnlyIfGreen: item.publishOnlyIfGreen === true,
+      },
       { replace: false, meta: { draftId: d.id } },
     );
     await record('authorized', null, intent.id);
@@ -650,6 +672,7 @@ export class PlanLaunchService {
           message: `Starts when "${waits.title}" and any other work it waits for is accepted.`,
         },
       ],
+      publishOnlyIfGreen: intent.publishOnlyIfGreen,
     };
   }
 }
