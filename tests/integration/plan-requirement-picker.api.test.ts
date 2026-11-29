@@ -236,9 +236,10 @@ describe('the project requirement picker (ADR-0108)', () => {
       ).body,
     );
     expect(drafts.items.map((x) => x.id)).toEqual([req.draft.id]);
-    // The filters need kind=requirement.
+    // Status needs kind=requirement; the project filter needs a project-scoped kind (ADR-0120).
     expect(
-      (await search({ q: 'REQ-1', projectId: p.analyticsProject }).expect(400)).body.code,
+      (await search({ q: 'REQ-1', kind: 'company', projectId: p.analyticsProject }).expect(400))
+        .body.code,
     ).toBe('validation_failed');
     expect(
       (await search({ q: 'REQ-1', kind: 'task', status: 'agreed' }).expect(400)).body.code,

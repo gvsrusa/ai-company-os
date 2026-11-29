@@ -25,6 +25,7 @@ const SOURCE_TYPES: readonly SourceType[] = [
   'pull_request',
   'evidence_record',
   'pull_request_state_change',
+  'pull_request_webhook_event',
   'design_review',
   'capability_decision',
 ];
@@ -81,6 +82,8 @@ interface Row {
  *   recorded outcome — distinct from a person's acceptance of the task, which is a transition;
  * - pull requests opened, their observed CI check evidence, and the state changes GitHub
  *   reported (closed, reopened, merged; ADR-0116), by whoever caused the read;
+ * - verified GitHub deliveries reporting a pull request closed or reopened (ADR-0121), as
+ *   reports next to the last refreshed state, never as the state;
  * - design reviews of the projects' briefs;
  * - capability decisions on requests one of the projects makes or serves (once, even when both
  *   projects are in view).
@@ -229,6 +232,37 @@ export class ChangesService {
               JOIN tasks t ON t.id = pr.task_id
              WHERE sc.company_id = ${c} AND t.project_id IN (${ids}) AND ${between('sc.created_at')}
             UNION ALL
+            -- ADR-0121: a delivery is associated with an observation only when the first state
+            -- change read after it arrived reached the reported state and no other report of the
+            -- pull request arrived before that read started.
+            SELECT 'pull_request_webhook_event', we.id, we.received_at, 'pull_request_reported',
+                   'service', we.connection_id,
+                   t.project_id, NULL::uuid,
+                   t.id, t.title, t.state,
+                   'pull_request', pr.id, '#' || pr.number,
+                   jsonb_build_object('number', we.number, 'action', we.action,
+                                      'merged', we.reported_merged, 'sender', we.sender_login,
+                                      'receivedAt', we.received_at, 'reportedAt', we.reported_at,
+                                      'deliveryId', we.delivery_id, 'refreshedState', pr.state,
+                                      'refreshedAt', pr.observed_at,
+                                      'confirmedId', cf.id, 'confirmedAt', cf.observed_at)
+              FROM pull_request_webhook_events we JOIN pull_requests pr ON pr.id = we.pull_request_id
+              JOIN tasks t ON t.id = pr.task_id
+              LEFT JOIN LATERAL (
+                SELECT sc.id, sc.observed_at, sc.to_state FROM pull_request_state_changes sc
+                 WHERE sc.pull_request_id = we.pull_request_id AND sc.observed_at >= we.received_at
+                 ORDER BY sc.observed_at, sc.created_at, sc.id LIMIT 1) nx ON true
+              LEFT JOIN LATERAL (
+                SELECT nx.id, nx.observed_at
+                 WHERE nx.to_state = CASE WHEN we.action = 'reopened' THEN 'open'
+                                          WHEN we.reported_merged THEN 'merged' ELSE 'closed' END
+                   AND NOT EXISTS (
+                     SELECT 1 FROM pull_request_webhook_events o
+                      WHERE o.pull_request_id = we.pull_request_id AND o.id <> we.id
+                        AND o.received_at >= we.received_at AND o.received_at <= nx.observed_at)) cf
+                ON true
+             WHERE we.company_id = ${c} AND t.project_id IN (${ids}) AND ${between('we.received_at')}
+            UNION ALL
             SELECT 'design_review', dr.id, dr.created_at, 'design_review', 'human', dr.reviewer_id,
                    b.project_id, NULL::uuid,
                    NULL::uuid, NULL, NULL,
@@ -345,6 +379,23 @@ function detail(r: Row): Item['detail'] {
         mergedAt: iso(d.mergedAt),
         mergedBy: typeof d.mergedBy === 'string' ? d.mergedBy : null,
         via: d.via === 'approved_merge' ? 'approved_merge' : 'refresh',
+      };
+    case 'pull_request_reported':
+      return {
+        kind: r.kind,
+        number: Number(d.number),
+        action: d.action === 'reopened' ? 'reopened' : 'closed',
+        merged: typeof d.merged === 'boolean' ? d.merged : null,
+        sender: typeof d.sender === 'string' ? d.sender : null,
+        receivedAt: iso(d.receivedAt) ?? new Date(r.at).toISOString(),
+        reportedAt: iso(d.reportedAt),
+        deliveryId: str(d.deliveryId),
+        refreshedState: d.refreshedState as PrState,
+        refreshedAt: iso(d.refreshedAt) ?? new Date(r.at).toISOString(),
+        confirmedBy:
+          typeof d.confirmedId === 'string' && iso(d.confirmedAt)
+            ? { changeId: d.confirmedId, observedAt: iso(d.confirmedAt) as string }
+            : null,
       };
     case 'design_review':
       return { kind: r.kind, decision: str(d.decision), conceptTitle: str(d.conceptTitle) };

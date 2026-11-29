@@ -58,6 +58,9 @@ const client = createPoolClient({
     ),
     log,
     testRunners: env.PRIVATE_POOL_TEST_RUNNERS,
+    ...(env.PRIVATE_POOL_MAX_OUTPUT_TOKENS === undefined
+      ? {}
+      : { maxOutputTokens: env.PRIVATE_POOL_MAX_OUTPUT_TOKENS }),
   }),
 });
 

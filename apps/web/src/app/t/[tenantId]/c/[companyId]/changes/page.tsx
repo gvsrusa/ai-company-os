@@ -126,6 +126,23 @@ function describe(i: Item): { text: string; note: string | null; status?: [strin
         ...(d.to === 'merged' ? { status: ['succeeded', 'Merged'] as [string, string] } : {}),
       };
     }
+    case 'pull_request_reported': {
+      // ADR-0121: a report GitHub sent, kept apart from the last refreshed state.
+      const said = d.action === 'reopened' ? 'reopened' : d.merged ? 'closed (merged)' : 'closed';
+      return {
+        text: `Pull request #${d.number}: GitHub sent “${said}”`,
+        note: [
+          `Received ${when(d.receivedAt)}`,
+          d.reportedAt ? `GitHub’s time ${when(d.reportedAt)}` : null,
+          `last refreshed state ${d.refreshedState} (read ${when(d.refreshedAt)})`,
+          d.confirmedBy
+            ? `a refresh started ${when(d.confirmedBy.observedAt)} observed it`
+            : 'not confirmed by a later refresh',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      };
+    }
     case 'design_review':
       return {
         text: `Concept “${d.conceptTitle}” ${words(d.decision)}`,
@@ -144,6 +161,9 @@ function describe(i: Item): { text: string; note: string | null; status?: [strin
 
 function who(i: Item, people: People, agents: Map<string, string>) {
   if (i.actorType === 'human') return personLabel(i.actorId, people);
+  // The sender GitHub named: provider text, not a person of this company.
+  if (i.detail.kind === 'pull_request_reported')
+    return i.detail.sender ? `${i.detail.sender} on GitHub` : 'GitHub (sender not named)';
   if (i.detail.kind === 'run_outcome' || i.detail.kind === 'run_queued') {
     if (i.actorType === 'agent') return i.detail.agentName;
   }

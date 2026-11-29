@@ -4,7 +4,7 @@ import {
   EnvelopeRejected,
   filteredAnswer,
   incompleteAnswer,
-  outputCeiling,
+  stepOutputAllowance,
   ModelError,
   parseOpenAICompatibleRoute,
   verifyEnvelope,
@@ -370,7 +370,9 @@ export function createPlanningActivities(deps: Deps) {
               messages,
               tools: [],
               timeoutMs,
-              maxOutputTokens: outputCeiling(d.limits.maxTotalTokens, 0),
+              // ADR-0119: sent to every adapter (Ollama as num_predict, OpenAI-compatible as
+              // max_tokens); a fallback route gets what the earlier routes left.
+              maxOutputTokens: stepOutputAllowance(d.limits.maxTotalTokens, usage),
             },
           });
           usage.promptTokens += r.promptTokens;

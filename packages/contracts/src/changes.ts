@@ -35,6 +35,7 @@ export const ChangeKind = z.enum([
   'pull_request_opened',
   'pull_request_checks',
   'pull_request_state',
+  'pull_request_reported',
   'design_review',
   'capability_decision',
 ]);
@@ -48,6 +49,7 @@ export const ChangeSource = z
       'pull_request',
       'evidence_record',
       'pull_request_state_change',
+      'pull_request_webhook_event',
       'design_review',
       'capability_decision',
     ]),
@@ -110,6 +112,37 @@ export const ChangeDetail = z.discriminatedUnion('kind', [
       mergedBy: z.string().nullable(),
       /** A refresh of the pull request, or an approved merge request GitHub reported merged. */
       via: z.enum(['refresh', 'approved_merge']),
+    })
+    .strict(),
+  z
+    .object({
+      /**
+       * ADR-0121: a verified GitHub delivery reported the pull request closed or reopened. A
+       * report, not an observation: `refreshedState` (with `refreshedAt`) is the last state a
+       * refresh read, which review and merge controls use; the delivery never changes it. The
+       * entry's `at` is when the delivery was received; its actor is the connection.
+       */
+      kind: z.literal('pull_request_reported'),
+      number: z.number().int(),
+      action: z.enum(['closed', 'reopened']),
+      /** For a close, whether GitHub's payload said merged; null for a reopen or when absent. */
+      merged: z.boolean().nullable(),
+      /** The login GitHub named as the sender (untrusted provider text); null when not supplied. */
+      sender: z.string().nullable(),
+      /** When the delivery was received. */
+      receivedAt: Timestamp,
+      /** The pull request's `updated_at` in the payload (provider-reported), when supplied. */
+      reportedAt: Timestamp.nullable(),
+      /** GitHub's delivery id (X-GitHub-Delivery). */
+      deliveryId: z.string(),
+      refreshedState: PullRequestState,
+      refreshedAt: Timestamp,
+      /**
+       * The observed state change this delivery is associated with: the first one read after the
+       * delivery arrived, when it reached the reported state and no other report of this pull
+       * request arrived in between. Null when the evidence does not support an association.
+       */
+      confirmedBy: z.object({ changeId: Uuid, observedAt: Timestamp }).strict().nullable(),
     })
     .strict(),
   z

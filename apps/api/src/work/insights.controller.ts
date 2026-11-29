@@ -18,6 +18,7 @@ import type { z } from 'zod';
 import {
   CodingSetupQuery,
   ListQuery,
+  RequirementCarryForwardCreate,
   RequirementCreate,
   RequirementLinkCandidateQuery,
   RequirementLinkCreate,
@@ -275,5 +276,57 @@ export class InsightsController {
     const t = await this.requirements.trace(this.ctx(req).scope, uuidParam('requirementId', id));
     res.setHeader('ETag', etagFor(t.requirement.version));
     return t;
+  }
+
+  /** ADR-0121: tasks of the replaced requirement that may be carried forward to this successor. */
+  @Get('requirements/:requirementId/carry-forward')
+  @RequireAction('project.read')
+  async carryForwardView(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('requirementId') id: string,
+  ) {
+    const v = await this.requirements.carryForwardView(
+      this.ctx(req).scope,
+      uuidParam('requirementId', id),
+    );
+    res.setHeader('ETag', etagFor(v.successor.version));
+    return v;
+  }
+
+  /**
+   * ADR-0121: link chosen unstarted tasks of the predecessor to this agreed successor as well.
+   * `If-Match` is the successor's version; idempotent with `Idempotency-Key`.
+   */
+  @Post('requirements/:requirementId/carry-forward')
+  @HttpCode(200)
+  @RequireAction('requirement.write')
+  async carryForward(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('requirementId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const requirementId = uuidParam('requirementId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const ctx = this.ctx(req);
+    const input = parse(RequirementCarryForwardCreate, raw);
+    const result = await runIdempotent(
+      this.db,
+      (fn) => withTenantTx(this.db, ctx.scope, fn),
+      {
+        userId: ctx.scope.userId,
+        key: req.header('idempotency-key'),
+        method: 'POST',
+        path: req.path,
+        tenantId: ctx.scope.tenantId,
+        body: { ...input, expected },
+      },
+      async (trx) => ({
+        status: 200,
+        body: await this.requirements.carryForward(trx, ctx, requirementId, expected, input),
+      }),
+    );
+    return send(res, result);
   }
 }

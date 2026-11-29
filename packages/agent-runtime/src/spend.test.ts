@@ -9,6 +9,7 @@ import {
   MAX_OUTPUT_TOKENS_PER_CALL,
   outputCeiling,
   reservationMicros,
+  stepOutputAllowance,
 } from './spend.js';
 
 const pricing = { promptPer1kMicros: 2500, completionPer1kMicros: 10_000 };
@@ -56,6 +57,23 @@ describe('call bounds (ADR-0069)', () => {
     expect(outputCeiling(100_000, 0)).toBe(MAX_OUTPUT_TOKENS_PER_CALL);
     expect(outputCeiling(10_000, 9_000)).toBe(1_000);
     expect(outputCeiling(10_000, 12_000)).toBe(1);
+  });
+
+  it('a step allowance counts the larger of the recorded and the carried usage (ADR-0119)', () => {
+    expect(stepOutputAllowance(1000)).toBe(1000);
+    expect(stepOutputAllowance(1000, { promptTokens: 300, completionTokens: 100 })).toBe(600);
+    expect(
+      stepOutputAllowance(
+        1000,
+        { promptTokens: 300, completionTokens: 100 },
+        { promptTokens: 500, completionTokens: 100 },
+      ),
+    ).toBe(400);
+    expect(stepOutputAllowance(100_000, null, {})).toBe(MAX_OUTPUT_TOKENS_PER_CALL);
+    expect(stepOutputAllowance(1000, { promptTokens: 2000 })).toBe(1);
+    expect(stepOutputAllowance(1000, { promptTokens: -5, completionTokens: Number.NaN })).toBe(
+      1000,
+    );
   });
 
   it('the OpenAI-compatible adapter is bounded: max_tokens is in the body it sends', async () => {
@@ -125,11 +143,44 @@ describe('call bounds (ADR-0069)', () => {
     );
   });
 
-  it('an adapter without an enforced output ceiling, or a call without one, is unbounded', () => {
-    expect(callBound(new OllamaAdapter('qwen3:4b', 'http://h'), req)).toBeNull();
-    const adapter = new OpenAICompatibleAdapter('m', 'http://h/v1', pricing);
+  it('a call without an output ceiling is unbounded', () => {
     const noCeiling = { messages: req.messages, tools: req.tools, timeoutMs: req.timeoutMs };
-    expect(callBound(adapter, noCeiling)).toBeNull();
+    expect(
+      callBound(new OpenAICompatibleAdapter('m', 'http://h/v1', pricing), noCeiling),
+    ).toBeNull();
+    expect(callBound(new OllamaAdapter('qwen3:4b', 'http://h'), noCeiling)).toBeNull();
+  });
+
+  it('the Ollama adapter is bounded: num_predict is in the body it sends (ADR-0119)', async () => {
+    const bodies: string[] = [];
+    const adapter = new OllamaAdapter('qwen3:4b', 'http://h', (async (
+      _u: unknown,
+      init?: RequestInit,
+    ) => {
+      bodies.push(String(init?.body));
+      return Response.json({
+        message: { content: 'ok' },
+        prompt_eval_count: 3,
+        eval_count: 1,
+        done_reason: 'stop',
+      });
+    }) as typeof fetch);
+    expect(adapter.boundsOutput).toBe(true);
+    const b = callBound(adapter, req)!;
+    expect(b.outputTokens).toBe(512);
+    expect(b.promptTokens).toBe(inputTokenCeiling(b.body, 2, 1));
+    await adapter.chat(req);
+    expect(bodies[0]).toBe(b.body);
+    // Sampling is unchanged; the allowance is the only addition.
+    expect(JSON.parse(bodies[0]!)).toMatchObject({
+      model: 'qwen3:4b',
+      stream: false,
+      think: false,
+      options: { temperature: 0, seed: 7, num_predict: 512 },
+    });
+    // A call without an allowance sends no num_predict (the request is as before).
+    await adapter.chat({ messages: req.messages, tools: [], timeoutMs: 1000 });
+    expect(JSON.parse(bodies[1]!).options).toEqual({ temperature: 0, seed: 7 });
   });
 
   it('classifies what is known about billing when a call fails', async () => {

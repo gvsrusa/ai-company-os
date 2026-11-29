@@ -156,6 +156,79 @@ export const RequirementSupersedeResult = z
   .strict()
   .meta({ id: 'RequirementSupersedeResult' });
 /**
+ * ADR-0121: whether a task linked to the predecessor can be carried forward to its agreed
+ * successor. Only an unstarted task of the successor's project can: proposed or ready, never
+ * run, with no active run intent (`launch_authorized`). `task_state` covers running, in review,
+ * accepted, failed, blocked and cancelled tasks.
+ */
+export const CarryForwardEligibility = z
+  .enum(['eligible', 'other_project', 'task_state', 'has_run', 'launch_authorized'])
+  .meta({ id: 'CarryForwardEligibility' });
+/** ADR-0121: one recorded decision to carry tasks forward (immutable). */
+export const RequirementCarryForwardRecord = z
+  .object({
+    id: Uuid,
+    predecessorId: Uuid,
+    /** The predecessor's and the successor's versions when the decision was made. */
+    predecessorVersion: Version,
+    successorId: Uuid,
+    successorVersion: Version,
+    taskIds: z.array(Uuid),
+    createdBy: Uuid,
+    createdAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'RequirementCarryForwardRecord' });
+const CarryForwardRequirement = z
+  .object({
+    id: Uuid,
+    key: z.string(),
+    statement: z.string(),
+    status: RequirementStatus,
+    version: Version,
+  })
+  .strict();
+/**
+ * ADR-0121: on a successor, the tasks still linked to the requirement it replaces (and not yet to
+ * it), each with whether it can be carried forward, and the decisions recorded so far.
+ * `predecessor` is null when the requirement replaces none.
+ */
+export const RequirementCarryForward = z
+  .object({
+    successor: CarryForwardRequirement,
+    predecessor: CarryForwardRequirement.nullable(),
+    candidates: z.array(
+      z
+        .object({
+          taskId: Uuid,
+          title: z.string(),
+          state: TaskState,
+          projectId: Uuid,
+          eligibility: CarryForwardEligibility,
+        })
+        .strict(),
+    ),
+    records: z.array(RequirementCarryForwardRecord),
+  })
+  .strict()
+  .meta({ id: 'RequirementCarryForward' });
+/**
+ * ADR-0121: link these unstarted tasks of the predecessor to this agreed successor as well.
+ * `If-Match` carries the successor's version; the predecessor links stay.
+ */
+export const RequirementCarryForwardCreate = z
+  .object({
+    taskIds: z
+      .array(Uuid)
+      .min(1)
+      .max(100)
+      .refine((v) => new Set(v.map((x) => x.toLowerCase())).size === v.length, {
+        message: 'each task once',
+      }),
+  })
+  .strict()
+  .meta({ id: 'RequirementCarryForwardCreate' });
+/**
  * `verified`: at least one linked task is accepted and has recorded evidence (on the task or one
  * of its runs). Anything less is `unverified`.
  */

@@ -31,6 +31,13 @@ export const SEARCH_KINDS = [
 export const SearchKind = z.enum(SEARCH_KINDS).meta({ id: 'SearchKind' });
 export type SearchKind = z.infer<typeof SearchKind>;
 
+/** ADR-0120: the kinds `projectId` can keep to one project. */
+export const PROJECT_SCOPED_KINDS = [
+  'task',
+  'requirement',
+  'pull_request',
+] as const satisfies readonly SearchKind[];
+
 /** Largest page the search returns; with no `kind`, each kind is capped lower (ADR-0052). */
 export const SEARCH_LIMIT_MAX = 25;
 
@@ -48,8 +55,10 @@ export const SearchQuery = z
     cursor: z.string().min(1).max(512).optional(),
     limit: z.coerce.number().int().min(1).max(SEARCH_LIMIT_MAX).default(20),
     /**
-     * ADR-0108: with `kind=requirement` only, keep to one project's requirements. Applied before
-     * ranking and paging and bound to the cursor.
+     * ADR-0108, ADR-0120: keep to one project. Applies to `kind=task`, `requirement` or
+     * `pull_request`; with no `kind`, only those three kinds are searched (PROJECT_SCOPED_KINDS).
+     * Resolved under the caller's tenant (404 when not visible) and applied before ranking,
+     * per-kind caps and paging; bound to the cursor.
      */
     projectId: Uuid.optional(),
     /** ADR-0108: with `kind=requirement` only, keep to one lifecycle status (bound to the cursor). */

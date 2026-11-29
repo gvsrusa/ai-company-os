@@ -101,7 +101,9 @@ async function agent(slug: string, modelRoutes: string[]): Promise<string> {
           slug,
           name: slug,
           roleTitle: 'Analyst',
-          instructions: 'Answer in one short sentence.',
+          // /no_think: qwen3's reasoning can outrun the per-call output allowance (ADR-0119), which
+          // is a correct incomplete-answer failure (ADR-0097) but makes the live checks flaky.
+          instructions: 'Answer in one short sentence. /no_think',
           allowedTools: ['task_details'],
           modelRoutes,
         },

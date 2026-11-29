@@ -237,12 +237,18 @@ function contextOf(r: SearchResult): string {
 
 /**
  * Work records matching `q` (or with exactly that id) that this person may open, from the tenant
- * search endpoint (ADR-0052). The palette calls this as the person types.
+ * search endpoint (ADR-0052). The palette calls this as the person types. With `projectId`, only
+ * that project's tasks, requirements and pull requests (ADR-0120).
  */
-export async function searchRecords(tenantId: string, q: string): Promise<RecordSearch> {
+export async function searchRecords(
+  tenantId: string,
+  q: string,
+  projectId?: string,
+): Promise<RecordSearch> {
   const text = q.trim();
   if (text.length < 2 || text.length > 200) return { ok: true, items: [] };
   const params = new URLSearchParams({ q: text, limit: '25' });
+  if (projectId) params.set('projectId', projectId);
   const r = await api(SearchPage, `/v1/tenants/${encodeURIComponent(tenantId)}/search?${params}`);
   if (!r.ok) return { ok: false, message: r.problem.detail };
   return {

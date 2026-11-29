@@ -3,6 +3,10 @@ import { sql, type Kysely, type RawBuilder, type Selectable, type Transaction } 
 import type { z } from 'zod';
 import type {
   AcceptanceCitation,
+  CarryForwardEligibility,
+  RequirementCarryForward,
+  RequirementCarryForwardCreate,
+  TaskState as TaskStateSchema,
   AcceptanceCitationSummary,
   CriterionCoverage,
   CriterionCoverageSummary,
@@ -919,4 +923,259 @@ export class RequirementsService {
           : null,
     };
   }
+
+  /**
+   * ADR-0121: on a successor, the tasks still linked to the requirement it replaces (and not yet
+   * to it), each with whether it can be carried forward, and the decisions recorded so far.
+   */
+  async carryForwardView(scope: TenantScope, id: string): Promise<CarryView> {
+    return withTenantTx(this.db, scope, (trx) => this.loadCarryForward(trx, id));
+  }
+
+  private async loadCarryForward(trx: Trx, id: string): Promise<CarryView> {
+    const s = await trx
+      .selectFrom('requirements')
+      .selectAll()
+      .where('id', '=', id)
+      .executeTakeFirst();
+    if (!s) throw notFound();
+    const p = s.replaces_id
+      ? await trx
+          .selectFrom('requirements')
+          .selectAll()
+          .where('id', '=', s.replaces_id)
+          .executeTakeFirst()
+      : undefined;
+    if (!p) return { successor: carryRef(s), predecessor: null, candidates: [], records: [] };
+    const tasks = await carryTasks(trx, p.id, s.id, null);
+    const records = await trx
+      .selectFrom('requirement_carry_forwards')
+      .selectAll()
+      .where('successor_id', '=', s.id)
+      .orderBy('created_at')
+      .orderBy('id')
+      .execute();
+    return {
+      successor: carryRef(s),
+      predecessor: carryRef(p),
+      candidates: tasks.map((t) => ({
+        taskId: t.id,
+        title: t.title,
+        state: t.state,
+        projectId: t.project_id,
+        eligibility: eligibilityOf(t, s.project_id),
+      })),
+      records: records.map((r) => ({
+        id: r.id,
+        predecessorId: r.predecessor_id,
+        predecessorVersion: r.predecessor_version,
+        successorId: r.successor_id,
+        successorVersion: r.successor_version,
+        taskIds: r.task_ids,
+        createdBy: r.created_by,
+        createdAt: iso(r.created_at),
+      })),
+    };
+  }
+
+  /**
+   * ADR-0121: links chosen unstarted tasks of the predecessor to this agreed successor too, and
+   * records who decided it at which versions. The successor and its predecessor are held
+   * (`FOR SHARE`: a supersession waits), then the tasks (`FOR UPDATE`: a run start or a run
+   * intent waits); eligibility is decided on what those locks see. All or nothing. The
+   * predecessor's links, receipts and plan snapshots are untouched.
+   */
+  async carryForward(
+    trx: Trx,
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    input: In<typeof RequirementCarryForwardCreate>,
+  ): Promise<CarryView> {
+    const s = await trx
+      .selectFrom('requirements')
+      .selectAll()
+      .where('id', '=', id)
+      .forShare()
+      .executeTakeFirst();
+    if (!s) throw notFound();
+    if (s.version !== expected) throw stale();
+    if (!s.replaces_id)
+      throw new DomainError(
+        'requirement_successor_unavailable',
+        `${s.key} replaces no requirement, so there are no tasks to carry forward to it.`,
+      );
+    if (s.status !== 'agreed')
+      throw new DomainError(
+        'requirement_successor_unavailable',
+        `${s.key} is ${s.status}; tasks are carried forward only to an agreed successor.`,
+      );
+    const p = await trx
+      .selectFrom('requirements')
+      .selectAll()
+      .where('id', '=', s.replaces_id)
+      .forShare()
+      .executeTakeFirst();
+    if (!p || p.status !== 'superseded' || p.supersession !== 'replaced')
+      throw new DomainError(
+        'requirement_successor_unavailable',
+        `${s.key} does not replace a requirement that was replaced.`,
+      );
+    const wanted = [...new Set(input.taskIds.map((x) => x.toLowerCase()))].sort();
+    // Lock order: by id, so two carry-forwards of overlapping tasks cannot deadlock.
+    await trx
+      .selectFrom('tasks')
+      .select('id')
+      .where('id', 'in', wanted)
+      .orderBy('id')
+      .forUpdate()
+      .execute();
+    const found = new Map((await carryTasks(trx, p.id, s.id, wanted)).map((t) => [t.id, t]));
+    const already = new Set(
+      (
+        await trx
+          .selectFrom('requirement_links')
+          .select('subject_id')
+          .where('requirement_id', '=', s.id)
+          .where('subject_type', '=', 'task')
+          .where('subject_id', 'in', wanted)
+          .execute()
+      ).map((l) => l.subject_id),
+    );
+    const errors: { path: string; message: string }[] = [];
+    input.taskIds.forEach((raw, i) => {
+      const tid = raw.toLowerCase();
+      const t = found.get(tid);
+      const why = already.has(tid)
+        ? `This task is already linked to ${s.key}.`
+        : !t
+          ? `Not a task linked to ${p.key}.`
+          : REASON[eligibilityOf(t, s.project_id)];
+      if (why) errors.push({ path: `taskIds.${i}`, message: why });
+    });
+    if (errors.length)
+      throw new DomainError(
+        'carry_forward_task_ineligible',
+        `Only unstarted tasks of this project that are linked to ${p.key} can be carried forward to ${s.key}: ${errors.map((e) => e.message).join(' ')}`,
+        { errors },
+      );
+    const record = await trx
+      .insertInto('requirement_carry_forwards')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: s.company_id,
+        project_id: s.project_id,
+        predecessor_id: p.id,
+        predecessor_version: p.version,
+        successor_id: s.id,
+        successor_version: s.version,
+        task_ids: wanted,
+        created_by: ctx.scope.userId,
+      })
+      .returning(['id'])
+      .executeTakeFirstOrThrow()
+      .catch((e: unknown) => {
+        if (isCheckViolation(e))
+          throw new DomainError(
+            'carry_forward_task_ineligible',
+            'A chosen task or requirement changed; reload and choose again.',
+          );
+        throw e;
+      });
+    const links = await trx
+      .insertInto('requirement_links')
+      .values(
+        wanted.map((tid) => ({
+          tenant_id: ctx.scope.tenantId,
+          company_id: s.company_id,
+          requirement_id: s.id,
+          subject_type: 'task' as const,
+          subject_id: tid,
+          created_by: ctx.scope.userId,
+        })),
+      )
+      .returning(['id', 'subject_id'])
+      .execute();
+    await this.audit(
+      trx,
+      ctx,
+      'requirement.tasks_carried_forward',
+      s.id,
+      {
+        carryForwardId: record.id,
+        key: s.key,
+        successorVersion: s.version,
+        predecessorId: p.id,
+        predecessorKey: p.key,
+        predecessorVersion: p.version,
+        taskIds: wanted,
+        linkIds: links.map((l) => l.id),
+      },
+      'RequirementTasksCarriedForward',
+      { requirementId: s.id, predecessorId: p.id, carryForwardId: record.id, taskIds: wanted },
+    );
+    return this.loadCarryForward(trx, id);
+  }
 }
+
+type CarryView = In<typeof RequirementCarryForward>;
+type Eligibility = In<typeof CarryForwardEligibility>;
+const carryRef = (r: Selectable<RequirementsTable>) => ({
+  id: r.id,
+  key: r.key,
+  statement: r.statement,
+  status: r.status,
+  version: r.version,
+});
+interface CarryTask {
+  id: string;
+  title: string;
+  state: In<typeof TaskStateSchema>;
+  project_id: string;
+  has_run: boolean;
+  intent: boolean;
+  receipt: boolean;
+}
+/**
+ * ADR-0121: tasks linked to the predecessor and not yet to the successor (optionally only these
+ * ids), with what decides whether each one is still unstarted, oldest link first.
+ */
+async function carryTasks(
+  trx: Trx,
+  predecessorId: string,
+  successorId: string,
+  only: string[] | null,
+): Promise<CarryTask[]> {
+  if (only && only.length === 0) return [];
+  const res = await sql<CarryTask>`
+    SELECT t.id, t.title, t.state, t.project_id,
+           EXISTS (SELECT 1 FROM agent_runs r WHERE r.task_id = t.id) AS has_run,
+           EXISTS (SELECT 1 FROM task_run_intents i
+                    WHERE i.task_id = t.id AND i.state = 'active') AS intent,
+           EXISTS (SELECT 1 FROM task_acceptance_receipts a WHERE a.task_id = t.id) AS receipt
+      FROM requirement_links l JOIN tasks t ON t.id = l.subject_id
+     WHERE l.requirement_id = ${predecessorId}::uuid AND l.subject_type = 'task'
+       AND NOT EXISTS (SELECT 1 FROM requirement_links k
+                        WHERE k.requirement_id = ${successorId}::uuid AND k.subject_type = 'task'
+                          AND k.subject_id = t.id)
+       ${only ? sql`AND t.id IN (${sql.join(only.map((x) => sql`${x}::uuid`))})` : sql``}
+     ORDER BY l.created_at, l.id`.execute(trx);
+  return res.rows;
+}
+const eligibilityOf = (t: CarryTask, projectId: string): Eligibility =>
+  t.project_id !== projectId
+    ? 'other_project'
+    : (t.state !== 'proposed' && t.state !== 'ready') || t.receipt
+      ? 'task_state'
+      : t.has_run
+        ? 'has_run'
+        : t.intent
+          ? 'launch_authorized'
+          : 'eligible';
+const REASON: Record<Eligibility, string | null> = {
+  eligible: null,
+  other_project: 'This task is in another project.',
+  task_state: 'This task is no longer proposed or ready.',
+  has_run: 'This task has already been run.',
+  launch_authorized: 'This task has a run authorized to start.',
+};

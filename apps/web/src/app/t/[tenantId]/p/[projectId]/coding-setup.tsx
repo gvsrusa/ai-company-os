@@ -6,6 +6,7 @@ import type { CodingSetup, CodingSetupStep, CodingSetupSubject } from '@aicos/co
 import { ago, when } from '@/components/chrome';
 import { Section, StatusBadge } from '@/components/bits';
 import { Button, buttonVariants } from '@/components/ui/button';
+import { BaselineCheckPanel } from '@/components/baseline-check';
 
 type Setup = z.infer<typeof CodingSetup>;
 type Step = z.infer<typeof CodingSetupStep>;
@@ -110,10 +111,12 @@ function subjectHref(base: string, companyId: string, s: Subject): string | null
  */
 export function CodingSetupPanel({
   base,
+  tenantId,
   setup,
   createTask,
 }: {
   base: string;
+  tenantId: string;
   setup: Setup;
   /** The project's own "new task" form, used for the create-a-task step. */
   createTask: ReactNode;
@@ -327,6 +330,15 @@ export function CodingSetupPanel({
         </p>
       )}
       {list}
+      {/* ADR-0118: the selected pair's repository tests, before any model call. */}
+      {!delivering && pairing?.repositoryId && (
+        <BaselineCheckPanel
+          tenantId={tenantId}
+          projectId={setup.projectId}
+          taskId={pairing.taskId}
+          agentId={pairing.agentId}
+        />
+      )}
       {chooser}
     </Section>
   );

@@ -232,6 +232,30 @@ function NeedsAttention({
                         </div>
                       </>
                     )}
+                    {i.question && (
+                      <>
+                        <span className="block text-[13px] break-words line-clamp-3">
+                          <span className="text-muted-foreground">
+                            {personLabel(i.question.askedBy, people)} for{' '}
+                            {i.question.providerProject.name} asked:
+                          </span>{' '}
+                          “{i.question.text}”
+                        </span>
+                        <span className="block text-[13px] text-muted-foreground">
+                          Requested by {i.question.requesterProject.name} from{' '}
+                          {i.question.providerProject.name}
+                        </span>
+                        <div className="mt-1.5">
+                          <Link
+                            href={queueHref(tenantId, i)}
+                            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                          >
+                            Answer provider question
+                            <span className="sr-only"> for {i.record.title}</span>
+                          </Link>
+                        </div>
+                      </>
+                    )}
                     {i.evidenceLink && (
                       <Link className="block text-[13px]" href={queueHref(tenantId, i, true)}>
                         Open the staging evidence

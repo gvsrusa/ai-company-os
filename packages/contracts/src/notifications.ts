@@ -27,6 +27,11 @@ export const PushKind = z.enum([
   'plan_ready',
   /** A plan whose generation failed (ADR-0103); its own opt-in. */
   'plan_failed',
+  /**
+   * ADR-0117: requested rework (ADR-0112) waiting for the person who starts it; its own opt-in.
+   * The click opens the task's run preview; nothing starts until they choose.
+   */
+  'rework_requested',
 ]);
 
 const B64URL = /^[A-Za-z0-9_-]+={0,2}$/;
@@ -73,7 +78,7 @@ export const PushSubscriptionCreate = z
     kinds: z
       .array(PushKind)
       .min(1)
-      .max(9)
+      .max(10)
       .refine((k) => new Set(k).size === k.length, 'kinds must not repeat'),
   })
   .strict()
@@ -138,6 +143,8 @@ const ANCHOR_ID: Partial<Record<NonNullable<QueueLink['anchor']>, string>> = {
   outcome: 'outcome-unknown-h',
   // ADR-0112: the task page opens its run preview at this anchor.
   rework: 'start-run',
+  // ADR-0117: the capability request's next-step form, where the requester answers.
+  answer: 'step-h',
 };
 
 /**

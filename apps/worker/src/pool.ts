@@ -20,6 +20,7 @@ import {
 } from '@aicos/integrations';
 import type { ModelRegistry } from './models.js';
 import { runTestRunner } from './sandbox.js';
+import { poolBaselineTests } from './pool-baseline.js';
 import {
   extractTarball,
   listFiles,
@@ -65,6 +66,20 @@ export interface PoolDeps {
    * A run whose profile names another runner gets no test run and a draft pull request.
    */
   testRunners?: readonly TestRunner[];
+  /**
+   * The pool's own cap on one call's output (PRIVATE_POOL_MAX_OUTPUT_TOKENS, ADR-0119). The
+   * call is sent with the smaller of it and the platform's allowance; unset, the platform's.
+   */
+  maxOutputTokens?: number;
+}
+
+/** ADR-0119: the allowance a pool call is sent with (the smaller one wins). */
+export function poolOutputAllowance(
+  platform: number | undefined,
+  pool: number | undefined,
+): number | undefined {
+  if (platform === undefined) return pool;
+  return pool === undefined ? platform : Math.min(platform, pool);
 }
 
 const sha = (b: Uint8Array | string) => `sha256:${createHash('sha256').update(b).digest('hex')}`;
@@ -138,6 +153,17 @@ export function createPoolActivities(deps: PoolDeps) {
   };
 
   return {
+    /** ADR-0118: a baseline check of a repository's test profile (no model call, no publish). */
+    poolBaselineTests: (raw: unknown) =>
+      poolBaselineTests(raw, {
+        repo,
+        offers: (r) => runners.has(r),
+        sandbox,
+        invalid: (m) => new PoolJobError('PoolInputInvalid', m),
+        provider: providerFailure,
+        notReady: (m) => new PoolJobError('RepositoryNotReady', m),
+      }),
+
     /** One model call on the pool's own models; provider failures are returned as data. */
     async poolModelCall(raw: unknown, signal: AbortSignal): Promise<PoolModelOutcome> {
       const input = parsed(PoolModelInput, raw);
@@ -162,11 +188,13 @@ export function createPoolActivities(deps: PoolDeps) {
         };
       }
       try {
+        const maxOutputTokens = poolOutputAllowance(input.maxOutputTokens, deps.maxOutputTokens);
         const res = await adapter.chat({
           messages: input.messages,
           tools: input.tools,
           timeoutMs: 150_000,
           signal,
+          ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
         });
         return {
           ok: true,
@@ -352,5 +380,7 @@ export function poolJobHandler(
       return (i) => activities.poolWorkspaceTool(i);
     case 'publish':
       return (i) => activities.poolPublish(i);
+    case 'baseline_tests':
+      return (i) => activities.poolBaselineTests(i);
   }
 }

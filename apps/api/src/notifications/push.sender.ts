@@ -21,6 +21,7 @@ import {
   membershipRole,
   migrationReadiness,
   reviewHandoffOf,
+  reworkTransitionOf,
   stagingInvalidationEpisode,
   withServiceTx,
   withTenantTx,
@@ -114,13 +115,17 @@ const TEXT: Record<QueueKind, string> = {
   plan_failed: 'A task plan could not be generated in',
   // Not pushed (ADR-0104); listed so the text table stays complete.
   run_outcome_unknown: 'A run’s outcome is unknown in',
-  // Not pushed (ADR-0112); listed so the text table stays complete.
+  // ADR-0117: its own opt-in; the reviewer's note and evidence stay on the authenticated page.
   rework_requested: 'Requested rework is waiting for you to start in',
+  // Not pushed (ADR-0117); listed so the text table stays complete.
+  capability_question: 'A provider question is waiting for your answer in',
 };
 /** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
 const FAILED_CHECK_TEXT = 'A production release failed its post-release check in';
 /** ADR-0098: a failed run that fell to owners and admins; the reader did not start it. */
 const STRANDED_FAILED_TEXT = 'A failed run needs someone to act in';
+/** ADR-0117: requested rework that fell to owners and admins; the reader was not asked. */
+const STRANDED_REWORK_TEXT = 'Requested rework needs someone to start it in';
 /** ADR-0104: open work a suspension just handed to the reader (an owner or admin). */
 const TAKEOVER_TEXT = 'Open work from a suspended teammate is now yours in';
 
@@ -167,7 +172,9 @@ export function payloadFor(
           ? FAILED_CHECK_TEXT
           : item.kind === 'failed_run' && item.routedFrom
             ? STRANDED_FAILED_TEXT
-            : TEXT[item.kind]
+            : item.kind === 'rework_requested' && item.routedFrom
+              ? STRANDED_REWORK_TEXT
+              : TEXT[item.kind]
     } ${company(item.company.name)}.`,
     url: itemPath(tenantId, item),
     tag: `${item.kind}:${item.record.id}`,
@@ -217,7 +224,8 @@ type Outcome =
  *    migration is still in that readiness episode (ADR-0096). A `plan_ready` one is sent while its
  *    draft is still ready from that generation and in the subscriber's queue: the creator's
  *    (owners' and admins' once the creator can no longer apply plans), not dismissed by them at
- *    the draft's current version (ADR-0095, ADR-0101).
+ *    the draft's current version (ADR-0095, ADR-0101). A `rework_requested` one only while the
+ *    subscriber's item is still the rework its episode names (`rework:<transition>`, ADR-0117).
  * 3. The message is generic text plus the queue link's same-origin app path (page, tab and
  *    anchor, so the click lands on the action), encrypted to the browser; the
  *    request goes through the guarded HTTP client (public addresses only). A 404/410 from the
@@ -262,7 +270,10 @@ export class PushSender {
    * same record for a later episode (a newer invalidation, a correction due again), which has
    * its own delivery; this one is then not sent.
    */
-  private async episodeCurrent(scope: TenantScope, d: Claimed): Promise<boolean> {
+  private async episodeCurrent(scope: TenantScope, d: Claimed, item: Item): Promise<boolean> {
+    // ADR-0117: a rework delivery is current while the subscriber's item is still that rework
+    // (the same transition); a newer rework is its own episode, with its own delivery.
+    if (d.kind === 'rework_requested') return item.transitionId === reworkTransitionOf(d.episode);
     if (d.kind === 'verification_due') return this.currentEpisode(scope, d.record_id, d.episode);
     if (d.kind === 'staging_invalidated')
       return withTenantTx(this.db, scope, async (trx) => {
@@ -498,7 +509,7 @@ export class PushSender {
           : null;
       if (!role || !isRole(role)) outcome = { status: 'skipped', reason: 'not an active member' };
       else if (!item) outcome = { status: 'skipped', reason: 'not actionable by the subscriber' };
-      else if (!(await this.episodeCurrent({ tenantId: c.tenant_id, userId: d.user_id }, d)))
+      else if (!(await this.episodeCurrent({ tenantId: c.tenant_id, userId: d.user_id }, d, item)))
         outcome = {
           status: 'skipped',
           reason:

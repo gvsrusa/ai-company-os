@@ -62,6 +62,15 @@ export const ERROR_CODES = {
   /** A plan maps a task to a requirement that is no longer agreed in the draft's project, or
    * the selection names one that is not (ADR-0103): change the mapping or the selection. */
   plan_requirement_unavailable: 409,
+  /** Tasks are carried forward only to an agreed successor of a replaced requirement (ADR-0121). */
+  requirement_successor_unavailable: 409,
+  /** A chosen task is not an unstarted task of the project linked to the predecessor (ADR-0121). */
+  carry_forward_task_ineligible: 409,
+  /** A baseline check of this repository on this execution environment is still open (ADR-0118). */
+  baseline_check_in_progress: 409,
+  /** The repository or the employee's execution environment cannot run a baseline check now:
+   * not a verified GitHub repository on an active connection, or a revoked pool (ADR-0118). */
+  baseline_check_unavailable: 409,
   conflict: 409,
   precondition_failed: 412,
   payload_too_large: 413,

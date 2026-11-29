@@ -785,7 +785,12 @@ export interface WorkerPoolsTable {
 }
 
 export type PoolJobKind =
-  'model_step' | 'workspace_tool' | 'run_tests' | 'prepare_workspace' | 'publish';
+  | 'model_step'
+  | 'workspace_tool'
+  | 'run_tests'
+  | 'prepare_workspace'
+  | 'publish'
+  | 'baseline_tests';
 export type PoolJobStatus = 'queued' | 'leased' | 'completed' | 'failed' | 'expired' | 'cancelled';
 
 /**
@@ -797,7 +802,10 @@ export interface PoolJobsTable {
   tenant_id: string;
   company_id: string;
   pool_id: string;
-  run_id: string;
+  /** The run the job belongs to; null for a baseline check's job (0105). */
+  run_id: ColumnType<string | null, string | undefined, never>;
+  /** 0105: the baseline check the job belongs to (kind `baseline_tests`); null for a run's job. */
+  baseline_check_id: ColumnType<string | null, string | undefined, never>;
   seq: number;
   kind: PoolJobKind;
   input: ColumnType<unknown, string, never>;
@@ -1651,6 +1659,9 @@ export interface DB {
   plan_draft_tasks: PlanDraftTasksTable;
   plan_draft_requirements: PlanDraftRequirementsTable;
   plan_draft_requirement_amendments: PlanDraftRequirementAmendmentsTable;
+  /** 0108 (ADR-0121). */
+  requirement_carry_forwards: RequirementCarryForwardsTable;
+  pull_request_webhook_events: PullRequestWebhookEventsTable;
   plan_draft_launches: PlanDraftLaunchesTable;
   run_dispatches: RunDispatchesTable;
   run_cancellations: RunCancellationsTable;
@@ -1663,6 +1674,7 @@ export interface DB {
   repository_check_policies: RepositoryCheckPoliciesTable;
   repository_merge_modes: RepositoryMergeModesTable;
   repository_test_profiles: RepositoryTestProfilesTable;
+  repository_baseline_checks: RepositoryBaselineChecksTable;
   rework_continuations: ReworkContinuationsTable;
   contract_evidence_exceptions: ContractEvidenceExceptionsTable;
   deployment_verification_links: DeploymentVerificationLinksTable;
@@ -2087,6 +2099,45 @@ export interface RepositoryTestProfilesTable {
   updated_at: ColumnType<Date, Date | undefined, Date>;
 }
 
+/**
+ * ADR-0118 (0105): one explicit run of a repository's test profile against an unmodified commit,
+ * on the selected employee's execution environment. Inputs never change after the request; the
+ * database snapshots the profile and the deadline.
+ */
+export interface RepositoryBaselineChecksTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  task_id: string;
+  agent_id: string;
+  repository_id: string;
+  connection_id: string;
+  owner_name: string;
+  repo_name: string;
+  default_branch: string;
+  commit_sha: string;
+  /** `{repositoryId, runner, version, timeoutSeconds}`, set by the database on insert. */
+  test_profile: ColumnType<unknown, never, never>;
+  runner_image: string;
+  execution: 'platform' | 'pool';
+  worker_pool_id: string | null;
+  status: ColumnType<
+    'queued' | 'running' | 'completed' | 'failed',
+    never,
+    'running' | 'completed' | 'failed'
+  >;
+  report: ColumnType<unknown, never, string>;
+  log: ColumnType<string | null, never, string>;
+  log_sha256: ColumnType<string | null, never, string>;
+  failure_reason: ColumnType<string | null, never, string>;
+  requested_by: string;
+  created_at: ColumnType<Date, never, never>;
+  deadline_at: ColumnType<Date, never, never>;
+  started_at: ColumnType<Date | null, never, Date>;
+  finished_at: ColumnType<Date | null, never, Date>;
+}
+
 /** A rework that continues from one pull request of the task (ADR-0074); never changes. */
 export interface ReworkContinuationsTable {
   tenant_id: string;
@@ -2261,6 +2312,44 @@ export interface PlanDraftRequirementAmendmentsTable {
   created_at: CreatedAt;
 }
 
+/**
+ * 0108: chosen unstarted tasks of a replaced requirement carried forward to its agreed successor
+ * (ADR-0121). Immutable.
+ */
+export interface RequirementCarryForwardsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  predecessor_id: string;
+  predecessor_version: number;
+  successor_id: string;
+  successor_version: number;
+  task_ids: string[];
+  created_by: string;
+  created_at: CreatedAt;
+}
+
+/**
+ * 0108: a verified GitHub delivery reporting a tracked pull request closed or reopened (ADR-0121).
+ * A report, never the refreshed state. Written only by auth.record_pull_request_event.
+ */
+export interface PullRequestWebhookEventsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  pull_request_id: string;
+  connection_id: string;
+  repository_id: string;
+  delivery_id: string;
+  number: number;
+  action: 'closed' | 'reopened';
+  reported_merged: boolean | null;
+  sender_login: string | null;
+  reported_at: Date | null;
+  received_at: CreatedAt;
+}
+
 /** One browser's Web Push subscription for one person in one tenant (ADR-0058). */
 export interface PushSubscriptionsTable {
   id: Generated<string>;
@@ -2286,7 +2375,9 @@ export type PushKind =
   /** ADR-0101, migration 0088. */
   | 'plan_ready'
   /** ADR-0103, migration 0090. */
-  | 'plan_failed';
+  | 'plan_failed'
+  /** ADR-0117, migration 0104: requested rework waiting for its starter. */
+  | 'rework_requested';
 
 /** One push per (subscription, queue-item episode), planned by the relay (ADR-0058). */
 export interface PushDeliveriesTable {

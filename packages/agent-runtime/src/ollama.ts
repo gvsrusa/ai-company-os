@@ -51,13 +51,16 @@ export function stripReasoning(text: string): string {
 
 /**
  * Local open-weight inference through Ollama's /api/chat (no data leaves the host).
- * Deterministic sampling (temperature 0, fixed seed) for reproducible runs.
+ * Deterministic sampling (temperature 0, fixed seed) for reproducible runs. The step's output
+ * allowance is sent as `num_predict`, so Ollama stops generating at it (ADR-0119).
  */
 export class OllamaAdapter implements ModelAdapter {
   readonly id = 'ollama-chat@1';
   readonly provider = 'ollama';
   /** Local inference: explicitly free (RUN-003). */
   readonly pricing = { promptPer1kMicros: 0, completionPer1kMicros: 0 };
+  /** `options.num_predict` is sent with every call that sets maxOutputTokens (ADR-0119). */
+  readonly boundsOutput = true;
 
   constructor(
     readonly model: string,
@@ -65,20 +68,29 @@ export class OllamaAdapter implements ModelAdapter {
     private readonly fetchImpl: typeof fetch = fetch,
   ) {}
 
+  /** The exact JSON body of a call (`chat` sends these bytes; ADR-0069 input bound). */
+  serializeRequest(req: ModelRequest): string {
+    return JSON.stringify({
+      model: this.model,
+      stream: false,
+      think: false,
+      options: {
+        temperature: 0,
+        seed: 7,
+        ...(req.maxOutputTokens !== undefined ? { num_predict: req.maxOutputTokens } : {}),
+      },
+      messages: req.messages.map(toOllama),
+      tools: req.tools.map((t) => ({ type: 'function', function: t })),
+    });
+  }
+
   async chat(req: ModelRequest): Promise<ModelResponse> {
     let res: Response;
     try {
       res = await this.fetchImpl(new URL('/api/chat', this.baseUrl), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          model: this.model,
-          stream: false,
-          think: false,
-          options: { temperature: 0, seed: 7 },
-          messages: req.messages.map(toOllama),
-          tools: req.tools.map((t) => ({ type: 'function', function: t })),
-        }),
+        body: this.serializeRequest(req),
         signal: req.signal
           ? AbortSignal.any([AbortSignal.timeout(req.timeoutMs), req.signal])
           : AbortSignal.timeout(req.timeoutMs),

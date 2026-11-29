@@ -130,6 +130,16 @@ const block = (body: string, heading: string) => {
   const end = lines.findIndex((l, i) => i > at && l === '');
   return lines.slice(at + 1, end === -1 ? undefined : end);
 };
+/** ADR-0120: the short reference a cited record is listed under (`E1`, …). */
+const refOf = (body: string, evidenceId: string) => {
+  const line = block(body, 'Cited by the reviewer:').find((l) =>
+    l.includes(`[evidence ${evidenceId}]`),
+  );
+  const m = line?.match(/ \((E\d+)\)$/);
+  expect(m, `reference of ${evidenceId}`).toBeTruthy();
+  return m![1]!;
+};
+const bytes = (s: string) => Buffer.byteLength(s, 'utf8');
 /** Criterion `n` (1-based) and the indented lines under it. */
 const criterion = (lines: string[], n: number) => {
   const at = lines.findIndex((l) => l.startsWith(`${n}. `));
@@ -208,21 +218,22 @@ describe('criterion-level evidence in the acceptance summary (ADR-0115)', () => 
     expect(s.body).toContain(
       `Acceptance criteria (version ${acceptance.taskVersion}; 2 supported by cited evidence, 1 explicitly unassessed):`,
     );
-    // Identically worded criteria are told apart by position, each with its own evidence.
-    const first = criterion(lines, 1);
-    expect(first[0]).toBe('1. Totals match');
-    expect(first.join('\n')).toContain('Supported by cited evidence:');
-    expect(first.join('\n')).toContain(`[evidence ${onPr}]`);
-    expect(first.join('\n')).not.toContain(onRun);
-    const second = criterion(lines, 2);
-    expect(second[0]).toBe('2. Totals match');
-    expect(second.join('\n')).toContain(`(https://ci.test/run-tests) ${digest('2')}`);
-    expect(second.join('\n')).toContain(`[evidence ${onRun}]`);
-    expect(second.join('\n')).not.toContain(onPr);
-    expect(criterion(lines, 3)).toEqual([
-      '3. Export is documented',
-      '   Unassessed: the reviewer recorded that they did not assess it.',
+    // ADR-0120: each cited record is described once, under its short reference; the criteria
+    // reuse the reference. Identically worded criteria are told apart by position.
+    const prRef = refOf(s.body, onPr);
+    const runRef = refOf(s.body, onRun);
+    expect(prRef).not.toBe(runRef);
+    expect(criterion(lines, 1)).toEqual([
+      '1. Totals match',
+      `   Supported by cited evidence: ${prRef}`,
     ]);
+    expect(criterion(lines, 2)).toEqual([
+      '2. Totals match',
+      `   Supported by cited evidence: ${runRef}`,
+    ]);
+    expect(block(s.body, 'Cited by the reviewer:').join('\n')).toContain(
+      `(https://ci.test/run-tests) ${digest('2')}`,
+    );
     // Uncited evidence is never placed under a criterion, and is listed apart from citations.
     expect(lines.join('\n')).not.toContain(uncited);
     expect(s.body).toContain('Evidence (3; the reviewer cited 2):');
@@ -253,9 +264,12 @@ describe('criterion-level evidence in the acceptance summary (ADR-0115)', () => 
     }).expect(200);
     const s = (await summaryOf(t.id))!;
     const lines = block(s.body, 'Acceptance criteria (');
-    expect(criterion(lines, 1).join('\n')).toContain(`[evidence ${ev}]`);
-    expect(criterion(lines, 2).join('\n')).toContain(`[evidence ${ev}]`);
-    expect(criterion(lines, 3).join('\n')).not.toContain(ev);
+    // ADR-0120: described once, referenced beside each criterion it supports.
+    expect(refOf(s.body, ev)).toBe('E1');
+    expect(s.body.split(ev)).toHaveLength(2);
+    expect(criterion(lines, 1)[1]).toBe('   Supported by cited evidence: E1');
+    expect(criterion(lines, 2)[1]).toBe('   Supported by cited evidence: E1');
+    expect(criterion(lines, 3).join('\n')).not.toContain('E1');
     expect(s.body).toContain('Evidence (1; the reviewer cited 1):');
   });
 
@@ -287,8 +301,9 @@ describe('criterion-level evidence in the acceptance summary (ADR-0115)', () => 
     expect(await summaryOf(t.id)).toBeUndefined();
   });
 
-  it('keeps the acceptance and its assessments when ingestion fails', async () => {
-    // 3-byte characters: within the task limits, but the summary exceeds the 50 KB body limit.
+  it('keeps a huge multibyte assessed summary searchable within the body limit', async () => {
+    // ADR-0120: 3-byte characters, one citation shared by 15 criteria, 5 explicitly unassessed,
+    // and uncited evidence. Unbudgeted, this summary exceeded the 51,200-byte body limit.
     const big = Array.from({ length: 20 }, (_, i) => `${i} ${'€'.repeat(490)}`);
     const {
       task: t,
@@ -296,20 +311,82 @@ describe('criterion-level evidence in the acceptance summary (ADR-0115)', () => 
       version,
     } = await reviewed('Huge assessed write-up', big, '€'.repeat(10_000));
     const ev = await evidence('run', run.id, '6', 'https://ci.test/huge');
+    const loose = await evidence('task', t.id, '7', 'https://ci.test/loose');
     await accept(t.id, version, {
       evidenceIds: [ev],
-      criterionAssessments: big.map((_, i) => supported(i, [ev], big)),
+      criterionAssessments: big.map((_, i) =>
+        i % 4 === 3 ? unassessed(i, big) : supported(i, [ev], big),
+      ),
     }).expect(200);
     const after = await detail(t.id);
     expect(after.task.state).toBe('accepted');
     expect(after.acceptance!.criterionAssessments).toHaveLength(20);
-    expect(await summaryOf(t.id)).toBeUndefined();
-    const failures = KnowledgeIngestFailureList.parse(
-      (await alice.get(`/v1/companies/${p.company}/knowledge/ingest-failures`, h).expect(200)).body,
-    ).items;
-    expect(failures.find((f) => f.subjectId === t.id)).toMatchObject({
-      subjectType: 'task',
-      errorCode: '23514',
-    });
+    const items = await db.su.query<{ id: string; body: string }>(
+      `SELECT id, body FROM knowledge_items WHERE origin_task_id = $1`,
+      [t.id],
+    );
+    expect(items.rows).toHaveLength(1);
+    const s = items.rows[0]!;
+    expect(bytes(s.body)).toBeLessThanOrEqual(51_200);
+    expect(s.body).toContain(`receipt at /t/${tenant}/task/${t.id}#receipt-h`);
+    expect(s.body).toContain('15 supported by cited evidence, 5 explicitly unassessed):');
+    const lines = block(s.body, 'Acceptance criteria (');
+    expect(lines.filter((l) => l === '   Supported by cited evidence: E1')).toHaveLength(15);
+    expect(lines.filter((l) => l.startsWith('   Unassessed:'))).toHaveLength(5);
+    expect(lines.join('\n')).not.toContain(loose);
+    // Shortened text is marked and the summary points at the full receipt.
+    expect(s.body).toMatch(/€…/);
+    expect(s.body).toContain(`was shortened. Full detail: /t/${tenant}/task/${t.id}#receipt-h`);
+    // Cited and merely linked evidence stay apart, and both stay linked to the item.
+    expect(refOf(s.body, ev)).toBe('E1');
+    expect(block(s.body, 'Linked to the task, not cited by the reviewer:').join('\n')).toContain(
+      `[evidence ${loose}]`,
+    );
+    const linked = await db.su.query<{ evidence_id: string }>(
+      `SELECT evidence_id FROM knowledge_evidence WHERE knowledge_item_id = $1 ORDER BY evidence_id`,
+      [s.id],
+    );
+    expect(linked.rows.map((r) => r.evidence_id).sort()).toEqual([ev, loose].sort());
+    // Found by the tenant search.
+    const found = SearchPage.parse(
+      (
+        await alice
+          .get(`/v1/tenants/${tenant}/search?q=${encodeURIComponent('Huge assessed write-up')}`)
+          .expect(200)
+      ).body,
+    );
+    expect(found.items.filter((i) => i.kind === 'knowledge').map((i) => i.id)).toContain(s.id);
+  });
+
+  it('keeps the acceptance and its assessments when ingestion fails for another reason', async () => {
+    // An independent failure inside the savepoint (injected by a trigger on the test database).
+    await db.su.query(`CREATE FUNCTION test_reject_summary() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'injected ingestion failure' USING ERRCODE = 'P0001'; END $$`);
+    await db.su.query(`CREATE TRIGGER test_reject_summary BEFORE INSERT ON knowledge_items
+      FOR EACH ROW WHEN (NEW.title = 'Task accepted: Ingestion breaks')
+      EXECUTE FUNCTION test_reject_summary()`);
+    try {
+      const { task: t, run, version } = await reviewed('Ingestion breaks');
+      const ev = await evidence('run', run.id, '8', 'https://ci.test/breaks');
+      await accept(t.id, version, {
+        evidenceIds: [ev],
+        criterionAssessments: [supported(0, [ev]), supported(1, [ev]), unassessed(2)],
+      }).expect(200);
+      const after = await detail(t.id);
+      expect(after.task.state).toBe('accepted');
+      expect(after.acceptance!.criterionAssessments).toHaveLength(3);
+      expect(await summaryOf(t.id)).toBeUndefined();
+      const failures = KnowledgeIngestFailureList.parse(
+        (await alice.get(`/v1/companies/${p.company}/knowledge/ingest-failures`, h).expect(200))
+          .body,
+      ).items;
+      expect(failures.find((f) => f.subjectId === t.id)).toMatchObject({
+        subjectType: 'task',
+        errorCode: 'P0001',
+      });
+    } finally {
+      await db.su.query(`DROP TRIGGER test_reject_summary ON knowledge_items`);
+      await db.su.query(`DROP FUNCTION test_reject_summary()`);
+    }
   });
 });

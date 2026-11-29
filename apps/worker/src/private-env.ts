@@ -1,8 +1,9 @@
 import { z } from 'zod';
+import { MAX_OUTPUT_TOKENS_PER_CALL } from '@aicos/agent-runtime';
 import { isLoopbackEndpointUrl, POOL_TOKEN_PATTERN, TEST_RUNNERS } from '@aicos/domain';
 
 /** Reported in every heartbeat (shown to the company as the pool's last version). */
-export const PRIVATE_WORKER_VERSION = 'aicos-private-worker/0.2.0';
+export const PRIVATE_WORKER_VERSION = 'aicos-private-worker/0.3.0';
 
 const Schema = z.object({
   /** One pool token (`aicos_pool_…`), shown once when the pool was created. */
@@ -34,6 +35,16 @@ const Schema = z.object({
     .default('node_test')
     .transform((v) => v.split(',').map((x) => x.trim()))
     .pipe(z.array(z.enum(TEST_RUNNERS)).min(1)),
+  /**
+   * Optional cap on one model call's output on this pool (ADR-0119). Each call is sent with the
+   * smaller of it and the platform's remaining allowance for the run.
+   */
+  PRIVATE_POOL_MAX_OUTPUT_TOKENS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_OUTPUT_TOKENS_PER_CALL)
+    .optional(),
   /** Unset is treated as production (the strict rules apply). */
   NODE_ENV: z.enum(['development', 'test', 'production']).default('production'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),

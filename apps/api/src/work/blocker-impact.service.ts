@@ -67,6 +67,7 @@ export class BlockerImpactService {
           'r.provider_task_id',
           'r.provider_project_id',
           'r.requester_project_id',
+          'r.requested_by',
           'pp.name as provider_name',
           'rp.name as requester_name',
         ])

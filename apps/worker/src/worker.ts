@@ -4,6 +4,7 @@ import { spendLedgerTaskQueue } from '@aicos/domain';
 import type { TemporalTls } from '@aicos/integrations';
 import { createActivities, type Deps } from './activities.js';
 import { createPlanningActivities } from './planning.js';
+import { createBaselineActivities } from './baseline.js';
 
 export const workflowsPath = fileURLToPath(
   new URL(import.meta.url.endsWith('.ts') ? './workflows.ts' : './workflows.js', import.meta.url),
@@ -40,7 +41,11 @@ export async function createWorker(opts: {
     address: opts.address,
     tls: opts.tls ?? null,
   });
-  const activities = { ...createActivities(opts.deps), ...createPlanningActivities(opts.deps) };
+  const activities = {
+    ...createActivities(opts.deps),
+    ...createPlanningActivities(opts.deps),
+    ...createBaselineActivities(opts.deps),
+  };
   const taskQueues = [opts.taskQueue, spendLedgerTaskQueue(opts.taskQueue, opts.ledgerTaskQueue)];
   const workers = await Promise.all(
     taskQueues.map((taskQueue) =>

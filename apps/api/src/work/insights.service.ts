@@ -62,13 +62,18 @@ export function dependencyNext(d: {
   };
 }
 
-/** Who acts next on an open capability request tasks wait for: consumer or provider team. */
+/**
+ * Who acts next on an open capability request tasks wait for: consumer or provider team. A
+ * provider question is the requester's own to answer (the only person the decision endpoint lets
+ * answer it, ADR-0117), so it names them rather than their team.
+ */
 export function requestNext(r: {
   state: string;
   provider_project_id: string;
   provider_name: string;
   requester_project_id: string;
   requester_name: string;
+  requested_by: string;
 }): { nextAction: string; owner: Owner } {
   const consumerTurn = ['draft', 'needs_clarification', 'published', 'consumer_integration'];
   return {
@@ -76,13 +81,16 @@ export function requestNext(r: {
       r.state === 'published' || r.state === 'consumer_integration'
         ? 'Verify the delivered capability.'
         : r.state === 'needs_clarification'
-          ? 'Answer the provider team’s questions.'
+          ? 'The person who asked answers the provider team’s question.'
           : r.state === 'draft'
             ? 'Submit the request.'
             : `The provider team decides and delivers (${r.state.replace(/_/g, ' ')}).`,
-    owner: consumerTurn.includes(r.state)
-      ? team(r.requester_project_id, r.requester_name)
-      : team(r.provider_project_id, r.provider_name),
+    owner:
+      r.state === 'needs_clarification'
+        ? user(r.requested_by)
+        : consumerTurn.includes(r.state)
+          ? team(r.requester_project_id, r.requester_name)
+          : team(r.provider_project_id, r.provider_name),
   };
 }
 
@@ -153,6 +161,7 @@ export class InsightsService {
           'r.provider_task_id',
           'r.provider_project_id',
           'r.requester_project_id',
+          'r.requested_by',
           'pp.name as provider_name',
           'rp.name as requester_name',
         ])

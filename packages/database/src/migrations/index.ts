@@ -94,6 +94,9 @@ import * as m0097 from './0097_requirement_successors.js';
 import * as m0098 from './0098_capability_decision_order.js';
 import * as m0101 from './0101_plan_successor_amendments.js';
 import * as m0103 from './0103_pull_request_state_changes.js';
+import * as m0104 from './0104_rework_requested_push.js';
+import * as m0105 from './0105_repository_baseline_checks.js';
+import * as m0108 from './0108_requirement_carry_forward_and_pr_webhook_events.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -192,4 +195,7 @@ export const migrations: Record<string, Migration> = {
   '0098_capability_decision_order': m0098,
   '0101_plan_successor_amendments': m0101,
   '0103_pull_request_state_changes': m0103,
+  '0104_rework_requested_push': m0104,
+  '0105_repository_baseline_checks': m0105,
+  '0108_requirement_carry_forward_and_pr_webhook_events': m0108,
 };

@@ -1,10 +1,16 @@
 import { pino } from 'pino';
 import { describe, expect, it } from 'vitest';
 import { modelRegistry } from './models.js';
-import { createPoolActivities, poolJobHandler, PoolJobError } from './pool.js';
+import type { ModelAdapter, ModelRequest } from '@aicos/agent-runtime';
+import { createPoolActivities, poolJobHandler, PoolJobError, poolOutputAllowance } from './pool.js';
 import { poolOf, type Deps } from './activities.js';
 import { loadWorkerEnv } from './env.js';
-import { PoolModelOutcome, PoolWorkspaceToolResult, publicationProblem } from './pool-contract.js';
+import {
+  PoolModelInput,
+  PoolModelOutcome,
+  PoolWorkspaceToolResult,
+  publicationProblem,
+} from './pool-contract.js';
 import { loadPrivateWorkerEnv } from './private-env.js';
 import { FixedTestModel, withTestModel } from './test-model.js';
 
@@ -278,5 +284,84 @@ describe('platform-side pool check (WORKER_POOLS_ENABLED)', () => {
         RELAY_DATABASE_URL: 'postgres://aicos_owner:pw@localhost:5432/aicos',
       }),
     ).toThrow(/app_runtime/);
+  });
+});
+
+describe('output allowance on pool model calls (ADR-0119)', () => {
+  const seen: ModelRequest[] = [];
+  const recorder: ModelAdapter = {
+    id: 'rec@1',
+    provider: 'test',
+    model: 'rec',
+    pricing: { promptPer1kMicros: 0, completionPer1kMicros: 0 },
+    boundsOutput: true,
+    async chat(req) {
+      seen.push(req);
+      return { content: 'ok', toolCalls: [], promptTokens: 1, completionTokens: 1, durationMs: 1 };
+    },
+  };
+  const job = {
+    tenantId: TENANT,
+    runId: RUN,
+    route: 'test:rec',
+    endpoint: null,
+    messages: [{ role: 'user', content: 'hi' }],
+    tools: [],
+  };
+  const pool = (maxOutputTokens?: number) =>
+    createPoolActivities({
+      tenantId: TENANT,
+      modelFor: () => recorder,
+      log: pino({ level: 'silent' }),
+      ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+    });
+  const signal = new AbortController().signal;
+
+  it('sends the platform allowance, or the pool cap when it is smaller', async () => {
+    seen.length = 0;
+    await pool().poolModelCall({ ...job, maxOutputTokens: 600 }, signal);
+    await pool(200).poolModelCall({ ...job, maxOutputTokens: 600 }, signal);
+    await pool(2000).poolModelCall({ ...job, maxOutputTokens: 600 }, signal);
+    expect(seen.map((r) => r.maxOutputTokens)).toEqual([600, 200, 600]);
+  });
+
+  it('a job from a platform that sends no allowance is served as before (or at the pool cap)', async () => {
+    seen.length = 0;
+    await pool().poolModelCall(job, signal);
+    await pool(300).poolModelCall(job, signal);
+    expect(seen[0]).not.toHaveProperty('maxOutputTokens');
+    expect(seen[1]!.maxOutputTokens).toBe(300);
+    expect(poolOutputAllowance(undefined, undefined)).toBeUndefined();
+    expect(poolOutputAllowance(5, 4)).toBe(4);
+  });
+
+  it('refuses an allowance outside 1..4096', () => {
+    for (const v of [0, -1, 1.5, 4097, '10'])
+      expect(PoolModelInput.safeParse({ ...job, maxOutputTokens: v }).success, String(v)).toBe(
+        false,
+      );
+    expect(PoolModelInput.safeParse({ ...job, maxOutputTokens: 4096 }).success).toBe(true);
+  });
+
+  it('an input schema without the field (every earlier worker) refuses such a job', () => {
+    const legacy = PoolModelInput.omit({ maxOutputTokens: true }).strict();
+    const r = legacy.safeParse({ ...job, maxOutputTokens: 600 });
+    expect(r.success).toBe(false);
+    expect(JSON.stringify(r.error?.issues)).toContain('maxOutputTokens');
+    expect(legacy.safeParse(job).success).toBe(true);
+  });
+
+  it('the private worker accepts its own cap within 1..4096 only', () => {
+    expect(
+      loadPrivateWorkerEnv({ ...base, NODE_ENV: 'test', PRIVATE_POOL_MAX_OUTPUT_TOKENS: '256' })
+        .PRIVATE_POOL_MAX_OUTPUT_TOKENS,
+    ).toBe(256);
+    expect(loadPrivateWorkerEnv({ ...base, NODE_ENV: 'test' }).PRIVATE_POOL_MAX_OUTPUT_TOKENS).toBe(
+      undefined,
+    );
+    for (const v of ['0', '4097', 'x'])
+      expect(() =>
+        loadPrivateWorkerEnv({ ...base, NODE_ENV: 'test', PRIVATE_POOL_MAX_OUTPUT_TOKENS: v }),
+      ).toThrow(/PRIVATE_POOL_MAX_OUTPUT_TOKENS/);
   });
 });

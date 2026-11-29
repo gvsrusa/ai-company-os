@@ -19,6 +19,7 @@ import { DeploymentVerificationService } from '../releases/verification.service.
 import { plansFailed, plansReady } from './plan-ready.js';
 import { blockedTasks, failedTasks, receivesFollowUp } from './stranded-work.js';
 import { unknownOutcomes } from './unknown-outcomes.js';
+import { capabilityQuestions } from './capability-questions.js';
 import {
   failedHandoffs,
   receivesRework,
@@ -79,6 +80,10 @@ const role = (r: 'owner' | 'admin' | 'member'): Actor => ({ type: 'role', role: 
  * - Plans failed (ADR-0103): a plan draft whose generation failed, with its recorded reason;
  *   routed as a ready plan, until it is generated again (or a newer plan for the same objective
  *   and project exists) or the recipient dismisses that draft version.
+ *
+ * - Provider questions (ADR-0117): a capability request waiting in `needs_clarification` for the
+ *   person who asked, while they may record the answer (`catalog.write`). Nobody else is given
+ *   it, and a suspension hands it to nobody (the decision endpoint lets only the requester answer).
  *
  * - Requested rework (ADR-0112): a Ready task sent back from review whose replacement run has not
  *   started (rework-requests.ts). To the reviewed run's initiator, else the task's creator, while
@@ -157,8 +162,10 @@ export class WorkQueueService {
   ): Promise<Item[]> {
     const q = { kind };
     const wantApprovals = !q.kind || q.kind === 'approval';
+    // ADR-0117: for one record, the approval center reads that record only (the id is a
+    // predicate of each source query); the decision logic is the list's own.
     const approvals = wantApprovals
-      ? (await this.ops.approvals(scope, callerRole)).filter(
+      ? (await this.ops.approvals(scope, callerRole, rid ? { id: rid } : {})).filter(
           (a) => a.canDecide && a.kind !== 'task_review' && (!rid || a.id === rid),
         )
       : [];
@@ -194,7 +201,9 @@ export class WorkQueueService {
             ? 'staging:'
             : it.kind === 'reviewer_unavailable'
               ? 'reviewer:'
-              : '';
+              : it.kind === 'capability_question'
+                ? 'question:'
+                : '';
         const key = `${prefix}${it.record.type}:${it.record.id}`;
         if (!out.has(key))
           out.set(key, { ...it, company: { id: companyId, name }, project: project(projectId) });
@@ -461,6 +470,32 @@ export class WorkQueueService {
             r.project_id,
           );
         }
+
+      // ---- provider questions only the requester may answer (ADR-0117): never routed onward
+      if ((!q.kind || q.kind === 'capability_question') && can(callerRole, 'catalog.write'))
+        for (const c of await capabilityQuestions(trx, scope.userId, rid))
+          add(
+            {
+              kind: 'capability_question',
+              approvalKind: null,
+              record: { type: 'capability_request', id: c.id, title: c.title },
+              detail: `${c.provider_name} asked a question about the capability you requested for ${c.requester_name}. Only you can answer it; the request waits for your answer.`,
+              actor: you,
+              runId: null,
+              waitingSince: iso(c.created_at),
+              link: { resource: 'capability_request', id: c.id, tab: null, anchor: 'answer' },
+              question: {
+                decisionId: c.decision_id,
+                text: c.reason,
+                askedBy: c.actor_id,
+                askedAt: iso(c.created_at),
+                requesterProject: { id: c.requester_project_id, name: c.requester_name },
+                providerProject: { id: c.provider_project_id, name: c.provider_name },
+              },
+            },
+            c.company_id,
+            c.requester_project_id,
+          );
 
       if (!can(callerRole, 'task.review')) return [...out.values()];
 

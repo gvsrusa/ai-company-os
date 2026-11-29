@@ -12,3 +12,4 @@ export * from './merge-target.js';
 export * from './staging-invalidation.js';
 export * from './run-terminal.js';
 export * from './review-handoff.js';
+export * from './rework-requests.js';

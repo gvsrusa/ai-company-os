@@ -38,6 +38,26 @@ export function outputCeiling(maxTotalTokens: number, usedTokens: number): numbe
   return Math.max(1, Math.min(MAX_OUTPUT_TOKENS_PER_CALL, maxTotalTokens - usedTokens));
 }
 
+/** Token usage as recorded (absent counts are zero). */
+export interface TokenUsage {
+  promptTokens?: number;
+  completionTokens?: number;
+}
+const tokensOf = (u: TokenUsage | null | undefined) =>
+  Math.max(0, Number(u?.promptTokens) || 0) + Math.max(0, Number(u?.completionTokens) || 0);
+
+/**
+ * ADR-0119: the output allowance of a run's next model call, from its pinned token limit and its
+ * usage. Each usage given (the run's recorded usage, the usage the workflow carries) counts; the
+ * largest wins, so a stale copy can only make the allowance smaller.
+ */
+export function stepOutputAllowance(
+  maxTotalTokens: number,
+  ...usage: (TokenUsage | null | undefined)[]
+): number {
+  return outputCeiling(maxTotalTokens, Math.max(0, ...usage.map(tokensOf)));
+}
+
 /**
  * The call's bounds, or null when the adapter cannot bound its usage (no serialized request or
  * no provider-enforced output ceiling). A paid unbounded route is refused on capped projects.

@@ -1,12 +1,28 @@
-import { Body, Controller, Get, Inject, Param, Put, Req, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Inject,
+  Param,
+  Post,
+  Put,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
 import type { Response } from 'express';
-import { RepositoryTestProfileUpdate } from '@aicos/contracts';
+import { z } from 'zod';
+import { BaselineCheckRequest, RepositoryTestProfileUpdate } from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
 import { etagFor } from '../common/http.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
 import { TestProfileService } from './test-profile.service.js';
+import { BaselineCheckService } from './test-profile-baseline.service.js';
+
+const BaselineCheckQuery = z.object({ agentId: z.uuid() }).strict();
 
 /** If-Match for a test profile: `"0"` while none is stored. */
 function profileVersion(header: string | undefined): number {
@@ -24,7 +40,10 @@ function profileVersion(header: string | undefined): number {
 /** Repository test profiles and rework continuation (ADR-0074). */
 @Controller('v1')
 export class TestProfileController {
-  constructor(@Inject(TestProfileService) private readonly svc: TestProfileService) {}
+  constructor(
+    @Inject(TestProfileService) private readonly svc: TestProfileService,
+    @Inject(BaselineCheckService) private readonly baseline: BaselineCheckService,
+  ) {}
 
   private ctx(req: AppRequest) {
     const tenant = requireTenant(req);
@@ -71,5 +90,35 @@ export class TestProfileController {
   @RequireAction('run.read')
   continuation(@Req() req: AppRequest, @Param('runId') id: string) {
     return this.svc.continuation(this.ctx(req).scope, uuidParam('runId', id));
+  }
+
+  /** ADR-0118: what a baseline check of this task and employee runs, and its latest result. */
+  @Get('tasks/:taskId/baseline-check')
+  @RequireAction('run.read')
+  baselineSelection(@Req() req: AppRequest, @Param('taskId') id: string, @Query() raw: unknown) {
+    const q = parse(BaselineCheckQuery, raw);
+    const c = this.ctx(req);
+    return this.baseline.selectionView(c.scope, c.role, uuidParam('taskId', id), q.agentId);
+  }
+
+  /** ADR-0118: runs the repository's test profile on the unmodified head (If-Match: profile). */
+  @Post('tasks/:taskId/baseline-checks')
+  @HttpCode(202)
+  @RequireAction('run.start')
+  requestBaseline(@Req() req: AppRequest, @Param('taskId') id: string, @Body() raw: unknown) {
+    const taskId = uuidParam('taskId', id);
+    const input = parse(BaselineCheckRequest, raw);
+    return this.baseline.request(
+      this.ctx(req),
+      taskId,
+      input.agentId,
+      profileVersion(req.header('if-match')),
+    );
+  }
+
+  @Get('baseline-checks/:checkId')
+  @RequireAction('run.read')
+  baselineCheck(@Req() req: AppRequest, @Param('checkId') id: string) {
+    return this.baseline.get(this.ctx(req).scope, uuidParam('checkId', id));
   }
 }

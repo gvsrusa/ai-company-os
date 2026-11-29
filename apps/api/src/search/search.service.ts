@@ -10,7 +10,7 @@ import type {
   SearchQuery,
   SearchResult,
 } from '@aicos/contracts';
-import { SEARCH_KINDS } from '@aicos/contracts';
+import { PROJECT_SCOPED_KINDS, SEARCH_KINDS } from '@aicos/contracts';
 import { DomainError, type Role } from '@aicos/domain';
 import {
   knowledgeProvenance,
@@ -67,6 +67,12 @@ function keysetOf(v: unknown): { tier: number; seq: number } {
     throw new DomainError('invalid_cursor', 'The pagination cursor is invalid.');
   return { tier: o.tier as number, seq: o.seq as number };
 }
+
+/**
+ * ADR-0120: the kinds a project scope (`projectId`) applies to. With no `kind`, a scoped search
+ * reads only these, each kept to the project before ranking, per-kind caps and paging.
+ */
+const PROJECT_SCOPED: ReadonlySet<SearchKind> = new Set(PROJECT_SCOPED_KINDS);
 
 /** With no `kind`, no kind contributes more than this many results (ADR-0052). */
 export const PER_KIND_CAP = 5;
@@ -303,33 +309,40 @@ export class SearchService {
       throw new DomainError('validation_failed', 'Paging needs a kind.', {
         errors: [{ path: 'cursor', message: 'requires kind' }],
       });
-    // ADR-0108: project and status scope only requirements, and are bound to the cursor.
-    const scoped = input.projectId !== undefined || input.status !== undefined;
-    if (scoped && input.kind !== 'requirement')
+    // ADR-0108: status scopes only requirements. ADR-0120: a project scopes tasks, requirements
+    // and tracked pull requests (all three when no kind is given). Both are bound to the cursor.
+    if (input.status !== undefined && input.kind !== 'requirement')
+      throw new DomainError('validation_failed', 'The status filter needs kind=requirement.', {
+        errors: [{ path: 'status', message: 'requires kind=requirement' }],
+      });
+    if (input.projectId !== undefined && input.kind && !PROJECT_SCOPED.has(input.kind))
       throw new DomainError(
         'validation_failed',
-        'Project and status filters need kind=requirement.',
+        'The project filter needs kind=task, requirement or pull_request, or no kind.',
         {
           errors: [
-            {
-              path: input.projectId !== undefined ? 'projectId' : 'status',
-              message: 'requires kind=requirement',
-            },
+            { path: 'projectId', message: 'requires kind=task, requirement or pull_request' },
           ],
         },
       );
+    const scoped = input.projectId !== undefined || input.status !== undefined;
     const filter: RequirementFilter = { projectId: input.projectId, status: input.status };
     const ident = identifierOf(q);
     // ADR-0115: a pull request reference is looked up among tracked pull requests only; every
     // other kind keeps reading it as title text, as before.
     const pr = ident ? null : pullRequestRefOf(q);
-    const cursorScope = scoped
-      ? `search-requirement:${JSON.stringify([scope.tenantId, q.toLowerCase(), filter.projectId ?? null, filter.status ?? null])}`
-      : `search:${scope.tenantId}:${input.kind}:${pr ? `pr:${pr.value}` : q.toLowerCase()}`;
+    const text = pr ? `pr:${pr.value}` : q.toLowerCase();
+    const cursorScope =
+      input.kind === 'requirement' && scoped
+        ? `search-requirement:${JSON.stringify([scope.tenantId, q.toLowerCase(), filter.projectId ?? null, filter.status ?? null])}`
+        : input.projectId !== undefined
+          ? `search-project:${JSON.stringify([scope.tenantId, input.projectId, input.kind, text])}`
+          : `search:${scope.tenantId}:${input.kind}:${text}`;
     const offset = input.cursor ? this.offsetOf(cursorScope, input.cursor) : 0;
     const kinds = (input.kind ? [input.kind] : SEARCH_KINDS).filter(
       (k) =>
         can(role, KIND_ACTION[k]) &&
+        (input.projectId === undefined || PROJECT_SCOPED.has(k)) &&
         (k === 'pull_request'
           ? pr !== null || ident?.type === 'id'
           : ident !== null || !IDENTIFIER_ONLY.has(k)),
@@ -340,6 +353,9 @@ export class SearchService {
     const found = await withTenantTx(this.db, scope, async (trx) => {
       // Bounded: a search statement is cut off instead of holding a pooled connection.
       await sql`SET LOCAL statement_timeout = '2s'`.execute(trx);
+      // ADR-0120: the project is resolved under the caller's tenant RLS; one they cannot see
+      // (another tenant's, or none) is not found rather than an empty page.
+      if (input.projectId !== undefined) await this.visibleProject(trx, input.projectId);
       const all: SearchResult[] = [];
       for (const kind of kinds)
         all.push(
@@ -350,8 +366,25 @@ export class SearchService {
               : kind === 'requirement'
                 ? await this.requirements(trx, scope.tenantId, q, ident, take, offset, filter)
                 : kind === 'pull_request'
-                  ? await this.pullRequests(trx, scope.tenantId, ident, pr, take, offset)
-                  : await this.records(trx, kind, scope.tenantId, q, ident, take, offset)),
+                  ? await this.pullRequests(
+                      trx,
+                      scope.tenantId,
+                      ident,
+                      pr,
+                      take,
+                      offset,
+                      input.projectId,
+                    )
+                  : await this.records(
+                      trx,
+                      kind,
+                      scope.tenantId,
+                      q,
+                      ident,
+                      take,
+                      offset,
+                      input.projectId,
+                    )),
         );
       return all;
     });
@@ -377,8 +410,13 @@ export class SearchService {
     ident: Identifier | null,
     take: number,
     offset: number,
+    projectId?: string,
   ): Promise<SearchResult[]> {
-    const from = base(kind, tenantId);
+    // ADR-0120: a project scope is part of the kind's own WHERE, before ranking and paging.
+    const from =
+      projectId === undefined
+        ? base(kind, tenantId)
+        : sql<Row>`${base(kind, tenantId)} AND ${sql.raw(ALIAS[kind])}.project_id = ${projectId}::uuid`;
     if (ident) {
       // An identifier is matched exactly, on the kind's own row inside its tenant-filtered
       // SELECT; it is never also matched as title text.
@@ -542,6 +580,7 @@ export class SearchService {
     ref: PullRequestRef | null,
     take: number,
     offset: number,
+    projectId?: string,
   ): Promise<SearchResult[]> {
     const match =
       ident?.type === 'id'
@@ -579,6 +618,7 @@ export class SearchService {
         JOIN companies c ON c.tenant_id = pr.tenant_id AND c.id = pr.company_id
         LEFT JOIN applications a ON a.tenant_id = g.tenant_id AND a.id = g.application_id
         WHERE pr.tenant_id = ${tenantId} AND ${match}
+          ${projectId === undefined ? sql`` : sql`AND k.project_id = ${projectId}::uuid`}
         ORDER BY pr.observed_at DESC, pr.id DESC
         LIMIT ${take} OFFSET ${offset}`.execute(trx);
     const via: SearchIdentifier = ident ? 'id' : (ref?.via ?? 'id');
@@ -595,6 +635,16 @@ export class SearchService {
         taskTitle: r.task_title,
       }),
     );
+  }
+
+  /** A project the caller can see under tenant RLS, or 404 (ADR-0120). */
+  private async visibleProject(trx: Trx, projectId: string): Promise<void> {
+    const project = await trx
+      .selectFrom('projects')
+      .select('id')
+      .where('id', '=', projectId)
+      .executeTakeFirst();
+    if (!project) throw new DomainError('not_found', 'The requested resource was not found.');
   }
 
   /**

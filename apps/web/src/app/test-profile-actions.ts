@@ -1,7 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { RepositoryTestProfile } from '@aicos/contracts';
+import { BaselineCheck, RepositoryTestProfile } from '@aicos/contracts';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
 
@@ -31,5 +31,42 @@ export async function setTestProfileAction(
   const chosen = r.data.runners.find((x) => x.runner === r.data.runner);
   return {
     done: `New runs verify pull requests with ${chosen?.label ?? r.data.runner} (${r.data.command}). Runs already queued keep the profile they started with.`,
+  };
+}
+
+/**
+ * ADR-0118: runs the repository's test profile on the unmodified head, on the selected AI
+ * employee's execution environment. Bound to the profile version the person saw (If-Match).
+ */
+export async function testRepositorySetupAction(
+  tenantId: string,
+  projectId: string,
+  taskId: string,
+  agentId: string,
+  profileVersion: number,
+  _p: FormState,
+  _fd: FormData,
+): Promise<FormState> {
+  const r = await api(BaselineCheck, `/v1/tasks/${encodeURIComponent(taskId)}/baseline-checks`, {
+    method: 'POST',
+    body: { agentId },
+    tenantId,
+    ifMatch: profileVersion,
+    canWriteCookies: true,
+  });
+  revalidatePath(`/t/${tenantId}/p/${projectId}`);
+  if (!r.ok) {
+    if (r.status === 412)
+      return {
+        error:
+          'The repository’s test profile changed since this page was loaded. The current profile is shown now; check again to test it.',
+      };
+    return fromProblem(r.problem, {});
+  }
+  return {
+    done:
+      r.data.status === 'failed'
+        ? (r.data.failureReason ?? 'The check could not start.')
+        : `Testing ${r.data.repositoryName} at ${r.data.commitSha.slice(0, 12)}. The result appears here when the suite finishes.`,
   };
 }

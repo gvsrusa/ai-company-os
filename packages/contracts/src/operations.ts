@@ -295,6 +295,14 @@ export const WorkQueueKind = z.enum([
    * `rework`: the task's run preview.
    */
   'rework_requested',
+  /**
+   * ADR-0117: a capability request in `needs_clarification` whose provider question waits for
+   * the person who asked (`requested_by`), while they are an active member who may record the
+   * answer (`catalog.write`). Never routed to anyone else: a suspended requester's question waits
+   * for their reinstatement. Identified by the clarification decision (`question.decisionId`);
+   * answering or cancelling removes it. Link anchor `answer`: the request's next-step form.
+   */
+  'capability_question',
 ]);
 /** Who may act on an item: the caller in person, or anyone holding at least this role. */
 export const WorkQueueActor = z.discriminatedUnion('type', [
@@ -337,6 +345,8 @@ export const WorkQueueLink = z
         'plan',
         'outcome',
         'rework',
+        /** ADR-0117: a capability request's next-step form, where the requester answers. */
+        'answer',
       ])
       .nullable(),
     /** ADR-0095: the plan draft to open on an `objective` (anchor `plan`). */
@@ -433,6 +443,22 @@ export const WorkQueueItem = z
           .strict()
           .nullable(),
         dispatchRefused: z.string().nullable(),
+      })
+      .strict()
+      .optional(),
+    /**
+     * ADR-0117: a `capability_question` item's current question: the clarification decision
+     * that asked it (the item's identity; a later question is a new one), its text (untrusted
+     * provider text: show it as text, never run it), who asked and when, and the two projects.
+     */
+    question: z
+      .object({
+        decisionId: Uuid,
+        text: z.string(),
+        askedBy: Uuid,
+        askedAt: Timestamp,
+        requesterProject: z.object({ id: Uuid, name: z.string() }).strict(),
+        providerProject: z.object({ id: Uuid, name: z.string() }).strict(),
       })
       .strict()
       .optional(),

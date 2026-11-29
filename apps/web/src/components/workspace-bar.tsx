@@ -1,6 +1,6 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
 import { PanelLeft, Search } from 'lucide-react';
@@ -47,11 +47,22 @@ type Records =
 
 const matches = (i: PaletteItem, q: string) => i.label.toLowerCase().includes(q.toLowerCase());
 
-/** Static places that match, then records grouped by kind in the order the search ranked them. */
-function groupsOf(items: PaletteItem[], q: string, records: Records): Group[] {
+/** The project a page belongs to, from its path (`/t/<tenant>/p/<project>`), if any. */
+function projectOf(path: string | null, tenantId: string): string | null {
+  const [, tenant, project] = path?.match(/^\/t\/([^/]+)\/p\/([0-9a-f-]{36})(?:\/|$)/i) ?? [];
+  return tenant && project && decodeURIComponent(tenant) === tenantId ? project : null;
+}
+
+/**
+ * Static places that match, then records grouped by kind in the order the search ranked them.
+ * Kept to one project (ADR-0120), only that project's records are listed, not places.
+ */
+function groupsOf(items: PaletteItem[], q: string, records: Records, scoped: boolean): Group[] {
   // A record the search found is listed once, under its kind.
   const found = new Set(records.state === 'done' ? records.items.map((r) => r.href) : []);
-  const places = (q ? items.filter((i) => matches(i, q)) : items).filter((i) => !found.has(i.href));
+  const places = scoped
+    ? []
+    : (q ? items.filter((i) => matches(i, q)) : items).filter((i) => !found.has(i.href));
   const groups: Group[] = places.length ? [{ value: 'Go to', items: places }] : [];
   if (records.state !== 'done') return groups;
   const byKind = new Map<SearchKind, PaletteItem[]>();
@@ -67,21 +78,32 @@ function groupsOf(items: PaletteItem[], q: string, records: Records): Group[] {
  */
 export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collapsed: boolean }) {
   const router = useRouter();
+  const projectId = projectOf(usePathname(), tenantId);
+  /** ADR-0120: on a project page, records can be kept to that project; off by default. */
+  const [inProject, setInProject] = useState(false);
+  const scopeId = inProject && projectId ? projectId : null;
   const [railHidden, setRailHidden] = useState(collapsed);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<PaletteItem[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [query, setQuery] = useState('');
-  /** The latest record-search answer and the text it answers. */
-  const [answer, setAnswer] = useState<{ q: string; records: Records } | null>(null);
+  /** The latest record-search answer and the text and scope it answers. */
+  const [answer, setAnswer] = useState<{
+    q: string;
+    scope: string | null;
+    records: Records;
+  } | null>(null);
   const trimmed = query.trim();
   const records: Records =
     trimmed.length < 2
       ? { state: 'idle' }
-      : answer?.q === trimmed
+      : answer?.q === trimmed && answer.scope === scopeId
         ? answer.records
         : { state: 'searching' };
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const projectName =
+    (projectId && items?.find((i) => i.href === `/t/${tenantId}/p/${projectId}`)?.label) || null;
 
   useEffect(() => {
     if (!open) return;
@@ -105,11 +127,12 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     if (!open || q.length < 2) return;
     let current = true;
     const timer = setTimeout(() => {
-      searchRecords(tenantId, q).then(
+      searchRecords(tenantId, q, scopeId ?? undefined).then(
         (r) => {
           if (current)
             setAnswer({
               q,
+              scope: scopeId,
               records: r.ok
                 ? { state: 'done', items: r.items }
                 : { state: 'failed', message: r.message },
@@ -119,6 +142,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
           if (current)
             setAnswer({
               q,
+              scope: scopeId,
               records: { state: 'failed', message: 'Record search is unavailable.' },
             });
         },
@@ -128,9 +152,13 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
       current = false;
       clearTimeout(timer);
     };
-  }, [open, query, tenantId]);
+  }, [open, query, tenantId, scopeId]);
 
-  const groups = items ? groupsOf(items, trimmed, records) : [];
+  const groups = items ? groupsOf(items, trimmed, records, scopeId !== null) : [];
+  const scopeTo = (project: boolean) => {
+    setInProject(project);
+    inputRef.current?.focus();
+  };
 
   const toggleRail = () => {
     const next = !railHidden;
@@ -144,6 +172,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     setFailed(false);
     setQuery('');
     setAnswer(null);
+    setInProject(false);
     setOpen(true);
   };
 
@@ -204,12 +233,46 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
             <div className="flex items-center gap-2 border-b pr-14 pl-3">
               <Search aria-hidden="true" className="size-4 text-muted-foreground" />
               <Combobox.Input
+                ref={inputRef}
                 data-slot="palette-input"
-                aria-label="Search or jump to…"
-                placeholder="Find a task, project, application, approval… or paste an id, commit, digest or pull request"
+                aria-label={
+                  scopeId ? `Search ${projectName ?? 'this project'}` : 'Search or jump to…'
+                }
+                placeholder={
+                  scopeId
+                    ? 'Find a task, requirement or pull request in this project'
+                    : 'Find a task, project, application, approval… or paste an id, commit, digest or pull request'
+                }
                 className="h-12 w-full bg-transparent outline-none placeholder:text-muted-foreground"
               />
             </div>
+            {projectId ? (
+              <div
+                role="group"
+                aria-label="Search scope"
+                className="flex flex-wrap items-center gap-1 border-b px-3 py-1.5 text-xs text-muted-foreground"
+              >
+                <span className="mr-1 max-sm:hidden">Search in</span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={scopeId ? 'secondary' : 'ghost'}
+                  aria-pressed={scopeId !== null}
+                  onClick={() => scopeTo(true)}
+                >
+                  This project{projectName ? ` · ${projectName}` : ''}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={scopeId ? 'ghost' : 'secondary'}
+                  aria-pressed={scopeId === null}
+                  onClick={() => scopeTo(false)}
+                >
+                  Whole workspace
+                </Button>
+              </div>
+            ) : null}
             <div className="max-h-[min(60dvh,24rem)] overflow-y-auto p-1">
               {failed ? (
                 <p className="m-0 px-3 py-6 text-center text-muted-foreground" role="alert">
@@ -222,7 +285,13 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
               ) : (
                 <>
                   <Combobox.Empty className="px-3 py-6 text-center text-muted-foreground empty:hidden">
-                    {records.state === 'searching' ? null : 'No matches.'}
+                    {records.state === 'searching'
+                      ? null
+                      : scopeId
+                        ? trimmed.length < 2
+                          ? 'Type at least two characters to search this project’s tasks, requirements and pull requests.'
+                          : 'No matches in this project.'
+                        : 'No matches.'}
                   </Combobox.Empty>
                   <Combobox.List>
                     {(g: Group) => (
@@ -256,6 +325,20 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                   ) : records.state === 'failed' ? (
                     <p className="m-0 px-3 py-3 text-center text-muted-foreground" role="alert">
                       Couldn’t search records: {records.message}
+                    </p>
+                  ) : null}
+                  {scopeId && records.state === 'done' ? (
+                    <p className="m-0 flex flex-wrap items-center justify-center gap-x-2 px-3 py-2 text-xs text-muted-foreground">
+                      Only {projectName ?? 'this project'}.
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="link"
+                        className="h-auto px-0"
+                        onClick={() => scopeTo(false)}
+                      >
+                        Search the whole workspace
+                      </Button>
                     </p>
                   ) : null}
                 </>

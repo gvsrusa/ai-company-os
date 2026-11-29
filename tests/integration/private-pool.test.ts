@@ -410,7 +410,7 @@ describe('runs on a private pool', () => {
       await proc.exited;
     });
     const online = await waitOnline(pool.id);
-    expect(online.lastVersion).toBe('aicos-private-worker/0.2.0');
+    expect(online.lastVersion).toBe('aicos-private-worker/0.3.0');
     const agentId = await agent('pool-agent', ['test:scripted'], pool.id);
     ids.poolAgent = agentId;
     const taskId = await readyTask('Pool task');

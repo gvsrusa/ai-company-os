@@ -573,9 +573,10 @@ describe('automatic ingestion and invalidation (KNW-005, KNW-010)', () => {
     );
   });
 
-  it('records an ingestion failure without failing the acceptance', async () => {
-    // 3-byte characters: within the task limits, but the summary exceeds the 50 KB body limit.
-    const t = Task.parse(
+  it('keeps an oversized summary within the body limit, and records an independent ingestion failure without failing the acceptance', async () => {
+    // ADR-0120: 3-byte characters, within the task limits; unbudgeted, the summary exceeded the
+    // 51,200-byte body limit. Budgeted, it is shortened and still ingested.
+    const huge = Task.parse(
       (
         await alice
           .post(
@@ -590,17 +591,48 @@ describe('automatic ingestion and invalidation (KNW-005, KNW-010)', () => {
           .expect(201)
       ).body,
     );
-    await evidenceFor(t.id);
-    const accepted = await accept(await toReview(t.id));
-    expect(accepted.state).toBe('accepted');
-    expect((await alice.get(`/v1/tasks/${t.id}`, h).expect(200)).body.task.state).toBe('accepted');
-    expect(await search(`kind=summary&scopeType=project&scopeId=${p.analyticsProject}`)).toEqual(
-      [],
+    await evidenceFor(huge.id);
+    expect((await accept(await toReview(huge.id))).state).toBe('accepted');
+    const kept = await search(`kind=summary&scopeType=project&scopeId=${p.analyticsProject}`);
+    expect(kept).toHaveLength(1);
+    const body = (await item(kept[0]!.id)).body;
+    expect(Buffer.byteLength(body, 'utf8')).toBeLessThanOrEqual(51_200);
+    expect(body).toMatch(/Full detail: \/t\/.+\/task\/.+#receipt-h/);
+    // Every criterion is still listed; the description was shortened, and says so.
+    expect(body.match(/^- €+…?$/gm)).toHaveLength(20);
+    expect(body).toMatch(/^€+…$/m);
+
+    // An independent failure inside the savepoint (injected by a trigger on the test database).
+    await db.su.query(`CREATE FUNCTION test_reject_summary() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'injected ingestion failure' USING ERRCODE = 'P0001'; END $$`);
+    await db.su.query(`CREATE TRIGGER test_reject_summary BEFORE INSERT ON knowledge_items
+      FOR EACH ROW WHEN (NEW.title = 'Task accepted: Breaks on ingest')
+      EXECUTE FUNCTION test_reject_summary()`);
+    const t = Task.parse(
+      (
+        await alice
+          .post(`/v1/projects/${p.analyticsProject}/tasks`, { title: 'Breaks on ingest' }, h)
+          .expect(201)
+      ).body,
     );
+    await evidenceFor(t.id);
+    try {
+      const accepted = await accept(await toReview(t.id));
+      expect(accepted.state).toBe('accepted');
+    } finally {
+      await db.su.query(`DROP TRIGGER test_reject_summary ON knowledge_items`);
+      await db.su.query(`DROP FUNCTION test_reject_summary()`);
+    }
+    expect((await alice.get(`/v1/tasks/${t.id}`, h).expect(200)).body.task.state).toBe('accepted');
+    expect(
+      (await search(`kind=summary&scopeType=project&scopeId=${p.analyticsProject}`)).map(
+        (x) => x.id,
+      ),
+    ).toEqual([kept[0]!.id]);
     const f = (await failures()).find((x) => x.subjectId === t.id);
     expect(f).toMatchObject({
       subjectType: 'task',
-      errorCode: '23514',
+      errorCode: 'P0001',
       actorId: ids.alice,
       companyId: p.company,
     });

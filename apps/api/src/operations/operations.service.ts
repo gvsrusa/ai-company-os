@@ -27,8 +27,15 @@ export class OperationsService {
     @Inject(ApprovalsService) private readonly gated: ApprovalsService,
   ) {}
 
-  /** Every pending human decision in the tenant, newest first (OPS-003). */
-  async approvals(scope: TenantScope, role: Role): Promise<Item[]> {
+  /**
+   * Every pending human decision in the tenant, newest first (OPS-003). With `id`, only the items
+   * about that one record (ADR-0117): the id is a predicate of every source query, and only that
+   * record's subject and policy context are read, so the answer for one approval costs the same
+   * however much other work is pending. The decision logic (`canDecide`) is the same code either
+   * way.
+   */
+  async approvals(scope: TenantScope, role: Role, opts: { id?: string } = {}): Promise<Item[]> {
+    const { id } = opts;
     const manager = can(role, 'reuse.decide');
     const mine = (by: string | null) => by === scope.userId;
     return withTenantTx(this.db, scope, async (trx) => {
@@ -51,6 +58,7 @@ export class OperationsService {
           'b.semantic_version',
         ])
         .where('p.status', '=', 'pending_review')
+        .$if(id !== undefined, (q) => q.where('p.id', '=', id ?? ''))
         .execute();
       for (const p of proposals)
         items.push({
@@ -84,6 +92,7 @@ export class OperationsService {
           'i.name as iface',
         ])
         .where('g.status', '=', 'requested')
+        .$if(id !== undefined, (q) => q.where('g.id', '=', id ?? ''))
         .execute();
       for (const g of grants)
         items.push({
@@ -122,6 +131,7 @@ export class OperationsService {
           'published',
           'consumer_integration',
         ])
+        .$if(id !== undefined, (q) => q.where('id', '=', id ?? ''))
         .execute();
       for (const c of caps) {
         const verification = c.state === 'published' || c.state === 'consumer_integration';
@@ -157,6 +167,7 @@ export class OperationsService {
           reviewBasis('t', scope.userId).as('basis'),
         ])
         .where('t.state', '=', 'in_review')
+        .$if(id !== undefined, (q) => q.where('t.id', '=', id ?? ''))
         .execute();
       for (const t of reviews)
         items.push({
@@ -173,7 +184,7 @@ export class OperationsService {
         });
 
       // Gated high-risk actions (ADR-0033): pending decisions, and approvals awaiting execution.
-      items.push(...(await this.gated.centerItems(trx, { scope, role })));
+      items.push(...(await this.gated.centerItems(trx, { scope, role }, id)));
 
       return items.sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
     });

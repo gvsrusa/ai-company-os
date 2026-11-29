@@ -5,6 +5,9 @@ import {
   currentReviewHandoff,
   migrationReadiness,
   REVIEWER_CHANGED_EVENT,
+  reworkEpisode,
+  reworkRecipients,
+  reworkRequests,
   stagingInvalidationEpisode,
   type DB,
   type PushKind,
@@ -38,8 +41,11 @@ interface Candidate {
   companyId: string;
   /** The queue item's episode: the same item becoming actionable again is a new episode. */
   episode: string;
-  /** Planned only for this person's subscriptions (a review handoff's incoming reviewer). */
-  userId?: string;
+  /**
+   * Planned only for these people's subscriptions: a review handoff's incoming reviewer, or a
+   * requested rework's recipients (ADR-0117). Absent: every opted-in subscription.
+   */
+  userIds?: string[];
 }
 
 /** Events after which a work-queue item may have become actionable (ADR-0058). */
@@ -532,7 +538,32 @@ async function reviewHandoffCandidate(trx: Trx, ev: PlannedEvent): Promise<Candi
     recordId: taskId,
     companyId: h.companyId,
     episode: h.episode,
-    userId: h.reviewerUserId,
+    userIds: [h.reviewerUserId],
+  };
+}
+
+/** The platform's policy for `run.start`, as the API's work queue applies it. */
+const mayStartRuns = (role: string) => isRole(role) && can(role, 'run.start');
+
+/**
+ * The `rework_requested` item (ADR-0112, ADR-0117) a task's return to Ready may have opened: the
+ * task's open requested rework, read with the work queue's own calculation (packages/database
+ * rework-requests.ts), so a Ready task never sent back, a rework whose run already started, or one
+ * a failed handoff stands for plans nothing. The rework transition is the episode: a replayed
+ * event (or a dispatch refusal that reopens the same rework) plans nothing new, and a newer
+ * rework is a new episode. Planned only for its recipients (the initiator, else the creator, else
+ * owners and admins who may start runs); every one of them is re-checked at send time.
+ */
+async function reworkCandidate(trx: Trx, taskId: string): Promise<Candidate | null> {
+  const [r] = await reworkRequests(trx, { taskId, mayStartRuns });
+  if (!r) return null;
+  return {
+    kind: 'rework_requested',
+    recordType: 'task',
+    recordId: r.taskId,
+    companyId: r.companyId,
+    episode: reworkEpisode(r.transitionId),
+    userIds: await reworkRecipients(trx, r, mayStartRuns),
   };
 }
 
@@ -564,6 +595,7 @@ async function candidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> 
       .select(['id', 'company_id', 'state', 'version'])
       .where('id', '=', taskId)
       .executeTakeFirst();
+    if (t?.state === 'ready') return reworkCandidate(trx, t.id);
     const kind = t ? TASK_KIND[t.state] : undefined;
     if (!t || !kind) return null;
     // The transition into the current state names the episode; a later return to the same
@@ -640,7 +672,7 @@ export async function planPush(trx: Trx, tenantId: string, ev: PlannedEvent): Pr
              ${c.episode}, ${ev.id}::uuid
         FROM push_subscriptions s
        WHERE s.tenant_id = ${tenantId}::uuid AND ${c.kind} = ANY(s.kinds)
-         AND (${c.userId ?? null}::uuid IS NULL OR s.user_id = ${c.userId ?? null}::uuid)
+         AND (${c.userIds ?? null}::uuid[] IS NULL OR s.user_id = ANY(${c.userIds ?? null}::uuid[]))
       ON CONFLICT (subscription_id, episode) DO NOTHING
       RETURNING id`.execute(trx);
     planned += r.rows.length;

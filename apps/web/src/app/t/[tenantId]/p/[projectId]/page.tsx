@@ -438,7 +438,12 @@ export default async function ProjectRecord({
       />
 
       {codingSetup && (
-        <CodingSetupPanel base={base} setup={codingSetup} createTask={newTask('Create a task')} />
+        <CodingSetupPanel
+          base={base}
+          tenantId={tenantId}
+          setup={codingSetup}
+          createTask={newTask('Create a task')}
+        />
       )}
 
       {tab === 'tasks' &&

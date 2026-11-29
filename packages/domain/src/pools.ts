@@ -43,6 +43,8 @@ export const POOL_JOB_KINDS = [
   'run_tests',
   'prepare_workspace',
   'publish',
+  /** ADR-0118: a baseline check of the repository's test profile (no run, no model call). */
+  'baseline_tests',
 ] as const;
 export type PoolJobKind = (typeof POOL_JOB_KINDS)[number];
 /** A lease lasts this long and is renewable while the pool works on the job. */

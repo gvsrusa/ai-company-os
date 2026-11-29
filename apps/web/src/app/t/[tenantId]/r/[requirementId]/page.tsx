@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
-import { Company, Project, RequirementTrace } from '@aicos/contracts';
+import { Company, Project, RequirementCarryForward, RequirementTrace } from '@aicos/contracts';
 import { RailPlace } from '@/components/rail';
 import { Pencil } from 'lucide-react';
 import { when } from '@/components/chrome';
@@ -9,8 +9,9 @@ import { FormOverlay } from '@/components/overlay';
 import { ActionForm } from '@/components/action-form';
 import { unlinkRequirementAction, updateRequirementAction } from '@/app/work-actions';
 import { supersedeRequirementAction } from '@/app/requirement-supersede-actions';
+import { carryForwardAction } from '@/app/requirement-carry-forward-actions';
 import { RequirementLinkPicker } from '@/components/link-picker';
-import { personLabel } from '@/components/person';
+import { personLabel, type People } from '@/components/person';
 import type { LinkCandidateType } from '@/app/requirement-link-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
@@ -125,6 +126,146 @@ function Lineage({ tenantId, tr }: { tenantId: string; tr: Trace }) {
   );
 }
 
+type Carry = z.infer<typeof RequirementCarryForward>;
+
+/** ADR-0121: why a task of the predecessor cannot be carried forward, in a few words. */
+const INELIGIBLE: Record<Carry['candidates'][number]['eligibility'], string | null> = {
+  eligible: null,
+  other_project: 'In another project',
+  task_state: 'No longer proposed or ready',
+  has_run: 'Already run',
+  launch_authorized: 'A run is authorized to start',
+};
+
+/**
+ * ADR-0121: on a successor, the tasks still linked only to the requirement it replaces. The
+ * person compares both statements and links chosen unstarted tasks to this one as well; the
+ * links to the predecessor, and anything recorded against it, stay.
+ */
+function CarryForward({
+  tenantId,
+  cf,
+  write,
+  people,
+  titles,
+}: {
+  tenantId: string;
+  cf: Carry;
+  write: boolean;
+  people: People;
+  titles: Map<string, string>;
+}) {
+  const prev = cf.predecessor;
+  if (!prev || (cf.candidates.length === 0 && cf.records.length === 0)) return null;
+  const next = cf.successor;
+  const eligible = cf.candidates.filter((c) => c.eligibility === 'eligible');
+  const agreed = next.status === 'agreed';
+  return (
+    <Section
+      id="carry-h"
+      title={`Tasks still on ${prev.key}`}
+      count={cf.candidates.length}
+      className="md:col-span-2"
+      action={
+        write &&
+        agreed &&
+        eligible.length > 0 && (
+          <FormOverlay
+            trigger="Carry tasks forward"
+            size="sm"
+            variant="outline"
+            title={`Link tasks of ${prev.key} to ${next.key}`}
+            description={`The chosen tasks are linked to ${next.key} as well. Their links to ${prev.key}, and what was recorded against it, stay. Only unstarted tasks of this project can be chosen.`}
+          >
+            <ActionForm
+              id="carry-forward"
+              action={carryForwardAction.bind(null, tenantId, next.id, next.version, next.key)}
+              idempotencyKey={randomUUID()}
+              submit={`Link to ${next.key}`}
+              pending="Linking…"
+              afterField={{
+                name: 'statements',
+                node: (
+                  <dl className="kv m-0">
+                    <dt>
+                      <Mono>{prev.key}</Mono> replaced <Mono>v{prev.version}</Mono>
+                    </dt>
+                    <dd className="[overflow-wrap:anywhere]">{prev.statement}</dd>
+                    <dt>
+                      <Mono>{next.key}</Mono> agreed <Mono>v{next.version}</Mono>
+                    </dt>
+                    <dd className="[overflow-wrap:anywhere]">{next.statement}</dd>
+                  </dl>
+                ),
+              }}
+              fields={[
+                { kind: 'hidden', name: 'statements', value: '' },
+                {
+                  kind: 'checkboxes',
+                  name: 'taskIds',
+                  label: `Tasks to link to ${next.key}`,
+                  options: eligible.map((c) => ({
+                    value: c.taskId,
+                    label: `${c.title} (${c.state})`,
+                  })),
+                },
+              ]}
+            />
+          </FormOverlay>
+        )
+      }
+    >
+      <p className={NOTE}>
+        Linked to <Mono>{prev.key}</Mono>, which this requirement replaces, and not to{' '}
+        <Mono>{next.key}</Mono>.{' '}
+        {agreed
+          ? 'Unstarted tasks of this project can be linked here too; nothing they recorded against the old requirement counts for this one.'
+          : `Agree ${next.key} before carrying tasks forward.`}
+      </p>
+      {cf.candidates.length === 0 ? (
+        <p className={NONE}>Every task of {prev.key} is linked here too.</p>
+      ) : (
+        <ul className="m-0 list-none divide-y p-0">
+          {cf.candidates.map((c) => (
+            <li key={c.taskId} className={ROW}>
+              <Link
+                className="min-w-40 flex-1 font-semibold"
+                href={`/t/${tenantId}/task/${c.taskId}`}
+              >
+                {c.title}
+              </Link>
+              {INELIGIBLE[c.eligibility] && (
+                <span className="text-muted-foreground">{INELIGIBLE[c.eligibility]}</span>
+              )}
+              <StatusBadge status={c.state} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {cf.records.length > 0 && (
+        <ul className="m-0 list-none divide-y border-t p-0" aria-label="Carried forward">
+          {cf.records.map((x) => (
+            <li key={x.id} className={`${ROW} text-muted-foreground`}>
+              <span className="min-w-40 flex-1 [overflow-wrap:anywhere]">
+                {personLabel(x.createdBy, people)} linked{' '}
+                {x.taskIds.map((id) => titles.get(id) ?? 'a task').join(', ')} from{' '}
+                <Mono>
+                  {prev.key} v{x.predecessorVersion}
+                </Mono>{' '}
+                to{' '}
+                <Mono>
+                  {next.key} v{x.successorVersion}
+                </Mono>
+              </span>
+              <span className="tabular-nums">{when(x.createdAt)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
+  );
+}
+
 /** One requirement and everything that realizes or proves it (WORK-004). */
 export default async function RequirementRecord({
   params,
@@ -142,7 +283,16 @@ export default async function RequirementRecord({
   ]);
   const r = tr.requirement;
   const p = encodeURIComponent(r.projectId);
-  const project = await api(Project, `/v1/projects/${p}`, t).then(must);
+  const [project, carry] = await Promise.all([
+    api(Project, `/v1/projects/${p}`, t).then(must),
+    tr.predecessor
+      ? api(
+          RequirementCarryForward,
+          `/v1/requirements/${encodeURIComponent(requirementId)}/carry-forward`,
+          t,
+        ).then(must)
+      : null,
+  ]);
   // Names the company in the breadcrumb; the page renders without it.
   const company = await api(Company, `/v1/companies/${encodeURIComponent(project.companyId)}`, t);
   const open = r.status !== 'superseded';
@@ -382,6 +532,15 @@ export default async function RequirementRecord({
 
       <div className="grid gap-5 md:grid-cols-2">
         <Lineage tenantId={tenantId} tr={tr} />
+        {carry && (
+          <CarryForward
+            tenantId={tenantId}
+            cf={carry}
+            write={write}
+            people={people}
+            titles={new Map(tr.tasks.map((x) => [x.id, x.title]))}
+          />
+        )}
         <Section id="why-h" title="Rationale" className="md:col-span-2">
           <div className="px-4 py-3">
             {r.rationale ? (

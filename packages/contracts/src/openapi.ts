@@ -210,6 +210,8 @@ import {
   RequirementUpdate,
   RequirementSupersede,
   RequirementSupersedeResult,
+  RequirementCarryForward,
+  RequirementCarryForwardCreate,
   TaskDependency,
   TaskDependencyCreate,
   TimelinePage,
@@ -275,6 +277,7 @@ import {
   RepositoryTestProfileUpdate,
   RunContinuation,
 } from './test-profiles.js';
+import { BaselineCheck, BaselineCheckRequest, BaselineCheckSelection } from './baseline-checks.js';
 import {
   Agent,
   AgentCreate,
@@ -492,6 +495,10 @@ export const API_ROUTES = [
   ['get', '/v1/repositories/:repositoryId/test-profile'],
   ['put', '/v1/repositories/:repositoryId/test-profile'],
   ['get', '/v1/agent-runs/:runId/continuation'],
+  // ADR-0118: baseline checks of the selected pair's repository test profile.
+  ['get', '/v1/tasks/:taskId/baseline-check'],
+  ['post', '/v1/tasks/:taskId/baseline-checks'],
+  ['get', '/v1/baseline-checks/:checkId'],
   // ADR-0093: the outcome reconciler's last look at a dispatched run.
   ['get', '/v1/agent-runs/:runId/outcome-check'],
   // ADR-0097: an owner closes a fenced run whose outcome is unknown.
@@ -607,6 +614,8 @@ export const API_ROUTES = [
   ['delete', '/v1/requirements/:requirementId/links/:linkId'],
   ['get', '/v1/requirements/:requirementId/trace'],
   ['get', '/v1/requirements/:requirementId/link-candidates'],
+  ['get', '/v1/requirements/:requirementId/carry-forward'],
+  ['post', '/v1/requirements/:requirementId/carry-forward'],
   ['get', '/v1/tenants/:tenantId/members'],
   ['get', '/v1/tenants/:tenantId/members/:userId/suspension'],
   ['post', '/v1/tenants/:tenantId/members/:userId/suspension'],
@@ -1062,6 +1071,26 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/requirements/{requirementId}/trace': {
         get: tenantGet({ requirementId: Uuid }, RequirementTrace),
       },
+      '/v1/requirements/{requirementId}/carry-forward': {
+        get: tenantGet({ requirementId: Uuid }, RequirementCarryForward),
+        post: op({
+          requestParams: {
+            path: z.object({ requirementId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape).extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(RequirementCarryForwardCreate),
+          responses: {
+            '200': {
+              description: 'Linked to the successor too; the refreshed view',
+              ...json(RequirementCarryForward),
+            },
+            ...errors,
+            '409': problem('Successor not agreed, or a chosen task is not eligible'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
       '/v1/requirements/{requirementId}/link-candidates': {
         get: tenantGet(
           { requirementId: Uuid },
@@ -1509,6 +1538,30 @@ export function buildOpenApi(): OpenApiDocument {
             '428': problem('If-Match required'),
           },
         }),
+      },
+      // ADR-0118: a baseline check of the selected pair's repository test profile.
+      '/v1/tasks/{taskId}/baseline-check': {
+        get: tenantGet({ taskId: Uuid }, BaselineCheckSelection, z.object({ agentId: Uuid })),
+      },
+      '/v1/tasks/{taskId}/baseline-checks': {
+        // run.start. If-Match: the test profile version shown ("0" for the platform default).
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(BaselineCheckRequest),
+          responses: {
+            '202': { description: 'Check queued', ...json(BaselineCheck) },
+            ...errors,
+            '409': problem('A check is open, or the repository or pool cannot run one'),
+            '412': problem('The test profile changed since it was shown'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/baseline-checks/{checkId}': {
+        get: tenantGet({ checkId: Uuid }, BaselineCheck),
       },
       // ADR-0074: the pull request a rework run continues from (404 when none).
       '/v1/agent-runs/{runId}/continuation': {

@@ -167,8 +167,13 @@ async function poolModelStep(input: {
       attempt,
       routeIndex: input.routeIndex,
       messages: input.messages.length,
+      usage: input.usage,
     });
     let target = { route: plan.route, routeIndex: plan.routeIndex, endpoint: plan.endpoint };
+    // ADR-0119: the platform's output allowance for this step goes with the call and with its
+    // fallback. A plan recorded before it has none (replayed histories send what they sent).
+    const allowance =
+      typeof plan.maxOutputTokens === 'number' ? { maxOutputTokens: plan.maxOutputTokens } : {};
     let next: PoolStepNext | undefined;
     for (const call of [1, 2] as const) {
       const outcome = await poolModelCall(input.token, input.seq, {
@@ -178,6 +183,7 @@ async function poolModelStep(input: {
         endpoint: target.endpoint,
         messages: input.messages,
         tools: input.tools,
+        ...allowance,
       });
       next = await store.poolStepRecord({
         token: input.token,
@@ -481,3 +487,4 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
   }
 }
 export { planDraft } from './planning-workflow.js';
+export { baselineCheck } from './baseline-workflow.js';

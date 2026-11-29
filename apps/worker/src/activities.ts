@@ -10,8 +10,8 @@ import {
   ModelError,
   modelStepSeqs,
   nextFallback,
-  outputCeiling,
   parseOpenAICompatibleRoute,
+  stepOutputAllowance,
   systemPrompt,
   taskMessage,
   TOOL_SPECS,
@@ -79,6 +79,7 @@ import {
 import {
   firstIssue,
   publicationProblem,
+  POOL_OUTPUT_ALLOWANCE_FIELD,
   PoolModelOutcome,
   PoolPrepared,
   PoolPublished,
@@ -719,6 +720,7 @@ export function createActivities(deps: Deps) {
           pricing,
           endpointVersion,
           maxTotalTokens: run.limits.maxTotalTokens,
+          recordedUsage: run.usage,
           deadline: run.deadline_at,
         };
       });
@@ -731,9 +733,12 @@ export function createActivities(deps: Deps) {
         tools: input.tools,
         timeoutMs,
         signal: activity.cancellationSignal,
-        maxOutputTokens: outputCeiling(
+        // ADR-0119: from the run's pinned limit and its recorded usage (the workflow's copy
+        // counts too; the larger wins). The same allowance applies to the fallback call.
+        maxOutputTokens: stepOutputAllowance(
           first.maxTotalTokens,
-          input.usage.promptTokens + input.usage.completionTokens,
+          first.recordedUsage,
+          input.usage,
         ),
       };
       const failed = (seq: number, payload: Record<string, unknown>) =>
@@ -1172,6 +1177,18 @@ export function createActivities(deps: Deps) {
                 `run_deadline_passed: ${job.error_message ?? "the run's time limit ended"}`,
                 RUN_DEADLINE_PASSED,
               );
+            // ADR-0119: a pool worker released before the output allowance refuses the field
+            // (its input is strict) before any model call. Named for what it is.
+            if (
+              job.status === 'failed' &&
+              input.kind === 'model_step' &&
+              reported === 'PoolInputInvalid' &&
+              (job.error_message ?? '').includes(POOL_OUTPUT_ALLOWANCE_FIELD)
+            )
+              throw ApplicationFailure.nonRetryable(
+                "pool_worker_outdated: the private worker is older than this platform and cannot enforce the run's output allowance, so it made no model call; upgrade the private worker (aicos-private-worker/0.3.0 or later)",
+                'PoolWorkerOutdated',
+              );
             const type =
               job.status === 'expired'
                 ? 'PoolJobExpired'
@@ -1226,12 +1243,20 @@ export function createActivities(deps: Deps) {
       attempt: number;
       routeIndex: number;
       messages: number;
+      /** The usage the workflow carries (absent in histories recorded before ADR-0119). */
+      usage?: RunUsage;
     }): Promise<{
       tenantId: string;
       runId: string;
       route: string;
       routeIndex: number;
       endpoint: PoolEndpoint;
+      /**
+       * ADR-0119: the output allowance the pool must enforce on this step's call and its
+       * fallback, from the run's pinned limit and recorded usage. Always set now; optional
+       * because a result recorded in a history from before it has none.
+       */
+      maxOutputTokens?: number;
     }> {
       const env = envelope(input.token, envelopeKey);
       const seqs = modelStepSeqs(input.seq, input.attempt);
@@ -1249,7 +1274,14 @@ export function createActivities(deps: Deps) {
         });
         return {
           companyId: run.company_id,
-          out: { tenantId: env.tenantId, runId: env.runId, route, routeIndex: index, endpoint },
+          out: {
+            tenantId: env.tenantId,
+            runId: env.runId,
+            route,
+            routeIndex: index,
+            endpoint,
+            maxOutputTokens: stepOutputAllowance(run.limits.maxTotalTokens, run.usage, input.usage),
+          },
         };
       });
       await reservePoolCall(env, plan.companyId, seqs.first, {

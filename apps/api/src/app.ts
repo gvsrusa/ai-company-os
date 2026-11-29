@@ -113,6 +113,7 @@ import { ImpactCheckService } from './engineering/impact-check.service.js';
 import { ContractEvidenceService } from './engineering/contract-evidence.js';
 import { ContractEvidenceController } from './engineering/contract-evidence.controller.js';
 import { TestProfileService } from './engineering/test-profile.service.js';
+import { BaselineCheckService } from './engineering/test-profile-baseline.service.js';
 import { TestProfileController } from './engineering/test-profile.controller.js';
 import { RequiredChecksService } from './engineering/required-checks.service.js';
 import { RequiredChecksController } from './engineering/required-checks.controller.js';
@@ -300,6 +301,7 @@ function appModule(deps: AppDeps) {
       ImpactCheckService,
       ContractEvidenceService,
       TestProfileService,
+      BaselineCheckService,
       RequiredChecksService,
       MergeModeService,
       IntegrationsService,

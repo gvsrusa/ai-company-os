@@ -740,9 +740,10 @@ export class EngineeringService {
     let payload: {
       action?: unknown;
       number?: unknown;
-      pull_request?: { number?: unknown };
+      pull_request?: { number?: unknown; merged?: unknown; updated_at?: unknown };
       issue?: { number?: unknown };
-      repository?: { full_name?: unknown };
+      repository?: { full_name?: unknown; id?: unknown };
+      sender?: { login?: unknown };
       deployment?: { id?: unknown };
     };
     try {
@@ -785,6 +786,17 @@ export class EngineeringService {
       ...(issueNumber !== null ? { issueNumber } : {}),
       ...(deploymentId !== null ? { deploymentId } : {}),
     };
+    // ADR-0121: a close or reopen of a pull request is kept as a report (never as its state).
+    const report =
+      headers.event === 'pull_request' &&
+      (summary.action === 'closed' || summary.action === 'reopened') &&
+      prNumber !== null &&
+      Number.isInteger(prNumber) &&
+      prNumber > 0 &&
+      prNumber <= 2_147_483_647 &&
+      repoName
+        ? pullRequestReport(payload, summary.action)
+        : null;
     const digest = `sha256:${createHash('sha256').update(raw).digest('hex')}`;
     // Recording the delivery and flagging linked issues commit together, so a retried delivery
     // (a duplicate) never leaves a recorded issue change unflagged.
@@ -797,6 +809,10 @@ export class EngineeringService {
       if (!r.rows[0]?.inserted) return 'duplicate' as const;
       if (issueNumber !== null && repoName)
         await sql`SELECT auth.flag_tracker_links(${connectionId}::uuid, ${headers.delivery}, ${repoName}, ${issueNumber}::integer)`.execute(
+          trx,
+        );
+      if (report && repoName && prNumber !== null)
+        await sql`SELECT auth.record_pull_request_event(${connectionId}::uuid, ${headers.delivery}, ${repoName}, ${report.repoId}, ${prNumber}::integer, ${report.action}, ${report.merged}::boolean, ${report.sender}, ${report.reportedAt}::timestamptz)`.execute(
           trx,
         );
       if (deploymentId !== null && repoName)
@@ -879,4 +895,38 @@ export class EngineeringService {
       };
     });
   }
+}
+
+/** GitHub's login grammar (and its `[bot]` accounts); anything else is not kept. */
+const GITHUB_LOGIN = /^[A-Za-z0-9-]{1,39}(\[bot\])?$/;
+/**
+ * ADR-0121: what a verified `pull_request` close or reopen delivery reports, bounded: the
+ * sender's login when it is one, for a close whether the payload said merged, the pull
+ * request's `updated_at`, and the repository id to bind it with. Provider text, never state.
+ */
+function pullRequestReport(
+  payload: {
+    pull_request?: { merged?: unknown; updated_at?: unknown };
+    repository?: { id?: unknown };
+    sender?: { login?: unknown };
+  },
+  action: 'closed' | 'reopened',
+) {
+  const login = payload.sender?.login;
+  const updated = payload.pull_request?.updated_at;
+  const at =
+    typeof updated === 'string' && updated.length <= 40 && !Number.isNaN(Date.parse(updated))
+      ? new Date(updated).toISOString()
+      : null;
+  const repoId = payload.repository?.id;
+  return {
+    action,
+    merged:
+      action === 'closed' && typeof payload.pull_request?.merged === 'boolean'
+        ? payload.pull_request.merged
+        : null,
+    sender: typeof login === 'string' && GITHUB_LOGIN.test(login) ? login : null,
+    reportedAt: at,
+    repoId: typeof repoId === 'number' && Number.isSafeInteger(repoId) ? String(repoId) : null,
+  };
 }

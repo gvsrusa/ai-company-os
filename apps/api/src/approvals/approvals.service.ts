@@ -410,12 +410,15 @@ export class ApprovalsService {
   async centerItems(
     trx: Trx,
     ctx: Pick<Ctx, 'scope' | 'role'>,
+    /** ADR-0117: only this request (its decisions, run and policy are the only context read). */
+    id?: string,
   ): Promise<In<typeof ApprovalItem>[]> {
     const rows = await trx
       .selectFrom('approval_requests')
       .selectAll()
       .where('status', 'in', [...OPEN])
       .where('expires_at', '>', new Date())
+      .$if(id !== undefined, (q) => q.where('id', '=', id ?? ''))
       .execute();
     return (await this.view(trx, ctx, rows)).map((r) => ({
       kind: 'gated_action' as const,

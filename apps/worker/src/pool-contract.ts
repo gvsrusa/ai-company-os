@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { ChatMessage, ToolCall } from '@aicos/agent-runtime';
+import { MAX_OUTPUT_TOKENS_PER_CALL, type ChatMessage, type ToolCall } from '@aicos/agent-runtime';
 import {
   TEST_OUTCOME_TEXT,
   TEST_RUNNER_SPECS,
@@ -105,9 +105,19 @@ export const PoolModelInput = z
     endpoint: PoolEndpoint.nullable(),
     messages: z.array(PoolChatMessage).max(500),
     tools: z.array(PoolToolSpec).max(20),
+    /**
+     * ADR-0119: the step's output allowance, computed on the platform from the run's recorded
+     * usage and pinned limits. The pool sends it (or its own smaller cap) to the provider as an
+     * enforced ceiling. Every pool worker released before this field refuses a job that carries
+     * it (the input is strict), so an older worker never runs such a call unbounded. Optional
+     * here only so this worker still serves a platform that does not send it yet.
+     */
+    maxOutputTokens: z.number().int().min(1).max(MAX_OUTPUT_TOKENS_PER_CALL).optional(),
   })
   .strict();
 export type PoolModelInput = z.infer<typeof PoolModelInput>;
+/** The model_step input field an older pool worker does not know (ADR-0119). */
+export const POOL_OUTPUT_ALLOWANCE_FIELD = 'maxOutputTokens';
 
 /** A model call outcome, as data: provider failures are results, not activity failures. */
 export const PoolModelOutcome = z.discriminatedUnion('ok', [
