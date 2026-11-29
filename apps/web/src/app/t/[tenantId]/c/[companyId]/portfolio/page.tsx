@@ -8,6 +8,7 @@ import {
   ProductPage,
   ProjectPage,
   ReleaseOverviewPage,
+  RunnableBlockers,
 } from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
 import { Section, StatusBadge } from '@/components/bits';
@@ -35,6 +36,8 @@ import { ReleaseCell } from '@/components/portfolio-bits';
 import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
 import { HoldingUp } from './holding-up';
+import { findBlockersHref, RunnableBlockersSection } from './runnable-blockers';
+import { buttonVariants } from '@/components/ui/button';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
@@ -42,13 +45,32 @@ export const metadata: Metadata = { title: 'Portfolio' };
 
 export const dynamic = 'force-dynamic';
 
+/**
+ * ADR-0165: "Find runnable blockers", read only when asked (`?blockers=1`); a continuation the API
+ * refuses (another scan, an altered cursor) starts a fresh scan instead.
+ */
+async function loadRunnableBlockers(c: string, t: { tenantId: string }, cursor?: string) {
+  const path = `/v1/companies/${encodeURIComponent(c)}/runnable-blockers`;
+  if (cursor && cursor.length <= 4096) {
+    const more = await api(RunnableBlockers, `${path}?cursor=${encodeURIComponent(cursor)}`, t);
+    if (more.ok) return more;
+  }
+  return api(RunnableBlockers, path, t);
+}
+
 export default async function Portfolio({
   params,
+  searchParams,
 }: {
   params: Promise<{ tenantId: string; companyId: string }>;
+  searchParams: Promise<{ blockers?: string; blockersCursor?: string }>;
 }) {
   const { tenantId, companyId } = await params;
+  const query = await searchParams;
   const t = { tenantId };
+  const here = `/t/${tenantId}/c/${companyId}/portfolio`;
+  const runnable =
+    query.blockers === '1' ? await loadRunnableBlockers(companyId, t, query.blockersCursor) : null;
   const [tenant, company, products, apps, projects, releases, impact, people] = await Promise.all([
     loadTenant(tenantId),
     api(Company, `/v1/companies/${encodeURIComponent(companyId)}`, t).then(must),
@@ -162,7 +184,29 @@ export default async function Portfolio({
       />
 
       <div className="grid gap-5">
-        <HoldingUp tenantId={tenantId} impact={impact} people={people} />
+        <HoldingUp
+          tenantId={tenantId}
+          impact={impact}
+          people={people}
+          action={
+            impact.items.some((i) => i.blocker.kind === 'task') && (
+              <Link
+                data-slot="button"
+                className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                href={findBlockersHref(here)}
+              >
+                Find runnable blockers
+              </Link>
+            )
+          }
+        />
+        {runnable && (
+          <RunnableBlockersSection
+            base={`/t/${tenantId}`}
+            here={here}
+            found={runnable.ok ? runnable.data : null}
+          />
+        )}
 
         <Section id="apps-h" title="Applications" count={apps.items.length}>
           {apps.items.length === 0 ? (

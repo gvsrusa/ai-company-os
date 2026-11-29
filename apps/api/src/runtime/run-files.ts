@@ -8,11 +8,14 @@ import { createHash } from 'node:crypto';
  */
 export function revisionOf(
   baseSha: string,
-  files: ReadonlyMap<string, string /* "sha256:<hex>" */>,
+  /** ADR-0164: `null` for a path the run deleted (hashed as `absent`, as the worker does). */
+  files: ReadonlyMap<string, string /* "sha256:<hex>" */ | null>,
 ): string {
   const h = createHash('sha256');
   h.update(`base ${baseSha}\n`);
-  for (const p of [...files.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
-    h.update(`${p}\0${(files.get(p) ?? '').replace(/^sha256:/, '')}\n`);
+  for (const p of [...files.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const d = files.get(p);
+    h.update(`${p}\0${d === null ? 'absent' : (d ?? '').replace(/^sha256:/, '')}\n`);
+  }
   return `sha256:${h.digest('hex')}`;
 }

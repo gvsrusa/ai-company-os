@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { access, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, lstat, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileRevisionAt, removeFile } from './workspace-delete.js';
 import {
   checkWrite,
   extractTarball,
@@ -24,20 +25,48 @@ import {
 const hex = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
 export const contentSha = (content: string) => `sha256:${hex(content)}`;
 
+/**
+ * ADR-0164: one recorded operation on a path, in event order: its whole new content, or `null`
+ * for a deletion (the explicit absent state; an empty file is `''`, other bytes and meaning).
+ */
+export interface FileOp {
+  path: string;
+  content: string | null;
+}
+/** The digest form of a FileOp: the content digest, or `null` for a deletion. */
+export interface DigestOp {
+  path: string;
+  sha256: string | null;
+}
+/** The digest of an operation's content (null for a deletion). */
+export const opSha = (content: string | null) => (content === null ? null : contentSha(content));
+
+/**
+ * ADR-0164: what the state chain hashes for a deleted path. It is not a `sha256:` digest, so no
+ * content (the empty file included) can ever produce the same state as its absence.
+ */
+export const ABSENT = 'absent';
+
 /** The committed state of a prepared working copy with no writes. */
 export const initialState = (baseSha: string) => `sha256:${hex(`workspace ${baseSha}\n`)}`;
-/** The committed state after one more successful write (normalized path, content digest). */
-export const nextState = (state: string, rel: string, sha256: string) =>
-  `sha256:${hex(`${state}\n${rel}\0${sha256}\n`)}`;
-/** The committed state of a base commit plus its successful writes, in event order. */
-export const stateOf = (baseSha: string, writes: readonly { path: string; sha256: string }[]) =>
+/**
+ * The committed state after one more successful write (normalized path, content digest), or
+ * ADR-0164 after a deletion of the path (`null`).
+ */
+export const nextState = (state: string, rel: string, sha256: string | null) =>
+  `sha256:${hex(`${state}\n${rel}\0${sha256 ?? ABSENT}\n`)}`;
+/** The committed state of a base commit plus its successful operations, in event order. */
+export const stateOf = (baseSha: string, writes: readonly DigestOp[]) =>
   writes.reduce((s, w) => nextState(s, w.path, w.sha256), initialState(baseSha));
 
 interface Sidecar {
   v: 1;
   state: string;
-  /** A write that may have touched disk; current only once the run records it. */
-  pending: { path: string; sha256: string; state: string } | null;
+  /**
+   * A write (or ADR-0164 deletion: `sha256` null) that may have touched disk; current only once
+   * the run records it.
+   */
+  pending: { path: string; sha256: string | null; state: string } | null;
 }
 
 const STATE = /^sha256:[0-9a-f]{64}$/;
@@ -45,6 +74,13 @@ const sidecarPath = (dir: string) => `${dir}.state.json`;
 const exists = (p: string) =>
   access(p).then(
     () => true,
+    () => false,
+  );
+
+/** ADR-0164: a regular file is at `p` (a deleted path may have become a directory since). */
+const isFile = (p: string) =>
+  lstat(p).then(
+    (st) => st.isFile() || st.isSymbolicLink(),
     () => false,
   );
 
@@ -105,13 +141,40 @@ export async function beginWrite(dir: string, rel: unknown, content: unknown): P
   return p;
 }
 
-/** The final content of each changed path: the last write wins, first-write order kept. */
-export function finalFiles(
-  writes: readonly { path: string; content: string }[],
-): { path: string; content: string }[] {
-  const m = new Map<string, string>();
+/**
+ * ADR-0164: validates a deletion's path and marks it pending before anything touches disk. The
+ * caller checks the precondition first (checkDelete) and removes the file next; the run's commit
+ * (or its absence) decides later, as for a write.
+ */
+export async function beginDelete(dir: string, rel: string): Promise<void> {
+  const s = await readSidecar(dir);
+  if (!s) throw new WorkspacePathError('the working copy is not prepared');
+  await writeSidecar(dir, {
+    v: 1,
+    state: s.state,
+    pending: { path: rel, sha256: null, state: nextState(s.state, rel, null) },
+  });
+}
+
+/**
+ * The final content of each changed path: the last operation wins, first-write order kept.
+ * ADR-0164: a path whose last operation deleted it is kept with `content: null`.
+ */
+export function finalFiles<T extends FileOp>(writes: readonly T[]): FileOp[] {
+  const m = new Map<string, string | null>();
   for (const w of writes) m.set(w.path, w.content);
   return [...m].map(([p, content]) => ({ path: p, content }));
+}
+
+/** ADR-0164: the final operations that leave a file (a deletion's path is absent). */
+export const writtenFiles = (files: readonly FileOp[]): { path: string; content: string }[] =>
+  files.flatMap((f) => (f.content === null ? [] : [{ path: f.path, content: f.content }]));
+
+/** Applies one operation to `into`: writes the content, or removes the file (ADR-0164). */
+async function applyOp(into: string, op: FileOp): Promise<string> {
+  if (op.content !== null) return writeText(into, op.path, op.content);
+  await removeFile(into, op.path);
+  return op.path;
 }
 
 /** Removes build and verification directories an interrupted attempt left behind. */
@@ -131,13 +194,13 @@ async function build(
   into: string,
   baseSha: string,
   tarball: Uint8Array,
-  writes: readonly { path: string; content: string }[],
+  writes: readonly FileOp[],
 ): Promise<string> {
   await extractTarball(into, tarball);
   let state = initialState(baseSha);
   for (const w of writes) {
-    const rel = await writeText(into, w.path, w.content);
-    state = nextState(state, rel, contentSha(w.content));
+    const rel = await applyOp(into, w);
+    state = nextState(state, rel, opSha(w.content));
   }
   return state;
 }
@@ -150,7 +213,7 @@ export async function materialize(
   dir: string,
   baseSha: string,
   tarball: Uint8Array,
-  writes: readonly { path: string; content: string }[],
+  writes: readonly FileOp[],
 ): Promise<string> {
   await removeLeftovers(dir);
   const fresh = `${dir}.build-${randomUUID()}`;
@@ -175,13 +238,14 @@ export interface CompactManifestData {
   v: 1;
   baseSha: string;
   state: string;
-  history: { path: string; sha256: string }[];
-  files: { path: string; sha256: string }[];
+  /** ADR-0164: a deletion's digest is null. */
+  history: DigestOp[];
+  files: DigestOp[];
 }
 
 /** The last digest of each changed path, in first-write order (as finalFiles). */
-const finalDigests = (history: readonly { path: string; sha256: string }[]) => {
-  const m = new Map<string, string>();
+const finalDigests = (history: readonly DigestOp[]) => {
+  const m = new Map<string, string | null>();
   for (const w of history) m.set(w.path, w.sha256);
   return [...m].map(([p, sha256]) => ({ path: p, sha256 }));
 };
@@ -193,7 +257,7 @@ const finalDigests = (history: readonly { path: string; sha256: string }[]) => {
  */
 export function compactManifest(
   baseSha: string,
-  history: readonly { path: string; sha256: string }[],
+  history: readonly DigestOp[],
 ): CompactManifestData {
   return {
     v: 1,
@@ -212,7 +276,7 @@ export function compactManifest(
  */
 export function compactProblem(
   manifest: CompactManifestData,
-  files: readonly { path: string; content: string }[],
+  files: readonly FileOp[],
   expected: { baseSha: string; state: string },
 ): string | null {
   if (manifest.baseSha !== expected.baseSha) return 'the manifest names another base commit';
@@ -229,7 +293,7 @@ export function compactProblem(
     return "the manifest files are not the history's latest writes";
   if (
     files.length !== want.length ||
-    files.some((f, i) => f.path !== want[i]?.path || contentSha(f.content) !== want[i]?.sha256)
+    files.some((f, i) => f.path !== want[i]?.path || opSha(f.content) !== want[i]?.sha256)
   )
     return 'the files do not match the manifest';
   return null;
@@ -246,7 +310,7 @@ export async function materializeCompact(
   dir: string,
   tarball: Uint8Array,
   manifest: CompactManifestData,
-  files: readonly { path: string; content: string }[],
+  files: readonly FileOp[],
 ): Promise<string> {
   const problem = compactProblem(manifest, files, manifest);
   if (problem) throw new WorkspacePathError(problem);
@@ -254,8 +318,16 @@ export async function materializeCompact(
   const fresh = `${dir}.build-${randomUUID()}`;
   try {
     await extractTarball(fresh, tarball);
-    for (const f of files) await writeText(fresh, f.path, f.content);
+    for (const f of files) await applyOp(fresh, f);
     for (const f of manifest.files) {
+      // ADR-0164: a deleted path must be absent from the rebuilt copy.
+      if (f.sha256 === null) {
+        if (await isFile(path.join(fresh, f.path)))
+          throw new WorkspacePathError(
+            `the rebuilt copy still holds the deleted ${f.path.slice(0, 120)}`,
+          );
+        continue;
+      }
       const back = await readFile(path.join(fresh, f.path));
       if (`sha256:${createHash('sha256').update(back).digest('hex')}` !== f.sha256)
         throw new WorkspacePathError(
@@ -273,26 +345,60 @@ export async function materializeCompact(
   }
 }
 
+/** ADR-0164: a deletion the publication carries: the path and the digest of its base bytes. */
+export interface PublishedDeletion {
+  path: string;
+  sha256: string;
+}
+
 /**
  * A clean verification copy (never the working copy): the base archive plus `files`. The caller
  * checks it holds exactly `files` and removes it when done.
+ *
+ * ADR-0164: a final deletion removes the path when the base commit holds it, and its base digest
+ * is returned (`deleted`); a deletion of a path the base does not hold (created and deleted again
+ * by the run) changes nothing and is left out of `changes`, the tree changes the publication
+ * makes (a provider refuses to delete a path its base tree does not have). Both sides of a
+ * private run derive this from the same base archive.
  */
 export async function cleanCopy(
   dir: string,
   baseSha: string,
   tarball: Uint8Array,
-  files: readonly { path: string; content: string }[],
-): Promise<{ dir: string; remove: () => Promise<void> }> {
+  files: readonly FileOp[],
+): Promise<{
+  dir: string;
+  remove: () => Promise<void>;
+  changes: FileOp[];
+  deleted: PublishedDeletion[];
+}> {
   await removeLeftovers(dir);
   const at = `${dir}.verify-${randomUUID()}`;
   const remove = () => rm(at, { recursive: true, force: true });
   try {
-    await build(at, baseSha, tarball, files);
+    await extractTarball(at, tarball);
+    const changes: FileOp[] = [];
+    const deleted: PublishedDeletion[] = [];
+    for (const f of files) {
+      if (f.content !== null) {
+        await writeText(at, f.path, f.content);
+        changes.push(f);
+        continue;
+      }
+      const base = await fileRevisionAt(at, f.path);
+      if (base === null) continue;
+      await removeFile(at, f.path);
+      changes.push(f);
+      deleted.push({ path: f.path, sha256: base });
+    }
     // What the tests will see is what the publication is made from.
     for (const f of files)
-      if ((await readText(at, f.path)) !== f.content)
+      if (f.content === null) {
+        if (await isFile(path.join(at, f.path)))
+          throw new Error(`the verification copy still holds the deleted ${f.path}`);
+      } else if ((await readText(at, f.path)) !== f.content)
         throw new Error(`the verification copy does not hold the recorded ${f.path}`);
-    return { dir: at, remove };
+    return { dir: at, remove, changes, deleted };
   } catch (e) {
     await remove();
     throw e;

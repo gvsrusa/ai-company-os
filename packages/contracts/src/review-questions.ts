@@ -14,6 +14,12 @@ const PlainText = (max: number) => z.string().trim().min(1).max(max);
 
 export const ReviewQuestionCreate = z
   .object({
+    /**
+     * ADR-0168: the review the form was opened in (`ReviewQuestionList.reviewTransitionId`). A
+     * form from an earlier review, even one with the same reviewer, is refused (`review_changed`)
+     * and records nothing.
+     */
+    reviewTransitionId: Uuid,
     /** The teammate asked: an active owner, admin or member other than the reviewer. */
     assigneeUserId: Uuid,
     question: PlainText(2000),

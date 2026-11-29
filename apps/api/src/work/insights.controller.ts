@@ -25,6 +25,7 @@ import {
   RequirementLinkCreate,
   RequirementSupersede,
   RequirementUpdate,
+  RunnableBlockersQuery,
   RunnableWorkQuery,
   TaskFollowUpCreate,
 } from '@aicos/contracts';
@@ -104,6 +105,23 @@ export class InsightsController {
   @RequireAction('project.read')
   blockerImpact(@Req() req: AppRequest, @Param('companyId') id: string) {
     return this.impact.company(this.ctx(req).scope, uuidParam('companyId', id));
+  }
+
+  /** ADR-0165: the runnable task that would clear the most blockers; starts nothing. */
+  @Get('companies/:companyId/runnable-blockers')
+  @RequireAction('project.read')
+  runnableBlockersFor(
+    @Req() req: AppRequest,
+    @Param('companyId') id: string,
+    @Query() raw: unknown,
+  ) {
+    const q = parse(RunnableBlockersQuery, raw);
+    return this.codingSetup.runnableBlockers(
+      this.ctx(req).scope,
+      requireTenant(req).role,
+      uuidParam('companyId', id),
+      q.cursor,
+    );
   }
 
   /** The prerequisites of the project's first coding run, each as observed now (RUN-013). */

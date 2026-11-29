@@ -1,0 +1,22 @@
+== first-deliverable
+      Tests  4 passed (4)
+== deferred-test-repair
+      Tests  3 passed (3)
+== setup-failed-run-recovery
+      Tests  4 passed (4)
+== review-feedback-run-intents
+      Tests  14 passed (14)
+== plan-launch-runtime-rules
+      Tests  3 passed (3)
+== failed-handoff
+      Tests  7 passed (7)
+== run-dispatch-recovery
+      Tests  8 passed (8)
+== run-intent-release
+      Tests  9 passed (9)
+== tested-baseline-start
+      Tests  4 passed (4)
+== file-start
+      Tests  13 passed (13)
+== first-run-pairing
+      Tests  7 passed (7)

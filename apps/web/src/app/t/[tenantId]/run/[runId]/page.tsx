@@ -40,6 +40,7 @@ import { RunBriefSection } from '@/components/run-brief';
 import { FilesWrittenSection } from '@/components/run-files';
 import { LeaseAttemptsSection } from '@/components/run-lease-attempts';
 import { RunFileStartSection } from '@/components/run-file-start';
+import { RunPublicationCheckSection } from '@/components/run-publication-check';
 import { KnowledgeReceivedSection, receiptCursor } from '@/components/knowledge-receipts';
 import { cancelRunAction } from '@/app/runtime-actions';
 import { api } from '@/server/api';
@@ -795,6 +796,14 @@ export default async function RunInspector({
               The private worker lease history could not be loaded.
             </p>
           ))}
+
+        {/* ADR-0167: what a terminal publication left on GitHub (read-only checks). */}
+        <RunPublicationCheckSection
+          tenantId={tenantId}
+          runId={runId}
+          canCheck={write}
+          people={people}
+        />
 
         {testReports.length > 0 && (
           <Section id="tests-h" title="Tests before publishing" className="md:col-span-2">

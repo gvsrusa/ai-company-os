@@ -11,3 +11,4 @@ export * from './events.js';
 export * from './postgres-readonly.js';
 export * from './tracker-service.js';
 export * from './vault.js';
+export * from './publication-inspection.js';

@@ -26,6 +26,7 @@ import {
   type WorkflowRunInfo,
   type WorkflowRunRead,
 } from './repository-service.js';
+import type { CommitTree, TreeEntry } from './publication-inspection.js';
 import type {
   TrackerContainer,
   TrackerItem,
@@ -386,6 +387,44 @@ export class GitHubRepositoryService implements RepositoryService {
     )
       throw new ProviderError('malformed commit', 502, true);
     return { sha, treeSha: tree, parents };
+  }
+
+  /**
+   * ADR-0167: a commit's root tree and its recursive listing (`GET git/commits/{sha}` then
+   * `GET git/trees/{tree}?recursive=1`). Reads only; `truncated` as GitHub reports it.
+   */
+  async readCommitTree(owner: string, name: string, commitSha: string): Promise<CommitTree> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    check('sha', commitSha, SHA);
+    const base = `/repos/${enc(owner)}/${enc(name)}`;
+    const c = await this.call<{ tree?: { sha?: unknown } }>(
+      'GET',
+      `${base}/git/commits/${commitSha}`,
+    );
+    const root = c.tree?.sha;
+    if (typeof root !== 'string' || !SHA.test(root))
+      throw new ProviderError('malformed commit', 502, true);
+    const t = await this.call<{ sha?: unknown; tree?: unknown; truncated?: unknown }>(
+      'GET',
+      `${base}/git/trees/${root}?recursive=1`,
+    );
+    if (t.sha !== root || !Array.isArray(t.tree) || typeof t.truncated !== 'boolean')
+      throw new ProviderError('malformed tree listing', 502, true);
+    const entries: TreeEntry[] = [];
+    for (const raw of t.tree as unknown[]) {
+      const e = raw as { path?: unknown; mode?: unknown; type?: unknown; sha?: unknown };
+      if (
+        typeof e.path !== 'string' ||
+        typeof e.mode !== 'string' ||
+        (e.type !== 'blob' && e.type !== 'tree' && e.type !== 'commit') ||
+        typeof e.sha !== 'string' ||
+        !SHA.test(e.sha)
+      )
+        throw new ProviderError('malformed tree listing', 502, true);
+      entries.push({ path: e.path, mode: e.mode, type: e.type, sha: e.sha });
+    }
+    return { treeSha: root, entries, truncated: t.truncated };
   }
 
   /** ADR-0122: `POST git/trees` with the base commit's tree, as commitToNewBranch builds it. */

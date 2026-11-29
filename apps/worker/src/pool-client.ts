@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { LeaseDeadline, LeaseExpired, systemClock, type LeaseClock } from './lease-deadline.js';
 import { mutationsSent } from './lease-mutations.js';
 import { PoolJobError, poolJobHandler, type PoolActivities } from './pool.js';
+import type { StopReportStore, StoredStopReportBody } from './stop-report-store.js';
 
 /**
  * HTTPS job loop of a private worker (RUN-012, ADR-0046). The pool opens only outbound requests
@@ -49,6 +50,12 @@ export interface PoolClientOptions {
   stopReportRetryMs?: number;
   /** ADR-0162: longest retry delay of an undelivered stop report (default 60 s). */
   stopReportRetryMaxMs?: number;
+  /**
+   * ADR-0167: where undelivered stop reports are persisted before their first delivery and
+   * resumed from when the worker starts again (scoped to this platform and pool). Without it a
+   * report lives in memory only, as before.
+   */
+  stopReports?: StopReportStore;
 }
 
 /** ADR-0162: how long an undelivered stop report is retried before it is given up (1 hour). */
@@ -61,6 +68,9 @@ const PROVIDER_MUTATIONS = new Set([
   'openPullRequest',
   'mergePullRequest',
 ]);
+type SentMutation = StoredStopReportBody['mutations'][number];
+const isProviderMutation = (m: { method: string }): m is SentMutation =>
+  PROVIDER_MUTATIONS.has(m.method);
 
 const MAX_ERROR = 1000;
 /**
@@ -171,11 +181,36 @@ export function createPoolClient(opts: PoolClientOptions) {
    * background and retried (a partitioned worker reports once it reconnects) until the platform
    * records it or refuses it, the token is rejected, the worker stops, or an hour has passed. The
    * platform keeps only the first delivery for an attempt, so a repeat is harmless.
+   * ADR-0167: with a store, the report is persisted before its first delivery and dropped only
+   * when it is recorded, refused or given up; a stopping or killed worker leaves it for the next
+   * start (`resume`).
    */
-  function reportStop(job: LeasedJob, body: Record<string, unknown>) {
-    const ctx = { jobId: job.jobId, attempt: job.attempt };
-    const until = clock.now() + POOL_STOP_REPORT_TTL_MS;
+  function reportStop(job: LeasedJob, body: StoredStopReportBody) {
+    void (async () => {
+      const saved = await opts.stopReports?.save({
+        jobId: job.jobId,
+        attempt: job.attempt,
+        body,
+        ttlMs: POOL_STOP_REPORT_TTL_MS,
+      });
+      await deliver(job.jobId, job.attempt, body, POOL_STOP_REPORT_TTL_MS, saved != null);
+    })().catch((e: unknown) =>
+      opts.log.warn({ jobId: job.jobId, err: (e as Error).message }, 'stop report failed'),
+    );
+  }
+
+  /** Delivers one report until recorded, refused, given up (`remainingMs`) or the worker stops. */
+  async function deliver(
+    jobId: string,
+    attempt: number,
+    body: StoredStopReportBody,
+    remainingMs: number,
+    persisted: boolean,
+  ) {
+    const ctx = { jobId, attempt };
+    const until = clock.now() + remainingMs;
     let delay = opts.stopReportRetryMs ?? 5_000;
+    const drop = () => (persisted ? opts.stopReports?.remove(jobId, attempt) : undefined);
     const wait = (ms: number) =>
       new Promise<void>((res) => {
         const cancel = clock.setTimer(done, ms, { unref: true });
@@ -186,30 +221,57 @@ export function createPoolClient(opts: PoolClientOptions) {
         }
         stop.signal.addEventListener('abort', done, { once: true });
       });
-    void (async () => {
-      while (!stop.signal.aborted) {
-        try {
-          const res = await post(`/v1/worker-pools/jobs/${job.jobId}/stopped`, body, 15_000);
-          await res.body?.cancel().catch(() => undefined);
-          if (res.ok) {
-            opts.log.info(ctx, 'stop report delivered');
-            return;
-          }
-          if (res.status < 500 && res.status !== 429) {
-            opts.log.warn({ ...ctx, status: res.status }, 'stop report refused; not retried');
-            return;
-          }
-        } catch (e) {
-          if (e instanceof PoolTokenRejected || stop.signal.aborted) return;
-        }
-        if (clock.now() + delay > until) {
-          opts.log.warn(ctx, 'stop report undelivered; given up');
+    while (!stop.signal.aborted) {
+      try {
+        const res = await post(`/v1/worker-pools/jobs/${jobId}/stopped`, body, 15_000);
+        await res.body?.cancel().catch(() => undefined);
+        if (res.ok) {
+          opts.log.info(ctx, 'stop report delivered');
+          await drop();
           return;
         }
-        await wait(delay);
-        delay = Math.min(delay * 2, opts.stopReportRetryMaxMs ?? 60_000);
+        if (res.status < 500 && res.status !== 429) {
+          opts.log.warn({ ...ctx, status: res.status }, 'stop report refused; not retried');
+          await drop();
+          return;
+        }
+      } catch (e) {
+        // A rejected token or a stopping worker keeps a persisted report for the next start.
+        if (e instanceof PoolTokenRejected || stop.signal.aborted) return;
       }
-    })();
+      if (clock.now() + delay > until) {
+        opts.log.warn(ctx, 'stop report undelivered; given up');
+        await drop();
+        return;
+      }
+      await wait(delay);
+      delay = Math.min(delay * 2, opts.stopReportRetryMaxMs ?? 60_000);
+    }
+  }
+
+  /** ADR-0167: resumes this pool's persisted, unexpired stop reports (once, at start). */
+  async function resume() {
+    const store = opts.stopReports;
+    if (!store) return;
+    let pending;
+    try {
+      pending = await store.pending();
+    } catch (e) {
+      opts.log.warn({ err: (e as Error).message }, 'stop reports could not be read; none resumed');
+      return;
+    }
+    for (const r of pending) {
+      opts.log.info({ jobId: r.jobId, attempt: r.attempt }, 'resuming a persisted stop report');
+      void deliver(
+        r.jobId,
+        r.attempt,
+        r.body,
+        Math.max(0, Date.parse(r.expiresAt) - Date.now()),
+        true,
+      ).catch((e: unknown) =>
+        opts.log.warn({ jobId: r.jobId, err: (e as Error).message }, 'stop report failed'),
+      );
+    }
   }
 
   async function work({ job, sentAt, serverDate }: Leased) {
@@ -323,9 +385,7 @@ export function createPoolClient(opts: PoolClientOptions) {
           leaseId: job.leaseId,
           reason: stopped,
           confirmedLeaseExpiresAt: validTimestamp(confirmedUntil),
-          mutations: mutationsSent(signal)
-            .filter((m) => PROVIDER_MUTATIONS.has(m.method))
-            .slice(0, STOP_MUTATIONS_MAX),
+          mutations: mutationsSent(signal).filter(isProviderMutation).slice(0, STOP_MUTATIONS_MAX),
           version: opts.version,
         });
     }
@@ -367,6 +427,7 @@ export function createPoolClient(opts: PoolClientOptions) {
   return {
     /** Runs until stopped (`'stopped'`) or the token is rejected (`'rejected'`). */
     async run(): Promise<'stopped' | 'rejected'> {
+      void resume();
       const loops = Array.from({ length: opts.concurrency ?? 4 }, () => loop());
       const settled = await Promise.allSettled(loops);
       const rejected = settled.some(

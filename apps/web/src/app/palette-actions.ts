@@ -10,8 +10,10 @@ import {
   type SearchPlanDraft,
   type SearchResult,
   type RunStopCause,
+  type RunTestResult,
   type SearchRun,
   type SearchRunStop,
+  type SearchRunTest,
   type SearchSignal,
 } from '@aicos/contracts';
 import { approvalHref, approvalKind } from '@/components/approvals';
@@ -467,6 +469,27 @@ function stopText(stop: SearchRunStop): string {
   return `${head}${what ? ` of ${what}` : ''}${at}${cited.length ? ` · refused calls: events ${cited.join(', ')}` : ''}`;
 }
 
+/** ADR-0168: the "Final test result" words for each recorded outcome, and no verification. */
+const TEST_RESULT: Record<RunTestResult, string> = {
+  passed: 'passed',
+  failed: 'failed',
+  no_tests: 'no tests found',
+  all_skipped: 'all tests skipped',
+  missing_dependencies: 'missing dependencies',
+  timed_out: 'timed out',
+  unreadable_report: 'unreadable report',
+  unsupported_runner: 'runner not offered',
+  none: 'no recorded verification',
+};
+
+/** ADR-0168: a run's final pre-publication test result, naming its report and tested revision. */
+function testText(t: SearchRunTest): string {
+  const head = `Final test result: ${TEST_RESULT[t.result]}`;
+  if (t.result === 'none') return head;
+  const at = t.report ? ` (event ${t.report.seq})` : '';
+  return `${head}${at}${t.revision ? ` · tested revision ${t.revision.slice(0, 12)}` : ''}`;
+}
+
 export type RunFinderPage =
   { ok: true; items: PaletteRecord[]; nextCursor: string | null } | { ok: false; message: string };
 
@@ -481,6 +504,7 @@ export async function findRuns(
     q: string;
     state?: SearchRun['state'];
     cause?: RunStopCause;
+    testResult?: RunTestResult;
     projectId?: string;
     cursor?: string;
   },
@@ -488,12 +512,19 @@ export async function findRuns(
   const text = input.q.trim();
   const state = input.state && input.state in RUN_STATE ? input.state : undefined;
   const cause = input.cause && input.cause in STOP_CAUSE ? input.cause : undefined;
-  if (text.length > 200 || text.length === 1 || (text.length === 0 && !state && !cause))
+  const testResult =
+    input.testResult && input.testResult in TEST_RESULT ? input.testResult : undefined;
+  if (
+    text.length > 200 ||
+    text.length === 1 ||
+    (text.length === 0 && !state && !cause && !testResult)
+  )
     return { ok: true, items: [], nextCursor: null };
   const params = new URLSearchParams({ limit: '25' });
   if (text) params.set('q', text);
   if (state) params.set('state', state);
   if (cause) params.set('cause', cause);
+  if (testResult) params.set('testResult', testResult);
   if (input.projectId) params.set('projectId', input.projectId);
   if (input.cursor) params.set('cursor', input.cursor);
   const r = await api(
@@ -506,6 +537,16 @@ export async function findRuns(
     items: r.data.items.map((i) => {
       const rec = toRecord(tenantId, i, true);
       const stop = i.run?.stoppedBecause;
+      const test = i.run?.finalTest;
+      // ADR-0168: searching by final test result opens that exact report in the inspector and
+      // names the revision it tested.
+      if (testResult && test) {
+        return {
+          ...rec,
+          ...(test.report ? { href: eventHref(tenantId, i.id, test.report) } : {}),
+          excerpt: [testText(test), ...(stop ? [stopText(stop)] : [])].join(' · '),
+        };
+      }
       // ADR-0162: a failed run opens at the terminal event that records why it stopped; a
       // repeated refusal opens at "Why it stopped", which links each cited call and that event.
       return stop

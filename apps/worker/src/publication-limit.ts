@@ -16,7 +16,7 @@ import type {
 } from './pool-contract.js';
 import { publicationBranch } from './publication.js';
 import { readPath } from './read-window.js';
-import { compactManifest, contentSha, finalFiles } from './working-copy.js';
+import { compactManifest, finalFiles, opSha, type FileOp } from './working-copy.js';
 
 /**
  * ADR-0136: a private coding run is told while it still has a turn when a workspace write would
@@ -45,7 +45,8 @@ export function poolPublication(a: {
   runId: string;
   repo: PoolRepo;
   prepared: PreparedPublication;
-  files: { path: string; content: string }[];
+  /** ADR-0164: a deletion's content is null. */
+  files: FileOp[];
   taskTitle: string;
   testProfile: PoolPublishInput['testProfile'];
   repair: boolean;
@@ -71,22 +72,19 @@ export function poolPublication(a: {
 export const poolRebuild = (
   repo: PoolRepo,
   baseSha: string,
-  writes: { path: string; content: string }[],
+  writes: FileOp[],
 ): PoolPrepareInput => ({ repo, baseSha, writes, continuation: null });
 
 /**
  * ADR-0159: the recovery part of a compact rebuild: the latest committed content of each changed
  * path (first-write order) and the manifest tying it to the base and the committed state.
  */
-export function compactRecovery(
-  baseSha: string,
-  writes: readonly { path: string; content: string }[],
-) {
+export function compactRecovery(baseSha: string, writes: readonly FileOp[]) {
   return {
     files: finalFiles([...writes]),
     manifest: compactManifest(
       baseSha,
-      writes.map((w) => ({ path: w.path, sha256: contentSha(w.content) })),
+      writes.map((w) => ({ path: w.path, sha256: opSha(w.content) })),
     ),
   };
 }
@@ -95,7 +93,7 @@ export function compactRecovery(
 export function poolCompactRecovery(
   delegate: Record<string, unknown>,
   prepared: { baseSha: string; tarballSha256: string },
-  writes: readonly { path: string; content: string }[],
+  writes: readonly FileOp[],
   seq: number,
 ): PoolWorkspaceToolInput {
   return {
@@ -125,8 +123,8 @@ async function compactRebuildBytes(
   env: WorkEnvelope,
   repo: PoolRepo,
   prepared: { baseSha: string; tarballSha256: string },
-  before: readonly { path: string; content: string }[],
-  after: readonly { path: string; content: string }[],
+  before: readonly FileOp[],
+  after: readonly FileOp[],
   change: { name: string; arguments: Record<string, unknown>; extra?: Record<string, unknown> },
 ): Promise<number> {
   const own = poolCompactRecovery(
@@ -197,7 +195,7 @@ export async function privateWriteRefusal(
   if (!prepared) return null;
   const p = prepared.payload as unknown as PreparedPublication & { tarballSha256: string };
   const recorded = await recordedWrites(trx, env);
-  const writes = [...recorded, { path: rel, content }];
+  const writes: FileOp[] = [...recorded, { path: rel, content }];
   const files = finalFiles(writes);
   if (files.length > POOL_PUBLICATION_MAX_PATHS)
     return `this write would make the run change ${files.length} files, more than the ${POOL_PUBLICATION_MAX_PATHS} one private publication carries; nothing was written. Change fewer files.`;
@@ -261,7 +259,7 @@ export async function privateEditBound(
   if (!prepared) return { refusal: 'the working copy is not prepared' };
   const p = prepared.payload as unknown as PreparedPublication & { tarballSha256: string };
   const recorded = await recordedWrites(trx, env);
-  const writes = [...recorded, { path: rel, content: '' }];
+  const writes: FileOp[] = [...recorded, { path: rel, content: '' }];
   const files = finalFiles(writes);
   if (files.length > POOL_PUBLICATION_MAX_PATHS)
     return {
@@ -298,4 +296,41 @@ export async function privateEditBound(
       refusal: `the run's recorded write history is already ${rebuild} bytes and its publication ${publication} bytes, at the private worker job limit of ${limit} bytes; nothing was changed. Finish with the changes already written.`,
     };
   return { maxSerializedBytes: Math.min(room, limit) };
+}
+
+/**
+ * ADR-0164: the refusal of a private deletion, or null when it fits. A deletion adds no content,
+ * so only the counts can bind: the files one publication carries and the operations one rebuild
+ * replays (a deletion is one of them); and, without the compact rebuild, the rebuild job size.
+ */
+export async function privateDeleteRefusal(
+  trx: Transaction<DB>,
+  env: WorkEnvelope,
+  ctx: { repo: PoolRepo; compact: boolean },
+  args: Record<string, unknown>,
+  limit: number = POOL_JOB_MAX_BYTES,
+): Promise<string | null> {
+  let rel: string;
+  try {
+    rel = readPath(args.path);
+  } catch {
+    return null; // the pool refuses the path with its own message
+  }
+  const prepared = await trx
+    .selectFrom('run_events')
+    .select('payload')
+    .where('run_id', '=', env.runId)
+    .where('type', '=', 'WORKSPACE_PREPARED')
+    .executeTakeFirst();
+  if (!prepared) return null;
+  const p = prepared.payload as unknown as PreparedPublication;
+  const writes: FileOp[] = [...(await recordedWrites(trx, env)), { path: rel, content: null }];
+  const files = finalFiles(writes);
+  if (files.length > POOL_PUBLICATION_MAX_PATHS)
+    return `this deletion would make the run change ${files.length} files, more than the ${POOL_PUBLICATION_MAX_PATHS} one private publication carries; nothing was deleted. Change fewer files.`;
+  if (writes.length > POOL_PUBLICATION_MAX_PATHS)
+    return `this deletion would be the run's operation number ${writes.length}; a private working copy is rebuilt from at most ${POOL_PUBLICATION_MAX_PATHS} recorded operations; nothing was deleted. Finish with the changes already made.`;
+  if (!ctx.compact && serializedBytes(poolRebuild(ctx.repo, p.baseSha, writes)) > limit)
+    return `this deletion would make the run's recorded write history more than the ${limit}-byte limit for rebuilding the private working copy; nothing was deleted. Finish with the changes already made.`;
+  return null;
 }

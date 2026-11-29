@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { RUN_OUTCOMES, RUN_STATES } from '@aicos/domain';
+import { RUN_OUTCOMES, RUN_STATES, TEST_OUTCOMES } from '@aicos/domain';
 import { Timestamp, Uuid } from './common.js';
 import { KnowledgeFreshness, KnowledgeKind, KnowledgeProvenance } from './knowledge.js';
 import { ChecksStatus } from './engineering.js';
@@ -284,6 +284,29 @@ export const SearchRunStop = z
 export type SearchRunStop = z.infer<typeof SearchRunStop>;
 
 /**
+ * ADR-0168: a run's final pre-publication test result: the structured outcome of its latest
+ * recorded pre-publication verification (by event sequence; a repaired run's passing re-check
+ * replaces its failed first check), or `none` when the run recorded no such verification.
+ * Ordinary `run_tests` calls during the run are not verifications and never count. Independent of
+ * the run's state: a run that published a draft after a failed verification still reads `failed`.
+ */
+export const RUN_TEST_RESULTS = [...TEST_OUTCOMES, 'none'] as const;
+export type RunTestResult = (typeof RUN_TEST_RESULTS)[number];
+
+/** ADR-0168: the final test result with the exact report event and the revision it tested. */
+export const SearchRunTest = z
+  .object({
+    result: z.enum(RUN_TEST_RESULTS),
+    /** The verification event in the inspector; null when none was recorded. */
+    report: SearchEventPlace.nullable(),
+    /** The tested workspace revision as recorded; null when none was recorded. */
+    revision: z.string().nullable(),
+  })
+  .strict()
+  .meta({ id: 'SearchRunTest' });
+export type SearchRunTest = z.infer<typeof SearchRunTest>;
+
+/**
  * ADR-0140: what a run result is, so separate attempts at one task read apart: its recorded
  * state and outcome, the employee, when it was queued, started and ended, and its task. The
  * result's title names the task as the run pinned it (`titleSource: 'brief'`), or, for a run
@@ -305,6 +328,8 @@ export const SearchRun = z
     endedAt: Timestamp.nullable(),
     /** ADR-0162: run finder only: why a failed run stopped, from its terminal event. */
     stoppedBecause: SearchRunStop.optional(),
+    /** ADR-0168: run finder only: the run's final pre-publication test result. */
+    finalTest: SearchRunTest.optional(),
   })
   .strict()
   .meta({ id: 'SearchRun' });
@@ -425,12 +450,15 @@ export const RUN_SEARCH_LIMIT_MAX = 25;
  * then id. The keyset cursor is bound to tenant, reader, text, state and project.
  * ADR-0162: `cause` keeps to failed runs whose terminal event records that cause (or none:
  * `unavailable`); it also stands alone, and binds the cursor too.
+ * ADR-0168: `testResult` keeps to runs whose final pre-publication test result is that one
+ * (`none`: no recorded verification), in any run state; it also stands alone and binds the cursor.
  */
 export const RunSearchQuery = z
   .object({
     q: z.string().trim().max(200).default(''),
     state: z.enum(RUN_STATES).optional(),
     cause: z.enum(RUN_STOP_CAUSES).optional(),
+    testResult: z.enum(RUN_TEST_RESULTS).optional(),
     projectId: Uuid.optional(),
     cursor: z.string().min(1).max(512).optional(),
     limit: z.coerce.number().int().min(1).max(RUN_SEARCH_LIMIT_MAX).default(20),
@@ -439,8 +467,17 @@ export const RunSearchQuery = z
   .superRefine((v, ctx) => {
     if (v.q.length === 1)
       ctx.addIssue({ code: 'custom', path: ['q'], message: 'needs at least two characters' });
-    else if (v.q.length === 0 && v.state === undefined && v.cause === undefined)
-      ctx.addIssue({ code: 'custom', path: ['q'], message: 'give text, a state or a cause' });
+    else if (
+      v.q.length === 0 &&
+      v.state === undefined &&
+      v.cause === undefined &&
+      v.testResult === undefined
+    )
+      ctx.addIssue({
+        code: 'custom',
+        path: ['q'],
+        message: 'give text, a state, a cause or a test result',
+      });
   })
   .meta({ id: 'RunSearchQuery' });
 export type RunSearchQuery = z.infer<typeof RunSearchQuery>;

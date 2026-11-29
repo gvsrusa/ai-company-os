@@ -444,10 +444,16 @@ function expectBrowsed(seen: Record<string, unknown>) {
   });
 }
 
-async function expectRecorded(runId: string) {
+async function expectRecorded(runId: string, hosted = false) {
   const ev = await eventsOf(runId);
   expect(ev.find((e) => e.type === 'RUN_STARTED')!.payload).toMatchObject({
-    offeredTools: ['workspace_edit', 'workspace_search', 'workspace_children'],
+    // ADR-0164: the hosted worker also offers the deletion (a 0.9.0 worker does not).
+    offeredTools: [
+      'workspace_edit',
+      'workspace_search',
+      'workspace_children',
+      ...(hosted ? ['workspace_delete'] : []),
+    ],
   });
   const failed = ev.filter((e) => e.type === 'TOOL_FAILED');
   expect(failed.map((e) => [e.payload.tool, e.payload.refusal])).toEqual([
@@ -479,7 +485,7 @@ describe.skipIf(!dockerUp)("a directory's immediate entries (ADR-0156)", () => {
     const r = await run(await codingTask(id, 'Hosted browse'), ids.hosted!);
     expect(r.state, r.failureReason ?? '').toBe('succeeded');
     expectBrowsed(seen);
-    await expectRecorded(r.id);
+    await expectRecorded(r.id, true);
   }, 600_000);
 
   it('a 0.9.0 private worker: the same, each listing one checked pool job', async () => {

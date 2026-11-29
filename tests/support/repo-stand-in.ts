@@ -100,7 +100,7 @@ export function repoStandIn(
           branch: string,
           baseSha: string,
           message: string,
-          changes: { path: string; content: string }[],
+          changes: { path: string; content: string | null }[],
         ) => {
           const existing = (() => {
             try {
@@ -120,6 +120,16 @@ export function repoStandIn(
             }).trim();
           run(['read-tree', baseSha]);
           for (const c of changes) {
+            // ADR-0164: a null content deletes the path; like GitHub, a path the base tree does
+            // not hold cannot be deleted.
+            if (c.content === null) {
+              if (!run(['ls-files', '--', c.path]))
+                throw Object.assign(new Error(`cannot delete ${c.path}: not in the base tree`), {
+                  status: 422,
+                });
+              run(['update-index', '--force-remove', '--', c.path]);
+              continue;
+            }
             const blob = run(['hash-object', '-w', '--stdin'], c.content);
             run(['update-index', '--add', '--cacheinfo', `100644,${blob},${c.path}`]);
           }
@@ -158,7 +168,7 @@ export function repoStandIn(
           _o: string,
           _n: string,
           baseSha: string,
-          changes: { path: string; content: string }[],
+          changes: { path: string; content: string | null }[],
         ) => {
           const tmp = mkdtempSync(join(tmpdir(), 'aicos-standin-idx-'));
           const env = { ...process.env, GIT_INDEX_FILE: join(tmp, 'index') };
@@ -170,6 +180,16 @@ export function repoStandIn(
             }).trim();
           run(['read-tree', baseSha]);
           for (const c of changes) {
+            // ADR-0164: a null content deletes the path; like GitHub, a path the base tree does
+            // not hold cannot be deleted.
+            if (c.content === null) {
+              if (!run(['ls-files', '--', c.path]))
+                throw Object.assign(new Error(`cannot delete ${c.path}: not in the base tree`), {
+                  status: 422,
+                });
+              run(['update-index', '--force-remove', '--', c.path]);
+              continue;
+            }
             const blob = run(['hash-object', '-w', '--stdin'], c.content);
             run(['update-index', '--add', '--cacheinfo', `100644,${blob},${c.path}`]);
           }

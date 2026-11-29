@@ -4,7 +4,13 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
 import { PanelLeft, Search } from 'lucide-react';
-import type { RunStopCause, SearchKind, SearchRun, SearchSignal } from '@aicos/contracts';
+import type {
+  RunStopCause,
+  RunTestResult,
+  SearchKind,
+  SearchRun,
+  SearchSignal,
+} from '@aicos/contracts';
 import {
   findFileWrites,
   findPullRequests,
@@ -101,6 +107,19 @@ const STOP_CAUSES: { value: RunStopCause; text: string }[] = [
   { value: 'unavailable', text: 'Cause unavailable' },
 ];
 
+/** ADR-0168: a run's final pre-publication test result, independent of its state. */
+const TEST_RESULTS: { value: RunTestResult; text: string }[] = [
+  { value: 'passed', text: 'Passed' },
+  { value: 'failed', text: 'Failed' },
+  { value: 'no_tests', text: 'No tests found' },
+  { value: 'all_skipped', text: 'All tests skipped' },
+  { value: 'missing_dependencies', text: 'Missing dependencies' },
+  { value: 'timed_out', text: 'Timed out' },
+  { value: 'unreadable_report', text: 'Unreadable report' },
+  { value: 'unsupported_runner', text: 'Runner not offered' },
+  { value: 'none', text: 'No recorded verification' },
+];
+
 const matches = (i: PaletteItem, q: string) => i.label.toLowerCase().includes(q.toLowerCase());
 
 /** The project a page belongs to, from its path (`/t/<tenant>/p/<project>`), if any. */
@@ -150,6 +169,8 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   const [finderProject, setFinderProject] = useState('');
   /** ADR-0162: the run finder's "Stopped because" cause ('' = any). */
   const [finderCause, setFinderCause] = useState<RunStopCause | ''>('');
+  /** ADR-0168: the run finder's "Final test result" ('' = any). */
+  const [finderTest, setFinderTest] = useState<RunTestResult | ''>('');
   /** ADR-0154: the pull request finder's project ('' = every project). */
   const [prProject, setPrProject] = useState('');
   const [loadingMore, setLoadingMore] = useState(false);
@@ -200,7 +221,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   /** What one answer was asked for: the mode, project scope and run state. */
   const scopeKey =
     mode === 'runs'
-      ? `runs:${finderState}:${finderCause}:${finderProject}`
+      ? `runs:${finderState}:${finderCause}:${finderTest}:${finderProject}`
       : mode === 'prs'
         ? `prs:${prProject}`
         : mode === 'signals'
@@ -227,7 +248,9 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   // The run finder searches by a state alone; text needs two characters everywhere.
   const ready =
     trimmed.length >= 2 ||
-    (mode === 'runs' && trimmed.length === 0 && (finderState !== '' || finderCause !== '')) ||
+    (mode === 'runs' &&
+      trimmed.length === 0 &&
+      (finderState !== '' || finderCause !== '' || finderTest !== '')) ||
     (mode === 'signals' && trimmed.length === 0 && sigFiltered);
   const records: Records = !ready
     ? { state: 'idle' }
@@ -279,6 +302,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
               q,
               ...(finderState ? { state: finderState } : {}),
               ...(finderCause ? { cause: finderCause } : {}),
+              ...(finderTest ? { testResult: finderTest } : {}),
               ...(finderProject ? { projectId: finderProject } : {}),
             })
           : mode === 'prs'
@@ -326,6 +350,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     mode,
     finderState,
     finderCause,
+    finderTest,
     finderProject,
     prProject,
     tenantId,
@@ -357,6 +382,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                 q: asked.q,
                 ...(finderState ? { state: finderState } : {}),
                 ...(finderCause ? { cause: finderCause } : {}),
+                ...(finderTest ? { testResult: finderTest } : {}),
                 ...(finderProject ? { projectId: finderProject } : {}),
                 cursor: records.next,
               })
@@ -556,6 +582,24 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                   >
                     <option value="">Any cause</option>
                     {STOP_CAUSES.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.text}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex min-w-0 items-center gap-1.5">
+                  <span className="whitespace-nowrap">Final test result</span>
+                  <select
+                    value={finderTest}
+                    onChange={(e) => {
+                      setFinderTest(e.target.value as RunTestResult | '');
+                      inputRef.current?.focus();
+                    }}
+                    className="h-6 max-w-[14rem] min-w-0 rounded-md border bg-background px-1.5 text-xs text-foreground"
+                  >
+                    <option value="">Any result</option>
+                    {TEST_RESULTS.map((c) => (
                       <option key={c.value} value={c.value}>
                         {c.text}
                       </option>
@@ -785,7 +829,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                       ? null
                       : mode === 'runs'
                         ? !ready
-                          ? 'Choose a state or a cause, or type at least two characters of a task title, to find runs in every project.'
+                          ? 'Choose a state, a cause or a final test result, or type at least two characters of a task title, to find runs in every project.'
                           : 'No runs match.'
                         : mode === 'prs'
                           ? !ready

@@ -142,6 +142,12 @@ import { RunEvidenceService } from './runtime/run-evidence.service.js';
 import { RunLeaseAttemptsController } from './runtime/run-lease-attempts.controller.js';
 import { RunLeaseAttemptsService } from './runtime/run-lease-attempts.service.js';
 import { FileStartController, FileStartService } from './runtime/file-start.js';
+import { PublicationChecksController } from './runtime/publication-checks.controller.js';
+import { PublicationChecksService } from './runtime/publication-checks.service.js';
+import {
+  FileStartAttemptsController,
+  FileStartAttemptsService,
+} from './runtime/file-start-attempts.js';
 import { SearchService } from './search/search.service.js';
 import { NotificationsController } from './notifications/notifications.controller.js';
 import { NotificationsService } from './notifications/notifications.service.js';
@@ -217,7 +223,9 @@ function appModule(deps: AppDeps) {
       RuntimeController,
       RunEvidenceController,
       RunLeaseAttemptsController,
+      PublicationChecksController,
       FileStartController,
+      FileStartAttemptsController,
       WorkerPoolsController,
       EngineeringController,
       DesignController,
@@ -295,7 +303,9 @@ function appModule(deps: AppDeps) {
       RuntimeService,
       RunEvidenceService,
       RunLeaseAttemptsService,
+      PublicationChecksService,
       FileStartService,
+      FileStartAttemptsService,
       DesignService,
       DesignSystemService,
       ImplReviewService,

@@ -48,9 +48,13 @@ const CLOSED: Record<Exclude<Row['status'], 'open'>, string> = {
 export class ReviewQuestionsService {
   constructor(@Inject(DB) private readonly db: Kysely<Schema>) {}
 
-  /** The task in its current review, and whether `userId` is its named, eligible reviewer. */
-  private async review(trx: Trx, taskId: string, userId: string) {
-    const t = await trx
+  /**
+   * The task in its current review, and whether `userId` is its named, eligible reviewer. With
+   * `lock`, the task row is held for the rest of the transaction (ADR-0168), so a transition or
+   * reviewer change waits until a question compared against this review is recorded.
+   */
+  private async review(trx: Trx, taskId: string, userId: string, lock = false) {
+    const base = trx
       .selectFrom('tasks as t')
       .select([
         't.id',
@@ -60,8 +64,8 @@ export class ReviewQuestionsService {
         reviewBasis('t', userId).as('basis'),
         sql<string | null>`task_review_transition(t.tenant_id, t.id)`.as('review_transition_id'),
       ])
-      .where('t.id', '=', taskId)
-      .executeTakeFirst();
+      .where('t.id', '=', taskId);
+    const t = await (lock ? base.forUpdate() : base).executeTakeFirst();
     if (!t) throw notFound();
     const transition = t.state === 'in_review' ? t.review_transition_id : null;
     return { t, transition, named: t.basis === 'named_reviewer' && transition !== null };
@@ -131,8 +135,22 @@ export class ReviewQuestionsService {
   ): Promise<View> {
     return withTenantTx(this.db, ctx.scope, async (trx) => {
       const me = ctx.scope.userId;
-      const { t, transition, named } = await this.review(trx, taskId, me);
-      if (!can(role, 'task.review') || !named || !transition)
+      if (!can(role, 'task.review'))
+        throw new DomainError(
+          'forbidden',
+          'Only the named reviewer of a task in review asks a teammate about its evidence.',
+        );
+      // ADR-0168: under the task lock, the form's review must still be the review the task is in:
+      // a form opened in an earlier review (even one with the same reviewer) records nothing.
+      const { t, transition, named } = await this.review(trx, taskId, me, true);
+      if (input.reviewTransitionId !== transition)
+        throw new DomainError(
+          'review_changed',
+          transition === null
+            ? 'The review this question was written in has ended. Nothing was sent.'
+            : 'The task entered a new review since this form was opened. Reload the task to ask in the current review; nothing was sent.',
+        );
+      if (!named || !transition)
         throw new DomainError(
           'forbidden',
           'Only the named reviewer of a task in review asks a teammate about its evidence.',

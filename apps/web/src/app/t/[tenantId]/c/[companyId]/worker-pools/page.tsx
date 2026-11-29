@@ -42,6 +42,7 @@ const OPERATION: Record<string, string> = {
   workspace_edit: 'Workspace edit',
   workspace_search: 'Workspace search',
   workspace_children: 'Directory entries listing',
+  workspace_delete: 'File deletion',
   workspace_tool: 'Workspace operation',
   run_tests: 'Test run',
   publish: 'Publication',

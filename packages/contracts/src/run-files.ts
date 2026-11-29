@@ -18,15 +18,19 @@ export const RUN_FILE_VERSIONS_MAX = 50;
  * is set only when the stored artifact belongs to this run and holds exactly the recorded digest
  * (`available`); otherwise the version stays listed as `missing` (no artifact of this run), or
  * `mismatch` (its stored content differs from the digest) and cannot be opened.
+ * ADR-0164: a successful `workspace_delete` is a version too (`deleted`: no content, `sha256` and
+ * `bytes` null), with `previous`, the revision of the file it deleted.
  */
 export const RunFileVersion = z
   .object({
     seq: z.number().int().min(0),
     place: RunEventPlace,
-    tool: z.enum(['workspace_write', 'workspace_edit']),
+    tool: z.enum(['workspace_write', 'workspace_edit', 'workspace_delete']),
     recordedAt: Timestamp,
     sha256: z.string().nullable(),
-    status: z.enum(['available', 'missing', 'mismatch']),
+    status: z.enum(['available', 'missing', 'mismatch', 'deleted']),
+    /** ADR-0164 (a deletion only): the revision of the file it deleted. */
+    previous: z.string().nullable().optional(),
     artifactId: Uuid.nullable(),
     /** Bytes of the stored content (available), else what the event recorded, else null. */
     bytes: z.number().int().nonnegative().nullable(),
@@ -159,7 +163,8 @@ export const RunFileComparison = z
     upTo: z.number().int().min(0),
     pageSize: z.number().int().positive(),
     state: z.enum(['compared', 'first_write', 'unavailable']),
-    unavailable: z.enum(['missing', 'mismatch', 'not_text', 'too_large']).nullable(),
+    /** ADR-0164: `deleted` when either side is a deletion (no content to diff). */
+    unavailable: z.enum(['missing', 'mismatch', 'not_text', 'too_large', 'deleted']).nullable(),
     current: RunFileVersion,
     previous: RunFileVersion.nullable(),
     /** Position of `current` among the path's writes (1 = first), and how many there are. */

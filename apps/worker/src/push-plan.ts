@@ -48,7 +48,8 @@ interface Candidate {
     | 'consumer_migration'
     | 'plan_draft'
     | 'agent_run'
-    | 'tracker_conflict';
+    | 'tracker_conflict'
+    | 'review_question';
   recordId: string;
   companyId: string;
   /** The queue item's episode: the same item becoming actionable again is a new episode. */
@@ -62,6 +63,9 @@ interface Candidate {
 
 /** The event a newly stored tracker conflict announces (apps/api trackers.service). */
 export const TRACKER_CONFLICT_DETECTED = 'TrackerConflictDetected';
+/** The events a review question asked and answered record (apps/api review-questions.service). */
+export const REVIEW_QUESTION_ASKED = 'TaskReviewQuestionAsked';
+export const REVIEW_QUESTION_ANSWERED = 'TaskReviewQuestionAnswered';
 
 /** Events after which a work-queue item may have become actionable (ADR-0058). */
 export const PUSH_EVENT_TYPES = new Set([
@@ -99,6 +103,9 @@ export const PUSH_EVENT_TYPES = new Set([
   RUN_OUTCOME_UNKNOWN_PERSISTED,
   // A GitHub Issues sync conflict was recorded: tell owners and admins who may resolve it (ADR-0163).
   TRACKER_CONFLICT_DETECTED,
+  // A review question was asked of a teammate, or answered for its reviewer (ADR-0168).
+  REVIEW_QUESTION_ASKED,
+  REVIEW_QUESTION_ANSWERED,
 ]);
 const DEPLOYMENT_EVENTS = new Set([
   'DeploymentSucceeded',
@@ -853,9 +860,64 @@ async function trackerConflictCandidate(trx: Trx, ev: PlannedEvent): Promise<Can
   };
 }
 
+/**
+ * ADR-0168: the alert a review question asked or answered stands for: "Question for you" for the
+ * teammate asked while the question is open, or "Answer ready" for the reviewer who asked once it
+ * is answered; in both cases only while the task is still in the very review it was asked in, with
+ * the reviewer who asked. The question and the kind are the episode, so a replayed event plans
+ * nothing new. Planned for that one person's subscriptions; their membership, the review, the
+ * reviewer, the question's state and the opt-in are the sender's call at send, retry and click
+ * time. Neither the question nor the answer text is read here.
+ */
+async function reviewQuestionCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> {
+  const answered = ev.event_type === REVIEW_QUESTION_ANSWERED;
+  if (!answered && ev.event_type !== REVIEW_QUESTION_ASKED) return null;
+  const id = uuidOf(ev.payload, 'id');
+  if (!id) return null;
+  const q = await trx
+    .selectFrom('task_review_questions as q')
+    .innerJoin('tasks as t', (j) =>
+      j.onRef('t.tenant_id', '=', 'q.tenant_id').onRef('t.id', '=', 'q.task_id'),
+    )
+    .select([
+      'q.id',
+      'q.company_id',
+      'q.status',
+      'q.assignee_user_id',
+      'q.reviewer_user_id',
+      'q.review_transition_id',
+      't.state',
+      't.reviewer_user_id as task_reviewer',
+      sql<string | null>`task_review_transition(q.tenant_id, q.task_id)`.as('current'),
+    ])
+    .where('q.id', '=', id)
+    .executeTakeFirst();
+  if (
+    !q ||
+    q.status !== (answered ? 'answered' : 'open') ||
+    q.state !== 'in_review' ||
+    q.task_reviewer !== q.reviewer_user_id ||
+    q.current !== q.review_transition_id
+  )
+    return null;
+  const kind = answered ? 'review_answer' : 'review_question';
+  return {
+    kind,
+    recordType: 'review_question',
+    recordId: q.id,
+    companyId: q.company_id,
+    episode: `${kind}:${q.id}`,
+    userIds: [answered ? q.reviewer_user_id : q.assignee_user_id],
+  };
+}
+
 /** Every queue item the event points at, as it stands now. */
 async function candidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return [];
+  if (ev.event_type === REVIEW_QUESTION_ASKED || ev.event_type === REVIEW_QUESTION_ANSWERED) {
+    const c = await reviewQuestionCandidate(trx, ev);
+    return c ? [c] : [];
+  }
   if (ev.event_type === TRACKER_CONFLICT_DETECTED) {
     const c = await trackerConflictCandidate(trx, ev);
     return c ? [c] : [];

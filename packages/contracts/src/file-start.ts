@@ -36,12 +36,17 @@ export const FILE_START_REFUSALS = [
 ] as const;
 export type FileStartRefusal = (typeof FILE_START_REFUSALS)[number];
 
-/** One final changed path of the attempt: the last recorded write of it wins. */
+/**
+ * One final changed path of the attempt: the last recorded write of it wins. ADR-0164: when that
+ * last operation deleted the path, `deleted` is true, `sha256` is the revision it deleted and
+ * `bytes` is 0 (the fresh run starts with the path absent).
+ */
 export const FileStartFile = z
   .object({
     path: z.string(),
     sha256: Sha256,
     bytes: z.number().int().nonnegative(),
+    deleted: z.literal(true).optional(),
     /** Recorded writes of the path in the attempt (inherited files count as one). */
     writes: z.number().int().positive(),
     /** The attempt's event that recorded the final version (null: inherited unchanged). */
@@ -113,6 +118,8 @@ export const RunFileStart = z
               path: z.string(),
               sha256: Sha256,
               bytes: z.number().int().nonnegative(),
+              /** ADR-0164: inherited as a deletion (`sha256`: the revision deleted). */
+              deleted: z.literal(true).optional(),
               /** The source attempt's event that recorded this content. */
               sourceSeq: z.number().int().nonnegative(),
               /** Later recorded writes of the path in this run (0: inherited unchanged). */

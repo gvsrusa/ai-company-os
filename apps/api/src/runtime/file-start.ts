@@ -35,12 +35,15 @@ const POOL_JOB_HEADROOM = 64 * 1024;
 /** One inherited file as a start pins it. */
 export interface ManifestEntry {
   path: string;
+  /** ADR-0164: for a deletion, the revision it deleted. */
   sha256: string;
   bytes: number;
   /** The source write that recorded the content (an inherited file: its own source write). */
   sourceSeq: number;
-  /** The source run's artifact holding the content. */
-  sourceArtifactId: string;
+  /** The source run's artifact holding the content (null for a deletion). */
+  sourceArtifactId: string | null;
+  /** ADR-0164: the source's last operation on the path deleted it (no content). */
+  deleted?: true;
 }
 
 export interface ResolvedSource {
@@ -74,11 +77,13 @@ export function manifestDigest(
   runId: string,
   terminalSeq: number,
   baseSha: string,
-  files: readonly { path: string; sha256: string }[],
+  files: readonly { path: string; sha256: string; deleted?: true }[],
 ): string {
   const h = createHash('sha256');
   h.update(`aicos file-start v1\nsource ${runId}\nterminal ${terminalSeq}\nbase ${baseSha}\n`);
-  for (const f of files) h.update(`${f.path}\0${f.sha256}\n`);
+  // ADR-0164: a deletion is pinned as absent from the revision it deleted.
+  for (const f of files)
+    h.update(f.deleted ? `${f.path}\0absent ${f.sha256}\n` : `${f.path}\0${f.sha256}\n`);
   return `sha256:${h.digest('hex')}`;
 }
 
@@ -188,11 +193,13 @@ export async function resolveSource(
     sourceSeq: number;
     lastSeq: number | null;
     writes: number;
+    /** ADR-0164: the last operation deleted the path (`sha256`: the revision it deleted). */
+    deleted: boolean;
   }
   const byPath = new Map<string, Version>();
   const inherited = await trx
     .selectFrom('run_file_start_files')
-    .select(['path', 'sha256', 'artifact_id', 'source_seq'])
+    .select(['path', 'sha256', 'artifact_id', 'source_seq', 'deleted'])
     .where('tenant_id', '=', tenantId)
     .where('run_id', '=', runId)
     .orderBy('ordinal')
@@ -204,30 +211,37 @@ export async function resolveSource(
       sourceSeq: f.source_seq,
       lastSeq: null,
       writes: 1,
+      deleted: f.deleted,
     });
   const { rows: writes } = await sql<{
     seq: number;
+    tool: string;
     path: string | null;
     sha256: string | null;
+    previous: string | null;
     artifact_id: string | null;
   }>`
-    SELECT e.seq, e.payload->>'path' AS path, e.payload->>'sha256' AS sha256,
+    SELECT e.seq, e.payload->>'tool' AS tool, e.payload->>'path' AS path,
+           e.payload->>'sha256' AS sha256, e.payload->>'previous' AS previous,
            e.payload->>'artifactId' AS artifact_id
       FROM run_events e
      WHERE e.tenant_id = ${tenantId}::uuid AND e.run_id = ${runId}::uuid
-       AND e.type = 'TOOL_SUCCEEDED' AND e.payload->>'tool' IN ('workspace_write', 'workspace_edit')
+       AND e.type = 'TOOL_SUCCEEDED'
+       AND e.payload->>'tool' IN ('workspace_write', 'workspace_edit', 'workspace_delete')
        AND e.seq <= ${terminal.seq}
      ORDER BY e.seq`.execute(trx);
   let lastWrite = -1;
   for (const w of writes) {
     if (typeof w.path !== 'string' || !w.path) return done('artifact_missing');
     const prev = byPath.get(w.path);
+    const deleted = w.tool === 'workspace_delete';
     byPath.set(w.path, {
-      sha256: w.sha256,
-      artifactId: w.artifact_id,
+      sha256: deleted ? w.previous : w.sha256,
+      artifactId: deleted ? null : w.artifact_id,
       sourceSeq: w.seq,
       lastSeq: w.seq,
       writes: (prev?.writes ?? 0) + 1,
+      deleted,
     });
     lastWrite = w.seq;
   }
@@ -249,6 +263,27 @@ export async function resolveSource(
   const manifest: ManifestEntry[] = [];
   let mismatch = false;
   for (const [path, v] of byPath) {
+    // ADR-0164: a deletion carries no content; it is pinned with the revision it deleted.
+    if (v.deleted) {
+      if (!v.sha256 || !/^sha256:[0-9a-f]{64}$/.test(v.sha256)) return done('artifact_missing');
+      manifest.push({
+        path,
+        sha256: v.sha256,
+        bytes: 0,
+        sourceSeq: v.sourceSeq,
+        sourceArtifactId: null,
+        deleted: true,
+      });
+      out.files.push({
+        path,
+        sha256: v.sha256,
+        bytes: 0,
+        deleted: true,
+        writes: v.writes,
+        lastSeq: v.lastSeq,
+      });
+      continue;
+    }
     const a = v.artifactId ? stored.get(v.artifactId.toLowerCase()) : undefined;
     if (!a || !v.sha256 || !v.artifactId) return done('artifact_missing');
     if (a.sha256 !== v.sha256 || a.computed !== v.sha256) mismatch = true;
@@ -330,7 +365,7 @@ async function startedFrom(
   if (!s) return null;
   const files = await trx
     .selectFrom('run_file_start_files')
-    .select(['path', 'sha256', 'size_bytes', 'source_seq'])
+    .select(['path', 'sha256', 'size_bytes', 'source_seq', 'deleted'])
     .where('tenant_id', '=', tenantId)
     .where('run_id', '=', runId)
     .orderBy('ordinal')
@@ -339,7 +374,8 @@ async function startedFrom(
     SELECT e.payload->>'path' AS path, count(*)::int AS n
       FROM run_events e
      WHERE e.tenant_id = ${tenantId}::uuid AND e.run_id = ${runId}::uuid
-       AND e.type = 'TOOL_SUCCEEDED' AND e.payload->>'tool' IN ('workspace_write', 'workspace_edit')
+       AND e.type = 'TOOL_SUCCEEDED'
+       AND e.payload->>'tool' IN ('workspace_write', 'workspace_edit', 'workspace_delete')
      GROUP BY 1`.execute(trx);
   const edited = new Map(edits.map((e) => [e.path, e.n]));
   return {
@@ -353,6 +389,7 @@ async function startedFrom(
       path: f.path,
       sha256: f.sha256,
       bytes: f.size_bytes,
+      ...(f.deleted ? { deleted: true as const } : {}),
       sourceSeq: f.source_seq,
       editedAfter: edited.get(f.path) ?? 0,
     })),
@@ -364,13 +401,21 @@ async function startedFrom(
  * JSON), measured from the stored content.
  */
 async function poolJobBytes(trx: Trx, tenantId: string, src: ResolvedSource): Promise<number> {
-  const ids = src.manifest.map((f) => f.sourceArtifactId);
-  const paths = src.manifest.map((f) => f.path);
+  const files = src.manifest.filter((f) => f.sourceArtifactId !== null);
+  const ids = files.map((f) => f.sourceArtifactId);
+  const paths = files.map((f) => f.path);
+  // ADR-0164: a deletion is carried as `{"path":…,"content":null}`.
+  const deletions = src.manifest
+    .filter((f) => f.sourceArtifactId === null)
+    .reduce(
+      (n, f) => n + Buffer.byteLength(JSON.stringify({ path: f.path, content: null })) + 1,
+      0,
+    );
   const { rows } = await sql<{ n: string | null }>`
     SELECT sum(octet_length(json_build_object('path', m.path, 'content', convert_from(a.bytes, 'UTF8'))::text) + 1)::text AS n
       FROM unnest(${ids}::uuid[], ${paths}::text[]) AS m(id, path)
       JOIN artifacts a ON a.tenant_id = ${tenantId}::uuid AND a.id = m.id`.execute(trx);
-  return Number(rows[0]?.n ?? 0);
+  return Number(rows[0]?.n ?? 0) + deletions;
 }
 
 /** Why a start of this attempt's files for this task and employee would be refused, or null. */
@@ -453,6 +498,27 @@ export async function pinFileStart(
     })
     .execute();
   for (const [ordinal, f] of src.manifest.entries()) {
+    // ADR-0164: an inherited deletion has no content to copy; the insert trigger checks that
+    // the source recorded it.
+    if (f.deleted || f.sourceArtifactId === null) {
+      await trx
+        .insertInto('run_file_start_files')
+        .values({
+          tenant_id: scope.tenantId,
+          company_id: run.company_id,
+          run_id: run.id,
+          ordinal,
+          path: f.path,
+          sha256: f.sha256,
+          size_bytes: 0,
+          source_seq: f.sourceSeq,
+          source_artifact_id: null,
+          artifact_id: null,
+          deleted: true,
+        })
+        .execute();
+      continue;
+    }
     const { rows } = await sql<{ id: string }>`
       INSERT INTO artifacts (tenant_id, company_id, kind, content_type, sha256, size_bytes, bytes, run_id)
       SELECT a.tenant_id, a.company_id, 'file_content', a.content_type, a.sha256, a.size_bytes, a.bytes,

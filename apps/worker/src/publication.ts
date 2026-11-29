@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   ProviderError,
+  pullRequestProblem,
   type BranchCommit,
   type PullRequestInfo,
   type RepositoryService,
@@ -33,15 +34,18 @@ export function publicationBranch(runId: string, prepared: { branch?: unknown })
 /**
  * The workspace revision a test report is bound to: the base commit plus the content of every
  * changed path (sorted), as one digest. The same revision on the platform and on a pool.
+ * ADR-0164: a path the run deleted (`content: null`) is hashed as `absent`, never as the digest
+ * of any content (an empty file differs).
  */
 export function workspaceRevision(
   baseSha: string,
-  files: readonly { path: string; content: string }[],
+  files: readonly { path: string; content: string | null }[],
 ): string {
   const h = createHash('sha256');
   h.update(`base ${baseSha}\n`);
   for (const f of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
-    const c = createHash('sha256').update(f.content, 'utf8').digest('hex');
+    const c =
+      f.content === null ? 'absent' : createHash('sha256').update(f.content, 'utf8').digest('hex');
     h.update(`${f.path}\0${c}\n`);
   }
   return `sha256:${h.digest('hex')}`;
@@ -126,25 +130,14 @@ const RANK: PublicationConflictKind[] = [
   'pull_request_other_repository',
 ];
 
-function prProblem(
+/** ADR-0122 rule, shared with the read-only inspection (ADR-0167): see pullRequestProblem. */
+const prProblem = (
   p: PullRequestInfo,
   owner: string,
   name: string,
   commitSha: string,
   baseBranch: string,
-): PublicationConflictKind | null {
-  const full = `${owner}/${name}`.toLowerCase();
-  const url = `https://github.com/${owner}/${name}/pull/${p.number}`.toLowerCase();
-  if (
-    (p.headRepository !== undefined && p.headRepository.toLowerCase() !== full) ||
-    p.url.toLowerCase() !== url
-  )
-    return 'pull_request_other_repository';
-  if (p.state === 'closed') return 'pull_request_closed';
-  if (p.baseBranch !== baseBranch) return 'pull_request_retargeted';
-  if (p.headSha !== commitSha) return 'pull_request_head_moved';
-  return null;
-}
+): PublicationConflictKind | null => pullRequestProblem(p, owner, name, commitSha, baseBranch);
 
 /**
  * Publishes the run's changes on its branch and opens (or recovers) its pull request, verifying
@@ -160,7 +153,8 @@ export async function publishVerified(
     baseSha: string;
     base: string;
     commitMessage: string;
-    changes: { path: string; content: string }[];
+    /** ADR-0164: `content: null` deletes a path the base tree holds. */
+    changes: { path: string; content: string | null }[];
     title: string;
     body: string;
     /** ADR-0074: opened as a draft unless the pre-publication tests passed. */

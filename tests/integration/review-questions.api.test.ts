@@ -80,8 +80,22 @@ async function evidence(taskId: string) {
   );
   return r.rows[0]!.id;
 }
-const ask = (taskId: string, body: Record<string, unknown>, who = carol) =>
-  who.post(`/v1/tasks/${taskId}/review-questions`, body, h);
+/** ADR-0168: the ask form carries the review it was opened in (the task's current one here). */
+const ask = (taskId: string, body: Record<string, unknown>, who = carol) => ({
+  expect: async (status: number) => {
+    const rt = await db.su.query<{ id: string | null }>(
+      `SELECT task_review_transition(tenant_id, id) AS id FROM tasks WHERE id = $1`,
+      [taskId],
+    );
+    return who
+      .post(
+        `/v1/tasks/${taskId}/review-questions`,
+        { reviewTransitionId: rt.rows[0]?.id ?? '00000000-0000-4000-8000-000000000000', ...body },
+        h,
+      )
+      .expect(status);
+  },
+});
 const list = async (taskId: string, who = carol) =>
   ReviewQuestionList.parse(
     (await who.get(`/v1/tasks/${taskId}/review-questions`, h).expect(200)).body,

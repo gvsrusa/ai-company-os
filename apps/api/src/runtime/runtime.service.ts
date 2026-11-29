@@ -61,6 +61,7 @@ import {
   type OnlineVersion,
 } from './pool-worker-version.js';
 import { assertTestedBaseline } from './tested-baseline.js';
+import { codingRepositoryReason, needsWorkingCopy } from './coding-readiness.js';
 import {
   assertPinned,
   fileStartPayload,
@@ -1996,6 +1997,20 @@ export class RuntimeService {
         blocking: false,
         message: `${missing.join(', ')} ${missing.length === 1 ? 'needs' : 'need'} a repository or design brief this task does not have; the run will not have ${missing.length === 1 ? 'it' : 'them'}.`,
       });
+    // ADR-0165: tools that need a working copy need one the worker can prepare; the same check
+    // the worker makes when the run starts (which stays), read from the records only.
+    if (needsWorkingCopy(task.repository_id, tools)) {
+      const r = await codingRepositoryReason(trx, task.repository_id ?? '');
+      if (r) {
+        reasons.push(r);
+        errors.push(
+          new DomainError('repository_not_codable', r.message, {
+            reason: r.code,
+            repositoryId: task.repository_id,
+          }),
+        );
+      }
+    }
     return { reasons, errors, policy, routes, tools, pool };
   }
 

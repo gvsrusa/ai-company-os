@@ -212,12 +212,12 @@ describe('verified A beside unverified B', () => {
       nextAction: { kind: 'connect_github' },
     });
     expect(stepOf(s, 'application').evidence).toContain('changes acme/shop-b of shop web');
-    // Not ready: the task's own repository is unverified, whatever A looks like.
+    // Not ready: the task's own repository is unverified, whatever A looks like. ADR-0165: so
+    // its coding run cannot start either; the preview's remedy verifies that repository.
     expect(s.ready).toBe(false);
-    expect(stepOf(s, 'run_preview').nextAction?.target).toMatchObject({
-      type: 'task',
-      id: ids.taskB,
-      repositoryId: ids.repoB,
+    expect(stepOf(s, 'run_preview').nextAction).toMatchObject({
+      kind: 'verify_repository',
+      target: { type: 'repository', id: ids.repoB, applicationId: ids.shopApp },
     });
   });
 
@@ -320,9 +320,16 @@ describe('a local git task beside a GitHub task', () => {
       state: 'todo',
       nextAction: { kind: 'verify_repository', target: { id: gh } },
     });
-    // Unrequested: the usable local repository's task is the pair found.
+    // ADR-0165: verified for the catalog, but a coding run cannot prepare a local repository.
+    expect(stepOf(sl, 'run_preview')).toMatchObject({ state: 'todo' });
+    expect(stepOf(sl, 'run_preview').evidence).toContain(
+      'acme/mixed-local is a local git repository',
+    );
+    // Unrequested: neither can start; each has one repository blocker, so the first scanned is
+    // the pair shown (the GitHub task, created first).
     const scan = await setup(p.id);
-    expect(scan.repositoryBasis).toMatchObject({ source: 'pair', taskId: tl, repositoryId: local });
+    expect(scan.pairing).toMatchObject({ outcome: 'blocked' });
+    expect(scan.repositoryBasis).toMatchObject({ source: 'pair', taskId: tg, repositoryId: gh });
   });
 });
 
@@ -331,7 +338,8 @@ describe('a different pair on the next scan page', () => {
     const p = await project(ids.company!, 'paged');
     const conn = await connection(ids.company!, 'Paged GitHub', 'active');
     const a = await githubRepo(p.app, 'paged-a', conn);
-    const b = await githubRepo(p.app, 'paged-b');
+    // ADR-0165: a runnable coding task needs a verified repository on an active connection.
+    const b = await githubRepo(p.app, 'paged-b', conn);
     const gate = await task(p.id, 'Agree the API', a, false);
     for (let i = 1; i <= 6; i += 1) {
       const id = await task(p.id, `Waiting on A ${i}`, a);
@@ -355,7 +363,7 @@ describe('a different pair on the next scan page', () => {
       repositoryId: b,
     });
     expect(stepOf(two, 'repository_verified')).toMatchObject({
-      state: 'todo',
+      state: 'done',
       subject: { type: 'repository', id: b },
     });
   });
@@ -402,9 +410,11 @@ describe('the next task after a cancelled attempt', () => {
       state: 'todo',
       subject: { type: 'repository', id: b },
     });
+    // ADR-0165: the next task's repository is unverified, so its coding run cannot start yet;
+    // the action opens the project's tasks to choose from.
     expect(stepOf(s, 'inspect_result').nextAction).toMatchObject({
       kind: 'choose_task',
-      target: { type: 'task', id: next, agentId: ids.cody, repositoryId: b },
+      target: { type: 'project', id: p.id },
     });
   });
 });

@@ -51,6 +51,17 @@ export const PushKind = z.enum([
    * text names the company only and the click opens that conflict's side-by-side form.
    */
   'tracker_conflict',
+  /**
+   * ADR-0168: "Question for you": a review question asked of this teammate (ADR-0163); its own
+   * opt-in, off unless a person turns it on. Once per question; the text names the company only
+   * and the click opens that exact question on the task page.
+   */
+  'review_question',
+  /**
+   * ADR-0168: "Answer ready": the teammate answered the reviewer's question while that review is
+   * still open; its own opt-in. Once per question; the answer stays on the task page.
+   */
+  'review_answer',
 ]);
 
 const B64URL = /^[A-Za-z0-9_-]+={0,2}$/;
@@ -110,7 +121,7 @@ export const PushSubscriptionCreate = z
     kinds: z
       .array(PushKind)
       .min(1)
-      .max(13)
+      .max(15)
       .refine((k) => new Set(k).size === k.length, 'kinds must not repeat'),
     /** ADR-0141: optional name for this browser; omitted keeps an existing name. */
     label: PushDeviceLabel.nullable().optional(),

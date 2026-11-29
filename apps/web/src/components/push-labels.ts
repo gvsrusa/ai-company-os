@@ -19,7 +19,9 @@ export type Kind =
   | 'rework_requested'
   | 'capability_question'
   | 'run_outcome_unknown'
-  | 'tracker_conflict';
+  | 'tracker_conflict'
+  | 'review_question'
+  | 'review_answer';
 /** `optIn`: never chosen for you; a new subscription starts without it (ADR-0134). */
 export const KINDS: { value: Kind; label: string; optIn?: true }[] = [
   { value: 'approval', label: 'Approvals' },
@@ -46,6 +48,9 @@ export const KINDS: { value: Kind; label: string; optIn?: true }[] = [
     label: 'Issue sync conflicts to resolve (owners and admins)',
     optIn: true,
   },
+  // ADR-0168: off unless chosen; each opens the exact question, whose text stays on the page.
+  { value: 'review_question', label: 'Review questions for you', optIn: true },
+  { value: 'review_answer', label: 'Answers to your review questions', optIn: true },
 ];
 
 export const KIND_LABELS: Record<string, string> = Object.fromEntries(

@@ -45,6 +45,7 @@ import {
 } from '../operations/plan-ready.js';
 import { DeploymentVerificationService } from '../releases/verification.service.js';
 import { pushRequest } from './web-push.js';
+import { reviewAnswerAlert, reviewQuestionEpisode } from './review-question-push.js';
 
 type Item = z.infer<typeof WorkQueueItem>;
 type QueueKind = z.infer<typeof WorkQueueKind>;
@@ -133,9 +134,12 @@ const TEXT: Record<QueueKind, string> = {
   // ADR-0163: owners' and admins' own opt-in, once per stored conflict; the issue text and both
   // snapshots stay on the authenticated page, which opens that conflict's side-by-side form.
   tracker_conflict: 'A GitHub issue sync conflict waits for a decision in',
-  // ADR-0163: not pushed; listed so the text table stays complete.
-  review_question: 'A reviewer asks your opinion on evidence in',
+  // ADR-0168: "Question for you", its own opt-in, once per question; the question text stays on
+  // the authenticated page, which opens that exact question.
+  review_question: 'A reviewer has a question for you about review evidence in',
 };
+/** ADR-0168: "Answer ready" for the reviewer who asked; the answer stays on the task page. */
+const ANSWER_TEXT = 'A teammate answered your review question in';
 /** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
 const FAILED_CHECK_TEXT = 'A production release failed its post-release check in';
 /** ADR-0098: a failed run that fell to owners and admins; the reader did not start it. */
@@ -163,7 +167,9 @@ export function takeoverOf(episode: string): { suspensionId: string; taskEpisode
  * The work-queue kind a delivery stands for. A failed handoff (ADR-0056) is delivered under the
  * `failed_run` opt-in; its episode names the intent (`run_intent:<id>`, apps/worker push-plan).
  */
-export function queueKindOf(kind: PushKind, episode: string): QueueKind {
+export function queueKindOf(kind: PushKind, episode: string): QueueKind | null {
+  // ADR-0168: an answer for its reviewer is no work-queue item (`reviewAnswerAlert`).
+  if (kind === 'review_answer') return null;
   if (kind === 'failed_run' && episode.startsWith('run_intent:')) return 'failed_handoff';
   // ADR-0130: a stranded question is an owner's recovery item, under the question opt-in.
   if (kind === 'capability_question' && isStrandedEpisode(episode))
@@ -253,7 +259,12 @@ type Outcome =
  *    assignment (`question:<decision>:<assignment|requester>`, ADR-0125). A `run_outcome_unknown` one only
  *    while the run is still in the unknown period its episode names (`outcome_unknown:<period>`),
  *    to an owner whose queue still shows it (ADR-0134). A `tracker_conflict` one only while the
- *    stored conflict its episode names is open and the subscriber may resolve it (ADR-0163).
+ *    stored conflict its episode names is open and the subscriber may resolve it (ADR-0163). A
+ *    `review_question` one only while that question is still open, asked of the subscriber, in
+ *    the review the task is in now with the reviewer who asked (the queue's own item); a
+ *    `review_answer` one, which is no queue item, only while the subscriber asked it, it is
+ *    answered and the task is still in that review with them as its named reviewer
+ *    (`reviewAnswerAlert`, ADR-0168).
  * 3. The message is generic text plus the queue link's same-origin app path (page, tab and
  *    anchor, so the click lands on the action), encrypted to the browser; the
  *    request goes through the guarded HTTP client (public addresses only). A 404/410 from the
@@ -343,6 +354,13 @@ export class PushSender {
       return (
         item.tracker?.conflictId === d.record_id && d.episode === `tracker_conflict:${d.record_id}`
       );
+    // ADR-0168: one question is the episode. The one-record queue lookup already found it open,
+    // asked of the subscriber, in the review the task is in now with the reviewer who asked.
+    if (d.kind === 'review_question')
+      return (
+        item.record.id === d.record_id &&
+        d.episode === reviewQuestionEpisode('review_question', d.record_id)
+      );
     if (d.kind === 'verification_due') return this.currentEpisode(scope, d.record_id, d.episode);
     if (d.kind === 'staging_invalidated')
       return withTenantTx(this.db, scope, async (trx) => {
@@ -419,7 +437,9 @@ export class PushSender {
     const scope = { tenantId, userId: d.user_id };
     const role = await withUserTx(this.db, d.user_id, (trx) => membershipRole(trx, tenantId));
     if (!role || !isRole(role) || !can(role, 'tenant.read')) return null;
-    const item = await this.queue.item(scope, role, queueKindOf(d.kind, d.episode), d.record_id);
+    const kind = queueKindOf(d.kind, d.episode);
+    if (kind === null) return (await reviewAnswerAlert(this.db, scope, role, d))?.path ?? null;
+    const item = await this.queue.item(scope, role, kind, d.record_id);
     if (!item || !(await this.episodeCurrent(scope, d, item))) return null;
     if (takeoverOf(d.episode)) {
       if ((await this.takeoverHold(tenantId, d, item)) === TAKEOVER_ENDED) return null;
@@ -609,14 +629,44 @@ export class PushSender {
     if (!d.kinds.includes(d.kind)) outcome = { status: 'skipped', reason: 'kind turned off' };
     else if (Date.now() - d.created_at.getTime() > MAX_AGE_MS)
       outcome = { status: 'skipped', reason: 'expired before sending' };
-    else {
+    else if (d.kind === 'review_answer') {
+      // ADR-0168: "Answer ready" is no queue item: the reviewer, the review and the answer are
+      // rechecked as the subscriber on every attempt, then the opt-in right before the request.
       const role = await withUserTx(this.db, d.user_id, (trx) => membershipRole(trx, c.tenant_id));
-      const item =
+      const alert =
         role && isRole(role) && can(role, 'tenant.read')
+          ? await reviewAnswerAlert(this.db, { tenantId: c.tenant_id, userId: d.user_id }, role, d)
+          : null;
+      if (!role || !isRole(role)) outcome = { status: 'skipped', reason: 'not an active member' };
+      else if (!alert) outcome = { status: 'skipped', reason: 'not actionable by the subscriber' };
+      else {
+        const live = await this.liveKinds(c.tenant_id, d.subscription_id);
+        if (!live) return null;
+        if (!live.includes(d.kind)) outcome = { status: 'skipped', reason: 'kind turned off' };
+        else {
+          outcome = await this.send(
+            d,
+            JSON.stringify(
+              PushPayload.parse({
+                title: 'AI Company OS',
+                body: `${ANSWER_TEXT} ${company(alert.companyName)}.`,
+                url: alert.path,
+                tag: reviewQuestionEpisode('review_answer', d.record_id),
+              }),
+            ),
+          );
+          sent = outcome.status !== 'skipped';
+        }
+      }
+    } else {
+      const role = await withUserTx(this.db, d.user_id, (trx) => membershipRole(trx, c.tenant_id));
+      const kind = queueKindOf(d.kind, d.episode);
+      const item =
+        role && isRole(role) && can(role, 'tenant.read') && kind !== null
           ? await this.queue.item(
               { tenantId: c.tenant_id, userId: d.user_id },
               role,
-              queueKindOf(d.kind, d.episode),
+              kind,
               d.record_id,
             )
           : null;

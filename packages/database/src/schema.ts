@@ -872,6 +872,39 @@ export interface PoolJobStopReportsTable {
   received_at: ColumnType<Date, never, never>;
 }
 
+/** 0150 (ADR-0167): a dated, read-only observation of a run's branch and pull request (append-only). */
+export interface RunPublicationChecksTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  run_id: string;
+  authorization_kind: ColumnType<'publication', never, never>;
+  authorization_seq: number;
+  repository_id: string;
+  branch: string;
+  outcome:
+    | 'verified'
+    | 'branch_without_pull_request'
+    | 'branch_missing'
+    | 'branch_other_parent'
+    | 'branch_other_tree'
+    | 'pull_request_head_moved'
+    | 'pull_request_retargeted'
+    | 'pull_request_closed'
+    | 'pull_request_other_repository'
+    | 'provider_unavailable'
+    | 'incomplete_response';
+  expected: unknown;
+  observed: unknown;
+  comparison: unknown;
+  detail: string | null;
+  pull_request_number: number | null;
+  pull_request_url: string | null;
+  checked_by: string;
+  started_at: Date;
+  checked_at: ColumnType<Date, never, never>;
+}
+
 /**
  * One unit of private-pool work (RUN-012, ADR-0046): inserted by the run-bound worker, leased and
  * answered by the pool over HTTPS through definer functions only.
@@ -1788,6 +1821,7 @@ export interface DB {
   pool_jobs: PoolJobsTable;
   pool_job_attempts: PoolJobAttemptsTable;
   pool_job_stop_reports: PoolJobStopReportsTable;
+  run_publication_checks: RunPublicationChecksTable;
   worker_pool_versions: WorkerPoolVersionsTable;
   event_subscriptions: EventSubscriptionsTable;
   tenant_secrets: TenantSecretsTable;
@@ -2546,7 +2580,10 @@ export type PushKind =
   /** ADR-0134, migration 0121: a live run whose outcome stayed unknown, for owners. */
   | 'run_outcome_unknown'
   /** ADR-0163, migration 0146: a newly recorded tracker conflict, for owners and admins. */
-  | 'tracker_conflict';
+  | 'tracker_conflict'
+  /** ADR-0168, migration 0151: a review question for its teammate, and its answer for the reviewer. */
+  | 'review_question'
+  | 'review_answer';
 
 /** One push per (subscription, queue-item episode), planned by the relay (ADR-0058). */
 export interface PushDeliveriesTable {
@@ -2565,7 +2602,8 @@ export interface PushDeliveriesTable {
     | 'consumer_migration'
     | 'plan_draft'
     | 'agent_run'
-    | 'tracker_conflict';
+    | 'tracker_conflict'
+    | 'review_question';
   record_id: string;
   episode: string;
   event_id: string;
@@ -3131,6 +3169,9 @@ export interface RunFileStartFilesTable {
   sha256: string;
   size_bytes: number;
   source_seq: number;
-  source_artifact_id: string;
-  artifact_id: string;
+  /** 0147 (ADR-0164): null for an inherited deletion (no content). */
+  source_artifact_id: string | null;
+  artifact_id: string | null;
+  /** 0147 (ADR-0164): the source deleted the path (`sha256` is the revision it deleted). */
+  deleted: Generated<boolean>;
 }

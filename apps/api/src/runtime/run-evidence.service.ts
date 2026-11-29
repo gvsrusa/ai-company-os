@@ -244,13 +244,16 @@ export class RunEvidenceService {
         return { ...base, state: 'first_write', unavailable: null, identical: null, diff: null };
       const identical =
         current.sha256 !== null && previous.sha256 !== null && current.sha256 === previous.sha256;
-      const unavailableAs = (reason: 'missing' | 'mismatch' | 'not_text' | 'too_large') => ({
+      const unavailableAs = (
+        reason: 'missing' | 'mismatch' | 'not_text' | 'too_large' | 'deleted',
+      ) => ({
         ...base,
         state: 'unavailable' as const,
         unavailable: reason,
         identical,
         diff: null,
       });
+      // ADR-0164: a deletion has no content to diff (Files written shows what it deleted).
       for (const v of [previous, current])
         if (v.status !== 'available') return unavailableAs(v.status);
       const ids = [previous.artifactId, current.artifactId].filter((x): x is string => !!x);
@@ -303,6 +306,7 @@ export class RunEvidenceService {
       tool: string | null;
       path: string | null;
       sha256: string | null;
+      previous: string | null;
       ev_bytes: string | null;
       revision: string | null;
       base_sha: string | null;
@@ -323,6 +327,7 @@ export class RunEvidenceService {
         SELECT ev.seq, ev.position, ev.created_at, ev.type,
                ev.payload->>'tool' AS tool, ev.payload->>'path' AS path, ev.payload->>'purpose' AS purpose,
                ev.payload->>'sha256' AS sha256, ev.payload->>'bytes' AS ev_bytes,
+               ev.payload->>'previous' AS previous,
                ev.payload->>'revision' AS revision, ev.payload->>'baseSha' AS base_sha,
                ev.payload->'report'->>'outcome' AS outcome,
                ev.payload->>'number' AS pr_number, ev.payload->>'url' AS pr_url,
@@ -337,7 +342,7 @@ export class RunEvidenceService {
            AND a.tenant_id = ${scope.tenantId}::uuid
            AND a.run_id = ${runId}::uuid
          WHERE ev.seq <= ${upTo}
-           AND ((ev.type = 'TOOL_SUCCEEDED' AND ev.payload->>'tool' IN ('workspace_write', 'workspace_edit'))
+           AND ((ev.type = 'TOOL_SUCCEEDED' AND ev.payload->>'tool' IN ('workspace_write', 'workspace_edit', 'workspace_delete'))
              OR (ev.type = 'SANDBOX_EXECUTED' AND ev.payload->>'purpose' = 'pre-publish verification')
              OR ev.type IN ('PR_OPENED', 'WORKSPACE_PREPARED')
              OR ev.position % ${RUN_EVENT_PAGE_MAX} = 0)
@@ -345,7 +350,7 @@ export class RunEvidenceService {
     // ADR-0161: files the run started from (another attempt's) are part of every revision.
     const inherited = await trx
       .selectFrom('run_file_start_files')
-      .select(['path', 'sha256'])
+      .select(['path', 'sha256', 'deleted'])
       .where('tenant_id', '=', scope.tenantId)
       .where('run_id', '=', runId)
       .orderBy('ordinal')
@@ -374,6 +379,28 @@ export class RunEvidenceService {
         continue;
       }
       if (r.type === 'TOOL_SUCCEEDED') {
+        if (r.tool === 'workspace_delete') {
+          // ADR-0164: a deletion is a version with no content (the absent state).
+          if (typeof r.path !== 'string' || !r.path) continue;
+          const v: Version = {
+            seq: r.seq,
+            place: place(r),
+            tool: 'workspace_delete',
+            recordedAt: new Date(r.created_at).toISOString(),
+            sha256: null,
+            status: 'deleted',
+            previous: r.previous,
+            artifactId: null,
+            bytes: null,
+            tested: null,
+            published: null,
+          };
+          const list = byPath.get(r.path) ?? [];
+          list.push(v);
+          byPath.set(r.path, list);
+          state.set(r.path, v);
+          continue;
+        }
         if (r.tool !== 'workspace_write' && r.tool !== 'workspace_edit') continue;
         if (typeof r.path !== 'string' || !r.path) continue;
         const status: Version['status'] = !r.art_id
@@ -405,10 +432,15 @@ export class RunEvidenceService {
       // verified writes recorded before this event.
       if (!base || !r.revision || (!state.size && !inherited.length)) continue;
       const current = [...state.values()];
-      if (current.some((v) => v.status !== 'available' || !v.sha256)) continue;
+      if (current.some((v) => v.status !== 'deleted' && (v.status !== 'available' || !v.sha256)))
+        continue;
+      // ADR-0164: a deleted path (inherited or the run's own) is part of the revision as absent.
       const digests = new Map([
-        ...inherited.map((f): [string, string] => [f.path, f.sha256]),
-        ...[...state].map(([p, v]): [string, string] => [p, v.sha256 ?? '']),
+        ...inherited.map((f): [string, string | null] => [f.path, f.deleted ? null : f.sha256]),
+        ...[...state].map(([p, v]): [string, string | null] => [
+          p,
+          v.status === 'deleted' ? null : (v.sha256 ?? ''),
+        ]),
       ]);
       if (revisionOf(base, digests) !== r.revision) continue;
       for (const v of current)

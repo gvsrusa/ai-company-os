@@ -317,6 +317,35 @@ export const WORKSPACE_WRITE_GUARDED_SPEC: CatalogTool = {
  */
 export const COMPACT_RECOVERY = 'compact_recovery';
 
+/**
+ * ADR-0164: a revision-checked deletion of one existing working-copy file. It is not a grant of
+ * its own: a run granted `workspace_write` may use it, and it is offered only where the run's
+ * executor implements it and checks whole-file write preconditions (the platform worker, or a
+ * private pool with a worker at aicos-private-worker/1.1.0 or later online when the run starts;
+ * recorded in RUN_STARTED `offeredTools`). A deletion is recorded as an ordered operation with an
+ * explicit absent state, never as an empty file.
+ */
+export const WORKSPACE_DELETE_TOOL = 'workspace_delete';
+/** The grant that authorizes workspace_delete (ADR-0164). */
+export const WORKSPACE_DELETE_GRANT = 'workspace_write';
+export const WORKSPACE_DELETE_SPEC: CatalogTool = {
+  name: WORKSPACE_DELETE_TOOL,
+  risk: 'sandboxed',
+  description:
+    "Delete one existing file from the working copy (an obsolete module, fixture or configuration file). Give the file `path` and its `revision` (the `revision` of your workspace_read of it, or the `sha256` returned by your last workspace_write or workspace_edit of it). Only a regular file is deleted, never a directory or a link. Nothing is deleted when there is no such file or the file changed since that revision; the refusal gives the file's current revision, so read it again and decide. The result gives the deleted path and the revision it had. The deletion is part of the change that is tested and published; to put a file back, create it again with workspace_write.",
+  parameters: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'Relative file path of an existing file' },
+      revision: {
+        type: 'string',
+        description: 'The revision of the file you are deleting, sha256:<64 hex characters>',
+      },
+    },
+    required: ['path', 'revision'],
+  },
+};
+
 /** Tools that need the task's repository working copy. */
 export const WORKSPACE_TOOLS = ['workspace_list', 'workspace_read', 'workspace_write', 'run_tests'];
 /** Tools that need the task's design brief. */

@@ -27,7 +27,9 @@ export function actionHref(base: string, companyId: string, a: Action) {
     case 'edit_policy':
       return `${c}/agents#policy-h`;
     case 'prepare_task':
-      return `${base}/task/${a.target.id}`;
+      // ADR-0165: with an employee named, the task page opens its run preview on them, so the
+      // task and the employee stay chosen while the repository is changed there.
+      return a.target.agentId ? taskHref(base, a.target) : `${base}/task/${a.target.id}`;
     case 'retry_task':
       // ADR-0133: without the in-place form (an older answer), the task page's own Retry.
       return `${base}/task/${a.target.id}#decide-h`;

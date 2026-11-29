@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import type React from 'react';
 import type { z } from 'zod';
 import type { BlockerImpact, BlockerImpactItem } from '@aicos/contracts';
 import { Section, StatusBadge } from '@/components/bits';
@@ -20,7 +21,7 @@ const plural = (c: number, one: string, many = `${one}s`) => `${n(c)} ${c === 1 
 const quiet = 'text-foreground no-underline hover:underline focus-visible:underline';
 
 /** A count that opens to the records it counts (each a link), or a plain zero. */
-function Counted({
+export function Counted({
   count,
   one,
   many,
@@ -67,10 +68,13 @@ export function HoldingUp({
   tenantId,
   impact,
   people,
+  action,
 }: {
   tenantId: string;
   impact: z.infer<typeof BlockerImpact>;
   people: People;
+  /** ADR-0165: the "Find runnable blockers" link. */
+  action?: React.ReactNode;
 }) {
   const base = `/t/${tenantId}`;
   const tasks = (l: Ref[]) =>
@@ -84,7 +88,12 @@ export function HoldingUp({
       </Link>
     );
   return (
-    <Section id="holding-h" title="What’s holding work up" count={impact.items.length}>
+    <Section
+      id="holding-h"
+      title="What’s holding work up"
+      count={impact.items.length}
+      action={action}
+    >
       {impact.items.length === 0 ? (
         <p className="m-0 px-4 py-5 text-muted-foreground">
           Nothing is holding work up: no open task waits on another task or on a capability request.

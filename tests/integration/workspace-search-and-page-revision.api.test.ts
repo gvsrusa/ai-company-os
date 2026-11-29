@@ -652,7 +652,13 @@ describe.skipIf(!dockerUp)('workspace search and page revision (ADR-0151)', () =
     const ev = await eventsOf(r.id);
     expect(ev.find((e) => e.type === 'RUN_STARTED')!.payload).toMatchObject({
       // ADR-0156: the hosted worker also lists a directory's immediate entries.
-      offeredTools: ['workspace_edit', 'workspace_search', 'workspace_children'],
+      // ADR-0164: and deletes a file from the revision read.
+      offeredTools: [
+        'workspace_edit',
+        'workspace_search',
+        'workspace_children',
+        'workspace_delete',
+      ],
       // ADR-0159: and checks a whole-file write's precondition.
       offeredFeatures: ['read_revision', 'write_precondition'],
     });

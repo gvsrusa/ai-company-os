@@ -13,6 +13,7 @@ import {
   ReviewQuestionList,
   RunBrief,
   RunFileStart,
+  RunKnowledgeChanges,
   TaskDetail,
   TaskEvidence,
   TrackerConflictList,
@@ -44,6 +45,8 @@ import { AcceptanceReceiptSection } from '@/components/acceptance-receipt';
 import { briefChangeText } from '@/components/run-brief-text';
 import { ReviewRunBrief } from '@/components/review-run-brief';
 import { loadReviewRunBriefAction } from '@/app/run-brief-actions';
+import { ReviewRunKnowledge } from '@/components/review-run-knowledge';
+import { loadReviewRunKnowledgeAction } from '@/app/attempt-actions';
 import {
   removeDependencyAction,
   setReviewerAction,
@@ -249,6 +252,19 @@ export default async function TaskRecord({
       ? await api(RunBrief, `/v1/agent-runs/${encodeURIComponent(lastRun.id)}/brief`, t)
       : null;
   const reviewBrief = reviewBriefRes?.ok ? reviewBriefRes.data : null;
+  // ADR-0166: knowledge the latest run received that was corrected since (read-only).
+  const reviewKnowledgeRes =
+    d.task.state === 'in_review' && lastRun
+      ? await api(
+          RunKnowledgeChanges,
+          `/v1/agent-runs/${encodeURIComponent(lastRun.id)}/knowledge-changes`,
+          t,
+        )
+      : null;
+  const reviewKnowledge =
+    reviewKnowledgeRes?.ok && reviewKnowledgeRes.data.taskId === taskId
+      ? reviewKnowledgeRes.data
+      : null;
   // ADR-0113: each decision form shows the brief of the run selected in it, starting with the
   // default (latest) run's, read above with the page.
   const initialBrief =
@@ -262,15 +278,24 @@ export default async function TaskRecord({
       ? {
           name: 'reviewedRunId',
           node: (
-            <ReviewRunBrief
-              tenantId={tenantId}
-              field="reviewedRunId"
-              initialRunId={lastRun.id}
-              initial={initialBrief}
-              load={loadReviewRunBriefAction.bind(null, tenantId, taskId)}
-              currentCriteria={d.task.acceptanceCriteria}
-              currentLabel={currentLabel}
-            />
+            <>
+              <ReviewRunBrief
+                tenantId={tenantId}
+                field="reviewedRunId"
+                initialRunId={lastRun.id}
+                initial={initialBrief}
+                load={loadReviewRunBriefAction.bind(null, tenantId, taskId)}
+                currentCriteria={d.task.acceptanceCriteria}
+                currentLabel={currentLabel}
+              />
+              <ReviewRunKnowledge
+                tenantId={tenantId}
+                field="reviewedRunId"
+                initialRunId={lastRun.id}
+                initial={reviewKnowledge ? { kind: 'changes', changes: reviewKnowledge } : null}
+                load={loadReviewRunKnowledgeAction.bind(null, tenantId, taskId)}
+              />
+            </>
           ),
         }
       : undefined;
@@ -556,6 +581,8 @@ export default async function TaskRecord({
     ? d.runs.find((r) => r.id === reworkPending.reviewedRunId)?.agentId
     : undefined;
   const firstAgent = preferredAgent ?? reworkAgent;
+  // ADR-0166: a coding task with an ended attempt may start from an earlier attempt's files.
+  const attemptsChoosable = d.task.repositoryId !== null && d.runs.some((r) => r.endedAt !== null);
   const startRun = (
     <FormOverlay
       openOnHash="start-run"
@@ -573,6 +600,7 @@ export default async function TaskRecord({
         tenantId={tenantId}
         taskId={taskId}
         idempotencyKey={randomUUID()}
+        attempts={attemptsChoosable}
         expectedRepositoryId={
           checkedRepo && /^[0-9a-f-]{36}$/i.test(checkedRepo) ? checkedRepo : d.task.repositoryId
         }
@@ -604,6 +632,7 @@ export default async function TaskRecord({
         taskId={taskId}
         idempotencyKey={randomUUID()}
         expectedRepositoryId={d.task.repositoryId}
+        attempts={attemptsChoosable}
         startFrom={{
           runId: fileSource.runId,
           href: `/t/${tenantId}/run/${fileSource.runId}`,
@@ -899,6 +928,15 @@ export default async function TaskRecord({
                   See the brief it worked from
                 </Link>
                 .
+              </p>
+            )}
+            {lastRun && reviewKnowledge && reviewKnowledge.total > 0 && (
+              <p className="mt-1 mb-0 text-warning" role="note" data-knowledge-changed-notice>
+                Knowledge changed since this run: {reviewKnowledge.total}{' '}
+                {reviewKnowledge.total === 1 ? 'version' : 'versions'} it received{' '}
+                {reviewKnowledge.total === 1 ? 'was' : 'were'} corrected after it retrieved{' '}
+                {reviewKnowledge.total === 1 ? 'it' : 'them'}. Accept work and Request rework list
+                each version and correction.
               </p>
             )}
             {reviewBriefRes && !reviewBriefRes.ok && (

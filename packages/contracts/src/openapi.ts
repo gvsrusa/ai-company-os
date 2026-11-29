@@ -4,7 +4,11 @@ import { createDocument, type ZodOpenApiOperationObject } from 'zod-openapi';
 export type OpenApiDocument = ReturnType<typeof createDocument>;
 import { ListQuery, Problem, Uuid } from './common.js';
 import { RunnableWork, RunnableWorkQuery } from './runnable-work.js';
+import { RunnableBlockers, RunnableBlockersQuery } from './runnable-blockers.js';
 import { RunFileStart } from './file-start.js';
+import { FileStartAttempts, FileStartAttemptsQuery } from './file-start-attempts.js';
+import { RunKnowledgeChanges } from './knowledge-changes.js';
+import { RunPublicationCheck, RunPublicationChecks } from './publication-checks.js';
 import {
   RunLeaseAttempts,
   WorkerPoolJobStopped,
@@ -535,12 +539,18 @@ export const API_ROUTES = [
   ['get', '/v1/agent-runs/:runId/evidence'],
   // ADR-0162: the run's private-worker lease timeline.
   ['get', '/v1/agent-runs/:runId/lease-attempts'],
+  // ADR-0167: read-only check of what a terminal publication left on GitHub.
+  ['get', '/v1/agent-runs/:runId/publication-checks'],
+  ['post', '/v1/agent-runs/:runId/publication-checks'],
   ['get', '/v1/agent-runs/:runId/files'],
   // ADR-0157: one recorded write compared with the path's previous write.
   ['get', '/v1/agent-runs/:runId/files/compare'],
   // ADR-0161: whether a fresh run can start from this attempt's files, and what it inherited.
   ['get', '/v1/agent-runs/:runId/file-start'],
   ['get', '/v1/agent-runs/:runId/knowledge-received'],
+  // ADR-0166: the task's attempts as start sources; corrected knowledge a run received.
+  ['get', '/v1/tasks/:taskId/file-start-attempts'],
+  ['get', '/v1/agent-runs/:runId/knowledge-changes'],
   ['get', '/v1/agent-runs/:runId/review-feedback'],
   ['get', '/v1/agent-runs/:runId/brief'],
   ['post', '/v1/agent-runs/:runId/cancel'],
@@ -690,6 +700,7 @@ export const API_ROUTES = [
   ['post', '/v1/review-questions/:questionId/answer'],
   ['post', '/v1/review-questions/:questionId/withdrawal'],
   ['get', '/v1/companies/:companyId/blocker-impact'],
+  ['get', '/v1/companies/:companyId/runnable-blockers'],
   ['get', '/v1/projects/:projectId/timeline'],
   ['get', '/v1/companies/:companyId/changes'],
   ['post', '/v1/companies/:companyId/changes/reviews'],
@@ -1182,6 +1193,10 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/companies/{companyId}/blocker-impact': {
         get: tenantGet({ companyId: Uuid }, BlockerImpact),
       },
+      // ADR-0165: the runnable task that would clear the most blockers; starts nothing.
+      '/v1/companies/{companyId}/runnable-blockers': {
+        get: tenantGet({ companyId: Uuid }, RunnableBlockers, RunnableBlockersQuery),
+      },
       '/v1/projects/{projectId}/timeline': {
         get: tenantGet({ projectId: Uuid }, TimelinePage, ListQuery),
       },
@@ -1618,6 +1633,10 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/agent-runs/{runId}/lease-attempts': {
         get: tenantGet({ runId: Uuid }, RunLeaseAttempts),
       },
+      '/v1/agent-runs/{runId}/publication-checks': {
+        get: tenantGet({ runId: Uuid }, RunPublicationChecks),
+        post: tenantPost({ runId: Uuid }, null, RunPublicationCheck, '201'),
+      },
       '/v1/agent-runs/{runId}/files': {
         get: tenantGet({ runId: Uuid }, RunFilesWritten, RunFilesQuery),
       },
@@ -1629,6 +1648,12 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/agent-runs/{runId}/knowledge-received': {
         get: tenantGet({ runId: Uuid }, RunKnowledgeReceived, KnowledgeReceiptsQuery),
+      },
+      '/v1/agent-runs/{runId}/knowledge-changes': {
+        get: tenantGet({ runId: Uuid }, RunKnowledgeChanges),
+      },
+      '/v1/tasks/{taskId}/file-start-attempts': {
+        get: tenantGet({ taskId: Uuid }, FileStartAttempts, FileStartAttemptsQuery),
       },
       '/v1/agent-runs/{runId}/review-feedback': {
         get: tenantGet({ runId: Uuid }, RunReviewFeedback),

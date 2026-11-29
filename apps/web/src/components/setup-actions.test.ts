@@ -50,6 +50,22 @@ describe('Home setup link (ADR-0144)', () => {
     });
   });
 
+  it('ADR-0165: a local repository blocker opens the task with its employee kept', () => {
+    expect(
+      setupLink(
+        BASE,
+        CO,
+        PROJECT,
+        step(act('prepare_task', { type: 'task', id: TASK, agentId: AGENT }), {
+          key: 'run_preview',
+        }),
+      ),
+    ).toEqual({ kind: 'act', href: `${BASE}/task/${TASK}?agent=${AGENT}`, label: 'Do it' });
+    expect(
+      setupLink(BASE, CO, PROJECT, step(act('prepare_task', { type: 'task', id: TASK }))),
+    ).toEqual({ kind: 'act', href: `${BASE}/task/${TASK}`, label: 'Do it' });
+  });
+
   it('opens a ready task with the selected employee and repository', () => {
     const link = setupLink(
       BASE,

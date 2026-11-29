@@ -31,7 +31,9 @@ import { searchEvent, searchRequest, searchWorkspace } from './workspace-search.
 import { childrenEvent, childrenPage, childrenRequest } from './workspace-children.js';
 import { editFile, editRequest, fileRevision } from './workspace-edit.js';
 import { checkGuardedWrite, writeGuardRequest } from './workspace-write-guard.js';
+import { checkDelete, removeFile } from './workspace-delete.js';
 import {
+  beginDelete,
   beginWrite,
   cacheTarball,
   cachedTarball,
@@ -42,6 +44,9 @@ import {
   materialize,
   stateOf,
   workingCopyCurrent,
+  writtenFiles,
+  type DigestOp,
+  type FileOp,
 } from './working-copy.js';
 
 type Trx = Transaction<DB>;
@@ -352,20 +357,23 @@ const recordInvalid = (message: string) =>
 /**
  * The successful writes as recorded (path and content digest), in event order. ADR-0147: a
  * targeted edit is recorded like a write, with the edited file's whole content and digest.
+ * ADR-0164: a deletion is recorded as the path with no digest (`null`, the absent state).
  */
-async function recordedWriteDigests(
-  trx: Trx,
-  env: WorkEnvelope,
-): Promise<{ path: string; sha256: string }[]> {
-  const rows = await sql<{ path: string; sha256: string | null }>`
-    SELECT e.payload->>'path' AS path, e.payload->>'sha256' AS sha256
+async function recordedWriteDigests(trx: Trx, env: WorkEnvelope): Promise<DigestOp[]> {
+  const rows = await sql<{ tool: string; path: string; sha256: string | null }>`
+    SELECT e.payload->>'tool' AS tool, e.payload->>'path' AS path, e.payload->>'sha256' AS sha256
     FROM run_events e
-    WHERE e.run_id = ${env.runId} AND e.type = 'TOOL_SUCCEEDED' AND e.payload->>'tool' IN ('workspace_write', 'workspace_edit')
+    WHERE e.run_id = ${env.runId} AND e.type = 'TOOL_SUCCEEDED' AND e.payload->>'tool' IN ('workspace_write', 'workspace_edit', 'workspace_delete')
     ORDER BY e.seq`.execute(trx);
   // ADR-0161: a run started from another attempt's files applies them first, in pinned order.
   return [
     ...(await inheritedDigests(trx, env.runId)),
     ...rows.rows.map((r) => {
+      if (r.tool === 'workspace_delete') {
+        if (typeof r.path !== 'string' || !r.path)
+          throw recordInvalid('a recorded deletion has no path');
+        return { path: r.path, sha256: null };
+      }
       if (typeof r.path !== 'string' || typeof r.sha256 !== 'string')
         throw recordInvalid('a recorded write has no path or content digest');
       return { path: r.path, sha256: r.sha256 };
@@ -435,27 +443,32 @@ export async function ensureWorkspace(
  * for the run and hold exactly the recorded digest; a missing or corrupt one stops everything
  * that depends on the working copy (no test, branch, pull request or report).
  */
-export async function recordedWrites(
-  trx: Trx,
-  env: WorkEnvelope,
-): Promise<{ path: string; content: string }[]> {
+export async function recordedWrites(trx: Trx, env: WorkEnvelope): Promise<FileOp[]> {
   const rows = await sql<{
     seq: number;
+    tool: string;
     path: string | null;
     sha256: string | null;
     bytes: Buffer | null;
     stored: string | null;
   }>`
-    SELECT e.seq, e.payload->>'path' AS path, e.payload->>'sha256' AS sha256,
-           a.bytes, a.sha256 AS stored
+    SELECT e.seq, e.payload->>'tool' AS tool, e.payload->>'path' AS path,
+           e.payload->>'sha256' AS sha256, a.bytes, a.sha256 AS stored
     FROM run_events e
-    LEFT JOIN artifacts a ON a.id = (e.payload->>'artifactId')::uuid AND a.run_id = e.run_id
-    WHERE e.run_id = ${env.runId} AND e.type = 'TOOL_SUCCEEDED' AND e.payload->>'tool' IN ('workspace_write', 'workspace_edit')
+    LEFT JOIN artifacts a ON e.payload->>'tool' <> 'workspace_delete'
+                          AND a.id = (e.payload->>'artifactId')::uuid AND a.run_id = e.run_id
+    WHERE e.run_id = ${env.runId} AND e.type = 'TOOL_SUCCEEDED' AND e.payload->>'tool' IN ('workspace_write', 'workspace_edit', 'workspace_delete')
     ORDER BY e.seq`.execute(trx);
   // ADR-0161: inherited files (verified the same way) come first, in pinned order.
   return [
     ...(await inheritedWrites(trx, env.runId)),
-    ...rows.rows.map((r) => {
+    ...rows.rows.map((r): FileOp => {
+      // ADR-0164: a deletion is the path with no content (the absent state).
+      if (r.tool === 'workspace_delete') {
+        if (typeof r.path !== 'string' || !r.path)
+          throw recordInvalid(`the deletion recorded at #${r.seq} has no path`);
+        return { path: r.path, content: null };
+      }
       if (typeof r.path !== 'string' || typeof r.sha256 !== 'string')
         throw recordInvalid(`the write recorded at #${r.seq} has no path or content digest`);
       if (!r.bytes)
@@ -484,8 +497,9 @@ export async function workspaceTool(
    * ADR-0147: the run offers workspace_edit; reads of a whole file then give its revision.
    * ADR-0151 (`pageRevision`): a bounded read may ask for the file's revision too.
    * ADR-0159 (`writeGuard`): a whole-file write must name its precondition.
+   * ADR-0164 (`delete`): the run offers workspace_delete.
    */
-  opts: { revision?: boolean; pageRevision?: boolean; writeGuard?: boolean } = {},
+  opts: { revision?: boolean; pageRevision?: boolean; writeGuard?: boolean; delete?: boolean } = {},
 ): Promise<{ data: unknown; event: Record<string, unknown> }> {
   const prepared = await trx
     .selectFrom('run_events')
@@ -612,6 +626,20 @@ export async function workspaceTool(
                 }
               : {}),
           },
+        };
+      }
+      case 'workspace_delete': {
+        // ADR-0164: checked against the committed working copy (ensured above) before the
+        // deletion is marked pending; a refusal changes nothing. Recorded as an ordered
+        // operation with the absent state (no artifact), so a rebuild, the clean-copy test and
+        // the publication remove exactly this path.
+        if (!opts.delete) throw new ToolInputError('workspace_delete is not offered on this run');
+        const d = await checkDelete(dir, args.path, args);
+        await beginDelete(dir, d.path);
+        await removeFile(dir, d.path);
+        return {
+          data: { deleted: d.path, revision: d.previous },
+          event: { path: d.path, deleted: true, previous: d.previous },
         };
       }
       case 'run_tests': {
@@ -807,6 +835,8 @@ export async function publishChanges(
     await baseTarball(trx, env, target, prepared.payload as unknown as Prepared),
     files,
   );
+  // ADR-0164: the tree changes are the writes plus the deletions of paths the base holds.
+  const { changes, deleted } = clean;
   let tests: Awaited<ReturnType<typeof runTests>>;
   try {
     tests = await runTests(trx, env, run.company_id, clean.dir);
@@ -824,6 +854,7 @@ export async function publishChanges(
     report: tests.report,
     revision,
     verifiedIn: 'clean_copy',
+    ...(deleted.length ? { deleted } : {}),
     ...(repair ? { repair: 'offered' } : first ? { repair: 'after_repair' } : {}),
   });
   if (repair) {
@@ -840,18 +871,19 @@ export async function publishChanges(
   const text = pullRequestText({
     runId: env.runId,
     taskTitle,
-    paths: files.map((f) => f.path),
+    paths: writtenFiles(files).map((f) => f.path),
     report: tests.report,
     continuation: continuation
       ? { number: continuation.number, headSha: continuation.headSha }
       : null,
+    deleted,
   });
   const published = await publishVerified(gh, target.owner, target.name, {
     branch,
     baseSha,
     base: defaultBranch,
     commitMessage: text.commitMessage,
-    changes: files,
+    changes,
     title: text.title,
     body: redact(text.body, [token]),
     draft: !tests.passed,
@@ -905,6 +937,7 @@ export async function publishChanges(
           baseSha: continuation?.baseSha ?? baseSha,
           branch,
           files: files.map((f) => f.path),
+          ...(deleted.length ? { deleted } : {}),
           draft: !tests.passed,
           revision,
           ...(recovered ? { recovered: true } : {}),
@@ -928,6 +961,7 @@ export async function publishChanges(
           ...tests.report,
           revision,
           treeSha: commit.treeSha,
+          ...(deleted.length ? { deleted } : {}),
           ...(repaired ? { testRepair: repaired } : {}),
         }),
         verifier_id: run.agent_id,
@@ -944,6 +978,7 @@ export async function publishChanges(
     testOutcome: tests.report.outcome,
     draft: !tests.passed,
     revision,
+    ...(deleted.length ? { deleted } : {}),
     ...(recovered ? { recovered: true } : {}),
     ...(repaired ? { testRepair: repaired } : {}),
     ...(continuation ? { continuesNumber: continuation.number } : {}),

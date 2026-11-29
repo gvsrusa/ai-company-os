@@ -125,6 +125,9 @@ import * as m0143 from './0143_knowledge_receipts.js';
 import * as m0144 from './0144_run_file_starts.js';
 import * as m0145 from './0145_pool_job_attempts_and_stop_reports.js';
 import * as m0146 from './0146_review_questions_and_tracker_conflict_push.js';
+import * as m0147 from './0147_workspace_delete.js';
+import * as m0150 from './0150_run_publication_checks.js';
+import * as m0151 from './0151_review_question_push.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -254,4 +257,7 @@ export const migrations: Record<string, Migration> = {
   '0144_run_file_starts': m0144,
   '0145_pool_job_attempts_and_stop_reports': m0145,
   '0146_review_questions_and_tracker_conflict_push': m0146,
+  '0147_workspace_delete': m0147,
+  '0150_run_publication_checks': m0150,
+  '0151_review_question_push': m0151,
 };

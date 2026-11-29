@@ -5,15 +5,20 @@ import { ReviewQuestion } from '@aicos/contracts';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
 
-/** ADR-0163: the reviewer asks a teammate about one cited record (`run:<id>` or `evidence:<id>`). */
+/**
+ * ADR-0163: the reviewer asks a teammate about one cited record (`run:<id>` or `evidence:<id>`).
+ * ADR-0168: bound to the review the form was rendered in; a later review refuses it.
+ */
 export async function askReviewQuestionAction(
   tenantId: string,
   taskId: string,
+  reviewTransitionId: string,
   _p: FormState,
   fd: FormData,
 ): Promise<FormState> {
   const [type, id] = text(fd, 'cited').split(':');
   const body = {
+    reviewTransitionId,
     assigneeUserId: text(fd, 'assigneeUserId'),
     question: text(fd, 'question'),
     ...(type === 'run' ? { runId: id } : { evidenceId: id }),

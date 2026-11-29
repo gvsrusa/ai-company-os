@@ -161,8 +161,10 @@ export function ReviewQuestions({
       label: `${e.evidenceType.replace(/_/g, ' ')} evidence ${e.id.slice(0, 8)} (${e.origin}), ${when(e.observedAt)}`,
     })),
   ];
+  const reviewTransitionId = list.reviewTransitionId;
   const ask =
     list.mayAsk &&
+    reviewTransitionId !== null &&
     (teammates.length === 0 || records.length === 0 ? (
       <p className="m-0 text-muted-foreground">
         {teammates.length === 0
@@ -178,7 +180,7 @@ export function ReviewQuestions({
       >
         <ActionForm
           id="ask-review-question"
-          action={askReviewQuestionAction.bind(null, tenantId, taskId)}
+          action={askReviewQuestionAction.bind(null, tenantId, taskId, reviewTransitionId)}
           submit="Send question"
           pending="Sending…"
           fields={[

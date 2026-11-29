@@ -10,7 +10,7 @@ import {
 } from '@aicos/contracts';
 import { when } from '@/components/chrome';
 import { Mono, Section } from '@/components/bits';
-import { bytesText, TOOL_TEXT, UNAVAILABLE, VersionStatus } from '@/components/run-files';
+import { sizeText, TOOL_TEXT, UNAVAILABLE, VersionStatus } from '@/components/run-files';
 import {
   Table,
   TableBody,
@@ -29,6 +29,7 @@ const REASON: Record<NonNullable<Comparison['unavailable']>, string> = {
   mismatch: 'The stored content of one of these writes does not match its recorded digest.',
   not_text: 'One of these versions is not UTF-8 text, so no line comparison is shown.',
   too_large: `One of these versions is larger than ${(RUN_FILE_DIFF_SIDE_BYTES_MAX / 1024).toLocaleString('en')} KiB, so no line comparison is shown.`,
+  deleted: 'One of these versions deleted the file, so there is no content to compare.',
 };
 
 const MARK = { add: '+', remove: '−', context: ' ' } as const;
@@ -99,8 +100,7 @@ export function FileComparisonView({
                     </span>
                   )}
                   <span className="block text-[13px] text-muted-foreground sm:hidden">
-                    <span className="tabular-nums">{when(v.recordedAt)}</span> ·{' '}
-                    {bytesText(v.bytes)}
+                    <span className="tabular-nums">{when(v.recordedAt)}</span> · {sizeText(v)}
                   </span>
                   <span className="mt-1 block sm:hidden">
                     <VersionStatus v={v} eventLink={eventLink} />
@@ -110,7 +110,7 @@ export function FileComparisonView({
                   {when(v.recordedAt)}
                 </TableCell>
                 <TableCell className="align-top tabular-nums max-sm:hidden">
-                  {bytesText(v.bytes)}
+                  {sizeText(v)}
                   {v.sha256 && (
                     <span className="block text-[13px] text-muted-foreground">
                       <Mono>{v.sha256.replace(/^sha256:/, '').slice(0, 12)}</Mono>

@@ -121,7 +121,10 @@ describe('compact private rebuild (ADR-0159)', () => {
     expect(fullState).not.toBe(
       stateOf(
         HEAD,
-        files.map((f) => ({ path: f.path, sha256: contentSha(f.content) })),
+        files.map((f) => ({
+          path: f.path,
+          sha256: f.content === null ? null : contentSha(f.content),
+        })),
       ),
     );
   });

@@ -125,7 +125,17 @@ export const ERROR_CODES = {
   /** ADR-0161: a run cannot start from that attempt's files (`reason`): not an eligible
    * unpublished terminal attempt of the task, or not a start that can inherit them. */
   file_start_unavailable: 409,
+  /** ADR-0165: the run's tools need a working copy, and the task's repository cannot give one
+   * (local git, unverified, no active GitHub connection or no credential); `reason` says which. */
+  repository_not_codable: 409,
+  /** ADR-0167: the run's publication cannot be checked on GitHub (not ended, never authorized, a
+   * pull request recorded, nothing to compare, unverified files, no connection, too many checks). */
+  publication_check_unavailable: 409,
   conflict: 409,
+  /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
+   * or a later review began, even with the same reviewer); nothing was recorded. Listed before
+   * precondition_failed so that a generic 412 still maps to precondition_failed. */
+  review_changed: 412,
   precondition_failed: 412,
   payload_too_large: 413,
   idempotency_key_reuse: 422,

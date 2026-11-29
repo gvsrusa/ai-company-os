@@ -17,6 +17,8 @@ export const REFUSABLE_TOOLS = [
   'workspace_search',
   // ADR-0156: nor does a refused listing of a directory's immediate entries.
   'workspace_children',
+  // ADR-0164: nor does a refused deletion.
+  'workspace_delete',
 ];
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');

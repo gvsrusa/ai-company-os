@@ -34,6 +34,9 @@ import {
   WORKSPACE_CHILDREN_GRANT,
   WORKSPACE_CHILDREN_SPEC,
   WORKSPACE_CHILDREN_TOOL,
+  WORKSPACE_DELETE_GRANT,
+  WORKSPACE_DELETE_SPEC,
+  WORKSPACE_DELETE_TOOL,
   WORKSPACE_EDIT_GRANT,
   WORKSPACE_EDIT_SPEC,
   WORKSPACE_EDIT_TOOL,
@@ -107,6 +110,7 @@ import {
   POOL_READ_WINDOW_FIELD,
   POOL_WORKSPACE_RECOVERY_FIELD,
   POOL_WRITE_GUARD_FIELD,
+  POOL_WORKSPACE_DELETE_TOOL,
   POOL_WORKSPACE_STATE_FIELD,
   PoolModelOutcome,
   PoolPrepared,
@@ -123,7 +127,8 @@ import {
   type PoolRepo,
 } from './pool-contract.js';
 import { poolReadyDespiteTests } from './pool-discrepancy.js';
-import { contentSha, finalFiles, listingDir, pageProblem } from './working-copy.js';
+import { finalFiles, listingDir, opSha, pageProblem, writtenFiles } from './working-copy.js';
+import { deleteHolds, deleteRequest } from './workspace-delete.js';
 import { guardHolds, writeGuardRequest, type WriteGuard } from './workspace-write-guard.js';
 import {
   decodeReadCursor,
@@ -150,6 +155,7 @@ import {
 import {
   poolCompactRecovery,
   poolPublication,
+  privateDeleteRefusal,
   privateEditBound,
   privateWriteRefusal,
 } from './publication-limit.js';
@@ -488,6 +494,8 @@ const WORKSPACE_OPS = [
   WORKSPACE_EDIT_TOOL,
   WORKSPACE_SEARCH_TOOL,
   WORKSPACE_CHILDREN_TOOL,
+  // ADR-0164: and a revision-checked deletion.
+  WORKSPACE_DELETE_TOOL,
 ];
 /**
  * ADR-0147: the grant a tool call is authorized by (the edit: the write grant).
@@ -500,7 +508,9 @@ const grantOf = (name: string) =>
       ? WORKSPACE_SEARCH_GRANT
       : name === WORKSPACE_CHILDREN_TOOL
         ? WORKSPACE_CHILDREN_GRANT
-        : name;
+        : name === WORKSPACE_DELETE_TOOL
+          ? WORKSPACE_DELETE_GRANT
+          : name;
 /** ADR-0151: RUN_STARTED `offeredFeatures`: a bounded read may ask for the file's revision. */
 const PAGE_REVISION = 'read_revision';
 
@@ -520,7 +530,8 @@ async function poolOffers(
       | 'read_revision'
       | 'workspace_children'
       | 'write_precondition'
-      | 'compact_recovery',
+      | 'compact_recovery'
+      | 'workspace_delete',
   ) => boolean
 > {
   const online = await trx
@@ -911,10 +922,19 @@ export function createActivities(deps: Deps) {
           coding &&
           run.effective_tools.includes(WORKSPACE_CHILDREN_GRANT) &&
           has('workspace_children');
+        // ADR-0164: a revision-checked deletion (the write grant), only where the executor
+        // implements it and checks whole-file write preconditions (so a deleted path comes back
+        // only through a deliberate create).
+        const deletion =
+          coding &&
+          run.effective_tools.includes(WORKSPACE_DELETE_GRANT) &&
+          has('write_precondition') &&
+          has('workspace_delete');
         const offeredTools = [
           ...(edit ? [WORKSPACE_EDIT_TOOL] : []),
           ...(search ? [WORKSPACE_SEARCH_TOOL] : []),
           ...(children ? [WORKSPACE_CHILDREN_TOOL] : []),
+          ...(deletion ? [WORKSPACE_DELETE_TOOL] : []),
         ];
         // ADR-0159: a whole-file write names its precondition (the write grant) where the
         // executor checks it, and a private copy may be rebuilt from the latest content of each
@@ -943,6 +963,8 @@ export function createActivities(deps: Deps) {
         const searchable = offers.tools.includes(WORKSPACE_SEARCH_TOOL);
         // Runs started before ADR-0156 recorded no such offer and keep the tools they had.
         const browsable = offers.tools.includes(WORKSPACE_CHILDREN_TOOL);
+        // ADR-0164: likewise runs started before the deletion was offered.
+        const deletable = offers.tools.includes(WORKSPACE_DELETE_TOOL);
         const readSpec = offers.features.includes(PAGE_REVISION)
           ? WORKSPACE_READ_REVISION_SPEC
           : null;
@@ -969,9 +991,14 @@ export function createActivities(deps: Deps) {
                   : []),
               ];
             const own = t === 'workspace_write' && writeSpec ? writeSpec : spec;
+            const del = deletable && t === WORKSPACE_DELETE_GRANT;
             return offered && t === WORKSPACE_EDIT_GRANT
-              ? [modelTool(own), modelTool(WORKSPACE_EDIT_SPEC)]
-              : [modelTool(own)];
+              ? [
+                  modelTool(own),
+                  modelTool(WORKSPACE_EDIT_SPEC),
+                  ...(del ? [modelTool(WORKSPACE_DELETE_SPEC)] : []),
+                ]
+              : [modelTool(own), ...(del ? [modelTool(WORKSPACE_DELETE_SPEC)] : [])];
           }),
           messages: [
             {
@@ -980,16 +1007,24 @@ export function createActivities(deps: Deps) {
                 persona,
                 run.effective_tools.flatMap((t) =>
                   offered && t === WORKSPACE_EDIT_GRANT
-                    ? [toolModelName(t), WORKSPACE_EDIT_TOOL]
-                    : t === WORKSPACE_SEARCH_GRANT
-                      ? [
-                          toolModelName(t),
-                          ...(searchable ? [WORKSPACE_SEARCH_TOOL] : []),
-                          ...(browsable && t === WORKSPACE_CHILDREN_GRANT
-                            ? [WORKSPACE_CHILDREN_TOOL]
-                            : []),
-                        ]
-                      : [toolModelName(t)],
+                    ? [
+                        toolModelName(t),
+                        WORKSPACE_EDIT_TOOL,
+                        ...(deletable && t === WORKSPACE_DELETE_GRANT
+                          ? [WORKSPACE_DELETE_TOOL]
+                          : []),
+                      ]
+                    : deletable && t === WORKSPACE_DELETE_GRANT
+                      ? [toolModelName(t), WORKSPACE_DELETE_TOOL]
+                      : t === WORKSPACE_SEARCH_GRANT
+                        ? [
+                            toolModelName(t),
+                            ...(searchable ? [WORKSPACE_SEARCH_TOOL] : []),
+                            ...(browsable && t === WORKSPACE_CHILDREN_GRANT
+                              ? [WORKSPACE_CHILDREN_TOOL]
+                              : []),
+                          ]
+                        : [toolModelName(t)],
                 ),
               ),
             },
@@ -1343,6 +1378,18 @@ export function createActivities(deps: Deps) {
               ? `tool "${WORKSPACE_CHILDREN_TOOL}" is not offered on this run: no worker of its private pool that implements it (${poolJobRelease(['workspace_children'])} or later) was online when the run started; use workspace_list on a subdirectory`
               : `tool "${WORKSPACE_CHILDREN_TOOL}" is not offered on this run; use workspace_list on a subdirectory`,
           };
+        // ADR-0164: workspace_delete is authorized by the write grant, and only where offered.
+        if (
+          decision.allowed &&
+          name === WORKSPACE_DELETE_TOOL &&
+          !(await runOffers(trx, env)).tools.includes(WORKSPACE_DELETE_TOOL)
+        )
+          decision = {
+            allowed: false as const,
+            reason: run.worker_pool_id
+              ? `tool "${WORKSPACE_DELETE_TOOL}" is not offered on this run: no worker of its private pool that implements it (${poolJobRelease(['workspace_delete'])} or later) was online when the run started`
+              : `tool "${WORKSPACE_DELETE_TOOL}" is not offered on this run`,
+          };
         if (!decision.allowed) {
           await emit(trx, env, run.company_id, input.seq + 1, 'TOOL_REJECTED', {
             tool: name,
@@ -1398,7 +1445,19 @@ export function createActivities(deps: Deps) {
                 const known = finalFiles(await recordedWrites(trx, env)).find(
                   (f) => f.path === rel,
                 );
-                if (known) guardHolds(rel, writeGuard, contentSha(known.content));
+                // ADR-0164: a path the run deleted is known to be absent.
+                if (known) guardHolds(rel, writeGuard, opSha(known.content));
+              }
+              // ADR-0164: a deletion is checked here against what the run's records know of the
+              // file (a path it wrote or deleted), refusing without a job; the pool checks it
+              // against its committed copy before anything is pending.
+              if (name === WORKSPACE_DELETE_TOOL) {
+                const { revision } = deleteRequest(args);
+                const rel = readPath(args.path);
+                const known = finalFiles(await recordedWrites(trx, env)).find(
+                  (f) => f.path === rel,
+                );
+                if (known) deleteHolds(rel, revision, opSha(known.content));
               }
               if (name === 'workspace_read' && isBoundedRead(args)) {
                 const req = readRequest(args);
@@ -1473,6 +1532,19 @@ export function createActivities(deps: Deps) {
               );
               if (refusal) throw new ToolInputError(refusal);
             }
+            if (name === WORKSPACE_DELETE_TOOL) {
+              const refusal = await privateDeleteRefusal(
+                trx,
+                env,
+                {
+                  repo,
+                  compact: (await runOffers(trx, env)).features.includes(COMPACT_RECOVERY),
+                },
+                args,
+                Math.min(deps.poolWriteLimitBytes ?? POOL_JOB_MAX_BYTES, POOL_JOB_MAX_BYTES),
+              );
+              if (refusal) throw new ToolInputError(refusal);
+            }
             return {
               allowed: true,
               content: '',
@@ -1518,6 +1590,7 @@ export function createActivities(deps: Deps) {
                 revision: o.tools.includes(WORKSPACE_EDIT_TOOL),
                 pageRevision: o.features.includes(PAGE_REVISION),
                 writeGuard: o.features.includes(WRITE_PRECONDITION),
+                delete: o.tools.includes(WORKSPACE_DELETE_TOOL),
               })),
             ));
           } else if (PULL_REQUEST_TOOLS.includes(name)) {
@@ -1733,6 +1806,21 @@ export function createActivities(deps: Deps) {
               return {
                 status: 'error',
                 message: `the private worker is older than ${poolJobRelease(['workspace_edit'])} and cannot make a targeted edit; nothing was changed. Write the whole file with workspace_write, or ask the company to upgrade the private worker`,
+              };
+            // ADR-0164: a pool worker released before the deletion refuses the call before
+            // touching anything (the lease claim never gives it to a known-older one); the agent
+            // is told (a tool error), the run goes on.
+            if (
+              job.status === 'failed' &&
+              input.kind === 'workspace_tool' &&
+              reported === 'PoolInputInvalid' &&
+              (input.input as { name?: unknown }).name === POOL_WORKSPACE_DELETE_TOOL &&
+              !(job.error_message ?? '').includes(`"${POOL_WORKSPACE_STATE_FIELD}"`) &&
+              !(job.error_message ?? '').includes(`"${POOL_WORKSPACE_RECOVERY_FIELD}"`)
+            )
+              return {
+                status: 'error',
+                message: `the private worker is older than ${poolJobRelease(['workspace_delete'])} and cannot delete a file; nothing was deleted. Ask the company to upgrade the private worker`,
               };
             // ADR-0159: a pool worker released before the guarded write refuses the call before
             // writing anything; the agent is told (a tool error), the run goes on.
@@ -2430,6 +2518,8 @@ export function createActivities(deps: Deps) {
           // ADR-0151: where the run's records hold the file's content, the page and its
           // revision must be exactly that content's.
           const known = finalFiles(await recordedWrites(trx, env)).find((f) => f.path === rel);
+          // ADR-0164: a file the run deleted has no page.
+          if (known?.content === null) return invalid('a page of a file the run deleted');
           if (known) {
             const bytes = Buffer.from(known.content, 'utf8');
             if (
@@ -2481,6 +2571,8 @@ export function createActivities(deps: Deps) {
           const literal = Buffer.from(req.literal, 'utf8');
           for (const m of r.matches) {
             const content = files.get(m.path);
+            // ADR-0164: a file the run deleted holds no match.
+            if (content === null) return invalid('a match in a file the run deleted');
             if (
               content !== undefined &&
               !Buffer.from(content, 'utf8')
@@ -2516,7 +2608,8 @@ export function createActivities(deps: Deps) {
                 r,
                 req,
                 { runId: env.runId, state },
-                finalFiles(await recordedWrites(trx, env)).map((f) => f.path),
+                // ADR-0164: a path the run deleted implies no entry.
+                writtenFiles(finalFiles(await recordedWrites(trx, env))).map((f) => f.path),
               )
             : 'the working copy is not prepared';
           if (problem) return invalid(problem);
@@ -2534,6 +2627,13 @@ export function createActivities(deps: Deps) {
               'a whole file for a page request; the private worker is older than this platform',
             );
           if (r.path !== input.arguments.path) return invalid('a different file was read');
+          // ADR-0164: a file the run deleted cannot be read.
+          if (
+            finalFiles(await recordedWrites(trx, env)).some(
+              (f) => f.path === path.posix.normalize(r.path) && f.content === null,
+            )
+          )
+            return invalid('a read of a file the run deleted');
           data = {
             path: r.path,
             content: r.content,
@@ -2555,7 +2655,7 @@ export function createActivities(deps: Deps) {
               const known = finalFiles(await recordedWrites(trx, env)).find(
                 (f) => f.path === r.path,
               );
-              if (known) guardHolds(r.path, guard, contentSha(known.content));
+              if (known) guardHolds(r.path, guard, opSha(known.content));
               ok = true;
             } catch {
               ok = false;
@@ -2613,7 +2713,11 @@ export function createActivities(deps: Deps) {
           if (known) {
             let expected: string | null;
             try {
-              expected = applyEdit(Buffer.from(known.content, 'utf8'), req).content;
+              // ADR-0164: a file the run deleted cannot be edited.
+              expected =
+                known.content === null
+                  ? null
+                  : applyEdit(Buffer.from(known.content, 'utf8'), req).content;
             } catch {
               expected = null;
             }
@@ -2637,6 +2741,30 @@ export function createActivities(deps: Deps) {
             revision: req.revision,
             workerPool: true,
           };
+        } else if (name === WORKSPACE_DELETE_TOOL && r.status === 'deleted') {
+          // ADR-0164: recorded only for the path and revision the call named, and only when the
+          // run offers the deletion and its records do not refuse it (a path it wrote or deleted
+          // has its last operation's state).
+          let revision: string;
+          let rel: string;
+          try {
+            revision = deleteRequest(input.arguments).revision;
+            rel = readPath(input.arguments.path);
+          } catch {
+            return invalid('a deletion for an invalid request');
+          }
+          if (r.path !== rel) return invalid('a different file was deleted');
+          if (r.previous !== revision) return invalid('a deletion from another revision');
+          if (!(await runOffers(trx, env)).tools.includes(WORKSPACE_DELETE_TOOL))
+            return invalid('a deletion on a run that does not offer it');
+          const known = finalFiles(await recordedWrites(trx, env)).find((f) => f.path === rel);
+          try {
+            if (known) deleteHolds(rel, revision, opSha(known.content));
+          } catch {
+            return invalid("a deletion that the run's records refuse");
+          }
+          data = { deleted: rel, revision };
+          extra = { path: rel, deleted: true, previous: revision, workerPool: true };
         } else if (name === 'run_tests' && r.status === 'tested') {
           const profile = await runTestProfile(trx, env);
           const log = testLog(r.sandbox, profile.runner);
@@ -2849,7 +2977,7 @@ export function createActivities(deps: Deps) {
               `the private worker ran ${pub.testRunner}, not the run's test profile ${profile.runner}`,
             );
           // ADR-0122: the report is bound to the revision the run recorded (last write per path).
-          const recorded = new Map<string, string>();
+          const recorded = new Map<string, string | null>();
           for (const w of await recordedWrites(trx, env)) recorded.set(w.path, w.content);
           const revision = workspaceRevision(
             input.plan.baseSha,
@@ -2868,6 +2996,22 @@ export function createActivities(deps: Deps) {
             throw poolFailure(
               'the private worker did not report the revision of the recorded files it was given',
             );
+          // ADR-0164: a publication that carried a deletion names the deletions it made: each a
+          // deletion the run recorded, at most once. Anything else is refused before any record.
+          const asked = new Set(
+            (input.plan.files ?? []).filter((f) => f.content === null).map((f) => f.path),
+          );
+          const deleted = pub.deleted ?? [];
+          if (asked.size > 0 && pub.deleted === undefined)
+            throw poolFailure(
+              'the private worker did not report the deletions of the recorded files it was given',
+            );
+          if (
+            new Set(deleted.map((d) => d.path)).size !== deleted.length ||
+            deleted.some((d) => !asked.has(d.path))
+          )
+            throw poolFailure('the private worker reported a deletion the run did not record');
+          const del = deleted.length ? { deleted } : {};
           const log = pub.sandbox
             ? testLog(pub.sandbox, profile.runner)
             : unsupportedLog(profile.runner);
@@ -2902,6 +3046,7 @@ export function createActivities(deps: Deps) {
               artifactId: art.id,
               report,
               revision,
+              ...del,
               repair: 'offered',
               workerPool: true,
             });
@@ -2921,6 +3066,7 @@ export function createActivities(deps: Deps) {
             artifactId: art.id,
             report,
             revision,
+            ...del,
             ...(first ? { repair: 'after_repair' } : {}),
             workerPool: true,
           });
@@ -2981,6 +3127,7 @@ export function createActivities(deps: Deps) {
                   baseSha: continuation?.baseSha ?? plan.baseSha,
                   branch: plan.branch,
                   files: plan.paths,
+                  ...del,
                   draft: pub.draft,
                   revision,
                   ...(pub.recovered ? { recovered: true } : {}),
@@ -3005,6 +3152,7 @@ export function createActivities(deps: Deps) {
                   ...report,
                   revision,
                   ...(verified ? { treeSha: pub.treeSha } : {}),
+                  ...del,
                   ...(repaired ? { testRepair: repaired } : {}),
                 }),
                 verifier_id: run.agent_id,
@@ -3021,6 +3169,7 @@ export function createActivities(deps: Deps) {
             testOutcome: report.outcome,
             draft: pub.draft,
             revision,
+            ...del,
             ...(pub.recovered ? { recovered: true } : {}),
             ...(repaired ? { testRepair: repaired } : {}),
             ...(readyDespiteTests ? { readyDespiteTests } : {}),

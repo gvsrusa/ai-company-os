@@ -152,6 +152,13 @@ export class KnowledgeController {
     );
   }
 
+  /** ADR-0166: received versions corrected since (the review notice on the task page). */
+  @Get('agent-runs/:runId/knowledge-changes')
+  @RequireAction('run.read')
+  runChanges(@Req() req: AppRequest, @Param('runId') id: string) {
+    return this.receipts.changes(this.ctx(req).scope, uuidParam('runId', id));
+  }
+
   @Patch('knowledge/:knowledgeId')
   @RequireAction('knowledge.write')
   async update(

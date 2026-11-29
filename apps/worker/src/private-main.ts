@@ -5,6 +5,7 @@ import { loadPrivateWorkerEnv, PRIVATE_WORKER_VERSION } from './private-env.js';
 import { modelRegistry } from './models.js';
 import { createPoolActivities } from './pool.js';
 import { createPoolClient, POOL_DRAIN_MS, PoolTokenRejected } from './pool-client.js';
+import { createStopReportStore } from './stop-report-store.js';
 import { withTestModel } from './test-model.js';
 
 /**
@@ -48,6 +49,13 @@ const client = createPoolClient({
   version: PRIVATE_WORKER_VERSION,
   concurrency: env.POOL_CONCURRENCY,
   log,
+  // ADR-0167: stop reports survive a restart (this platform and pool only).
+  stopReports: createStopReportStore({
+    dir: env.PRIVATE_POOL_STATE_DIR,
+    platform: env.AICOS_API_URL,
+    poolId: pool.poolId,
+    log,
+  }),
   activities: createPoolActivities({
     tenantId: pool.tenantId,
     modelFor: withTestModel(

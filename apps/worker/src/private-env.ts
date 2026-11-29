@@ -1,9 +1,11 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { MAX_OUTPUT_TOKENS_PER_CALL } from '@aicos/agent-runtime';
 import { isLoopbackEndpointUrl, POOL_TOKEN_PATTERN, TEST_RUNNERS } from '@aicos/domain';
 
 /** Reported in every heartbeat (shown to the company as the pool's last version). */
-export const PRIVATE_WORKER_VERSION = 'aicos-private-worker/1.0.0';
+export const PRIVATE_WORKER_VERSION = 'aicos-private-worker/1.1.0';
 
 const Schema = z.object({
   /** One pool token (`aicos_pool_…`), shown once when the pool was created. */
@@ -45,6 +47,14 @@ const Schema = z.object({
     .min(1)
     .max(MAX_OUTPUT_TOKENS_PER_CALL)
     .optional(),
+  /**
+   * ADR-0167: a private directory (created 0700) where undelivered stop reports are kept across
+   * restarts, scoped to this platform and pool. Default: ~/.aicos-private-worker/stop-reports.
+   */
+  PRIVATE_POOL_STATE_DIR: z
+    .string()
+    .min(1)
+    .default(() => join(homedir(), '.aicos-private-worker', 'stop-reports')),
   /** Unset is treated as production (the strict rules apply). */
   NODE_ENV: z.enum(['development', 'test', 'production']).default('production'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),

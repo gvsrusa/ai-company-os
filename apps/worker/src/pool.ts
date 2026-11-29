@@ -29,6 +29,7 @@ import { searchRequest, searchWorkspace } from './workspace-search.js';
 import { childrenPage, childrenRequest } from './workspace-children.js';
 import { editFile, editRequest } from './workspace-edit.js';
 import { checkGuardedWrite } from './workspace-write-guard.js';
+import { checkDelete, removeFile } from './workspace-delete.js';
 import {
   countFiles,
   LIST_PAGE_SIZE,
@@ -39,6 +40,7 @@ import {
   WorkspacePathError,
 } from './workspace.js';
 import {
+  beginDelete,
   beginWrite,
   cacheTarball,
   cachedTarball,
@@ -48,6 +50,9 @@ import {
   materialize,
   materializeCompact,
   workingCopyCurrent,
+  writtenFiles,
+  type FileOp,
+  type PublishedDeletion,
 } from './working-copy.js';
 import {
   firstIssue,
@@ -521,6 +526,15 @@ export function createPoolActivities(deps: PoolDeps) {
             const written = await writeText(dir, e.path, e.content);
             return { status: 'edited', path: written, content: e.content, sha256: e.sha256 };
           }
+          case 'workspace_delete': {
+            // ADR-0164: checked against the committed copy's revision of the file before
+            // anything is pending or removed; pending until the platform records the deletion.
+            if (!state) return { status: 'error', message: 'a deletion needs the committed state' };
+            const d = await checkDelete(dir, args.path, args);
+            await beginDelete(dir, d.path);
+            await removeFile(dir, d.path);
+            return { status: 'deleted', path: d.path, previous: d.previous };
+          }
           case 'workspace_search': {
             // ADR-0151: one bounded page of a literal search, bound to the committed state.
             if (!state) return { status: 'error', message: 'a search needs the committed state' };
@@ -598,7 +612,11 @@ export function createPoolActivities(deps: PoolDeps) {
         },
         { once: true },
       );
-      let files: { path: string; content: string }[] = [];
+      let files: FileOp[] = [];
+      // ADR-0164: the tree changes (writes, and deletions of paths the base holds).
+      let changes: FileOp[];
+      let deleted: PublishedDeletion[] = [];
+      let carriesDeletion = false;
       let tests: PoolSandboxResult | null;
       if (input.files) {
         // ADR-0127: the platform's verified records are the publication; they are tested in a
@@ -620,8 +638,11 @@ export function createPoolActivities(deps: PoolDeps) {
             .downloadTarball(input.repo.owner, input.repo.name, input.baseSha)
             .catch(providerFailure));
         let clean;
+        carriesDeletion = files.some((f) => f.content === null);
         try {
           clean = await cleanCopy(dir, input.baseSha, tar, files);
+          changes = clean.changes;
+          deleted = clean.deleted;
         } catch (e) {
           if (e instanceof WorkspacePathError)
             throw new PoolJobError('RepositoryNotReady', e.message);
@@ -636,6 +657,7 @@ export function createPoolActivities(deps: PoolDeps) {
         // A platform from before ADR-0127: the paths, read from the working copy.
         if (!(await exists(dir))) return { status: 'lost' };
         for (const path of input.paths) files.push({ path, content: await readText(dir, path) });
+        changes = files;
         tests = await sandbox(dir, input.testProfile, signal);
       }
       // Tests ran under the lease; publication starts only if it still holds.
@@ -646,14 +668,17 @@ export function createPoolActivities(deps: PoolDeps) {
         : unsupportedLog(input.testProfile.runner);
       const report = testReport(input.testProfile, tests, sha(Buffer.from(log, 'utf8')));
       const testRunner = input.testProfile.runner;
+      // ADR-0164: a publication that carried a deletion says which deletions it made.
+      const del = carriesDeletion ? { deleted } : {};
       if (input.repair === true && tests && repairableFailure(report, tests))
-        return { status: 'repair', sandbox: tests, testRunner, revision };
+        return { status: 'repair', sandbox: tests, testRunner, revision, ...del };
       const text = pullRequestText({
         runId: input.repo.runId,
         taskTitle: input.taskTitle,
-        paths: input.paths,
+        paths: carriesDeletion ? writtenFiles(files).map((f) => f.path) : input.paths,
         report,
         continuation: input.continuation,
+        ...(carriesDeletion ? { deleted } : {}),
       });
       const { owner, name } = input.repo;
       const published = await publishVerified(gh, owner, name, {
@@ -661,7 +686,7 @@ export function createPoolActivities(deps: PoolDeps) {
         baseSha: input.baseSha,
         base: input.defaultBranch,
         commitMessage: text.commitMessage,
-        changes: files,
+        changes,
         title: text.title,
         body: redact(text.body, [token]),
         // ADR-0074: anything but a passing suite stays a draft.
@@ -675,6 +700,7 @@ export function createPoolActivities(deps: PoolDeps) {
           sandbox: tests,
           testRunner,
           revision,
+          ...del,
           conflict: { kind, branch, expected, observed },
         };
       }
@@ -692,6 +718,7 @@ export function createPoolActivities(deps: PoolDeps) {
         treeSha: commit.treeSha,
         revision,
         recovered,
+        ...del,
         pr: { number: pr.number, url: pr.url, state: pr.state },
       };
     },

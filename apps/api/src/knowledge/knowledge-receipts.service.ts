@@ -4,7 +4,10 @@ import type { z } from 'zod';
 import {
   RUN_EVENT_PAGE_MAX,
   RUN_KNOWLEDGE_CALLS_MAX,
+  RUN_KNOWLEDGE_CHANGES_MAX,
+  RUN_KNOWLEDGE_RETRIEVALS_MAX,
   type KnowledgeVersionReceipts,
+  type RunKnowledgeChanges,
   type RunKnowledgeReceived,
 } from '@aicos/contracts';
 import { DomainError, type RunState } from '@aicos/domain';
@@ -178,6 +181,208 @@ export class KnowledgeReceiptsService {
        ORDER BY ev.seq
        LIMIT ${RUN_KNOWLEDGE_CALLS_MAX + 1}`.execute(trx);
     return rows;
+  }
+
+  /**
+   * ADR-0166: "Knowledge changed since this run": the versions the run's committed receipts
+   * show it was given that are now superseded or invalidated, one row per version with each
+   * retrieval of it. The lineage visibility rule is applied before any row or count. Read-only.
+   */
+  async changes(scope: TenantScope, runId: string): Promise<In<typeof RunKnowledgeChanges>> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      const run = await trx
+        .selectFrom('agent_runs')
+        .select(['id', 'company_id', 'task_id'])
+        .where('tenant_id', '=', scope.tenantId)
+        .where('id', '=', runId)
+        .executeTakeFirst();
+      if (!run) throw notFound();
+      const t = scope.tenantId;
+      const receipts = sql`SELECT r.* FROM knowledge_receipts r
+                            WHERE r.tenant_id = ${t}::uuid AND r.run_id = ${runId}::uuid`;
+      const { rows } = await sql<{
+        id: string;
+        n: number;
+        total: number;
+        first_at: Date;
+        last_at: Date;
+        item_status: 'current' | 'stale';
+        age_days: number;
+        expired: boolean;
+        seqs: number[];
+        positions: number[];
+        ats: Date[];
+        kind: KnowledgeKind;
+        title: string;
+        classification: Classification;
+        status: KnowledgeStatus;
+        superseded_by: string | null;
+        invalidated_at: Date | null;
+        invalidation_reason: string | null;
+        s_title: string | null;
+        s_status: KnowledgeStatus | null;
+        s_created: Date | null;
+      }>`
+        WITH RECURSIVE rec AS (${receipts}),
+        ${visibleLineage(t, sql`SELECT knowledge_item_id FROM rec`)},
+        vis AS (SELECT rec.* FROM rec JOIN visible v ON v.start_id = rec.knowledge_item_id),
+        changed AS (
+          SELECT vis.knowledge_item_id AS id, count(*)::int AS n,
+                 min(vis.received_at) AS first_at, max(vis.received_at) AS last_at,
+                 (array_agg(vis.item_status ORDER BY vis.received_at DESC, vis.event_seq DESC))[1] AS item_status,
+                 (array_agg(vis.age_days ORDER BY vis.received_at DESC, vis.event_seq DESC))[1] AS age_days,
+                 (array_agg(vis.expired ORDER BY vis.received_at DESC, vis.event_seq DESC))[1] AS expired,
+                 (array_agg(vis.event_seq ORDER BY vis.event_seq, vis.position))[1:${sql.lit(RUN_KNOWLEDGE_RETRIEVALS_MAX)}] AS seqs,
+                 (array_agg(vis.position ORDER BY vis.event_seq, vis.position))[1:${sql.lit(RUN_KNOWLEDGE_RETRIEVALS_MAX)}] AS positions,
+                 (array_agg(vis.received_at ORDER BY vis.event_seq, vis.position))[1:${sql.lit(RUN_KNOWLEDGE_RETRIEVALS_MAX)}] AS ats
+            FROM vis
+            JOIN knowledge_items k ON k.tenant_id = vis.tenant_id AND k.id = vis.knowledge_item_id
+           WHERE k.status IN ('superseded', 'invalidated')
+           GROUP BY vis.knowledge_item_id
+        )
+        SELECT c.*, (count(*) OVER ())::int AS total, k.kind, k.title, k.classification,
+               k.status, k.superseded_by, k.invalidated_at, k.invalidation_reason,
+               s.title AS s_title, s.status AS s_status, s.created_at AS s_created
+          FROM changed c
+          JOIN knowledge_items k ON k.tenant_id = ${t}::uuid AND k.id = c.id
+          LEFT JOIN knowledge_items s ON s.tenant_id = k.tenant_id AND s.id = k.superseded_by
+         ORDER BY c.last_at DESC, c.id
+         LIMIT ${RUN_KNOWLEDGE_CHANGES_MAX}`.execute(trx);
+      // The lineage's latest version of each superseded one (every step is readable: visible).
+      const superseded = rows.filter((r) => r.status === 'superseded').map((r) => r.id);
+      const { rows: heads } = superseded.length
+        ? await sql<{
+            start_id: string;
+            id: string;
+            title: string;
+            status: KnowledgeStatus;
+            created_at: Date;
+          }>`
+            WITH RECURSIVE walk AS (
+              SELECT k.id AS start_id, k.id AS cur_id, 0 AS depth
+                FROM knowledge_items k
+               WHERE k.tenant_id = ${t}::uuid AND k.id = ANY(${superseded}::uuid[])
+              UNION ALL
+              SELECT w.start_id, k.superseded_by, w.depth + 1
+                FROM walk w
+                JOIN knowledge_items k ON k.tenant_id = ${t}::uuid AND k.id = w.cur_id
+               WHERE k.superseded_by IS NOT NULL AND w.depth < 10000
+            ),
+            head AS (
+              SELECT DISTINCT ON (start_id) start_id, cur_id FROM walk ORDER BY start_id, depth DESC
+            )
+            SELECT h.start_id, k.id, k.title, k.status, k.created_at
+              FROM head h JOIN knowledge_items k ON k.tenant_id = ${t}::uuid AND k.id = h.cur_id`.execute(
+            trx,
+          )
+        : { rows: [] };
+      const headOf = new Map(heads.map((h) => [h.start_id, h]));
+      const seqs = [...new Set(rows.flatMap((r) => r.seqs))];
+      const places = await this.places(trx, t, runId, seqs);
+      const { rows: searches } = await sql<{ seq: number; recorded: boolean }>`
+        SELECT e.seq, (e.payload ? 'knowledgeReceipts') AS recorded
+          FROM run_events e
+         WHERE e.tenant_id = ${t}::uuid AND e.run_id = ${runId}::uuid
+           AND e.type = 'TOOL_SUCCEEDED' AND e.payload->>'tool' = 'knowledge_search'
+         ORDER BY e.seq`.execute(trx);
+      const unrecorded = searches.filter((c) => !c.recorded).map((c) => c.seq);
+      const unrecordedPlaces = await this.places(trx, t, runId, unrecorded.slice(0, 20));
+      const iso = (d: Date) => new Date(d).toISOString();
+      const items: In<typeof RunKnowledgeChanges>['items'] = [];
+      for (const r of rows) {
+        let correction: In<typeof RunKnowledgeChanges>['items'][number]['correction'];
+        if (r.status === 'superseded') {
+          const head = headOf.get(r.id);
+          if (!r.superseded_by || !r.s_title || !r.s_status || !r.s_created || !head) continue;
+          correction = {
+            kind: 'superseded',
+            at: iso(r.s_created),
+            successor: {
+              id: r.superseded_by,
+              title: r.s_title,
+              status: r.s_status,
+              createdAt: iso(r.s_created),
+            },
+            current: {
+              id: head.id,
+              title: head.title,
+              status: head.status,
+              createdAt: iso(head.created_at),
+            },
+          };
+        } else {
+          correction = {
+            kind: 'invalidated',
+            at: r.invalidated_at ? iso(r.invalidated_at) : null,
+            reason: r.invalidation_reason,
+          };
+        }
+        const retrievals = r.seqs.flatMap((seq, i) => {
+          const place = places.get(seq);
+          const position = r.positions[i];
+          const at = r.ats[i];
+          return place && position !== undefined && at
+            ? [{ eventSeq: seq, position, receivedAt: iso(at), place }]
+            : [];
+        });
+        items.push({
+          version: {
+            id: r.id,
+            kind: r.kind,
+            title: r.title,
+            classification: r.classification,
+            status: r.status === 'superseded' ? 'superseded' : 'invalidated',
+          },
+          correction,
+          receipts: r.n,
+          firstReceivedAt: iso(r.first_at),
+          lastReceivedAt: iso(r.last_at),
+          atRetrieval: { status: r.item_status, ageDays: r.age_days, expired: r.expired },
+          retrievals,
+          retrievalsTruncated: r.n > retrievals.length,
+        });
+      }
+      return {
+        runId,
+        taskId: run.task_id,
+        companyId: run.company_id,
+        total: rows[0]?.total ?? 0,
+        items,
+        searches: searches.length,
+        unrecordedSearches: unrecorded.length,
+        unrecorded: unrecorded.flatMap((seq) => {
+          const p = unrecordedPlaces.get(seq);
+          return p ? [p] : [];
+        }),
+      };
+    });
+  }
+
+  /** The run inspector place of each of the run's events `seqs`. */
+  private async places(trx: Trx, tenantId: string, runId: string, seqs: number[]) {
+    if (seqs.length === 0)
+      return new Map<number, { seq: number; position: number; pageAfter: number }>();
+    const { rows } = await sql<{ seq: number; position: number; page_after: number | null }>`
+      WITH ev AS (
+        SELECT e.seq, (row_number() OVER (ORDER BY e.seq))::int AS position
+          FROM run_events e
+         WHERE e.tenant_id = ${tenantId}::uuid AND e.run_id = ${runId}::uuid
+      )
+      SELECT ev.seq, ev.position,
+             (SELECT p.seq FROM ev p
+               WHERE p.position = ((ev.position - 1) / ${RUN_EVENT_PAGE_MAX}) * ${RUN_EVENT_PAGE_MAX}) AS page_after
+        FROM ev
+       WHERE ev.seq = ANY(${seqs}::int[])`.execute(trx);
+    return new Map(
+      rows.map((r) => [
+        r.seq,
+        {
+          seq: r.seq,
+          position: r.position,
+          pageAfter: r.position <= RUN_EVENT_PAGE_MAX ? -1 : (r.page_after ?? -1),
+        },
+      ]),
+    );
   }
 
   /** "Runs that received this version": one row per run, latest receipt first, paged. */

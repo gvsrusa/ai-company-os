@@ -108,6 +108,11 @@ export const POOL_JOB_FEATURES = [
   'write_precondition',
   /** workspace_tool / run_tests whose `recovery` has a `manifest`: compact rebuild (ADR-0159). */
   'compact_recovery',
+  /**
+   * workspace_tool naming workspace_delete, or any job carrying a recorded deletion (an absent
+   * state: a null content or digest) in its rebuild, preparation or publication (ADR-0164).
+   */
+  'workspace_delete',
 ] as const;
 export type PoolJobFeature = (typeof POOL_JOB_FEATURES)[number];
 /** The first private worker release that understands each feature. */
@@ -124,6 +129,7 @@ export const POOL_JOB_FEATURE_RELEASES: Record<PoolJobFeature, string> = {
   workspace_children: '0.9.0',
   write_precondition: '1.0.0',
   compact_recovery: '1.0.0',
+  workspace_delete: '1.1.0',
 };
 /** Why a worker without the feature leaves the job for another one (completes "it …"). */
 export const POOL_JOB_FEATURE_TEXT: Record<PoolJobFeature, string> = {
@@ -139,6 +145,7 @@ export const POOL_JOB_FEATURE_TEXT: Record<PoolJobFeature, string> = {
   workspace_children: "cannot list a directory's immediate entries",
   write_precondition: "cannot check a whole-file write against the file's revision",
   compact_recovery: 'cannot rebuild a lost working copy from the latest content of each file',
+  workspace_delete: 'cannot delete a file or carry a recorded deletion',
 };
 
 /**
@@ -185,6 +192,7 @@ export const POOL_JOB_OPERATIONS = [
   'workspace_edit',
   'workspace_search',
   'workspace_children',
+  'workspace_delete',
   'workspace_tool',
   'run_tests',
   'publish',
@@ -201,6 +209,7 @@ export const POOL_JOB_OPERATION_TEXT: Record<PoolJobOperation, string> = {
   workspace_edit: 'workspace edit',
   workspace_search: 'workspace search',
   workspace_children: 'directory entries listing',
+  workspace_delete: 'file deletion',
   workspace_tool: 'workspace operation',
   run_tests: 'test run',
   publish: 'publication',

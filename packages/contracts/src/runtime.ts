@@ -884,6 +884,15 @@ export const RUN_READINESS_CODES = [
   /** ADR-0161: the attempt's files cannot be started from (not eligible, or too large for the
    * employee's private pool). */
   'file_start_refused',
+  /** ADR-0165: the run's tools need a working copy, and the task's repository is local git: a
+   * coding run can prepare a working copy only from GitHub today. */
+  'repository_local_only',
+  /** ADR-0165: the run's tools need a working copy of a repository that is not verified. */
+  'repository_unverified',
+  /** ADR-0165: the repository has no connection, or one that is not an active GitHub one. */
+  'repository_connection_inactive',
+  /** ADR-0165: the repository's connection names no credential reference. */
+  'repository_credential_missing',
 ] as const;
 export const RunReadinessReason = z
   .object({
@@ -891,6 +900,17 @@ export const RunReadinessReason = z
     /** True when a start would be refused (or fail at dispatch) for this reason. */
     blocking: z.boolean(),
     message: z.string(),
+    /** ADR-0165: on a `repository_*` reason, the repository judged (where it is fixed). */
+    repository: z
+      .object({
+        id: Uuid,
+        name: z.string(),
+        provider: z.string(),
+        applicationId: Uuid,
+        projectId: Uuid,
+      })
+      .strict()
+      .optional(),
   })
   .strict()
   .meta({ id: 'RunReadinessReason' });

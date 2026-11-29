@@ -9,6 +9,7 @@ import type {
   CodingSetupStep,
   CodingSetupSubject,
   RunPreview,
+  RunnableBlockers,
   RunnableWork,
 } from '@aicos/contracts';
 import { can, type Action } from '@aicos/authz';
@@ -17,6 +18,8 @@ import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/databa
 import { CURSORS, DB } from '../tokens.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { RuntimeService } from '../runtime/runtime.service.js';
+import { CODING_REPOSITORY_CODES } from '../runtime/coding-readiness.js';
+import { BlockerImpactService } from './blocker-impact.service.js';
 import { firstOpenDependency } from '../common/dependencies.js';
 import {
   eligibleReviewers,
@@ -57,8 +60,15 @@ const NEEDS: Record<Kind, Action> = {
 const MAX_TASKS = 5;
 const MAX_PREVIEWS = 8;
 const MAX_ALTERNATIVES = 20;
-/** Preview blockers that belong to the task, whichever employee runs it. */
-const TASK_BLOCKERS = new Set<ReadinessCode>(['task_not_ready', 'dependency_open']);
+/**
+ * Preview blockers that belong to the task, whichever employee runs it. ADR-0165: so do its
+ * repository's coding blockers (every candidate employee has the coding tool).
+ */
+const TASK_BLOCKERS = new Set<ReadinessCode>([
+  'task_not_ready',
+  'dependency_open',
+  ...CODING_REPOSITORY_CODES,
+]);
 /** Preview blockers that belong to the employee, whichever of the project's tasks it runs. */
 const AGENT_BLOCKERS = new Set<ReadinessCode>([
   'agent_paused',
@@ -106,6 +116,9 @@ const scanScope = (scope: TenantScope, projectId: string, requested: string | un
 /** ADR-0152: "Find runnable work" scans in a scope of its own (no checklist cursor fits). */
 const runnableScope = (scope: TenantScope, projectId: string) =>
   `runnable-work\n${scope.tenantId}\n${projectId}`;
+/** ADR-0165: "Find runnable blockers" scans in a scope of its own (tenant and company). */
+const blockersScope = (scope: TenantScope, companyId: string) =>
+  `runnable-blockers\n${scope.tenantId}\n${companyId}`;
 const invalidScan = () => new DomainError('invalid_cursor', 'The pagination cursor is invalid.');
 function scanPosition(v: unknown): ScanPosition {
   const o = v as Partial<ScanPosition> | null;
@@ -145,6 +158,7 @@ export class CodingSetupService {
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(RuntimeService) private readonly runtime: RuntimeService,
     @Inject(CURSORS) private readonly cursors: CursorCodec,
+    @Inject(BlockerImpactService) private readonly impact: BlockerImpactService,
   ) {}
 
   async project(
@@ -461,7 +475,11 @@ export class CodingSetupService {
         : (delivery.focus.latest ?? firstRun);
     const repoIds = new Set(repos.map((x) => x.id));
     const withRepo = tasks.filter((t) => t.repository_id && repoIds.has(t.repository_id));
-    const goodRepo = new Set(verified.filter(usable).map((x) => x.id));
+    // ADR-0165: a coding run prepares a working copy only from a verified GitHub repository read
+    // through an active GitHub connection; such tasks are scanned first.
+    const goodRepo = new Set(
+      verified.filter((x) => x.provider === 'github' && usable(x)).map((x) => x.id),
+    );
     const ready = withRepo.filter((t) => t.state === 'ready');
     const requested = requestedTaskId ? withRepo.find((t) => t.id === requestedTaskId) : undefined;
     if (requestedTaskId && !requested)
@@ -688,7 +706,7 @@ export class CodingSetupService {
                   ? blocking.map((x) => x.message).join(' ')
                   : `A run of ${a.name} on "${t.title}" would not have ${CODING_TOOL}.`) + searched,
               subject: taskSubject(t.id),
-              nextAction: await this.remedy(scope, blocking[0]?.code, {
+              nextAction: await this.remedy(scope, blocking[0], {
                 action,
                 company,
                 project: { type: 'project', id: projectId },
@@ -880,9 +898,12 @@ export class CodingSetupService {
       (policy.routing === 'ordered'
         ? policy.allowedModelRoutes.includes(a.model_routes[0] ?? '')
         : a.model_routes.some((m) => policy.allowedModelRoutes.includes(m)));
+    // ADR-0165: what a coding run can prepare a working copy from (verified GitHub, active).
     const usable = (x: (typeof repos)[number]) =>
       x.verification_status === 'verified' &&
-      (x.provider === 'local_git' || (x.conn_provider === 'github' && x.conn_status === 'active'));
+      x.provider === 'github' &&
+      x.conn_provider === 'github' &&
+      x.conn_status === 'active';
     const goodRepo = new Set(repos.filter(usable).map((x) => x.id));
     const open = tasks.filter((t) => !authorized.has(t.id));
     const ordered = [
@@ -947,7 +968,7 @@ export class CodingSetupService {
       best = {
         ...pairOf(pair),
         blockers,
-        remedy: await this.remedy(scope, blockers[0]?.code, {
+        remedy: await this.remedy(scope, blockers[0], {
           action,
           company: { type: 'company', id: project.company_id },
           project: { type: 'project', id: projectId },
@@ -986,6 +1007,215 @@ export class CodingSetupService {
   }
 
   /**
+   * ADR-0165: "Find runnable blockers" on the company blocker view. The task blockers of the
+   * blocker view (`BlockerImpactService.company`: open tasks other open tasks wait on, with a
+   * dependency edge an open capability request owns left to that request) intersected with the
+   * runnable-work rules (ADR-0152): state ready, naming a repository of an application its own
+   * project owns, no active unexpired run authorization. Ranked by sole-blocker count, then
+   * distinct downstream tasks, then direct tasks and title; the same bounded pair scan as the
+   * runnable-work finder (`findPair`, collecting one runnable employee per task in rank order)
+   * and its signed continuation in a scope of its own. `partial` when the graph read or the scan
+   * hit a bound. Reading starts, authorizes and reserves nothing; a start re-checks everything.
+   */
+  async runnableBlockers(
+    scope: TenantScope,
+    role: Role,
+    companyId: string,
+    cursor?: string,
+  ): Promise<z.infer<typeof RunnableBlockers>> {
+    // 404 for a company that is not visible here, before any cursor or preview.
+    const impact = await this.impact.company(scope, companyId);
+    const blockers = impact.items.flatMap((i) =>
+      i.blocker.kind === 'task' ? [{ ...i, task: i.blocker.task }] : [],
+    );
+    const ids = blockers.map((b) => b.task.id);
+    const r = await withTenantTx(this.db, scope, async (trx) => {
+      const tasks = ids.length
+        ? await trx
+            .selectFrom('tasks as t')
+            .innerJoin('repositories as r', 'r.id', 't.repository_id')
+            .innerJoin('applications as a', 'a.id', 'r.application_id')
+            .select([
+              't.id',
+              't.title',
+              't.version',
+              't.repository_id',
+              't.assignee_agent_id',
+              'r.owner_name',
+              'r.repo_name',
+            ])
+            .where('t.id', 'in', ids)
+            .where('t.company_id', '=', companyId)
+            .where('t.state', '=', 'ready')
+            // The runnable-work rule: a repository of an application the task's project owns.
+            .whereRef('a.owning_project_id', '=', 't.project_id')
+            .execute()
+        : [];
+      const authorized = tasks.length
+        ? await trx
+            .selectFrom('task_run_intents')
+            .select('task_id')
+            .where(
+              'task_id',
+              'in',
+              tasks.map((t) => t.id),
+            )
+            .where('state', '=', 'active')
+            .where('run_id', 'is', null)
+            .where('expires_at', '>', sql<Date>`now()`)
+            .execute()
+        : [];
+      const agents = await trx
+        .selectFrom('agents')
+        .select(['id', 'name', 'allowed_tools', 'model_routes'])
+        .where('company_id', '=', companyId)
+        .where('status', '=', 'active')
+        .orderBy('created_at')
+        .orderBy('id')
+        .execute();
+      return { tasks, authorized: new Set(authorized.map((x) => x.task_id)), agents };
+    });
+    const resume = cursor
+      ? scanPosition(this.cursors.open(blockersScope(scope, companyId), cursor))
+      : null;
+    const policy = await this.runtime.getPolicy(scope, companyId);
+    const coders = r.agents.filter(
+      (a) => a.allowed_tools.includes(CODING_TOOL) && a.model_routes.length > 0,
+    );
+    const policyAllows = (a: (typeof coders)[number]) =>
+      policy.allowedTools.includes(CODING_TOOL) &&
+      (policy.routing === 'ordered'
+        ? policy.allowedModelRoutes.includes(a.model_routes[0] ?? '')
+        : a.model_routes.some((m) => policy.allowedModelRoutes.includes(m)));
+    const byId = new Map(r.tasks.map((t) => [t.id, t]));
+    const impactOf = new Map(blockers.map((b) => [b.task.id, b]));
+    // Rank: sole-blocker count, then distinct downstream work, then direct dependents, title.
+    const ranked = blockers
+      .filter((b) => byId.has(b.task.id))
+      .sort(
+        (a, b) =>
+          b.soleBlockerTasks - a.soleBlockerTasks ||
+          b.downstreamTasks - a.downstreamTasks ||
+          b.directTasks - a.directTasks ||
+          a.task.title.localeCompare(b.task.title) ||
+          a.task.id.localeCompare(b.task.id),
+      );
+    const candidates = ranked
+      .filter((b) => !r.authorized.has(b.task.id))
+      .flatMap((b) => {
+        const t = byId.get(b.task.id);
+        return t ? [t] : [];
+      });
+    const emptyReason = !blockers.length
+      ? ('no_blocking_task' as const)
+      : !candidates.length
+        ? ('no_ready_coding_blocker' as const)
+        : !coders.length
+          ? ('no_coding_employee' as const)
+          : null;
+    const search = emptyReason
+      ? null
+      : await this.findPair(
+          scope,
+          candidates,
+          (t) => [
+            ...coders.filter((a) => a.id === t.assignee_agent_id),
+            ...coders.filter((a) => a.id !== t.assignee_agent_id && policyAllows(a)),
+            ...coders.filter((a) => a.id !== t.assignee_agent_id && !policyAllows(a)),
+          ],
+          resume,
+          true,
+        );
+    type Found = NonNullable<typeof search>['found'][number];
+    const view = (p: Found) => {
+      const b = impactOf.get(p.task.id);
+      if (!b) throw new Error(`blocker ${p.task.id} was not ranked`);
+      return {
+        task: { id: p.task.id, title: p.task.title, version: p.task.version },
+        agent: { id: p.agent.id, name: p.agent.name },
+        repository: {
+          id: p.task.repository_id ?? '',
+          name: `${p.task.owner_name}/${p.task.repo_name}`,
+        },
+        workerPool: p.preview.workerPool
+          ? { id: p.preview.workerPool.id, name: p.preview.workerPool.name }
+          : null,
+        modelRoutes: p.preview.modelRoutes,
+        effectiveTools: p.preview.effectiveTools,
+        projectId: b.task.projectId,
+        projectName: b.task.projectName,
+        soleBlockerTasks: b.soleBlockerTasks,
+        soleBlocker: b.soleBlocker,
+        directTasks: b.directTasks,
+        downstreamTasks: b.downstreamTasks,
+        partial: b.partial,
+      };
+    };
+    const permitted = can(role, 'run.start');
+    const items = (search?.found ?? []).map((p) => ({
+      ...view(p),
+      startPermitted: permitted,
+      startLabel: permitted
+        ? `Open ${p.agent.name}'s run preview`
+        : `${who('run.start')} can start a run`,
+    }));
+    const action = (kind: Kind, label: string, target: Subject): Step['nextAction'] => {
+      const ok = can(role, NEEDS[kind]);
+      return {
+        kind,
+        label: ok ? label : `${who(NEEDS[kind])} can: ${label.toLowerCase()}`,
+        permitted: ok,
+        target,
+      };
+    };
+    const pair = search?.pair ?? null;
+    let closest: z.infer<typeof RunnableBlockers>['closest'] = null;
+    if (pair && !items.length) {
+      const blocking = pair.preview.reasons.filter((x) => x.blocking);
+      closest = {
+        ...view(pair),
+        blockers: blocking,
+        remedy: await this.remedy(scope, blocking[0], {
+          action,
+          company: { type: 'company', id: companyId },
+          project: { type: 'project', id: impactOf.get(pair.task.id)?.task.projectId ?? '' },
+          task: { type: 'task', id: pair.task.id },
+          agent: { type: 'agent', id: pair.agent.id },
+          policyAllowsCoding: policy.allowedTools.includes(CODING_TOOL),
+        }),
+      };
+    }
+    const complete = search?.complete ?? true;
+    return {
+      companyId,
+      items,
+      closest,
+      emptyReason: search ? null : emptyReason,
+      blockingTasks: blockers.length,
+      readyCodingBlockers: ranked.length,
+      authorized: ranked
+        .filter((b) => r.authorized.has(b.task.id))
+        .slice(0, MAX_ALTERNATIVES)
+        .map((b) => ({ id: b.task.id, title: b.task.title })),
+      scan: {
+        candidates: search?.candidates ?? 0,
+        judged: search?.judged ?? 0,
+        checked: search?.checked ?? 0,
+        evaluated: search?.evaluated ?? 0,
+        complete,
+        continued: search?.continued ?? false,
+        restarted: search?.restarted ?? false,
+        cursor: search?.next
+          ? this.cursors.seal(blockersScope(scope, companyId), search.next)
+          : null,
+      },
+      graphPartial: impact.partial,
+      partial: impact.partial || !complete,
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
    * ADR-0098: the first task-employee pair the authoritative run preview passes for, in the
    * order given (tasks in order, each with its employees in order), or else the evaluated pair
    * with the fewest blocking reasons. Bounded: at most MAX_PREVIEWS previews over at most
@@ -1007,6 +1237,11 @@ export class CodingSetupService {
     taskList: T[],
     agentsFor: (t: T) => A[],
     resume: ScanPosition | null = null,
+    /**
+     * ADR-0165: keep scanning after a runnable pair, one pair per task (`found`, in order),
+     * within the same bounds; the scan is then complete only when every pair was judged.
+     */
+    collect = false,
   ) {
     const flat = taskList.flatMap((task) => agentsFor(task).map((agent) => ({ task, agent })));
     const candidates = flat.length;
@@ -1018,6 +1253,7 @@ export class CodingSetupService {
     const restarted = resume !== null && from === null;
     type Pair = { task: T; agent: A; preview: Preview; blockers: number };
     let best: Pair | null = null;
+    const found: Pair[] = [];
     let evaluated = 0;
     let checked = from?.checked ?? 0;
     const skipTask = new Set<string>();
@@ -1030,7 +1266,7 @@ export class CodingSetupService {
       candidates,
       checked,
       judged: i,
-      complete: runnable || i >= candidates,
+      complete: (runnable && !collect) || i >= candidates,
       continued: from !== null,
       restarted,
     });
@@ -1051,8 +1287,18 @@ export class CodingSetupService {
       previewedTasks.add(t.id);
       const blocking = preview.reasons.filter((x) => x.blocking);
       const coding = preview.effectiveTools.includes(CODING_TOOL);
-      if (preview.ready && coding)
-        return { ...done(i + 1, { task: t, agent: a, preview, blockers: 0 }, true), next: null };
+      if (preview.ready && coding && !collect)
+        return {
+          ...done(i + 1, { task: t, agent: a, preview, blockers: 0 }, true),
+          next: null,
+          found,
+        };
+      if (preview.ready && coding) {
+        // The task's remaining employees are not judged: it has one that can start.
+        found.push({ task: t, agent: a, preview, blockers: 0 });
+        skipTask.add(t.id);
+        continue;
+      }
       const blockers = blocking.length + (coding ? 0 : 1);
       if (!best || blockers < best.blockers) best = { task: t, agent: a, preview, blockers };
       if (blocking.some((x) => TASK_BLOCKERS.has(x.code))) skipTask.add(t.id);
@@ -1066,15 +1312,17 @@ export class CodingSetupService {
     const carried = prior
       ? flat.find((c) => c.task.id === prior.t && c.agent.id === prior.a)
       : undefined;
-    if (carried && prior && (!best || prior.b < best.blockers)) {
+    if (carried && prior && found.length === 0 && (!best || prior.b < best.blockers)) {
       const preview = await this.runtime.previewRun(scope, carried.task.id, carried.agent.id);
       const coding = preview.effectiveTools.includes(CODING_TOOL);
       const blockers = preview.reasons.filter((x) => x.blocking).length + (coding ? 0 : 1);
-      if (preview.ready && coding)
-        return { ...done(i, { ...carried, preview, blockers: 0 }, true), next: null };
-      best = { ...carried, preview, blockers };
+      if (preview.ready && coding) {
+        const pair = { ...carried, preview, blockers: 0 };
+        if (!collect) return { ...done(i, pair, true), next: null, found };
+        found.push(pair);
+      } else best = { ...carried, preview, blockers };
     }
-    const result = done(i, best, false);
+    const result = found[0] ? done(i, found[0], true) : done(i, best, false);
     const next: ScanPosition | null = result.complete
       ? null
       : {
@@ -1085,13 +1333,13 @@ export class CodingSetupService {
           skip: [...skipAgent],
           best: best ? { t: best.task.id, a: best.agent.id, b: best.blockers } : null,
         };
-    return { ...result, next };
+    return { ...result, next, found };
   }
 
   /** The control that resolves `code`, the first blocking reason of the pair shown (ADR-0098). */
   private async remedy(
     scope: TenantScope,
-    code: ReadinessCode | undefined,
+    reason: Preview['reasons'][number] | undefined,
     c: {
       action: (kind: Kind, label: string, target: Subject) => Step['nextAction'];
       company: Subject;
@@ -1101,7 +1349,46 @@ export class CodingSetupService {
       policyAllowsCoding: boolean;
     },
   ): Promise<Step['nextAction']> {
+    const code: ReadinessCode | undefined = reason?.code;
+    const repo = reason?.repository;
     switch (code) {
+      // ADR-0165: the repository's coding blocker, fixed where the repository is chosen or read.
+      case 'repository_local_only': {
+        if (!repo) return c.action('prepare_task', 'Open the task', c.task);
+        const github = await withTenantTx(this.db, scope, (trx) =>
+          trx
+            .selectFrom('repositories as r')
+            .innerJoin('applications as a', 'a.id', 'r.application_id')
+            .select('r.id')
+            .where('a.owning_project_id', '=', repo.projectId)
+            .where('r.provider', '=', 'github')
+            .limit(1)
+            .executeTakeFirst(),
+        );
+        // The task page keeps the task and the employee (its run preview opens on them).
+        return github
+          ? c.action('prepare_task', 'Choose a GitHub repository for the task', {
+              ...c.task,
+              ...(c.agent.type === 'agent' ? { agentId: c.agent.id } : {}),
+            })
+          : c.action('register_repository', 'Register a GitHub repository', {
+              type: 'application',
+              id: repo.applicationId,
+            });
+      }
+      case 'repository_unverified':
+      case 'repository_connection_inactive':
+        return repo
+          ? c.action(
+              'verify_repository',
+              code === 'repository_unverified'
+                ? 'Verify the repository'
+                : 'Verify through an active GitHub connection',
+              { type: 'repository', id: repo.id, applicationId: repo.applicationId },
+            )
+          : c.action('connect_github', 'Connect GitHub', c.company);
+      case 'repository_credential_missing':
+        return c.action('connect_github', 'Reconnect GitHub', c.company);
       case 'no_model_route':
         return c.action('edit_policy', 'Edit the execution policy', c.company);
       case 'task_not_ready':

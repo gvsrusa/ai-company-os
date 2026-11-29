@@ -48,6 +48,7 @@ import {
 } from './ranking.js';
 import { fileKeyOf, fileWriteResult, fileWriteRows } from './file-search.js';
 import { runStopFrom, stopOf, type RunStopFields } from './run-stop.js';
+import { finalTestOf, runTestFrom, type RunTestFields } from './run-test-result.js';
 import { eventPlaces } from '../runtime/event-places.js';
 import {
   signalFrom,
@@ -684,6 +685,8 @@ export class SearchService {
       input.projectId ?? null,
       // ADR-0162: the cause binds the cursor too (absent keeps earlier cursors valid).
       ...(input.cause === undefined ? [] : [input.cause]),
+      // ADR-0168: so does the final test result (absent keeps earlier cursors valid).
+      ...(input.testResult === undefined ? [] : [`test:${input.testResult}`]),
     ])}`;
     const after = input.cursor ? runKeyOf(this.cursors.open(cursorScope, input.cursor)) : null;
     const { rows, places } = await withTenantTx(this.db, scope, async (trx) => {
@@ -691,16 +694,25 @@ export class SearchService {
       if (input.projectId !== undefined) await this.visibleProject(trx, input.projectId);
       // ADR-0162: every failed run carries its terminal event's recorded cause; the cause filter
       // is in the same WHERE as text, state and project, before the keyset and LIMIT.
-      const from = runStopFrom(
+      // ADR-0168: and its final pre-publication test result, filtered in that same WHERE.
+      const from = runTestFrom(
         scope.tenantId,
-        runFrom(scope.tenantId, { projectId: input.projectId, state: input.state }),
+        runStopFrom(
+          scope.tenantId,
+          runFrom(scope.tenantId, { projectId: input.projectId, state: input.state }),
+        ),
       );
       const tier = q ? runTier(q) : sql`0`;
-      const { rows } = await sql<RunRow & RunStopFields & { tier: number; ts_key: string }>`
+      const { rows } = await sql<
+        RunRow & RunStopFields & RunTestFields & { tier: number; ts_key: string }
+      >`
         SELECT x.* FROM (
           SELECT b.*, b.ts::text AS ts_key, ${tier} AS tier FROM (${from}) b
            WHERE ${q ? runTextWhere(q) : sql`true`}
-             AND ${input.cause === undefined ? sql`true` : sql`b.stop_cause = ${input.cause}`}) x
+             AND ${input.cause === undefined ? sql`true` : sql`b.stop_cause = ${input.cause}`}
+             AND ${
+               input.testResult === undefined ? sql`true` : sql`b.test_result = ${input.testResult}`
+             }) x
         WHERE ${
           after
             ? sql`(x.tier > ${after.tier} OR (x.tier = ${after.tier} AND (x.ts < ${after.ts}::timestamptz
@@ -709,12 +721,14 @@ export class SearchService {
         }
         ORDER BY x.tier, x.ts DESC, x.id DESC
         LIMIT ${input.limit + 1}`.execute(trx);
-      // The inspector places of each shown terminal event and the refused calls it cites.
+      // The inspector places of each shown terminal event, the refused calls it cites and the
+      // final test report.
       const places = await eventPlaces(
         trx,
         scope.tenantId,
-        rows.slice(0, input.limit).flatMap((r) =>
-          r.stop_seq === null
+        rows.slice(0, input.limit).flatMap((r) => [
+          ...(r.test_seq === null ? [] : [{ runId: r.id, seq: r.test_seq }]),
+          ...(r.stop_seq === null
             ? []
             : [
                 { runId: r.id, seq: r.stop_seq },
@@ -722,8 +736,8 @@ export class SearchService {
                   runId: r.id,
                   seq,
                 })),
-              ],
-        ),
+              ]),
+        ]),
       );
       return { rows, places };
     });
@@ -733,7 +747,15 @@ export class SearchService {
       items: page.map((r) => {
         const res = runResult(r, q ? (MATCH_TIERS[r.tier] ?? 'contains') : 'state');
         const stop = stopOf(r, places, RUN_STOP_CITED_MAX).stop;
-        return stop && res.run ? { ...res, run: { ...res.run, stoppedBecause: stop } } : res;
+        if (!res.run) return res;
+        return {
+          ...res,
+          run: {
+            ...res.run,
+            ...(stop ? { stoppedBecause: stop } : {}),
+            finalTest: finalTestOf(r, places),
+          },
+        };
       }),
       nextCursor:
         rows.length > input.limit && last

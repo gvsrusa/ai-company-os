@@ -19,13 +19,26 @@ type Place = z.infer<typeof RunEventPlace>;
 export const UNAVAILABLE: Record<Exclude<Version['status'], 'available'>, string> = {
   missing: 'content not recorded for this run',
   mismatch: 'stored content does not match its digest',
+  deleted: 'file deleted',
 };
 export const bytesText = (n: number | null) =>
   n === null ? 'size unknown' : `${n.toLocaleString('en')} byte${n === 1 ? '' : 's'}`;
 export const TOOL_TEXT: Record<Version['tool'], string> = {
   workspace_write: 'written',
   workspace_edit: 'edited',
+  workspace_delete: 'deleted',
 };
+/** A digest as its first 12 hex characters (the full value is in the record). */
+const shortDigest = (d: string) => d.replace(/^sha256:/, '').slice(0, 12);
+/**
+ * ADR-0164: a version's size, or for a deletion what it deleted (the revision the file had).
+ */
+export const sizeText = (v: Version) =>
+  v.status === 'deleted'
+    ? v.previous
+      ? `deleted, was ${shortDigest(v.previous)}`
+      : 'deleted'
+    : bytesText(v.bytes);
 
 /** The test report or pull request that held a version, with the event that recorded it. */
 export function VersionStatus({
@@ -143,8 +156,7 @@ export function FilesWrittenSection({
                 <TableCell className="pl-4 align-top break-all whitespace-normal">
                   {open(f.latest, f.path)}
                   <span className="block text-[13px] break-normal text-muted-foreground sm:hidden">
-                    {TOOL_TEXT[f.latest.tool]} at {eventLink(f.latest.place)} ·{' '}
-                    {bytesText(f.latest.bytes)}
+                    {TOOL_TEXT[f.latest.tool]} at {eventLink(f.latest.place)} · {sizeText(f.latest)}
                     {f.versionCount > 1 && <> · {compare(f.path, f.latest, f.versionCount)}</>}
                   </span>
                   <span className="block sm:hidden">{status(f.latest)}</span>
@@ -160,7 +172,7 @@ export function FilesWrittenSection({
                         {f.earlier.map((v, i) => (
                           <li key={v.seq} className="py-0.5">
                             {open(v, `Version ${TOOL_TEXT[v.tool]}`)} at {eventLink(v.place)} ·{' '}
-                            {bytesText(v.bytes)} · {compare(f.path, v, f.versionCount - 1 - i)}
+                            {sizeText(v)} · {compare(f.path, v, f.versionCount - 1 - i)}
                             {v.tested && (
                               <>
                                 {' '}
@@ -183,10 +195,15 @@ export function FilesWrittenSection({
                   )}
                 </TableCell>
                 <TableCell className="align-top tabular-nums max-sm:hidden">
-                  {bytesText(f.latest.bytes)}
+                  {f.latest.status === 'deleted' ? 'Deleted' : bytesText(f.latest.bytes)}
                   {f.latest.sha256 && (
                     <span className="block text-[13px] text-muted-foreground">
-                      <Mono>{f.latest.sha256.replace(/^sha256:/, '').slice(0, 12)}</Mono>
+                      <Mono>{shortDigest(f.latest.sha256)}</Mono>
+                    </span>
+                  )}
+                  {f.latest.status === 'deleted' && f.latest.previous && (
+                    <span className="block text-[13px] text-muted-foreground">
+                      was <Mono>{shortDigest(f.latest.previous)}</Mono>
                     </span>
                   )}
                 </TableCell>

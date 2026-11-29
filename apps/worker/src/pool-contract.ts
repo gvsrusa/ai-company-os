@@ -224,6 +224,16 @@ export const RelPath = z
 
 const Digest = z.string().regex(/^sha256:[0-9a-f]{64}$/);
 /**
+ * ADR-0164 (aicos-private-worker/1.1.0): one recorded operation on a path in a rebuild,
+ * preparation or publication: its whole content, or `null` for a deletion (the explicit absent
+ * state; `''` is an empty file). Older releases refuse a null content (strict input), and the
+ * lease claim never gives a job carrying one to a known-older worker (`workspace_delete`).
+ */
+const FileOpItem = (max?: number) =>
+  z
+    .object({ path: RelPath, content: (max ? z.string().max(max) : z.string()).nullable() })
+    .strict();
+/**
  * ADR-0159: the manifest of a compact rebuild. `history` is the path and content digest of every
  * recorded write in event order (what the committed state is derived from); `files` is the final
  * digest of each changed path in first-write order. The worker checks that the history derives
@@ -235,8 +245,9 @@ export const CompactManifest = z
     v: z.literal(1),
     baseSha: Sha,
     state: Digest,
-    history: z.array(z.object({ path: RelPath, sha256: Digest }).strict()).max(1000),
-    files: z.array(z.object({ path: RelPath, sha256: Digest }).strict()).max(1000),
+    /** ADR-0164: a deletion's digest is null. */
+    history: z.array(z.object({ path: RelPath, sha256: Digest.nullable() }).strict()).max(1000),
+    files: z.array(z.object({ path: RelPath, sha256: Digest.nullable() }).strict()).max(1000),
   })
   .strict();
 export type CompactManifest = z.infer<typeof CompactManifest>;
@@ -246,7 +257,7 @@ export const PoolPrepareInput = z
     repo: PoolRepo,
     /** null: download the default-branch head; otherwise rebuild that base plus the writes. */
     baseSha: Sha.nullable(),
-    writes: z.array(z.object({ path: RelPath, content: z.string() }).strict()).max(1000),
+    writes: z.array(FileOpItem()).max(1000),
     /** First preparation of a continuing rework: start at the pull request's pinned head. */
     continuation: PoolContinuation.nullable().optional(),
   })
@@ -289,6 +300,8 @@ export const PoolWorkspaceToolInput = z
       'workspace_edit',
       'workspace_search',
       'workspace_children',
+      /** ADR-0164: `workspace_delete` (aicos-private-worker/1.1.0; older releases refuse it). */
+      'workspace_delete',
       'run_tests',
     ]),
     arguments: z.record(z.string(), z.unknown()),
@@ -357,20 +370,14 @@ export const PoolWorkspaceToolInput = z
         baseSha: Sha,
         tarballSha256: z.string().regex(/^sha256:[0-9a-f]{64}$/),
         /** Every recorded write in order (ADR-0132). */
-        writes: z
-          .array(z.object({ path: RelPath, content: z.string() }).strict())
-          .max(1000)
-          .optional(),
+        writes: z.array(FileOpItem()).max(1000).optional(),
         /**
          * ADR-0159 (compact rebuild, aicos-private-worker/1.0.0): instead of `writes`, the
          * latest committed content of each changed path, in first-write order, with the
          * manifest that ties them to the base and the committed state. Older releases refuse
          * both fields (strict input); the lease claim never gives them to a known-older one.
          */
-        files: z
-          .array(z.object({ path: RelPath, content: z.string().max(200_000) }).strict())
-          .max(1000)
-          .optional(),
+        files: z.array(FileOpItem(200_000)).max(1000).optional(),
         manifest: CompactManifest.optional(),
         operation: z.object({ seq: z.number().int().min(0).max(1_000_000_000) }).strict(),
       })
@@ -385,6 +392,8 @@ export const PoolWorkspaceToolInput = z
       .optional(),
   })
   .strict();
+/** The workspace_tool operation a pool worker before 1.1.0 refuses (ADR-0164). */
+export const POOL_WORKSPACE_DELETE_TOOL = 'workspace_delete';
 /** The workspace_tool input field a pool worker before 1.0.0 does not know (ADR-0159). */
 export const POOL_WRITE_GUARD_FIELD = 'writeGuard';
 /** The recovery field of a compact rebuild a pool worker before 1.0.0 does not know (ADR-0159). */
@@ -489,6 +498,14 @@ export const PoolWorkspaceToolResult = z.discriminatedUnion('status', [
       created: z.boolean().optional(),
     })
     .strict(),
+  /** ADR-0164: the file was deleted from the revision the call named. */
+  z
+    .object({
+      status: z.literal('deleted'),
+      path: RelPath,
+      previous: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+    })
+    .strict(),
   /** ADR-0147: the edited file's whole content and its digest (the platform records both). */
   z
     .object({
@@ -521,11 +538,7 @@ export const PoolPublishInput = z
      * pool tests and publishes exactly these files on the base commit, in a clean copy, never its
      * working copy. Every pool worker released before it refuses the field (strict input).
      */
-    files: z
-      .array(z.object({ path: RelPath, content: z.string().max(200_000) }).strict())
-      .min(1)
-      .max(1000)
-      .optional(),
+    files: z.array(FileOpItem(200_000)).min(1).max(1000).optional(),
     taskTitle: z.string().max(300),
     testProfile: PoolTestProfile,
     /** The pull request this replacement continues (linked in its text), or null. */
@@ -547,6 +560,15 @@ const PrUrl = z
   .regex(/^https:\/\/[^\s/]+\/[^\s]+\/pull\/[0-9]+$/);
 const Revision = z.string().regex(/^sha256:[0-9a-f]{64}$/);
 const BranchName = z.string().max(255);
+/**
+ * ADR-0164: the deletions a clean-copy publication made: each deleted path the base commit holds
+ * and the digest of its base bytes (a recorded deletion of a path the base does not hold changes
+ * nothing and is not listed). Sent only for a publication that carried a deletion.
+ */
+const PublishedDeletions = z
+  .array(z.object({ path: RelPath, sha256: Revision }).strict())
+  .max(1000)
+  .optional();
 
 export const PoolPublished = z.discriminatedUnion('status', [
   z.object({ status: z.literal('lost') }).strict(),
@@ -571,6 +593,7 @@ export const PoolPublished = z.discriminatedUnion('status', [
       revision: Revision.optional(),
       /** ADR-0122: the branch or pull request existed from an earlier attempt. */
       recovered: z.boolean().optional(),
+      deleted: PublishedDeletions,
     })
     .strict(),
   /** ADR-0122: the tests failed repairably and the run's repair is available: nothing published. */
@@ -580,6 +603,7 @@ export const PoolPublished = z.discriminatedUnion('status', [
       sandbox: PoolSandboxResult,
       testRunner: z.enum(TEST_RUNNERS),
       revision: Revision,
+      deleted: PublishedDeletions,
     })
     .strict(),
   /** ADR-0122: what the branch or pull request holds is not the tested code: nothing recorded. */
@@ -589,6 +613,7 @@ export const PoolPublished = z.discriminatedUnion('status', [
       sandbox: PoolSandboxResult.nullable(),
       testRunner: z.enum(TEST_RUNNERS),
       revision: Revision,
+      deleted: PublishedDeletions,
       conflict: z
         .object({
           kind: z.enum(PUBLICATION_CONFLICT_KINDS),
@@ -778,10 +803,14 @@ const DRAFT_NOTE: Partial<Record<TestOutcome, string>> = {
 export function pullRequestText(input: {
   runId: string;
   taskTitle: string;
+  /** The written paths (ADR-0164: a deleted path is listed in `deleted` instead). */
   paths: string[];
   report: TestReportData;
   continuation?: PoolContinuation | null;
+  /** ADR-0164: each deleted path and the digest of the base bytes it removes. */
+  deleted?: readonly { path: string; sha256: string }[];
 }): { title: string; body: string; commitMessage: string } {
+  const deleted = input.deleted ?? [];
   const r = input.report;
   const ran = testCountText(r);
   const result = r.passed
@@ -801,7 +830,12 @@ export function pullRequestText(input: {
         : []),
       '',
       `Task: ${input.taskTitle}`,
-      `Files changed: ${input.paths.map((p) => `\`${p}\``).join(', ')}`,
+      ...(input.paths.length || !deleted.length
+        ? [`Files changed: ${input.paths.map((p) => `\`${p}\``).join(', ') || 'none'}`]
+        : []),
+      ...(deleted.length
+        ? [`Files deleted: ${deleted.map((d) => `\`${d.path}\` (was \`${d.sha256}\`)`).join(', ')}`]
+        : []),
       `Sandbox tests before publishing: \`${r.command}\` (test profile version ${r.profileVersion}): ${result}; log digest \`${r.logSha256 ?? 'none'}\`.`,
       ...(r.passed ? [] : ['', DRAFT_NOTE[r.outcome] ?? 'Kept as a draft until the tests pass.']),
     ].join('\n'),
