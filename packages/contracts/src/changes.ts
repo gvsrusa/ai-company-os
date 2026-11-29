@@ -42,6 +42,7 @@ export const ChangeKind = z.enum([
   'requirement_replaced',
   'requirement_dropped',
   'requirement_tasks_carried',
+  'task_followed_up',
 ]);
 
 /** The record an entry was read from; `(type, id)` is unique and never changes. */
@@ -58,6 +59,7 @@ export const ChangeSource = z
       'capability_decision',
       'requirement_decision',
       'requirement_carry_forward',
+      'task_follow_up',
     ]),
     id: Uuid,
   })
@@ -210,6 +212,21 @@ export const ChangeDetail = z.discriminatedUnion('kind', [
       predecessor: RequirementKeyRef.extend({ version: Version }).strict(),
       successor: RequirementKeyRef.extend({ version: Version }).strict(),
       tasks: z.array(z.object({ id: Uuid, title: z.string() }).strict()),
+    })
+    .strict(),
+  z
+    .object({
+      /**
+       * ADR-0131: a person created a fresh task (the entry's task) on an agreed successor for
+       * started work of the replaced predecessor. Task creation only: the original task keeps
+       * its runs, acceptance and cited evidence. Titles are current display values.
+       */
+      kind: z.literal('task_followed_up'),
+      /** The original task it follows (linked to the predecessor). */
+      follows: z.object({ id: Uuid, title: z.string() }).strict(),
+      /** The successor the new task is linked to, at the version the follow-up recorded. */
+      successor: RequirementKeyRef.extend({ version: Version }).strict(),
+      predecessor: RequirementKeyRef,
     })
     .strict(),
 ]);

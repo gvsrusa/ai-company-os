@@ -27,8 +27,10 @@ import { approvalTitle } from '../approvals/actions.js';
 import { ORDINARY_STATUSES, seesRestricted } from '../knowledge/knowledge.service.js';
 import {
   byRelevance,
+  excerpt,
   likeEscape,
   MATCH_TIERS,
+  TITLE_TIERS,
   matchTier,
   identifierOf,
   pullRequestRefOf,
@@ -267,6 +269,7 @@ function result(
   knowledge: SearchResult['knowledge'] = null,
   requirement: SearchResult['requirement'] = null,
   pullRequest: SearchResult['pullRequest'] = null,
+  taskMatch: SearchResult['taskMatch'] = null,
 ): SearchResult {
   return {
     kind,
@@ -287,6 +290,7 @@ function result(
     knowledge,
     requirement,
     pullRequest,
+    taskMatch,
     updatedAt: r.ts.toISOString(),
   };
 }
@@ -441,6 +445,7 @@ export class SearchService {
         LIMIT ${take} OFFSET ${offset}`.execute(trx);
       return rows.map((r) => result(kind, r, 'exact', ident.type));
     }
+    if (kind === 'task') return this.taskText(trx, tenantId, from, q, take, offset);
     const lit = likeEscape(q);
     const { rows } = await sql<Row & { tier: number }>`
       SELECT b.*, CASE WHEN lower(b.title) = lower(${q}) THEN 0
@@ -450,6 +455,58 @@ export class SearchService {
       ORDER BY tier, b.ts DESC, b.id DESC
       LIMIT ${take} OFFSET ${offset}`.execute(trx);
     return rows.map((r) => result(kind, r, MATCH_TIERS[r.tier] ?? 'contains'));
+  }
+
+  /**
+   * ADR-0130: tasks by text, read from each task's current row: its title (exact → prefix →
+   * contains, as every kind), then one of its acceptance criteria, then its description, LIKE
+   * metacharacters literal. Each task appears once: the first matching criterion stands for it,
+   * and a title match wins over both. Tenant (and, ADR-0120, project) filters are part of `from`,
+   * so they apply before ranking, LIMIT and OFFSET. Acceptance receipts are not read here.
+   */
+  private async taskText(
+    trx: Trx,
+    tenantId: string,
+    from: RawBuilder<Row>,
+    q: string,
+    take: number,
+    offset: number,
+  ): Promise<SearchResult[]> {
+    const lit = likeEscape(q);
+    const any = `%${lit}%`;
+    const { rows } = await sql<
+      Row & {
+        tier: number;
+        criterion: string | null;
+        criterion_text: string | null;
+        description: string;
+      }
+    >`
+      SELECT b.*, x.ord AS criterion, x.text AS criterion_text, t.description,
+             CASE WHEN lower(b.title) = lower(${q}) THEN 0
+                  WHEN b.title ILIKE ${`${lit}%`} ESCAPE '\\' THEN 1
+                  WHEN b.title ILIKE ${any} ESCAPE '\\' THEN 2
+                  WHEN x.ord IS NOT NULL THEN 3 ELSE 4 END AS tier
+      FROM (${from}) b
+      JOIN tasks t ON t.tenant_id = ${tenantId} AND t.id = b.id
+      LEFT JOIN LATERAL (
+        SELECT e.ord, e.text
+          FROM jsonb_array_elements_text(t.acceptance_criteria) WITH ORDINALITY AS e(text, ord)
+         WHERE e.text ILIKE ${any} ESCAPE '\\'
+         ORDER BY e.ord LIMIT 1) x ON true
+      WHERE b.title ILIKE ${any} ESCAPE '\\' OR x.ord IS NOT NULL
+         OR t.description ILIKE ${any} ESCAPE '\\'
+      ORDER BY tier, b.ts DESC, b.id DESC
+      LIMIT ${take} OFFSET ${offset}`.execute(trx);
+    return rows.map((r) => {
+      if (r.tier < 3) return result('task', r, MATCH_TIERS[r.tier] ?? 'contains');
+      const criterion = r.tier === 3 && r.criterion !== null && r.criterion_text !== null;
+      return result('task', r, criterion ? 'criterion' : 'description', null, null, null, null, {
+        field: criterion ? 'acceptance_criterion' : 'description',
+        criterion: criterion ? Number(r.criterion) : null,
+        excerpt: excerpt(criterion ? (r.criterion_text ?? '') : r.description, q),
+      });
+    });
   }
 
   /**
@@ -768,7 +825,7 @@ export class SearchService {
           ? ('listed' as const)
           : r.tier === 0
             ? ('key' as const)
-            : (MATCH_TIERS[r.tier - 1] ?? 'contains'),
+            : (TITLE_TIERS[r.tier - 1] ?? 'contains'),
         updatedAt: r.updated_at.toISOString(),
       })),
       nextCursor:

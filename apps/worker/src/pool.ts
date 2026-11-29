@@ -23,13 +23,23 @@ import { runTestRunner } from './sandbox.js';
 import { publishVerified, workspaceRevision } from './publication.js';
 import { poolBaselineTests } from './pool-baseline.js';
 import {
-  extractTarball,
+  countFiles,
+  LIST_PAGE_SIZE,
   listFiles,
   readText,
   workspaceDir,
   writeText,
   WorkspacePathError,
 } from './workspace.js';
+import {
+  beginWrite,
+  cacheTarball,
+  cachedTarball,
+  cleanCopy,
+  listingPage,
+  materialize,
+  workingCopyCurrent,
+} from './working-copy.js';
 import {
   firstIssue,
   PoolModelInput,
@@ -255,18 +265,19 @@ export function createPoolActivities(deps: PoolDeps) {
         .catch(providerFailure);
       const dir = workspaceDir(input.repo.runId);
       try {
-        await extractTarball(dir, tar);
-        for (const w of input.writes) await writeText(dir, w.path, w.content);
+        // ADR-0127: rebuilt in a fresh directory, exposed only once complete.
+        await materialize(dir, baseSha, tar, input.writes);
+        await cacheTarball(dir, baseSha, tar);
       } catch (e) {
         if (e instanceof WorkspacePathError)
           throw new PoolJobError('RepositoryNotReady', e.message);
         throw e;
       }
-      const files = await listFiles(dir);
+      const files = await countFiles(dir);
       return {
         baseSha,
         defaultBranch: info.defaultBranch,
-        files: files.length,
+        files,
         tarballSha256: sha(tar),
       };
     },
@@ -276,18 +287,31 @@ export function createPoolActivities(deps: PoolDeps) {
       const input = parsed(PoolWorkspaceToolInput, raw);
       ownTenant(input.repo.tenantId);
       const dir = workspaceDir(input.repo.runId);
-      if (!(await exists(dir))) return { status: 'lost' };
+      const state = input.workspaceState;
+      // ADR-0127: only a copy holding exactly the run's committed state is used; anything
+      // uncertain is reported lost and rebuilt from the run's records.
+      if (state ? !(await workingCopyCurrent(dir, state)) : !(await exists(dir)))
+        return { status: 'lost' };
       const args = input.arguments;
       try {
         switch (input.name) {
-          case 'workspace_list':
-            return {
-              status: 'listed',
-              files: await listFiles(
+          case 'workspace_list': {
+            if (!state) {
+              // A platform from before ADR-0127 accepts only the first page, without continuation.
+              const all = await listFiles(
                 dir,
                 typeof args.path === 'string' && args.path !== '' ? args.path : '.',
-              ),
+              );
+              return { status: 'listed', files: all.slice(0, LIST_PAGE_SIZE) };
+            }
+            const page = await listingPage(dir, { runId: input.repo.runId, state }, args);
+            return {
+              status: 'listed',
+              files: page.files,
+              total: page.total,
+              next: page.nextCursor,
             };
+          }
           case 'workspace_read':
             return {
               status: 'read',
@@ -295,6 +319,8 @@ export function createPoolActivities(deps: PoolDeps) {
               content: await readText(dir, args.path),
             };
           case 'workspace_write':
+            // ADR-0127: pending until the platform records it (the next job's state says so).
+            if (state) await beginWrite(dir, args.path, args.content);
             return { status: 'written', path: await writeText(dir, args.path, args.content) };
           case 'run_tests': {
             const p = input.testProfile ?? DEFAULT_TEST_PROFILE;
@@ -323,12 +349,48 @@ export function createPoolActivities(deps: PoolDeps) {
       const input = parsed(PoolPublishInput, raw);
       const dir = workspaceDir(input.repo.runId);
       ownTenant(input.repo.tenantId);
-      if (!(await exists(dir))) return { status: 'lost' };
       const { gh, token } = repo(input.repo);
-      const files = [];
-      for (const path of input.paths) files.push({ path, content: await readText(dir, path) });
+      let files: { path: string; content: string }[] = [];
+      let tests: PoolSandboxResult | null;
+      if (input.files) {
+        // ADR-0127: the platform's verified records are the publication; they are tested in a
+        // clean copy of the base commit (never the working copy) and published as they are.
+        files = input.files;
+        const listed = files.map((f) => f.path);
+        if (
+          new Set(listed).size !== listed.length ||
+          listed.length !== input.paths.length ||
+          listed.some((p, i) => p !== input.paths[i])
+        )
+          throw new PoolJobError(
+            'PoolInputInvalid',
+            'invalid pool job input: files: do not match paths',
+          );
+        const tar =
+          (await cachedTarball(dir, input.baseSha)) ??
+          (await gh
+            .downloadTarball(input.repo.owner, input.repo.name, input.baseSha)
+            .catch(providerFailure));
+        let clean;
+        try {
+          clean = await cleanCopy(dir, input.baseSha, tar, files);
+        } catch (e) {
+          if (e instanceof WorkspacePathError)
+            throw new PoolJobError('RepositoryNotReady', e.message);
+          throw e;
+        }
+        try {
+          tests = await sandbox(clean.dir, input.testProfile);
+        } finally {
+          await clean.remove();
+        }
+      } else {
+        // A platform from before ADR-0127: the paths, read from the working copy.
+        if (!(await exists(dir))) return { status: 'lost' };
+        for (const path of input.paths) files.push({ path, content: await readText(dir, path) });
+        tests = await sandbox(dir, input.testProfile);
+      }
       const revision = workspaceRevision(input.baseSha, files);
-      const tests = await sandbox(dir, input.testProfile);
       const log = tests
         ? testLog(tests, input.testProfile.runner)
         : unsupportedLog(input.testProfile.runner);

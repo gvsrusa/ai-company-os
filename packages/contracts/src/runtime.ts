@@ -459,6 +459,17 @@ export const AgentRun = z
      * for one repair attempt before it publishes. False on runs started before it.
      */
     testRepair: z.boolean(),
+    /**
+     * ADR-0128: the passing baseline check the run was started from and the commit it tested. The
+     * run prepares exactly that commit, whatever the branch does later. Null: the default-branch
+     * head at preparation (or a reviewed pull request's head for a continuing rework). A baseline
+     * pass describes the unmodified code only; it is never evidence about the run's changes.
+     */
+    baselineCheckId: Uuid.nullable(),
+    baselineSha: z
+      .string()
+      .regex(/^[0-9a-f]{40}$/)
+      .nullable(),
     modelProvider: z.string(),
     modelId: z.string(),
     adapterId: z.string(),
@@ -514,6 +525,13 @@ export const RunStart = z
      * and remaining limits) before publishing. Only for runs that publish a pull request.
      */
     testRepair: z.boolean().optional(),
+    /**
+     * ADR-0128: start from this passing baseline check. The API resolves its facts itself and
+     * refuses (409) unless it is a completed passing check of the task's repository, on the
+     * employee's execution environment, with the current test profile and runner image, at the
+     * head the provider reports now. The run is pinned to the tested commit.
+     */
+    baselineCheckId: Uuid.optional(),
   })
   .strict()
   .meta({ id: 'RunStart' });
@@ -647,7 +665,15 @@ export const RUN_INTENT_FAILURES = [
  * dependencies clear (ADR-0056). The If-Match task version is part of the authorization.
  */
 export const RunIntentPut = z
-  .object({ agentId: Uuid, expiresAt: Timestamp })
+  .object({
+    agentId: Uuid,
+    expiresAt: Timestamp,
+    /**
+     * ADR-0128: the one-repair choice of ADR-0122 for the run this authorization starts
+     * (default false). Needs a task with a repository and an employee with workspace tools.
+     */
+    testRepair: z.boolean().optional(),
+  })
   .strict()
   .meta({ id: 'RunIntentPut' });
 export const RunIntent = z
@@ -669,6 +695,8 @@ export const RunIntent = z
     failedAt: Timestamp.nullable(),
     failureCode: z.enum(RUN_INTENT_FAILURES).nullable(),
     failureReason: z.string().nullable(),
+    /** ADR-0128: the run it starts may repair one failing final test; false on older intents. */
+    testRepair: z.boolean(),
   })
   .strict()
   .meta({ id: 'RunIntent' });
@@ -747,6 +775,9 @@ export const RUN_READINESS_CODES = [
   /** Not blocking (ADR-0123): the pool's last heartbeat named a version the platform does not
    * recognize, so compatibility is not known before a job runs. */
   'pool_worker_version_unknown',
+  /** Not blocking (ADR-0129): workers on a known-old release are online beside compatible ones;
+   * model steps wait for a compatible worker, older ones take only other work. */
+  'pool_worker_versions_mixed',
   /** Not blocking: a tool granted to the agent is not allowed by the execution policy. */
   'policy_denies_tool',
   /** Not blocking: a granted tool needs a repository or design brief the task does not have. */

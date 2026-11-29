@@ -210,6 +210,16 @@ function describe(
           .join(' · '),
         links: [{ href: `${base}/r/${d.predecessor.id}`, text: `Open ${d.predecessor.key}` }],
       };
+    // ADR-0131: the new task was created; acceptance stays with the task it follows.
+    case 'task_followed_up':
+      return {
+        text: `Created on ${d.successor.key} as a follow-up of “${d.follows.title}”`,
+        note: `${d.predecessor.key} was replaced by ${d.successor.key} (v${d.successor.version}); the original task keeps its runs, acceptance and evidence`,
+        links: [
+          { href: `${base}/task/${d.follows.id}`, text: 'Open original task' },
+          { href: `${base}/r/${d.successor.id}`, text: `Open ${d.successor.key}` },
+        ],
+      };
   }
 }
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import { BaselineCheckSelection, type BaselineCheck } from '@aicos/contracts';
 import { ago, when } from '@/components/chrome';
@@ -6,6 +7,7 @@ import { ActionForm } from '@/components/action-form';
 import { LiveRefresh } from '@/components/live-refresh';
 import {
   recoverRepositorySetupCheckAction,
+  startFromTestedBaselineAction,
   testRepositorySetupAction,
 } from '@/app/test-profile-actions';
 import { api } from '@/server/api';
@@ -121,6 +123,11 @@ export async function BaselineCheckPanel({
       ? `the AI employee’s private worker pool${s.workerPoolName ? ` ${s.workerPoolName}` : ''}`
       : 'the platform worker';
   const outcome = c?.report ? OUTCOME[c.report.outcome] : null;
+  // ADR-0128: a current passing check can be the first run's starting point (the API re-checks).
+  const tested =
+    c?.status === 'completed' && c.report?.passed === true && s.current && !s.unavailable
+      ? c
+      : null;
   return (
     <div className="border-t px-4 py-3" aria-labelledby="baseline-h">
       <LiveRefresh active={open && !lost} intervalMs={3000} />
@@ -200,6 +207,56 @@ export async function BaselineCheckPanel({
             {c.log}
           </pre>
         </details>
+      )}
+
+      {tested && s.canRequest && (
+        <div className="mt-3 border-t pt-3" aria-labelledby="baseline-start-h">
+          <h4 id="baseline-start-h" className="m-0 text-sm font-semibold">
+            Start from this tested baseline
+          </h4>
+          <dl className="kv mt-1.5">
+            <dt>Repository</dt>
+            <dd>{tested.repositoryName}</dd>
+            <dt>Commit</dt>
+            <dd>
+              {tested.defaultBranch} at <Mono>{tested.commitSha.slice(0, 12)}</Mono>
+            </dd>
+            <dt>Test profile</dt>
+            <dd>
+              <Mono>{tested.profile.command}</Mono> (
+              {tested.profile.version === 0
+                ? 'the platform default'
+                : `version ${tested.profile.version}`}
+              )
+            </dd>
+            <dt>Runs on</dt>
+            <dd>{where}</dd>
+          </dl>
+          <p className="m-0 mt-1.5 text-muted-foreground">
+            The first run prepares exactly this commit, even if the branch moves after you start.
+            The pass describes the unmodified code only; the run’s own tests decide its pull
+            request. To work from the branch as it is when the run prepares, use Start run above.
+          </p>
+          <div className="mt-2">
+            <ActionForm
+              id={`baseline-start-${tested.id}`}
+              action={startFromTestedBaselineAction.bind(
+                null,
+                tenantId,
+                projectId,
+                s.taskId,
+                s.agentId,
+                tested.id,
+                s.repositoryId,
+              )}
+              idempotencyKey={randomUUID()}
+              fields={[]}
+              submit="Start from this tested baseline"
+              pending="Starting…"
+              compact
+            />
+          </div>
+        </div>
       )}
 
       <div className="mt-3">

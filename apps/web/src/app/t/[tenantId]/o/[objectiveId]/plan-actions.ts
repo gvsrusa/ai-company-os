@@ -190,6 +190,8 @@ export async function launchPlanAction(
         expectedVersion: Number(text(fd, `version:${t.id}`)),
         ...(repositoryId ? { repositoryId } : {}),
         ...(expiresAt ? { expiresAt } : {}),
+        // ADR-0128: one repair of a failing final test, now or when the task's dependencies clear.
+        ...(text(fd, `testRepair:${t.id}`) === 'true' ? { testRepair: true } : {}),
       };
     });
   if (items.length === 0)

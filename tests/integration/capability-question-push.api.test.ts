@@ -270,13 +270,26 @@ describe('a provider question reaches the one person who answers it (ADR-0125)',
     try {
       const q = await ask(id);
       expect(await rows(subs.dave)).toEqual([]);
-      expect(await rows(subs.alice)).toEqual([]);
       expect(await rows(subs.carol)).toEqual([]);
+      // ADR-0130: the owner is told it needs reassignment (no question push of their own).
+      const s = await db.su.query<{ id: string }>(
+        `SELECT id FROM membership_suspensions WHERE tenant_id = $1 AND user_id = $2 ORDER BY created_at DESC LIMIT 1`,
+        [tenant, ids.dave],
+      );
+      expect(await rows(subs.alice)).toEqual([
+        {
+          status: 'pending',
+          reason: null,
+          attempts: 0,
+          episode: `stranded:${q}:requester:${s.rows[0]!.id}`,
+        },
+      ]);
       const a = await handOff(alice, id, q, ids.carol);
       expect(await rows(subs.carol)).toEqual([
         { status: 'pending', reason: null, attempts: 0, episode: `question:${q}:${a}` },
       ]);
-      expect(await sender().runOnce()).toMatchObject({ claimed: 1, sent: 1 });
+      // The recovery came first, so the owner's stranded alert is no longer sent.
+      expect(await sender().runOnce()).toMatchObject({ claimed: 2, sent: 1, skipped: 1 });
     } finally {
       await suspension(ids.dave, false);
     }

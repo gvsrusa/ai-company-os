@@ -30,6 +30,7 @@ const SOURCE_TYPES: readonly SourceType[] = [
   'capability_decision',
   'requirement_decision',
   'requirement_carry_forward',
+  'task_follow_up',
 ];
 
 /** Where a paging session stands: its fixed upper bound and the last entry it returned. */
@@ -91,7 +92,11 @@ interface Row {
  *   projects are in view);
  * - requirement decisions (ADR-0126): a person agreeing, replacing (one entry naming the
  *   successor) or dropping a requirement, from the immutable decision record, and carrying
- *   tasks forward to a successor (ADR-0121), from the carry-forward record.
+ *   tasks forward to a successor (ADR-0121), from the carry-forward record;
+ * - follow-up creations (ADR-0131): a person creating a fresh task on an agreed successor for
+ *   started work of the replaced predecessor, from the immutable follow-up record, grouped under
+ *   the new task and naming the task it follows. Task creation only: acceptance and cited
+ *   evidence stay with the original task.
  *
  * The first page fixes the window's upper bound; every later page of that session reads the
  * same `(since, until]` and continues after the last `(at, source type, id)` it returned, so a
@@ -321,6 +326,23 @@ export class ChangesService {
               JOIN requirements sr ON sr.id = cf.successor_id
               JOIN requirements pr ON pr.id = cf.predecessor_id
              WHERE cf.company_id = ${c} AND cf.project_id IN (${ids}) AND ${between('cf.created_at')}
+            UNION ALL
+            -- ADR-0131: titles and keys are current display values, as elsewhere in the feed.
+            SELECT 'task_follow_up', fu.id, fu.created_at, 'task_followed_up',
+                   'human', fu.created_by,
+                   fu.project_id, NULL::uuid,
+                   nt.id, nt.title, nt.state,
+                   'task', nt.id, nt.title,
+                   jsonb_build_object('followsId', ot.id, 'followsTitle', ot.title,
+                                      'successorId', sr.id, 'successorKey', sr.key,
+                                      'successorVersion', fu.requirement_version,
+                                      'predecessorId', pr.id, 'predecessorKey', pr.key)
+              FROM task_follow_ups fu
+              JOIN tasks nt ON nt.id = fu.task_id
+              JOIN tasks ot ON ot.id = fu.predecessor_task_id
+              JOIN requirements sr ON sr.id = fu.requirement_id
+              JOIN requirements pr ON pr.id = fu.predecessor_requirement_id
+             WHERE fu.company_id = ${c} AND fu.project_id IN (${ids}) AND ${between('fu.created_at')}
           ) s
           ${continued}
           ORDER BY s.at, s.source_type, s.id
@@ -487,6 +509,17 @@ function detail(r: Row): Item['detail'] {
               title: str(t.title),
             }))
           : [],
+      };
+    case 'task_followed_up':
+      return {
+        kind: r.kind,
+        follows: { id: str(d.followsId), title: str(d.followsTitle) },
+        successor: {
+          id: str(d.successorId),
+          key: str(d.successorKey),
+          version: Number(d.successorVersion),
+        },
+        predecessor: { id: str(d.predecessorId), key: str(d.predecessorKey) },
       };
   }
 }

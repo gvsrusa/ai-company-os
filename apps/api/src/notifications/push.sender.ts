@@ -20,7 +20,9 @@ import {
   currentReviewHandoff,
   membershipRole,
   migrationReadiness,
+  isStrandedEpisode,
   questionEpisodeOf,
+  strandedEpisode,
   reviewHandoffOf,
   reworkTransitionOf,
   stagingInvalidationEpisode,
@@ -120,6 +122,8 @@ const TEXT: Record<QueueKind, string> = {
   rework_requested: 'Requested rework is waiting for you to start in',
   // ADR-0125: its own opt-in; the question text stays on the authenticated page.
   capability_question: 'A provider question is waiting for your answer in',
+  // ADR-0130: delivered under the `capability_question` opt-in; nothing about the question.
+  capability_question_stranded: 'A provider question needs an owner to reassign it in',
 };
 /** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
 const FAILED_CHECK_TEXT = 'A production release failed its post-release check in';
@@ -146,7 +150,11 @@ export function takeoverOf(episode: string): { suspensionId: string; taskEpisode
  * `failed_run` opt-in; its episode names the intent (`run_intent:<id>`, apps/worker push-plan).
  */
 export function queueKindOf(kind: PushKind, episode: string): QueueKind {
-  return kind === 'failed_run' && episode.startsWith('run_intent:') ? 'failed_handoff' : kind;
+  if (kind === 'failed_run' && episode.startsWith('run_intent:')) return 'failed_handoff';
+  // ADR-0130: a stranded question is an owner's recovery item, under the question opt-in.
+  if (kind === 'capability_question' && isStrandedEpisode(episode))
+    return 'capability_question_stranded';
+  return kind;
 }
 const company = (name: string) => (name.length > 60 ? `${name.slice(0, 59)}…` : name);
 
@@ -279,6 +287,19 @@ export class PushSender {
     if (d.kind === 'rework_requested') return item.transitionId === reworkTransitionOf(d.episode);
     // ADR-0125: a question delivery is current while the subscriber's item is still that question
     // in that assignment; a handoff is a new episode for the new holder, with its own delivery.
+    // ADR-0130: a stranded question's delivery is current while the owner's recovery item still
+    // names that question, assignment and loss of eligibility (a later suspension is its own).
+    if (d.kind === 'capability_question' && isStrandedEpisode(d.episode)) {
+      const s = item.question?.stranded;
+      return (
+        !!s &&
+        !!item.question &&
+        strandedEpisode(
+          { decisionId: item.question.decisionId, assignment: item.question.assignment ?? null },
+          s,
+        ) === d.episode
+      );
+    }
     if (d.kind === 'capability_question') {
       const ep = questionEpisodeOf(d.episode);
       return (

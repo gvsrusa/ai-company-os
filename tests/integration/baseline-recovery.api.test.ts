@@ -259,7 +259,7 @@ beforeAll(async () => {
       .body,
   );
   await api.anon
-    .post('/v1/worker-pools/heartbeat', { version: 'aicos-private-worker/0.3.0' })
+    .post('/v1/worker-pools/heartbeat', { version: 'aicos-private-worker/0.4.0' })
     .set('Authorization', `Bearer ${pool.token}`)
     .expect(200);
   ids.pooled = await agent('recovery-pooled', pool.id);

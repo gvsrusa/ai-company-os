@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { AgentList, Company, WorkerPoolList } from '@aicos/contracts';
 import { Plus, Server } from 'lucide-react';
+import Link from 'next/link';
 import { when } from '@/components/chrome';
 import { Mono, Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
@@ -53,6 +54,10 @@ export default async function WorkerPools({
   const assigned = (poolId: string) =>
     agents.items.filter((a) => a.workerPoolId === poolId).map((a) => a.name);
   const canRevoke = manage && pools.items.some((p) => p.status === 'active');
+  // ADR-0129: model steps a known-old worker passed over, oldest first.
+  const waiting = pools.items
+    .flatMap((p) => p.waitingJobs.map((job) => ({ pool: p.name, job })))
+    .sort((a, b) => a.job.queuedAt.localeCompare(b.job.queuedAt));
   // Creating a pool is refused unless the operator switched pools on: say so up front.
   const canCreate = manage && pools.poolsEnabled;
   // One dialog, in the page head: it must outlive the empty state, which the first pool replaces
@@ -171,18 +176,37 @@ export default async function WorkerPools({
                         'Never'
                       )}
                     </TableCell>
-                    <TableCell>
-                      {p.lastVersion ? <Mono>{p.lastVersion}</Mono> : '—'}
-                      {/* ADR-0123: only a recognized release older than required is called out. */}
-                      {p.versionStatus === 'outdated' ? (
-                        <span className="mt-0.5 block">
-                          <StatusBadge status="blocked" text="Upgrade needed" />
+                    <TableCell className="whitespace-normal">
+                      {/* ADR-0129: every version seen in the online window; offline, the last. */}
+                      {(p.onlineVersions.length > 0
+                        ? p.onlineVersions
+                        : p.lastVersion
+                          ? [{ version: p.lastVersion, versionStatus: p.versionStatus }]
+                          : []
+                      ).map((v) => (
+                        <span key={v.version} className="block">
+                          <Mono>{v.version}</Mono>
+                          {/* ADR-0123: only a recognized release older than required is called out. */}
+                          {v.versionStatus === 'outdated' ? (
+                            <span className="mt-0.5 block">
+                              <StatusBadge status="blocked" text="Upgrade needed" />
+                            </span>
+                          ) : v.versionStatus === 'unknown' ? (
+                            <span className="block text-muted-foreground">
+                              Not a recognized release
+                            </span>
+                          ) : null}
                         </span>
-                      ) : p.lastVersion && p.versionStatus === 'unknown' ? (
-                        <span className="block text-muted-foreground">
-                          Not a recognized release
+                      ))}
+                      {p.onlineVersions.length === 0 && !p.lastVersion && '—'}
+                      {p.waitingJobs.length > 0 && (
+                        <span className="mt-1 block text-muted-foreground">
+                          {p.waitingJobs.length === 1
+                            ? '1 model step waits'
+                            : `${p.waitingJobs.length} model steps wait`}{' '}
+                          for a worker at <Mono>{pools.requiredWorkerVersion}</Mono> or later
                         </span>
-                      ) : null}
+                      )}
                     </TableCell>
                     <TableCell
                       className={`max-w-64 whitespace-normal ${manage ? '' : 'pr-4'} ${names.length ? '' : 'text-muted-foreground'}`}
@@ -224,10 +248,11 @@ export default async function WorkerPools({
         )}
         {pools.items.length > 0 && (
           <p className="m-0 border-t px-4 py-3 text-muted-foreground">
-            Runs need <Mono>{pools.requiredWorkerVersion}</Mono> or later. The worker version is
-            what the last worker to connect reported; with several workers in a pool, upgrade every
-            one of them. A run whose job is taken by an older worker still stops before any model
-            call.
+            Runs need <Mono>{pools.requiredWorkerVersion}</Mono> or later. The worker version lists
+            every version the pool’s workers reported in the last two minutes; with several workers
+            in a pool, upgrade every one of them. A model step is given only to a worker at the
+            required release or later: an older worker takes other work, and a run whose step no
+            suitable worker takes stops before any model call.
           </p>
         )}
         {canRevoke && (
@@ -237,6 +262,55 @@ export default async function WorkerPools({
           </p>
         )}
       </Section>
+
+      {waiting.length > 0 && (
+        <Section id="waiting-h" title="Waiting for a compatible worker">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="pl-4">Run</TableHead>
+                <TableHead className="max-sm:hidden">Pool</TableHead>
+                <TableHead className="max-sm:hidden">Queued</TableHead>
+                <TableHead className="pr-4">Passed over by</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {waiting.map(({ pool, job }) => (
+                <TableRow key={job.jobId}>
+                  <TableCell className="pl-4">
+                    {job.runId ? (
+                      <Link href={`/t/${tenantId}/run/${job.runId}`}>
+                        Run <Mono>{job.runId.slice(0, 8)}</Mono>
+                      </Link>
+                    ) : (
+                      'Model step'
+                    )}
+                    <span className="block text-muted-foreground sm:hidden">
+                      {pool} · queued <span className="tabular-nums">{when(job.queuedAt)}</span>
+                    </span>
+                  </TableCell>
+                  <TableCell className="max-sm:hidden">{pool}</TableCell>
+                  <TableCell className="max-sm:hidden">
+                    <span className="tabular-nums">{when(job.queuedAt)}</span>
+                  </TableCell>
+                  <TableCell className="pr-4 whitespace-normal">
+                    <Mono>{job.passedOverVersion}</Mono>
+                    <span className="block text-muted-foreground">
+                      <span className="tabular-nums">{when(job.passedOverAt)}</span>
+                    </span>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <p className="m-0 border-t px-4 py-3 text-muted-foreground">
+            A worker older than <Mono>{pools.requiredWorkerVersion}</Mono> cannot enforce a run’s
+            output allowance, so it leaves these model steps for another worker. Nothing has been
+            sent to a model and no attempt is used. Upgrade the older workers or start one at the
+            required release; a step no suitable worker takes within two minutes fails its run.
+          </p>
+        </Section>
+      )}
     </>
   );
 }

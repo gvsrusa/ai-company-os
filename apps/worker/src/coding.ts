@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { access } from 'node:fs/promises';
 import { ApplicationFailure } from '@temporalio/common';
 import { sql, type Transaction } from 'kysely';
 import {
@@ -24,14 +23,20 @@ import {
   type TestReportData,
 } from './pool-contract.js';
 import { publicationBranch, publishVerified, runBranch, workspaceRevision } from './publication.js';
+import { baselineFailure, baselinePayload, runBaselinePin } from './baseline-pin.js';
+import { countFiles, readText, workspaceDir, writeText, WorkspacePathError } from './workspace.js';
 import {
-  extractTarball,
-  listFiles,
-  readText,
-  workspaceDir,
-  writeText,
-  WorkspacePathError,
-} from './workspace.js';
+  beginWrite,
+  cacheTarball,
+  cachedTarball,
+  cleanCopy,
+  contentSha,
+  finalFiles,
+  listingPage,
+  materialize,
+  stateOf,
+  workingCopyCurrent,
+} from './working-copy.js';
 
 type Trx = Transaction<DB>;
 const sha = (b: Uint8Array | string) => `sha256:${createHash('sha256').update(b).digest('hex')}`;
@@ -275,15 +280,18 @@ export async function prepareWorkspace(
     .where('type', '=', 'WORKSPACE_PREPARED')
     .executeTakeFirst();
   if (prior) {
-    const p = prior.payload as { baseSha: string; defaultBranch: string };
-    await ensureWorkspace(trx, env, target, p.baseSha);
+    const p = prior.payload as unknown as Prepared & { defaultBranch: string };
+    await ensureWorkspace(trx, env, target, p);
     return { baseSha: p.baseSha, defaultBranch: p.defaultBranch };
   }
   const cont = await runContinuation(trx, env);
   if (cont) assertContinuationRepository(cont, target);
+  // ADR-0128: a run started from a tested baseline prepares exactly that commit (a continuing
+  // rework keeps its reviewed pull request's head).
+  const pin = cont ? null : await runBaselinePin(trx, env);
   const { gh } = await repoService(trx, target);
   const repo = await gh.getRepository(target.owner, target.name).catch(providerFailure);
-  let start = repo.headSha;
+  let start = pin?.sha ?? repo.headSha;
   let base = repo.defaultBranch;
   if (cont) {
     const pr = await gh
@@ -300,56 +308,149 @@ export async function prepareWorkspace(
     start = cont.headSha;
     base = cont.baseBranch;
   }
-  const tar = await gh.downloadTarball(target.owner, target.name, start).catch(providerFailure);
-  await extractTarball(workspaceDir(env.runId), tar);
-  const files = await listFiles(workspaceDir(env.runId));
+  const tar = await gh
+    .downloadTarball(target.owner, target.name, start)
+    .catch(pin ? baselineFailure(pin) : providerFailure);
+  // ADR-0127: built in a fresh directory and exposed only once complete.
+  const dir = workspaceDir(env.runId);
+  await materialize(dir, start, tar, []);
+  await cacheTarball(dir, start, tar);
+  const files = await countFiles(dir);
   await emit(seq, 'WORKSPACE_PREPARED', {
     baseSha: start,
     defaultBranch: base,
-    files: files.length,
+    files,
     tarballSha256: sha(tar),
     // ADR-0122: the branch this run publishes on (runs prepared before it record none).
     branch: runBranch(env.runId),
     ...(cont ? { continuation: continuationPayload(cont) } : {}),
+    ...(pin ? baselinePayload(pin) : {}),
   });
   return { baseSha: start, defaultBranch: base };
 }
 
+/** What WORKSPACE_PREPARED records that the working copy is rebuilt from. */
+interface Prepared {
+  baseSha: string;
+  /** Digest of the base archive as first extracted (verifies the cached copy). */
+  tarballSha256?: string;
+}
+
+/** A recorded write that cannot be reproduced: nothing more runs or is published (ADR-0127). */
+const recordInvalid = (message: string) =>
+  ApplicationFailure.nonRetryable(
+    `${message}; the working copy cannot be reproduced from the run's records, so nothing was tested or published`,
+    'WorkspaceRecordInvalid',
+  );
+
+/** The successful writes as recorded (path and content digest), in event order. */
+async function recordedWriteDigests(
+  trx: Trx,
+  env: WorkEnvelope,
+): Promise<{ path: string; sha256: string }[]> {
+  const rows = await sql<{ path: string; sha256: string | null }>`
+    SELECT e.payload->>'path' AS path, e.payload->>'sha256' AS sha256
+    FROM run_events e
+    WHERE e.run_id = ${env.runId} AND e.type = 'TOOL_SUCCEEDED' AND e.payload->>'tool' = 'workspace_write'
+    ORDER BY e.seq`.execute(trx);
+  return rows.rows.map((r) => {
+    if (typeof r.path !== 'string' || typeof r.sha256 !== 'string')
+      throw recordInvalid('a recorded write has no path or content digest');
+    return { path: r.path, sha256: r.sha256 };
+  });
+}
+
 /**
- * Rebuilds a lost working copy (e.g. the run resumed on another worker after a crash): the base
- * commit plus every recorded `workspace_write`, replayed in event order from stored artifacts.
+ * ADR-0127: the committed state of the run's working copy (the base commit plus every recorded
+ * write, in order), or null before it is prepared. Changes with every recorded write.
+ */
+export async function committedState(trx: Trx, env: WorkEnvelope): Promise<string | null> {
+  const prepared = await trx
+    .selectFrom('run_events')
+    .select('payload')
+    .where('run_id', '=', env.runId)
+    .where('type', '=', 'WORKSPACE_PREPARED')
+    .executeTakeFirst();
+  if (!prepared) return null;
+  return stateOf(
+    (prepared.payload as unknown as Prepared).baseSha,
+    await recordedWriteDigests(trx, env),
+  );
+}
+
+/** The base archive: the verified cached copy, or downloaded again at the recorded commit. */
+async function baseTarball(
+  trx: Trx,
+  env: WorkEnvelope,
+  target: CodingTarget,
+  p: Prepared,
+): Promise<Uint8Array> {
+  const dir = workspaceDir(env.runId);
+  const cached = await cachedTarball(dir, p.baseSha, p.tarballSha256);
+  if (cached) return cached;
+  const { gh } = await repoService(trx, target);
+  const tar = await gh.downloadTarball(target.owner, target.name, p.baseSha).catch(providerFailure);
+  await cacheTarball(dir, p.baseSha, tar);
+  return tar;
+}
+
+/**
+ * ADR-0127: makes the working copy hold exactly the committed state and returns that state. A
+ * copy whose state is uncertain (lost, partly extracted, or touched by a write that never
+ * committed) is rebuilt from the recorded base commit plus every recorded write, replayed in
+ * event order from verified artifacts, in a fresh directory exposed only once complete.
  */
 export async function ensureWorkspace(
   trx: Trx,
   env: WorkEnvelope,
   target: CodingTarget,
-  baseSha: string,
-): Promise<void> {
+  prepared: Prepared,
+): Promise<string> {
   const dir = workspaceDir(env.runId);
-  const exists = await access(dir).then(
-    () => true,
-    () => false,
-  );
-  if (exists) return;
-  const { gh } = await repoService(trx, target);
-  await extractTarball(
-    dir,
-    await gh.downloadTarball(target.owner, target.name, baseSha).catch(providerFailure),
-  );
+  const state = stateOf(prepared.baseSha, await recordedWriteDigests(trx, env));
+  if (await workingCopyCurrent(dir, state)) return state;
   const writes = await recordedWrites(trx, env);
-  for (const w of writes) await writeText(dir, w.path, w.content);
+  const tar = await baseTarball(trx, env, target, prepared);
+  const built = await materialize(dir, prepared.baseSha, tar, writes);
+  if (built !== state)
+    throw recordInvalid('the recorded writes do not reproduce the recorded state');
+  return state;
 }
 
+/**
+ * Every successful write with its content, in event order. ADR-0127: each artifact must exist
+ * for the run and hold exactly the recorded digest; a missing or corrupt one stops everything
+ * that depends on the working copy (no test, branch, pull request or report).
+ */
 export async function recordedWrites(
   trx: Trx,
   env: WorkEnvelope,
 ): Promise<{ path: string; content: string }[]> {
-  const rows = await sql<{ path: string; bytes: Buffer }>`
-    SELECT e.payload->>'path' AS path, a.bytes
-    FROM run_events e JOIN artifacts a ON a.id = (e.payload->>'artifactId')::uuid
+  const rows = await sql<{
+    seq: number;
+    path: string | null;
+    sha256: string | null;
+    bytes: Buffer | null;
+    stored: string | null;
+  }>`
+    SELECT e.seq, e.payload->>'path' AS path, e.payload->>'sha256' AS sha256,
+           a.bytes, a.sha256 AS stored
+    FROM run_events e
+    LEFT JOIN artifacts a ON a.id = (e.payload->>'artifactId')::uuid AND a.run_id = e.run_id
     WHERE e.run_id = ${env.runId} AND e.type = 'TOOL_SUCCEEDED' AND e.payload->>'tool' = 'workspace_write'
     ORDER BY e.seq`.execute(trx);
-  return rows.rows.map((r) => ({ path: r.path, content: r.bytes.toString('utf8') }));
+  return rows.rows.map((r) => {
+    if (typeof r.path !== 'string' || typeof r.sha256 !== 'string')
+      throw recordInvalid(`the write recorded at #${r.seq} has no path or content digest`);
+    if (!r.bytes)
+      throw recordInvalid(`the content of the write to ${r.path.slice(0, 120)} is missing`);
+    const content = Buffer.from(r.bytes).toString('utf8');
+    if (sha(r.bytes) !== r.sha256 || r.stored !== r.sha256 || contentSha(content) !== r.sha256)
+      throw recordInvalid(
+        `the stored content of the write to ${r.path.slice(0, 120)} does not match its digest`,
+      );
+    return { path: r.path, content };
+  });
 }
 
 export class ToolInputError extends Error {}
@@ -370,16 +471,17 @@ export async function workspaceTool(
     .where('type', '=', 'WORKSPACE_PREPARED')
     .executeTakeFirst();
   if (!prepared) throw new ToolInputError('the working copy is not prepared');
-  await ensureWorkspace(trx, env, target, (prepared.payload as { baseSha: string }).baseSha);
+  const state = await ensureWorkspace(trx, env, target, prepared.payload as unknown as Prepared);
   const dir = workspaceDir(env.runId);
   try {
     switch (name) {
       case 'workspace_list': {
-        const files = await listFiles(
-          dir,
-          typeof args.path === 'string' && args.path !== '' ? args.path : '.',
-        );
-        return { data: { files }, event: { count: files.length } };
+        // ADR-0127: one deterministic page, continued with a cursor bound to this state.
+        const page = await listingPage(dir, { runId: env.runId, state }, args);
+        return {
+          data: page,
+          event: { count: page.files.length, total: page.total, complete: page.complete },
+        };
       }
       case 'workspace_read': {
         const content = await readText(dir, args.path);
@@ -389,6 +491,8 @@ export async function workspaceTool(
         };
       }
       case 'workspace_write': {
+        // ADR-0127: marked pending before disk changes; current only once this run commits it.
+        await beginWrite(dir, args.path, args.content);
         const rel = await writeText(dir, args.path, args.content);
         const art = await storeArtifact(
           trx,
@@ -436,6 +540,8 @@ export async function runTests(
   trx: Trx,
   env: WorkEnvelope,
   companyId: string,
+  /** ADR-0127: final verification runs in a clean copy, never the working copy. */
+  dir: string = workspaceDir(env.runId),
 ): Promise<{
   exitCode: number | null;
   timedOut: boolean;
@@ -449,7 +555,7 @@ export async function runTests(
   log: string;
 }> {
   const profile = await runTestProfile(trx, env);
-  const r = await runTestRunner(workspaceDir(env.runId), profile);
+  const r = await runTestRunner(dir, profile);
   const log = testLog(r, profile.runner);
   const art = await storeArtifact(
     trx,
@@ -567,8 +673,7 @@ export async function publishChanges(
     .where('type', '=', 'WORKSPACE_PREPARED')
     .executeTakeFirst();
   if (!prepared) return null;
-  const { baseSha, defaultBranch, continuation } = prepared.payload as {
-    baseSha: string;
+  const { baseSha, defaultBranch, continuation } = prepared.payload as unknown as Prepared & {
     defaultBranch: string;
     continuation?: PreparedContinuation;
   };
@@ -583,15 +688,24 @@ export async function publishChanges(
         await artifactText(trx, first.payload.artifactId),
       ),
     };
-  await ensureWorkspace(trx, env, target, baseSha);
+  // ADR-0127: the tested tree, the published tree and the revision all come from the recorded
+  // writes (verified artifacts), never from what the working copy holds on disk.
   const writes = await recordedWrites(trx, env);
   if (writes.length === 0) return null;
-  const finalContent = new Map<string, string>();
-  for (const w of writes) finalContent.set(w.path, await readText(workspaceDir(env.runId), w.path));
-  const files = [...finalContent].map(([path, content]) => ({ path, content }));
+  const files = finalFiles(writes);
   const revision = workspaceRevision(baseSha, files);
-
-  const tests = await runTests(trx, env, run.company_id);
+  const clean = await cleanCopy(
+    workspaceDir(env.runId),
+    baseSha,
+    await baseTarball(trx, env, target, prepared.payload as unknown as Prepared),
+    files,
+  );
+  let tests: Awaited<ReturnType<typeof runTests>>;
+  try {
+    tests = await runTests(trx, env, run.company_id, clean.dir);
+  } finally {
+    await clean.remove();
+  }
   // ADR-0122: one repair per run, never after one was offered (whatever the workflow asks).
   const repair =
     opts.repair === true && first === null && repairableFailure(tests.report, tests.sandbox);
@@ -602,6 +716,7 @@ export async function publishChanges(
     artifactId: tests.artifactId,
     report: tests.report,
     revision,
+    verifiedIn: 'clean_copy',
     ...(repair ? { repair: 'offered' } : first ? { repair: 'after_repair' } : {}),
   });
   if (repair) {
@@ -618,7 +733,7 @@ export async function publishChanges(
   const text = pullRequestText({
     runId: env.runId,
     taskTitle,
-    paths: [...finalContent.keys()],
+    paths: files.map((f) => f.path),
     report: tests.report,
     continuation: continuation
       ? { number: continuation.number, headSha: continuation.headSha }
@@ -682,7 +797,7 @@ export async function publishChanges(
           treeSha: commit.treeSha,
           baseSha: continuation?.baseSha ?? baseSha,
           branch,
-          files: [...finalContent.keys()],
+          files: files.map((f) => f.path),
           draft: !tests.passed,
           revision,
           ...(recovered ? { recovered: true } : {}),

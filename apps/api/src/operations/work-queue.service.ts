@@ -19,7 +19,7 @@ import { DeploymentVerificationService } from '../releases/verification.service.
 import { plansFailed, plansReady } from './plan-ready.js';
 import { blockedTasks, failedTasks, receivesFollowUp } from './stranded-work.js';
 import { unknownOutcomes } from './unknown-outcomes.js';
-import { capabilityQuestions } from './capability-questions.js';
+import { capabilityQuestions, strandedQuestions } from './capability-questions.js';
 import {
   failedHandoffs,
   receivesRework,
@@ -39,6 +39,13 @@ type Query = z.infer<typeof WorkQueueQuery>;
 const iso = (d: Date) => d.toISOString();
 const you: Actor = { type: 'you' };
 const role = (r: 'owner' | 'admin' | 'member'): Actor => ({ type: 'role', role: r });
+/** ADR-0130: why a provider question's holder cannot answer it, in the item's words. */
+const STRANDED_TEXT = {
+  not_a_member: 'is no longer a member',
+  suspended: 'is suspended',
+  invited: 'has not joined yet',
+  role_cannot_answer: 'is in a role that cannot write the catalog',
+} as const;
 
 /**
  * One work queue across the tenant's companies (ADR-0051): what the caller can act on now.
@@ -85,6 +92,9 @@ const role = (r: 'owner' | 'admin' | 'member'): Actor => ({ type: 'role', role: 
  *   `needs_clarification` for the person who holds its open question (the requester, or the
  *   teammate it was handed to), while they may record the answer (`catalog.write`). Nobody else is
  *   given it; a suspension hands it to nobody until an owner recovers it to an eligible teammate.
+ * - Provider questions to recover (ADR-0130): an open question whose holder fails that same check
+ *   is an owner's item, naming the holder, why, and whether anyone can receive it now. Owners
+ *   recover it; nobody but the new holder may answer it.
  *
  * - Requested rework (ADR-0112): a Ready task sent back from review whose replacement run has not
  *   started (rework-requests.ts). To the reviewed run's initiator, else the task's creator, while
@@ -204,7 +214,9 @@ export class WorkQueueService {
               ? 'reviewer:'
               : it.kind === 'capability_question'
                 ? 'question:'
-                : '';
+                : it.kind === 'capability_question_stranded'
+                  ? 'stranded-question:'
+                  : '';
         const key = `${prefix}${it.record.type}:${it.record.id}`;
         if (!out.has(key))
           out.set(key, { ...it, company: { id: companyId, name }, project: project(projectId) });
@@ -517,6 +529,68 @@ export class WorkQueueService {
             c.companyId,
             c.requesterProjectId,
           );
+
+      // ---- provider questions nobody can answer now, to owners for recovery (ADR-0130): the
+      // holder fails the one responsibility check. Recovering grants no authority to answer.
+      if (callerRole === 'owner' && (!q.kind || q.kind === 'capability_question_stranded'))
+        for (const { q: c, cause, holderName, recipients } of await strandedQuestions(trx, rid)) {
+          if (c.assigneeId === scope.userId) continue;
+          const who = holderName ?? 'A former member';
+          const held = c.assignment ? 'was handed the question' : 'asked for the capability';
+          const next =
+            recipients === 0
+              ? 'Nobody can receive it now: reinstate or invite a teammate who may write the catalog and made no provider decision on this request.'
+              : `Recover it to one of ${recipients} eligible ${recipients === 1 ? 'teammate' : 'teammates'}; only they can answer it.`;
+          add(
+            {
+              kind: 'capability_question_stranded',
+              approvalKind: null,
+              record: { type: 'capability_request', id: c.requestId, title: c.title },
+              detail: `${c.providerName} asked a question about a capability requested for ${c.requesterName}. ${who}, who ${held}, ${STRANDED_TEXT[cause.reason]}, so the request waits. ${next}`,
+              actor: role('owner'),
+              runId: null,
+              waitingSince: iso(
+                [c.askedAt, c.assignment?.createdAt, cause.since]
+                  .filter((d): d is Date => !!d)
+                  .reduce((a, b) => (b > a ? b : a)),
+              ),
+              link: {
+                resource: 'capability_request',
+                id: c.requestId,
+                tab: null,
+                anchor: 'question',
+              },
+              question: {
+                decisionId: c.decisionId,
+                text: c.text,
+                askedBy: c.askedBy,
+                askedAt: iso(c.askedAt),
+                requesterProject: { id: c.requesterProjectId, name: c.requesterName },
+                providerProject: { id: c.providerProjectId, name: c.providerName },
+                requestedBy: c.requestedBy,
+                assignment: c.assignment
+                  ? {
+                      id: c.assignment.id,
+                      kind: c.assignment.kind,
+                      assignedBy: c.assignment.assignedBy,
+                      from: c.assignment.previousAssigneeId,
+                      reason: c.assignment.reason,
+                      assignedAt: iso(c.assignment.createdAt),
+                    }
+                  : null,
+                stranded: {
+                  holder: c.assigneeId,
+                  reason: cause.reason,
+                  suspensionId: cause.suspensionId,
+                  since: cause.since ? iso(cause.since) : null,
+                  eligibleRecipients: recipients,
+                },
+              },
+            },
+            c.companyId,
+            c.requesterProjectId,
+          );
+        }
 
       if (!can(callerRole, 'task.review')) return [...out.values()];
 

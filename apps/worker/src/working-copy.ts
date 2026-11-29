@@ -1,0 +1,351 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { access, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import {
+  checkWrite,
+  extractTarball,
+  LIST_PAGE_SIZE,
+  listFiles,
+  readText,
+  WorkspacePathError,
+  writeText,
+} from './workspace.js';
+
+/**
+ * ADR-0127: the working copy is derived from durable records only. Its source of truth is the
+ * prepared base commit plus the successful `workspace_write` artifacts in event order (the last
+ * committed write to a path wins). What is on disk is trusted only while its sidecar says it
+ * holds exactly the committed state; anything uncertain (an interrupted extraction, a write that
+ * touched disk but never committed, a directory from before this change) is rebuilt in a fresh
+ * directory that is exposed only once complete. Final verification never uses the working copy
+ * at all: it runs in a clean copy built from the same inputs the publication is made from.
+ */
+
+const hex = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+export const contentSha = (content: string) => `sha256:${hex(content)}`;
+
+/** The committed state of a prepared working copy with no writes. */
+export const initialState = (baseSha: string) => `sha256:${hex(`workspace ${baseSha}\n`)}`;
+/** The committed state after one more successful write (normalized path, content digest). */
+export const nextState = (state: string, rel: string, sha256: string) =>
+  `sha256:${hex(`${state}\n${rel}\0${sha256}\n`)}`;
+/** The committed state of a base commit plus its successful writes, in event order. */
+export const stateOf = (baseSha: string, writes: readonly { path: string; sha256: string }[]) =>
+  writes.reduce((s, w) => nextState(s, w.path, w.sha256), initialState(baseSha));
+
+interface Sidecar {
+  v: 1;
+  state: string;
+  /** A write that may have touched disk; current only once the run records it. */
+  pending: { path: string; sha256: string; state: string } | null;
+}
+
+const STATE = /^sha256:[0-9a-f]{64}$/;
+const sidecarPath = (dir: string) => `${dir}.state.json`;
+const exists = (p: string) =>
+  access(p).then(
+    () => true,
+    () => false,
+  );
+
+async function readSidecar(dir: string): Promise<Sidecar | null> {
+  try {
+    const s = JSON.parse(await readFile(sidecarPath(dir), 'utf8')) as Sidecar;
+    if (s.v !== 1 || typeof s.state !== 'string' || !STATE.test(s.state)) return null;
+    if (s.pending !== null && (typeof s.pending !== 'object' || !STATE.test(s.pending.state)))
+      return null;
+    return s;
+  } catch {
+    return null;
+  }
+}
+
+/** Written to a temporary file and renamed, so a crash never leaves a partial sidecar. */
+async function writeSidecar(dir: string, s: Sidecar): Promise<void> {
+  const tmp = `${sidecarPath(dir)}.${randomUUID()}`;
+  await writeFile(tmp, JSON.stringify(s), { mode: 0o600 });
+  await rename(tmp, sidecarPath(dir));
+}
+
+/**
+ * True when `dir` holds exactly the committed `state`. A pending write that the run has since
+ * recorded becomes current; one it has not recorded (the transaction never committed) makes the
+ * copy uncertain, as does a missing or unreadable sidecar.
+ */
+export async function workingCopyCurrent(dir: string, state: string): Promise<boolean> {
+  const s = await readSidecar(dir);
+  if (!s || !(await exists(dir))) return false;
+  if (s.pending) {
+    if (s.pending.state !== state) return false;
+    await writeSidecar(dir, { v: 1, state, pending: null });
+    return true;
+  }
+  return s.state === state;
+}
+
+/**
+ * Validates a write and marks it pending before anything touches disk; returns the normalized
+ * path. The caller writes the file next; the run's commit (or its absence) decides later.
+ */
+export async function beginWrite(dir: string, rel: unknown, content: unknown): Promise<string> {
+  const p = await checkWrite(dir, rel, content);
+  const s = await readSidecar(dir);
+  if (!s) throw new WorkspacePathError('the working copy is not prepared');
+  const sha256 = contentSha(content as string);
+  await writeSidecar(dir, {
+    v: 1,
+    state: s.state,
+    pending: { path: p, sha256, state: nextState(s.state, p, sha256) },
+  });
+  return p;
+}
+
+/** The final content of each changed path: the last write wins, first-write order kept. */
+export function finalFiles(
+  writes: readonly { path: string; content: string }[],
+): { path: string; content: string }[] {
+  const m = new Map<string, string>();
+  for (const w of writes) m.set(w.path, w.content);
+  return [...m].map(([p, content]) => ({ path: p, content }));
+}
+
+/** Removes build and verification directories an interrupted attempt left behind. */
+async function removeLeftovers(dir: string): Promise<void> {
+  const parent = path.dirname(dir);
+  const prefix = `${path.basename(dir)}.`;
+  const names = await readdir(parent).catch(() => [] as string[]);
+  await Promise.all(
+    names
+      .filter((n) => n.startsWith(`${prefix}build-`) || n.startsWith(`${prefix}verify-`))
+      .map((n) => rm(path.join(parent, n), { recursive: true, force: true })),
+  );
+}
+
+/** Extracts the base and applies the writes in order into `into` (which must not be in use). */
+async function build(
+  into: string,
+  baseSha: string,
+  tarball: Uint8Array,
+  writes: readonly { path: string; content: string }[],
+): Promise<string> {
+  await extractTarball(into, tarball);
+  let state = initialState(baseSha);
+  for (const w of writes) {
+    const rel = await writeText(into, w.path, w.content);
+    state = nextState(state, rel, contentSha(w.content));
+  }
+  return state;
+}
+
+/**
+ * Rebuilds the working copy at `dir` from the base archive and the recorded writes in a fresh
+ * directory, and exposes it (rename) only once complete. Returns the state it holds.
+ */
+export async function materialize(
+  dir: string,
+  baseSha: string,
+  tarball: Uint8Array,
+  writes: readonly { path: string; content: string }[],
+): Promise<string> {
+  await removeLeftovers(dir);
+  const fresh = `${dir}.build-${randomUUID()}`;
+  try {
+    const state = await build(fresh, baseSha, tarball, writes);
+    // The old copy is untrusted from here on: drop the sidecar first, then swap the directory.
+    await rm(sidecarPath(dir), { force: true });
+    await rm(dir, { recursive: true, force: true });
+    await rename(fresh, dir);
+    await writeSidecar(dir, { v: 1, state, pending: null });
+    return state;
+  } catch (e) {
+    await rm(fresh, { recursive: true, force: true });
+    throw e;
+  }
+}
+
+/**
+ * A clean verification copy (never the working copy): the base archive plus `files`. The caller
+ * checks it holds exactly `files` and removes it when done.
+ */
+export async function cleanCopy(
+  dir: string,
+  baseSha: string,
+  tarball: Uint8Array,
+  files: readonly { path: string; content: string }[],
+): Promise<{ dir: string; remove: () => Promise<void> }> {
+  await removeLeftovers(dir);
+  const at = `${dir}.verify-${randomUUID()}`;
+  const remove = () => rm(at, { recursive: true, force: true });
+  try {
+    await build(at, baseSha, tarball, files);
+    // What the tests will see is what the publication is made from.
+    for (const f of files)
+      if ((await readText(at, f.path)) !== f.content)
+        throw new Error(`the verification copy does not hold the recorded ${f.path}`);
+    return { dir: at, remove };
+  } catch (e) {
+    await remove();
+    throw e;
+  }
+}
+
+/** The cached base archive of a prepared working copy (written atomically). */
+const tarballPath = (dir: string, baseSha: string) => `${dir}.base-${baseSha}.tgz`;
+
+export async function cachedTarball(
+  dir: string,
+  baseSha: string,
+  expectedSha256?: string,
+): Promise<Uint8Array | null> {
+  const bytes = await readFile(tarballPath(dir, baseSha)).catch(() => null);
+  if (!bytes) return null;
+  if (
+    expectedSha256 &&
+    `sha256:${createHash('sha256').update(bytes).digest('hex')}` !== expectedSha256
+  )
+    return null;
+  return bytes;
+}
+
+export async function cacheTarball(dir: string, baseSha: string, tarball: Uint8Array) {
+  const tmp = `${tarballPath(dir, baseSha)}.${randomUUID()}`;
+  await writeFile(tmp, tarball, { mode: 0o600 });
+  await rename(tmp, tarballPath(dir, baseSha));
+}
+
+// ------------------------------------------------------------------ paged listing (ADR-0127)
+
+/** A continuation of a workspace_list: opaque to the model, bound to run, directory and state. */
+const CURSOR = /^wl1:[A-Za-z0-9_-]{1,2000}$/;
+export const CURSOR_PATTERN = CURSOR;
+
+interface CursorData {
+  r: string;
+  p: string;
+  s: string;
+  a: string;
+}
+
+export interface ListingBinding {
+  runId: string;
+  state: string;
+}
+
+export const encodeCursor = (c: CursorData) =>
+  `wl1:${Buffer.from(JSON.stringify(c), 'utf8').toString('base64url')}`;
+
+const refused = (why: string) =>
+  new WorkspacePathError(
+    `${why}; call workspace_list again without a cursor to start a fresh listing`,
+  );
+
+/** The requested directory, normalized ('.' for the root). */
+export function listingDir(raw: unknown): string {
+  if (raw === undefined || raw === null || raw === '' || raw === '.') return '.';
+  if (typeof raw !== 'string') throw new WorkspacePathError('path must be a string');
+  const n = path.posix.normalize(raw).replace(/\/+$/, '');
+  return n === '' ? '.' : n;
+}
+
+/** Decodes a cursor for this run, directory and committed state, or refuses it. */
+export function decodeCursor(raw: unknown, dir: string, b: ListingBinding): string {
+  if (typeof raw !== 'string' || !CURSOR.test(raw))
+    throw refused('the cursor is not a workspace_list cursor');
+  let c: CursorData;
+  try {
+    c = JSON.parse(Buffer.from(raw.slice(4), 'base64url').toString('utf8')) as CursorData;
+  } catch {
+    throw refused('the cursor is not a workspace_list cursor');
+  }
+  if (
+    typeof c?.a !== 'string' ||
+    typeof c.p !== 'string' ||
+    typeof c.r !== 'string' ||
+    typeof c.s !== 'string'
+  )
+    throw refused('the cursor is not a workspace_list cursor');
+  if (c.r !== b.runId) throw refused('the cursor belongs to another run');
+  if (c.p !== dir)
+    throw refused(`the cursor continues a listing of ${c.p.slice(0, 80)}, not ${dir.slice(0, 80)}`);
+  if (c.s !== b.state)
+    throw refused('the working copy changed since this listing began (a file was written)');
+  return c.a;
+}
+
+export interface ListingPage {
+  path: string;
+  files: string[];
+  /** Eligible files under the directory in total (all pages). */
+  total: number;
+  complete: boolean;
+  /** Pass as `cursor` to get the next page; null when complete. */
+  nextCursor: string | null;
+}
+
+/**
+ * One deterministic page: every eligible path is sorted first, then the page is the next
+ * LIST_PAGE_SIZE paths after the cursor's position.
+ */
+export async function listingPage(
+  root: string,
+  b: ListingBinding,
+  args: Record<string, unknown>,
+): Promise<ListingPage> {
+  const dir = listingDir(args.path);
+  const hasCursor = args.cursor !== undefined && args.cursor !== null && args.cursor !== '';
+  const after = hasCursor ? decodeCursor(args.cursor, dir, b) : null;
+  const all = await listFiles(root, dir);
+  let start = 0;
+  if (after !== null) {
+    start = all.findIndex((f) => f > after);
+    if (start < 0) start = all.length;
+  }
+  const files = all.slice(start, start + LIST_PAGE_SIZE);
+  const lastPath = files.at(-1);
+  const complete = start + files.length >= all.length || lastPath === undefined;
+  return {
+    path: dir,
+    files,
+    total: all.length,
+    complete,
+    nextCursor: complete ? null : encodeCursor({ r: b.runId, p: dir, s: b.state, a: lastPath }),
+  };
+}
+
+/**
+ * Checks a page a private worker returned against what was asked (ADR-0127): sorted, unique,
+ * inside the directory, after the cursor, at most one page, and a continuation bound to this
+ * run, directory and state exactly when paths remain. Returns the problem, or null.
+ */
+export function pageProblem(
+  page: { files: string[]; total: number; next: string | null },
+  dir: string,
+  b: ListingBinding,
+  cursor: unknown,
+): string | null {
+  const f = page.files;
+  if (f.length > LIST_PAGE_SIZE) return 'more than one page of paths';
+  for (let i = 1; i < f.length; i++)
+    if (!((f[i - 1] ?? '') < (f[i] ?? ''))) return 'paths not sorted or repeated';
+  if (dir !== '.' && f.some((p) => !p.startsWith(`${dir}/`))) return 'a path outside the directory';
+  const hasCursor = cursor !== undefined && cursor !== null && cursor !== '';
+  let after: string | null;
+  try {
+    after = hasCursor ? decodeCursor(cursor, dir, b) : null;
+  } catch {
+    // The pool accepted a cursor this platform refuses.
+    return 'a page for a cursor that is not valid for this listing';
+  }
+  const firstPath = f[0];
+  if (after !== null && firstPath !== undefined && !(firstPath > after))
+    return 'a page that does not follow the cursor';
+  if (page.next === null) return null;
+  if (f.length === 0) return 'a continuation after an empty page';
+  try {
+    if (decodeCursor(page.next, dir, b) !== f.at(-1))
+      return 'a continuation that does not follow the page';
+  } catch {
+    return 'a continuation for another listing';
+  }
+  return null;
+}

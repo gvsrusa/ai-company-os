@@ -173,8 +173,8 @@ async function acceptedOutsideReview(taskId: string, receipt: 'workflow' | 'hist
     );
     if (receipt === 'workflow')
       await db.su.query(
-        `INSERT INTO task_acceptance_receipts (tenant_id, company_id, task_id, transition_id, source, task_version, task_title, acceptance_criteria, reviewer_id, review_basis, reason, reviewed_run_id, evidence_basis, pr_selection)
-         VALUES ($1,$2,$3,$4,'capability_delivery',$5,$6,'["Totals match"]',$7,NULL,'delivered',NULL,'not_stated','not_stated')`,
+        `INSERT INTO task_acceptance_receipts (tenant_id, company_id, task_id, transition_id, source, task_version, task_title, acceptance_criteria, reviewer_id, review_basis, reason, reviewed_run_id, evidence_basis, pr_selection, task_description)
+         VALUES ($1,$2,$3,$4,'capability_delivery',$5,$6,'["Totals match"]',$7,NULL,'delivered',NULL,'not_stated','not_stated',(SELECT description FROM tasks WHERE id = $3))`,
         [tenant, p.company, taskId, tr.rows[0]!.id, t.version, t.title, ids.alice],
       );
     await db.su.query('COMMIT');

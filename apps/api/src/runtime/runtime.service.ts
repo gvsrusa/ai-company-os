@@ -55,7 +55,13 @@ import {
   type TaskState,
   usdFromMicros,
 } from '@aicos/domain';
-import { poolVersionFields, poolVersionReason } from './pool-worker-version.js';
+import {
+  onlinePoolVersions,
+  poolVersionFields,
+  poolVersionReason,
+  type OnlineVersion,
+} from './pool-worker-version.js';
+import { assertTestedBaseline } from './tested-baseline.js';
 import {
   DESIGN_TOOLS,
   effectiveTools,
@@ -241,6 +247,8 @@ const toRun = (r: RunRow): In<typeof AgentRun> => ({
   instructionsDigest: r.instructions_digest,
   instructionsPinned: typeof r.instructions_snapshot === 'string',
   testRepair: r.test_repair === true,
+  baselineCheckId: r.baseline_check_id ?? null,
+  baselineSha: r.baseline_sha ?? null,
   modelProvider: r.model_provider,
   modelId: r.model_id,
   adapterId: r.adapter_id,
@@ -295,6 +303,7 @@ const toIntent = (r: IntentRow, now = new Date()): In<typeof RunIntent> => ({
   failedAt: isoOrNull(r.failed_at),
   failureCode: r.failure_code,
   failureReason: r.failure_reason,
+  testRepair: r.test_repair === true,
 });
 type IntentOutcome = In<typeof TaskTransitionResult>['runIntents'][number];
 /** A run a run intent started, dispatched after commit (RuntimeService.settleAuthorizedStarts). */
@@ -1856,6 +1865,10 @@ export class RuntimeService {
         .where('id', '=', agent.worker_pool_id)
         .where('company_id', '=', task.company_id)
         .executeTakeFirst();
+      // ADR-0129: every version seen in the online window, not only the last heartbeat.
+      const seen: OnlineVersion[] = p
+        ? ((await onlinePoolVersions(trx, [p.id])).get(p.id) ?? [])
+        : [];
       if (p)
         pool = {
           id: p.id,
@@ -1863,7 +1876,7 @@ export class RuntimeService {
           status: p.status,
           online: p.status === 'active' && p.online,
           lastSeenAt: isoOrNull(p.last_seen_at),
-          ...poolVersionFields(p.last_version),
+          ...poolVersionFields(p.last_version, seen),
         };
       try {
         await assertUsablePool(trx, task.company_id, agent.worker_pool_id, this.poolsEnabled());
@@ -1875,7 +1888,7 @@ export class RuntimeService {
             }); a run would not start.`,
           );
         // ADR-0123: a known-incompatible worker is refused before a run or reservation exists.
-        const v = pool && poolVersionReason(pool);
+        const v = pool && poolVersionReason(pool, seen);
         if (v?.blocking) block(v.code, v.message, v.error);
         else if (v) reasons.push({ code: v.code, blocking: false, message: v.message });
       } catch (e) {
@@ -2044,8 +2057,15 @@ export class RuntimeService {
     agentId: string,
     /** Set when a run intent starts the run: the person whose authority it runs on. */
     intent?: { id: string; authorizedBy: string; cause?: Record<string, string> },
-    /** ADR-0122: choices made at start, pinned on the run. */
-    options: { testRepair?: boolean } = {},
+    /**
+     * ADR-0122: choices made at start, pinned on the run. ADR-0128: `baseline` is the passing
+     * check to start from, with the default-branch head the provider reported just before this
+     * transaction (null: unreadable); every other fact of the check is re-checked here.
+     */
+    options: {
+      testRepair?: boolean;
+      baseline?: { checkId: string; observedHeadSha: string | null };
+    } = {},
   ) {
     const task = await trx
       .selectFrom('tasks')
@@ -2073,6 +2093,11 @@ export class RuntimeService {
         'test_repair_unavailable',
         'A repair of failing tests needs a task with a repository and an AI employee with workspace tools.',
       );
+    // ADR-0128: the tested baseline, re-checked under the task lock and a share lock on the
+    // repository's test profile (a concurrent profile change waits for, or beats, this start).
+    const baseline = options.baseline
+      ? await assertTestedBaseline(trx, task, agent, options.baseline)
+      : null;
     // ADR-0107: the requirements linked to the task are held while the brief is pinned below, so a
     // supersession (or agreement) waits for this run; the task row lock above already holds task
     // edits, and a link added or removed meanwhile waits on it (migration 0093).
@@ -2143,6 +2168,8 @@ export class RuntimeService {
           execution_route: 'ledger',
           // Written only when chosen; the column's default (false) covers every other run.
           ...(testRepair ? { test_repair: true } : {}),
+          // ADR-0128: the database fills baseline_sha from the check and re-checks it.
+          ...(baseline ? { baseline_check_id: baseline.id } : {}),
         })
         .returningAll()
         .executeTakeFirstOrThrow();
@@ -2172,6 +2199,7 @@ export class RuntimeService {
           authz,
           workerPoolId: agent.worker_pool_id,
           ...(testRepair ? { testRepair: true } : {}),
+          ...(baseline ? { baselineCheckId: baseline.id, baselineSha: baseline.commit_sha } : {}),
         }),
       })
       .execute();
@@ -2231,6 +2259,7 @@ export class RuntimeService {
         ...(intent ? { runIntentId: intent.id } : {}),
         feedbackTransitionId: feedback?.id ?? null,
         testRepair,
+        ...(baseline ? { baselineCheckId: baseline.id, baselineSha: baseline.commit_sha } : {}),
       },
       'AgentRunQueued',
       { runId, taskId, agentId },
@@ -2265,7 +2294,11 @@ export class RuntimeService {
         trx,
         ctx,
         task,
-        { agentId: input.agentId, expiresAt: new Date(input.expiresAt) },
+        {
+          agentId: input.agentId,
+          expiresAt: new Date(input.expiresAt),
+          testRepair: input.testRepair === true,
+        },
         { replace: true },
       );
     });
@@ -2283,7 +2316,7 @@ export class RuntimeService {
     trx: Trx,
     ctx: Ctx,
     task: Selectable<TasksTable>,
-    input: { agentId: string; expiresAt: Date },
+    input: { agentId: string; expiresAt: Date; testRepair?: boolean },
     opts: { replace: boolean; meta?: Record<string, unknown> },
   ): Promise<In<typeof RunIntent>> {
     const taskId = task.id;
@@ -2319,10 +2352,18 @@ export class RuntimeService {
       throw new DomainError('not_found', 'The agent was not found in this company.', {
         errors: [{ path: 'agentId', message: 'Not an AI employee of this company.' }],
       });
-    const blocking = (await this.assessRun(trx, { ...task, state: 'ready' }, agent)).reasons.find(
-      (r) => r.blocking && r.code !== 'dependency_open',
-    );
+    const assessed = await this.assessRun(trx, { ...task, state: 'ready' }, agent);
+    const blocking = assessed.reasons.find((r) => r.blocking && r.code !== 'dependency_open');
     if (blocking) throw new DomainError('conflict', blocking.message, { reason: blocking.code });
+    // ADR-0128: the one-repair choice needs a run that tests and publishes, as at a start.
+    const testRepair = input.testRepair === true;
+    if (testRepair) {
+      if (!(task.repository_id && assessed.tools.some((t) => WORKSPACE_TOOLS.includes(t))))
+        throw new DomainError(
+          'test_repair_unavailable',
+          'A repair of failing tests needs a task with a repository and an AI employee with workspace tools.',
+        );
+    }
     if (!opts.replace) {
       const existing = await trx
         .selectFrom('task_run_intents')
@@ -2369,6 +2410,8 @@ export class RuntimeService {
         task_version: task.version,
         expires_at: expiresAt,
         created_by: ctx.scope.userId,
+        // Written only when chosen; the column's default (false) covers every other intent.
+        ...(testRepair ? { test_repair: true } : {}),
       })
       .returningAll()
       .executeTakeFirstOrThrow()
@@ -2388,6 +2431,7 @@ export class RuntimeService {
         agentId: agent.id,
         taskVersion: task.version,
         expiresAt: iso(expiresAt),
+        testRepair,
         ...opts.meta,
       },
       'TaskRunIntentAuthorized',
@@ -2551,11 +2595,16 @@ export class RuntimeService {
           'ready: its dependencies cleared and a run was authorized in advance',
           { actorId: intent.created_by, meta: { runIntentId: intent.id } },
         );
-        const run = await this.createRun(trx, ctx, taskId, agent.id, {
-          id: intent.id,
-          authorizedBy: intent.created_by,
-          cause,
-        });
+        // ADR-0128: the one-repair choice made at authorization (false on older intents); the
+        // run creator re-checks the repository and workspace tools now.
+        const run = await this.createRun(
+          trx,
+          ctx,
+          taskId,
+          agent.id,
+          { id: intent.id, authorizedBy: intent.created_by, cause },
+          { testRepair: intent.test_repair === true },
+        );
         // In flight: still active, now bound to its run, until the dispatch settles it.
         await trx
           .updateTable('task_run_intents')

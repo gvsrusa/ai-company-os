@@ -274,6 +274,27 @@ export class BaselineCheckService {
     };
   }
 
+  /**
+   * ADR-0128: the default-branch head the provider reports now for the repository a check
+   * tested, read with the platform's connection just before a run starts from that check; null
+   * when it cannot be read (a start then refuses). 404 for a check the caller cannot see.
+   */
+  async observedHead(scope: TenantScope, checkId: string): Promise<string | null> {
+    const repo = await withTenantTx(this.db, scope, (trx) =>
+      trx
+        .selectFrom('repository_baseline_checks as c')
+        .innerJoin('repositories as r', 'r.id', 'c.repository_id')
+        .selectAll('r')
+        .where('c.id', '=', checkId)
+        .executeTakeFirst(),
+    );
+    if (!repo)
+      throw new DomainError('not_found', 'The baseline check was not found for this task.', {
+        errors: [{ path: 'baselineCheckId', message: 'not a baseline check of this organization' }],
+      });
+    return (await this.head(scope, repo))?.headSha ?? null;
+  }
+
   async get(scope: TenantScope, checkId: string): Promise<Check> {
     const r = await withTenantTx(this.db, scope, (trx) =>
       trx

@@ -68,10 +68,18 @@ export const TOOL_SPECS: Record<string, CatalogTool> = {
   workspace_list: {
     name: 'workspace_list',
     risk: 'read',
-    description: "List files in the task repository's working copy (optionally under a directory).",
+    description:
+      "List files in the task repository's working copy (optionally under a directory), sorted by path, at most 500 per call. The result says how many files there are in total and whether the listing is complete; when it is not, call again with the same path and `cursor` set to the returned `nextCursor` for the next page. A file written in between invalidates the cursor (start again without one).",
     parameters: {
       type: 'object',
-      properties: { path: { type: 'string', description: 'Relative directory, default the root' } },
+      properties: {
+        path: { type: 'string', description: 'Relative directory, default the root' },
+        cursor: {
+          type: 'string',
+          description:
+            'The nextCursor of the previous page of the same listing; omit for the first page',
+        },
+      },
       required: [],
     },
   },

@@ -436,8 +436,8 @@ describe('acceptance names the pull request observation it reviewed (ADR-0080)',
           [a.tenant, a.p.company, t.id, daveId, randomUUID()],
         );
         await db.su.query(
-          `INSERT INTO task_acceptance_receipts (tenant_id, company_id, task_id, transition_id, source, task_version, task_title, acceptance_criteria, reviewer_id, review_basis, reason, evidence_basis${cols})
-           VALUES ($1,$2,$3,$4,'review',1,'x','[]',$5,'reviewer','y','none_cited'${vals})`,
+          `INSERT INTO task_acceptance_receipts (tenant_id, company_id, task_id, transition_id, source, task_version, task_title, acceptance_criteria, reviewer_id, review_basis, reason, evidence_basis, task_description${cols})
+           VALUES ($1,$2,$3,$4,'review',1,'x','[]',$5,'reviewer','y','none_cited',(SELECT description FROM tasks WHERE id = $3)${vals})`,
           [a.tenant, a.p.company, t.id, tr.rows[0]!.id, daveId, ...params],
         );
       } finally {

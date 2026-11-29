@@ -312,6 +312,11 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                               <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
                                 {i.hint}
                               </span>
+                              {i.excerpt && (
+                                <span className="basis-full text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                                  {i.excerpt}
+                                </span>
+                              )}
                             </Combobox.Item>
                           )}
                         </Combobox.Collection>

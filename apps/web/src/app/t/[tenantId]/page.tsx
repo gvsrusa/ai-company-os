@@ -245,22 +245,28 @@ function NeedsAttention({
                           Requested by {i.question.requesterProject.name} from{' '}
                           {i.question.providerProject.name}
                         </span>
-                        {i.question.assignment && (
+                        {i.question.assignment && !i.question.stranded && (
                           <span className="block text-[13px] break-words text-muted-foreground">
                             {i.question.assignment.kind === 'recovery' ? 'Recovered' : 'Handed'} to
                             you by {personLabel(i.question.assignment.assignedBy, people)}:{' '}
                             {i.question.assignment.reason}
                           </span>
                         )}
-                        <div className="mt-1.5">
-                          <Link
-                            href={queueHref(tenantId, i)}
-                            className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                          >
-                            Answer provider question
-                            <span className="sr-only"> for {i.record.title}</span>
-                          </Link>
-                        </div>
+                        {/* ADR-0130: recovering lets an owner choose who answers; only that
+                            teammate can answer it. With nobody eligible there is nothing to pick. */}
+                        {(!i.question.stranded || i.question.stranded.eligibleRecipients > 0) && (
+                          <div className="mt-1.5">
+                            <Link
+                              href={queueHref(tenantId, i)}
+                              className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                            >
+                              {i.question.stranded
+                                ? 'Recover provider question'
+                                : 'Answer provider question'}
+                              <span className="sr-only"> for {i.record.title}</span>
+                            </Link>
+                          </div>
+                        )}
                       </>
                     )}
                     {i.evidenceLink && (

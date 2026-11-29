@@ -40,6 +40,7 @@ import { etagFor, expectedVersion, send } from '../common/http.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { RuntimeService, type Ctx } from './runtime.service.js';
+import { BaselineCheckService } from '../engineering/test-profile-baseline.service.js';
 import { DomainError } from '@aicos/domain';
 
 /** If-Match parser that also accepts "0" (create-from-defaults for policies). */
@@ -62,6 +63,7 @@ export class RuntimeController {
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(CURSORS) private readonly cursors: CursorCodec,
     @Inject(RuntimeService) private readonly runtime: RuntimeService,
+    @Inject(BaselineCheckService) private readonly baselines: BaselineCheckService,
   ) {}
 
   private scope(req: AppRequest) {
@@ -362,6 +364,12 @@ export class RuntimeController {
     @Body() raw: unknown,
   ) {
     const taskId = uuidParam('taskId', id);
+    // ADR-0128: the provider head is read before the start transaction (no network call holds
+    // the task lock); createRun re-checks every other fact of the check under the lock.
+    const baselineCheckId = parse(RunStart, raw).baselineCheckId;
+    const observedHeadSha = baselineCheckId
+      ? await this.baselines.observedHead(this.scope(req), baselineCheckId)
+      : null;
     const result = await this.create(req, raw, RunStart, 202, async (trx, ctx, input) => {
       // ADR-0114: the repository the person checked the task with must still be the task's.
       // Locked as createRun locks it, so a concurrent repository edit is ordered with this.
@@ -381,6 +389,9 @@ export class RuntimeController {
       }
       return this.runtime.createRun(trx, ctx, taskId, input.agentId, undefined, {
         testRepair: input.testRepair === true,
+        ...(input.baselineCheckId
+          ? { baseline: { checkId: input.baselineCheckId, observedHeadSha } }
+          : {}),
       });
     });
     await this.runtime.dispatch(this.scope(req), result.body as never);

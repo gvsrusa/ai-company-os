@@ -206,3 +206,64 @@ export function questionEpisodeOf(
   if (!decisionId || !holder) return null;
   return { decisionId, assignmentId: holder === 'requester' ? null : holder };
 }
+
+/**
+ * Why a stranded question's holder lost the ability to answer (ADR-0130): the reason, and for a
+ * suspension the open suspension that caused it. Null when the holder can answer. Read with
+ * `questionStranded`, the one responsibility check, so the owner's recovery item, its single
+ * lookup and its push delivery agree on whether a question is stranded.
+ */
+export interface StrandedCause {
+  reason: QuestionStranded;
+  /** The holder's open suspension (not yet ended by a reinstatement); null for other reasons. */
+  suspensionId: string | null;
+  /** When eligibility was lost, where the records say so (the suspension); else null. */
+  since: Date | null;
+}
+
+export async function strandedCause(
+  trx: Trx,
+  q: Pick<OpenQuestion, 'assigneeId'>,
+  mayAnswer: MayAnswer,
+): Promise<StrandedCause | null> {
+  const reason = await questionStranded(trx, q, mayAnswer);
+  if (reason === null) return null;
+  if (reason !== 'suspended') return { reason, suspensionId: null, since: null };
+  const s = await trx
+    .selectFrom('membership_suspensions as s')
+    .select(['s.id', 's.created_at'])
+    .where('s.user_id', '=', q.assigneeId)
+    .where('s.tenant_id', '=', sql<string>`auth.current_tenant_id()`)
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('membership_reinstatements as r')
+            .select('r.id')
+            .whereRef('r.tenant_id', '=', 's.tenant_id')
+            .whereRef('r.suspension_id', '=', 's.id'),
+        ),
+      ),
+    )
+    .orderBy('s.created_at', 'desc')
+    .orderBy('s.id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  return { reason, suspensionId: s?.id ?? null, since: s?.created_at ?? null };
+}
+
+/**
+ * A stranded question's push episode (ADR-0130): the question, its assignment and the loss of
+ * eligibility (the open suspension, or the reason), so a replay plans nothing new and a later,
+ * separate suspension is a new episode.
+ */
+export const strandedEpisode = (
+  q: { decisionId: string; assignment: { id: string } | null },
+  cause: Pick<StrandedCause, 'reason' | 'suspensionId'>,
+) =>
+  `stranded:${q.decisionId}:${q.assignment?.id ?? 'requester'}:${cause.suspensionId ?? cause.reason}`;
+
+const STRANDED_EPISODE = new RegExp(
+  `^stranded:(${UUID}):(${UUID}|requester):(${UUID}|role_cannot_answer|not_a_member|invited)$`,
+);
+/** Whether a delivery's episode is a stranded question's (ADR-0130). */
+export const isStrandedEpisode = (episode: string) => STRANDED_EPISODE.test(episode);

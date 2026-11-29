@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { byRelevance, likeEscape, matchTier, requirementSeq, type Ranked } from './ranking.js';
+import {
+  byRelevance,
+  excerpt,
+  likeEscape,
+  matchTier,
+  requirementSeq,
+  type Ranked,
+} from './ranking.js';
 
 describe('matchTier', () => {
   it('ranks the whole title, then its start, then anywhere, case-insensitively', () => {
@@ -48,5 +55,35 @@ describe('requirementSeq', () => {
     expect(requirementSeq('req-7')).toBe(7);
     for (const q of ['REQ-0', 'REQ-012', 'REQ-', 'REQ 12', 'REQ-12 export', '12', 'REQ-1234567890'])
       expect(requirementSeq(q)).toBeNull();
+  });
+});
+
+describe('excerpt (ADR-0130)', () => {
+  it('keeps short text whole, with whitespace collapsed', () => {
+    expect(excerpt('  Totals\n match   the bank ', 'bank')).toBe('Totals match the bank');
+  });
+  it('windows long text around the match at word boundaries, with ellipses', () => {
+    const text = `${'alpha '.repeat(50)}the needle sits here${' omega'.repeat(50)}`;
+    const e = excerpt(text, 'NEEDLE');
+    expect(e.startsWith('…')).toBe(true);
+    expect(e.endsWith('…')).toBe(true);
+    expect(e).toContain('the needle sits here');
+    expect(e.length).toBeLessThanOrEqual(162);
+    expect(e).not.toMatch(/…\S*a?lph$/);
+  });
+  it('starts at the beginning when the match is early', () => {
+    const e = excerpt(`needle ${'word '.repeat(80)}`, 'needle');
+    expect(e.startsWith('needle')).toBe(true);
+    expect(e.endsWith('…')).toBe(true);
+  });
+  it('ranks criterion and description matches after every title tier', () => {
+    const at = new Date('2026-01-01T00:00:00Z');
+    const later = new Date('2026-02-01T00:00:00Z');
+    const items: Ranked[] = [
+      { id: 'a', match: 'description', updatedAt: later },
+      { id: 'b', match: 'criterion', updatedAt: later },
+      { id: 'c', match: 'contains', updatedAt: at },
+    ];
+    expect(items.sort(byRelevance).map((i) => i.id)).toEqual(['c', 'b', 'a']);
   });
 });

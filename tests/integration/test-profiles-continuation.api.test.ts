@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { rmSync } from 'node:fs';
+import { readdirSync, rmSync } from 'node:fs';
+import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { pino } from 'pino';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -664,6 +665,10 @@ describe.skipIf(!dockerUp)('rework continues from the reviewed pull request (ADR
         // Crash recovery: the working copy is lost before publication, and the pull request
         // moves meanwhile. The run keeps the start commit it recorded.
         rmSync(workspaceDir(runId), { recursive: true, force: true });
+        // ADR-0127: as on another host, the cached base archive is gone too.
+        for (const n of readdirSync(path.dirname(workspaceDir(runId))))
+          if (n.startsWith(`${runId}.base-`))
+            rmSync(path.join(path.dirname(workspaceDir(runId)), n), { force: true });
         a.s.pulls[0]!.headSha = 'e'.repeat(40);
         return { content: 'v is 2 now.' };
       };

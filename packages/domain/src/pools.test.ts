@@ -34,21 +34,24 @@ describe('worker pools (RUN-012)', () => {
   });
 
   it('orders reported private worker versions numerically against the required release (ADR-0123)', () => {
-    expect(PRIVATE_WORKER_REQUIRED).toBe('aicos-private-worker/0.3.0');
+    expect(PRIVATE_WORKER_REQUIRED).toBe('aicos-private-worker/0.4.0');
     const v = (x: string | null) => poolWorkerVersionStatus(x);
-    expect(v('aicos-private-worker/0.3.0')).toBe('compatible');
-    expect(v('aicos-private-worker/0.3.1')).toBe('compatible');
+    expect(v('aicos-private-worker/0.4.0')).toBe('compatible');
+    expect(v('aicos-private-worker/0.4.1')).toBe('compatible');
     expect(v('aicos-private-worker/0.10.0')).toBe('compatible');
     expect(v('aicos-private-worker/1.0.0')).toBe('compatible');
-    expect(v('aicos-private-worker/0.3.0+build.7')).toBe('compatible');
+    expect(v('aicos-private-worker/0.4.0+build.7')).toBe('compatible');
+    // ADR-0127: 0.3.x cannot verify its working copy or publish from a clean copy.
+    expect(v('aicos-private-worker/0.3.0')).toBe('outdated');
+    expect(v('aicos-private-worker/0.3.9')).toBe('outdated');
     expect(v('aicos-private-worker/0.2.9')).toBe('outdated');
     expect(v('aicos-private-worker/0.2.10')).toBe('outdated');
     expect(v('aicos-private-worker/0.1.0')).toBe('outdated');
     expect(v('aicos-private-worker/0.2.0-rc.1')).toBe('outdated');
     // A pre-release of the required version, an unrecognized build and no report: unknown.
-    expect(v('aicos-private-worker/0.3.0-rc.1')).toBe('unknown');
-    expect(v('aicos-private-worker/0.3')).toBe('unknown');
-    expect(v('aicos-private-worker/00.3.0')).toBe('unknown');
+    expect(v('aicos-private-worker/0.4.0-rc.1')).toBe('unknown');
+    expect(v('aicos-private-worker/0.4')).toBe('unknown');
+    expect(v('aicos-private-worker/00.4.0')).toBe('unknown');
     expect(v('test-pool/1')).toBe('unknown');
     expect(v('my-fork/9.9.9')).toBe('unknown');
     expect(v(null)).toBe('unknown');

@@ -38,11 +38,16 @@ function Execution({
   preview: Preview | null;
 }) {
   const l = task.launch;
+  // ADR-0128: the one-repair choice recorded for the run or the authorization.
+  const repair = l?.testRepair ? (
+    <span className="text-muted-foreground">May repair one failing final test</span>
+  ) : null;
   if (l?.outcome === 'started')
     return (
       <span className="inline-flex flex-wrap items-center gap-x-2">
         <StatusBadge status="running" text="Started" />
         {l.runId && <Link href={`/t/${tenantId}/run/${l.runId}`}>View run</Link>}
+        {repair}
       </span>
     );
   if (l?.outcome === 'authorized') {
@@ -56,7 +61,12 @@ function Execution({
       );
     if (l.intentState === 'cancelled')
       return <span className="text-muted-foreground">Authorization cancelled</span>;
-    return <StatusBadge status="pending" text="Starts when ready" />;
+    return (
+      <span className="inline-flex flex-wrap items-center gap-x-2">
+        <StatusBadge status="pending" text="Starts when ready" />
+        {repair}
+      </span>
+    );
   }
   if (!LAUNCHABLE.includes(task.state))
     return <span className="text-muted-foreground">{task.state.replace('_', ' ')}</span>;
@@ -167,6 +177,20 @@ export async function LaunchSection({
               },
               ...repositories.map((r) => ({ value: r.id, label: `${r.ownerName}/${r.repoName}` })),
             ],
+          },
+        ]
+      : []),
+    // ADR-0128: a coding task (one with a repository, or offered one) may repair one failing
+    // final test, whether it starts now or when its dependencies clear.
+    ...(x.repositoryId || repositories.length
+      ? [
+          {
+            kind: 'checkbox' as const,
+            name: `testRepair:${x.taskId}`,
+            label: `Let the agent fix a failing final test once for “${x.title}”`,
+            help: x.waitsFor.length
+              ? 'Applies to the run that starts when its dependencies clear. Needs a repository and an employee with workspace tools.'
+              : 'Needs a repository and an employee with workspace tools.',
           },
         ]
       : []),

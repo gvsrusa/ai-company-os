@@ -297,7 +297,8 @@ describe('rebuilding a missing acceptance summary (ADR-0124)', () => {
       transitionId,
       acceptedAt: f.at,
       summaryId: null,
-      missing: [expect.stringMatching(/task description/)],
+      // ADR-0131: the receipt froze the description, so nothing is missing.
+      missing: [],
     });
     // Evidence recorded after the acceptance must never appear in the rebuilt account.
     later = await evidence(t.id, 'https://ci.test/later');
@@ -385,8 +386,9 @@ describe('rebuilding a missing acceptance summary (ADR-0124)', () => {
     expect(body).toContain('Acceptance reason: Ledger totals verified');
     expect(body).toContain(`Decision: acceptance ${transitionId} of version`);
     expect(body).toContain(`after ingestion failure ${failureId}.`);
-    expect(body).toMatch(/Not included: the task description/);
-    expect(body).not.toContain('Original description');
+    // ADR-0131: the description the receipt froze is included; nothing is reported omitted.
+    expect(body).not.toMatch(/Not included:/);
+    expect(body).toContain('Description:\nOriginal description');
     expect(body).toContain('1. Rebuilt totals reconcile');
     expect(body).toContain('   Supported by cited evidence: E1');
     expect(body).toContain('   Unassessed: the reviewer recorded that they did not assess it.');

@@ -33,7 +33,11 @@ import { recordChange } from '../audit/record.js';
 import { firstOpenDependency } from '../common/dependencies.js';
 import { recordAcceptanceReceipt } from '../common/acceptance-receipts.js';
 import { RuntimeService, type AuthorizedStart } from '../runtime/runtime.service.js';
-import { mayAnswer } from '../operations/capability-questions.js';
+import {
+  mayAnswer,
+  providerDeciders,
+  questionRecipients,
+} from '../operations/capability-questions.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -65,23 +69,6 @@ export const PROVIDER_OPEN_STATES: CapabilityState[] = [
   'accepted',
   'provider_in_progress',
   'provider_review',
-];
-/**
- * Decisions only the provider side records (CAP-010): whoever recorded one on a request is a
- * provider decision-maker there and is never handed its question to answer (ADR-0125).
- */
-const PROVIDER_DECISION_KINDS = [
-  'triage',
-  'accepted',
-  'rejected',
-  'needs_clarification',
-  'alternative_proposed',
-  'provider_started',
-  'provider_review',
-  'provider_rework',
-  'published',
-  'scheduled',
-  'consolidated',
 ];
 /** pg_trgm similarity (title + outcome) at or above which an open request is a possible duplicate. */
 export const DUPLICATE_SIMILARITY = 0.45;
@@ -556,18 +543,6 @@ export class CapabilityService {
       .executeTakeFirst());
   }
 
-  /** Everyone who recorded a provider-side decision on the request (CAP-010). */
-  private async providerDeciders(trx: Trx, requestId: string) {
-    const rows = await trx
-      .selectFrom('capability_decisions')
-      .select('actor_id')
-      .distinct()
-      .where('request_id', '=', requestId)
-      .where('kind', 'in', PROVIDER_DECISION_KINDS)
-      .execute();
-    return new Set(rows.map((x) => x.actor_id));
-  }
-
   private async questionView(
     trx: Trx,
     ctx: Ctx,
@@ -593,7 +568,6 @@ export class CapabilityService {
     const me = ctx.scope.userId;
     const holds = q.assigneeId === me && mayAnswer(ctx.role);
     const mayRecover = ctx.role === 'owner' && stranded !== null && q.assigneeId !== me;
-    const deciders = holds || mayRecover ? await this.providerDeciders(trx, q.requestId) : null;
     return {
       requestId: q.requestId,
       requestVersion: q.requestVersion,
@@ -615,16 +589,11 @@ export class CapabilityService {
         assignedAt: a.created_at.toISOString(),
       })),
       you: { mayAnswer: holds && stranded === null, mayHandOff: holds, mayRecover },
-      eligibleAssignees: deciders
-        ? members
-            .filter(
-              (m) =>
-                cannotAnswer(m, mayAnswer) === null &&
-                m.user_id !== q.assigneeId &&
-                !deciders.has(m.user_id),
-            )
-            .map((m) => person(m.user_id))
-        : [],
+      // The one recipient rule (operations/capability-questions.ts), also behind ADR-0130.
+      eligibleAssignees:
+        holds || mayRecover
+          ? (await questionRecipients(trx, q, members)).map((m) => person(m.user_id))
+          : [],
     };
   }
 
@@ -700,7 +669,7 @@ export class CapabilityService {
         throw ineligible(
           'The question can only be handed to an active member of this organization who may write the catalog.',
         );
-      if ((await this.providerDeciders(trx, id)).has(input.assigneeId))
+      if ((await providerDeciders(trx, id)).has(input.assigneeId))
         throw ineligible(
           'That teammate made a provider decision on this request, so they cannot answer for the requesting side (CAP-010).',
         );

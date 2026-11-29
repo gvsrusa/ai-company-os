@@ -515,6 +515,18 @@ export default async function TaskRecord({
               { value: '7', label: '7 days (the longest)' },
             ],
           },
+          // ADR-0128: the one-repair choice of a direct start, for the run this authorizes.
+          ...(d.task.repositoryId
+            ? ([
+                {
+                  kind: 'checkbox',
+                  name: 'testRepair',
+                  label: 'Let the agent fix a failing final test once',
+                  help: 'If the tests before publishing fail with a readable assertion failure, the report goes back to that run for one repair attempt within the same limits. Needs an AI employee with workspace tools. The choice is fixed when you authorize.',
+                  defaultChecked: intent?.status === 'active' && intent.testRepair,
+                },
+              ] satisfies FieldSpec[])
+            : []),
         ]}
       />
     </FormOverlay>
@@ -705,7 +717,10 @@ export default async function TaskRecord({
                   dependencies clear. Authorized by {personLabel(intent.createdBy, people)} for
                   version {intent.taskVersion}, until{' '}
                   <span className="tabular-nums">{when(intent.expiresAt)}</span>. A change to the
-                  task before then cancels the start.
+                  task before then cancels the start.{' '}
+                  {intent.testRepair
+                    ? 'The run may repair one failing final test before it publishes.'
+                    : 'A failing final test is not returned to the run for repair.'}
                 </>
               ) : intent?.status === 'expired' ? (
                 <>

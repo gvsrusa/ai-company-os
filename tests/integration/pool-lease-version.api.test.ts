@@ -1,0 +1,617 @@
+import { randomUUID } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import pg from 'pg';
+import { pino } from 'pino';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  AgentRun,
+  ExecutionPolicy,
+  InvitationCreated,
+  RunPreview,
+  WorkerPool,
+  WorkerPoolIssued,
+  WorkerPoolJob,
+  WorkerPoolList,
+} from '@aicos/contracts';
+import { PRIVATE_WORKER_REQUIRED } from '@aicos/domain';
+import { modelRegistry } from '../../apps/worker/src/models.js';
+import {
+  createPoolActivities,
+  PoolJobError,
+  type PoolActivities,
+  type PoolDeps,
+} from '../../apps/worker/src/pool.js';
+import { createPoolClient } from '../../apps/worker/src/pool-client.js';
+import { firstIssue, PoolModelInput } from '../../apps/worker/src/pool-contract.js';
+import { createTestDatabase, type TestDatabase } from '../support/db.js';
+import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { seedPortfolio, type Portfolio } from '../support/catalog.js';
+import { startTestWorker, waitForRun } from '../support/runtime.js';
+import { startOllamaStub, type OllamaStub } from '../support/ollama-stub.js';
+
+/**
+ * ADR-0129: a private pool job is matched to the worker that takes the lease. A worker of a
+ * known-old release never leases a model step that carries the output allowance; inside the same
+ * atomic claim it takes the next job it can do, and the skipped job keeps its attempts and is
+ * marked as passed over. An unrecognized version still leases it (the worker-side refusal
+ * decides), the run deadline still holds, a revoked pool leases nothing, a cancelled job is not
+ * offered again. Readiness and the pool list judge every version seen in the online window.
+ *
+ * Real PostgreSQL, Keycloak tokens, the HTTPS lease endpoint, Temporal, the platform worker and
+ * the in-process pool client; only the Ollama server is a stand-in so every model call is seen.
+ * `api` has no platform worker on its queue (its runs stay queued and jobs are placed directly);
+ * `wapi` dispatches to a real platform worker.
+ */
+let db: TestDatabase;
+let api: TestApi;
+let wapi: TestApi;
+let wapiUrl: string;
+let alice: ApiClient; // owner (api)
+let walice: ApiClient; // owner (wapi)
+let carol: ApiClient; // auditor
+let bob: ApiClient; // another tenant
+let p: Portfolio;
+let tenant: string;
+let h: Record<string, string>;
+let bh: Record<string, string>;
+let stub: OllamaStub;
+const stops: (() => Promise<void>)[] = [];
+const taskQueue = `pool-lease-version-${randomUUID()}`;
+const idleQueue = `pool-lease-version-idle-${randomUUID()}`;
+const ROUTE = 'ollama:stub';
+const OLD = 'aicos-private-worker/0.2.0';
+const NEW = PRIVATE_WORKER_REQUIRED;
+const env = { POOL_HEARTBEAT_LIMIT_PER_MIN: '5000', POOL_HEARTBEAT_IP_LIMIT_PER_MIN: '20000' };
+
+const q = async <T extends pg.QueryResultRow>(text: string, values: unknown[] = []) =>
+  (await db.su.query<T>(text, values)).rows;
+const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
+
+async function pool(name: string) {
+  return WorkerPoolIssued.parse(
+    (await alice.post(`/v1/companies/${p.company}/worker-pools`, { name }, h).expect(201)).body,
+  );
+}
+const heartbeat = (token: string, version: string) =>
+  api.anon
+    .post('/v1/worker-pools/heartbeat', { version })
+    .set('Authorization', `Bearer ${token}`)
+    .expect(200);
+const lease = (token: string, version: string, waitSeconds = 0) =>
+  api.anon
+    .post('/v1/worker-pools/jobs/lease', { version, waitSeconds })
+    .set('Authorization', `Bearer ${token}`);
+async function leased(token: string, version: string) {
+  const r = await lease(token, version);
+  if (r.status === 204) return null;
+  expect(r.status).toBe(200);
+  return WorkerPoolJob.parse(r.body);
+}
+
+async function agent(slug: string, workerPoolId: string) {
+  return (
+    await alice
+      .post(
+        `/v1/companies/${p.company}/agents`,
+        {
+          slug,
+          name: slug,
+          roleTitle: 'Analyst',
+          instructions: 'Answer the task in one sentence. /no_think',
+          allowedTools: ['task_details'],
+          modelRoutes: [ROUTE],
+          workerPoolId,
+        },
+        h,
+      )
+      .expect(201)
+  ).body.id as string;
+}
+async function readyTask(title: string) {
+  const t = (
+    await alice
+      .post(
+        `/v1/projects/${p.analyticsProject}/tasks`,
+        { title, description: 'Do it.', acceptanceCriteria: ['Done'] },
+        h,
+      )
+      .expect(201)
+  ).body;
+  await alice
+    .post(`/v1/tasks/${t.id}/transitions`, { to: 'ready', reason: 'go' }, ifm(t.version))
+    .expect(200);
+  return t.id as string;
+}
+/** A queued run on `api` (no platform worker): its jobs are placed by the test. */
+async function queuedRun(agentId: string, title: string) {
+  const t = await readyTask(title);
+  return AgentRun.parse((await alice.post(`/v1/tasks/${t}/runs`, { agentId }, h).expect(202)).body)
+    .id;
+}
+/** Places one open job for a run, as the platform worker would (through the run fence). */
+async function placeJob(
+  runId: string,
+  poolId: string,
+  kind: 'model_step' | 'workspace_tool',
+  input: Record<string, unknown>,
+) {
+  const [r] = await q<{ id: string }>(
+    `INSERT INTO pool_jobs (tenant_id, company_id, pool_id, run_id, seq, kind, input)
+     VALUES ($1, $2, $3, $4, 1, $5, $6) RETURNING id`,
+    [tenant, p.company, poolId, runId, kind, JSON.stringify(input)],
+  );
+  return r!.id;
+}
+const modelInput = (allowance: boolean) => ({
+  route: ROUTE,
+  messages: [{ role: 'user', content: 'hi' }],
+  ...(allowance ? { maxOutputTokens: 200 } : {}),
+});
+const job = async (id: string) =>
+  (
+    await q<{
+      status: string;
+      attempts: number;
+      passed_over_version: string | null;
+      passed_over_at: Date | null;
+      leased_at: Date | null;
+    }>(
+      `SELECT status, attempts, passed_over_version, passed_over_at, leased_at
+         FROM pool_jobs WHERE id = $1`,
+      [id],
+    )
+  )[0]!;
+const poolList = async (c: ApiClient = alice, hh = h) =>
+  WorkerPoolList.parse(
+    (await c.get(`/v1/companies/${p.company}/worker-pools`, hh).expect(200)).body,
+  );
+const preview = async (taskId: string, agentId: string) =>
+  RunPreview.parse(
+    (await alice.get(`/v1/tasks/${taskId}/run-preview?agentId=${agentId}`, h).expect(200)).body,
+  );
+const poolReasons = (r: { reasons: { code: string; blocking: boolean }[] }) =>
+  r.reasons.filter((x) => x.code.startsWith('pool_'));
+
+/** A pool worker as released before ADR-0119: it refuses the output allowance field. */
+const LegacyPoolModelInput = PoolModelInput.omit({ maxOutputTokens: true }).strict();
+function counted(deps: PoolDeps, legacy: boolean) {
+  const current = createPoolActivities(deps);
+  const calls = { model: 0 };
+  const activities: PoolActivities = {
+    ...current,
+    async poolModelCall(raw, signal) {
+      calls.model++;
+      if (legacy) {
+        const r = LegacyPoolModelInput.safeParse(raw);
+        if (!r.success)
+          throw new PoolJobError(
+            'PoolInputInvalid',
+            `invalid pool job input: ${firstIssue(r.error)}`,
+          );
+      }
+      return current.poolModelCall(raw, signal);
+    },
+  };
+  return { activities, calls };
+}
+function startClient(token: string, version: string, legacy: boolean) {
+  const { activities, calls } = counted(
+    { tenantId: tenant, modelFor: modelRegistry(stub.url), log: pino({ level: 'silent' }) },
+    legacy,
+  );
+  const client = createPoolClient({
+    apiUrl: wapiUrl,
+    token,
+    version,
+    activities,
+    log: pino({ level: 'silent' }),
+    concurrency: 1,
+    waitSeconds: 1,
+  });
+  const polling = client.run();
+  const stop = async () => {
+    client.stop();
+    await polling;
+  };
+  stops.push(stop);
+  return { calls, stop };
+}
+async function until<T>(f: () => Promise<T | null | undefined | false>, ms = 30_000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await f();
+    if (v) return v;
+    if (Date.now() > end) throw new Error('condition not reached');
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+beforeAll(async () => {
+  db = await createTestDatabase();
+  api = await startApi(db, { taskQueue: idleQueue, env });
+  wapi = await startApi(db, { taskQueue, env });
+  await new Promise<void>((res) => wapi.server.listen(0, '127.0.0.1', res));
+  wapiUrl = `http://127.0.0.1:${(wapi.server.address() as AddressInfo).port}`;
+  stub = await startOllamaStub(() => ({ content: 'Done.' }));
+  stops.push(() => stub.close());
+  alice = await api.as('alice@alpha.test');
+  walice = await wapi.as('alice@alpha.test');
+  carol = await api.as('carol@alpha.test');
+  bob = await api.as('bob@beta.test');
+  tenant = await createTenant(alice, 'pool-lease-version');
+  const inv = InvitationCreated.parse(
+    (await alice.post(`/v1/tenants/${tenant}/invitations`, { role: 'auditor' }).expect(201)).body,
+  );
+  await carol.post('/v1/invitations/redeem', { code: inv.code }).expect(200);
+  p = await seedPortfolio(alice, tenant);
+  h = { 'X-Tenant-Id': tenant };
+  bh = { 'X-Tenant-Id': await createTenant(bob, 'pool-lease-version-other') };
+  const cur = ExecutionPolicy.parse(
+    (await alice.get(`/v1/companies/${p.company}/execution-policy`, h).expect(200)).body,
+  );
+  await alice
+    .put(
+      `/v1/companies/${p.company}/execution-policy`,
+      {
+        allowedTools: ['task_details'],
+        allowedModelRoutes: [ROUTE],
+        maxSteps: 4,
+        maxToolCalls: 4,
+        maxTotalTokens: 2000,
+        maxDurationSeconds: 120,
+        maxCostMicros: cur.maxCostMicros,
+        routing: cur.routing,
+        sandboxNetwork: cur.sandboxNetwork,
+      },
+      ifm(cur.version),
+    )
+    .expect(200);
+  const worker = await startTestWorker(db, taskQueue, modelRegistry(stub.url), {
+    poolPickupSeconds: 8,
+  });
+  stops.push(() => worker.stop());
+}, 180_000);
+
+afterAll(async () => {
+  for (const stop of stops.reverse()) await stop().catch(() => undefined);
+  await api?.close();
+  await wapi?.close();
+  await db?.drop();
+});
+
+describe('the lease claim matches the job to the polling worker (ADR-0129)', () => {
+  it('a known-old worker passes over a constrained model step and takes the next eligible job', async () => {
+    const pl = await pool('Mixed claim');
+    const a = await agent('lease-mixed', pl.id);
+    await heartbeat(pl.token!, NEW);
+    const constrained = await placeJob(
+      await queuedRun(a, 'Constrained'),
+      pl.id,
+      'model_step',
+      modelInput(true),
+    );
+    const eligible = await placeJob(await queuedRun(a, 'Eligible'), pl.id, 'workspace_tool', {
+      tool: 'read_file',
+      args: {},
+    });
+    // The old worker gets the younger, eligible job; the older constrained one stays queued.
+    const got = await leased(pl.token!, OLD);
+    expect(got).toMatchObject({ jobId: eligible, kind: 'workspace_tool', attempt: 1 });
+    expect(await job(constrained)).toMatchObject({
+      status: 'queued',
+      attempts: 0,
+      leased_at: null,
+      passed_over_version: OLD,
+    });
+    // Nothing else for the old worker; passing over again consumes no attempt.
+    expect(await leased(pl.token!, OLD)).toBeNull();
+    expect((await job(constrained)).attempts).toBe(0);
+    // The pool shows the job waiting, and both versions online.
+    const shown = (await poolList()).items.find((x) => x.id === pl.id)!;
+    expect(shown.waitingJobs).toEqual([
+      expect.objectContaining({ jobId: constrained, kind: 'model_step', passedOverVersion: OLD }),
+    ]);
+    expect(shown.onlineVersions.map((v) => [v.version, v.versionStatus]).sort()).toEqual(
+      [
+        [NEW, 'compatible'],
+        [OLD, 'outdated'],
+      ].sort(),
+    );
+    expect(shown.versionStatus).toBe('compatible');
+    // The auditor reads the same; another tenant reads nothing.
+    expect((await poolList(carol)).items.find((x) => x.id === pl.id)!.waitingJobs).toHaveLength(1);
+    await bob.get(`/v1/companies/${p.company}/worker-pools`, bh).expect(404);
+    await bob.get(`/v1/worker-pools/${pl.id}`, bh).expect(404);
+    // A compatible worker receives it, once.
+    expect(await leased(pl.token!, NEW)).toMatchObject({ jobId: constrained, attempt: 1 });
+    expect(await leased(pl.token!, NEW)).toBeNull();
+    expect(
+      WorkerPool.parse((await alice.get(`/v1/worker-pools/${pl.id}`, h).expect(200)).body)
+        .waitingJobs,
+    ).toEqual([]);
+  });
+
+  it('concurrent old and compatible polls: each constrained job goes to the compatible worker exactly once', async () => {
+    const pl = await pool('Concurrent claim');
+    const a = await agent('lease-concurrent', pl.id);
+    await heartbeat(pl.token!, NEW);
+    const pairs: { constrained: string; eligible: string }[] = [];
+    for (let i = 0; i < 4; i++)
+      pairs.push({
+        constrained: await placeJob(
+          await queuedRun(a, `C${i}`),
+          pl.id,
+          'model_step',
+          modelInput(true),
+        ),
+        eligible: await placeJob(await queuedRun(a, `E${i}`), pl.id, 'workspace_tool', {
+          tool: 'read_file',
+          args: {},
+        }),
+      });
+    const byOld: string[] = [];
+    const byNew: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const [o, n] = await Promise.all([leased(pl.token!, OLD), leased(pl.token!, NEW)]);
+      if (o) byOld.push(o.jobId);
+      if (n) byNew.push(n.jobId);
+    }
+    // Drain whatever is left with the compatible worker (it can do both kinds).
+    for (;;) {
+      const n = await leased(pl.token!, NEW);
+      if (!n) break;
+      byNew.push(n.jobId);
+    }
+    const constrained = pairs.map((x) => x.constrained);
+    expect(byOld.filter((id) => constrained.includes(id))).toEqual([]);
+    expect(byNew.filter((id) => constrained.includes(id)).sort()).toEqual([...constrained].sort());
+    expect(byOld.length).toBeGreaterThan(0);
+    expect(new Set([...byOld, ...byNew]).size).toBe(byOld.length + byNew.length);
+    for (const id of constrained) expect((await job(id)).attempts).toBe(1);
+  });
+
+  it('an unrecognized version still leases a constrained step; a step without the allowance goes to any worker', async () => {
+    const pl = await pool('Unknown claim');
+    const a = await agent('lease-unknown', pl.id);
+    await heartbeat(pl.token!, NEW);
+    const plain = await placeJob(
+      await queuedRun(a, 'Plain'),
+      pl.id,
+      'model_step',
+      modelInput(false),
+    );
+    expect(await leased(pl.token!, OLD)).toMatchObject({ jobId: plain });
+    expect((await job(plain)).passed_over_version).toBeNull();
+    for (const v of ['acme-fork/7', `${PRIVATE_WORKER_REQUIRED}-rc.1`]) {
+      const id = await placeJob(
+        await queuedRun(a, `Unknown ${v}`),
+        pl.id,
+        'model_step',
+        modelInput(true),
+      );
+      expect(await leased(pl.token!, v)).toMatchObject({ jobId: id, attempt: 1 });
+      expect((await job(id)).passed_over_version).toBeNull();
+    }
+  });
+
+  it('only old workers: no lease, no attempt, nothing leased at or after the deadline', async () => {
+    const pl = await pool('Old only claim');
+    const a = await agent('lease-old-deadline', pl.id);
+    await heartbeat(pl.token!, NEW);
+    const run = await queuedRun(a, 'Deadline');
+    // The run started 117 s ago with a 120 s limit: its deadline is 3 s away.
+    await q(
+      `UPDATE agent_runs SET state = 'running', started_at = now() - interval '117 seconds' WHERE id = $1`,
+      [run],
+    );
+    const id = await placeJob(run, pl.id, 'model_step', modelInput(true));
+    for (let i = 0; i < 3; i++) expect(await leased(pl.token!, OLD)).toBeNull();
+    const first = await job(id);
+    expect(first).toMatchObject({ status: 'queued', attempts: 0, leased_at: null });
+    expect(first.passed_over_version).toBe(OLD);
+    await new Promise((r) => setTimeout(r, 3_500));
+    expect(await leased(pl.token!, OLD)).toBeNull();
+    const after = await job(id);
+    expect(after).toMatchObject({ status: 'queued', attempts: 0, leased_at: null });
+    // Past the deadline the job is no longer marked as waiting.
+    expect(after.passed_over_at!.getTime()).toBe(first.passed_over_at!.getTime());
+    // A compatible worker arriving late is refused by the deadline: it gets no work.
+    expect(await leased(pl.token!, NEW)).toBeNull();
+    expect((await job(id)).status).toBe('expired');
+  });
+
+  it('a cancelled job is neither offered nor shown as waiting; a revoked pool leases nothing', async () => {
+    const pl = await pool('Cancel claim');
+    const a = await agent('lease-cancel', pl.id);
+    await heartbeat(pl.token!, NEW);
+    const run = await queuedRun(a, 'Cancel while waiting');
+    const id = await placeJob(run, pl.id, 'model_step', modelInput(true));
+    expect(await leased(pl.token!, OLD)).toBeNull();
+    expect((await poolList()).items.find((x) => x.id === pl.id)!.waitingJobs).toHaveLength(1);
+    // Another tenant cannot cancel it; an auditor may not.
+    await bob.post(`/v1/agent-runs/${run}/cancel`, {}, bh).expect(404);
+    await carol.post(`/v1/agent-runs/${run}/cancel`, {}, h).expect(403);
+    await alice.post(`/v1/agent-runs/${run}/cancel`, {}, h).expect(202);
+    expect((await job(id)).status).toBe('cancelled');
+    expect(await leased(pl.token!, NEW)).toBeNull();
+    expect((await poolList()).items.find((x) => x.id === pl.id)!.waitingJobs).toEqual([]);
+
+    // Revocation: neither worker leases, and nothing is marked as passed over afterwards.
+    const id2 = await placeJob(
+      await queuedRun(a, 'Before revoke'),
+      pl.id,
+      'model_step',
+      modelInput(true),
+    );
+    await carol.post(`/v1/worker-pools/${pl.id}/revoke`, {}, h).expect(403);
+    await bob.post(`/v1/worker-pools/${pl.id}/revoke`, {}, bh).expect(404);
+    await alice.post(`/v1/worker-pools/${pl.id}/revoke`, {}, h).expect(200);
+    await lease(pl.token!, OLD).expect(401);
+    await lease(pl.token!, NEW).expect(401);
+    expect(await job(id2)).toMatchObject({
+      status: 'queued',
+      attempts: 0,
+      passed_over_version: null,
+    });
+    const revoked = (await poolList()).items.find((x) => x.id === pl.id)!;
+    expect(revoked).toMatchObject({ status: 'revoked', onlineVersions: [], waitingJobs: [] });
+  });
+
+  it('readiness judges every version seen recently; versions per pool are bounded', async () => {
+    const pl = await pool('Readiness');
+    const a = await agent('lease-ready', pl.id);
+    const t = await readyTask('Readiness');
+    await heartbeat(pl.token!, OLD);
+    const old = await preview(t, a);
+    expect(old.ready).toBe(false);
+    expect(old.workerPool).toMatchObject({ versionStatus: 'outdated', lastVersion: OLD });
+    expect(poolReasons(old)).toEqual([
+      expect.objectContaining({ code: 'pool_worker_outdated', blocking: true }),
+    ]);
+    // A compatible worker joins: not blocked, but the older one is named.
+    await heartbeat(pl.token!, NEW);
+    const mixed = await preview(t, a);
+    expect(mixed.ready).toBe(true);
+    expect(mixed.workerPool).toMatchObject({ versionStatus: 'compatible' });
+    const reasons = poolReasons(mixed);
+    expect(reasons).toEqual([
+      expect.objectContaining({ code: 'pool_worker_versions_mixed', blocking: false }),
+    ]);
+    expect(
+      (mixed.reasons.find((r) => r.code === 'pool_worker_versions_mixed') as { message: string })
+        .message,
+    ).toContain(OLD);
+    // The old heartbeat is the LAST one, but a compatible worker is still online: not blocked.
+    await heartbeat(pl.token!, OLD);
+    const lastOld = await preview(t, a);
+    expect(lastOld.workerPool).toMatchObject({ lastVersion: OLD, versionStatus: 'compatible' });
+    expect(lastOld.ready).toBe(true);
+    // Once the compatible worker has not been seen within the online window, it blocks again.
+    await q(
+      `UPDATE worker_pool_versions SET last_seen_at = now() - interval '10 minutes'
+        WHERE pool_id = $1 AND version = $2`,
+      [pl.id, NEW],
+    );
+    expect((await preview(t, a)).workerPool).toMatchObject({ versionStatus: 'outdated' });
+    // A pool's workers cannot grow the version list without bound.
+    for (let i = 0; i < 25; i++) await heartbeat(pl.token!, `acme-fork/${i}`);
+    const [n] = await q<{ n: number }>(
+      `SELECT count(*)::int AS n FROM worker_pool_versions WHERE pool_id = $1`,
+      [pl.id],
+    );
+    expect(n!.n).toBeLessThanOrEqual(20);
+    // The runtime role reads only under its tenant context (RLS) and never writes versions.
+    const runtime = new pg.Client({ connectionString: db.runtimeUrl });
+    await runtime.connect();
+    try {
+      // Without a tenant context nothing is visible; writes are not granted at all.
+      const seen = await runtime.query(`SELECT count(*)::int AS n FROM worker_pool_versions`);
+      expect(seen.rows[0].n).toBe(0);
+      await expect(
+        runtime.query(
+          `INSERT INTO worker_pool_versions (tenant_id, company_id, pool_id, version)
+           VALUES ($1, $2, $3, 'forged')`,
+          [tenant, p.company, pl.id],
+        ),
+      ).rejects.toThrow(/permission denied/);
+    } finally {
+      await runtime.end();
+    }
+  });
+});
+
+describe('a run on a rolling-upgrade pool (ADR-0129)', () => {
+  it('old and compatible workers polling together: the model step goes to the compatible one, the old one still works', async () => {
+    const pl = await pool('Rolling');
+    const a = await agent('rolling-run', pl.id);
+    await heartbeat(pl.token!, NEW);
+    // An eligible job of another (idle) run, waiting at the head of the queue.
+    const eligible = await placeJob(
+      await queuedRun(a, 'Eligible for old'),
+      pl.id,
+      'workspace_tool',
+      { tool: 'read_file', args: {} },
+    );
+    const old = startClient(pl.token!, OLD, true);
+    await until(async () => (await job(eligible)).status !== 'queued');
+    expect((await job(eligible)).attempts).toBe(1);
+    const fresh = startClient(pl.token!, NEW, false);
+    stub.reset();
+    const t = await readyTask('Rolling run');
+    const queued = AgentRun.parse(
+      (await walice.post(`/v1/tasks/${t}/runs`, { agentId: a }, h).expect(202)).body,
+    );
+    const r = AgentRun.parse(
+      await waitForRun(
+        walice,
+        tenant,
+        queued.id,
+        (x) => x.state !== 'queued' && x.state !== 'running',
+        90_000,
+      ),
+    );
+    expect(r.state).toBe('succeeded');
+    const jobs = await q<{ kind: string; attempts: number; status: string }>(
+      `SELECT kind, attempts, status FROM pool_jobs WHERE run_id = $1 ORDER BY seq`,
+      [queued.id],
+    );
+    const steps = jobs.filter((j) => j.kind === 'model_step');
+    expect(steps.length).toBeGreaterThan(0);
+    for (const s of steps) expect(s).toMatchObject({ attempts: 1, status: 'completed' });
+    expect(old.calls.model).toBe(0);
+    expect(fresh.calls.model).toBe(steps.length);
+    expect(stub.requests).toHaveLength(steps.length);
+    await old.stop();
+    await fresh.stop();
+  }, 120_000);
+
+  it('only old workers: the run fails as outdated with no model call, attempt or charge', async () => {
+    const pl = await pool('Old only');
+    const a = await agent('old-only-run', pl.id);
+    // Readiness passed with a compatible heartbeat; only an old worker is left to poll.
+    await heartbeat(pl.token!, NEW);
+    const old = startClient(pl.token!, OLD, true);
+    stub.reset();
+    const t = await readyTask('Old only run');
+    const queued = AgentRun.parse(
+      (await walice.post(`/v1/tasks/${t}/runs`, { agentId: a }, h).expect(202)).body,
+    );
+    // While it waits, the founder sees the job waiting for a compatible worker.
+    const waiting = await until(async () => {
+      const x = (await poolList()).items.find((y) => y.id === pl.id)!;
+      return x.waitingJobs.length > 0 && x.waitingJobs;
+    });
+    expect(waiting[0]).toMatchObject({ runId: queued.id, passedOverVersion: OLD });
+    const r = AgentRun.parse(
+      await waitForRun(
+        walice,
+        tenant,
+        queued.id,
+        (x) => x.state !== 'queued' && x.state !== 'running',
+        60_000,
+      ),
+    );
+    expect(r.state).toBe('failed');
+    expect(r.failureReason).toContain(
+      `PoolWorkerOutdated: pool_worker_outdated: no private worker of the pool at ${PRIVATE_WORKER_REQUIRED} or later took the model step`,
+    );
+    expect(r.failureReason).toContain(OLD);
+    expect(old.calls.model).toBe(0);
+    expect(stub.requests).toEqual([]);
+    expect(r.usage).toMatchObject({ steps: 0, promptTokens: 0, completionTokens: 0 });
+    const jobs = await q<{ attempts: number; status: string; leased_at: Date | null }>(
+      `SELECT attempts, status, leased_at FROM pool_jobs WHERE run_id = $1`,
+      [queued.id],
+    );
+    // One job, never leased (no retry churn), closed with its run.
+    expect(jobs).toEqual([{ attempts: 0, status: 'cancelled', leased_at: null }]);
+    // Nothing is charged: a pool call is held at zero (ADR-0069) and none was settled.
+    const holds = await q<{ state: string; reserved_micros: string }>(
+      `SELECT state, reserved_micros FROM model_spend_reservations WHERE agent_run_id = $1`,
+      [queued.id],
+    );
+    expect(holds.every((x) => x.state !== 'settled' && Number(x.reserved_micros) === 0)).toBe(true);
+    expect(r.usage.costMicros).toBe(0);
+    await old.stop();
+  }, 120_000);
+});

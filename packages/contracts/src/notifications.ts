@@ -35,7 +35,8 @@ export const PushKind = z.enum([
   /**
    * ADR-0125: a provider question (ADR-0117) waiting for the person who must answer it, the
    * requester or the teammate it was handed to; its own opt-in. The text names the company only;
-   * the click opens the request's answer form.
+   * the click opens the request's answer form. ADR-0130: under the same opt-in, an owner is told
+   * when a question's holder can no longer answer it; the click opens its recovery panel.
    */
   'capability_question',
 ]);
@@ -151,6 +152,8 @@ const ANCHOR_ID: Partial<Record<NonNullable<QueueLink['anchor']>, string>> = {
   rework: 'start-run',
   // ADR-0117: the capability request's next-step form, where the requester answers.
   answer: 'step-h',
+  // ADR-0130: the capability request's provider-question panel, where an owner recovers it.
+  question: 'question-h',
 };
 
 /**

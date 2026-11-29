@@ -35,10 +35,11 @@ export function poolOnline(lastSeenAt: Date | null, now: Date): boolean {
 
 /**
  * ADR-0123: the oldest private worker release the platform's pool jobs work with. Releases before
- * it refuse the output allowance on model steps (ADR-0119) and so cannot run a coding run.
+ * 0.3.0 refuse the output allowance on model steps (ADR-0119); releases before 0.4.0 refuse the
+ * committed workspace state and clean-copy publication (ADR-0127), so neither can run a coding run.
  */
 export const PRIVATE_WORKER_NAME = 'aicos-private-worker';
-export const PRIVATE_WORKER_REQUIRED_VERSION = '0.3.0';
+export const PRIVATE_WORKER_REQUIRED_VERSION = '0.4.0';
 export const PRIVATE_WORKER_REQUIRED = `${PRIVATE_WORKER_NAME}/${PRIVATE_WORKER_REQUIRED_VERSION}`;
 
 /**

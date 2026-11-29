@@ -91,6 +91,13 @@ export const ERROR_CODES = {
   /** The teammate cannot be handed the question: not an active member who may write the catalog,
    * its current holder, or someone who made a provider decision on the request (ADR-0125). */
   question_assignee_ineligible: 409,
+  /** The baseline check a run was to start from no longer describes the selection: the branch
+   * head moved, the test profile or runner image changed, or another repository or execution
+   * environment (ADR-0128). Nothing was started. */
+  baseline_start_stale: 409,
+  /** The run cannot start from that baseline check: it did not complete passing, the provider
+   * head could not be read, or the task continues a reviewed pull request (ADR-0128). */
+  baseline_start_unavailable: 409,
   conflict: 409,
   precondition_failed: 412,
   payload_too_large: 413,

@@ -17,6 +17,11 @@ export interface PaletteItem {
   /** What kind of place it is, shown next to the label ("Project · Northwind"). */
   hint: string;
   href: string;
+  /**
+   * ADR-0130: where a task matched when it was not its title ("Acceptance criterion 3: …"), as
+   * plain text; untrusted task text, never rendered as markup.
+   */
+  excerpt?: string;
 }
 
 /**
@@ -217,6 +222,15 @@ function clip(text: string, max = 120): string {
   return `${cut.slice(0, cut.lastIndexOf(' ') > 60 ? cut.lastIndexOf(' ') : max).trimEnd()}…`;
 }
 
+/** ADR-0130: the matching criterion (by its number) or description excerpt, labelled. */
+function taskMatchText(m: NonNullable<SearchResult['taskMatch']>): string {
+  const field =
+    m.field === 'acceptance_criterion'
+      ? `Acceptance criterion${m.criterion ? ` ${m.criterion}` : ''}`
+      : 'Description';
+  return `${field}: ${m.excerpt}`;
+}
+
 function contextOf(r: SearchResult): string {
   if (r.knowledge) return knowledgeContext(r, r.knowledge);
   if (r.requirement) return requirementContext(r, r.requirement);
@@ -267,6 +281,7 @@ export async function searchRecords(
           : i.title,
       hint: contextOf(i),
       href: recordHref(tenantId, i),
+      ...(i.taskMatch ? { excerpt: taskMatchText(i.taskMatch) } : {}),
     })),
   };
 }

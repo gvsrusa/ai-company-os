@@ -24,6 +24,11 @@ import { DB, ENV } from '../tokens.js';
 import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
 import type { Ctx } from './runtime.service.js';
+import {
+  onlinePoolVersions,
+  poolVersionStatusOf,
+  type OnlineVersion,
+} from './pool-worker-version.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -67,7 +72,14 @@ interface PoolRow {
   online: boolean;
 }
 
-const toPool = (r: PoolRow): In<typeof WorkerPool> => ({
+/** ADR-0129: what the pool's workers reported recently, and the jobs that wait for one. */
+interface PoolDetail {
+  online: OnlineVersion[];
+  waiting: In<typeof WorkerPool>['waitingJobs'];
+}
+const NO_DETAIL: PoolDetail = { online: [], waiting: [] };
+
+const toPool = (r: PoolRow, d: PoolDetail = NO_DETAIL): In<typeof WorkerPool> => ({
   id: r.id,
   companyId: r.company_id,
   name: r.name,
@@ -76,7 +88,19 @@ const toPool = (r: PoolRow): In<typeof WorkerPool> => ({
   online: r.status === 'active' && r.online,
   lastSeenAt: r.last_seen_at ? r.last_seen_at.toISOString() : null,
   lastVersion: r.last_version,
-  versionStatus: poolWorkerVersionStatus(r.last_version),
+  versionStatus: poolVersionStatusOf(
+    r.last_version,
+    r.status === 'active' && r.online ? d.online : [],
+  ),
+  onlineVersions:
+    r.status === 'active' && r.online
+      ? d.online.map((v) => ({
+          version: v.version,
+          versionStatus: v.versionStatus,
+          lastSeenAt: v.lastSeenAt.toISOString(),
+        }))
+      : [],
+  waitingJobs: r.status === 'active' ? d.waiting : [],
   createdAt: r.created_at.toISOString(),
   revokedAt: r.revoked_at ? r.revoked_at.toISOString() : null,
 });
@@ -140,6 +164,51 @@ export class WorkerPoolsService {
       );
   }
 
+  /** ADR-0129: online versions and waiting jobs of these pools (tenant context, RLS). */
+  private async details(trx: Trx, ids: string[]): Promise<Map<string, PoolDetail>> {
+    const out = new Map<string, PoolDetail>();
+    if (ids.length === 0) return out;
+    const online = await onlinePoolVersions(trx, ids);
+    // Open model steps a known-old worker passed over: a live sign that they wait for another.
+    const jobs = await trx
+      .selectFrom('pool_jobs')
+      .select([
+        'id',
+        'pool_id',
+        'run_id',
+        'kind',
+        'created_at',
+        'passed_over_at',
+        'passed_over_version',
+      ])
+      .where('pool_id', 'in', ids)
+      .where('status', 'in', ['queued', 'leased'])
+      .where(
+        'passed_over_at',
+        '>',
+        sql<Date>`now() - make_interval(secs => ${POOL_OFFLINE_AFTER_SECONDS})`,
+      )
+      .where(sql<boolean>`(lease_expires_at IS NULL OR lease_expires_at <= now())`)
+      .orderBy('created_at')
+      .orderBy('id')
+      .limit(20 * ids.length)
+      .execute();
+    for (const id of ids) out.set(id, { online: online.get(id) ?? [], waiting: [] });
+    for (const j of jobs) {
+      const d = out.get(j.pool_id);
+      if (!d || d.waiting.length >= 20 || !j.passed_over_at || !j.passed_over_version) continue;
+      d.waiting.push({
+        jobId: j.id,
+        runId: j.run_id,
+        kind: j.kind,
+        queuedAt: j.created_at.toISOString(),
+        passedOverAt: j.passed_over_at.toISOString(),
+        passedOverVersion: j.passed_over_version,
+      });
+    }
+    return out;
+  }
+
   private select(trx: Trx) {
     return trx
       .selectFrom('worker_pools')
@@ -201,8 +270,12 @@ export class WorkerPoolsService {
         .orderBy('created_at')
         .limit(200)
         .execute();
+      const d = await this.details(
+        trx,
+        rows.map((r) => r.id),
+      );
       return {
-        items: rows.map((r) => toPool(r as PoolRow)),
+        items: rows.map((r) => toPool(r as PoolRow, d.get(r.id))),
         poolsEnabled: this.enabled(),
         requiredWorkerVersion: PRIVATE_WORKER_REQUIRED,
       };
@@ -210,11 +283,11 @@ export class WorkerPoolsService {
   }
 
   async get(scope: TenantScope, id: string) {
-    const r = await withTenantTx(this.db, scope, (trx) =>
-      this.select(trx).where('id', '=', id).executeTakeFirst(),
-    );
-    if (!r) throw notFound();
-    return toPool(r as PoolRow);
+    return withTenantTx(this.db, scope, async (trx) => {
+      const r = await this.select(trx).where('id', '=', id).executeTakeFirst();
+      if (!r) throw notFound();
+      return toPool(r as PoolRow, (await this.details(trx, [r.id])).get(r.id));
+    });
   }
 
   /** Terminal: the token stops authenticating and runs no longer use the pool's queue. */
@@ -298,6 +371,8 @@ export class WorkerPoolsService {
     this.assertEnabled();
     const digest = sha(bearer(authorization));
     const { version, waitSeconds = POOL_LEASE_MAX_WAIT_SECONDS } = body();
+    // ADR-0129: the polling worker's own version decides which jobs it may take.
+    const versionStatus = poolWorkerVersionStatus(version);
     const seen = await sql<{
       pool_id: string;
     }>`SELECT pool_id FROM auth.worker_pool_heartbeat(${digest}, ${version})`.execute(this.db);
@@ -314,7 +389,9 @@ export class WorkerPoolsService {
         input: Record<string, unknown> | null;
         attempt: number | null;
         lease_expires_at: Date | null;
-      }>`SELECT * FROM auth.worker_pool_lease(${digest}, ${version})`.execute(this.db);
+      }>`SELECT * FROM auth.worker_pool_lease(${digest}, ${version}, ${versionStatus})`.execute(
+        this.db,
+      );
       const r = rows.rows[0];
       // Revoked while waiting: the same uniform 401.
       if (!r) throw unauthenticated();

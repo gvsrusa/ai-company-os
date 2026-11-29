@@ -468,6 +468,11 @@ export interface TaskAcceptanceReceiptsTable {
   pr_selection: 'reviewed' | 'none_reviewed' | 'not_stated' | null;
   /** Digest of the frozen pull request head and CI read (0067). */
   pr_observation_sha256: string | null;
+  /**
+   * The task description as accepted (0118, ADR-0131); `''` when it had none. Null only on
+   * receipts written before 0118, which never captured it.
+   */
+  task_description: string | null;
   created_at: CreatedAt;
 }
 
@@ -516,6 +521,8 @@ export interface TaskRunIntentsTable {
   failed_at: Date | null;
   failure_code: 'expired' | 'task_changed' | 'author_not_allowed' | 'not_ready' | null;
   failure_reason: string | null;
+  /** 0115: one repair of a failing final test for the run it starts (ADR-0128). */
+  test_repair: ColumnType<boolean, boolean | undefined, never>;
 }
 
 export interface RunUsage {
@@ -591,6 +598,10 @@ export interface AgentRunsTable {
   brief_snapshot: ColumnType<RunBriefSnapshot | null, string | null | undefined, never>;
   /** 0109: one repair attempt for a failing final test (ADR-0122); pinned at queue time. */
   test_repair: ColumnType<boolean, boolean | undefined, never>;
+  /** 0115: the passing baseline check the run started from (ADR-0128); pinned at queue time. */
+  baseline_check_id: ColumnType<string | null, string | null | undefined, never>;
+  /** 0115: the commit that check tested; filled by the database from the check. */
+  baseline_sha: ColumnType<string | null, never, never>;
   created_at: CreatedAt;
   started_at: Date | null;
   ended_at: Date | null;
@@ -828,6 +839,19 @@ export interface PoolJobsTable {
   finished_at: ColumnType<Date | null, never, Date>;
   /** 0079: the run's deadline, copied when the job is created; no lease runs past it. */
   deadline_at: ColumnType<Date | null, never, never>;
+  /** 0116 (ADR-0129): a worker of a known-old release passed the job over (lease definer only). */
+  passed_over_at: ColumnType<Date | null, never, never>;
+  passed_over_version: ColumnType<string | null, never, never>;
+}
+
+/** 0116 (ADR-0129): a version the pool's workers reported, and when it was last seen. */
+export interface WorkerPoolVersionsTable {
+  tenant_id: string;
+  company_id: string;
+  pool_id: string;
+  version: string;
+  first_seen_at: ColumnType<Date, never, never>;
+  last_seen_at: ColumnType<Date, never, never>;
 }
 
 export interface ModelCallStatsTable {
@@ -1674,6 +1698,7 @@ export interface DB {
   model_quality_stats: ModelQualityStatsTable;
   worker_pools: WorkerPoolsTable;
   pool_jobs: PoolJobsTable;
+  worker_pool_versions: WorkerPoolVersionsTable;
   event_subscriptions: EventSubscriptionsTable;
   tenant_secrets: TenantSecretsTable;
   event_deliveries: EventDeliveriesTable;

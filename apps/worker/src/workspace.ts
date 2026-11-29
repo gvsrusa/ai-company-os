@@ -9,9 +9,15 @@ import path from 'node:path';
  */
 export const MAX_FILE_BYTES = 200_000;
 const ROOT = path.join(tmpdir(), 'aicos-workspaces');
+/** ADR-0127: the most paths one workspace_list page returns. */
+export const LIST_PAGE_SIZE = 500;
+/** ADR-0127: a directory with more eligible files than this is refused (list a subdirectory). */
+export const LIST_SCAN_LIMIT = 50_000;
 const BLOCKED = /(^|\/)(\.git|\.github|node_modules)(\/|$)/;
 
 export class WorkspacePathError extends Error {}
+
+export const workspaceRoot = (): string => ROOT;
 
 export function workspaceDir(runId: string): string {
   if (!/^[0-9a-f-]{36}$/.test(runId)) throw new Error('invalid run id');
@@ -71,6 +77,10 @@ export async function assertNoLinks(tarball: Uint8Array): Promise<void> {
     );
 }
 
+/**
+ * Extracts into `dir` (emptied first). ADR-0127: callers extract into a fresh build directory and
+ * expose it only once complete (working-copy.ts), so an interrupted extraction is never used.
+ */
 export async function extractTarball(dir: string, tarball: Uint8Array): Promise<void> {
   await assertNoLinks(tarball);
   await rm(dir, { recursive: true, force: true });
@@ -92,7 +102,16 @@ export async function extractTarball(dir: string, tarball: Uint8Array): Promise<
   });
 }
 
-export async function listFiles(root: string, rel = '.'): Promise<string[]> {
+/**
+ * Every eligible file under `rel` (blocked metadata directories and symlinks excluded), sorted by
+ * UTF-16 code units, so a page taken from it is deterministic (ADR-0127). The walk is never cut
+ * off part-way: a directory with more than LIST_SCAN_LIMIT files is refused instead.
+ */
+export async function listFiles(
+  root: string,
+  rel = '.',
+  limit: number = LIST_SCAN_LIMIT,
+): Promise<string[]> {
   const start = rel === '.' ? root : safePath(root, rel);
   await assertNoSymlink(root, start);
   const out: string[] = [];
@@ -103,12 +122,19 @@ export async function listFiles(root: string, rel = '.'): Promise<string[]> {
       if (BLOCKED.test(r) || e.isSymbolicLink()) continue;
       if (e.isDirectory()) await walk(abs);
       else if (e.isFile()) out.push(r);
-      if (out.length >= 500) return;
+      if (out.length > limit)
+        throw new WorkspacePathError(
+          `${rel === '.' ? 'the working copy' : rel.slice(0, 80)} holds more than ${limit} files; list a subdirectory`,
+        );
     }
   }
   await walk(start);
   return out.sort();
 }
+
+/** How many eligible files the working copy holds (recorded with WORKSPACE_PREPARED). */
+export const countFiles = async (root: string): Promise<number> =>
+  (await listFiles(root, '.', Number.POSITIVE_INFINITY)).length;
 
 export async function readText(root: string, rel: unknown): Promise<string> {
   const abs = safePath(root, rel);
@@ -118,13 +144,20 @@ export async function readText(root: string, rel: unknown): Promise<string> {
   return buf.toString('utf8');
 }
 
-export async function writeText(root: string, rel: unknown, content: unknown): Promise<string> {
+/** Validates a write without touching disk; returns the normalized relative path (ADR-0127). */
+export async function checkWrite(root: string, rel: unknown, content: unknown): Promise<string> {
   if (typeof content !== 'string') throw new WorkspacePathError('content must be text');
   if (Buffer.byteLength(content) > MAX_FILE_BYTES)
     throw new WorkspacePathError('content is too large');
   const abs = safePath(root, rel);
   await assertNoSymlink(root, path.dirname(abs));
+  return path.relative(root, abs).split(path.sep).join('/');
+}
+
+export async function writeText(root: string, rel: unknown, content: unknown): Promise<string> {
+  await checkWrite(root, rel, content);
+  const abs = safePath(root, rel);
   await mkdir(path.dirname(abs), { recursive: true });
-  await writeFile(abs, content, { encoding: 'utf8', mode: 0o644 });
+  await writeFile(abs, content as string, { encoding: 'utf8', mode: 0o644 });
   return path.relative(root, abs).split(path.sep).join('/');
 }

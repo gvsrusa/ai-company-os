@@ -263,7 +263,12 @@ export async function setRunIntentAction(
   ).toISOString();
   const r = await api(RunIntent, `/v1/tasks/${encodeURIComponent(taskId)}/run-intent`, {
     method: 'PUT',
-    body: { agentId: text(fd, 'agentId'), expiresAt },
+    body: {
+      agentId: text(fd, 'agentId'),
+      expiresAt,
+      // ADR-0128: the one-repair choice, pinned on the intent and the run it starts.
+      ...(fd.get('testRepair') === 'true' ? { testRepair: true } : {}),
+    },
     tenantId,
     ifMatch: version,
     canWriteCookies: true,
@@ -271,7 +276,7 @@ export async function setRunIntentAction(
   revalidatePath(`/t/${tenantId}/task/${taskId}`);
   if (!r.ok) return fromProblem(r.problem, values(fd));
   return {
-    done: `${r.data.agentName} starts as soon as the dependencies clear, if nothing changes first.`,
+    done: `${r.data.agentName} starts as soon as the dependencies clear, if nothing changes first.${r.data.testRepair ? ' The run may repair one failing final test.' : ''}`,
   };
 }
 

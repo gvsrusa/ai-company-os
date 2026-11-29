@@ -53,6 +53,7 @@ import {
   POOL_JOB_ERROR_TYPES,
   POOL_JOB_MAX_BYTES,
   POOL_JOB_PICKUP_SECONDS,
+  PRIVATE_WORKER_REQUIRED,
   type PoolJobKind,
   type TestProfileSnapshot,
 } from '@aicos/domain';
@@ -63,6 +64,7 @@ import {
   artifactText,
   assertContinuationRepository,
   codingTarget,
+  committedState,
   continuationPayload,
   correlationOf,
   prepareWorkspace,
@@ -83,6 +85,8 @@ import {
   firstIssue,
   publicationProblem,
   POOL_OUTPUT_ALLOWANCE_FIELD,
+  POOL_PUBLISH_FILES_FIELD,
+  POOL_WORKSPACE_STATE_FIELD,
   PoolModelOutcome,
   PoolPrepared,
   PoolPublished,
@@ -98,6 +102,9 @@ import {
   type PoolRepo,
 } from './pool-contract.js';
 import { poolReadyDespiteTests } from './pool-discrepancy.js';
+import { finalFiles, listingDir, pageProblem } from './working-copy.js';
+import { baselinePayload, runBaselinePin } from './baseline-pin.js';
+import { poolPickupFailure } from './pool-wait.js';
 import { conflictMessage, publicationBranch, runBranch, workspaceRevision } from './publication.js';
 import { requestPullRequestMerge } from './approvals.js';
 import {
@@ -946,6 +953,8 @@ export function createActivities(deps: Deps) {
         name: string;
         arguments: Record<string, unknown>;
         testProfile?: TestProfileSnapshot;
+        /** ADR-0127: the committed workspace state the pool's copy must hold. */
+        workspaceState?: string;
       };
     }> {
       const env = envelope(input.token, envelopeKey);
@@ -1001,6 +1010,8 @@ export function createActivities(deps: Deps) {
               deps.repoFor,
             );
             if (!target) throw new ToolInputError('this task has no repository');
+            const workspaceState = await committedState(trx, env);
+            if (!workspaceState) throw new ToolInputError('the working copy is not prepared');
             return {
               allowed: true,
               content: '',
@@ -1008,6 +1019,7 @@ export function createActivities(deps: Deps) {
                 repo: poolRepo(env, target),
                 name,
                 arguments: input.call.arguments,
+                workspaceState,
                 // ADR-0074: the pool runs the run's own test profile.
                 ...(name === 'run_tests' ? { testProfile: await runTestProfile(trx, env) } : {}),
               },
@@ -1181,6 +1193,7 @@ export function createActivities(deps: Deps) {
             const row = await trx
               .selectFrom('pool_jobs')
               .select(['status', 'result', 'error_type', 'error_message', 'retryable'])
+              .select('passed_over_version')
               .where('id', '=', jobId)
               .executeTakeFirstOrThrow();
             if (row.status === 'cancelled') {
@@ -1214,7 +1227,21 @@ export function createActivities(deps: Deps) {
               (job.error_message ?? '').includes(POOL_OUTPUT_ALLOWANCE_FIELD)
             )
               throw ApplicationFailure.nonRetryable(
-                "pool_worker_outdated: the private worker is older than this platform and cannot enforce the run's output allowance, so it made no model call; upgrade the private worker (aicos-private-worker/0.3.0 or later)",
+                `pool_worker_outdated: the private worker is older than this platform and cannot enforce the run's output allowance, so it made no model call; upgrade the private worker (${PRIVATE_WORKER_REQUIRED} or later)`,
+                'PoolWorkerOutdated',
+              );
+            // ADR-0127: a pool worker released before the committed-state check and paged
+            // listing, or before clean-copy publication, refuses the field before doing anything.
+            const outdatedField =
+              input.kind === 'publish' ? POOL_PUBLISH_FILES_FIELD : POOL_WORKSPACE_STATE_FIELD;
+            if (
+              job.status === 'failed' &&
+              ['workspace_tool', 'run_tests', 'publish'].includes(input.kind) &&
+              reported === 'PoolInputInvalid' &&
+              (job.error_message ?? '').includes(`"${outdatedField}"`)
+            )
+              throw ApplicationFailure.nonRetryable(
+                `pool_worker_outdated: the private worker is older than this platform and cannot ${input.kind === 'publish' ? 'publish from a clean copy of the recorded changes' : "verify its working copy against the run's records or list a large repository completely"}, so it did nothing; upgrade the private worker (${PRIVATE_WORKER_REQUIRED} or later)`,
                 'PoolWorkerOutdated',
               );
             const named =
@@ -1251,10 +1278,7 @@ export function createActivities(deps: Deps) {
           }
           if (job.status !== 'queued') queuedSince = Date.now();
           else if (Date.now() - queuedSince > pickupSeconds * 1000)
-            throw ApplicationFailure.nonRetryable(
-              `pool_offline: no private worker of the pool leased the work within ${pickupSeconds} seconds`,
-              'PoolOffline',
-            );
+            throw poolPickupFailure(job, pickupSeconds);
           // Rejects with CancelledFailure when the workflow is cancelled (delivered by heartbeat).
           await activity.sleep(500);
         }
@@ -1555,9 +1579,12 @@ export function createActivities(deps: Deps) {
         // provider); a rebuild uses the recorded start commit like any other run.
         const cont = prior ? null : await runContinuation(trx, env);
         if (cont) assertContinuationRepository(cont, target);
+        // ADR-0128: a first preparation from a tested baseline downloads exactly that commit
+        // (as a base with no writes); the record step re-checks what the pool prepared.
+        const pin = prior || cont ? null : await runBaselinePin(trx, env);
         return {
           repo: poolRepo(env, target),
-          baseSha: prior ? (prior.payload as { baseSha: string }).baseSha : null,
+          baseSha: prior ? (prior.payload as { baseSha: string }).baseSha : (pin?.sha ?? null),
           writes: prior ? await recordedWrites(trx, env) : [],
           continuation: cont ? { number: cont.number, headSha: cont.headSha } : null,
         };
@@ -1590,6 +1617,11 @@ export function createActivities(deps: Deps) {
           throw poolFailure(
             `the private worker prepared ${r.data.baseSha.slice(0, 12)}, not the reviewed head ${cont.headSha.slice(0, 12)} of pull request #${cont.number}`,
           );
+        const pin = cont ? null : await runBaselinePin(trx, env);
+        if (pin && r.data.baseSha !== pin.sha)
+          throw poolFailure(
+            `the private worker prepared ${r.data.baseSha.slice(0, 12)}, not the tested baseline ${pin.sha.slice(0, 12)}`,
+          );
         await emit(trx, env, run.company_id, input.seq, 'WORKSPACE_PREPARED', {
           ...r.data,
           // ADR-0122: the branch this run publishes on (runs prepared before it record none).
@@ -1597,6 +1629,7 @@ export function createActivities(deps: Deps) {
           ...(cont
             ? { defaultBranch: cont.baseBranch, continuation: continuationPayload(cont) }
             : {}),
+          ...(pin ? baselinePayload(pin) : {}),
           workerPool: true,
         });
         return { baseSha: r.data.baseSha };
@@ -1652,8 +1685,36 @@ export function createActivities(deps: Deps) {
         let data: unknown;
         let extra: Record<string, unknown>;
         if (name === 'workspace_list' && r.status === 'listed') {
-          data = { files: r.files };
-          extra = { count: r.files.length };
+          // ADR-0127: a page must say whether the listing is complete; one that does not is
+          // from an older pool and is never shown as a complete listing.
+          if (r.total === undefined || r.next === undefined)
+            return invalid(
+              'no completeness or continuation; the private worker is older than this platform',
+            );
+          const state = await committedState(trx, env);
+          let dir: string;
+          try {
+            dir = listingDir(input.arguments.path);
+          } catch {
+            return invalid('a listing of an invalid directory');
+          }
+          const problem = state
+            ? pageProblem(
+                { files: r.files, total: r.total, next: r.next },
+                dir,
+                { runId: env.runId, state },
+                input.arguments.cursor,
+              )
+            : 'the working copy is not prepared';
+          if (problem) return invalid(problem);
+          data = {
+            path: dir,
+            files: r.files,
+            total: r.total,
+            complete: r.next === null,
+            nextCursor: r.next,
+          };
+          extra = { count: r.files.length, total: r.total, complete: r.next === null };
         } else if (name === 'workspace_read' && r.status === 'read') {
           if (r.path !== input.arguments.path) return invalid('a different file was read');
           data = { path: r.path, content: r.content };
@@ -1777,8 +1838,10 @@ export function createActivities(deps: Deps) {
           .where('type', '=', 'WORKSPACE_PREPARED')
           .executeTakeFirst();
         if (!target || !prepared) return { nothing: true as const };
+        // ADR-0127: verified records; a missing or corrupt artifact stops the publication here.
         const writes = await recordedWrites(trx, env);
         if (writes.length === 0) return { nothing: true as const };
+        const files = finalFiles(writes);
         const p = prepared.payload as {
           baseSha: string;
           defaultBranch: string;
@@ -1791,7 +1854,8 @@ export function createActivities(deps: Deps) {
             baseSha: p.baseSha,
             defaultBranch: p.defaultBranch,
             branch: publicationBranch(env.runId, p),
-            paths: [...new Set(writes.map((w) => w.path))],
+            paths: files.map((f) => f.path),
+            files,
             taskTitle: input.taskTitle.slice(0, 300),
             testProfile: await runTestProfile(trx, env),
             continuation: p.continuation
@@ -1895,6 +1959,15 @@ export function createActivities(deps: Deps) {
           if (pub.revision !== undefined && pub.revision !== revision)
             throw poolFailure(
               'the private worker tested another workspace revision than the run recorded',
+            );
+          // ADR-0127: a clean-copy publication is bound to the files it was given.
+          if (
+            input.plan.files &&
+            (pub.revision === undefined ||
+              workspaceRevision(input.plan.baseSha, input.plan.files) !== revision)
+          )
+            throw poolFailure(
+              'the private worker did not report the revision of the recorded files it was given',
             );
           const log = pub.sandbox
             ? testLog(pub.sandbox, profile.runner)

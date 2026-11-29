@@ -1,9 +1,14 @@
 import type { SearchIdentifier } from '@aicos/contracts';
 import { isUuid } from '@aicos/domain';
 
-/** Relevance tiers for the tenant search (ADR-0052): lower is better. */
-export const MATCH_TIERS = ['exact', 'prefix', 'contains'] as const;
+/**
+ * Relevance tiers for the tenant search (ADR-0052): lower is better. ADR-0130: a task found by
+ * one of its acceptance criteria, then by its description, ranks after every title match.
+ */
+export const MATCH_TIERS = ['exact', 'prefix', 'contains', 'criterion', 'description'] as const;
 export type MatchTier = (typeof MATCH_TIERS)[number];
+/** The tiers of a title (or statement) match alone. */
+export const TITLE_TIERS = ['exact', 'prefix', 'contains'] as const;
 
 /**
  * How `title` matches `q`, case-insensitively: the whole title, its start, anywhere, or not at
@@ -106,4 +111,30 @@ export function pullRequestRefOf(q: string): PullRequestRef | null {
   const number = Number(bare[1]);
   if (number > PR_NUMBER_MAX) return null;
   return { via: 'number', owner: null, repo: null, number, value: `#${number}` };
+}
+
+/** Longest excerpt a task match shows (ADR-0130). */
+export const EXCERPT_MAX = 160;
+
+/**
+ * A short plain-text window of `text` around the first case-insensitive occurrence of `q`
+ * (ADR-0130): whitespace collapsed, cut at word boundaries where possible, with an ellipsis on a
+ * cut side. The text is untrusted and returned as text; the caller renders it as text only.
+ */
+export function excerpt(text: string, q: string, max = EXCERPT_MAX): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (flat.length <= max) return flat;
+  const at = Math.max(0, flat.toLowerCase().indexOf(q.toLowerCase()));
+  const lead = Math.max(0, Math.floor((max - q.length) / 3));
+  let start = Math.max(0, Math.min(at - lead, flat.length - max));
+  let end = Math.min(flat.length, start + max);
+  if (start > 0) {
+    const sp = flat.indexOf(' ', start);
+    if (sp !== -1 && sp < at) start = sp + 1;
+  }
+  if (end < flat.length) {
+    const sp = flat.lastIndexOf(' ', end);
+    if (sp > at + q.length) end = sp;
+  }
+  return `${start > 0 ? '…' : ''}${flat.slice(start, end).trim()}${end < flat.length ? '…' : ''}`;
 }

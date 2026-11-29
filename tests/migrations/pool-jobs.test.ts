@@ -107,7 +107,7 @@ interface Lease {
   attempt: number | null;
 }
 const lease = (token: string) =>
-  anon<Lease>(`SELECT * FROM auth.worker_pool_lease($1, 'v1')`, [sha(token)]);
+  anon<Lease>(`SELECT * FROM auth.worker_pool_lease($1, 'v1', 'unknown')`, [sha(token)]);
 const report = (
   token: string,
   jobId: string,
@@ -386,10 +386,23 @@ describe('pool hardening (0038)', () => {
     await lease('token-a2');
     expect((await seen()).last_seen_at).toEqual(first.last_seen_at);
     // A new version is recorded at once.
-    await anon(`SELECT * FROM auth.worker_pool_lease($1, 'v2')`, [sha('token-a2')]);
+    await anon(`SELECT * FROM auth.worker_pool_lease($1, 'v2', 'unknown')`, [sha('token-a2')]);
     expect((await seen()).last_version).toBe('v2');
     // Malformed or unknown tokens still return nothing.
-    expect(await anon(`SELECT * FROM auth.worker_pool_lease('x', 'v1')`, [])).toEqual([]);
+    expect(await anon(`SELECT * FROM auth.worker_pool_lease('x', 'v1', 'unknown')`, [])).toEqual(
+      [],
+    );
     expect(await lease('no-such-token')).toEqual([]);
+    // ADR-0129: a version verdict outside the policy's three values leases nothing.
+    for (const status of ['bogus', ''])
+      expect(
+        await anon(`SELECT * FROM auth.worker_pool_lease($1, 'v1', $2)`, [sha('token-a2'), status]),
+      ).toEqual([]);
+    // Both versions this pool's worker reported are recorded (ADR-0129).
+    const versions = await db.su.query<{ version: string }>(
+      `SELECT version FROM worker_pool_versions WHERE pool_id = $1 ORDER BY version`,
+      [ids.pool2],
+    );
+    expect(versions.rows.map((r) => r.version)).toEqual(['v1', 'v2']);
   });
 });

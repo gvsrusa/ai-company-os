@@ -89,6 +89,7 @@ export class PlanLaunchService {
       const launches = await trx
         .selectFrom('plan_draft_launches as l')
         .leftJoin('task_run_intents as i', 'i.id', 'l.intent_id')
+        .leftJoin('agent_runs as r', 'r.id', 'l.run_id')
         .select([
           'l.task_id',
           'l.outcome',
@@ -99,6 +100,8 @@ export class PlanLaunchService {
           'l.created_by',
           'l.created_at',
           'i.state as intent_state',
+          'i.test_repair as intent_test_repair',
+          'r.test_repair as run_test_repair',
         ])
         .where('l.draft_id', '=', draftId)
         .execute();
@@ -123,6 +126,7 @@ export class PlanLaunchService {
                 runId: l.run_id,
                 intentId: l.intent_id,
                 intentState: l.intent_state ?? null,
+                testRepair: (l.intent_test_repair ?? l.run_test_repair) === true,
                 createdBy: l.created_by,
                 createdAt: iso(l.created_at),
               }
@@ -310,6 +314,7 @@ export class PlanLaunchService {
           runId: x.runId,
           intentId: x.intentId,
           codes: x.reasons.map((y) => y.code),
+          testRepair: input.items.find((i) => i.taskId === x.taskId)?.testRepair === true,
         })),
       },
       event: {
@@ -389,7 +394,10 @@ export class PlanLaunchService {
           `ready: execution authorized from plan draft ${d.id}`,
           { meta: { draftId: d.id } },
         );
-      const run = await this.runtime.createRun(trx, ctx, task.id, item.agentId);
+      // ADR-0128: the item's one-repair choice, pinned on the run like a start from the task page.
+      const run = await this.runtime.createRun(trx, ctx, task.id, item.agentId, undefined, {
+        testRepair: item.testRepair === true,
+      });
       await record('started', run.id, null);
       started.push(run);
       return { taskId: task.id, outcome: 'started', runId: run.id, intentId: null, reasons: [] };
@@ -402,7 +410,7 @@ export class PlanLaunchService {
       trx,
       ctx,
       task,
-      { agentId: item.agentId, expiresAt },
+      { agentId: item.agentId, expiresAt, testRepair: item.testRepair === true },
       { replace: false, meta: { draftId: d.id } },
     );
     await record('authorized', null, intent.id);

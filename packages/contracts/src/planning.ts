@@ -295,6 +295,12 @@ export const PlanLaunchItem = z
     repositoryId: Uuid.optional(),
     /** Expiry of the run intent of a task that waits for others (default: the longest allowed). */
     expiresAt: Timestamp.optional(),
+    /**
+     * ADR-0128: one repair of a failing final test (ADR-0122) for the run this item starts, now or
+     * when its dependencies clear (default false). A coding task only: a repository and an
+     * employee with workspace tools, or this item alone is refused.
+     */
+    testRepair: z.boolean().optional(),
     /** The task version the person reviewed; a changed task is refused (412). */
     expectedVersion: Version,
   })
@@ -352,6 +358,8 @@ export const PlanLaunchTask = z
         intentId: Uuid.nullable(),
         /** Current state of the recorded run intent (it may since have been used or voided). */
         intentState: z.enum(['active', 'consumed', 'cancelled', 'failed']).nullable(),
+        /** ADR-0128: the one-repair choice recorded on the run or run intent it launched. */
+        testRepair: z.boolean(),
         createdBy: Uuid,
         createdAt: Timestamp,
       })

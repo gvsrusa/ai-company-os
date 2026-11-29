@@ -12,6 +12,31 @@ export const PoolWorkerVersionStatus = z
   .enum(['compatible', 'outdated', 'unknown'])
   .meta({ id: 'PoolWorkerVersionStatus' });
 
+/** ADR-0129: one version reported by a pool's workers within the online window. */
+export const PoolOnlineVersion = z
+  .object({
+    version: z.string(),
+    versionStatus: PoolWorkerVersionStatus,
+    lastSeenAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'PoolOnlineVersion' });
+
+/** ADR-0129: an open pool job that waits for a worker able to take it. */
+export const PoolWaitingJob = z
+  .object({
+    jobId: Uuid,
+    /** The run the job belongs to (a model step is always a run's job). */
+    runId: Uuid.nullable(),
+    kind: z.enum(POOL_JOB_KINDS),
+    queuedAt: Timestamp,
+    /** When a worker of a known-old release last passed it over, and the version it reported. */
+    passedOverAt: Timestamp,
+    passedOverVersion: z.string(),
+  })
+  .strict()
+  .meta({ id: 'PoolWaitingJob' });
+
 /** Private outbound-only worker pools (RUN-012, ADR-0035; HTTPS job transport ADR-0046). */
 export const WorkerPoolCreate = z
   .object({ name: z.string().trim().min(1).max(100) })
@@ -32,6 +57,16 @@ export const WorkerPool = z
     lastVersion: z.string().nullable(),
     /** ADR-0123: `lastVersion` against the required release (unknown when unrecognized). */
     versionStatus: PoolWorkerVersionStatus,
+    /**
+     * ADR-0129: every version the pool's workers reported within the online window (120 s),
+     * most recently seen first. Several entries mean workers on different releases.
+     */
+    onlineVersions: z.array(PoolOnlineVersion).default([]),
+    /**
+     * ADR-0129: open model jobs a worker of a known-old release passed over (they need the output
+     * allowance) and that wait for a worker at the required release or later. At most 20.
+     */
+    waitingJobs: z.array(PoolWaitingJob).default([]),
     createdAt: Timestamp,
     revokedAt: Timestamp.nullable(),
   })

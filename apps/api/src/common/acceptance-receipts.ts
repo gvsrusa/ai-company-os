@@ -307,13 +307,14 @@ async function assessmentsFor(trx: Trx, transitionIds: string[]) {
  * client or the workflow) the reviewed run's latest one when a run is named, else the task's
  * latest. Its head and checks are copied as they stand now, so a later CI refresh changes the
  * pull request, never the receipt. Cited evidence is the transition's citations (written before).
+ * ADR-0131: the task description is frozen too (`''` when the task had none).
  */
 export async function recordAcceptanceReceipt(
   trx: Trx,
   scope: { tenantId: string; userId: string },
   task: Pick<
     Selectable<TasksTable>,
-    'id' | 'company_id' | 'version' | 'title' | 'acceptance_criteria'
+    'id' | 'company_id' | 'version' | 'title' | 'description' | 'acceptance_criteria'
   >,
   transitionId: string,
   r: {
@@ -348,6 +349,8 @@ export async function recordAcceptanceReceipt(
       source: r.source,
       task_version: task.version,
       task_title: task.title,
+      // ADR-0131: the reviewed version's description, so a rebuilt summary can state it.
+      task_description: task.description,
       acceptance_criteria: JSON.stringify(task.acceptance_criteria),
       reviewer_id: scope.userId,
       review_basis: r.reviewBasis,

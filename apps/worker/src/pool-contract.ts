@@ -243,15 +243,44 @@ export const PoolWorkspaceToolInput = z
     arguments: z.record(z.string(), z.unknown()),
     /** run_tests: the run's test profile (absent: the Node.js default). */
     testProfile: PoolTestProfile.optional(),
+    /**
+     * ADR-0127: the run's committed workspace state (base commit plus recorded writes). The pool
+     * answers `lost` unless its working copy holds exactly this state, and binds listing
+     * continuations to it. Its presence also asks for the paged listing response; every pool
+     * worker released before it refuses the field (the input is strict), so an older worker
+     * never serves a run whose listing it would cut off silently.
+     */
+    workspaceState: z
+      .string()
+      .regex(/^sha256:[0-9a-f]{64}$/)
+      .optional(),
   })
   .strict();
+/** The workspace_tool / run_tests input field an older pool worker does not know (ADR-0127). */
+export const POOL_WORKSPACE_STATE_FIELD = 'workspaceState';
 export type PoolWorkspaceToolInput = z.infer<typeof PoolWorkspaceToolInput>;
 
 /** `lost`: the pool has no working copy for the run (restart); the platform replays it. */
 export const PoolWorkspaceToolResult = z.discriminatedUnion('status', [
   z.object({ status: z.literal('lost') }).strict(),
   z.object({ status: z.literal('error'), message: Text(500) }).strict(),
-  z.object({ status: z.literal('listed'), files: z.array(RelPath).max(500) }).strict(),
+  z
+    .object({
+      status: z.literal('listed'),
+      files: z.array(RelPath).max(500),
+      /**
+       * ADR-0127 (asked for with `workspaceState`): eligible files under the directory in total,
+       * and the continuation of the listing (null: this page completes it). A response without
+       * them is from an older pool and is refused, never shown as a complete listing.
+       */
+      total: Count.optional(),
+      next: z
+        .string()
+        .regex(/^wl1:[A-Za-z0-9_-]{1,2000}$/)
+        .nullable()
+        .optional(),
+    })
+    .strict(),
   z.object({ status: z.literal('read'), path: RelPath, content: Text(200_000) }).strict(),
   z.object({ status: z.literal('written'), path: RelPath }).strict(),
   z.object({ status: z.literal('tested'), sandbox: PoolSandboxResult }).strict(),
@@ -272,6 +301,16 @@ export const PoolPublishInput = z
         /^aicos\/run-(?:[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/,
       ),
     paths: z.array(RelPath).min(1).max(1000),
+    /**
+     * ADR-0127: the final content of every changed path, from the run's verified records. The
+     * pool tests and publishes exactly these files on the base commit, in a clean copy, never its
+     * working copy. Every pool worker released before it refuses the field (strict input).
+     */
+    files: z
+      .array(z.object({ path: RelPath, content: z.string().max(200_000) }).strict())
+      .min(1)
+      .max(1000)
+      .optional(),
     taskTitle: z.string().max(300),
     testProfile: PoolTestProfile,
     /** The pull request this replacement continues (linked in its text), or null. */
@@ -284,6 +323,8 @@ export const PoolPublishInput = z
   })
   .strict();
 export type PoolPublishInput = z.infer<typeof PoolPublishInput>;
+/** The publish input field an older pool worker does not know (ADR-0127). */
+export const POOL_PUBLISH_FILES_FIELD = 'files';
 
 const PrUrl = z
   .string()

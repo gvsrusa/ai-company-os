@@ -5,6 +5,7 @@ import {
   currentReviewHandoff,
   migrationReadiness,
   openQuestion,
+  openQuestions,
   questionEpisode,
   questionStranded,
   REVIEWER_CHANGED_EVENT,
@@ -12,7 +13,10 @@ import {
   reworkRecipients,
   reworkRequests,
   stagingInvalidationEpisode,
+  strandedCause,
+  strandedEpisode,
   type DB,
+  type OpenQuestion,
   type PushKind,
 } from '@aicos/database';
 
@@ -602,15 +606,81 @@ async function questionCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidate 
   };
 }
 
+/**
+ * ADR-0130: the owners' `capability_question_stranded` item for one open question, when its
+ * holder fails the one responsibility check (`questionStranded`, through `strandedCause`). The
+ * question, its assignment and the loss of eligibility (the open suspension, or the reason) are
+ * the episode, so a replay plans nothing new and a later, separate suspension is a new episode.
+ * Delivered under the `capability_question` opt-in, planned for active owners only (the holder
+ * excluded); whether each still has the item, in that episode, is the sender's call at send time.
+ */
+async function strandedCandidate(
+  trx: Trx,
+  q: OpenQuestion,
+  suspensionId?: string,
+): Promise<Candidate | null> {
+  const cause = await strandedCause(trx, q, mayAnswer);
+  // A suspension with no open suspension record names no episode; nothing is planned.
+  if (!cause || (cause.reason === 'suspended' && !cause.suspensionId)) return null;
+  if (suspensionId !== undefined && cause.suspensionId !== suspensionId) return null;
+  const owners = await trx
+    .selectFrom('memberships')
+    .select('user_id')
+    .where('tenant_id', '=', sql<string>`auth.current_tenant_id()`)
+    .where('role', '=', 'owner')
+    .where('state', '=', 'active')
+    .where('user_id', '<>', q.assigneeId)
+    .execute();
+  if (!owners.length) return null;
+  return {
+    kind: 'capability_question',
+    recordType: 'capability_request',
+    recordId: q.requestId,
+    companyId: q.companyId,
+    episode: strandedEpisode(q, cause),
+    userIds: owners.map((o) => o.user_id),
+  };
+}
+
+/**
+ * ADR-0130: questions a change to the request (a question asked of a holder who already cannot
+ * answer, a handoff) or a suspension of their holder left stranded.
+ */
+async function strandedCandidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
+  let questions: OpenQuestion[] = [];
+  let suspensionId: string | undefined;
+  if (ev.event_type === 'MemberSuspended') {
+    const userId = uuidOf(ev.payload, 'id');
+    suspensionId = uuidOf(ev.payload, 'suspensionId') ?? undefined;
+    if (!userId || !suspensionId) return [];
+    questions = await openQuestions(trx, { assigneeId: userId });
+  } else if (
+    ev.aggregate_type === 'capability_request' &&
+    UUID.test(ev.aggregate_id) &&
+    (ev.event_type === 'CapabilityRequestChanged' || ev.event_type === 'CapabilityQuestionAssigned')
+  ) {
+    const q = await openQuestion(trx, ev.aggregate_id);
+    questions = q ? [q] : [];
+  }
+  const out: Candidate[] = [];
+  for (const q of questions) {
+    const c = await strandedCandidate(trx, q, suspensionId);
+    if (c) out.push(c);
+  }
+  return out;
+}
+
 /** Every queue item the event points at, as it stands now. */
 async function candidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return [];
-  if (ev.event_type === 'MemberSuspended') return takeoverCandidates(trx, ev);
+  if (ev.event_type === 'MemberSuspended')
+    return [...(await takeoverCandidates(trx, ev)), ...(await strandedCandidates(trx, ev))];
   const one = await candidate(trx, ev);
   const question = await questionCandidate(trx, ev);
   return [
     ...(one ? [one] : []),
     ...(question ? [question] : []),
+    ...(await strandedCandidates(trx, ev)),
     ...(STAGING_EVENTS.has(ev.event_type) ? await stagingCandidates(trx, ev) : []),
     ...(await migrationCandidates(trx, ev)),
   ];

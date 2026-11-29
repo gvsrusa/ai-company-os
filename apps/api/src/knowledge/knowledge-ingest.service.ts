@@ -52,10 +52,15 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…`
 type Recovery = In<typeof KnowledgeSummaryRecovery>;
 type Failure = Selectable<KnowledgeIngestFailuresTable>;
 
-/** ADR-0124: what a rebuilt summary cannot reconstruct from the acceptance's records. */
+/**
+ * ADR-0124: what a rebuilt summary cannot reconstruct from the acceptance's records. ADR-0131:
+ * only a receipt written before 0118 lacks the description; a newer one freezes it.
+ */
 export const REBUILD_OMITS = [
   'the task description as it read at acceptance (the receipt does not record it).',
 ] as const;
+const omitsFor = (receipt: Pick<Selectable<TaskAcceptanceReceiptsTable>, 'task_description'>) =>
+  receipt.task_description === null ? [...REBUILD_OMITS] : [];
 
 /** The acceptance records a rebuild reads, when they are all recorded. */
 interface Reconstruction {
@@ -221,7 +226,8 @@ export class KnowledgeIngestService {
           receipt: receipt
             ? { transitionId: receipt.transition_id, taskVersion: receipt.task_version }
             : null,
-          description: task.description || null,
+          // ADR-0131: the description the receipt froze (the same text, in this transaction).
+          description: (receipt?.task_description ?? task.description) || null,
           criteria: receipt ? receipt.acceptance_criteria : task.acceptance_criteria,
           criteriaVersion: receipt ? receipt.task_version : task.version,
           assessed: receipt ? await this.assessments(trx, receipt.transition_id) : null,
@@ -646,6 +652,11 @@ export class KnowledgeIngestService {
       transitionId: transition.id,
       acceptedAt: transition.created_at.toISOString(),
     };
+    const receipt = await trx
+      .selectFrom('task_acceptance_receipts')
+      .selectAll()
+      .where('transition_id', '=', transition.id)
+      .executeTakeFirst();
     const existing = await trx
       .selectFrom('knowledge_items')
       .select(['id', 'rebuilt_from_failure_id'])
@@ -657,14 +668,13 @@ export class KnowledgeIngestService {
           ...known,
           state: 'rebuilt',
           summaryId: existing.id,
-          missing: existing.rebuilt_from_failure_id ? [...REBUILD_OMITS] : [],
+          missing: !existing.rebuilt_from_failure_id
+            ? []
+            : receipt
+              ? omitsFor(receipt)
+              : [...REBUILD_OMITS],
         },
       };
-    const receipt = await trx
-      .selectFrom('task_acceptance_receipts')
-      .selectAll()
-      .where('transition_id', '=', transition.id)
-      .executeTakeFirst();
     if (!receipt)
       return {
         recovery: {
@@ -717,7 +727,7 @@ export class KnowledgeIngestService {
         },
       };
     return {
-      recovery: { ...known, state: 'rebuildable', missing: [...REBUILD_OMITS] },
+      recovery: { ...known, state: 'rebuildable', missing: omitsFor(receipt) },
       task,
       receipt,
       acceptedAt: transition.created_at,
@@ -728,7 +738,8 @@ export class KnowledgeIngestService {
 
   /**
    * ADR-0124: rebuilds the missing summary of a task acceptance from its immutable records (the
-   * receipt's title, criteria and reason, the acceptance time, the recorded assessments and the
+   * receipt's title, description (ADR-0131; omitted, and said so, on a pre-0118 receipt),
+   * criteria and reason, the acceptance time, the recorded assessments and the
    * cited-evidence snapshots, and only evidence that existed then), never from the task as it is
    * now. One summary per acceptance: serialized per task, deduplicated by the transition (unique
    * index), so a retry or a concurrent rebuild writes nothing. The failure record is kept and no
@@ -770,13 +781,14 @@ export class KnowledgeIngestService {
         reason: receipt.reason,
         decisionLink: `/t/${ctx.scope.tenantId}/task/${task.id}#receipt-h`,
         receipt: { transitionId: receipt.transition_id, taskVersion: receipt.task_version },
-        description: null,
+        // ADR-0131: the frozen wording ('' recorded: none); a pre-0118 receipt has none to use.
+        description: receipt.task_description || null,
         criteria: receipt.acceptance_criteria,
         criteriaVersion: receipt.task_version,
         assessed: await this.assessments(trx, receipt.transition_id),
         evidence,
         cited: cited ?? new Set(),
-        rebuilt: { failureId, rebuiltAt: new Date(), omitted: REBUILD_OMITS },
+        rebuilt: { failureId, rebuiltAt: new Date(), omitted: omitsFor(receipt) },
       });
       const item = await trx
         .insertInto('knowledge_items')
@@ -812,7 +824,7 @@ export class KnowledgeIngestService {
         return {
           failureId,
           outcome: 'already_present',
-          recovery: { ...again.recovery, state: 'rebuilt', missing: [...REBUILD_OMITS] },
+          recovery: { ...again.recovery, state: 'rebuilt', missing: omitsFor(receipt) },
         };
       }
       await this.link(

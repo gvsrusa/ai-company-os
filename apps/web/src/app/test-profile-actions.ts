@@ -1,7 +1,13 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { BaselineCheck, BaselineCheckRecovery, RepositoryTestProfile } from '@aicos/contracts';
+import { redirect } from 'next/navigation';
+import {
+  AgentRun,
+  BaselineCheck,
+  BaselineCheckRecovery,
+  RepositoryTestProfile,
+} from '@aicos/contracts';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
 
@@ -106,4 +112,33 @@ export async function recoverRepositorySetupCheckAction(
         ? `The lost check was marked failed. ${c.failureReason ?? 'The new check could not start.'}`
         : `The lost check was marked failed. Testing ${c.repositoryName} at ${c.commitSha.slice(0, 12)} again; the result appears here when the suite finishes.`,
   };
+}
+
+/**
+ * ADR-0128: starts the selection's first coding run from the passing baseline check shown. Only
+ * the check id is sent; the API resolves and re-checks its facts (repository, profile, runner
+ * image, execution environment, outcome and the provider head) and pins the tested commit.
+ */
+export async function startFromTestedBaselineAction(
+  tenantId: string,
+  projectId: string,
+  taskId: string,
+  agentId: string,
+  checkId: string,
+  repositoryId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const r = await api(AgentRun, `/v1/tasks/${encodeURIComponent(taskId)}/runs`, {
+    method: 'POST',
+    body: { agentId, expectedRepositoryId: repositoryId, baselineCheckId: checkId },
+    tenantId,
+    idempotencyKey: text(fd, 'idempotencyKey'),
+    canWriteCookies: true,
+  });
+  if (!r.ok) {
+    revalidatePath(`/t/${tenantId}/p/${projectId}`);
+    return fromProblem(r.problem, {});
+  }
+  redirect(`/t/${tenantId}/run/${r.data.id}`);
 }

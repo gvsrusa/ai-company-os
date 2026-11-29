@@ -303,6 +303,15 @@ export const WorkQueueKind = z.enum([
    * answering or cancelling removes it. Link anchor `answer`: the request's next-step form.
    */
   'capability_question',
+  /**
+   * ADR-0130: a provider question whose holder can no longer answer it (suspended, gone, not yet
+   * joined, or in a role that cannot write the catalog), the same `questionStranded` check as
+   * ADR-0125. Owners only, who may recover it to an eligible teammate; recovering it grants no
+   * authority to answer. Identified by the question, its assignment and the loss of eligibility
+   * (`question.stranded`). Reinstatement, recovery, an answer or a cancellation removes it. Link
+   * anchor `question`: the request's provider-question panel.
+   */
+  'capability_question_stranded',
 ]);
 /** Who may act on an item: the caller in person, or anyone holding at least this role. */
 export const WorkQueueActor = z.discriminatedUnion('type', [
@@ -347,6 +356,8 @@ export const WorkQueueLink = z
         'rework',
         /** ADR-0117: a capability request's next-step form, where the requester answers. */
         'answer',
+        /** ADR-0130: a capability request's provider-question panel, with its recovery. */
+        'question',
       ])
       .nullable(),
     /** ADR-0095: the plan draft to open on an `objective` (anchor `plan`). */
@@ -477,6 +488,22 @@ export const WorkQueueItem = z
           })
           .strict()
           .nullable()
+          .optional(),
+        /**
+         * ADR-0130: a `capability_question_stranded` item's holder and why they cannot answer:
+         * the reason, their open suspension (null for other reasons), when eligibility was lost
+         * where recorded, and how many teammates could receive the question now (0: nobody; an
+         * owner must reinstate or invite someone first).
+         */
+        stranded: z
+          .object({
+            holder: Uuid,
+            reason: z.enum(['not_a_member', 'suspended', 'invited', 'role_cannot_answer']),
+            suspensionId: Uuid.nullable(),
+            since: Timestamp.nullable(),
+            eligibleRecipients: z.number().int().min(0),
+          })
+          .strict()
           .optional(),
       })
       .strict()

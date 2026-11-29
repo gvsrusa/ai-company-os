@@ -201,7 +201,7 @@ describe('private worker version before a run (ADR-0123)', () => {
       online: true,
       lastVersion: 'aicos-private-worker/0.2.9',
       versionStatus: 'outdated',
-      requiredVersion: 'aicos-private-worker/0.3.0',
+      requiredVersion: 'aicos-private-worker/0.4.0',
     });
     const reasons = versionReasons(r);
     expect(reasons).toEqual([
@@ -209,7 +209,7 @@ describe('private worker version before a run (ADR-0123)', () => {
     ]);
     expect(reasons[0]!.message).toContain('aicos-private-worker/0.2.9');
     expect(reasons[0]!.message).toContain(
-      'Upgrade every worker of the pool to aicos-private-worker/0.3.0 or later',
+      'Upgrade every worker of the pool to aicos-private-worker/0.4.0 or later',
     );
     // The auditor reads the same preview.
     expect(versionReasons(await preview(t, a, carol))[0]?.code).toBe('pool_worker_outdated');
@@ -218,7 +218,7 @@ describe('private worker version before a run (ADR-0123)', () => {
     const start = await alice.post(`/v1/tasks/${t}/runs`, { agentId: a }, h).expect(409);
     expect(start.body.code).toBe('pool_worker_outdated');
     expect(start.body.detail).toContain('reported aicos-private-worker/0.2.9');
-    expect(start.body.detail).toContain('older than aicos-private-worker/0.3.0');
+    expect(start.body.detail).toContain('older than aicos-private-worker/0.4.0');
     expect(await counts()).toEqual(before);
     expect(stub.requests).toEqual([]);
     // Another tenant and an auditor still start nothing.
@@ -227,22 +227,32 @@ describe('private worker version before a run (ADR-0123)', () => {
     const list = WorkerPoolList.parse(
       (await alice.get(`/v1/companies/${p.company}/worker-pools`, h).expect(200)).body,
     );
-    expect(list.requiredWorkerVersion).toBe('aicos-private-worker/0.3.0');
+    expect(list.requiredWorkerVersion).toBe('aicos-private-worker/0.4.0');
     expect(list.items.find((x) => x.id === pl.id)).toMatchObject({ versionStatus: 'outdated' });
 
-    // A compatible heartbeat (numerically later, not lexically) clears it.
+    // A compatible heartbeat (numerically later, not lexically) clears the block. ADR-0129: the
+    // old version was seen within the online window, so it is still named, without blocking.
     await heartbeat(pl.token!, 'aicos-private-worker/0.10.0');
     const ok = await preview(t, a);
     expect(ok.workerPool).toMatchObject({ versionStatus: 'compatible' });
-    expect(versionReasons(ok)).toEqual([]);
+    expect(versionReasons(ok)).toEqual([
+      expect.objectContaining({ code: 'pool_worker_versions_mixed', blocking: false }),
+    ]);
     expect(ok.ready).toBe(true);
+    // Once the old worker is no longer seen within the window, nothing is reported.
+    await q(
+      `UPDATE worker_pool_versions SET last_seen_at = now() - interval '10 minutes'
+        WHERE pool_id = $1 AND version = 'aicos-private-worker/0.2.9'`,
+      [pl.id],
+    );
+    expect(versionReasons(await preview(t, a))).toEqual([]);
   });
 
   it('an unrecognized build string is unknown and does not block', async () => {
     const pl = await pool('Custom build');
     const a = await agent('version-custom', pl.id);
     const t = await readyTask('Custom worker');
-    for (const v of ['acme-fork/7', 'aicos-private-worker/0.3.0-rc.1']) {
+    for (const v of ['acme-fork/7', 'aicos-private-worker/0.4.0-rc.1']) {
       await heartbeat(pl.token!, v);
       const r = await preview(t, a);
       expect(r.workerPool).toMatchObject({ lastVersion: v, versionStatus: 'unknown' });
@@ -270,7 +280,10 @@ describe('private worker version before a run (ADR-0123)', () => {
     expect(versionReasons(revoked).map((x) => x.code)).toEqual(['pool_revoked']);
   });
 
-  it('a compatible preview, then an old worker takes the lease: the job-time refusal decides, zero model calls', async () => {
+  // ADR-0129: a known-old release no longer leases the model step (see
+  // pool-lease-version.api.test.ts); a worker whose version the platform cannot judge still does,
+  // and its own job-time refusal stays authoritative.
+  it('a compatible preview, then an unrecognized old build takes the lease: the job-time refusal decides, zero model calls', async () => {
     const pl = await pool('Rolling upgrade');
     const a = await agent('version-rolling', pl.id);
     const t = await readyTask('Rolling worker');
@@ -280,11 +293,11 @@ describe('private worker version before a run (ADR-0123)', () => {
     const queued = AgentRun.parse(
       (await alice.post(`/v1/tasks/${t}/runs`, { agentId: a }, h).expect(202)).body,
     );
-    // Another worker of the pool, still on the old release, is the one that leases the job.
+    // Another worker of the pool, an old build with an unrecognized version, leases the job.
     const client = createPoolClient({
       apiUrl,
       token: pl.token!,
-      version: 'aicos-private-worker/0.2.0',
+      version: 'acme-fork/0.2.0',
       activities: legacyActivities({
         tenantId: tenant,
         modelFor: modelRegistry(stub.url),
@@ -312,12 +325,13 @@ describe('private worker version before a run (ADR-0123)', () => {
     expect(r.failureReason).toMatch(/^PoolWorkerOutdated: pool_worker_outdated:/);
     expect(stub.requests).toEqual([]);
     expect(r.usage).toMatchObject({ steps: 0, promptTokens: 0, completionTokens: 0 });
-    // The lease reported the old worker's version: the next preview names it.
+    // The lease reported the old build's version: the next preview shows it as the last one,
+    // while the compatible worker seen within the window keeps the pool usable.
     const after = await preview(await readyTask('After the old lease'), a);
     expect(after.workerPool).toMatchObject({
-      lastVersion: 'aicos-private-worker/0.2.0',
-      versionStatus: 'outdated',
+      lastVersion: 'acme-fork/0.2.0',
+      versionStatus: 'compatible',
     });
-    expect(versionReasons(after)[0]?.code).toBe('pool_worker_outdated');
+    expect(after.ready).toBe(true);
   }, 120_000);
 });

@@ -157,14 +157,35 @@ export const SearchPullRequest = z
   .meta({ id: 'SearchPullRequest' });
 export type SearchPullRequest = z.infer<typeof SearchPullRequest>;
 
+/**
+ * ADR-0130: where a task result matched when it was not its title: one of its current acceptance
+ * criteria (`criterion`, 1-based, the first that matches) or its current description. `excerpt` is
+ * that criterion, or a short window of the description around the match, as plain text: it is
+ * untrusted task text, shown as text and never as markup. A historical acceptance receipt is its
+ * own record and is not searched here.
+ */
+export const SearchTaskMatch = z
+  .object({
+    field: z.enum(['acceptance_criterion', 'description']),
+    criterion: z.number().int().positive().nullable(),
+    excerpt: z.string(),
+  })
+  .strict()
+  .meta({ id: 'SearchTaskMatch' });
+export type SearchTaskMatch = z.infer<typeof SearchTaskMatch>;
+
 export const SearchResult = z
   .object({
     kind: SearchKind,
     /** The record's id; each kind's page is addressed by it. */
     id: Uuid,
     title: z.string(),
-    /** `exact` = the whole title or an identifier, `prefix` = title starts with q, else `contains`. */
-    match: z.enum(['exact', 'prefix', 'contains']),
+    /**
+     * `exact` = the whole title or an identifier, `prefix` = title starts with q, `contains` =
+     * anywhere in the title. ADR-0130, tasks only: `criterion` = one of its acceptance criteria,
+     * `description` = its description; these rank after every title match.
+     */
+    match: z.enum(['exact', 'prefix', 'contains', 'criterion', 'description']),
     /** Set when q was this record's id, commit SHA or artifact digest; these rank first. */
     identifier: SearchIdentifier.nullable(),
     context: SearchContext,
@@ -174,6 +195,8 @@ export const SearchResult = z
     requirement: SearchRequirement.nullable(),
     /** Set for a `pull_request` result only (ADR-0115); null otherwise. */
     pullRequest: SearchPullRequest.nullable(),
+    /** ADR-0130: set for a task found by a criterion or its description; null otherwise. */
+    taskMatch: SearchTaskMatch.nullable(),
     updatedAt: Timestamp,
   })
   .strict()

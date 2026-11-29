@@ -33,7 +33,7 @@ const KINDS: { value: Kind; label: string }[] = [
   // ADR-0117: opens the task's run preview; nothing starts until you choose.
   { value: 'rework_requested', label: 'Requested rework to start' },
   // ADR-0125: opens the request's answer form; the question itself stays on the page.
-  { value: 'capability_question', label: 'Provider questions to answer' },
+  { value: 'capability_question', label: 'Provider questions to answer or recover' },
 ];
 
 export interface PushState {

@@ -331,7 +331,9 @@ describe('handing off a provider question (ADR-0125)', () => {
     ]);
     const statuses = [handoff.status, answer.status].sort();
     expect(statuses[0]).toBe(200);
-    expect([409, 412]).toContain(statuses[1]);
+    // The loser is refused as stale or conflicting; once the handoff has committed, dave's answer
+    // may instead be refused because he no longer holds the question (403). Both are correct.
+    expect(handoff.status === 200 ? [403, 409, 412] : [409, 412]).toContain(statuses[1]);
     const after = await get(id);
     expect(after.version).toBe(v + 1);
     if (handoff.status === 200) {
