@@ -92,6 +92,8 @@ export async function startTestWorker(
     log?: Logger;
     /** Repository adapter for a resolved token (a local stand-in for GitHub). */
     repoFor?: (token: string) => RepositoryService;
+    /** ADR-0136: a smaller private write-time publication limit. */
+    poolWriteLimitBytes?: number;
   } = {},
 ): Promise<TestWorker> {
   const wdb = createDb(pgUrl('aicos_worker', db.name), { max: 4 });
@@ -109,6 +111,7 @@ export async function startTestWorker(
       ...(opts.poolPickupSeconds ? { poolPickupSeconds: opts.poolPickupSeconds } : {}),
       ...(opts.modelTimeoutMs ? { modelTimeoutMs: opts.modelTimeoutMs } : {}),
       ...(opts.repoFor ? { repoFor: opts.repoFor } : {}),
+      ...(opts.poolWriteLimitBytes ? { poolWriteLimitBytes: opts.poolWriteLimitBytes } : {}),
     },
   });
   const running = worker.run();

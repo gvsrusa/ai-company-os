@@ -21,6 +21,7 @@ import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { modelRegistry } from '../../apps/worker/src/models.js';
 import { workspaceDir } from '../../apps/worker/src/workspace.js';
+import { PRIVATE_WORKER_VERSION } from '../../apps/worker/src/private-env.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -410,7 +411,7 @@ describe('runs on a private pool', () => {
       await proc.exited;
     });
     const online = await waitOnline(pool.id);
-    expect(online.lastVersion).toBe('aicos-private-worker/0.4.0');
+    expect(online.lastVersion).toBe(PRIVATE_WORKER_VERSION);
     const agentId = await agent('pool-agent', ['test:scripted'], pool.id);
     ids.poolAgent = agentId;
     const taskId = await readyTask('Pool task');

@@ -6,12 +6,15 @@ import {
   migrationReadiness,
   openQuestion,
   openQuestions,
+  outcomeUnknownEpisode,
+  persistentUnknownOutcome,
   questionEpisode,
   questionStranded,
   REVIEWER_CHANGED_EVENT,
   reworkEpisode,
   reworkRecipients,
   reworkRequests,
+  RUN_OUTCOME_UNKNOWN_PERSISTED,
   stagingInvalidationEpisode,
   strandedCause,
   strandedEpisode,
@@ -43,7 +46,8 @@ interface Candidate {
     | 'approval_request'
     | 'deployment'
     | 'consumer_migration'
-    | 'plan_draft';
+    | 'plan_draft'
+    | 'agent_run';
   recordId: string;
   companyId: string;
   /** The queue item's episode: the same item becoming actionable again is a new episode. */
@@ -84,6 +88,8 @@ export const PUSH_EVENT_TYPES = new Set([
   REVIEWER_CHANGED_EVENT,
   // A provider question was handed to a teammate: tell its new holder (ADR-0125).
   'CapabilityQuestionAssigned',
+  // A live run's outcome stayed unknown for a second consecutive check: tell owners (ADR-0134).
+  RUN_OUTCOME_UNKNOWN_PERSISTED,
 ]);
 const DEPLOYMENT_EVENTS = new Set([
   'DeploymentSucceeded',
@@ -109,7 +115,7 @@ const TASK_KIND: Partial<Record<string, PushKind>> = {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function uuidOf(
   payload: unknown,
-  key: 'taskId' | 'intentId' | 'id' | 'suspensionId',
+  key: 'taskId' | 'intentId' | 'id' | 'suspensionId' | 'episode',
 ): string | null {
   const id =
     payload && typeof payload === 'object' ? (payload as Record<string, unknown>)[key] : undefined;
@@ -670,9 +676,46 @@ async function strandedCandidates(trx: Trx, ev: PlannedEvent): Promise<Candidate
   return out;
 }
 
+/**
+ * ADR-0134: the owners' `run_outcome_unknown` item for a run whose outcome stayed unknown. The
+ * reconciler emits the event with the second consecutive unknown observation of one unknown
+ * period; planned only while the run is still in that very period (`persistentUnknownOutcome`),
+ * so a replay of an earlier period's event plans nothing, and a later period is a new episode.
+ * Planned for active owners only; whether each still has the queue item in that period is the
+ * sender's call at send time.
+ */
+async function outcomeUnknownCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> {
+  if (ev.event_type !== RUN_OUTCOME_UNKNOWN_PERSISTED || ev.aggregate_type !== 'agent_run')
+    return null;
+  const period = uuidOf(ev.payload, 'episode');
+  if (!UUID.test(ev.aggregate_id) || !period) return null;
+  const p = await persistentUnknownOutcome(trx, ev.aggregate_id);
+  if (!p || p.episode !== outcomeUnknownEpisode(period)) return null;
+  const owners = await trx
+    .selectFrom('memberships')
+    .select('user_id')
+    .where('tenant_id', '=', sql<string>`auth.current_tenant_id()`)
+    .where('role', '=', 'owner')
+    .where('state', '=', 'active')
+    .execute();
+  if (!owners.length) return null;
+  return {
+    kind: 'run_outcome_unknown',
+    recordType: 'agent_run',
+    recordId: p.runId,
+    companyId: p.companyId,
+    episode: p.episode,
+    userIds: owners.map((o) => o.user_id),
+  };
+}
+
 /** Every queue item the event points at, as it stands now. */
 async function candidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return [];
+  if (ev.event_type === RUN_OUTCOME_UNKNOWN_PERSISTED) {
+    const c = await outcomeUnknownCandidate(trx, ev);
+    return c ? [c] : [];
+  }
   if (ev.event_type === 'MemberSuspended')
     return [...(await takeoverCandidates(trx, ev)), ...(await strandedCandidates(trx, ev))];
   const one = await candidate(trx, ev);

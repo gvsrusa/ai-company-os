@@ -105,6 +105,9 @@ import * as m0115 from './0115_tested_baseline_start_and_deferred_test_repair.js
 import * as m0116 from './0116_pool_lease_worker_version.js';
 import * as m0117 from './0117_stranded_question_push.js';
 import * as m0118 from './0118_acceptance_receipt_description.js';
+import * as m0119 from './0119_pool_job_needs_and_same_worker_recovery.js';
+import * as m0121 from './0121_persistent_unknown_outcome_push.js';
+import * as m0122 from './0122_change_reviews.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -214,4 +217,7 @@ export const migrations: Record<string, Migration> = {
   '0116_pool_lease_worker_version': m0116,
   '0117_stranded_question_push': m0117,
   '0118_acceptance_receipt_description': m0118,
+  '0119_pool_job_needs_and_same_worker_recovery': m0119,
+  '0121_persistent_unknown_outcome_push': m0121,
+  '0122_change_reviews': m0122,
 };

@@ -32,6 +32,19 @@ export const metadata: Metadata = { title: 'Worker pools' };
 
 export const dynamic = 'force-dynamic';
 
+/** ADR-0132: what a waiting pool job does, in words (mirrors the API's `operation`). */
+const OPERATION: Record<string, string> = {
+  model_step: 'Model step',
+  prepare_workspace: 'Workspace preparation',
+  workspace_list: 'Workspace listing',
+  workspace_read: 'Workspace read',
+  workspace_write: 'Workspace write',
+  workspace_tool: 'Workspace operation',
+  run_tests: 'Test run',
+  publish: 'Publication',
+  baseline_tests: 'Baseline test check',
+};
+
 /**
  * Private worker pools (RUN-012, ADR-0035/0046): outbound-only workers on the company's own
  * machines. The pool token is shown once, when the pool is created, and never again.
@@ -54,7 +67,7 @@ export default async function WorkerPools({
   const assigned = (poolId: string) =>
     agents.items.filter((a) => a.workerPoolId === poolId).map((a) => a.name);
   const canRevoke = manage && pools.items.some((p) => p.status === 'active');
-  // ADR-0129: model steps a known-old worker passed over, oldest first.
+  // ADR-0129, ADR-0132: jobs a known-old worker passed over, oldest first.
   const waiting = pools.items
     .flatMap((p) => p.waitingJobs.map((job) => ({ pool: p.name, job })))
     .sort((a, b) => a.job.queuedAt.localeCompare(b.job.queuedAt));
@@ -202,9 +215,9 @@ export default async function WorkerPools({
                       {p.waitingJobs.length > 0 && (
                         <span className="mt-1 block text-muted-foreground">
                           {p.waitingJobs.length === 1
-                            ? '1 model step waits'
-                            : `${p.waitingJobs.length} model steps wait`}{' '}
-                          for a worker at <Mono>{pools.requiredWorkerVersion}</Mono> or later
+                            ? '1 job waits'
+                            : `${p.waitingJobs.length} jobs wait`}{' '}
+                          for a newer worker (see below)
                         </span>
                       )}
                     </TableCell>
@@ -250,9 +263,9 @@ export default async function WorkerPools({
           <p className="m-0 border-t px-4 py-3 text-muted-foreground">
             Runs need <Mono>{pools.requiredWorkerVersion}</Mono> or later. The worker version lists
             every version the pool’s workers reported in the last two minutes; with several workers
-            in a pool, upgrade every one of them. A model step is given only to a worker at the
-            required release or later: an older worker takes other work, and a run whose step no
-            suitable worker takes stops before any model call.
+            in a pool, upgrade every one of them. Work that needs a newer release is given only to a
+            worker at that release or later: an older worker takes other work, and a run whose work
+            no suitable worker takes stops before that work runs.
           </p>
         )}
         {canRevoke && (
@@ -264,11 +277,12 @@ export default async function WorkerPools({
       </Section>
 
       {waiting.length > 0 && (
-        <Section id="waiting-h" title="Waiting for a compatible worker">
+        <Section id="waiting-h" title="Waiting for a newer worker">
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead className="pl-4">Run</TableHead>
+                <TableHead>Waiting operation</TableHead>
                 <TableHead className="max-sm:hidden">Pool</TableHead>
                 <TableHead className="max-sm:hidden">Queued</TableHead>
                 <TableHead className="pr-4">Passed over by</TableHead>
@@ -283,10 +297,16 @@ export default async function WorkerPools({
                         Run <Mono>{job.runId.slice(0, 8)}</Mono>
                       </Link>
                     ) : (
-                      'Model step'
+                      'No run'
                     )}
                     <span className="block text-muted-foreground sm:hidden">
                       {pool} · queued <span className="tabular-nums">{when(job.queuedAt)}</span>
+                    </span>
+                  </TableCell>
+                  <TableCell className="whitespace-normal">
+                    {OPERATION[job.operation] ?? job.operation}
+                    <span className="block text-muted-foreground">
+                      needs <Mono>{job.requiredVersion}</Mono>
                     </span>
                   </TableCell>
                   <TableCell className="max-sm:hidden">{pool}</TableCell>
@@ -304,10 +324,11 @@ export default async function WorkerPools({
             </TableBody>
           </Table>
           <p className="m-0 border-t px-4 py-3 text-muted-foreground">
-            A worker older than <Mono>{pools.requiredWorkerVersion}</Mono> cannot enforce a run’s
-            output allowance, so it leaves these model steps for another worker. Nothing has been
-            sent to a model and no attempt is used. Upgrade the older workers or start one at the
-            required release; a step no suitable worker takes within two minutes fails its run.
+            Each job carries work an older worker cannot do safely (a run’s output allowance, its
+            recorded workspace, a clean-copy publication or a same-worker recovery), so that worker
+            leaves it for another one. The job has not run and no attempt is used. Upgrade the older
+            workers or start one at the version shown; a job no suitable worker takes within two
+            minutes fails its run.
           </p>
         </Section>
       )}

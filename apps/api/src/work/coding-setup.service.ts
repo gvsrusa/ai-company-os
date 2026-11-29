@@ -5,6 +5,7 @@ import type { z } from 'zod';
 import type {
   CodingSetup,
   CodingSetupActionKind,
+  CodingSetupRecovery,
   CodingSetupStep,
   CodingSetupSubject,
   RunPreview,
@@ -23,6 +24,7 @@ import {
 } from '../common/review-authority.js';
 
 type Step = z.infer<typeof CodingSetupStep>;
+type Recovery = z.infer<typeof CodingSetupRecovery>;
 type Subject = z.infer<typeof CodingSetupSubject>;
 type Kind = z.infer<typeof CodingSetupActionKind>;
 type Preview = z.infer<typeof RunPreview>;
@@ -47,6 +49,8 @@ const NEEDS: Record<Kind, Action> = {
   reassign_reviewer: 'task.write',
   raise_spend_limit: 'policy.manage',
   choose_task: 'run.start',
+  // ADR-0133: the task transition endpoint's permission (failed → ready).
+  retry_task: 'task.review',
 };
 /** ADR-0098: bounds of the pair search: tasks considered, and previews run, per checklist read. */
 const MAX_TASKS = 5;
@@ -994,6 +998,7 @@ export class CodingSetupService {
           't.state as taskState',
           't.repository_id as taskRepositoryId',
           'a.name as agentName',
+          'r.agent_id as agentId',
           'r.state',
           'r.failure_reason',
           'r.created_at as createdAt',
@@ -1019,7 +1024,15 @@ export class CodingSetupService {
     if (!focusTaskId) return { activation, firstCodingRun, focus: null, name };
     const task = await trx
       .selectFrom('tasks')
-      .select(['id', 'title', 'state', 'reviewer_user_id', 'created_by', 'version'])
+      .select([
+        'id',
+        'title',
+        'state',
+        'reviewer_user_id',
+        'created_by',
+        'version',
+        'repository_id',
+      ])
       .where('id', '=', focusTaskId)
       .executeTakeFirstOrThrow();
     const latest = await coding()
@@ -1074,6 +1087,27 @@ export class CodingSetupService {
           ).n,
         )
       : 0;
+    // ADR-0133: what the next task action beside a failed run is derived from: the task's active
+    // run authorization and the first open work it waits for, read in this transaction.
+    const failedLatest =
+      latest &&
+      latest.state !== 'succeeded' &&
+      latest.state !== 'queued' &&
+      latest.state !== 'running';
+    const [intent, waits] = failedLatest
+      ? await Promise.all([
+          trx
+            .selectFrom('task_run_intents as i')
+            .innerJoin('agents as a', 'a.id', 'i.agent_id')
+            .select(['i.id', 'i.task_version', 'i.expires_at', 'a.name as agent_name'])
+            .where('i.task_id', '=', focusTaskId)
+            .where('i.state', '=', 'active')
+            .where('i.run_id', 'is', null)
+            .where('i.expires_at', '>', sql<Date>`now()`)
+            .executeTakeFirst(),
+          firstOpenDependency(trx, focusTaskId),
+        ])
+      : [undefined, undefined];
     const inReview = task.state === 'in_review';
     const [reviewers, myBasis, stranded] = inReview
       ? await Promise.all([
@@ -1095,6 +1129,8 @@ export class CodingSetupService {
         reviewers: reviewers.map((id) => ({ id, name: name(id) })),
         myBasis,
         stranded: stranded[0] ?? null,
+        intent: intent ?? null,
+        waits: waits ? { id: waits.id, title: waits.title } : null,
       },
     };
   }
@@ -1234,6 +1270,12 @@ export class CodingSetupService {
       label: `Evidence (${f.evidence})`,
       subject: { type: 'task_evidence' as const, id: task.id },
     };
+    // ADR-0133: an earlier attempt that did not succeed stays in the onboarding history.
+    const first = d.firstCodingRun;
+    const history =
+      first && first.id !== run.id && first.state !== 'succeeded'
+        ? [runLink(first.id, `First attempt (${first.state})`)]
+        : [];
 
     let inspect: Step;
     if (awaitingReplacement && f.rework) {
@@ -1254,18 +1296,22 @@ export class CodingSetupService {
         evidence: `${run.agentName}'s ${replacement ?? 'coding run'} is ${run.state}; its result appears here when it finishes.`,
         observedAt: iso(run.createdAt),
         subject: { type: 'run', id: run.id },
+        links: history,
         nextAction: action('inspect_run', 'Follow the run', { type: 'run', id: run.id }),
       });
     } else if (run.state !== 'succeeded') {
+      const r = recoveryFor(role, task, run, f.intent, f.waits);
       inspect = step('inspect_result', INSPECT, {
         state: 'todo',
         evidence: `${run.agentName}'s ${replacement ?? 'coding run'} ${run.state}${
           run.failure_reason ? `: ${run.failure_reason.replace(/\.$/, '')}` : ''
-        }. "${task.title}" is ${words(task.state)}.`,
+        }. "${task.title}" is ${words(task.state)}.${r.note ? ` ${r.note}` : ''}`,
         observedAt: iso(run.endedAt ?? run.createdAt),
         subject: { type: 'run', id: run.id },
-        links: [evidenceLink],
-        nextAction: action('inspect_run', 'Open the run', { type: 'run', id: run.id }),
+        // ADR-0133: the failed run stays one click away whatever the next action is.
+        links: [runLink(run.id, 'Inspect failed run'), ...history, evidenceLink],
+        nextAction: r.next(action, taskOf),
+        recovery: r.recovery,
       });
     } else {
       const outcome = f.prs.length
@@ -1278,7 +1324,7 @@ export class CodingSetupService {
         }`,
         observedAt: iso(run.endedAt ?? run.createdAt),
         subject: { type: 'run', id: run.id },
-        links: [...prLinks, evidenceLink],
+        links: [...prLinks, ...history, evidenceLink],
       });
     }
 
@@ -1342,3 +1388,111 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** "a", "a and b", "a, b and c". */
 const list = (xs: string[]) =>
   xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : (xs[0] ?? '');
+
+type FocusTask = {
+  id: string;
+  title: string;
+  state: string;
+  version: number;
+  repository_id: string | null;
+};
+type FailedRun = { id: string; agentId: string };
+type ActiveIntent = { id: string; task_version: number; expires_at: Date; agent_name: string };
+type Act = (kind: Kind, label: string, target: Subject) => Step['nextAction'];
+
+/**
+ * ADR-0133: the next permitted task action beside a failed coding run, from the task's current
+ * state and version, the caller's role and the task's active run authorization:
+ *
+ * - failed, waiting for nothing: move it to Ready (the transition, held to the version read);
+ * - ready (a refused dispatch restored it, or it was retried), waiting for nothing: open its run
+ *   preview with the failed run's employee and the task's repository;
+ * - waiting for open work with an active authorization: the authorization moves it to Ready and
+ *   starts the run when that work is accepted (if the task is unchanged), so nothing else is
+ *   offered but that work; without one, the work it waits for;
+ * - any other state: the task itself.
+ *
+ * The endpoints re-check everything: a stale tab is refused (412 on the transition, one live run
+ * per task on the start), so two tabs make at most one transition and one start.
+ */
+function recoveryFor(
+  role: Role,
+  task: FocusTask,
+  run: FailedRun,
+  intent: ActiveIntent | null,
+  waits: { id: string; title: string } | null,
+): {
+  recovery: Recovery | null;
+  note: string | null;
+  next: (a: Act, t: (id: string) => Subject) => Step['nextAction'];
+} {
+  const authorization = intent
+    ? {
+        intentId: intent.id,
+        agentName: intent.agent_name,
+        taskVersion: intent.task_version,
+        expiresAt: intent.expires_at.toISOString(),
+        current: intent.task_version === task.version,
+      }
+    : null;
+  const base = {
+    taskId: task.id,
+    taskTitle: task.title,
+    taskState: task.state as Recovery['taskState'],
+    taskVersion: task.version,
+    failedRunId: run.id,
+    waitsFor: waits ? { taskId: waits.id, title: waits.title } : null,
+    authorization,
+  };
+  const openWaits = (a: Act) =>
+    a('prepare_task', `Open "${waits?.title ?? ''}", which it waits for`, {
+      type: 'task',
+      id: waits?.id ?? task.id,
+    });
+  const startable = task.state === 'failed' || task.state === 'ready';
+  if (startable && waits) {
+    if (!authorization)
+      return {
+        recovery: null,
+        note: `It waits for "${waits.title}", so it cannot run again until that is accepted.`,
+        next: openWaits,
+      };
+    return {
+      recovery: { ...base, kind: 'await_authorization', permitted: false },
+      note: authorization.current
+        ? `${authorization.agentName}'s start is authorized and waits for "${waits.title}". When that is accepted, the authorization moves "${task.title}" to Ready and starts the run itself; you do not need to move it.`
+        : `${authorization.agentName}'s start was authorized for version ${authorization.taskVersion} of the task, which has changed since (now ${task.version}), so it will not start when "${waits.title}" is accepted. Authorize the start again on the task.`,
+      next: (a, t) =>
+        authorization.current
+          ? openWaits(a)
+          : a('prepare_task', 'Authorize the start again', t(task.id)),
+    };
+  }
+  if (task.state === 'failed') {
+    const permitted = can(role, NEEDS.retry_task);
+    return {
+      recovery: { ...base, kind: 'move_to_ready', permitted },
+      note: authorization
+        ? `Moving it to Ready changes the task, so the start authorized for ${authorization.agentName} at version ${authorization.taskVersion} will not run; start the run from its preview instead.`
+        : null,
+      next: (a, t) => a('retry_task', 'Move task to Ready', t(task.id)),
+    };
+  }
+  if (task.state === 'ready')
+    return {
+      recovery: { ...base, kind: 'start_run', permitted: can(role, NEEDS.start_run) },
+      note: 'It is back in Ready; a new run can start from its preview.',
+      next: (a) =>
+        a('start_run', 'Open the run preview', {
+          type: 'task',
+          id: task.id,
+          agentId: run.agentId,
+          ...(task.repository_id ? { repositoryId: task.repository_id } : {}),
+        }),
+    };
+  return {
+    recovery: null,
+    note: null,
+    next: (a, t) => a('prepare_task', 'Open the task', t(task.id)),
+  };
+}

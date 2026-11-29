@@ -7,6 +7,9 @@ import { ago, when } from '@/components/chrome';
 import { Section, StatusBadge } from '@/components/bits';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { BaselineCheckPanel } from '@/components/baseline-check';
+import { FormOverlay } from '@/components/overlay';
+import { ActionForm } from '@/components/action-form';
+import { retryFromSetupAction } from '@/app/setup-recovery-actions';
 
 type Setup = z.infer<typeof CodingSetup>;
 type Step = z.infer<typeof CodingSetupStep>;
@@ -37,6 +40,9 @@ function actionHref(base: string, companyId: string, a: NonNullable<Step['nextAc
       return `${c}/agents#policy-h`;
     case 'prepare_task':
       return `${base}/task/${a.target.id}`;
+    case 'retry_task':
+      // ADR-0133: without the in-place form (an older answer), the task page's own Retry.
+      return `${base}/task/${a.target.id}#decide-h`;
     case 'start_run':
       // ADR-0098: the start form opens on the employee the preview passed for; it rechecks.
       // ADR-0114: and on the repository the checklist judged; a changed one is refused.
@@ -176,6 +182,39 @@ export function CodingSetupPanel({
               (a.permitted ? (
                 a.kind === 'create_task' ? (
                   createTask
+                ) : a.kind === 'retry_task' && s.recovery?.kind === 'move_to_ready' ? (
+                  // ADR-0133: the task page's Retry, in place, with the same confirmation.
+                  <FormOverlay
+                    trigger={a.label}
+                    variant="default"
+                    size="sm"
+                    title="Move task to Ready"
+                    description={`“${s.recovery.taskTitle}” returns to Ready so a new run can start. The failed run stays in its history.`}
+                  >
+                    <ActionForm
+                      id={`setup-retry-${s.recovery.taskId}`}
+                      action={retryFromSetupAction.bind(
+                        null,
+                        tenantId,
+                        setup.projectId,
+                        s.recovery.taskId,
+                        s.recovery.taskVersion,
+                      )}
+                      submit="Move to Ready"
+                      pending="Saving…"
+                      fields={[
+                        { kind: 'hidden', name: 'to', value: 'ready' },
+                        {
+                          kind: 'textarea',
+                          name: 'reason',
+                          label: 'Reason',
+                          help: 'Recorded in the task history.',
+                          required: true,
+                          maxLength: 2000,
+                        },
+                      ]}
+                    />
+                  </FormOverlay>
                 ) : (
                   <Link
                     data-slot="button"

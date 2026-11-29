@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   POOL_JOB_ERROR_TYPES,
   POOL_JOB_KINDS,
+  POOL_JOB_OPERATIONS,
   POOL_LEASE_MAX_WAIT_SECONDS,
   POOL_TOKEN_PATTERN,
 } from '@aicos/domain';
@@ -29,6 +30,10 @@ export const PoolWaitingJob = z
     /** The run the job belongs to (a model step is always a run's job). */
     runId: Uuid.nullable(),
     kind: z.enum(POOL_JOB_KINDS),
+    /** ADR-0132: what the job does (a workspace tool's name, or the kind). */
+    operation: z.enum(POOL_JOB_OPERATIONS),
+    /** ADR-0132: the release a worker needs to take it (`aicos-private-worker/0.5.0`). */
+    requiredVersion: z.string(),
     queuedAt: Timestamp,
     /** When a worker of a known-old release last passed it over, and the version it reported. */
     passedOverAt: Timestamp,
@@ -63,8 +68,9 @@ export const WorkerPool = z
      */
     onlineVersions: z.array(PoolOnlineVersion).default([]),
     /**
-     * ADR-0129: open model jobs a worker of a known-old release passed over (they need the output
-     * allowance) and that wait for a worker at the required release or later. At most 20.
+     * ADR-0129, ADR-0132: open jobs a worker of a known-old release passed over (they carry
+     * input only a newer release understands) and that wait for a worker at `requiredVersion` or
+     * later. At most 20.
      */
     waitingJobs: z.array(PoolWaitingJob).default([]),
     createdAt: Timestamp,

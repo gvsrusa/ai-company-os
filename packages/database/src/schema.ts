@@ -842,6 +842,10 @@ export interface PoolJobsTable {
   /** 0116 (ADR-0129): a worker of a known-old release passed the job over (lease definer only). */
   passed_over_at: ColumnType<Date | null, never, never>;
   passed_over_version: ColumnType<string | null, never, never>;
+  /** 0119 (ADR-0132, generated): input features only newer private worker releases know. */
+  needs: ColumnType<string[], never, never>;
+  /** 0119 (ADR-0132, generated): what the job does (the workspace tool's name, or the kind). */
+  operation: ColumnType<string, never, never>;
 }
 
 /** 0116 (ADR-0129): a version the pool's workers reported, and when it was last seen. */
@@ -1762,6 +1766,8 @@ export interface DB {
   tracker_links: TrackerLinksTable;
   tracker_conflicts: TrackerConflictsTable;
   plan_draft_queue_dismissals: PlanDraftQueueDismissalsTable;
+  /** 0122 (ADR-0135). */
+  change_reviews: ChangeReviewsTable;
 }
 
 /** A CI or reported build of an application's repository at an exact revision (ADR-0038). */
@@ -2438,7 +2444,9 @@ export type PushKind =
   /** ADR-0117, migration 0104: requested rework waiting for its starter. */
   | 'rework_requested'
   /** ADR-0125, migration 0112: a provider question waiting for the person who must answer it. */
-  | 'capability_question';
+  | 'capability_question'
+  /** ADR-0134, migration 0121: a live run whose outcome stayed unknown, for owners. */
+  | 'run_outcome_unknown';
 
 /** One push per (subscription, queue-item episode), planned by the relay (ADR-0058). */
 export interface PushDeliveriesTable {
@@ -2455,7 +2463,8 @@ export interface PushDeliveriesTable {
     | 'approval_request'
     | 'deployment'
     | 'consumer_migration'
-    | 'plan_draft';
+    | 'plan_draft'
+    | 'agent_run';
   record_id: string;
   episode: string;
   event_id: string;
@@ -2837,6 +2846,10 @@ export interface RunOutcomeChecksTable {
   revision: ColumnType<number, never, never>;
   /** When the outcome first became unknown in this episode (0091, ADR-0104); set by the database. */
   unknown_since: ColumnType<Date | null, never, never>;
+  /** The uninterrupted unknown period (0121, ADR-0134); set by the database. */
+  unknown_episode: ColumnType<string | null, never, never>;
+  /** Consecutive unknown observations in that period (0121, ADR-0134); set by the database. */
+  unknown_streak: ColumnType<number, never, never>;
 }
 
 /** Durable delivery of a task run's cancellation to its workflow (0079, ADR-0092). */
@@ -2917,4 +2930,14 @@ export interface TaskFollowUpsTable {
   predecessor_requirement_id: string;
   created_by: string;
   created_at: CreatedAt;
+}
+
+/** 0122 (ADR-0135): a reader's mark that one company change entry is reviewed. */
+export interface ChangeReviewsTable {
+  tenant_id: string;
+  company_id: string;
+  user_id: string;
+  source_type: string;
+  source_id: string;
+  reviewed_at: CreatedAt;
 }

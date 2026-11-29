@@ -1,5 +1,5 @@
-import { Controller, Get, Inject, Param, Query, Req } from '@nestjs/common';
-import { ChangesQuery } from '@aicos/contracts';
+import { Body, Controller, Get, HttpCode, Inject, Param, Post, Query, Req } from '@nestjs/common';
+import { ChangeReviewCreate, ChangesQuery } from '@aicos/contracts';
 import { CURSORS } from '../tokens.js';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
@@ -23,6 +23,22 @@ export class ChangesController {
       uuidParam('companyId', id),
       this.cursors,
       parse(ChangesQuery, raw),
+    );
+  }
+
+  /**
+   * ADR-0135: mark exactly the entries of one page (its `reviewToken`) reviewed for the caller.
+   * Any role that can read the feed; it changes nothing but the caller's own marks.
+   */
+  @Post('companies/:companyId/changes/reviews')
+  @HttpCode(200)
+  @RequireAction('project.read')
+  review(@Req() req: AppRequest, @Param('companyId') id: string, @Body() raw: unknown) {
+    return this.changes.review(
+      { userId: requireActor(req).userId, tenantId: requireTenant(req).tenantId },
+      uuidParam('companyId', id),
+      this.cursors,
+      parse(ChangeReviewCreate, raw ?? {}),
     );
   }
 }

@@ -138,6 +138,13 @@ const CONTENT_FILTER_PATCH = 'provider-content-filter-v1';
  * recorded (they never offered a repair).
  */
 const TEST_REPAIR_PATCH = 'final-test-repair-v1';
+/**
+ * ADR-0132: a workspace operation whose working copy the pool reported lost is recovered in ONE
+ * job: the worker that takes it rebuilds the copy from the run's records and runs the operation
+ * (instead of a preparation and a retry that two workers of one pool could split). Gated so that
+ * histories recorded before it (prepare, then the tool again) replay as recorded.
+ */
+const SAME_WORKER_RECOVERY_PATCH = 'pool-same-worker-recovery-v1';
 const RUN_CANCEL_REQUESTED = 'RunCancelRequested';
 const RUN_DEADLINE_PASSED = 'RunDeadlinePassed';
 const failureType = (e: unknown): string | undefined => {
@@ -290,13 +297,22 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
   const pool = ctx.pool ?? null;
   // Pool runs: a working copy lost on the pool (restart) is rebuilt from the recorded writes.
   // The results are untrusted data, re-validated by the record activities.
-  const withWorkingCopy = async (seqOf: number, fn: () => Promise<unknown>) => {
+  const withWorkingCopy = async (
+    seqOf: number,
+    fn: () => Promise<unknown>,
+    /** ADR-0132: the same operation as one rebuild-and-run job; null: prepare separately. */
+    recover?: () => Promise<{ recovered: unknown } | null>,
+  ) => {
     const first = await fn();
     const lost =
       typeof first === 'object' &&
       first !== null &&
       (first as { status?: unknown }).status === 'lost';
     if (!lost || !pool) return first;
+    if (recover && patched(SAME_WORKER_RECOVERY_PATCH)) {
+      const r = await recover();
+      if (r) return r.recovered;
+    }
     await poolPrepare(token, seqOf, await store.poolWorkspacePlan({ token }));
     return fn();
   };
@@ -471,13 +487,23 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
         if (r.delegate && pool) {
           // An allowed workspace tool of a pool run: executed on the pool, recorded here.
           const delegate = r.delegate;
-          const result = await withWorkingCopy(toolSeq, () =>
-            poolWork.poolJob({
-              token,
-              seq: toolSeq,
-              kind: delegate.name === 'run_tests' ? 'run_tests' : 'workspace_tool',
-              input: delegate,
-            }),
+          const kind = delegate.name === 'run_tests' ? 'run_tests' : 'workspace_tool';
+          const result = await withWorkingCopy(
+            toolSeq,
+            () => poolWork.poolJob({ token, seq: toolSeq, kind, input: delegate }),
+            async () => {
+              // At most one recovery job per call: a second loss is a failed result.
+              const plan = await store.poolRecoveryPlan({ token, seq: toolSeq, delegate });
+              if ('legacy' in plan) return null;
+              return {
+                recovered: await poolWork.poolJob({
+                  token,
+                  seq: toolSeq,
+                  kind,
+                  input: plan.recovery,
+                }),
+              };
+            },
           );
           content = (
             await store.poolToolRecord({

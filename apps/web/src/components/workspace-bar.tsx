@@ -32,6 +32,7 @@ const KIND_LABEL: Record<SearchKind, string> = {
   knowledge: 'Knowledge',
   requirement: 'Requirements',
   pull_request: 'Pull requests',
+  capability_request: 'Capability requests',
 };
 
 interface Group {

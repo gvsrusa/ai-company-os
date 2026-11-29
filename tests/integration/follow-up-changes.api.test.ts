@@ -241,6 +241,7 @@ describe('follow-up creation in "Changes since" (ADR-0131)', () => {
         successor: { id: next.id, key: next.key, version: next.version },
         predecessor: { id: old.id, key: old.key },
       },
+      reviewedAt: null,
     });
     // The auditor reads the same entry.
     expect((await followUps({}, 100, carol)).map((i) => i.source.id)).toEqual([created.id]);

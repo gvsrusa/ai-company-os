@@ -4,6 +4,8 @@ Read `docs/product/PRD.md` and `docs/architecture/SAD.md` before changing behavi
 milestone status lives in `docs/milestones/`. Do not start a milestone before the previous one
 meets its acceptance criteria.
 
+For proposed multi-agent runtime work, read the [architecture roadmap](tasks/plan.md) and pick a dependency-ready slice from the [implementation queue](tasks/todo.md).
+
 ## Non-negotiables
 
 - Tenant isolation: every tenant table has ENABLE+FORCE RLS whose runtime policy checks

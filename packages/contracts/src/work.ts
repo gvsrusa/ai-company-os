@@ -808,6 +808,11 @@ export const CodingSetupActionKind = z.enum([
    * tasks when none can start.
    */
   'choose_task',
+  /**
+   * ADR-0133: the first coding run failed and its task is failed: move the task back to Ready
+   * (the task transition, held to `recovery.taskVersion`).
+   */
+  'retry_task',
 ]);
 /** The records a step was judged on; the web links each to its page. */
 export const CodingSetupSubject = z
@@ -844,6 +849,43 @@ export const CodingSetupSubject = z
 export const CodingSetupLink = z
   .object({ label: z.string(), subject: CodingSetupSubject })
   .strict();
+/**
+ * ADR-0133: the next task action beside a failed coding run, derived from the task's state and
+ * version, the caller's role and any active run authorization. `move_to_ready`: the task failed
+ * and waits for nothing; the transition is held to `taskVersion`. `start_run`: the task is
+ * already Ready (a refused dispatch restored it, or someone retried it); open its run preview.
+ * `await_authorization`: an authorized start waits for `waitsFor`; when that is accepted it moves
+ * the task to Ready and starts the run itself, so neither move nor start is offered now. The
+ * failed run stays inspectable in every case.
+ */
+export const CodingSetupRecovery = z
+  .object({
+    kind: z.enum(['move_to_ready', 'start_run', 'await_authorization']),
+    taskId: Uuid,
+    taskTitle: z.string(),
+    taskState: TaskState,
+    taskVersion: Version,
+    failedRunId: Uuid,
+    /** Whether the caller's role may take the action (always false for await_authorization). */
+    permitted: z.boolean(),
+    /** The first open work the task waits for, or null. */
+    waitsFor: z.object({ taskId: Uuid, title: z.string() }).strict().nullable(),
+    /** The task's active, unexpired run authorization, or null. */
+    authorization: z
+      .object({
+        intentId: Uuid,
+        agentName: z.string(),
+        /** The task version it was authorized for; any change of the task voids it. */
+        taskVersion: Version,
+        expiresAt: Timestamp,
+        /** It still matches the task: it starts the run itself when the dependencies clear. */
+        current: z.boolean(),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict()
+  .meta({ id: 'CodingSetupRecovery' });
 export const CodingSetupStep = z
   .object({
     key: CodingSetupStepKey,
@@ -866,6 +908,8 @@ export const CodingSetupStep = z
       })
       .strict()
       .nullable(),
+    /** ADR-0133: on `inspect_result` after a failed coding run; absent otherwise. */
+    recovery: CodingSetupRecovery.nullable().optional(),
   })
   .strict()
   .meta({ id: 'CodingSetupStep' });

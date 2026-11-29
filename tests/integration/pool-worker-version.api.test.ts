@@ -11,7 +11,7 @@ import {
   WorkerPoolIssued,
   WorkerPoolList,
 } from '@aicos/contracts';
-import { PRIVATE_WORKER_REQUIRED } from '@aicos/domain';
+import { PRIVATE_WORKER_REQUIRED, poolWorkerVersionStatus } from '@aicos/domain';
 import { modelRegistry } from '../../apps/worker/src/models.js';
 import {
   createPoolActivities,
@@ -186,7 +186,8 @@ afterAll(async () => {
 
 describe('private worker version before a run (ADR-0123)', () => {
   it('the released private worker reports a compatible version', async () => {
-    expect(PRIVATE_WORKER_VERSION).toBe(PRIVATE_WORKER_REQUIRED);
+    // ADR-0136: the release may be newer than the required one (0.5.0 adds bounded reads).
+    expect(poolWorkerVersionStatus(PRIVATE_WORKER_VERSION)).toBe('compatible');
   });
 
   it('an online known-old worker: a useful preview, and a start creates no run or reservation', async () => {

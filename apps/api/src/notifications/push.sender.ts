@@ -21,6 +21,7 @@ import {
   membershipRole,
   migrationReadiness,
   isStrandedEpisode,
+  persistentUnknownOutcome,
   questionEpisodeOf,
   strandedEpisode,
   reviewHandoffOf,
@@ -116,8 +117,8 @@ const TEXT: Record<QueueKind, string> = {
   plan_ready: 'A task plan is ready for your decision in',
   // ADR-0103: its own opt-in; the reason stays on the authenticated page.
   plan_failed: 'A task plan could not be generated in',
-  // Not pushed (ADR-0104); listed so the text table stays complete.
-  run_outcome_unknown: 'A run’s outcome is unknown in',
+  // ADR-0134: owners' own opt-in, once per persistent unknown period; opens the outcome panel.
+  run_outcome_unknown: 'A run’s outcome is still unknown in',
   // ADR-0117: its own opt-in; the reviewer's note and evidence stay on the authenticated page.
   rework_requested: 'Requested rework is waiting for you to start in',
   // ADR-0125: its own opt-in; the question text stays on the authenticated page.
@@ -236,7 +237,9 @@ type Outcome =
  *    the draft's current version (ADR-0095, ADR-0101). A `rework_requested` one only while the
  *    subscriber's item is still the rework its episode names (`rework:<transition>`, ADR-0117). A
  *    `capability_question` one only while the subscriber still holds that question in that
- *    assignment (`question:<decision>:<assignment|requester>`, ADR-0125).
+ *    assignment (`question:<decision>:<assignment|requester>`, ADR-0125). A `run_outcome_unknown` one only
+ *    while the run is still in the unknown period its episode names (`outcome_unknown:<period>`),
+ *    to an owner whose queue still shows it (ADR-0134).
  * 3. The message is generic text plus the queue link's same-origin app path (page, tab and
  *    anchor, so the click lands on the action), encrypted to the browser; the
  *    request goes through the guarded HTTP client (public addresses only). A 404/410 from the
@@ -308,6 +311,14 @@ export class PushSender {
         (item.question.assignment?.id ?? null) === ep.assignmentId
       );
     }
+    // ADR-0134: current while the run is still in that very unknown period, seen at least twice
+    // in a row; a healthy observation, recovery or closure ends it (a later period is its own).
+    if (d.kind === 'run_outcome_unknown')
+      return withTenantTx(
+        this.db,
+        scope,
+        async (trx) => (await persistentUnknownOutcome(trx, d.record_id))?.episode === d.episode,
+      );
     if (d.kind === 'verification_due') return this.currentEpisode(scope, d.record_id, d.episode);
     if (d.kind === 'staging_invalidated')
       return withTenantTx(this.db, scope, async (trx) => {

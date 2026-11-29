@@ -2,8 +2,11 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
 import type { z } from 'zod';
 import {
+  CHANGE_REVIEW_TOKEN_TTL_HOURS,
   CHANGES_MAX_WINDOW_DAYS,
   type ChangeItem,
+  type ChangeReviewCreate,
+  type ChangeReviewResult,
   type ChangesPage,
   type ChangesQuery,
 } from '@aicos/contracts';
@@ -14,6 +17,7 @@ import type { CursorCodec } from '../common/cursor.js';
 
 type Item = z.infer<typeof ChangeItem>;
 type Query = z.infer<typeof ChangesQuery>;
+type ReviewBody = z.infer<typeof ChangeReviewCreate>;
 type SourceType = Item['source']['type'];
 
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
@@ -56,7 +60,61 @@ const isPosition = (v: unknown): v is Position => {
   );
 };
 
+/**
+ * ADR-0135: what a review token carries: the entries one page returned (source type as its index
+ * in SOURCE_TYPES, id), every project those entries name, and when it was issued.
+ */
+interface ReviewTokenValue {
+  e: [number, string][];
+  p: string[];
+  at: number;
+}
+
+const isReviewToken = (v: unknown): v is ReviewTokenValue => {
+  if (typeof v !== 'object' || v === null) return false;
+  const t = v as Record<string, unknown>;
+  return (
+    Array.isArray(t.e) &&
+    t.e.length > 0 &&
+    t.e.length <= 100 &&
+    t.e.every(
+      (x) =>
+        Array.isArray(x) &&
+        x.length === 2 &&
+        Number.isInteger(x[0]) &&
+        SOURCE_TYPES[x[0] as number] !== undefined &&
+        typeof x[1] === 'string' &&
+        UUID.test(x[1]),
+    ) &&
+    Array.isArray(t.p) &&
+    t.p.length > 0 &&
+    t.p.every((x) => typeof x === 'string' && UUID.test(x)) &&
+    typeof t.at === 'number' &&
+    Number.isFinite(t.at)
+  );
+};
+const invalidToken = () =>
+  new DomainError('invalid_cursor', 'The review token is invalid or belongs to another page.');
+/** Sorted, lower-cased, de-duplicated project filter, or null for every project. */
+const filterOf = (project: string | string[] | undefined) =>
+  project === undefined
+    ? null
+    : [...new Set([project].flat().map((id) => id.toLowerCase()))].sort();
+/**
+ * The scope a review token is sealed under: the reader, tenant, company, window start (as an
+ * instant) and project filter of the page, so it cannot be replayed by another reader, under
+ * another company, or for another window or filter.
+ */
+const reviewScope = (
+  scope: TenantScope,
+  companyId: string,
+  since: string,
+  wanted: string[] | null,
+) =>
+  `change-review:${scope.tenantId}:${scope.userId}:${companyId.toLowerCase()}:${new Date(since).toISOString()}:${wanted?.join(',') ?? '*'}`;
+
 interface Row {
+  reviewed_at: Date | null;
   source_type: SourceType;
   id: string;
   at: Date;
@@ -100,7 +158,9 @@ interface Row {
  *
  * The first page fixes the window's upper bound; every later page of that session reads the
  * same `(since, until]` and continues after the last `(at, source type, id)` it returned, so a
- * change recorded meanwhile neither shifts nor duplicates entries. Nothing is stored.
+ * change recorded meanwhile neither shifts nor duplicates entries. Reading stores nothing; a
+ * reader may mark the entries of a page reviewed (ADR-0135), per entry, and ask for only the
+ * entries they have not marked.
  */
 @Injectable()
 export class ChangesService {
@@ -112,11 +172,8 @@ export class ChangesService {
     cursors: CursorCodec,
     q: Query,
   ): Promise<z.infer<typeof ChangesPage>> {
-    const wanted =
-      q.project === undefined
-        ? null
-        : [...new Set([q.project].flat().map((id) => id.toLowerCase()))].sort();
-    const listScope = `changes:${scope.tenantId}:${companyId}:${q.since}:${wanted?.join(',') ?? '*'}`;
+    const wanted = filterOf(q.project);
+    const listScope = `changes:${scope.tenantId}:${companyId}:${q.since}:${wanted?.join(',') ?? '*'}${q.view === 'all' ? '' : `:${q.view}`}`;
     let after: Position | undefined;
     if (q.cursor) {
       const v = cursors.open(listScope, q.cursor);
@@ -166,18 +223,25 @@ export class ChangesService {
       // A filter naming a project that is not one of this company's (or not visible) is unknown.
       if (wanted && wanted.some((id) => !projects.has(id))) throw notFound();
       const window = { since: q.since, until: new Date(bound).toISOString() };
-      if (projects.size === 0) return { window, items: [], nextCursor: null };
+      if (projects.size === 0) return { window, items: [], nextCursor: null, reviewToken: null };
 
       const c = sql`${companyId}::uuid`;
       const ids = sql.join([...projects.keys()].map((id) => sql`${id}::uuid`));
       const between = (col: string) =>
         sql`${sql.ref(col)} > ${q.since}::timestamptz AND ${sql.ref(col)} <= ${bound}::timestamptz`;
-      const continued = after
-        ? sql`WHERE (s.at, s.source_type, s.id) > (${after.ts}::timestamptz, ${after.type}, ${after.id}::uuid)`
-        : sql``;
+      const conditions = [
+        ...(after
+          ? [
+              sql`(s.at, s.source_type, s.id) > (${after.ts}::timestamptz, ${after.type}, ${after.id}::uuid)`,
+            ]
+          : []),
+        // ADR-0135: the caller's own marks only (row security also limits them to the reader).
+        ...(q.view === 'unreviewed' ? [sql`rv.source_id IS NULL`] : []),
+      ];
+      const continued = conditions.length ? sql`WHERE ${sql.join(conditions, sql` AND `)}` : sql``;
       const rows = (
         await sql<Row>`
-          SELECT s.*, s.at::text AS cursor_ts FROM (
+          SELECT s.*, s.at::text AS cursor_ts, rv.reviewed_at FROM (
             SELECT 'task_transition' AS source_type, x.id, x.created_at AS at,
                    'task_transition' AS kind, x.actor_type, x.actor_id,
                    t.project_id, NULL::uuid AS counterpart_project_id,
@@ -344,6 +408,10 @@ export class ChangesService {
               JOIN requirements pr ON pr.id = fu.predecessor_requirement_id
              WHERE fu.company_id = ${c} AND fu.project_id IN (${ids}) AND ${between('fu.created_at')}
           ) s
+          LEFT JOIN change_reviews rv
+            ON rv.tenant_id = ${scope.tenantId}::uuid AND rv.company_id = ${c}
+           AND rv.user_id = ${scope.userId}::uuid
+           AND rv.source_type = s.source_type AND rv.source_id = s.id
           ${continued}
           ORDER BY s.at, s.source_type, s.id
           LIMIT ${q.limit + 1}`.execute(trx)
@@ -381,6 +449,7 @@ export class ChangesService {
               : null,
           subject: { type: r.subject_type, id: r.subject_id, title: r.subject_title },
           detail: detail(r),
+          reviewedAt: r.reviewed_at ? new Date(r.reviewed_at).toISOString() : null,
         })),
         nextCursor:
           rows.length > q.limit && last
@@ -391,7 +460,83 @@ export class ChangesService {
                 id: last.id,
               } satisfies Position)
             : null,
+        reviewToken: page.length
+          ? cursors.seal(reviewScope(scope, companyId, q.since, wanted), {
+              e: page.map((r) => [SOURCE_TYPES.indexOf(r.source_type), r.id]),
+              p: [
+                ...new Set(
+                  page.flatMap((r) =>
+                    r.counterpart_project_id
+                      ? [r.project_id, r.counterpart_project_id]
+                      : [r.project_id],
+                  ),
+                ),
+              ],
+              at: Date.now(),
+            } satisfies ReviewTokenValue)
+          : null,
       };
+    });
+  }
+
+  /**
+   * ADR-0135: mark the entries one page returned as reviewed by the caller. Only the entries the
+   * sealed token names (never a range or a time), only when the token was issued to this reader
+   * for this company, window start and filter, and only while the caller can still read every
+   * project those entries belong to. Marking an entry again changes nothing.
+   */
+  async review(
+    scope: TenantScope,
+    companyId: string,
+    cursors: CursorCodec,
+    body: ReviewBody,
+  ): Promise<z.infer<typeof ChangeReviewResult>> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      if (
+        !(await trx
+          .selectFrom('companies')
+          .select('id')
+          .where('id', '=', companyId)
+          .executeTakeFirst())
+      )
+        throw notFound();
+      // The company first, so a reader outside it learns nothing from the token check.
+      const wanted = filterOf(body.project);
+      const v = cursors.open(reviewScope(scope, companyId, body.since, wanted), body.token);
+      if (!isReviewToken(v)) throw invalidToken();
+      if (
+        Date.now() - v.at > CHANGE_REVIEW_TOKEN_TTL_HOURS * 3_600_000 ||
+        v.at > Date.now() + 60_000
+      )
+        throw new DomainError(
+          'invalid_cursor',
+          'This page is too old to mark reviewed. Reload it and try again.',
+        );
+      // Current read authorization: every project the entries name is still one of this
+      // company's projects the caller can see.
+      const visible = await trx
+        .selectFrom('projects')
+        .select('id')
+        .where('company_id', '=', companyId)
+        .where('id', 'in', v.p)
+        .execute();
+      if (visible.length !== new Set(v.p).size) throw notFound();
+      const rows = [...new Map(v.e.map(([t, id]) => [`${t}:${id}`, [t, id] as const])).values()];
+      const inserted = await trx
+        .insertInto('change_reviews')
+        .values(
+          rows.map(([t, id]) => ({
+            tenant_id: scope.tenantId,
+            company_id: companyId,
+            user_id: scope.userId,
+            source_type: SOURCE_TYPES[t] as SourceType,
+            source_id: id,
+          })),
+        )
+        .onConflict((oc) => oc.doNothing())
+        .returning('source_id')
+        .execute();
+      return { marked: inserted.length, alreadyReviewed: rows.length - inserted.length };
     });
   }
 }

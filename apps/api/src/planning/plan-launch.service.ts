@@ -22,6 +22,7 @@ import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
 import { firstOpenDependency, openDependencies } from '../common/dependencies.js';
 import { RuntimeService } from '../runtime/runtime.service.js';
+import { BaselineCheckService } from '../engineering/test-profile-baseline.service.js';
 import type { Ctx } from './planning.service.js';
 
 type Trx = Transaction<Schema>;
@@ -31,6 +32,12 @@ type Item = In<typeof PlanDraftLaunch>['items'][number];
 /** The readiness of one item, read before the launch transaction (RUN-013 preview). */
 export type Readiness =
   { ok: true; preview: In<typeof RunPreview> } | { ok: false; code: string; message: string };
+/**
+ * ADR-0133: for an item pinned to a tested baseline, the provider head read before the launch
+ * transaction (null: unreadable), or why the check could not be resolved (another tenant's).
+ */
+export type ObservedHead =
+  { ok: true; headSha: string | null } | { ok: false; code: string; message: string };
 
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 const iso = (d: Date) => d.toISOString();
@@ -51,7 +58,30 @@ export class PlanLaunchService {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(RuntimeService) private readonly runtime: RuntimeService,
+    @Inject(BaselineCheckService) private readonly baselines: BaselineCheckService,
   ) {}
+
+  /**
+   * ADR-0133: the provider head of each pinned item's check, read before the launch transaction
+   * (no network call holds a task lock), as a direct start reads it. A check the caller cannot
+   * see refuses only its item.
+   */
+  async observeHeads(scope: TenantScope, items: Item[]): Promise<Map<string, ObservedHead>> {
+    const out = new Map<string, ObservedHead>();
+    for (const i of items) {
+      if (!i.baselineCheckId) continue;
+      try {
+        out.set(i.taskId, {
+          ok: true,
+          headSha: await this.baselines.observedHead(scope, i.baselineCheckId),
+        });
+      } catch (e) {
+        if (!(e instanceof DomainError)) throw e;
+        out.set(i.taskId, { ok: false, code: e.code, message: e.detail });
+      }
+    }
+    return out;
+  }
 
   private async appliedDraft(trx: Trx, id: string, lock = false) {
     let q = trx.selectFrom('plan_drafts').selectAll().where('id', '=', id);
@@ -102,6 +132,7 @@ export class PlanLaunchService {
           'i.state as intent_state',
           'i.test_repair as intent_test_repair',
           'r.test_repair as run_test_repair',
+          'r.baseline_sha',
         ])
         .where('l.draft_id', '=', draftId)
         .execute();
@@ -127,6 +158,7 @@ export class PlanLaunchService {
                 intentId: l.intent_id,
                 intentState: l.intent_state ?? null,
                 testRepair: (l.intent_test_repair ?? l.run_test_repair) === true,
+                baselineSha: l.baseline_sha ?? null,
                 createdBy: l.created_by,
                 createdAt: iso(l.created_at),
               }
@@ -170,6 +202,8 @@ export class PlanLaunchService {
     ready: Map<string, Readiness>,
     /** Runs started here, for the caller to dispatch after commit. */
     started: In<typeof AgentRun>[],
+    /** ADR-0133: provider heads observed before this transaction, by task, for pinned items. */
+    heads: Map<string, ObservedHead> = new Map(),
   ): Promise<In<typeof PlanDraftLaunchResult>> {
     // Locking the draft serializes launches of it: a duplicate waits, then finds the records.
     const d = await this.appliedDraft(trx, draftId, true);
@@ -281,9 +315,29 @@ export class PlanLaunchService {
         });
         continue;
       }
+      // ADR-0133: a pin whose check could not be resolved before the transaction changes nothing.
+      const head = item.baselineCheckId ? heads.get(item.taskId) : undefined;
+      if (item.baselineCheckId && (!head || !head.ok)) {
+        results.push(
+          refuse(
+            item.taskId,
+            head && !head.ok ? head.code : 'baseline_start_unavailable',
+            head && !head.ok ? head.message : 'The tested revision was not checked.',
+          ),
+        );
+        continue;
+      }
       await sql`SAVEPOINT plan_launch`.execute(trx);
       try {
-        const res = await this.launchOne(trx, ctx, d, item, task, started);
+        const res = await this.launchOne(
+          trx,
+          ctx,
+          d,
+          item,
+          task,
+          started,
+          head?.ok ? head.headSha : null,
+        );
         await sql`RELEASE SAVEPOINT plan_launch`.execute(trx);
         results.push(res);
       } catch (e) {
@@ -315,6 +369,7 @@ export class PlanLaunchService {
           intentId: x.intentId,
           codes: x.reasons.map((y) => y.code),
           testRepair: input.items.find((i) => i.taskId === x.taskId)?.testRepair === true,
+          baselineCheckId: input.items.find((i) => i.taskId === x.taskId)?.baselineCheckId ?? null,
         })),
       },
       event: {
@@ -353,6 +408,8 @@ export class PlanLaunchService {
     item: Item,
     locked: Selectable<TasksTable>,
     started: In<typeof AgentRun>[],
+    /** ADR-0133: the provider head read before the transaction, for a pinned item. */
+    observedHeadSha: string | null,
   ): Promise<Outcome> {
     let task = locked;
     if (item.repositoryId && item.repositoryId !== task.repository_id)
@@ -364,6 +421,15 @@ export class PlanLaunchService {
         { draftId: d.id },
       );
     const waits = await firstOpenDependency(trx, task.id);
+    // ADR-0133: a tested revision pins an immediate start only. A deferred start happens later,
+    // when the pinned head is likely stale, so an item that now waits is refused alone (the
+    // savepoint undoes the repository attach); the person decides whether to authorize it.
+    if (waits && item.baselineCheckId)
+      throw new DomainError(
+        'baseline_start_unavailable',
+        `"${task.title}" now waits for "${waits.title}", so it cannot start now from the tested revision; nothing was authorized for it. Launch it without the tested revision to authorize a start once that work is accepted.`,
+        { reason: 'dependency_open', blockingTaskId: waits.id },
+      );
     const record = (
       outcome: 'started' | 'authorized',
       runId: string | null,
@@ -395,8 +461,12 @@ export class PlanLaunchService {
           { meta: { draftId: d.id } },
         );
       // ADR-0128: the item's one-repair choice, pinned on the run like a start from the task page.
+      // ADR-0133: and the item's tested revision, re-checked by the same start validation.
       const run = await this.runtime.createRun(trx, ctx, task.id, item.agentId, undefined, {
         testRepair: item.testRepair === true,
+        ...(item.baselineCheckId
+          ? { baseline: { checkId: item.baselineCheckId, observedHeadSha } }
+          : {}),
       });
       await record('started', run.id, null);
       started.push(run);

@@ -192,7 +192,9 @@ describe('the only attempted task was cancelled (ADR-0108)', () => {
     // While the failed attempt is open, the checklist follows it: no scan.
     const open = await setup(project);
     expect(open).toMatchObject({ rescanning: false, focusTaskId: first, pairing: null });
-    expect(stepOf(open, 'inspect_result').nextAction).toMatchObject({ kind: 'inspect_run' });
+    // ADR-0133: the failed task's next action is beside the failure; the run stays linked.
+    expect(stepOf(open, 'inspect_result').nextAction).toMatchObject({ kind: 'retry_task' });
+    expect(stepOf(open, 'inspect_result').links[0]).toMatchObject({ label: 'Inspect failed run' });
 
     await cancel(first);
     const before = await sideEffects();

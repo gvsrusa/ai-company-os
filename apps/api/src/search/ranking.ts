@@ -4,8 +4,16 @@ import { isUuid } from '@aicos/domain';
 /**
  * Relevance tiers for the tenant search (ADR-0052): lower is better. ADR-0130: a task found by
  * one of its acceptance criteria, then by its description, ranks after every title match.
+ * ADR-0134: a capability request found by its requested outcome ranks after those too.
  */
-export const MATCH_TIERS = ['exact', 'prefix', 'contains', 'criterion', 'description'] as const;
+export const MATCH_TIERS = [
+  'exact',
+  'prefix',
+  'contains',
+  'criterion',
+  'description',
+  'outcome',
+] as const;
 export type MatchTier = (typeof MATCH_TIERS)[number];
 /** The tiers of a title (or statement) match alone. */
 export const TITLE_TIERS = ['exact', 'prefix', 'contains'] as const;

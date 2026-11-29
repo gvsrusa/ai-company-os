@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   POOL_TASK_QUEUE_PATTERN,
   POOL_TOKEN_PATTERN,
+  poolJobRelease,
   poolOnline,
+  poolWorkerLacks,
   poolWorkerVersionStatus,
   PRIVATE_WORKER_REQUIRED,
   workerPoolsEnabled,
@@ -55,5 +57,34 @@ describe('worker pools (RUN-012)', () => {
     expect(v('test-pool/1')).toBe('unknown');
     expect(v('my-fork/9.9.9')).toBe('unknown');
     expect(v(null)).toBe('unknown');
+  });
+
+  it('ADR-0132: a worker lacks exactly the features released after its version', () => {
+    const lacks = (x: string | null) => poolWorkerLacks(x);
+    expect(lacks('aicos-private-worker/0.2.9')).toEqual([
+      'output_allowance',
+      'workspace_state',
+      'publish_files',
+      'workspace_recovery',
+      'read_window',
+    ]);
+    expect(lacks('aicos-private-worker/0.3.4')).toEqual([
+      'workspace_state',
+      'publish_files',
+      'workspace_recovery',
+      'read_window',
+    ]);
+    expect(lacks('aicos-private-worker/0.4.0')).toEqual(['workspace_recovery', 'read_window']);
+    expect(lacks('aicos-private-worker/0.4.0-rc.1')).toEqual(['workspace_recovery', 'read_window']);
+    expect(lacks('aicos-private-worker/0.5.0')).toEqual([]);
+    expect(lacks('aicos-private-worker/0.5.0-rc.1')).toEqual([]);
+    expect(lacks('test-pool/1')).toEqual([]);
+    expect(lacks(null)).toEqual([]);
+    expect(poolJobRelease([])).toBe(PRIVATE_WORKER_REQUIRED);
+    expect(poolJobRelease(['output_allowance'])).toBe(PRIVATE_WORKER_REQUIRED);
+    expect(poolJobRelease(['workspace_state', 'workspace_recovery'])).toBe(
+      'aicos-private-worker/0.5.0',
+    );
+    expect(poolJobRelease(['bogus'])).toBe(PRIVATE_WORKER_REQUIRED);
   });
 });

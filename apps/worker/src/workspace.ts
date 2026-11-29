@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, mkdir, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -140,8 +141,53 @@ export async function readText(root: string, rel: unknown): Promise<string> {
   const abs = safePath(root, rel);
   await assertNoSymlink(root, abs);
   const buf = await readFile(abs);
-  if (buf.byteLength > MAX_FILE_BYTES) throw new WorkspacePathError('file is too large to read');
+  if (buf.byteLength > MAX_FILE_BYTES)
+    throw new WorkspacePathError(
+      `file is too large to read whole (${buf.byteLength} bytes, at most ${MAX_FILE_BYTES}); read it in parts with maxBytes and cursor`,
+    );
   return buf.toString('utf8');
+}
+
+/** The normalized relative form of a model-supplied path (validated like every other path). */
+export function normalizedPath(root: string, rel: unknown): string {
+  return path.relative(root, safePath(root, rel)).split(path.sep).join('/');
+}
+
+/**
+ * ADR-0136: at most `length` bytes of a regular file starting at byte `offset`, read from disk
+ * without loading the rest of the file, with the file's size. Same path rules as readText.
+ */
+export async function readBytes(
+  root: string,
+  rel: unknown,
+  offset: number,
+  length: number,
+): Promise<{ bytes: Buffer; size: number }> {
+  const abs = safePath(root, rel);
+  await assertNoSymlink(root, abs);
+  // O_NOFOLLOW: a link swapped in after the check is refused by the kernel, never followed.
+  const fh = await open(abs, constants.O_RDONLY | constants.O_NOFOLLOW).catch((e: unknown) => {
+    if ((e as { code?: string }).code === 'ELOOP')
+      throw new WorkspacePathError('symlinks are not followed');
+    throw e;
+  });
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) throw new WorkspacePathError('not a regular file');
+    if (offset > st.size)
+      throw new WorkspacePathError('the requested position is past the end of the file');
+    const want = Math.max(0, Math.min(length, st.size - offset));
+    const bytes = Buffer.alloc(want);
+    let got = 0;
+    while (got < want) {
+      const { bytesRead } = await fh.read(bytes, got, want - got, offset + got);
+      if (bytesRead === 0) break;
+      got += bytesRead;
+    }
+    return { bytes: bytes.subarray(0, got), size: st.size };
+  } finally {
+    await fh.close();
+  }
 }
 
 /** Validates a write without touching disk; returns the normalized relative path (ADR-0127). */

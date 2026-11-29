@@ -132,7 +132,7 @@ async function queuedRun(agentId: string, title: string) {
 async function placeJob(
   runId: string,
   poolId: string,
-  kind: 'model_step' | 'workspace_tool',
+  kind: 'model_step' | 'workspace_tool' | 'run_tests' | 'publish',
   input: Record<string, unknown>,
 ) {
   const [r] = await q<{ id: string }>(
@@ -614,4 +614,204 @@ describe('a run on a rolling-upgrade pool (ADR-0129)', () => {
     expect(r.usage.costMicros).toBe(0);
     await old.stop();
   }, 120_000);
+});
+
+/**
+ * ADR-0132: every version-sensitive kind is matched in the claim, by the one predicate
+ * `pool_jobs.needs`: a 0.3.x worker never takes a workspace_tool/run_tests job carrying the
+ * committed state or a publish carrying the files, and a 0.4.x worker never takes a same-worker
+ * recovery. Legacy jobs without the fields go to any worker; a pass-over uses no attempt.
+ */
+describe('every version-sensitive pool job is matched at lease time (ADR-0132)', () => {
+  const V03 = 'aicos-private-worker/0.3.4';
+  const V04 = PRIVATE_WORKER_REQUIRED;
+  const V05 = 'aicos-private-worker/0.5.0';
+  const STATE = `sha256:${'a'.repeat(64)}`;
+  const tool = (name: string, extra: Record<string, unknown> = {}) => ({
+    name,
+    arguments: { path: 'src/value.mjs' },
+    workspaceState: STATE,
+    ...extra,
+  });
+  const recovery = {
+    baseSha: 'b'.repeat(40),
+    tarballSha256: `sha256:${'c'.repeat(64)}`,
+    writes: [],
+    operation: { seq: 7 },
+  };
+  const needs = async (id: string) =>
+    (
+      await q<{ needs: string[]; operation: string }>(
+        'SELECT needs, operation FROM pool_jobs WHERE id = $1',
+        [id],
+      )
+    )[0]!;
+
+  it('a 0.3.x worker passes over all three kinds, takes a legacy job and an allowance step behind them; racing a 0.4.x worker, each constrained job goes to it exactly once', async () => {
+    const pl = await pool('Kinds claim');
+    const a = await agent('lease-kinds', pl.id);
+    await heartbeat(pl.token!, V04);
+    const read = await placeJob(
+      await queuedRun(a, 'K read'),
+      pl.id,
+      'workspace_tool',
+      tool('workspace_read'),
+    );
+    const tests = await placeJob(
+      await queuedRun(a, 'K tests'),
+      pl.id,
+      'run_tests',
+      tool('run_tests'),
+    );
+    const publish = await placeJob(await queuedRun(a, 'K publish'), pl.id, 'publish', {
+      paths: ['src/value.mjs'],
+      files: [{ path: 'src/value.mjs', content: 'x' }],
+    });
+    const legacy = await placeJob(await queuedRun(a, 'K legacy'), pl.id, 'workspace_tool', {
+      name: 'workspace_read',
+      arguments: {},
+    });
+    const step = await placeJob(
+      await queuedRun(a, 'K step'),
+      pl.id,
+      'model_step',
+      modelInput(true),
+    );
+    expect(await needs(read)).toEqual({ needs: ['workspace_state'], operation: 'workspace_read' });
+    expect(await needs(tests)).toEqual({ needs: ['workspace_state'], operation: 'run_tests' });
+    expect(await needs(publish)).toEqual({ needs: ['publish_files'], operation: 'publish' });
+    expect(await needs(legacy)).toEqual({ needs: [], operation: 'workspace_read' });
+    expect(await needs(step)).toEqual({ needs: ['output_allowance'], operation: 'model_step' });
+
+    // The legacy job behind the constrained ones, then the step a 0.3.x worker can enforce.
+    expect(await leased(pl.token!, V03)).toMatchObject({ jobId: legacy, attempt: 1 });
+    expect(await leased(pl.token!, V03)).toMatchObject({ jobId: step, attempt: 1 });
+    expect(await leased(pl.token!, V03)).toBeNull();
+    for (const id of [read, tests, publish])
+      expect(await job(id)).toMatchObject({
+        status: 'queued',
+        attempts: 0,
+        leased_at: null,
+        passed_over_version: V03,
+      });
+    // The founder sees the actual waiting operation and the release it needs.
+    const shown = (await poolList()).items.find((x) => x.id === pl.id)!;
+    expect(shown.waitingJobs.map((w) => [w.jobId, w.kind, w.operation, w.requiredVersion])).toEqual(
+      [
+        [read, 'workspace_tool', 'workspace_read', V04],
+        [tests, 'run_tests', 'run_tests', V04],
+        [publish, 'publish', 'publish', V04],
+      ],
+    );
+    // Race the two pollers until the queue is empty.
+    const byOld: string[] = [];
+    const byNew: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const [o, n] = await Promise.all([leased(pl.token!, V03), leased(pl.token!, V04)]);
+      if (o) byOld.push(o.jobId);
+      if (n) byNew.push(n.jobId);
+    }
+    expect(byOld).toEqual([]);
+    expect(byNew.sort()).toEqual([read, tests, publish].sort());
+    for (const id of [read, tests, publish]) expect((await job(id)).attempts).toBe(1);
+    expect((await poolList()).items.find((x) => x.id === pl.id)!.waitingJobs).toEqual([]);
+  });
+
+  it('a recovery job waits for 0.5.0: 0.4.x passes it over; an unrecognized version still leases it', async () => {
+    const pl = await pool('Recovery claim');
+    const a = await agent('lease-recovery', pl.id);
+    await heartbeat(pl.token!, V04);
+    const rec = await placeJob(
+      await queuedRun(a, 'R'),
+      pl.id,
+      'workspace_tool',
+      tool('workspace_read', { recovery }),
+    );
+    expect(await needs(rec)).toEqual({
+      needs: ['workspace_state', 'workspace_recovery'],
+      operation: 'workspace_read',
+    });
+    expect(await leased(pl.token!, V04)).toBeNull();
+    expect(await job(rec)).toMatchObject({ attempts: 0, passed_over_version: V04 });
+    expect(
+      (await poolList()).items
+        .find((x) => x.id === pl.id)!
+        .waitingJobs.map((w) => w.requiredVersion),
+    ).toEqual([V05]);
+    expect(await leased(pl.token!, V05)).toMatchObject({ jobId: rec, attempt: 1 });
+    const unknown = await placeJob(
+      await queuedRun(a, 'R unknown'),
+      pl.id,
+      'run_tests',
+      tool('run_tests', { recovery }),
+    );
+    expect(await leased(pl.token!, 'acme-fork/7')).toMatchObject({ jobId: unknown, attempt: 1 });
+  });
+
+  it('an expired lease is offered again only to a capable worker, within the attempt limit', async () => {
+    const pl = await pool('Expired claim');
+    const a = await agent('lease-expired', pl.id);
+    await heartbeat(pl.token!, V04);
+    const id = await placeJob(await queuedRun(a, 'E'), pl.id, 'publish', {
+      paths: ['a'],
+      files: [{ path: 'a', content: 'x' }],
+    });
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      expect(await leased(pl.token!, V03)).toBeNull();
+      expect(await leased(pl.token!, V04)).toMatchObject({ jobId: id, attempt });
+      await q(`UPDATE pool_jobs SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [
+        id,
+      ]);
+    }
+    // The third lease ran out: the job expires and is offered to nobody.
+    expect(await leased(pl.token!, V04)).toBeNull();
+    expect(await job(id)).toMatchObject({ status: 'expired', attempts: 3 });
+  });
+
+  it("a cancelled run's constrained job is neither offered nor waiting; another pool's token gets nothing", async () => {
+    const pl = await pool('Cancelled kinds');
+    const other = await pool('Other pool');
+    const a = await agent('lease-kinds-cancel', pl.id);
+    await heartbeat(pl.token!, V04);
+    const run = await queuedRun(a, 'C');
+    const id = await placeJob(run, pl.id, 'run_tests', tool('run_tests'));
+    expect(await leased(pl.token!, V03)).toBeNull();
+    // Another pool's compatible worker never sees it.
+    expect(await leased(other.token!, V05)).toBeNull();
+    expect((await job(id)).attempts).toBe(0);
+    await alice.post(`/v1/agent-runs/${run}/cancel`, {}, h).expect(202);
+    expect(await leased(pl.token!, V05)).toBeNull();
+    expect(await job(id)).toMatchObject({ status: 'cancelled', attempts: 0 });
+    expect((await poolList()).items.find((x) => x.id === pl.id)!.waitingJobs).toEqual([]);
+  });
+
+  it('the lease function refuses an unknown feature name and keeps the 0116 meaning without one', async () => {
+    const pl = await pool('Lacks arg');
+    const a = await agent('lease-lacks', pl.id);
+    await heartbeat(pl.token!, V04);
+    const id = await placeJob(await queuedRun(a, 'L'), pl.id, 'run_tests', tool('run_tests'));
+    const digest = `sha256:${(await import('node:crypto')).createHash('sha256').update(pl.token!).digest('hex')}`;
+    const runtime = new pg.Client({ connectionString: db.runtimeUrl });
+    await runtime.connect();
+    try {
+      const bogus = await runtime.query(
+        `SELECT * FROM auth.worker_pool_lease($1, 'x/1', 'unknown', ARRAY['root'])`,
+        [digest],
+      );
+      expect(bogus.rows).toEqual([]);
+      // An API from before 0119 (three arguments): a known-old worker lacks every feature.
+      const old = await runtime.query(
+        `SELECT job_id FROM auth.worker_pool_lease($1, $2, 'outdated')`,
+        [digest, V03],
+      );
+      expect(old.rows).toEqual([{ job_id: null }]);
+      const unknown = await runtime.query(
+        `SELECT job_id FROM auth.worker_pool_lease($1, 'x/1', 'unknown')`,
+        [digest],
+      );
+      expect(unknown.rows).toEqual([{ job_id: id }]);
+    } finally {
+      await runtime.end();
+    }
+  });
 });

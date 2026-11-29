@@ -53,6 +53,9 @@ import {
   POOL_JOB_ERROR_TYPES,
   POOL_JOB_MAX_BYTES,
   POOL_JOB_PICKUP_SECONDS,
+  POOL_OFFLINE_AFTER_SECONDS,
+  poolJobRelease,
+  poolWorkerLacks,
   PRIVATE_WORKER_REQUIRED,
   type PoolJobKind,
   type TestProfileSnapshot,
@@ -86,6 +89,8 @@ import {
   publicationProblem,
   POOL_OUTPUT_ALLOWANCE_FIELD,
   POOL_PUBLISH_FILES_FIELD,
+  POOL_READ_WINDOW_FIELD,
+  POOL_WORKSPACE_RECOVERY_FIELD,
   POOL_WORKSPACE_STATE_FIELD,
   PoolModelOutcome,
   PoolPrepared,
@@ -103,9 +108,19 @@ import {
 } from './pool-contract.js';
 import { poolReadyDespiteTests } from './pool-discrepancy.js';
 import { finalFiles, listingDir, pageProblem } from './working-copy.js';
+import {
+  decodeReadCursor,
+  isBoundedRead,
+  readPath,
+  readRequest,
+  windowEvent,
+  windowProblem,
+} from './read-window.js';
+import { WorkspacePathError } from './workspace.js';
+import { poolPublication, privateWriteRefusal } from './publication-limit.js';
 import { baselinePayload, runBaselinePin } from './baseline-pin.js';
 import { poolPickupFailure } from './pool-wait.js';
-import { conflictMessage, publicationBranch, runBranch, workspaceRevision } from './publication.js';
+import { conflictMessage, runBranch, workspaceRevision } from './publication.js';
 import { requestPullRequestMerge } from './approvals.js';
 import {
   authorizedChat,
@@ -212,6 +227,12 @@ export interface Deps {
   modelTimeoutMs?: number;
   /** Repository adapter for a resolved token; GitHub by default (tests use a local stand-in). */
   repoFor?: (token: string) => RepositoryService;
+  /**
+   * ADR-0136: the size a private run's publication and rebuild must fit when a write is
+   * accepted. Default (and at most) POOL_JOB_MAX_BYTES; smaller only in tests, where the
+   * conversation would otherwise reach the model-step job limit first.
+   */
+  poolWriteLimitBytes?: number;
 }
 
 const PREVIEW = 500;
@@ -252,6 +273,16 @@ async function emit(
     })
     .onConflict((oc) => oc.columns(['tenant_id', 'run_id', 'seq']).doNothing())
     .execute();
+}
+
+/** The live task title (runs queued before the brief snapshot). */
+async function taskTitleOf(trx: Transaction<DB>, taskId: string): Promise<string> {
+  const t = await trx
+    .selectFrom('tasks')
+    .select('title')
+    .where('id', '=', taskId)
+    .executeTakeFirst();
+  return t?.title ?? '';
 }
 
 async function runRow(trx: Transaction<DB>, env: WorkEnvelope) {
@@ -955,6 +986,8 @@ export function createActivities(deps: Deps) {
         testProfile?: TestProfileSnapshot;
         /** ADR-0127: the committed workspace state the pool's copy must hold. */
         workspaceState?: string;
+        /** ADR-0136: a bounded workspace_read. */
+        readWindow?: { cursor: string | null; maxBytes: number };
       };
     }> {
       const env = envelope(input.token, envelopeKey);
@@ -1012,14 +1045,48 @@ export function createActivities(deps: Deps) {
             if (!target) throw new ToolInputError('this task has no repository');
             const workspaceState = await committedState(trx, env);
             if (!workspaceState) throw new ToolInputError('the working copy is not prepared');
+            const repo = poolRepo(env, target);
+            const args = input.call.arguments;
+            // ADR-0136: a bounded read is checked here and sent as `readWindow` (never to a pool
+            // that would answer it with a whole file); a write whose publication or rebuild would
+            // exceed the job limit is refused before it reaches the pool's disk.
+            let readWindow: { cursor: string | null; maxBytes: number } | undefined;
+            try {
+              if (name === 'workspace_read' && isBoundedRead(args)) {
+                readWindow = readRequest(args);
+                if (readWindow.cursor !== null)
+                  decodeReadCursor(readWindow.cursor, readPath(args.path), {
+                    runId: env.runId,
+                    state: workspaceState,
+                  });
+              }
+            } catch (e) {
+              if (e instanceof WorkspacePathError) throw new ToolInputError(e.message);
+              throw e;
+            }
+            if (name === 'workspace_write') {
+              const refusal = await privateWriteRefusal(
+                trx,
+                env,
+                {
+                  repo,
+                  taskTitle: run.brief_snapshot?.title ?? (await taskTitleOf(trx, run.task_id)),
+                  testRepair: run.test_repair === true,
+                },
+                args,
+                Math.min(deps.poolWriteLimitBytes ?? POOL_JOB_MAX_BYTES, POOL_JOB_MAX_BYTES),
+              );
+              if (refusal) throw new ToolInputError(refusal);
+            }
             return {
               allowed: true,
               content: '',
               delegate: {
-                repo: poolRepo(env, target),
+                repo,
                 name,
-                arguments: input.call.arguments,
+                arguments: args,
                 workspaceState,
+                ...(readWindow ? { readWindow } : {}),
                 // ADR-0074: the pool runs the run's own test profile.
                 ...(name === 'run_tests' ? { testProfile: await runTestProfile(trx, env) } : {}),
               },
@@ -1193,7 +1260,7 @@ export function createActivities(deps: Deps) {
             const row = await trx
               .selectFrom('pool_jobs')
               .select(['status', 'result', 'error_type', 'error_message', 'retryable'])
-              .select('passed_over_version')
+              .select(['passed_over_version', 'operation', 'needs'])
               .where('id', '=', jobId)
               .executeTakeFirstOrThrow();
             if (row.status === 'cancelled') {
@@ -1230,8 +1297,32 @@ export function createActivities(deps: Deps) {
                 `pool_worker_outdated: the private worker is older than this platform and cannot enforce the run's output allowance, so it made no model call; upgrade the private worker (${PRIVATE_WORKER_REQUIRED} or later)`,
                 'PoolWorkerOutdated',
               );
+            // ADR-0136: a pool worker released before bounded reads refuses the page request
+            // before reading anything; the agent is told (a tool error), the run goes on.
+            if (
+              job.status === 'failed' &&
+              input.kind === 'workspace_tool' &&
+              reported === 'PoolInputInvalid' &&
+              (job.error_message ?? '').includes(`"${POOL_READ_WINDOW_FIELD}"`) &&
+              !(job.error_message ?? '').includes(`"${POOL_WORKSPACE_STATE_FIELD}"`)
+            )
+              return {
+                status: 'error',
+                message: `the private worker is older than aicos-private-worker/0.5.0 and cannot read part of a file; read the whole file (at most 200000 bytes) without maxBytes and cursor, or ask the company to upgrade the private worker`,
+              };
             // ADR-0127: a pool worker released before the committed-state check and paged
             // listing, or before clean-copy publication, refuses the field before doing anything.
+            // ADR-0132: a worker that cannot take a same-worker recovery refuses it the same way.
+            if (
+              job.status === 'failed' &&
+              ['workspace_tool', 'run_tests'].includes(input.kind) &&
+              reported === 'PoolInputInvalid' &&
+              (job.error_message ?? '').includes(`"${POOL_WORKSPACE_RECOVERY_FIELD}"`)
+            )
+              throw ApplicationFailure.nonRetryable(
+                `pool_worker_outdated: the private worker is older than this platform and cannot rebuild a lost working copy and run the operation in the same job, so it did nothing; upgrade the private worker (${poolJobRelease(['workspace_recovery'])} or later)`,
+                'PoolWorkerOutdated',
+              );
             const outdatedField =
               input.kind === 'publish' ? POOL_PUBLISH_FILES_FIELD : POOL_WORKSPACE_STATE_FIELD;
             if (
@@ -1637,6 +1728,78 @@ export function createActivities(deps: Deps) {
     },
 
     /**
+     * ADR-0132: the pool reported the working copy lost for a pending workspace operation. When a
+     * worker able to rebuild and run it in one job is online, returns that job's input: the same
+     * operation (re-authorized against the run's stored grants, its tool effect already committed)
+     * with the pinned base, its archive digest and every verified recorded write; the expected
+     * state is the run's committed state. Otherwise (only older workers online, or records too
+     * large for one job) `legacy`: rebuild with a separate preparation, as before. A corrupt
+     * record fails here (WorkspaceRecordInvalid), before anything is dispatched.
+     */
+    async poolRecoveryPlan(input: {
+      token: string;
+      seq: number;
+      /** The delegate runTool returned for the call (recorded in the workflow history). */
+      delegate: { name: string; workspaceState?: string } & Record<string, unknown>;
+    }): Promise<{ recovery: Record<string, unknown> } | { legacy: true }> {
+      const env = envelope(input.token, envelopeKey);
+      return withRunTx(db, env, async (trx) => {
+        const run = await runRow(trx, env);
+        if (run.cancel_requested_at) throw cancelRequested();
+        await poolOf(trx, deps, run);
+        const d = input.delegate;
+        const decision = authorizeToolCall(d.name, run.effective_tools, TOOL_SPECS);
+        const effect = await trx
+          .selectFrom('run_effect_authorizations')
+          .select('id')
+          .where('run_id', '=', env.runId)
+          .where('kind', '=', 'tool')
+          .where('seq', '=', input.seq)
+          .executeTakeFirst();
+        if (!decision.allowed || !effect || !WORKSPACE_TOOLS.includes(d.name))
+          throw ApplicationFailure.nonRetryable(
+            `the ${d.name} call at #${input.seq} is not an authorized workspace operation of this run`,
+            'EnvelopeRejected',
+          );
+        const prepared = await trx
+          .selectFrom('run_events')
+          .select('payload')
+          .where('run_id', '=', env.runId)
+          .where('type', '=', 'WORKSPACE_PREPARED')
+          .executeTakeFirst();
+        const state = await committedState(trx, env);
+        if (!prepared || !state || state !== d.workspaceState)
+          throw poolFailure("the operation's workspace state is not the run's committed state");
+        if (!run.worker_pool_id) return { legacy: true as const };
+        const online = await trx
+          .selectFrom('worker_pool_versions')
+          .select('version')
+          .where('pool_id', '=', run.worker_pool_id)
+          .where(
+            'last_seen_at',
+            '>',
+            sql<Date>`now() - make_interval(secs => ${POOL_OFFLINE_AFTER_SECONDS})`,
+          )
+          .execute();
+        if (!online.some((v) => !poolWorkerLacks(v.version).includes('workspace_recovery')))
+          return { legacy: true as const };
+        const p = prepared.payload as { baseSha: string; tarballSha256: string };
+        const recovery = {
+          ...d,
+          recovery: {
+            baseSha: p.baseSha,
+            tarballSha256: p.tarballSha256,
+            writes: await recordedWrites(trx, env),
+            operation: { seq: input.seq },
+          },
+        };
+        if (Buffer.byteLength(JSON.stringify(recovery)) > POOL_JOB_MAX_BYTES)
+          return { legacy: true as const };
+        return { recovery };
+      });
+    },
+
+    /**
      * Pool runs: records a workspace tool result from the pool (TOOL_SUCCEEDED/TOOL_FAILED), after
      * re-validating it. Written content is stored from the model's own call arguments; test logs
      * are stored as artifacts like on the platform.
@@ -1715,7 +1878,38 @@ export function createActivities(deps: Deps) {
             nextCursor: r.next,
           };
           extra = { count: r.files.length, total: r.total, complete: r.next === null };
+        } else if (name === 'workspace_read' && r.status === 'read_window') {
+          // ADR-0136: a page is accepted only as asked: path, position, size bounds, continuation.
+          const state = await committedState(trx, env);
+          let req;
+          let rel: string;
+          try {
+            req = readRequest(input.arguments);
+            rel = readPath(input.arguments.path);
+          } catch {
+            return invalid('a page for an invalid request');
+          }
+          if (!isBoundedRead(input.arguments)) return invalid('a page for a whole-file read');
+          const problem = state
+            ? windowProblem(r, rel, { runId: env.runId, state }, req)
+            : 'the working copy is not prepared';
+          if (problem) return invalid(problem);
+          const page = {
+            path: r.path,
+            content: r.content,
+            start: r.start,
+            end: r.end,
+            size: r.size,
+            complete: r.complete,
+            nextCursor: r.next,
+          };
+          data = page;
+          extra = windowEvent(page);
         } else if (name === 'workspace_read' && r.status === 'read') {
+          if (isBoundedRead(input.arguments))
+            return invalid(
+              'a whole file for a page request; the private worker is older than this platform',
+            );
           if (r.path !== input.arguments.path) return invalid('a different file was read');
           data = { path: r.path, content: r.content };
           extra = { path: r.path, bytes: Buffer.byteLength(r.content) };
@@ -1848,22 +2042,18 @@ export function createActivities(deps: Deps) {
           continuation?: PreparedContinuation;
           branch?: unknown;
         };
+        // ADR-0136: built by the same function the write-time size check measures.
         return {
-          publish: {
+          publish: poolPublication({
+            runId: env.runId,
             repo: poolRepo(env, target),
-            baseSha: p.baseSha,
-            defaultBranch: p.defaultBranch,
-            branch: publicationBranch(env.runId, p),
-            paths: files.map((f) => f.path),
+            prepared: p,
             files,
-            taskTitle: input.taskTitle.slice(0, 300),
+            taskTitle: input.taskTitle,
             testProfile: await runTestProfile(trx, env),
-            continuation: p.continuation
-              ? { number: p.continuation.number, headSha: p.continuation.headSha }
-              : null,
             // ADR-0122: one repair per run, never after one was offered.
-            ...(input.repair === true && !first ? { repair: true } : {}),
-          },
+            repair: input.repair === true && !first,
+          }),
         };
       });
     },

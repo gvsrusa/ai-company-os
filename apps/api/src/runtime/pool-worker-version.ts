@@ -114,7 +114,7 @@ export function poolVersionReason(
     return {
       code: 'pool_worker_versions_mixed',
       blocking: false,
-      message: `Workers of ${pool.name} on ${list(old)} connected in the last ${POOL_OFFLINE_AFTER_SECONDS} seconds beside a compatible one. Model steps wait for a worker at ${PRIVATE_WORKER_REQUIRED} or later; the older workers take only other work. Upgrade them so every worker can take any job.`,
+      message: `Workers of ${pool.name} on ${list(old)} connected in the last ${POOL_OFFLINE_AFTER_SECONDS} seconds beside a compatible one. Work that needs a newer release (model steps with an output allowance, workspace operations on the run's records, publication) waits for a worker at ${PRIVATE_WORKER_REQUIRED} or later; the older workers take only work they support. Upgrade them so every worker can take any job.`,
     };
   }
   if (pool.versionStatus === 'outdated') {

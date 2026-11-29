@@ -55,10 +55,15 @@ const RELEASE =
   /^aicos-private-worker\/(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 
 export function poolWorkerVersionStatus(version: string | null): PoolWorkerVersionStatus {
+  return releaseStatus(version, PRIVATE_WORKER_REQUIRED_VERSION);
+}
+
+/** A reported version against one release (`MAJOR.MINOR.PATCH`), as poolWorkerVersionStatus. */
+function releaseStatus(version: string | null, required: string): PoolWorkerVersionStatus {
   if (version === null) return 'unknown';
   const m = RELEASE.exec(version);
   if (!m) return 'unknown';
-  const need = PRIVATE_WORKER_REQUIRED_VERSION.split('.').map(Number);
+  const need = required.split('.').map(Number);
   for (let i = 0; i < 3; i++) {
     const a = Number(m[i + 1]);
     const b = need[i] ?? 0;
@@ -67,6 +72,98 @@ export function poolWorkerVersionStatus(version: string | null): PoolWorkerVersi
   }
   // Exactly the required release; a pre-release of it may predate what it needs.
   return m[4] ? 'unknown' : 'compatible';
+}
+
+const newerRelease = (a: string, b: string) =>
+  releaseStatus(`${PRIVATE_WORKER_NAME}/${a}`, b) === 'outdated' ? b : a;
+
+/**
+ * ADR-0132: pool job input features that only newer private worker releases understand (every
+ * older release refuses the field: its input is strict). The database derives a job's features
+ * from its kind and input (`pool_jobs.needs`, migration 0119); the lease claim gives a job only
+ * to a worker that lacks none of them.
+ */
+export const POOL_JOB_FEATURES = [
+  /** model_step with `maxOutputTokens` (ADR-0119). */
+  'output_allowance',
+  /** workspace_tool / run_tests with `workspaceState` (ADR-0127). */
+  'workspace_state',
+  /** publish with `files` (ADR-0127). */
+  'publish_files',
+  /** workspace_tool / run_tests with `recovery`: rebuild and run in one job (ADR-0132). */
+  'workspace_recovery',
+  /** workspace_tool with `readWindow`: one bounded page of a file (ADR-0136). */
+  'read_window',
+] as const;
+export type PoolJobFeature = (typeof POOL_JOB_FEATURES)[number];
+/** The first private worker release that understands each feature. */
+export const POOL_JOB_FEATURE_RELEASES: Record<PoolJobFeature, string> = {
+  output_allowance: '0.3.0',
+  workspace_state: '0.4.0',
+  publish_files: '0.4.0',
+  workspace_recovery: '0.5.0',
+  read_window: '0.5.0',
+};
+/** Why a worker without the feature leaves the job for another one (completes "it …"). */
+export const POOL_JOB_FEATURE_TEXT: Record<PoolJobFeature, string> = {
+  output_allowance: "cannot enforce the run's output allowance",
+  workspace_state: "cannot verify its working copy against the run's records",
+  publish_files: 'cannot publish from a clean copy of the recorded changes',
+  workspace_recovery: 'cannot rebuild a lost working copy and run the operation in the same job',
+  read_window: 'cannot read one bounded page of a file',
+};
+
+/**
+ * ADR-0132: the features a polling worker's version lacks. A recognized release older than a
+ * feature's release lacks it; an unrecognized version lacks nothing (ADR-0129: the platform
+ * cannot judge it, so the worker's own strict input check decides).
+ */
+export function poolWorkerLacks(version: string | null): PoolJobFeature[] {
+  return POOL_JOB_FEATURES.filter(
+    (f) => releaseStatus(version, POOL_JOB_FEATURE_RELEASES[f]) === 'outdated',
+  );
+}
+
+/**
+ * The release a worker needs to take a job with these features: the platform's required
+ * release, or a feature's newer one (`aicos-private-worker/0.5.0`). Unknown names are ignored.
+ */
+export function poolJobRelease(needs: readonly string[]): string {
+  let v = PRIVATE_WORKER_REQUIRED_VERSION;
+  for (const f of needs)
+    if ((POOL_JOB_FEATURES as readonly string[]).includes(f))
+      v = newerRelease(v, POOL_JOB_FEATURE_RELEASES[f as PoolJobFeature]);
+  return `${PRIVATE_WORKER_NAME}/${v}`;
+}
+
+/** ADR-0132: what a pool job does (`pool_jobs.operation`): a workspace tool's name, or the kind. */
+export const POOL_JOB_OPERATIONS = [
+  'model_step',
+  'prepare_workspace',
+  'workspace_list',
+  'workspace_read',
+  'workspace_write',
+  'workspace_tool',
+  'run_tests',
+  'publish',
+  'baseline_tests',
+] as const;
+export type PoolJobOperation = (typeof POOL_JOB_OPERATIONS)[number];
+export const POOL_JOB_OPERATION_TEXT: Record<PoolJobOperation, string> = {
+  model_step: 'model step',
+  prepare_workspace: 'workspace preparation',
+  workspace_list: 'workspace listing',
+  workspace_read: 'workspace read',
+  workspace_write: 'workspace write',
+  workspace_tool: 'workspace operation',
+  run_tests: 'test run',
+  publish: 'publication',
+  baseline_tests: 'baseline test check',
+};
+export function poolJobOperation(v: string): PoolJobOperation {
+  return (POOL_JOB_OPERATIONS as readonly string[]).includes(v)
+    ? (v as PoolJobOperation)
+    : 'workspace_tool';
 }
 
 /**

@@ -25,6 +25,7 @@ import {
 import { publicationBranch, publishVerified, runBranch, workspaceRevision } from './publication.js';
 import { baselineFailure, baselinePayload, runBaselinePin } from './baseline-pin.js';
 import { countFiles, readText, workspaceDir, writeText, WorkspacePathError } from './workspace.js';
+import { isBoundedRead, readRequest, readWindow, windowEvent } from './read-window.js';
 import {
   beginWrite,
   cacheTarball,
@@ -484,6 +485,16 @@ export async function workspaceTool(
         };
       }
       case 'workspace_read': {
+        if (isBoundedRead(args)) {
+          // ADR-0136: one bounded page, continued with a cursor bound to this run and state.
+          const page = await readWindow(
+            dir,
+            args.path,
+            { runId: env.runId, state },
+            readRequest(args),
+          );
+          return { data: page, event: windowEvent(page) };
+        }
         const content = await readText(dir, args.path);
         return {
           data: { path: args.path, content },

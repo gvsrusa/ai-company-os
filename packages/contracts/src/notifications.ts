@@ -39,6 +39,12 @@ export const PushKind = z.enum([
    * when a question's holder can no longer answer it; the click opens its recovery panel.
    */
   'capability_question',
+  /**
+   * ADR-0134: a live run whose outcome stayed unknown for a second consecutive check (one
+   * uninterrupted unknown period), for owners; its own opt-in, off unless a person turns it on.
+   * The text names the company only; the click opens the run's outcome panel.
+   */
+  'run_outcome_unknown',
 ]);
 
 const B64URL = /^[A-Za-z0-9_-]+={0,2}$/;
@@ -85,7 +91,7 @@ export const PushSubscriptionCreate = z
     kinds: z
       .array(PushKind)
       .min(1)
-      .max(11)
+      .max(12)
       .refine((k) => new Set(k).size === k.length, 'kinds must not repeat'),
   })
   .strict()

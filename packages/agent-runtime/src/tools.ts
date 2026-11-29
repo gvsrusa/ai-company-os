@@ -86,11 +86,22 @@ export const TOOL_SPECS: Record<string, CatalogTool> = {
   workspace_read: {
     name: 'workspace_read',
     risk: 'read',
-    description: 'Read a text file from the working copy.',
+    description:
+      'Read a text file from the working copy. With only `path`, the whole file is returned (files up to 200000 bytes). To read a larger file, or only part of one, set `maxBytes` (64-65536) for one page from the start of the file: the result gives the page `content`, its byte range (`start`, `end`), the file `size`, whether it is `complete` (reaches the end of the file) and a `nextCursor`; call again with the same path and `cursor` set to `nextCursor` for the next page. Pages never split a character, and each page is one tool call. A file written in between invalidates the cursor (start again without one).',
     parameters: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Relative file path, e.g. src/orders.js' },
+        maxBytes: {
+          type: 'integer',
+          description:
+            'Read one page of at most this many bytes (64-65536, default 32768 when only cursor is given); omit both maxBytes and cursor to read the whole file',
+        },
+        cursor: {
+          type: 'string',
+          description:
+            'The nextCursor of the previous page of the same file; omit for the first page',
+        },
       },
       required: ['path'],
     },

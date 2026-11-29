@@ -3,7 +3,7 @@ import { createDocument, type ZodOpenApiOperationObject } from 'zod-openapi';
 
 export type OpenApiDocument = ReturnType<typeof createDocument>;
 import { ListQuery, Problem, Uuid } from './common.js';
-import { ChangesPage, ChangesQuery } from './changes.js';
+import { ChangeReviewCreate, ChangeReviewResult, ChangesPage, ChangesQuery } from './changes.js';
 import {
   RunAbandonmentReview,
   RunAbandonment,
@@ -621,6 +621,7 @@ export const API_ROUTES = [
   ['get', '/v1/companies/:companyId/blocker-impact'],
   ['get', '/v1/projects/:projectId/timeline'],
   ['get', '/v1/companies/:companyId/changes'],
+  ['post', '/v1/companies/:companyId/changes/reviews'],
   ['post', '/v1/projects/:projectId/requirements'],
   ['get', '/v1/projects/:projectId/requirements'],
   ['patch', '/v1/requirements/:requirementId'],
@@ -1046,6 +1047,9 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/companies/{companyId}/changes': {
         get: tenantGet({ companyId: Uuid }, ChangesPage, ChangesQuery),
+      },
+      '/v1/companies/{companyId}/changes/reviews': {
+        post: tenantPost({ companyId: Uuid }, ChangeReviewCreate, ChangeReviewResult),
       },
       '/v1/projects/{projectId}/requirements': {
         post: tenantCreate({ projectId: Uuid }, RequirementCreate, Requirement),

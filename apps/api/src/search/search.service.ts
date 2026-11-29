@@ -98,6 +98,8 @@ const KIND_ACTION: Record<SearchKind, Action> = {
   requirement: 'project.read',
   // The pull request read and its task page (ADR-0115).
   pull_request: 'project.read',
+  // The capability request detail route's own read (ADR-0134).
+  capability_request: 'catalog.read',
 };
 
 /** Kinds found only by an exact identifier, never by title text (ADR-0095). */
@@ -107,7 +109,7 @@ const IDENTIFIER_ONLY: ReadonlySet<SearchKind> = new Set(['run', 'build']);
 export const APPROVAL_BATCH = 500;
 
 /** Kinds read by their own query rather than the shared `base` SELECT. */
-type Own = 'approval' | 'knowledge' | 'requirement' | 'pull_request';
+type Own = 'approval' | 'knowledge' | 'requirement' | 'pull_request' | 'capability_request';
 
 /** The alias each kind's SELECT gives its own table (constant SQL, never user input). */
 const ALIAS: Record<Exclude<SearchKind, Own>, string> = {
@@ -270,6 +272,7 @@ function result(
   requirement: SearchResult['requirement'] = null,
   pullRequest: SearchResult['pullRequest'] = null,
   taskMatch: SearchResult['taskMatch'] = null,
+  capabilityRequest: SearchResult['capabilityRequest'] = null,
 ): SearchResult {
   return {
     kind,
@@ -291,6 +294,7 @@ function result(
     requirement,
     pullRequest,
     taskMatch,
+    capabilityRequest,
     updatedAt: r.ts.toISOString(),
   };
 }
@@ -323,12 +327,13 @@ export class SearchService {
     if (input.projectId !== undefined && input.kind && !PROJECT_SCOPED.has(input.kind))
       throw new DomainError(
         'validation_failed',
-        'The project filter needs kind=task, requirement, pull_request or knowledge, or no kind.',
+        'The project filter needs kind=task, requirement, pull_request, knowledge or capability_request, or no kind.',
         {
           errors: [
             {
               path: 'projectId',
-              message: 'requires kind=task, requirement, pull_request or knowledge',
+              message:
+                'requires kind=task, requirement, pull_request, knowledge or capability_request',
             },
           ],
         },
@@ -382,26 +387,36 @@ export class SearchService {
                 )
               : kind === 'requirement'
                 ? await this.requirements(trx, scope.tenantId, q, ident, take, offset, filter)
-                : kind === 'pull_request'
-                  ? await this.pullRequests(
+                : kind === 'capability_request'
+                  ? await this.capabilityRequests(
                       trx,
-                      scope.tenantId,
-                      ident,
-                      pr,
-                      take,
-                      offset,
-                      input.projectId,
-                    )
-                  : await this.records(
-                      trx,
-                      kind,
                       scope.tenantId,
                       q,
                       ident,
                       take,
                       offset,
                       input.projectId,
-                    )),
+                    )
+                  : kind === 'pull_request'
+                    ? await this.pullRequests(
+                        trx,
+                        scope.tenantId,
+                        ident,
+                        pr,
+                        take,
+                        offset,
+                        input.projectId,
+                      )
+                    : await this.records(
+                        trx,
+                        kind,
+                        scope.tenantId,
+                        q,
+                        ident,
+                        take,
+                        offset,
+                        input.projectId,
+                      )),
         );
       return all;
     });
@@ -730,6 +745,88 @@ export class SearchService {
         taskTitle: r.task_title,
       }),
     );
+  }
+
+  /**
+   * Cross-team capability requests (ADR-0134), opened on their own detail page. An exact id
+   * matches that request only; text matches its title (exact → prefix → contains) or, ranked
+   * after every title match, its requested outcome (LIKE metacharacters literal). One row per
+   * request: a title match wins over an outcome match in the same request. Every state is found,
+   * closed and consolidated requests included; a consolidated one keeps its own id and names
+   * its primary. With a project, only requests whose recorded requester or provider project is
+   * that project, in the WHERE, before ranking, LIMIT and OFFSET. Tenant filter and RLS apply.
+   */
+  private async capabilityRequests(
+    trx: Trx,
+    tenantId: string,
+    q: string,
+    ident: Identifier | null,
+    take: number,
+    offset: number,
+    projectId?: string,
+  ): Promise<SearchResult[]> {
+    if (ident && ident.type !== 'id') return [];
+    const lit = likeEscape(q);
+    const any = `%${lit}%`;
+    const match = ident
+      ? sql`cr.id = ${ident.value}::uuid`
+      : sql`(cr.title ILIKE ${any} ESCAPE '\\' OR cr.requested_outcome ILIKE ${any} ESCAPE '\\')`;
+    const tier = ident
+      ? sql`0`
+      : sql`CASE WHEN lower(cr.title) = lower(${q}) THEN 0
+                 WHEN cr.title ILIKE ${`${lit}%`} ESCAPE '\\' THEN 1
+                 WHEN cr.title ILIKE ${any} ESCAPE '\\' THEN 2 ELSE 3 END`;
+    const inProject =
+      projectId === undefined
+        ? sql``
+        : sql`AND (cr.requester_project_id = ${projectId}::uuid
+                   OR cr.provider_project_id = ${projectId}::uuid)`;
+    const { rows } = await sql<
+      Row & {
+        tier: number;
+        state: NonNullable<SearchResult['capabilityRequest']>['state'];
+        requested_outcome: string;
+        provider_project_id: string;
+        provider_project_name: string;
+        consolidated_into_id: string | null;
+      }
+    >`
+      SELECT cr.id, cr.title, c.id AS company_id, c.name AS company_name,
+          rp.id AS project_id, rp.name AS project_name,
+          NULL::uuid AS application_id, NULL::text AS application_name,
+          NULL::uuid AS repository_id, NULL::text AS repository_name, cr.updated_at AS ts,
+          cr.state, cr.requested_outcome, pp.id AS provider_project_id,
+          pp.name AS provider_project_name, cr.consolidated_into_id, ${tier} AS tier
+        FROM capability_requests cr
+        JOIN companies c ON c.tenant_id = cr.tenant_id AND c.id = cr.company_id
+        JOIN projects rp ON rp.tenant_id = cr.tenant_id AND rp.id = cr.requester_project_id
+        JOIN projects pp ON pp.tenant_id = cr.tenant_id AND pp.id = cr.provider_project_id
+        WHERE cr.tenant_id = ${tenantId} ${inProject} AND ${match}
+        ORDER BY tier, cr.updated_at DESC, cr.id DESC
+        LIMIT ${take} OFFSET ${offset}`.execute(trx);
+    return rows.map((r) => {
+      const outcome = !ident && r.tier === 3;
+      return result(
+        'capability_request',
+        r,
+        ident ? 'exact' : outcome ? 'outcome' : (MATCH_TIERS[r.tier] ?? 'contains'),
+        ident ? 'id' : null,
+        null,
+        null,
+        null,
+        null,
+        {
+          state: r.state,
+          requesterProjectId: r.project_id ?? '',
+          requesterProjectName: r.project_name ?? '',
+          providerProjectId: r.provider_project_id,
+          providerProjectName: r.provider_project_name,
+          consolidatedIntoId: r.consolidated_into_id,
+          field: ident ? 'id' : outcome ? 'requested_outcome' : 'title',
+          excerpt: outcome ? excerpt(r.requested_outcome, q) : null,
+        },
+      );
+    });
   }
 
   /** A project the caller can see under tenant RLS, or 404 (ADR-0120). */

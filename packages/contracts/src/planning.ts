@@ -301,6 +301,14 @@ export const PlanLaunchItem = z
      * employee with workspace tools, or this item alone is refused.
      */
     testRepair: z.boolean().optional(),
+    /**
+     * ADR-0133: start this item now from a passing baseline check (ADR-0128), by its id only. The
+     * API reads the provider head before the launch transaction and re-checks the check under the
+     * item's task lock, as a direct start does. An item that would wait for other work, or whose
+     * check is stale, another tenant's, of another repository or execution environment, or would
+     * continue a reviewed pull request, is refused alone with nothing changed for it.
+     */
+    baselineCheckId: Uuid.optional(),
     /** The task version the person reviewed; a changed task is refused (412). */
     expectedVersion: Version,
   })
@@ -360,6 +368,8 @@ export const PlanLaunchTask = z
         intentState: z.enum(['active', 'consumed', 'cancelled', 'failed']).nullable(),
         /** ADR-0128: the one-repair choice recorded on the run or run intent it launched. */
         testRepair: z.boolean(),
+        /** ADR-0133: the tested commit the started run is pinned to, or null. */
+        baselineSha: z.string().nullable(),
         createdBy: Uuid,
         createdAt: Timestamp,
       })

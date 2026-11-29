@@ -2,7 +2,9 @@ import Link from 'next/link';
 import type { z } from 'zod';
 import { History } from 'lucide-react';
 import { AgentList, ChangesPage, Company, ProjectPage } from '@aicos/contracts';
+import { ActionForm } from '@/components/action-form';
 import { label, when } from '@/components/chrome';
+import { markChangesReviewedAction } from '@/app/changes-actions';
 import { Section, StatusBadge } from '@/components/bits';
 import { SectionTitle } from '@/components/catalog-bits';
 import { personLabel, type People } from '@/components/person';
@@ -262,6 +264,7 @@ export default async function Changes({
     since?: string;
     project?: string | string[];
     cursor?: string;
+    view?: string;
   }>;
 }) {
   const { tenantId, companyId } = await params;
@@ -272,8 +275,11 @@ export default async function Changes({
   // A session's `since` comes back in the URL so later pages read the same window.
   const since = sp.since && ISO.test(sp.since) && sp.cursor ? sp.since : startOf(preset.ms);
   const chosen = [...new Set([sp.project ?? []].flat().filter((x) => UUID.test(x)))].slice(0, 50);
+  // ADR-0135: only the entries this reader has not marked reviewed.
+  const unreviewed = sp.view === 'unreviewed';
+  const viewQ: Record<string, string> = unreviewed ? { view: 'unreviewed' } : {};
   const query = (extra: Record<string, string> = {}) => {
-    const q = new URLSearchParams({ since, limit: '50', ...extra });
+    const q = new URLSearchParams({ since, limit: '50', ...viewQ, ...extra });
     for (const id of chosen) q.append('project', id);
     return q;
   };
@@ -294,13 +300,14 @@ export default async function Changes({
   const here = `/t/${tenantId}/c/${companyId}/changes`;
   const base = `/t/${tenantId}`;
   const keep = (extra: Record<string, string>) => {
-    const q = new URLSearchParams({ window: preset.value, ...extra });
+    const q = new URLSearchParams({ window: preset.value, ...viewQ, ...extra });
     for (const id of chosen) q.append('project', id);
     return `${here}?${q}#changes-h`;
   };
   const agentNames = new Map(agents.items.map((a) => [a.id, a.name]));
   const names = new Map(projects.items.map((p) => [p.id, p.name]));
   const filtered = chosen.length > 0;
+  const toMark = page?.items.filter((i) => !i.reviewedAt).length ?? 0;
 
   return (
     <>
@@ -329,11 +336,21 @@ export default async function Changes({
               ))}
             </select>
           </div>
+          <div className="field min-w-44 flex-1 sm:max-w-56">
+            <label htmlFor="changes-view">Show</label>
+            <select id="changes-view" name="view" defaultValue={unreviewed ? 'unreviewed' : 'all'}>
+              <option value="all">All changes</option>
+              <option value="unreviewed">Not reviewed by me</option>
+            </select>
+          </div>
           <Button type="submit" variant="outline" size="lg">
             Show changes
           </Button>
           {filtered && (
-            <Link className="self-center" href={`${here}?window=${preset.value}#changes-h`}>
+            <Link
+              className="self-center"
+              href={`${here}?${new URLSearchParams({ window: preset.value, ...viewQ })}#changes-h`}
+            >
               All projects
             </Link>
           )}
@@ -368,13 +385,16 @@ export default async function Changes({
       ) : (
         <Section
           id="changes-h"
-          title="Changes"
+          title={unreviewed ? 'Not reviewed by me' : 'Changes'}
           {...(sp.cursor || page.nextCursor ? {} : { count: page.items.length })}
         >
           <p className="m-0 border-b px-4 py-2 text-[13px] text-muted-foreground tabular-nums">
-            From {when(page.window.since)} to {when(page.window.until)}
+            Covers the {preset.text.toLowerCase()}: from {when(page.window.since)} to{' '}
+            {when(page.window.until)}
             {filtered && ` · ${chosen.map((id) => names.get(id) ?? 'Selected project').join(', ')}`}
             {sp.cursor && ' · continued'}
+            {unreviewed &&
+              '. Entries you marked reviewed are hidden; anything older than this window is not shown, so choose a longer window to look further back.'}
           </p>
           {page.items.length === 0 ? (
             <Empty>
@@ -384,12 +404,26 @@ export default async function Changes({
                 </EmptyMedia>
                 <EmptyTitle>
                   {sp.cursor
-                    ? 'No more changes in this window.'
-                    : 'Nothing changed in this window.'}
+                    ? unreviewed
+                      ? 'No more unreviewed changes in this window.'
+                      : 'No more changes in this window.'
+                    : unreviewed
+                      ? 'You have reviewed every change in this window.'
+                      : 'Nothing changed in this window.'}
                 </EmptyTitle>
                 {!sp.cursor && (
                   <EmptyDescription>
-                    Choose a longer window{filtered ? ' or more projects' : ''}.
+                    {unreviewed ? (
+                      <>
+                        Choose a longer window to look further back, or{' '}
+                        <Link href={`${here}?${new URLSearchParams({ window: preset.value })}`}>
+                          show all changes
+                        </Link>
+                        .
+                      </>
+                    ) : (
+                      `Choose a longer window${filtered ? ' or more projects' : ''}.`
+                    )}
                   </EmptyDescription>
                 )}
               </EmptyHeader>
@@ -466,6 +500,7 @@ export default async function Changes({
                             )}
                             <span className="block text-[13px] text-muted-foreground tabular-nums sm:hidden">
                               {by} · <time dateTime={i.at}>{when(i.at)}</time>
+                              {i.reviewedAt && ' · Reviewed by you'}
                             </span>
                           </TableCell>
                           <TableCell className="text-muted-foreground whitespace-normal max-sm:hidden">
@@ -473,6 +508,7 @@ export default async function Changes({
                           </TableCell>
                           <TableCell className="pr-4 text-right align-top text-[13px] text-muted-foreground tabular-nums max-sm:hidden">
                             <time dateTime={i.at}>{when(i.at)}</time>
+                            {i.reviewedAt && <span className="block">Reviewed by you</span>}
                           </TableCell>
                         </TableRow>
                       );
@@ -481,6 +517,27 @@ export default async function Changes({
                 );
               })}
             </Table>
+          )}
+          {page.reviewToken && toMark > 0 && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t px-4 py-3">
+              <ActionForm
+                id="changes-review"
+                action={markChangesReviewedAction.bind(null, tenantId, companyId)}
+                submit="Mark this page reviewed"
+                pending="Marking…"
+                secondary
+                compact
+                fields={[
+                  { kind: 'hidden', name: 'token', value: page.reviewToken },
+                  { kind: 'hidden', name: 'since', value: since },
+                  { kind: 'hidden', name: 'projects', value: chosen.join(',') },
+                ]}
+              />
+              <span className="text-[13px] text-muted-foreground">
+                Marks the {toMark === 1 ? 'entry' : `${toMark} entries`} shown here for you only;
+                teammates keep their own.
+              </span>
+            </div>
           )}
           {(sp.cursor || page.nextCursor) && (
             <p className="m-0 flex flex-wrap gap-x-4 border-t px-4 py-2">

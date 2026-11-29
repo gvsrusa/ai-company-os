@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { access } from 'node:fs/promises';
+import path from 'node:path';
 import type { Logger } from 'pino';
 import type { z } from 'zod';
 import { ModelError } from '@aicos/agent-runtime';
@@ -22,6 +23,7 @@ import type { ModelRegistry } from './models.js';
 import { runTestRunner } from './sandbox.js';
 import { publishVerified, workspaceRevision } from './publication.js';
 import { poolBaselineTests } from './pool-baseline.js';
+import { readWindow } from './read-window.js';
 import {
   countFiles,
   LIST_PAGE_SIZE,
@@ -36,6 +38,7 @@ import {
   cacheTarball,
   cachedTarball,
   cleanCopy,
+  forgetWorkingCopy,
   listingPage,
   materialize,
   workingCopyCurrent,
@@ -83,6 +86,11 @@ export interface PoolDeps {
    * call is sent with the smaller of it and the platform's allowance; unset, the platform's.
    */
   maxOutputTokens?: number;
+  /**
+   * Where this worker keeps its working copies (default: the host's temporary directory). Two
+   * workers of one pool may have separate disks; ADR-0132 recovery never assumes a shared one.
+   */
+  workspaceRoot?: string;
 }
 
 /** ADR-0119: the allowance a pool call is sent with (the smaller one wins). */
@@ -130,6 +138,11 @@ function providerFailure(e: unknown): never {
 }
 
 export function createPoolActivities(deps: PoolDeps) {
+  // workspaceDir validates the run id; a configured root only moves the directory.
+  const dirOf = (runId: string) =>
+    deps.workspaceRoot
+      ? path.join(deps.workspaceRoot, path.basename(workspaceDir(runId)))
+      : workspaceDir(runId);
   const ownTenant = (tenantId: string) => {
     if (tenantId !== deps.tenantId)
       throw new PoolJobError(
@@ -263,7 +276,7 @@ export function createPoolActivities(deps: PoolDeps) {
       const tar = await gh
         .downloadTarball(input.repo.owner, input.repo.name, baseSha)
         .catch(providerFailure);
-      const dir = workspaceDir(input.repo.runId);
+      const dir = dirOf(input.repo.runId);
       try {
         // ADR-0127: rebuilt in a fresh directory, exposed only once complete.
         await materialize(dir, baseSha, tar, input.writes);
@@ -286,8 +299,54 @@ export function createPoolActivities(deps: PoolDeps) {
     async poolWorkspaceTool(raw: unknown): Promise<PoolWorkspaceToolResult> {
       const input = parsed(PoolWorkspaceToolInput, raw);
       ownTenant(input.repo.tenantId);
-      const dir = workspaceDir(input.repo.runId);
+      const dir = dirOf(input.repo.runId);
       const state = input.workspaceState;
+      // ADR-0132: a recovery job rebuilds the lost copy here, on the worker that runs the
+      // operation, from the pinned base and the verified records, and runs it only when the
+      // rebuilt copy holds exactly the committed state.
+      if (input.recovery) {
+        const rec = input.recovery;
+        if (!state)
+          throw new PoolJobError(
+            'PoolInputInvalid',
+            'invalid pool job input: recovery: needs the committed workspace state',
+          );
+        if (!(await workingCopyCurrent(dir, state))) {
+          const { gh } = repo(input.repo);
+          let tar = await cachedTarball(dir, rec.baseSha, rec.tarballSha256);
+          if (!tar) {
+            tar = await gh
+              .downloadTarball(input.repo.owner, input.repo.name, rec.baseSha)
+              .catch(providerFailure);
+            if (sha(tar) !== rec.tarballSha256)
+              throw new PoolJobError(
+                'RepositoryNotReady',
+                `the archive of ${rec.baseSha.slice(0, 12)} does not match the one the run was prepared from`,
+              );
+          }
+          let rebuilt: string;
+          try {
+            rebuilt = await materialize(dir, rec.baseSha, tar, rec.writes);
+            await cacheTarball(dir, rec.baseSha, tar);
+          } catch (e) {
+            if (e instanceof WorkspacePathError)
+              throw new PoolJobError('RepositoryNotReady', e.message);
+            throw e;
+          }
+          if (rebuilt !== state) {
+            // Never left looking current: the next job rebuilds again.
+            await forgetWorkingCopy(dir);
+            throw new PoolJobError(
+              'RepositoryNotReady',
+              "the rebuilt working copy does not hold the run's committed state",
+            );
+          }
+          deps.log.info(
+            { runId: input.repo.runId, seq: rec.operation.seq, writes: rec.writes.length },
+            'pool rebuilt the working copy for the pending operation',
+          );
+        }
+      }
       // ADR-0127: only a copy holding exactly the run's committed state is used; anything
       // uncertain is reported lost and rebuilt from the run's records.
       if (state ? !(await workingCopyCurrent(dir, state)) : !(await exists(dir)))
@@ -313,6 +372,27 @@ export function createPoolActivities(deps: PoolDeps) {
             };
           }
           case 'workspace_read':
+            if (input.readWindow) {
+              // ADR-0136: one bounded page, its continuation bound to the committed state.
+              if (!state)
+                return { status: 'error', message: 'a bounded read needs the committed state' };
+              const w = await readWindow(
+                dir,
+                args.path,
+                { runId: input.repo.runId, state },
+                input.readWindow,
+              );
+              return {
+                status: 'read_window',
+                path: w.path,
+                content: w.content,
+                start: w.start,
+                end: w.end,
+                size: w.size,
+                complete: w.complete,
+                next: w.nextCursor,
+              };
+            }
             return {
               status: 'read',
               path: String(args.path),
@@ -347,7 +427,7 @@ export function createPoolActivities(deps: PoolDeps) {
      */
     async poolPublish(raw: unknown): Promise<PoolPublished> {
       const input = parsed(PoolPublishInput, raw);
-      const dir = workspaceDir(input.repo.runId);
+      const dir = dirOf(input.repo.runId);
       ownTenant(input.repo.tenantId);
       const { gh, token } = repo(input.repo);
       let files: { path: string; content: string }[] = [];

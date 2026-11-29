@@ -6,6 +6,8 @@ import { WorkflowNotFoundError, type Client } from '@temporalio/client';
 import {
   endRunOnce,
   LIVE_RUN_STATES,
+  PERSISTENT_UNKNOWN_STREAK,
+  RUN_OUTCOME_UNKNOWN_PERSISTED,
   withServiceTx,
   withTenantTx,
   type DB as Schema,
@@ -89,6 +91,8 @@ export async function moveTaskIfCurrentRun(
   return Number(moved.numUpdatedRows) > 0;
 }
 
+/** What a written observation reads back as: its state and unknown period (ADR-0134). */
+const NOTED = ['state', 'unknown_episode', 'unknown_streak'] as const;
 /** Final check states: nothing the reconciler observes later changes them. */
 const FINAL_CHECK_STATES = ['recovered', 'abandoned'] as const;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -206,8 +210,8 @@ export class RunOutcomeReconciler {
       next_check_at: sql<Date>`now() + make_interval(secs => ${v.nextInSeconds})`,
       recovered_at: v.state === 'recovered' ? now : null,
     };
-    if (claim) {
-      await trx
+    if (claim)
+      return trx
         .updateTable('run_outcome_checks')
         .set({
           ...set,
@@ -217,14 +221,13 @@ export class RunOutcomeReconciler {
         .where('run_id', '=', run.id)
         .where('claim_token', '=', claim)
         .where('state', 'not in', [...FINAL_CHECK_STATES])
-        .execute();
-      return;
-    }
+        .returning(NOTED)
+        .executeTakeFirst();
     // Unleased callers (two at once for one run) take turns: a first insert races otherwise.
     await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`run-outcome:${run.id}`}, 0))`.execute(
       trx,
     );
-    await trx
+    return trx
       .insertInto('run_outcome_checks')
       .values({
         tenant_id: run.tenant_id,
@@ -245,7 +248,8 @@ export class RunOutcomeReconciler {
           })
           .where('run_outcome_checks.state', 'not in', [...FINAL_CHECK_STATES]),
       )
-      .execute();
+      .returning(NOTED)
+      .executeTakeFirst();
   }
 
   private static backoff(checks: number, status: string) {
@@ -305,14 +309,41 @@ export class RunOutcomeReconciler {
       return 'running' as const;
     }
     if (seen.kind === 'unknown') {
-      await withServiceTx(this.db, tenantId, (trx) =>
-        this.note(trx, run, claim, {
+      await withServiceTx(this.db, tenantId, async (trx, scope) => {
+        const noted = await this.note(trx, run, claim, {
           state: 'unknown',
           status: seen.status,
           detail: seen.detail,
           nextInSeconds: RunOutcomeReconciler.backoff(check?.checks ?? 0, seen.status),
-        }),
-      );
+        });
+        // ADR-0134: the second consecutive unknown observation of one unknown period makes it
+        // eligible for owners' push, committed with that observation. Once per period: later
+        // observations of the same period, and a lost lease, emit nothing.
+        if (
+          noted?.state === 'unknown' &&
+          noted.unknown_episode &&
+          noted.unknown_streak === PERSISTENT_UNKNOWN_STREAK
+        )
+          await recordChange(trx, {
+            tenantId,
+            actorId: scope.userId,
+            actorType: 'service',
+            correlationId: randomUUID(),
+            action: 'agent_run.outcome_unknown_persisted',
+            resourceType: 'agent_run',
+            resourceId: run.id,
+            metadata: { workflowStatus: seen.status, observations: noted.unknown_streak },
+            event: {
+              type: RUN_OUTCOME_UNKNOWN_PERSISTED,
+              version: 1,
+              payload: {
+                runId: run.id,
+                taskId: run.task_id,
+                episode: noted.unknown_episode,
+              },
+            },
+          });
+      });
       return 'unknown' as const;
     }
     return this.recover(tenantId, run, claim, seen);

@@ -3,6 +3,8 @@
 Company and application-lifecycle control plane for governed AI work
 ([PRD v0.3](docs/product/PRD.md), [SAD v0.2](docs/architecture/SAD.md)).
 
+Proposed multi-agent features have a [research-backed roadmap](tasks/plan.md) and an [implementation queue](tasks/todo.md).
+
 **Status: Milestone 1 (foundation), engineering-complete, awaiting design and security sign-off.**
 See the [M1 report](docs/milestones/M1-report.md). There are no AI agents, model calls or
 agent activity in this milestone, and the UI does not pretend otherwise.

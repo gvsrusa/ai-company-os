@@ -4,11 +4,12 @@ import {
   AgentList,
   ApplicationDetail,
   ApplicationPage,
+  BaselineCheckSelection,
   PlanDraftLaunchView,
   RunPreview,
 } from '@aicos/contracts';
 import type { z } from 'zod';
-import { StatusBadge } from '@/components/bits';
+import { Mono, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import { ActionForm, type FieldSpec } from '@/components/action-form';
 import {
@@ -25,6 +26,8 @@ import { launchPlanAction } from './plan-actions';
 
 type LaunchTask = z.infer<typeof PlanDraftLaunchView>['tasks'][number];
 type Preview = z.infer<typeof RunPreview>;
+type Selection = z.infer<typeof BaselineCheckSelection>;
+type Tested = NonNullable<Selection['latest']>;
 const LAUNCHABLE = ['proposed', 'ready'];
 
 /** What happened to the task's launch, or what a launch would do now. */
@@ -47,6 +50,12 @@ function Execution({
       <span className="inline-flex flex-wrap items-center gap-x-2">
         <StatusBadge status="running" text="Started" />
         {l.runId && <Link href={`/t/${tenantId}/run/${l.runId}`}>View run</Link>}
+        {/* ADR-0133: the tested commit the run was pinned to at launch. */}
+        {l.baselineSha && (
+          <span className="text-muted-foreground">
+            From tested <Mono>{l.baselineSha.slice(0, 12)}</Mono>
+          </span>
+        )}
         {repair}
       </span>
     );
@@ -127,6 +136,38 @@ export async function LaunchSection({
         if (r.ok) previews.set(x.taskId, r.data);
       }),
     );
+  // ADR-0133: a current passing baseline check of each item that can start now, for the first
+  // employee offered (the same selection the setup panel shows); the launch re-checks it.
+  const tested = new Map<string, { check: Tested; where: string }>();
+  if (first && write)
+    await Promise.all(
+      open
+        .filter((x) => x.repositoryId && x.waitsFor.length === 0)
+        .map(async (x) => {
+          const r = await api(
+            BaselineCheckSelection,
+            `/v1/tasks/${encodeURIComponent(x.taskId)}/baseline-check?agentId=${encodeURIComponent(first.id)}`,
+            t,
+          );
+          if (!r.ok) return;
+          const sel = r.data;
+          const c = sel.latest;
+          if (
+            c?.status === 'completed' &&
+            c.report?.passed === true &&
+            sel.current &&
+            !sel.unavailable &&
+            sel.canRequest
+          )
+            tested.set(x.taskId, {
+              check: c,
+              where:
+                sel.execution === 'pool'
+                  ? `the private worker pool${sel.workerPoolName ? ` ${sel.workerPoolName}` : ''}`
+                  : 'the platform worker',
+            });
+        }),
+    );
   const repositories =
     write && open.length
       ? (
@@ -194,6 +235,19 @@ export async function LaunchSection({
           },
         ]
       : []),
+    ...((): FieldSpec[] => {
+      const b = tested.get(x.taskId);
+      if (!b || !first) return [];
+      const c = b.check;
+      return [
+        {
+          kind: 'checkbox',
+          name: `baseline:${x.taskId}`,
+          label: `Start “${x.title}” from this tested revision`,
+          help: `${c.repositoryName}, ${c.defaultBranch} at ${c.commitSha.slice(0, 12)}; runner ${c.profile.runner} (${c.profile.version === 0 ? 'platform default profile' : `profile version ${c.profile.version}`}); on ${b.where}. Checked for ${first.name}: another employee, another repository, or a branch that moved since refuses this task alone, and nothing changes for it.`,
+        },
+      ];
+    })(),
     { kind: 'hidden', name: `version:${x.taskId}`, value: String(x.version) },
   ]);
   if (waiting)
@@ -231,7 +285,15 @@ export async function LaunchSection({
                   tenantId,
                   objectiveId,
                   draftId,
-                  open.map((x) => ({ id: x.taskId, title: x.title })),
+                  open.map((x) => {
+                    // ADR-0133: only the check id is sent; the API resolves the rest.
+                    const b = tested.get(x.taskId);
+                    return {
+                      id: x.taskId,
+                      title: x.title,
+                      ...(b ? { baselineCheckId: b.check.id } : {}),
+                    };
+                  }),
                 )}
                 idempotencyKey={randomUUID()}
                 fields={fields}

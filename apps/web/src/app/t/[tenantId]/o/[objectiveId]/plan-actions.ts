@@ -171,7 +171,7 @@ export async function launchPlanAction(
   tenantId: string,
   objectiveId: string,
   draftId: string,
-  tasks: { id: string; title: string }[],
+  tasks: { id: string; title: string; baselineCheckId?: string }[],
   _p: FormState,
   fd: FormData,
 ): Promise<FormState> {
@@ -192,6 +192,10 @@ export async function launchPlanAction(
         ...(expiresAt ? { expiresAt } : {}),
         // ADR-0128: one repair of a failing final test, now or when the task's dependencies clear.
         ...(text(fd, `testRepair:${t.id}`) === 'true' ? { testRepair: true } : {}),
+        // ADR-0133: start from the tested revision shown for this task (the API re-checks it).
+        ...(t.baselineCheckId && text(fd, `baseline:${t.id}`) === 'true'
+          ? { baselineCheckId: t.baselineCheckId }
+          : {}),
       };
     });
   if (items.length === 0)

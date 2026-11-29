@@ -462,7 +462,7 @@ describe('first deliverable from history (ADR-0094)', () => {
     expect(stepOf(s, 'first_deliverable_accepted').evidence).toMatch(/alone does not complete it/);
   });
 
-  it('a failed coding run points at the run, not at review', async () => {
+  it('a failed coding run points at the run and its next task action, not at review', async () => {
     const proj = await project('failed-first');
     const t = Task.parse(
       (await alice.post(`/v1/projects/${proj}/tasks`, { title: 'Breaks' }, h).expect(201)).body,
@@ -476,7 +476,17 @@ describe('first deliverable from history (ADR-0094)', () => {
     const s = await setup(proj);
     expect(stepOf(s, 'inspect_result')).toMatchObject({
       state: 'todo',
-      nextAction: { kind: 'inspect_run', label: 'Open the run', target: { type: 'run', id: r } },
+      // ADR-0133: the next permitted task action beside the failure; the run stays one link away.
+      nextAction: {
+        kind: 'retry_task',
+        label: 'Move task to Ready',
+        target: { type: 'task', id: t.id },
+      },
+      recovery: { kind: 'move_to_ready', taskId: t.id, failedRunId: r },
+    });
+    expect(stepOf(s, 'inspect_result').links[0]).toEqual({
+      label: 'Inspect failed run',
+      subject: { type: 'run', id: r },
     });
     expect(stepOf(s, 'inspect_result').evidence).toContain('model timed out');
     expect(stepOf(s, 'review_decision').state).toBe('waiting');

@@ -9,6 +9,7 @@ import {
   type SearchResult,
 } from '@aicos/contracts';
 import { approvalHref, approvalKind } from '@/components/approvals';
+import { label as cap } from '@/components/chrome';
 import { MORE_SECTIONS, SECTIONS } from '@/components/sections';
 import { api } from '@/server/api';
 
@@ -94,6 +95,8 @@ const RECORD_PATH: Record<SearchKind, string> = {
   requirement: 'r',
   // A pull request opens on its task, at that pull request (ADR-0115); see recordHref.
   pull_request: 'task',
+  // A capability request opens on its own detail page (ADR-0134).
+  capability_request: 'cr',
 };
 
 /** Where one result opens: its own page, or for a build, that exact build on its application. */
@@ -231,7 +234,28 @@ function taskMatchText(m: NonNullable<SearchResult['taskMatch']>): string {
   return `${field}: ${m.excerpt}`;
 }
 
+/**
+ * ADR-0134: a capability request's state and both projects (requester → provider), and that it
+ * was consolidated into another request (its page links the primary).
+ */
+function capabilityContext(
+  r: SearchResult,
+  c: NonNullable<SearchResult['capabilityRequest']>,
+): string {
+  return [
+    r.context.companyName,
+    `${c.requesterProjectName} → ${c.providerProjectName}`,
+    // The request page's own wording for its state.
+    cap(c.state.replace(/_/g, ' ')),
+    c.consolidatedIntoId ? 'Consolidated into another request' : null,
+    r.identifier === 'id' ? MATCHED.id : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 function contextOf(r: SearchResult): string {
+  if (r.capabilityRequest) return capabilityContext(r, r.capabilityRequest);
   if (r.knowledge) return knowledgeContext(r, r.knowledge);
   if (r.requirement) return requirementContext(r, r.requirement);
   if (r.pullRequest) return pullRequestContext(r, r.pullRequest);
@@ -256,7 +280,8 @@ function contextOf(r: SearchResult): string {
  * Work records matching `q` (or with exactly that id) that this person may open, from the tenant
  * search endpoint (ADR-0052). The palette calls this as the person types. With `projectId`, only
  * that project's tasks, requirements, pull requests (ADR-0120) and knowledge scoped to it, such
- * as accepted-work summaries (ADR-0124).
+ * as accepted-work summaries (ADR-0124), and capability requests it asked for or provides
+ * (ADR-0134).
  */
 export async function searchRecords(
   tenantId: string,
@@ -282,6 +307,9 @@ export async function searchRecords(
       hint: contextOf(i),
       href: recordHref(tenantId, i),
       ...(i.taskMatch ? { excerpt: taskMatchText(i.taskMatch) } : {}),
+      ...(i.capabilityRequest?.excerpt
+        ? { excerpt: `Requested outcome: ${i.capabilityRequest.excerpt}` }
+        : {}),
     })),
   };
 }

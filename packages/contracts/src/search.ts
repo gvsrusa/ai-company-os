@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { Timestamp, Uuid } from './common.js';
 import { KnowledgeFreshness, KnowledgeKind, KnowledgeProvenance } from './knowledge.js';
 import { ChecksStatus } from './engineering.js';
+import { CapabilityState } from './reuse.js';
 
 /**
  * Work-record kinds the tenant search covers (ADR-0052). `run` and `build` are found only by an
@@ -11,7 +12,9 @@ import { ChecksStatus } from './engineering.js';
  * by its exact key (`REQ-n`, in every project of the tenant), its id, or its statement text; only
  * an exact key or id finds a superseded one (ADR-0105). `pull_request` finds a tracked pull
  * request only by a reference to it: its GitHub URL, `owner/repo#n`, a bare `#n` (every visible
- * match) or its record id, from stored records only (ADR-0115).
+ * match) or its record id, from stored records only (ADR-0115). `capability_request` finds a
+ * cross-team capability request by its id, its title or its requested outcome text, in every
+ * state, consolidated ones included (ADR-0134).
  */
 export const SEARCH_KINDS = [
   'company',
@@ -27,6 +30,7 @@ export const SEARCH_KINDS = [
   'knowledge',
   'requirement',
   'pull_request',
+  'capability_request',
 ] as const;
 export const SearchKind = z.enum(SEARCH_KINDS).meta({ id: 'SearchKind' });
 export type SearchKind = z.infer<typeof SearchKind>;
@@ -41,6 +45,8 @@ export const PROJECT_SCOPED_KINDS = [
   'requirement',
   'pull_request',
   'knowledge',
+  // ADR-0134: a request whose requester or provider project is that project.
+  'capability_request',
 ] as const satisfies readonly SearchKind[];
 
 /** Largest page the search returns; with no `kind`, each kind is capped lower (ADR-0052). */
@@ -61,7 +67,8 @@ export const SearchQuery = z
     limit: z.coerce.number().int().min(1).max(SEARCH_LIMIT_MAX).default(20),
     /**
      * ADR-0108, ADR-0120, ADR-0124: keep to one project. Applies to `kind=task`, `requirement`,
-     * `pull_request` or `knowledge` (knowledge scoped directly to the project); with no `kind`,
+     * `pull_request` or `knowledge` (knowledge scoped directly to the project), and (ADR-0134)
+     * `capability_request` (its requester or provider project); with no `kind`,
      * only those kinds are searched (PROJECT_SCOPED_KINDS).
      * Resolved under the caller's tenant (404 when not visible) and applied before ranking,
      * per-kind caps and paging; bound to the cursor.
@@ -174,6 +181,28 @@ export const SearchTaskMatch = z
   .meta({ id: 'SearchTaskMatch' });
 export type SearchTaskMatch = z.infer<typeof SearchTaskMatch>;
 
+/**
+ * ADR-0134: what a capability request result is: its state and the two projects it joins (the
+ * requester's, whose context the result carries, and the provider's), and the request it is
+ * consolidated into, if any (the request keeps its own identity and page). `field` says where it
+ * matched; for the requested outcome, `excerpt` is a short window of it as plain text (untrusted
+ * text, shown as text and never as markup), otherwise null.
+ */
+export const SearchCapabilityRequest = z
+  .object({
+    state: CapabilityState,
+    requesterProjectId: Uuid,
+    requesterProjectName: z.string(),
+    providerProjectId: Uuid,
+    providerProjectName: z.string(),
+    consolidatedIntoId: Uuid.nullable(),
+    field: z.enum(['id', 'title', 'requested_outcome']),
+    excerpt: z.string().nullable(),
+  })
+  .strict()
+  .meta({ id: 'SearchCapabilityRequest' });
+export type SearchCapabilityRequest = z.infer<typeof SearchCapabilityRequest>;
+
 export const SearchResult = z
   .object({
     kind: SearchKind,
@@ -183,9 +212,10 @@ export const SearchResult = z
     /**
      * `exact` = the whole title or an identifier, `prefix` = title starts with q, `contains` =
      * anywhere in the title. ADR-0130, tasks only: `criterion` = one of its acceptance criteria,
-     * `description` = its description; these rank after every title match.
+     * `description` = its description; these rank after every title match. ADR-0134, capability
+     * requests only: `outcome` = its requested outcome text, after every title match.
      */
-    match: z.enum(['exact', 'prefix', 'contains', 'criterion', 'description']),
+    match: z.enum(['exact', 'prefix', 'contains', 'criterion', 'description', 'outcome']),
     /** Set when q was this record's id, commit SHA or artifact digest; these rank first. */
     identifier: SearchIdentifier.nullable(),
     context: SearchContext,
@@ -197,6 +227,8 @@ export const SearchResult = z
     pullRequest: SearchPullRequest.nullable(),
     /** ADR-0130: set for a task found by a criterion or its description; null otherwise. */
     taskMatch: SearchTaskMatch.nullable(),
+    /** ADR-0134: set for a `capability_request` result only; null otherwise. */
+    capabilityRequest: SearchCapabilityRequest.nullable(),
     updatedAt: Timestamp,
   })
   .strict()

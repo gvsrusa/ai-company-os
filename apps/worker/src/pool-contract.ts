@@ -17,6 +17,11 @@ import {
   type TestRunner,
 } from '@aicos/domain';
 import { PUBLICATION_CONFLICT_KINDS } from './publication.js';
+import {
+  READ_CURSOR_PATTERN,
+  READ_WINDOW_MAX_BYTES,
+  READ_WINDOW_MIN_BYTES,
+} from './read-window.js';
 
 /**
  * Data contract between the platform worker and a private worker pool (RUN-012, ADR-0035).
@@ -254,8 +259,41 @@ export const PoolWorkspaceToolInput = z
       .string()
       .regex(/^sha256:[0-9a-f]{64}$/)
       .optional(),
+    /**
+     * ADR-0136: a bounded workspace_read (one page; the cursor of the previous page, or null for
+     * the first). Answered with `read_window`. Sent only with `workspaceState` and only for a
+     * bounded read; every pool worker released before it refuses the field (strict input), so
+     * an older worker never answers a page request with a whole file.
+     */
+    readWindow: z
+      .object({
+        cursor: z.string().regex(READ_CURSOR_PATTERN).nullable(),
+        maxBytes: z.number().int().min(READ_WINDOW_MIN_BYTES).max(READ_WINDOW_MAX_BYTES),
+      })
+      .strict()
+      .optional(),
+    /**
+     * ADR-0132: the working copy was reported lost; this job rebuilds it and runs the operation
+     * on the same worker. The pinned base (with its archive digest) and the run's verified
+     * recorded writes must reproduce exactly `workspaceState`, or nothing runs. `operation` is
+     * the tool call's sequence number in the run (one logical outcome is recorded for it). Every
+     * pool worker released before 0.5.0 refuses the field (strict input).
+     */
+    recovery: z
+      .object({
+        baseSha: Sha,
+        tarballSha256: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+        writes: z.array(z.object({ path: RelPath, content: z.string() }).strict()).max(1000),
+        operation: z.object({ seq: z.number().int().min(0).max(1_000_000_000) }).strict(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
+/** The workspace_tool input field a pool worker before 0.5.0 does not know (ADR-0136). */
+export const POOL_READ_WINDOW_FIELD = 'readWindow';
+/** The workspace_tool / run_tests field of a same-worker recovery (ADR-0132; 0.5.0). */
+export const POOL_WORKSPACE_RECOVERY_FIELD = 'recovery';
 /** The workspace_tool / run_tests input field an older pool worker does not know (ADR-0127). */
 export const POOL_WORKSPACE_STATE_FIELD = 'workspaceState';
 export type PoolWorkspaceToolInput = z.infer<typeof PoolWorkspaceToolInput>;
@@ -282,6 +320,19 @@ export const PoolWorkspaceToolResult = z.discriminatedUnion('status', [
     })
     .strict(),
   z.object({ status: z.literal('read'), path: RelPath, content: Text(200_000) }).strict(),
+  /** ADR-0136 (asked for with `readWindow`): one page of a file and its continuation. */
+  z
+    .object({
+      status: z.literal('read_window'),
+      path: RelPath,
+      content: Text(READ_WINDOW_MAX_BYTES),
+      start: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+      end: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+      size: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+      complete: z.boolean(),
+      next: z.string().regex(READ_CURSOR_PATTERN).nullable(),
+    })
+    .strict(),
   z.object({ status: z.literal('written'), path: RelPath }).strict(),
   z.object({ status: z.literal('tested'), sandbox: PoolSandboxResult }).strict(),
   /** run_tests with a runner this pool does not offer (PRIVATE_POOL_TEST_RUNNERS). */

@@ -16,8 +16,10 @@ type Kind =
   | 'plan_ready'
   | 'plan_failed'
   | 'rework_requested'
-  | 'capability_question';
-const KINDS: { value: Kind; label: string }[] = [
+  | 'capability_question'
+  | 'run_outcome_unknown';
+/** `optIn`: never chosen for you; a new subscription starts without it (ADR-0134). */
+const KINDS: { value: Kind; label: string; optIn?: true }[] = [
   { value: 'approval', label: 'Approvals' },
   { value: 'task_review', label: 'Reviews' },
   { value: 'failed_run', label: 'Failed runs and handoffs' },
@@ -34,6 +36,8 @@ const KINDS: { value: Kind; label: string }[] = [
   { value: 'rework_requested', label: 'Requested rework to start' },
   // ADR-0125: opens the request's answer form; the question itself stays on the page.
   { value: 'capability_question', label: 'Provider questions to answer or recover' },
+  // ADR-0134: owners only, off unless chosen; opens the run's outcome panel, nothing else.
+  { value: 'run_outcome_unknown', label: 'Run outcomes still unknown (owners)', optIn: true },
 ];
 
 export interface PushState {
@@ -92,9 +96,10 @@ export function PushOptIn({ tenantId, push }: { tenantId: string; push: PushStat
     local.state === 'ready' && local.endpoint
       ? (push?.subscriptions.find((s) => s.endpoint === local.endpoint) ?? null)
       : null;
-  // The person's unsaved choice; until they change something, what is saved (or every kind).
+  // The person's unsaved choice; until they change something, what is saved (or every kind
+  // that is not opt-in only).
   const [edited, setKinds] = useState<Kind[] | null>(null);
-  const kinds = edited ?? mine?.kinds ?? KINDS.map((k) => k.value);
+  const kinds = edited ?? mine?.kinds ?? KINDS.filter((k) => !k.optIn).map((k) => k.value);
 
   const status = !push
     ? 'Browser notifications are unavailable right now. Reload the page to try again.'

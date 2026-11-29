@@ -15,6 +15,9 @@ export const CHANGES_MAX_WINDOW_DAYS = 90;
 /** Projects one read may filter by. */
 export const CHANGES_MAX_PROJECTS = 50;
 
+/** ADR-0135: every entry, or only those the caller has not marked reviewed. */
+export const CHANGES_VIEWS = ['all', 'unreviewed'] as const;
+
 export const ChangesQuery = z
   .object({
     /** Lower bound (exclusive). The upper bound is fixed by the first page (see `window`). */
@@ -24,6 +27,11 @@ export const ChangesQuery = z
     /** From `nextCursor`; it carries the upper bound and is bound to `since` and `project`. */
     cursor: z.string().min(1).max(512).optional(),
     limit: z.coerce.number().int().min(1).max(100).default(50),
+    /**
+     * ADR-0135: `unreviewed` returns only entries the caller has not marked reviewed (their own
+     * marks; a teammate's do not count). The cursor is bound to it.
+     */
+    view: z.enum(CHANGES_VIEWS).default('all'),
   })
   .strict()
   .meta({ id: 'ChangesQuery' });
@@ -263,6 +271,8 @@ export const ChangeItem = z
       })
       .strict(),
     detail: ChangeDetail,
+    /** ADR-0135: when the caller marked this entry reviewed; null when they have not. */
+    reviewedAt: Timestamp.nullable(),
   })
   .strict()
   .meta({ id: 'ChangeItem' });
@@ -273,6 +283,38 @@ export const ChangesPage = z
     window: z.object({ since: Timestamp, until: Timestamp }).strict(),
     items: z.array(ChangeItem),
     nextCursor: z.string().nullable(),
+    /**
+     * ADR-0135: marks exactly the entries of this page reviewed for the caller (POST it to
+     * `…/changes/reviews` with the same `since` and `project`); bound to the caller, the company,
+     * the window start and the project filter. Null when the page has no entries.
+     */
+    reviewToken: z.string().nullable(),
   })
   .strict()
   .meta({ id: 'ChangesPage' });
+
+/** Longest a review token stays usable (ADR-0135). */
+export const CHANGE_REVIEW_TOKEN_TTL_HOURS = 24;
+
+/** ADR-0135: mark the entries one page returned as reviewed by the caller. */
+export const ChangeReviewCreate = z
+  .object({
+    /** `reviewToken` of the page. */
+    token: z.string().min(1).max(16_384),
+    /** The page's `since`, as it was requested. */
+    since: Timestamp,
+    /** The page's project filter, as it was requested (omit for every project). */
+    project: z.array(Uuid).min(1).max(CHANGES_MAX_PROJECTS).optional(),
+  })
+  .strict()
+  .meta({ id: 'ChangeReviewCreate' });
+
+export const ChangeReviewResult = z
+  .object({
+    /** Entries newly marked by this request. */
+    marked: z.number().int().min(0),
+    /** Entries of the page the caller had already marked (marking again changes nothing). */
+    alreadyReviewed: z.number().int().min(0),
+  })
+  .strict()
+  .meta({ id: 'ChangeReviewResult' });

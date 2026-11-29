@@ -299,6 +299,8 @@ export class PlanningController {
     const prior = await priorIdempotent(this.db, idem);
     if (prior) return send(res, prior);
     const ready = await this.launcher.readiness(ctx.scope, draftId, input.items);
+    // ADR-0133: provider heads for pinned items, read before any task lock is taken.
+    const heads = await this.launcher.observeHeads(ctx.scope, input.items);
     // Dispatch only runs of a launch that executed AND committed here (not a stored replay).
     let started: z.infer<typeof AgentRun>[] = [];
     let ran = false;
@@ -314,7 +316,7 @@ export class PlanningController {
       idem,
       async (trx) => {
         started = [];
-        const body = await this.launcher.launch(trx, ctx, draftId, input, ready, started);
+        const body = await this.launcher.launch(trx, ctx, draftId, input, ready, started, heads);
         ran = true;
         return { status: 200, body };
       },

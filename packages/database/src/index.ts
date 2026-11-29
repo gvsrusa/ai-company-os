@@ -14,3 +14,4 @@ export * from './run-terminal.js';
 export * from './review-handoff.js';
 export * from './rework-requests.js';
 export * from './capability-questions.js';
+export * from './outcome-unknown.js';

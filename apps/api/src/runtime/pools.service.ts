@@ -15,6 +15,9 @@ import {
   POOL_LEASE_MAX_WAIT_SECONDS,
   POOL_OFFLINE_AFTER_SECONDS,
   POOL_TOKEN_PATTERN,
+  poolJobOperation,
+  poolJobRelease,
+  poolWorkerLacks,
   poolWorkerVersionStatus,
   PRIVATE_WORKER_REQUIRED,
   type PoolJobKind,
@@ -169,7 +172,7 @@ export class WorkerPoolsService {
     const out = new Map<string, PoolDetail>();
     if (ids.length === 0) return out;
     const online = await onlinePoolVersions(trx, ids);
-    // Open model steps a known-old worker passed over: a live sign that they wait for another.
+    // ADR-0132: open jobs a known-old worker passed over: a live sign that they wait for another.
     const jobs = await trx
       .selectFrom('pool_jobs')
       .select([
@@ -177,6 +180,8 @@ export class WorkerPoolsService {
         'pool_id',
         'run_id',
         'kind',
+        'operation',
+        'needs',
         'created_at',
         'passed_over_at',
         'passed_over_version',
@@ -201,6 +206,8 @@ export class WorkerPoolsService {
         jobId: j.id,
         runId: j.run_id,
         kind: j.kind,
+        operation: poolJobOperation(j.operation),
+        requiredVersion: poolJobRelease(j.needs),
         queuedAt: j.created_at.toISOString(),
         passedOverAt: j.passed_over_at.toISOString(),
         passedOverVersion: j.passed_over_version,
@@ -371,8 +378,10 @@ export class WorkerPoolsService {
     this.assertEnabled();
     const digest = sha(bearer(authorization));
     const { version, waitSeconds = POOL_LEASE_MAX_WAIT_SECONDS } = body();
-    // ADR-0129: the polling worker's own version decides which jobs it may take.
+    // ADR-0129, ADR-0132: the polling worker's own version decides which jobs it may take: it
+    // is never given a job whose input carries a feature its release lacks.
     const versionStatus = poolWorkerVersionStatus(version);
+    const lacks = poolWorkerLacks(version);
     const seen = await sql<{
       pool_id: string;
     }>`SELECT pool_id FROM auth.worker_pool_heartbeat(${digest}, ${version})`.execute(this.db);
@@ -389,7 +398,7 @@ export class WorkerPoolsService {
         input: Record<string, unknown> | null;
         attempt: number | null;
         lease_expires_at: Date | null;
-      }>`SELECT * FROM auth.worker_pool_lease(${digest}, ${version}, ${versionStatus})`.execute(
+      }>`SELECT * FROM auth.worker_pool_lease(${digest}, ${version}, ${versionStatus}, ${lacks}::text[])`.execute(
         this.db,
       );
       const r = rows.rows[0];

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -167,5 +167,80 @@ describe('private worker working copy (ADR-0127)', () => {
       PoolWorkspaceToolResult.safeParse({ status: 'listed', files: ['a'], total: 1, next: 'other' })
         .success,
     ).toBe(false);
+  });
+});
+
+describe('same-worker recovery on the private worker (ADR-0132)', () => {
+  const digest = (b: Uint8Array) => `sha256:${createHash('sha256').update(b).digest('hex')}`;
+  const own = async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'pool-rec-'));
+    return {
+      root,
+      acts: createPoolActivities({
+        tenantId: TENANT,
+        modelFor: () => {
+          throw new Error('no model');
+        },
+        log: pino({ level: 'silent' }),
+        repoFor,
+        workspaceRoot: root,
+      }),
+    };
+  };
+  const content = '// recovered\n';
+  const state = nextState(initialState(HEAD), 'package.json', contentSha(content));
+  const read = (w: Awaited<ReturnType<typeof own>>, recovery: Record<string, unknown>, s = state) =>
+    w.acts.poolWorkspaceTool({
+      repo,
+      name: 'workspace_read',
+      arguments: { path: 'package.json' },
+      workspaceState: s,
+      recovery,
+    });
+  const rec = (over: Record<string, unknown> = {}) => ({
+    baseSha: HEAD,
+    tarballSha256: digest(tar),
+    writes: [{ path: 'package.json', content }],
+    operation: { seq: 9 },
+    ...over,
+  });
+
+  it('rebuilds an empty disk from the records and runs the operation in the same job', async () => {
+    const w = await own();
+    try {
+      expect(await read(w, rec())).toEqual({ status: 'read', path: 'package.json', content });
+      // Its own disk only: the default workspace root was never touched for this run.
+      expect(readFileSync(path.join(w.root, `${RUN}.state.json`), 'utf8')).toContain(state);
+    } finally {
+      await rm(w.root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses an archive that is not the prepared one, and records that do not reproduce the state', async () => {
+    const w = await own();
+    try {
+      await expect(
+        read(w, rec({ tarballSha256: `sha256:${'0'.repeat(64)}` })),
+      ).rejects.toMatchObject({
+        type: 'RepositoryNotReady',
+      });
+      await expect(
+        read(w, rec({ writes: [{ path: 'package.json', content: 'tampered' }] })),
+      ).rejects.toMatchObject({ type: 'RepositoryNotReady' });
+      // Nothing was left looking current: a plain job reports the copy lost.
+      expect(
+        await w.acts.poolWorkspaceTool({
+          repo,
+          name: 'workspace_read',
+          arguments: { path: 'package.json' },
+          workspaceState: state,
+        }),
+      ).toEqual({ status: 'lost' });
+      await expect(
+        w.acts.poolWorkspaceTool({ repo, name: 'workspace_read', arguments: {}, recovery: rec() }),
+      ).rejects.toMatchObject({ type: 'PoolInputInvalid' });
+    } finally {
+      await rm(w.root, { recursive: true, force: true });
+    }
   });
 });

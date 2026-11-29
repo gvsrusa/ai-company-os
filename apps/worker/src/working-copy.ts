@@ -83,6 +83,11 @@ export async function workingCopyCurrent(dir: string, state: string): Promise<bo
   return s.state === state;
 }
 
+/** ADR-0132: the copy at `dir` is no longer trusted (the next job rebuilds it). */
+export async function forgetWorkingCopy(dir: string): Promise<void> {
+  await rm(sidecarPath(dir), { force: true });
+}
+
 /**
  * Validates a write and marks it pending before anything touches disk; returns the normalized
  * path. The caller writes the file next; the run's commit (or its absence) decides later.
