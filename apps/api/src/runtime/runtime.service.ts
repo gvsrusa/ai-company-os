@@ -47,6 +47,7 @@ import {
   parseIntegrationToolId,
   POOL_OFFLINE_AFTER_SECONDS,
   TERMINAL_TASK_STATES,
+  taskQueueFor,
   type PrincipalRole,
   type Role,
   type TaskState,
@@ -91,7 +92,12 @@ import {
   openDependencies,
 } from '../common/dependencies.js';
 import { assertMayReview, taskReviewBasis } from '../common/review-authority.js';
-import { recordAcceptanceReceipt, taskAcceptance } from '../common/acceptance-receipts.js';
+import {
+  lockReviewedPullRequest,
+  recordAcceptanceReceipt,
+  taskAcceptance,
+  type PullRequestSelection,
+} from '../common/acceptance-receipts.js';
 import { pinReworkContinuation } from '../engineering/test-profile.service.js';
 
 type Trx = Transaction<Schema>;
@@ -1288,10 +1294,18 @@ export class RuntimeService {
       evidenceIds?: string[] | undefined;
       noEvidenceCited?: boolean | undefined;
       continueFrom?: { pullRequestId: string; headSha: string } | undefined;
+      reviewedPullRequest?: PullRequestSelection | undefined;
+      noPullRequestReviewed?: boolean | undefined;
     } = {},
   ): Promise<In<typeof TaskTransitionResult>> {
     const { result, starts } = await withTenantTx(this.db, ctx.scope, async (trx) => {
-      const t = await trx.selectFrom('tasks').selectAll().where('id', '=', id).executeTakeFirst();
+      // Locked like the task edit: review authority, the receipt and the move see one version.
+      const t = await trx
+        .selectFrom('tasks')
+        .selectAll()
+        .where('id', '=', id)
+        .forUpdate()
+        .executeTakeFirst();
       if (!t) throw notFound();
       if (t.version !== expected) throw stale('task', t.version);
       if (!canTransition(t.state, to, 'human'))
@@ -1340,6 +1354,32 @@ export class RuntimeService {
       const evidence = decision
         ? await this.reviewCitations(trx, id, review.reviewedRunId, evidenceIds)
         : [];
+      // ADR-0080: the pull request the reviewer saw, checked (and locked) before anything is
+      // written; or their statement that they reviewed none.
+      const noPr = review.noPullRequestReviewed === true;
+      if ((review.reviewedPullRequest || noPr) && (!accept || (review.reviewedPullRequest && noPr)))
+        throw new DomainError(
+          'validation_failed',
+          accept
+            ? 'Name the pull request you reviewed or state that you reviewed none, not both.'
+            : 'Only an acceptance names the pull request reviewed.',
+          {
+            errors: [
+              {
+                path: review.reviewedPullRequest ? 'reviewedPullRequest' : 'noPullRequestReviewed',
+                message: accept ? 'both were given' : 'only on acceptance',
+              },
+            ],
+          },
+        );
+      const reviewedPr = review.reviewedPullRequest
+        ? await lockReviewedPullRequest(
+            trx,
+            id,
+            review.reviewedRunId ?? null,
+            review.reviewedPullRequest,
+          )
+        : null;
       // Marking work ready is the one rule plan launch and run intents also use.
       if (to === 'ready' && !rework) {
         const row = await this.markReadyTx(trx, ctx, t, reason);
@@ -1419,6 +1459,11 @@ export class RuntimeService {
               reason,
               reviewedRunId: review.reviewedRunId ?? null,
               evidenceBasis: evidence.length ? 'cited' : noneCited ? 'none_cited' : 'not_stated',
+              ...(reviewedPr
+                ? { pullRequest: { selection: 'reviewed' as const, row: reviewedPr } }
+                : noPr
+                  ? { pullRequest: { selection: 'none_reviewed' as const } }
+                  : {}),
             })
           : null;
       // KNW-005: accepted work with evidence becomes a summary. A failure is recorded and never
@@ -1471,6 +1516,8 @@ export class RuntimeService {
                   evidenceBasis: receipt.evidence_basis,
                   pullRequestId: receipt.pull_request_id,
                   pullRequestHeadSha: receipt.pr_head_sha,
+                  pullRequestSelection: receipt.pr_selection,
+                  pullRequestObservationSha256: receipt.pr_observation_sha256,
                 },
               }
             : {}),
@@ -2001,6 +2048,8 @@ export class RuntimeService {
           initiated_by: initiatedBy,
           correlation_id: ctx.correlationId,
           feedback_transition_id: feedback?.id ?? null,
+          // ADR-0081: only spend-ledger workers may execute it (persisted for every retry).
+          execution_route: 'ledger',
         })
         .returningAll()
         .executeTakeFirstOrThrow();
@@ -2044,6 +2093,7 @@ export class RuntimeService {
         workflow_id: run.workflow_id,
         intent_id: intent?.id ?? null,
         cause: JSON.stringify(intent?.cause ?? {}),
+        execution_route: run.execution_route,
         created_by: ctx.scope.userId,
       })
       .execute();
@@ -2648,8 +2698,14 @@ export class RuntimeService {
       this.env.WORKER_ENVELOPE_KEY,
     );
     try {
+      // The persisted route decides the queue (ADR-0081): a recovered or retried dispatch of a
+      // ledger run never reaches a worker without the spend ledger; an older run stays on the
+      // queue it was created for.
       await this.temporal.workflow.start('agentRun', {
-        taskQueue: this.env.TEMPORAL_TASK_QUEUE,
+        taskQueue: taskQueueFor(run.execution_route, {
+          base: this.env.TEMPORAL_TASK_QUEUE,
+          ledger: this.env.SPEND_LEDGER_TASK_QUEUE,
+        }),
         workflowId: rec.workflow_id,
         workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
         args: [token],

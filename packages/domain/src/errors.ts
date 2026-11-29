@@ -18,6 +18,10 @@ export const ERROR_CODES = {
   contract_evidence_required: 409,
   /** The impact check a merge is bound to no longer describes the pull request (ADR-0063). */
   contract_evidence_stale: 409,
+  /** A required CI check of the repository has no completed success at the head (ADR-0079). */
+  required_checks_unmet: 409,
+  /** The required-check policy or the qualifying runs a merge is bound to changed (ADR-0079). */
+  required_checks_stale: 409,
   /** The approved change proposal no longer describes what a gated publication would change:
    * versions, pins, consumers or outcomes moved, or it predates per-version evidence (ADR-0070). */
   publication_evidence_stale: 409,
@@ -28,6 +32,8 @@ export const ERROR_CODES = {
   model_cost_unbounded: 409,
   /** A hard limit below what the month already settled or holds (ADR-0069). */
   spend_limit_below_obligations: 409,
+  /** The pull request head or CI read a reviewer accepted is no longer current (ADR-0080). */
+  review_observation_stale: 409,
   conflict: 409,
   precondition_failed: 412,
   payload_too_large: 413,

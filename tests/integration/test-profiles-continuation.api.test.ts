@@ -759,3 +759,135 @@ describe.skipIf(!dockerUp)('rework continues from the reviewed pull request (ADR
       expect(ev.some((e) => e.type === 'WORKSPACE_PREPARED')).toBe(false);
     }, 300_000);
 });
+
+describe.skipIf(!dockerUp)('skipped suites and readable reports stay honest (ADR-0074)', () => {
+  const NODE_SKIP =
+    "import test from 'node:test';\ntest('s1', { skip: true }, () => {});\ntest('s2', (t) => t.skip('later'));\n";
+  const NODE_TODO =
+    "import test from 'node:test';\ntest('t1', { todo: true }, () => { throw new Error('x'); });\ntest('t2', { todo: true }, () => {});\n";
+  const NODE_MIXED =
+    "import test from 'node:test';\ntest('p', () => {});\ntest('s', { skip: true }, () => {});\n";
+  const PY_SKIP =
+    'import unittest\n\nclass T(unittest.TestCase):\n    @unittest.skip("x")\n    def test_a(self):\n        pass\n\n    def test_b(self):\n        self.skipTest("y")\n';
+  const PY_XFAIL =
+    'import unittest\n\nclass T(unittest.TestCase):\n    @unittest.expectedFailure\n    def test_a(self):\n        self.assertEqual(1, 2)\n';
+  const PY_MIXED =
+    'import unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        pass\n\n    @unittest.skip("x")\n    def test_b(self):\n        pass\n';
+
+  /**
+   * Runs one coding run on a fresh fixture and checks that the run event, the stored evidence
+   * and the provider's pull request agree on the outcome and the draft flag.
+   */
+  async function publish(
+    name: string,
+    files: Record<string, string>,
+    runner: 'node_test' | 'python_unittest',
+    agentId: string,
+  ) {
+    const { id, s } = await repository(name, files);
+    if (runner !== 'node_test') await setProfile(id, runner);
+    script = writeOnce('notes.txt', 'note\n');
+    const r = await run(await codingTask(id, name), agentId);
+    expect(r.state, r.failureReason ?? '').toBe('succeeded');
+    const { report: rep, opened } = await report(r.id);
+    const evidence = TaskEvidence.parse(
+      (await alice.get(`/v1/tasks/${r.taskId}/evidence`, h).expect(200)).body,
+    ).evidence;
+    const tested = evidence.find((e) => e.evidenceType === 'provider_test');
+    const pr = evidence.find((e) => e.evidenceType === 'pull_request');
+    expect(tested?.summary).toEqual(rep);
+    expect(opened).toMatchObject({
+      testsPassed: rep.passed,
+      testOutcome: rep.outcome,
+      draft: !rep.passed,
+    });
+    expect(pr?.summary).toMatchObject({ draft: !rep.passed });
+    expect(s.pulls).toHaveLength(1);
+    expect(s.pulls[0]!.draft).toBe(!rep.passed);
+    return { rep, pull: s.pulls[0]! };
+  }
+
+  it('an all-skipped node suite (hosted) is a draft that says every test was skipped', async () => {
+    const { rep, pull } = await publish(
+      'node-skipped',
+      { 'a.test.mjs': NODE_SKIP },
+      'node_test',
+      ids.hosted!,
+    );
+    expect(rep).toMatchObject({
+      outcome: 'all_skipped',
+      passed: false,
+      exitCode: 0,
+      tests: 2,
+      passing: 0,
+      skipped: 2,
+      todo: 0,
+      failed: 0,
+      expectedFailures: null,
+    });
+    expect(pull.title).toContain('(all tests skipped)');
+    expect(pull.body).toContain('2 tests: 2 skipped');
+    expect(pull.body).toContain('Kept as a draft: no test passed outright.');
+  }, 180_000);
+
+  it('a TODO-only node suite (private pool) is a draft as well', async () => {
+    const { rep, pull } = await publish(
+      'node-todo',
+      { 'a.test.mjs': NODE_TODO },
+      'node_test',
+      ids.pooled!,
+    );
+    expect(rep).toMatchObject({ outcome: 'all_skipped', passed: false, passing: 0, todo: 2 });
+    expect(pull.body).toContain('2 tests: 2 TODO');
+  }, 180_000);
+
+  it('an all-skipped python suite is a draft', async () => {
+    const { rep } = await publish(
+      'py-skipped',
+      { 'test_a.py': PY_SKIP },
+      'python_unittest',
+      ids.hosted!,
+    );
+    expect(rep).toMatchObject({
+      outcome: 'all_skipped',
+      passed: false,
+      exitCode: 0,
+      tests: 2,
+      passing: 0,
+      skipped: 2,
+      expectedFailures: 0,
+      todo: null,
+    });
+  }, 180_000);
+
+  it('an expected-failure-only python suite is a draft', async () => {
+    const { rep, pull } = await publish(
+      'py-xfail',
+      { 'test_a.py': PY_XFAIL },
+      'python_unittest',
+      ids.hosted!,
+    );
+    expect(rep).toMatchObject({
+      outcome: 'all_skipped',
+      passed: false,
+      tests: 1,
+      passing: 0,
+      expectedFailures: 1,
+    });
+    expect(pull.body).toContain('1 test: 1 expected failure');
+  }, 180_000);
+
+  it('one pass and one skip opens a ready pull request (hosted python, pooled node)', async () => {
+    const py = await publish('py-mixed', { 'test_a.py': PY_MIXED }, 'python_unittest', ids.hosted!);
+    expect(py.rep).toMatchObject({ outcome: 'passed', passed: true, passing: 1, skipped: 1 });
+    expect(py.pull.title).not.toContain('(');
+    expect(py.pull.body).toContain('passed (2 tests: 1 passed, 1 skipped)');
+    const node = await publish(
+      'node-mixed',
+      { 'a.test.mjs': NODE_MIXED },
+      'node_test',
+      ids.pooled!,
+    );
+    expect(node.rep).toMatchObject({ outcome: 'passed', passed: true, passing: 1, skipped: 1 });
+  }, 360_000);
+});

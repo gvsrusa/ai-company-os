@@ -57,11 +57,12 @@ async function addDeployment(
   artifactId: string,
   digest: string,
   rollsBack: string | null = null,
+  restores: string | null = null,
 ) {
   return (
     await db.su.query<{ id: string }>(
-      `INSERT INTO deployments (tenant_id, company_id, application_id, environment, repository_id, build_id, artifact_id, revision, artifact_digest, rolls_back_deployment_id, requested_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+      `INSERT INTO deployments (tenant_id, company_id, application_id, environment, repository_id, build_id, artifact_id, revision, artifact_digest, rolls_back_deployment_id, restores_deployment_id, requested_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$12,$11) RETURNING id`,
       [
         a.tenantId,
         a.companyId,
@@ -74,6 +75,7 @@ async function addDeployment(
         digest,
         rollsBack,
         a.userId,
+        restores,
       ],
     )
   ).rows[0]!.id;
@@ -312,7 +314,11 @@ describe('deployments', () => {
     expect(await sqlState(addDeployment('staging', sha('8'), b3, a3, dg('8'), first))).toBe(
       '23514',
     );
-    const back = await addDeployment('staging', sha('1'), build, artifact, dg('a'), first);
+    // A rollback names the exact earlier deployment it restores (migration 0065).
+    expect(
+      await sqlState(addDeployment('staging', sha('1'), build, artifact, dg('a'), first)),
+    ).toBe('23514');
+    const back = await addDeployment('staging', sha('1'), build, artifact, dg('a'), first, earlier);
     await promote(back);
     await status(back, 'in_progress');
     await status(back, 'succeeded');

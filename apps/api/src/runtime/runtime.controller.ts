@@ -329,6 +329,8 @@ export class RuntimeController {
           evidenceIds: input.evidenceIds,
           noEvidenceCited: input.noEvidenceCited,
           continueFrom: input.continueFrom,
+          reviewedPullRequest: input.reviewedPullRequest,
+          noPullRequestReviewed: input.noPullRequestReviewed,
         },
       ),
     });

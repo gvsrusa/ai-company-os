@@ -12,6 +12,7 @@ import {
 } from '@/app/approval-actions';
 import { FormOverlay } from '@/components/overlay';
 import { MergeEvidence } from '@/components/contract-evidence';
+import { MergeRequiredChecks } from '@/components/required-checks';
 import { ChecksSummary } from '@/components/ci-checks';
 import { api } from '@/server/api';
 import { canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
@@ -349,6 +350,11 @@ export default async function ApprovalRequestPage({
                 headingLevel="h3"
                 write={tenant.role !== 'auditor'}
               />
+            </div>
+          )}
+          {r.action === 'pull_request.merge' && (
+            <div className="border-t px-4 py-3 empty:hidden">
+              <MergeRequiredChecks tenantId={tenantId} requestId={r.id} />
             </div>
           )}
         </Section>

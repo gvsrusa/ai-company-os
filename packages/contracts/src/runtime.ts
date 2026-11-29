@@ -227,6 +227,20 @@ export const TaskPage = pageOf(Task).meta({ id: 'TaskPage' });
  * `noEvidenceCited: true` records explicitly that no evidence informed the decision; it cannot
  * be combined with citations. All three are refused on any other transition.
  */
+/**
+ * The pull request a reviewer accepts, as it was on their screen (ADR-0080): its id, head and the
+ * digest of the CI read shown (`PullRequest.checksObservationSha256`). The acceptance checks all
+ * three against the pull request as it is now, in its own transaction; a moved head or a changed
+ * CI read is 409 `review_observation_stale` naming what changed, and nothing is written.
+ */
+export const ReviewedPullRequest = z
+  .object({
+    pullRequestId: Uuid,
+    headSha: z.string().regex(/^[0-9a-f]{40}$/),
+    checksObservationSha256: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+  })
+  .strict()
+  .meta({ id: 'ReviewedPullRequest' });
 export const TaskTransitionRequest = z
   .object({
     to: TaskState,
@@ -236,6 +250,14 @@ export const TaskTransitionRequest = z
     noEvidenceCited: z.literal(true).optional(),
     /** Rework only (ADR-0074): continue the next run from an open pull request of this task. */
     continueFrom: ReworkContinuationRequest.optional(),
+    /**
+     * Acceptance only (ADR-0080): the pull request the reviewer reviewed, as they saw it. Omitted
+     * together with `noPullRequestReviewed`, the receipt keeps the latest pull request as before
+     * and records that no selection was stated.
+     */
+    reviewedPullRequest: ReviewedPullRequest.optional(),
+    /** Acceptance only (ADR-0080): the reviewer reviewed no pull request; the receipt has none. */
+    noPullRequestReviewed: z.literal(true).optional(),
   })
   .strict()
   .meta({ id: 'TaskTransitionRequest' });
@@ -437,6 +459,14 @@ export const AcceptanceReceipt = z
      */
     evidenceBasis: z.enum(['cited', 'none_cited', 'not_stated']).nullable(),
     evidence: z.array(CitedEvidence),
+    /**
+     * How the pull request below was chosen (ADR-0080). `reviewed`: the reviewer named it and the
+     * acceptance confirmed its head and CI read were the ones on their screen. `none_reviewed`:
+     * the reviewer stated they reviewed no pull request. `not_stated`: no statement (an older
+     * client or the workflow); the pull request is the latest one at acceptance. Null on receipts
+     * before ADR-0080 and when historical.
+     */
+    pullRequestSelection: z.enum(['reviewed', 'none_reviewed', 'not_stated']).nullable(),
     /** The task's pull request as it was at acceptance, when it had one. */
     pullRequest: z
       .object({
@@ -447,6 +477,8 @@ export const AcceptanceReceipt = z
         checksStatus: z.string().nullable(),
         /** The commit the checks were read for; differs from headSha when they were stale. */
         checksHeadSha: z.string().nullable(),
+        /** Digest of the head and CI read as frozen (ADR-0080); null before it. */
+        checksObservationSha256: z.string().nullable(),
       })
       .strict()
       .nullable(),

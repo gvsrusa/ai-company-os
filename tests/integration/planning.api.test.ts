@@ -522,7 +522,9 @@ describe('the planning run is bound to its own draft', () => {
     try {
       await c.query('BEGIN');
       await c.query(
-        `SELECT set_config('app.tenant_id', $1, true), set_config('app.run_id', $2, true)`,
+        // The current worker's capability declaration (withRunTx, ADR-0081).
+        `SELECT set_config('app.tenant_id', $1, true), set_config('app.run_id', $2, true),
+                set_config('app.spend_ledger', '1', true)`,
         [h['X-Tenant-Id'], a!.planning_run_id],
       );
       const seen = await c.query(`SELECT planning_run_id FROM plan_drafts`);

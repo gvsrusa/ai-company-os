@@ -203,6 +203,8 @@ export class DeploymentRecoveryService {
         revision: target.revision,
         artifactDigest: target.artifactDigest,
         rollsBackDeploymentId: d.id,
+        // Pinned to exactly the deployment chosen, not any build of that revision (ADR-0078).
+        restoresDeploymentId: target.deploymentId,
       });
       const row = await trx
         .insertInto('deployment_check_responses')

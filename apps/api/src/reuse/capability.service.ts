@@ -283,17 +283,25 @@ export class CapabilityService {
     to: string,
     reason: string,
   ) {
-    // ADR-0073: a workflow acceptance gets a receipt that says so (the task as accepted).
+    // ADR-0073: a workflow acceptance gets a receipt that says so (the task as accepted). The
+    // row is locked (the delivery already holds the lock since it checked the reviewer, ADR-0080)
+    // and moved only at that version, so the receipt names exactly the version that was moved.
     const before =
       to === 'accepted'
-        ? await trx.selectFrom('tasks').selectAll().where('id', '=', taskId).executeTakeFirst()
+        ? await trx
+            .selectFrom('tasks')
+            .selectAll()
+            .where('id', '=', taskId)
+            .forUpdate()
+            .executeTakeFirst()
         : undefined;
-    const r = await trx
+    let q = trx
       .updateTable('tasks')
       .set({ state: to as never })
       .where('id', '=', taskId)
-      .where('state', '=', from as never)
-      .executeTakeFirst();
+      .where('state', '=', from as never);
+    if (before) q = q.where('version', '=', before.version);
+    const r = await q.executeTakeFirst();
     if (Number(r.numUpdatedRows) === 0) return;
     const tr = await trx
       .insertInto('task_transitions')
@@ -752,10 +760,13 @@ export class CapabilityService {
         ev[0]?.id ?? null,
       );
       if (r.provider_task_id) {
+        // Locked from the reviewer check through the move and its receipt (ADR-0080): a
+        // concurrent criteria edit or reviewer change lands before (and is seen here) or after.
         const pt = await trx
           .selectFrom('tasks')
           .select(['state', 'reviewer_user_id'])
           .where('id', '=', r.provider_task_id)
+          .forUpdate()
           .executeTakeFirst();
         // A named reviewer accepts the provider task themselves (WORK-002); nobody accepts for them.
         // Otherwise the delivery is the decision (CAP-007: an owner/admin who is not the

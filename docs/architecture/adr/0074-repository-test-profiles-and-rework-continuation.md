@@ -101,3 +101,47 @@ timeoutSeconds}`, default when none), whichever path creates the run (manual sta
 - Tests: `tests/integration/test-profiles-continuation.api.test.ts` (real Docker sandbox, real git
   fixtures behind a GitHub stand-in, hosted worker and an in-process pool),
   `packages/domain/src/test-runners.test.ts`.
+
+## Amendment 1 (2026-11-28, round 7): all-skipped and unreadable reports stay drafts
+
+**Context.** Decision 4 counted tests and failures but never subtracted skipped tests, and a
+missing failure count read as zero. A suite whose every test was skipped (or TODO, or an expected
+failure) exited 0 with `tests > 0` and opened a ready pull request: no test had verified the
+change. A log cut at the sandbox's 200 KB output cap could also lose the footer.
+
+**Decision.**
+
+1. **Only a complete, internally consistent summary is read.** `testSummary` parses the footer on
+   the stream the runner prints it on: node:test's TAP footer on stdout (all eight lines in
+   order, `# tests` … `# duration_ms`, with `tests = pass + fail + cancelled + skipped + todo`);
+   unittest's `Ran N tests in Xs`, a blank line and `OK`/`FAILED`/`NO TESTS RAN` with an optional
+   list of `failures`, `errors`, `skipped`, `expected failures`, `unexpected successes` on stderr
+   (no other key, counts within N, a status that agrees with the counts). The footer must be the
+   only one on its stream and end it, so text a test prints (before the runner's footer, or after
+   it from an exit hook) cannot replace it. Otherwise there is no summary and every count is null.
+2. **`passed` needs at least one ordinary pass.** Ordinary passes are Node `pass` and Python
+   `N - failures - errors - unexpected successes - skipped - expected failures`. Two outcomes
+   join the list: `all_skipped` (exit 0, a summary, no failure, tests > 0, no ordinary pass) and
+   `unreadable_report` (exit 0 without a summary). A non-zero exit without a summary is still
+   `failed`; exit 0 with reported failures is `failed`. Both new outcomes keep the pull request
+   a draft; the title says "all tests skipped" / "test report unreadable" and the body says why
+   it stays a draft and lists the counts (`2 tests: 1 passed, 1 skipped`).
+3. **The report carries the counts.** `TestReport` gained `passing`, `skipped`, `todo` (Node
+   only) and `expectedFailures` (Python only), each nullable when the runner does not report it.
+   They are optional in the contract: reports recorded before this amendment are kept exactly as
+   recorded and still parse; nothing is re-parsed or rewritten.
+4. **One parser for both paths.** The hosted worker, a private pool's own draft decision and the
+   platform's re-parse of a pool's raw output all go through `testReport` → `testOutcome`; no
+   migration (outcomes are not constrained in the database). The run page reads
+   `PR_OPENED.testOutcome` ("no test passed (all skipped, TODO or expected failures)", "test
+   report unreadable", ", draft") instead of "tests failed" for every non-pass.
+
+**Consequences.** A repository whose only tests are skipped gets a draft that tells the reviewer
+so. A pool running an older worker build can still decide "ready" for an all-skipped suite while
+the platform records `all_skipped`; the recorded report and the `PR_OPENED.testsPassed` flag stay
+the platform's. Proof: `packages/domain/src/test-runners.test.ts` (truncated footers,
+inconsistent counts, spoofed footers), `apps/worker/src/pool-contract.test.ts`, and real-sandbox
+runs in both pinned images in `tests/integration/test-profiles-continuation.api.test.ts`
+(Node all-skipped hosted, Node TODO-only pooled, Python all-skipped, Python expected-failure-only,
+one pass plus one skip on both paths: only the last is ready; event, evidence and pull request
+agree).

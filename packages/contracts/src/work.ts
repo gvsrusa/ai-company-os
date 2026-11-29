@@ -195,6 +195,8 @@ export const RequirementTrace = z
               citedEvidenceIds: z.array(Uuid),
               pullRequestNumber: z.number().int().nullable(),
               pullRequestHeadSha: z.string().nullable(),
+              /** How the pull request was chosen (ADR-0080); null before it or when historical. */
+              pullRequestSelection: z.enum(['reviewed', 'none_reviewed', 'not_stated']).nullable(),
             })
             .strict()
             .nullable(),

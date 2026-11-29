@@ -63,6 +63,10 @@ import * as m0061 from './0061_merge_target_and_revocation.js';
 import * as m0062 from './0062_deployment_check_responses.js';
 import * as m0063 from './0063_consumer_migration_completions.js';
 import * as m0064 from './0064_acceptance_receipts.js';
+import * as m0065 from './0065_rollback_restores_deployment.js';
+import * as m0066 from './0066_required_checks_for_merge.js';
+import * as m0067 from './0067_acceptance_pr_selection.js';
+import * as m0068 from './0068_spend_ledger_worker_fence.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -130,4 +134,8 @@ export const migrations: Record<string, Migration> = {
   '0062_deployment_check_responses': m0062,
   '0063_consumer_migration_completions': m0063,
   '0064_acceptance_receipts': m0064,
+  '0065_rollback_restores_deployment': m0065,
+  '0066_required_checks_for_merge': m0066,
+  '0067_acceptance_pr_selection': m0067,
+  '0068_spend_ledger_worker_fence': m0068,
 };

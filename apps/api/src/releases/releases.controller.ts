@@ -188,6 +188,12 @@ export class ReleasesController {
     return d;
   }
 
+  @Get('deployments/:deploymentId/restore-candidates')
+  @RequireAction('catalog.read')
+  restoreCandidates(@Req() req: AppRequest, @Param('deploymentId') id: string) {
+    return this.releases.restoreCandidates(scope(req), uuidParam('deploymentId', id));
+  }
+
   @Patch('deployments/:deploymentId')
   @RequireAction('catalog.write')
   async updateDeployment(

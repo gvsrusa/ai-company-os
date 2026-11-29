@@ -894,9 +894,14 @@ describe('non-production promotion and rollback', () => {
         h,
       )
       .expect(409);
-    expect(never.body.detail).toMatch(/never was/);
+    expect(never.body.detail).toMatch(/No earlier deployment of this application in staging ran/);
     const back = await requestDeployment('staging', LOCAL, dg('c'), {
       rollsBackDeploymentId: ids.stagingSecond,
+    });
+    // Revision and digest alone resolve to the exact earlier deployment it restores (ADR-0078).
+    expect(back).toMatchObject({
+      restoresDeploymentId: ids.stagingFirst,
+      artifactId: (await getDeployment(ids.stagingFirst!)).artifactId,
     });
     await promote(back.id, dave);
     expect((await getDeployment(ids.stagingSecond!)).status).toBe('succeeded');

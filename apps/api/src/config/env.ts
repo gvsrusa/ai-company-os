@@ -4,6 +4,7 @@ import {
   allowLocalGitRepositories,
   allowLoopbackIntegrationTargets,
   allowLoopbackModelEndpoints,
+  spendLedgerTaskQueue,
   workerPoolsEnabled,
 } from '@aicos/domain';
 import { loadVapid, type Vapid } from '../notifications/web-push.js';
@@ -25,6 +26,11 @@ const EnvSchema = z.object({
   TEMPORAL_ADDRESS: z.string().min(1).default('127.0.0.1:7233'),
   TEMPORAL_NAMESPACE: z.string().min(1).default('aicos'),
   TEMPORAL_TASK_QUEUE: z.string().min(1).default('agent-runs'),
+  /**
+   * Queue of work that must reserve every paid model call (ADR-0081); only spend-ledger workers
+   * poll it. Unset: TEMPORAL_TASK_QUEUE + '-ledger-v1' (the worker derives the same name).
+   */
+  TEMPORAL_LEDGER_TASK_QUEUE: z.string().min(1).optional(),
   /** Temporal TLS/mTLS (ADR-0035): PEM text or a file path; see temporalTlsFromEnv. */
   TEMPORAL_TLS: z.enum(['true', 'false']).optional(),
   TEMPORAL_TLS_CA: z.string().min(1).optional(),
@@ -131,6 +137,8 @@ export type Env = z.infer<typeof EnvSchema> & {
    * default ('development') must not turn pools on for a deployment that left NODE_ENV unset.
    */
   POOLS_ENABLED: boolean;
+  /** The resolved spend-ledger task queue (ADR-0081); never the base queue. */
+  SPEND_LEDGER_TASK_QUEUE: string;
   /** ALLOW_LOOPBACK_INTEGRATION_TARGETS decided from the raw environment (ADR-0036). */
   LOOPBACK_INTEGRATIONS: boolean;
   /** ALLOW_LOCAL_GIT_REPOSITORIES decided from the raw environment (ADR-0037). */
@@ -168,6 +176,10 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
       return {
         ...r.data,
         POOLS_ENABLED: workerPoolsEnabled(source),
+        SPEND_LEDGER_TASK_QUEUE: spendLedgerTaskQueue(
+          r.data.TEMPORAL_TASK_QUEUE,
+          r.data.TEMPORAL_LEDGER_TASK_QUEUE,
+        ),
         LOOPBACK_INTEGRATIONS: allowLoopbackIntegrationTargets(source),
         LOCAL_GIT_ALLOWED: allowLocalGitRepositories(source),
         LOOPBACK_MODELS: allowLoopbackModelEndpoints(source),

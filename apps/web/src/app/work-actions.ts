@@ -364,6 +364,9 @@ export async function transitionTaskAction(
       values: values(fd),
     };
   const reviewedRunId = text(fd, 'reviewedRunId');
+  // ADR-0080: "<id>:<head>:sha256:<hex>" as shown in the form, or "none" (reviewed no pull request).
+  const prField = text(fd, 'reviewedPullRequest');
+  const [pullRequestId, headSha, ...digest] = prField.split(':');
   const body = {
     to,
     reason: text(fd, 'reason'),
@@ -371,6 +374,17 @@ export async function transitionTaskAction(
       ? {
           ...(reviewedRunId ? { reviewedRunId } : {}),
           ...(evidenceIds.length ? { evidenceIds } : { noEvidenceCited: true }),
+          ...(prField === 'none'
+            ? { noPullRequestReviewed: true }
+            : prField && pullRequestId && headSha
+              ? {
+                  reviewedPullRequest: {
+                    pullRequestId,
+                    headSha,
+                    checksObservationSha256: digest.join(':'),
+                  },
+                }
+              : {}),
         }
       : {}),
   };

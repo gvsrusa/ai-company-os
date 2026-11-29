@@ -1,6 +1,11 @@
 import Link from 'next/link';
 import { ChecksBadge } from '@/components/ci-checks';
-import { ApplicationDetail, Company, DeploymentTrace } from '@aicos/contracts';
+import {
+  ApplicationDetail,
+  Company,
+  DeploymentRestoreCandidates,
+  DeploymentTrace,
+} from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
 import { shortDigest } from '@/components/catalog-bits';
@@ -8,6 +13,9 @@ import { RailPlace } from '@/components/rail';
 import { buttonVariants } from '@/components/ui/button';
 import { ReleaseContents, sourceText } from '@/components/releases';
 import { VerificationBadge, VerificationSection } from '@/components/deployment-verification';
+import { ActionForm } from '@/components/action-form';
+import { FormOverlay } from '@/components/overlay';
+import { restoreDeploymentAction } from '@/app/release-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -66,13 +74,24 @@ export default async function DeploymentTracePage({
   );
   const d = t.deployment;
   // Only the breadcrumb needs these names; the page still renders without them.
-  const [application, company, tenant] = await Promise.all([
+  const pendingRollback = d.rollsBackDeploymentId !== null && d.status === 'requested';
+  const [application, company, tenant, candidates] = await Promise.all([
     api(ApplicationDetail, `/v1/applications/${encodeURIComponent(d.applicationId)}`, {
       tenantId,
     }),
     api(Company, `/v1/companies/${encodeURIComponent(d.companyId)}`, { tenantId }),
     loadTenant(tenantId),
+    pendingRollback
+      ? api(
+          DeploymentRestoreCandidates,
+          `/v1/deployments/${encodeURIComponent(d.id)}/restore-candidates`,
+          { tenantId },
+        )
+      : null,
   ]);
+  const restoreChoices = candidates?.ok
+    ? candidates.data.items.filter((c) => c.deploymentId !== d.restoresDeploymentId)
+    : [];
   const applicationName = application.ok ? application.data.application.name : 'Application';
   const companyHref = `/t/${tenantId}/c/${d.companyId}`;
   const title = `Deployment to ${label(d.environment)}: ${d.revision.slice(0, 12)}`;
@@ -106,6 +125,13 @@ export default async function DeploymentTracePage({
         }
       />
       {d.statusDetail && <p className="notice">{d.statusDetail}</p>}
+      {pendingRollback && !d.restoresDeploymentId && (
+        <p className="notice">
+          This rollback was requested before rollbacks named the exact deployment they restore, and
+          it matches no single earlier deployment. Choose the deployment to restore before it can be
+          promoted.
+        </p>
+      )}
 
       <div className="grid gap-5">
         <Section id="details-h" title="Details">
@@ -114,6 +140,70 @@ export default async function DeploymentTracePage({
             <dd>
               <Mono>{shortDigest(d.artifactDigest)}</Mono>
             </dd>
+            {d.rollsBackDeploymentId && (
+              <>
+                <dt>Replaces</dt>
+                <dd>
+                  <Link href={`/t/${tenantId}/d/${d.rollsBackDeploymentId}`}>
+                    The deployment live when this rollback was requested
+                  </Link>
+                </dd>
+                <dt>Restores</dt>
+                <dd className="grid justify-items-start gap-2">
+                  {d.restoresDeploymentId ? (
+                    <Link href={`/t/${tenantId}/d/${d.restoresDeploymentId}`}>
+                      The earlier deployment of <Mono>{d.revision.slice(0, 12)}</Mono>, exactly this
+                      artifact
+                    </Link>
+                  ) : (
+                    <span>Not chosen yet</span>
+                  )}
+                  {pendingRollback &&
+                    canCreateProjects(tenant.role) &&
+                    restoreChoices.length > 0 && (
+                      <FormOverlay
+                        trigger={
+                          d.restoresDeploymentId
+                            ? 'Restore another deployment'
+                            : 'Choose the deployment to restore'
+                        }
+                        variant="outline"
+                        size="sm"
+                        title="Choose the deployment to restore"
+                        description={`An earlier deployment that went live in ${label(d.environment)} before the one this rollback replaces. Its revision and artifact are restored exactly.`}
+                      >
+                        <ActionForm
+                          id="restore-deployment"
+                          action={restoreDeploymentAction.bind(null, tenantId, d.id, d.version)}
+                          fields={[
+                            {
+                              kind: 'select',
+                              name: 'restoresDeploymentId',
+                              label: 'Deployment to restore',
+                              options: restoreChoices.map((c) => ({
+                                value: c.deploymentId,
+                                label: `${c.revision.slice(0, 12)} (${shortDigest(c.artifactDigest)}), live from ${when(c.finishedAt)}`,
+                              })),
+                            },
+                          ]}
+                          confirm={{
+                            title: 'Restore this deployment?',
+                            description: d.requiresApproval
+                              ? 'An approval of another artifact no longer covers this rollback; ask for a new one.'
+                              : 'The rollback stays requested; promote it when ready.',
+                            action: 'Choose deployment',
+                          }}
+                          submit="Choose deployment"
+                          pending="Saving…"
+                        />
+                      </FormOverlay>
+                    )}
+                  {pendingRollback && candidates?.ok && candidates.data.unavailable && (
+                    <span className="text-muted-foreground">{candidates.data.unavailable}</span>
+                  )}
+                </dd>
+              </>
+            )}
             <dt>External record</dt>
             <dd>
               {d.provider === 'github'

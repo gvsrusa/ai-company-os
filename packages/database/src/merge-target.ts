@@ -2,6 +2,16 @@ import { createHash } from 'node:crypto';
 import type { Selectable, Transaction } from 'kysely';
 import { canonicalJson } from '@aicos/domain';
 import type { DB, PullRequestImpactChecksTable } from './schema.js';
+import {
+  bindRequiredChecks,
+  describeUnmet,
+  evaluateRequiredChecks,
+  requiredCheckPolicy,
+  storedCheckRead,
+  type RequiredChecksBinding,
+} from './required-checks.js';
+
+export * from './required-checks.js';
 
 /**
  * The one builder of a `pull_request.merge` approval target (ADR-0075), shared by the API (a
@@ -283,7 +293,8 @@ const said = (r: string[]) => r.join(', ').replaceAll('_', ' ');
 /** Why no usable merge target exists; `code` is a stable problem code (domain errors). */
 export interface MergeTargetRefusal {
   ok: false;
-  code: 'conflict' | 'contract_evidence_required' | 'contract_evidence_stale';
+  code:
+    'conflict' | 'contract_evidence_required' | 'contract_evidence_stale' | 'required_checks_unmet';
   detail: string;
 }
 
@@ -297,6 +308,7 @@ export interface MergeTarget {
   headSha: string;
   baseBranch: string;
   contractEvidence?: { checkId: string; evidenceDigest: string };
+  requiredChecks?: RequiredChecksBinding;
 }
 
 /** The tracked pull request a target is built from (with its repository's coordinates). */
@@ -315,7 +327,9 @@ export interface MergeTargetSource {
  * The merge target for one tracked pull request, or why none can be approved. When the
  * repository requires contract evidence, the latest impact check must exist and still describe
  * the pull request; the target binds it. A non-clean check may be bound (an exception can be
- * recorded before the decision); decisions and execution re-check everything.
+ * recorded before the decision). When the repository requires named CI checks (ADR-0079), the
+ * last stored read must be a complete read of the head in which each passed; the target binds
+ * the policy and the qualifying runs. Decisions and execution re-check everything.
  */
 export async function buildMergeTarget(
   trx: Trx,
@@ -347,6 +361,21 @@ export async function buildMergeTarget(
       };
     contractEvidence = { checkId: row.id, evidenceDigest: snapshotDigest(then) };
   }
+  // ADR-0079: required named CI checks, independent of contract evidence. The stored read must
+  // be a complete read of this head, and each required producer/name must have passed.
+  let requiredChecks: RequiredChecksBinding | undefined;
+  const policy = await requiredCheckPolicy(trx, pr.repository_id);
+  if (policy && policy.checks.length) {
+    const read = await storedCheckRead(trx, pr.id);
+    const ev = evaluateRequiredChecks(policy.checks, read, pr.head_sha);
+    if (!ev.met)
+      return {
+        ok: false,
+        code: 'required_checks_unmet',
+        detail: `This repository requires named CI checks before merge: ${describeUnmet(ev.outcomes, read, pr.head_sha)}.`,
+      };
+    requiredChecks = bindRequiredChecks(policy, ev.outcomes);
+  }
   return {
     ok: true,
     target: {
@@ -358,6 +387,7 @@ export async function buildMergeTarget(
       headSha: pr.head_sha,
       baseBranch: pr.base_branch,
       ...(contractEvidence ? { contractEvidence } : {}),
+      ...(requiredChecks ? { requiredChecks } : {}),
     },
   };
 }

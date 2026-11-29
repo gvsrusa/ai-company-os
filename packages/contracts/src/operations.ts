@@ -445,6 +445,43 @@ export const SpendHold = z
     ]),
   })
   .strict();
+/**
+ * Work that can still send a model request outside the spend ledger (ADR-0081): a run or
+ * planning run handed to the base task queue, where a worker from before the ledger may execute
+ * it, or a paid private-pool job already dispatched (a pool may run a job more than once).
+ */
+export const SpendUnfencedWork = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('task_run'),
+      runId: Uuid,
+      taskId: Uuid,
+      taskTitle: z.string(),
+      state: z.enum(['queued', 'running']),
+      createdAt: Timestamp,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('planning_run'),
+      draftId: Uuid,
+      objectiveId: Uuid,
+      objectiveTitle: z.string(),
+      createdAt: Timestamp,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('pool_job'),
+      jobId: Uuid,
+      runId: Uuid,
+      taskId: Uuid,
+      taskTitle: z.string(),
+      status: z.enum(['queued', 'leased', 'expired', 'cancelled']),
+      createdAt: Timestamp,
+    })
+    .strict(),
+]);
 export const ProjectSpendLimit = z
   .object({
     projectId: Uuid,
@@ -453,23 +490,53 @@ export const ProjectSpendLimit = z
     limitMicros: Micros.nullable(),
     /** First UTC month the limit binds; null when none is set. */
     effectiveMonth: UsageMonthParam.nullable(),
-    /** True when the limit binds the current UTC month. */
+    /**
+     * True when the limit binds the current UTC month and no work can still send a request
+     * outside the ledger (`unfencedWork` empty, ADR-0081).
+     */
     activeThisMonth: z.boolean(),
     /**
-     * Why a new limit starts next month instead of now: this month has spend the ledger cannot
-     * account for (code `spend_history_unresolved`).
+     * True when the month is at or past `effectiveMonth`: every paid call of ledger-route work
+     * is reserved against the limit, even while `activeThisMonth` waits for older work to drain.
+     */
+    enforcedThisMonth: z.boolean(),
+    /**
+     * Why the limit is not active now: this month has spend the ledger cannot account for, so a
+     * new limit starts next month (`spend_history_unresolved`), or work outside the ledger can
+     * still send requests and activation waits until it finishes or is cancelled
+     * (`spend_work_unfenced`).
      */
     deferral: z
-      .object({ code: z.literal('spend_history_unresolved'), message: z.string() })
+      .object({
+        code: z.enum(['spend_history_unresolved', 'spend_work_unfenced']),
+        message: z.string(),
+      })
       .strict()
       .nullable(),
+    /** Work that can still send outside the ledger, oldest first (at most 50; listed while a limit is stored). */
+    unfencedWork: z.array(SpendUnfencedWork),
+    /** How many such items there are in all (the list may be shorter). */
+    unfencedWorkTotal: z.number().int().min(0),
+    /**
+     * The workers that execute ledger-route work (ADR-0081): `offline` when none polled their
+     * queue in the last 2 minutes (new work then waits in the queue; it is never handed to an
+     * older worker), `unknown` when the execution service could not be asked. `waiting*` count
+     * this project's ledger-route task runs still queued and planning runs still generating.
+     */
+    ledgerWorkers: z
+      .object({
+        state: z.enum(['online', 'offline', 'unknown']),
+        waitingTaskRuns: z.number().int().min(0),
+        waitingPlanningRuns: z.number().int().min(0),
+      })
+      .strict(),
     /** 0 when none was ever stored (If-Match "0" creates it). */
     version: z.number().int().min(0),
     /** The current UTC month the figures below cover (month of call authorization). */
     month: UsageMonthParam,
     settledMicros: Micros,
     heldMicros: Micros,
-    /** limit − settled − held, never below zero; null while no limit binds the month. */
+    /** limit − settled − held, never below zero; null while the limit is not enforced this month. */
     availableMicros: Micros.nullable(),
     /** Outstanding holds of the month, newest first (at most 100). */
     holds: z.array(SpendHold),

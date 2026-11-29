@@ -67,6 +67,20 @@ const EVENT_TEXT: Record<string, string> = {
   PR_OPENED: 'Opened a pull request',
 };
 
+/**
+ * Why a run's tests did not pass, by recorded outcome (ADR-0074); older events carry no outcome
+ * and read as before.
+ */
+const TEST_NOT_PASSED: Record<string, string> = {
+  failed: 'tests failed',
+  no_tests: 'no tests ran',
+  all_skipped: 'no test passed (all skipped, TODO or expected failures)',
+  unreadable_report: 'test report unreadable',
+  missing_dependencies: 'test dependencies missing',
+  timed_out: 'tests timed out',
+  unsupported_runner: 'tests not run (runner unsupported)',
+};
+
 function detail(type: string, p: Record<string, unknown>): string {
   const s = (k: string) =>
     typeof p[k] === 'string' || typeof p[k] === 'number' ? String(p[k]) : '';
@@ -93,7 +107,7 @@ function detail(type: string, p: Record<string, unknown>): string {
     case 'SANDBOX_EXECUTED':
       return `exit ${s('exitCode')}${p.timedOut ? ' (timed out)' : ''}`;
     case 'PR_OPENED':
-      return `#${s('number')} ${s('url')}, tests ${p.testsPassed ? 'passed' : 'failed'}`;
+      return `#${s('number')} ${s('url')}, ${p.testsPassed ? 'tests passed' : `${TEST_NOT_PASSED[s('testOutcome')] ?? 'tests failed'}${p.draft === true ? ', draft' : ''}`}${typeof p.readyDespiteTests === 'string' ? `. ${p.readyDespiteTests}` : ''}`;
     case 'BUDGET_EXHAUSTED':
     case 'RUN_FAILED':
     case 'RUN_CANCELLED':

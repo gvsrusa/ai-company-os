@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   allowLoopbackIntegrationTargets,
   allowLoopbackModelEndpoints,
+  spendLedgerTaskQueue,
   workerPoolsEnabled,
 } from '@aicos/domain';
 import {
@@ -17,6 +18,8 @@ const Schema = z.object({
   TEMPORAL_ADDRESS: z.string().min(1).default('127.0.0.1:7233'),
   TEMPORAL_NAMESPACE: z.string().min(1).default('aicos'),
   TEMPORAL_TASK_QUEUE: z.string().min(1).default('agent-runs'),
+  /** Spend-ledger task queue (ADR-0081); unset: TEMPORAL_TASK_QUEUE + '-ledger-v1'. */
+  TEMPORAL_LEDGER_TASK_QUEUE: z.string().min(1).optional(),
   WORKER_ENVELOPE_KEY: z.string().min(32),
   /**
    * app_runtime connection for the outbox relay (ADR-0036). The relay acts only as each tenant's
@@ -31,6 +34,8 @@ const Schema = z.object({
   SECRET_STORE_MASTER_KEY_REF: z.string().optional(),
 });
 export type WorkerEnv = z.infer<typeof Schema> & {
+  /** The resolved spend-ledger queue this worker polls besides TEMPORAL_TASK_QUEUE (ADR-0081). */
+  SPEND_LEDGER_TASK_QUEUE: string;
   /** ALLOW_LOOPBACK_MODEL_ENDPOINTS; default on only in development/test, unset = production (ADR-0034). */
   ALLOW_LOOPBACK_MODEL_ENDPOINTS: boolean;
   /** WORKER_POOLS_ENABLED; default on only in development/test, unset = production (ADR-0035). */
@@ -75,6 +80,10 @@ export function loadWorkerEnv(source: Record<string, string | undefined> = proce
   try {
     return {
       ...r.data,
+      SPEND_LEDGER_TASK_QUEUE: spendLedgerTaskQueue(
+        r.data.TEMPORAL_TASK_QUEUE,
+        r.data.TEMPORAL_LEDGER_TASK_QUEUE,
+      ),
       ALLOW_LOOPBACK_INTEGRATION_TARGETS: allowLoopbackIntegrationTargets(source),
       ALLOW_LOOPBACK_MODEL_ENDPOINTS: allowLoopbackModelEndpoints(source),
       WORKER_POOLS_ENABLED: workerPoolsEnabled(source),

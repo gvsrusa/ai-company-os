@@ -16,6 +16,7 @@ const { worker, connection } = await createWorker({
   address: env.TEMPORAL_ADDRESS,
   namespace: env.TEMPORAL_NAMESPACE,
   taskQueue: env.TEMPORAL_TASK_QUEUE,
+  ledgerTaskQueue: env.SPEND_LEDGER_TASK_QUEUE,
   tls: env.TEMPORAL_TLS,
   deps: {
     db,
@@ -59,7 +60,7 @@ const health = createServer((req, res) => {
 
 log.info(
   {
-    taskQueue: env.TEMPORAL_TASK_QUEUE,
+    taskQueues: worker.taskQueues,
     namespace: env.TEMPORAL_NAMESPACE,
     healthPort: env.WORKER_HEALTH_PORT,
   },

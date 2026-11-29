@@ -74,9 +74,15 @@ export async function touchTenantSecret(
   name: string,
   onError: (e: unknown) => void = () => undefined,
 ): Promise<void> {
-  const ctx = await sql<{ u: string | null; t: string | null; r: string | null }>`
+  const ctx = await sql<{
+    u: string | null;
+    t: string | null;
+    r: string | null;
+    l: string | null;
+  }>`
     SELECT current_setting('app.user_id', true) AS u, current_setting('app.tenant_id', true) AS t,
-           current_setting('app.run_id', true) AS r`.execute(trx);
+           current_setting('app.run_id', true) AS r,
+           current_setting('app.spend_ledger', true) AS l`.execute(trx);
   const c = ctx.rows[0];
   const settings: [string, string][] = [];
   for (const [k, v] of [
@@ -85,6 +91,8 @@ export async function touchTenantSecret(
     ['app.run_id', c?.r],
   ] as const)
     if (typeof v === 'string' && UUID.test(v)) settings.push([k, v]);
+  // The worker's spend-ledger capability (withRunTx, ADR-0081): only its one fixed value.
+  if (c?.l === '1') settings.push(['app.spend_ledger', '1']);
   void db
     .transaction()
     .execute(async (t) => {

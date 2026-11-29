@@ -10,6 +10,7 @@ import type {
   DeploymentCreate,
   DeploymentQuery,
   DeploymentReport,
+  DeploymentRestoreCandidates,
   DeploymentTrace,
   DeploymentUpdate,
   ReleaseOverviewPage,
@@ -43,6 +44,7 @@ import {
   gatedEnvironments,
   lockDeployment,
   promoteDeployment,
+  rollbackMoot,
   setOutcomeSource,
   toDeployment,
   type DeploymentRow,
@@ -492,6 +494,66 @@ export class ReleasesService {
     return a;
   }
 
+  /**
+   * The earlier deployment a rollback of `prior` (the live deployment it replaces) restores
+   * (ADR-0078): named by id, or — for clients that send only revision and digest — the most
+   * recent earlier deployment there that ran exactly that artifact. It is of the same application
+   * and environment (another tenant's is not visible: 404), went live no later than `prior`, at
+   * another revision. Revision, build, artifact and digest are all taken from it.
+   */
+  private async restoredDeployment(
+    trx: Trx,
+    prior: DeploymentRow,
+    pick: {
+      restoresDeploymentId?: string | undefined;
+      revision?: string | undefined;
+      artifactDigest?: string | undefined;
+    },
+  ) {
+    let q = trx
+      .selectFrom('deployments')
+      .selectAll()
+      .where('application_id', '=', prior.application_id)
+      .where('environment', '=', prior.environment)
+      .where('status', 'in', ['succeeded', 'rolled_back'])
+      .where('id', '<>', prior.id)
+      .where('finished_at', '<=', prior.finished_at as Date);
+    if (pick.restoresDeploymentId) {
+      const named = await trx
+        .selectFrom('deployments')
+        .select('id')
+        .where('id', '=', pick.restoresDeploymentId)
+        .executeTakeFirst();
+      if (!named) throw notFound();
+      q = q.where('id', '=', pick.restoresDeploymentId);
+    } else
+      q = q
+        .where('revision', '=', pick.revision as string)
+        .where('artifact_digest', '=', pick.artifactDigest as string);
+    const r = await q.orderBy('finished_at', 'desc').orderBy('id', 'desc').executeTakeFirst();
+    if (!r)
+      throw new DomainError(
+        'conflict',
+        pick.restoresDeploymentId
+          ? `A rollback restores an earlier deployment of this application that went live in ${prior.environment} before the one it replaces; ${pick.restoresDeploymentId} is not one.`
+          : `No earlier deployment of this application in ${prior.environment} ran ${(pick.revision ?? '').slice(0, 12)} with the artifact ${(pick.artifactDigest ?? '').slice(0, 19)}. Choose the deployment to restore (restoresDeploymentId).`,
+      );
+    if (r.revision === prior.revision)
+      throw new DomainError(
+        'conflict',
+        'A rollback names a succeeded deployment of this application in the same environment, at another revision.',
+      );
+    if (
+      (pick.revision && pick.revision !== r.revision) ||
+      (pick.artifactDigest && pick.artifactDigest !== r.artifact_digest)
+    )
+      throw new DomainError(
+        'conflict',
+        `The deployment to restore ran ${r.revision.slice(0, 12)} with ${r.artifact_digest.slice(0, 19)}; the revision and digest sent do not match it.`,
+      );
+    return r;
+  }
+
   async requestDeployment(
     trx: Trx,
     ctx: ReleaseCtx,
@@ -499,6 +561,7 @@ export class ReleasesService {
     input: In<typeof DeploymentCreate>,
   ) {
     const app = await this.application(trx, applicationId);
+    let restored: DeploymentRow | null = null;
     if (input.rollsBackDeploymentId) {
       const prior = await trx
         .selectFrom('deployments')
@@ -510,7 +573,7 @@ export class ReleasesService {
         prior.application_id !== app.id ||
         prior.environment !== input.environment ||
         prior.status !== 'succeeded' ||
-        prior.revision === input.revision
+        (input.revision !== undefined && prior.revision === input.revision)
       )
         throw new DomainError(
           'conflict',
@@ -530,22 +593,22 @@ export class ReleasesService {
           'conflict',
           `Only the deployment live in ${input.environment} can be rolled back (${later.id} succeeded later).`,
         );
-      const before = await trx
-        .selectFrom('deployments')
-        .select('id')
-        .where('application_id', '=', app.id)
-        .where('environment', '=', input.environment)
-        .where('revision', '=', input.revision)
-        .where('status', 'in', ['succeeded', 'rolled_back'])
-        .where('finished_at', '<=', prior.finished_at)
-        .executeTakeFirst();
-      if (!before)
-        throw new DomainError(
-          'conflict',
-          `A rollback returns to a revision deployed successfully in ${input.environment} before; ${input.revision.slice(0, 12)} never was.`,
-        );
+      restored = await this.restoredDeployment(trx, prior, input);
     }
-    const a = await this.resolveArtifact(trx, app.id, input.revision, input.artifactDigest);
+    const a = restored
+      ? {
+          artifact_id: restored.artifact_id,
+          build_id: restored.build_id,
+          repository_id: restored.repository_id,
+        }
+      : await this.resolveArtifact(
+          trx,
+          app.id,
+          input.revision as string,
+          input.artifactDigest as string,
+        );
+    const revision = restored?.revision ?? (input.revision as string);
+    const artifactDigest = restored?.artifact_digest ?? (input.artifactDigest as string);
     const row = await trx
       .insertInto('deployments')
       .values({
@@ -556,8 +619,8 @@ export class ReleasesService {
         repository_id: a.repository_id,
         build_id: a.build_id,
         artifact_id: a.artifact_id,
-        revision: input.revision,
-        artifact_digest: input.artifactDigest,
+        revision,
+        artifact_digest: artifactDigest,
         approval_request_id: null,
         provider: null,
         external_id: null,
@@ -566,6 +629,7 @@ export class ReleasesService {
         log_url: null,
         status_detail: null,
         rolls_back_deployment_id: input.rollsBackDeploymentId ?? null,
+        restores_deployment_id: restored?.id ?? null,
         requested_by: ctx.scope.userId,
         promoted_by: null,
         started_at: null,
@@ -585,6 +649,7 @@ export class ReleasesService {
         revision: row.revision,
         artifactDigest: row.artifact_digest,
         rollsBackDeploymentId: row.rolls_back_deployment_id,
+        restoresDeploymentId: row.restores_deployment_id,
       },
       'DeploymentRequested',
     );
@@ -622,6 +687,36 @@ export class ReleasesService {
     });
   }
 
+  /**
+   * What a requested rollback can restore (ADR-0078): the earlier deployments that went live in
+   * its environment before the deployment it replaces, at another revision, one per artifact.
+   */
+  async restoreCandidates(
+    scope: TenantScope,
+    id: string,
+  ): Promise<In<typeof DeploymentRestoreCandidates>> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      const d = await this.load(trx, id);
+      if (!d.rolls_back_deployment_id)
+        return { items: [], unavailable: 'This deployment is not a rollback.' };
+      if (d.status !== 'requested')
+        return {
+          items: [],
+          unavailable: `This rollback is ${d.status.replace('_', ' ')}; what it restores is fixed.`,
+        };
+      const moot = await rollbackMoot(trx, d);
+      if (moot) return { items: [], unavailable: moot };
+      const prior = await this.load(trx, d.rolls_back_deployment_id);
+      const items = await this.verification.rollbackTargets(trx, prior);
+      return {
+        items,
+        unavailable: items.length
+          ? null
+          : `No earlier release of this application went live in ${d.environment} at another revision.`,
+      };
+    });
+  }
+
   /** Re-points a requested deployment at another built artifact; approvals of the old one lapse. */
   async updateDeployment(
     ctx: ReleaseCtx,
@@ -638,20 +733,52 @@ export class ReleasesService {
           'conflict',
           `This deployment is ${d.status}; only a requested deployment can change its artifact.`,
         );
-      const a = await this.resolveArtifact(
-        trx,
-        d.application_id,
-        input.revision,
-        input.artifactDigest,
-      );
+      // A rollback is re-pointed only at another earlier deployment it restores exactly
+      // (ADR-0078); any other deployment at another succeeded build's artifact.
+      let restored: DeploymentRow | null = null;
+      if (d.rolls_back_deployment_id) {
+        const prior = await trx
+          .selectFrom('deployments')
+          .selectAll()
+          .where('id', '=', d.rolls_back_deployment_id)
+          .executeTakeFirstOrThrow();
+        if (prior.status !== 'succeeded' || !prior.finished_at)
+          throw new DomainError(
+            'conflict',
+            `The deployment this rollback was meant to replace is ${prior.status}, so the rollback no longer applies. Request a new one from what is live now.`,
+          );
+        restored = await this.restoredDeployment(trx, prior, input);
+      } else if (input.restoresDeploymentId)
+        throw new DomainError(
+          'validation_failed',
+          'Only a rollback restores an earlier deployment.',
+          {
+            errors: [
+              { path: 'restoresDeploymentId', message: 'This deployment is not a rollback.' },
+            ],
+          },
+        );
+      const a = restored
+        ? {
+            artifact_id: restored.artifact_id,
+            build_id: restored.build_id,
+            repository_id: restored.repository_id,
+          }
+        : await this.resolveArtifact(
+            trx,
+            d.application_id,
+            input.revision as string,
+            input.artifactDigest as string,
+          );
       const row = await trx
         .updateTable('deployments')
         .set({
-          revision: input.revision,
-          artifact_digest: input.artifactDigest,
+          revision: restored?.revision ?? (input.revision as string),
+          artifact_digest: restored?.artifact_digest ?? (input.artifactDigest as string),
           build_id: a.build_id,
           artifact_id: a.artifact_id,
           repository_id: a.repository_id,
+          ...(restored ? { restores_deployment_id: restored.id } : {}),
         })
         .where('id', '=', id)
         .returningAll()
@@ -663,8 +790,16 @@ export class ReleasesService {
         'deployment',
         id,
         {
-          from: { revision: d.revision, artifactDigest: d.artifact_digest },
-          to: { revision: row.revision, artifactDigest: row.artifact_digest },
+          from: {
+            revision: d.revision,
+            artifactDigest: d.artifact_digest,
+            restoresDeploymentId: d.restores_deployment_id,
+          },
+          to: {
+            revision: row.revision,
+            artifactDigest: row.artifact_digest,
+            restoresDeploymentId: row.restores_deployment_id,
+          },
         },
         'DeploymentUpdated',
         row.version,

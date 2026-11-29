@@ -6,7 +6,9 @@ import {
   CapabilityRequest,
   ChangeProposal,
   InvitationCreated,
+  RequirementTrace,
   ServiceCredentialIssued,
+  TaskDetail,
   TaskTransitionResult,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
@@ -595,9 +597,53 @@ describe('capability requests (CAP-001..011)', () => {
         ifm(cr.version),
       )
       .expect(400);
+    // The provider team's work is in review (a run's job): the delivery accepts it with a
+    // workflow receipt (ADR-0073), seen the same through task detail and requirement trace.
+    const providerTask = cr.providerTaskId!;
+    for (const st of ['ready', 'running', 'in_review'])
+      await db.su.query(`UPDATE tasks SET state = $2 WHERE id = $1 AND state <> $2`, [
+        providerTask,
+        st,
+      ]);
+    const before = TaskDetail.parse(
+      (await alice.get(`/v1/tasks/${providerTask}`, h).expect(200)).body,
+    );
     cr = CapabilityRequest.parse((await deliver(alice, p.ordersV1).expect(200)).body);
     expect(cr.state).toBe('published');
     expect(await taskState(blocked)).toBe('ready');
+    const d = TaskDetail.parse((await alice.get(`/v1/tasks/${providerTask}`, h).expect(200)).body);
+    const aliceId = (await alice.get('/v1/me').expect(200)).body.id as string;
+    expect(d.task.state).toBe('accepted');
+    expect(d.acceptance).toMatchObject({
+      kind: 'workflow',
+      acceptedBy: aliceId,
+      taskVersion: before.task.version,
+      acceptanceCriteria: before.task.acceptanceCriteria,
+      reviewBasis: null,
+      evidenceBasis: 'not_stated',
+      pullRequestSelection: 'not_stated',
+    });
+    const req = (
+      await alice
+        .post(`/v1/projects/${p.commerceProject}/requirements`, { statement: 'Refunds' }, h)
+        .expect(201)
+    ).body.id as string;
+    await alice
+      .post(`/v1/requirements/${req}/links`, { subjectType: 'task', subjectId: providerTask }, h)
+      .expect(201);
+    const trace = RequirementTrace.parse(
+      (await alice.get(`/v1/requirements/${req}/trace`, h).expect(200)).body,
+    );
+    expect(trace.tasks[0]!.acceptance).toMatchObject({
+      kind: 'workflow',
+      acceptedBy: aliceId,
+      taskVersion: before.task.version,
+      evidenceBasis: 'not_stated',
+    });
+    const n = await db.su.query(`SELECT 1 FROM task_acceptance_receipts WHERE task_id = $1`, [
+      providerTask,
+    ]);
+    expect(n.rowCount).toBe(1);
   });
 
   it('only a passing consumer verification by someone other than the deliverer closes the request', async () => {

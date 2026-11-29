@@ -11,7 +11,7 @@ import {
   type PlanDraftSummary,
   type PlanDraftUpdate,
 } from '@aicos/contracts';
-import { DomainError } from '@aicos/domain';
+import { DomainError, taskQueueFor } from '@aicos/domain';
 import { signEnvelope } from '@aicos/agent-runtime';
 import {
   isCheckViolation,
@@ -244,6 +244,8 @@ export class PlanningService {
           maxDurationSeconds: policy.maxDurationSeconds,
         }),
         planning_run_id: randomUUID(),
+        // ADR-0081: only spend-ledger workers may execute the planning run.
+        execution_route: 'ledger',
         created_by: ctx.scope.userId,
         updated_by: ctx.scope.userId,
       })
@@ -300,8 +302,12 @@ export class PlanningService {
       this.env.WORKER_ENVELOPE_KEY,
     );
     try {
+      // The draft's persisted route decides the queue; the planner's activities follow it.
       await this.temporal.workflow.start('planDraft', {
-        taskQueue: this.env.TEMPORAL_TASK_QUEUE,
+        taskQueue: taskQueueFor(d.execution_route, {
+          base: this.env.TEMPORAL_TASK_QUEUE,
+          ledger: this.env.SPEND_LEDGER_TASK_QUEUE,
+        }),
         workflowId: planWorkflowId(d.planning_run_id),
         args: [token, d.limits.maxDurationSeconds],
         workflowExecutionTimeout: `${d.limits.maxDurationSeconds + 600} seconds`,

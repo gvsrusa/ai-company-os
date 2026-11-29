@@ -165,20 +165,63 @@ export const BuildSyncResult = z
   .meta({ id: 'BuildSyncResult' });
 
 // ------------------------------------------------------------------ deployments
+/**
+ * A deployment request. A rollback names the live deployment it replaces
+ * (`rollsBackDeploymentId`) and the earlier deployment it restores (`restoresDeploymentId`,
+ * ADR-0078); revision and digest are then taken from the restored deployment (if sent, they must
+ * match it). A rollback sent with revision and digest only resolves to the most recent earlier
+ * deployment that ran exactly that artifact there, or is refused.
+ */
 export const DeploymentCreate = z
   .object({
     environment: Environment,
-    revision: CommitSha,
-    artifactDigest: ArtifactDigest,
+    revision: CommitSha.optional(),
+    artifactDigest: ArtifactDigest.optional(),
     /** A succeeded deployment in the same environment this one rolls back. */
     rollsBackDeploymentId: Uuid.optional(),
+    /** The earlier deployment, in the same environment, a rollback restores exactly. */
+    restoresDeploymentId: Uuid.optional(),
   })
   .strict()
+  .superRefine((v, ctx) => {
+    if (v.restoresDeploymentId && !v.rollsBackDeploymentId)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['restoresDeploymentId'],
+        message: 'Only a rollback (rollsBackDeploymentId) restores an earlier deployment.',
+      });
+    if (!v.restoresDeploymentId)
+      for (const k of ['revision', 'artifactDigest'] as const)
+        if (!v[k])
+          ctx.addIssue({
+            code: 'custom',
+            path: [k],
+            message: `${k} is required unless a rollback names restoresDeploymentId.`,
+          });
+  })
   .meta({ id: 'DeploymentCreate' });
-/** Re-points a requested deployment at another built artifact (invalidates approvals). */
+/**
+ * Re-points a requested deployment at another built artifact (invalidates approvals). A rollback
+ * is re-pointed only at another earlier deployment it restores: `restoresDeploymentId`, or a
+ * revision and digest that resolve to one exactly (ADR-0078).
+ */
 export const DeploymentUpdate = z
-  .object({ revision: CommitSha, artifactDigest: ArtifactDigest })
+  .object({
+    revision: CommitSha.optional(),
+    artifactDigest: ArtifactDigest.optional(),
+    restoresDeploymentId: Uuid.optional(),
+  })
   .strict()
+  .superRefine((v, ctx) => {
+    if (v.restoresDeploymentId) return;
+    for (const k of ['revision', 'artifactDigest'] as const)
+      if (!v[k])
+        ctx.addIssue({
+          code: 'custom',
+          path: [k],
+          message: `${k} is required unless restoresDeploymentId is given.`,
+        });
+  })
   .meta({ id: 'DeploymentUpdate' });
 /** The outcome the deploying pipeline reports for an in-progress deployment. */
 export const DeploymentReport = z
@@ -225,6 +268,12 @@ export const Deployment = z
     logUrl: z.string().nullable(),
     statusDetail: z.string().nullable(),
     rollsBackDeploymentId: Uuid.nullable(),
+    /**
+     * The earlier deployment a rollback restores exactly (ADR-0078). Null on a rollback requested
+     * before that binding existed and not resolvable to one deployment: it must be re-pointed
+     * (PATCH with restoresDeploymentId) before it can be promoted.
+     */
+    restoresDeploymentId: Uuid.nullable(),
     requestedBy: Uuid,
     promotedBy: Uuid.nullable(),
     startedAt: Timestamp.nullable(),
@@ -239,6 +288,27 @@ export const DeploymentList = z
   .object({ items: z.array(Deployment) })
   .strict()
   .meta({ id: 'DeploymentList' });
+/**
+ * The earlier deployments a requested rollback can restore (ADR-0078): those of its application
+ * and environment that went live before the deployment it replaces, at another revision, latest
+ * first, one per artifact. `unavailable` says why there is no choice to make.
+ */
+export const DeploymentRestoreCandidates = z
+  .object({
+    items: z.array(
+      z
+        .object({
+          deploymentId: Uuid,
+          revision: CommitSha,
+          artifactDigest: ArtifactDigest,
+          finishedAt: Timestamp,
+        })
+        .strict(),
+    ),
+    unavailable: z.string().nullable(),
+  })
+  .strict()
+  .meta({ id: 'DeploymentRestoreCandidates' });
 
 // ------------------------------------------------------------------ trace (LIF-009)
 /** A link in the trace: known, or explicitly unknown with the reason (never guessed). */

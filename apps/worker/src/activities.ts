@@ -89,6 +89,7 @@ import {
   type PoolPublishInput,
   type PoolRepo,
 } from './pool-contract.js';
+import { poolReadyDespiteTests } from './pool-discrepancy.js';
 import { requestPullRequestMerge } from './approvals.js';
 import {
   authorizedChat,
@@ -1642,6 +1643,10 @@ export function createActivities(deps: Deps) {
         );
         const report = testReport(profile, pub.sandbox, art.sha256);
         const passed = report.passed;
+        // The platform's own report is authoritative: a pool (e.g. an older build) that opened
+        // the pull request ready for review although the tests did not pass is recorded as such,
+        // never echoed as a correctly kept draft.
+        const readyDespiteTests = poolReadyDespiteTests(report, pub.draft);
         await emit(trx, env, run.company_id, input.seq, 'SANDBOX_EXECUTED', {
           purpose: 'pre-publish verification',
           exitCode: report.exitCode,
@@ -1689,6 +1694,7 @@ export function createActivities(deps: Deps) {
                 branch: plan.branch,
                 files: plan.paths,
                 draft: pub.draft,
+                ...(readyDespiteTests ? { readyDespiteTests } : {}),
                 ...(continuation
                   ? { continues: { number: continuation.number, headSha: continuation.headSha } }
                   : {}),
@@ -1718,6 +1724,7 @@ export function createActivities(deps: Deps) {
           testsPassed: passed,
           testOutcome: report.outcome,
           draft: pub.draft,
+          ...(readyDespiteTests ? { readyDespiteTests } : {}),
           ...(continuation ? { continuesNumber: continuation.number } : {}),
           workerPool: true,
           correlationId: correlationOf(run),

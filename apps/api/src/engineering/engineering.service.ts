@@ -39,6 +39,7 @@ import { toRepository } from '../catalog/catalog.mappers.js';
 import { DesignService, toBrief } from '../design/design.service.js';
 import { RuntimeService } from '../runtime/runtime.service.js';
 import { KnowledgeIngestService } from '../knowledge/knowledge-ingest.service.js';
+import { checksObservationSha256 } from '../common/acceptance-receipts.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -68,6 +69,9 @@ const toPr = (p: Selectable<PullRequestsTable>): In<typeof PullRequest> => ({
     status: c.status,
     conclusion: c.conclusion,
     url: c.url,
+    app: c.app ?? null,
+    startedAt: c.startedAt ?? null,
+    completedAt: c.completedAt ?? null,
   })),
   checksHeadSha: p.checks_head_sha,
   checksCompleteness: p.checks_completeness,
@@ -76,6 +80,7 @@ const toPr = (p: Selectable<PullRequestsTable>): In<typeof PullRequest> => ({
   needsRefresh: p.needs_refresh,
   mergeCommitSha: p.merge_commit_sha,
   continuesPullRequestId: p.continues_pull_request_id,
+  checksObservationSha256: checksObservationSha256(p),
 });
 
 /** Builds the GitHub adapter for a token; the API injects it so tests can point it elsewhere. */

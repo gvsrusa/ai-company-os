@@ -79,9 +79,43 @@ export function nextLink(header: string | null, baseUrl: string): string | null 
 }
 export const FOREIGN_LINK = '\u0000foreign';
 
+/** Bounds of a deployment lookup (ADR-0078): at most this many pages, and no new page after. */
+export interface DeploymentLookupBudget {
+  maxPages: number;
+  maxMillis: number;
+}
+export const DEFAULT_DEPLOYMENT_LOOKUP_BUDGET: DeploymentLookupBudget = {
+  maxPages: 10,
+  maxMillis: 20_000,
+};
+/** The result of `findPlatformDeployment`: only `absent` permits creating a deployment. */
+export type DeploymentLookup =
+  | { outcome: 'found'; pages: number; deployment: ProviderDeployment }
+  | { outcome: 'absent'; pages: number }
+  | { outcome: 'inconclusive'; pages: number; reason: string }
+  | { outcome: 'conflict'; pages: number; ids: string[]; reason: string };
+
 function check(kind: string, value: string, re: RegExp) {
   if (!re.test(value) || value.includes('..'))
     throw new ProviderError(`invalid ${kind}`, 400, false);
+}
+
+/** A check run's producing GitHub App (ADR-0079): numeric id and slug, or null if not given. */
+function checkRunApp(a: unknown): { id: string; slug: string | null } | null {
+  if (!a || typeof a !== 'object') return null;
+  const { id, slug } = a as { id?: unknown; slug?: unknown };
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) return null;
+  return {
+    id: String(id),
+    slug: typeof slug === 'string' && /^[A-Za-z0-9-]{1,100}$/.test(slug) ? slug : null,
+  };
+}
+
+/** A provider timestamp, kept only when it parses (ISO 8601). */
+function isoOrNull(v: unknown): string | null {
+  if (typeof v !== 'string' || v.length > 40) return null;
+  const t = Date.parse(v);
+  return Number.isNaN(t) ? null : new Date(t).toISOString();
 }
 
 /**
@@ -434,6 +468,9 @@ export class GitHubRepositoryService implements RepositoryService {
         status?: unknown;
         conclusion?: unknown;
         html_url?: unknown;
+        started_at?: unknown;
+        completed_at?: unknown;
+        app?: { id?: unknown; slug?: unknown } | null;
       }[];
     };
     const PER_PAGE = 100;
@@ -497,6 +534,9 @@ export class GitHubRepositoryService implements RepositoryService {
           status: typeof c.status === 'string' ? c.status.slice(0, 50) : 'unknown',
           conclusion: typeof c.conclusion === 'string' ? c.conclusion.slice(0, 50) : null,
           url: typeof c.html_url === 'string' ? c.html_url.slice(0, 2000) : null,
+          app: checkRunApp(c.app),
+          startedAt: isoOrNull(c.started_at),
+          completedAt: isoOrNull(c.completed_at),
         });
       }
       if (list.length < PER_PAGE) {
@@ -744,33 +784,44 @@ export class GitHubRepositoryService implements RepositoryService {
   }
 
   /**
-   * Deployments of exactly `sha` to `environment` (`GET /repos/{o}/{r}/deployments`), newest
-   * first, with their payloads, so a retried promotion can find the deployment an earlier
-   * attempt created (for example when its response was lost) instead of creating another.
+   * Looks for the GitHub deployment an earlier promotion attempt created for one platform
+   * deployment (for example when its create response was lost), so a retry never creates a
+   * second one (ADR-0078). Reads `GET /repos/{o}/{r}/deployments?sha=&environment=` page by page
+   * (100 each, newest first) within `budget`, as ADR-0071 reads check runs:
+   * - `found`: exactly one deployment read carries the platform id, at this repository,
+   *   environment, revision and artifact digest (also when a later page could not be read: the
+   *   record exists, so nothing is created either way);
+   * - `absent`: every page was read (the last one was short) and none carries the id; only this
+   *   permits a create;
+   * - `inconclusive`: a page failed or was malformed, the budget ran out, or a deployment
+   *   appeared on two pages (the list shifted, so another may have been skipped);
+   * - `conflict`: a deployment read carries the id but does not match exactly (another
+   *   repository, environment, revision or digest), or more than one does; someone has to
+   *   reconcile them.
+   * Bad credentials (401) still throw.
    */
-  async findDeployments(
+  async findPlatformDeployment(
     owner: string,
     name: string,
-    sha: string,
-    environment: string,
-  ): Promise<(ProviderDeployment & { payload: Record<string, unknown> })[]> {
+    want: { sha: string; environment: string; platformId: string; artifactDigest: string },
+    budget: DeploymentLookupBudget = DEFAULT_DEPLOYMENT_LOOKUP_BUDGET,
+  ): Promise<DeploymentLookup> {
     check('owner', owner, NAME);
     check('repository', name, NAME);
-    check('sha', sha, SHA);
-    check('environment', environment, NAME);
-    const list = await this.call<
-      {
-        id: number;
-        sha: string;
-        environment: string;
-        url?: string;
-        created_at: string;
-        payload?: unknown;
-      }[]
-    >(
-      'GET',
-      `/repos/${enc(owner)}/${enc(name)}/deployments?sha=${sha}&environment=${enc(environment)}&per_page=30`,
-    );
+    check('sha', want.sha, SHA);
+    check('environment', want.environment, NAME);
+    type Raw = {
+      id?: unknown;
+      sha?: unknown;
+      environment?: unknown;
+      url?: unknown;
+      repository_url?: unknown;
+      created_at?: unknown;
+      payload?: unknown;
+    };
+    const PER_PAGE = 100;
+    const path = `/repos/${enc(owner)}/${enc(name)}/deployments?sha=${want.sha}&environment=${enc(want.environment)}&per_page=${PER_PAGE}`;
+    const repoPath = `/repos/${owner}/${name}`.toLowerCase();
     const payloadOf = (p: unknown): Record<string, unknown> => {
       if (typeof p === 'string')
         try {
@@ -781,16 +832,101 @@ export class GitHubRepositoryService implements RepositoryService {
         }
       return p && typeof p === 'object' ? (p as Record<string, unknown>) : {};
     };
-    return list
-      .filter((d) => d.sha === sha && d.environment === environment)
-      .map((d) => ({
-        id: String(d.id),
-        sha: d.sha,
-        environment: d.environment,
-        url: d.url ?? '',
-        createdAt: d.created_at,
-        payload: payloadOf(d.payload),
-      }));
+    const sameRepo = (u: unknown) => {
+      if (typeof u !== 'string') return true; // not reported: the listing is this repository's
+      try {
+        const p = new URL(u).pathname.toLowerCase();
+        return p === repoPath || p.startsWith(`${repoPath}/`);
+      } catch {
+        return false;
+      }
+    };
+    const started = Date.now();
+    const seen = new Set<string>();
+    const matches: (ProviderDeployment & { mismatch: string | null })[] = [];
+    let pages = 0;
+    let incomplete: string | null = null;
+    read: for (let page = 1; ; page += 1) {
+      if (page > budget.maxPages || (page > 1 && Date.now() - started >= budget.maxMillis)) {
+        incomplete = `stopped after ${pages} page${pages === 1 ? '' : 's'} without reaching the end of the listing`;
+        break;
+      }
+      let list: unknown;
+      try {
+        list = await this.call<unknown>('GET', `${path}&page=${page}`);
+      } catch (e) {
+        if (!(e instanceof ProviderError) || e.status === 401) throw e;
+        incomplete = `page ${page} failed: ${e.message}`;
+        break;
+      }
+      if (!Array.isArray(list)) {
+        incomplete = `page ${page} was not a list`;
+        break;
+      }
+      pages = page;
+      for (const d of list as Raw[]) {
+        if (!d || typeof d !== 'object' || typeof d.id !== 'number') {
+          incomplete = `page ${page} held a malformed entry`;
+          break read;
+        }
+        const id = String(d.id);
+        if (seen.has(id)) {
+          incomplete = `deployment ${id} appeared on two pages (the listing shifted while it was read)`;
+          break read;
+        }
+        seen.add(id);
+        const payload = payloadOf(d.payload);
+        if (payload.aicosDeploymentId !== want.platformId) continue;
+        const mismatch = !sameRepo(d.repository_url ?? d.url)
+          ? 'another repository'
+          : d.environment !== want.environment
+            ? `environment ${String(d.environment).slice(0, 50)}`
+            : d.sha !== want.sha
+              ? `revision ${String(d.sha).slice(0, 12)}`
+              : payload.artifactDigest !== want.artifactDigest
+                ? `artifact ${String(payload.artifactDigest).slice(0, 19)}`
+                : null;
+        matches.push({
+          id,
+          sha: typeof d.sha === 'string' ? d.sha : '',
+          environment: typeof d.environment === 'string' ? d.environment : '',
+          url: typeof d.url === 'string' ? d.url : '',
+          createdAt: typeof d.created_at === 'string' ? d.created_at : '',
+          mismatch,
+        });
+      }
+      if (list.length < PER_PAGE) break;
+    }
+    // A record already seen decides even when the rest could not be read; only absence needs
+    // the complete listing.
+    if (matches.length === 0)
+      return incomplete
+        ? { outcome: 'inconclusive', pages, reason: incomplete }
+        : { outcome: 'absent', pages };
+    const bad = matches.find((m) => m.mismatch);
+    if (bad)
+      return {
+        outcome: 'conflict',
+        pages,
+        ids: matches.map((m) => m.id),
+        reason: `GitHub deployment ${bad.id} names this platform deployment but records ${bad.mismatch}`,
+      };
+    if (matches.length > 1)
+      return {
+        outcome: 'conflict',
+        pages,
+        ids: matches.map((m) => m.id),
+        reason: `GitHub holds ${matches.length} deployments for this platform deployment (${matches.map((m) => m.id).join(', ')})`,
+      };
+    const m = matches[0] as ProviderDeployment;
+    const deployment = {
+      id: m.id,
+      sha: m.sha,
+      environment: m.environment,
+      url: m.url,
+      createdAt: m.createdAt,
+    };
+    return { outcome: 'found', pages, deployment };
   }
 
   /** Adds a status to a deployment (`POST /repos/{o}/{r}/deployments/{id}/statuses`). */

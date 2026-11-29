@@ -276,3 +276,32 @@ export async function requestRollbackAction(
   if (!r.ok) return fromProblem(r.problem, { targetDeploymentId, note });
   return { done: 'Rollback requested. Its promotion still needs approval.' };
 }
+
+/**
+ * Chooses the earlier deployment a requested rollback restores (ADR-0078). Revision, build and
+ * artifact are taken from that deployment by the API; an approval of a different artifact lapses.
+ */
+export async function restoreDeploymentAction(
+  tenantId: string,
+  deploymentId: string,
+  version: number,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const restoresDeploymentId = text(fd, 'restoresDeploymentId');
+  if (!restoresDeploymentId)
+    return {
+      fieldErrors: { restoresDeploymentId: 'Choose the deployment to restore.' },
+      values: { restoresDeploymentId },
+    };
+  const r = await api(Deployment, `/v1/deployments/${encodeURIComponent(deploymentId)}`, {
+    method: 'PATCH',
+    body: { restoresDeploymentId },
+    tenantId,
+    ifMatch: version,
+    canWriteCookies: true,
+  });
+  revalidatePath(`/t/${tenantId}/d/${deploymentId}`);
+  if (!r.ok) return fromProblem(r.problem, { restoresDeploymentId });
+  return { done: `This rollback now restores ${r.data.revision.slice(0, 12)}.` };
+}

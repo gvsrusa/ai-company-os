@@ -122,7 +122,9 @@ async function visibleAs(runId: string, tenant = h['X-Tenant-Id']!) {
   try {
     await c.query('BEGIN');
     await c.query(
-      `SELECT set_config('app.tenant_id', $1, true), set_config('app.run_id', $2, true)`,
+      // The current worker's capability declaration (withRunTx, ADR-0081).
+      `SELECT set_config('app.tenant_id', $1, true), set_config('app.run_id', $2, true),
+                set_config('app.spend_ledger', '1', true)`,
       [tenant, runId],
     );
     const read = await c.query<{ company_id: string; name: string }>(

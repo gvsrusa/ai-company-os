@@ -135,6 +135,42 @@ describe('GitHub check-run reads (ADR-0071)', () => {
     expect(log).toEqual(['?per_page=100&page=1', '?per_page=100&page=2']);
   });
 
+  it('keeps the producing app and run times (ADR-0079); malformed values become null', async () => {
+    const r = await new GitHubRepositoryService(
+      't',
+      fake([
+        {
+          total_count: 2,
+          check_runs: [
+            {
+              id: 1,
+              name: 'integration',
+              status: 'completed',
+              conclusion: 'success',
+              started_at: '2026-11-28T10:00:00Z',
+              completed_at: '2026-11-28T10:05:00Z',
+              app: { id: 15368, slug: 'github-actions' },
+            },
+            {
+              id: 2,
+              name: 'integration',
+              status: 'completed',
+              conclusion: 'success',
+              started_at: 'not a time',
+              app: { id: '15368', slug: '<b>x</b>' },
+            },
+          ],
+        },
+      ]),
+    ).getChecks('acme', 'orders', SHA);
+    expect(r.runs[0]).toMatchObject({
+      app: { id: '15368', slug: 'github-actions' },
+      startedAt: '2026-11-28T10:00:00.000Z',
+      completedAt: '2026-11-28T10:05:00.000Z',
+    });
+    expect(r.runs[1]).toMatchObject({ app: null, startedAt: null, completedAt: null });
+  });
+
   it('stops at the page budget: truncated, never green', async () => {
     const r = await new GitHubRepositoryService(
       't',
@@ -485,5 +521,121 @@ describe('Dependabot reads stop at the page cap as partial', () => {
     );
     expect(r).toMatchObject({ complete: false, pages: 3, incomplete: 'stopped after 3 pages' });
     expect(r.alerts.map((a) => a.number)).toEqual([1, 2, 3]);
+  });
+});
+
+describe('GitHub deployment lookup for a retried promotion (ADR-0078)', () => {
+  const SHA = 'a'.repeat(40);
+  const DIGEST = `sha256:${'d'.repeat(64)}`;
+  const want = { sha: SHA, environment: 'production', platformId: 'p-1', artifactDigest: DIGEST };
+  const rec = (id: number, payload: unknown, extra: Record<string, unknown> = {}) => ({
+    id,
+    sha: SHA,
+    environment: 'production',
+    url: `https://api.github.com/repos/acme/shop/deployments/${id}`,
+    created_at: '2026-01-01T00:00:00Z',
+    payload,
+    ...extra,
+  });
+  const other = (from: number, n: number) =>
+    Array.from({ length: n }, (_, i) => rec(from + i, { pipeline: 'other' }));
+  /** A GitHub that serves `pages` (index 0 = page 1); a function entry answers that page. */
+  const serve = (pages: (unknown[] | (() => Response))[]) => {
+    const urls: string[] = [];
+    const gh = new GitHubRepositoryService('t', async (url) => {
+      urls.push(String(url));
+      const page = Number(new URL(String(url)).searchParams.get('page'));
+      const p = pages[page - 1] ?? [];
+      return typeof p === 'function' ? p() : Response.json(p);
+    });
+    return { gh, urls };
+  };
+  const mine = rec(7, { aicosDeploymentId: 'p-1', artifactDigest: DIGEST });
+
+  it('finds the record on a later page, reading the filtered listing page by page', async () => {
+    const { gh, urls } = serve([other(100, 100), [mine, ...other(300, 5)]]);
+    expect(await gh.findPlatformDeployment('acme', 'shop', want)).toEqual({
+      outcome: 'found',
+      pages: 2,
+      deployment: {
+        id: '7',
+        sha: SHA,
+        environment: 'production',
+        url: 'https://api.github.com/repos/acme/shop/deployments/7',
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    });
+    expect(urls).toEqual([
+      `https://api.github.com/repos/acme/shop/deployments?sha=${SHA}&environment=production&per_page=100&page=1`,
+      `https://api.github.com/repos/acme/shop/deployments?sha=${SHA}&environment=production&per_page=100&page=2`,
+    ]);
+  });
+
+  it('reports absence only after a complete listing (a short last page)', async () => {
+    expect(
+      await serve([other(100, 100), []]).gh.findPlatformDeployment('acme', 'shop', want),
+    ).toEqual({ outcome: 'absent', pages: 2 });
+    expect(await serve([[]]).gh.findPlatformDeployment('acme', 'shop', want)).toEqual({
+      outcome: 'absent',
+      pages: 1,
+    });
+  });
+
+  it('is inconclusive when a later page fails, repeats, is malformed or the budget runs out', async () => {
+    const fail = () => Response.json({ message: 'boom' }, { status: 500 });
+    const cases: [unknown[][] | (unknown[] | (() => Response))[], RegExp][] = [
+      [[other(100, 100), fail], /page 2 failed/],
+      [[other(100, 100), other(150, 100)], /appeared on two pages/],
+      [[other(100, 100), { not: 'a list' } as unknown as unknown[]], /page 2 was not a list/],
+      [[other(100, 100), [{ id: 'x' }]], /malformed/],
+    ];
+    for (const [pages, reason] of cases) {
+      const r = await serve(pages).gh.findPlatformDeployment('acme', 'shop', want);
+      expect(r.outcome).toBe('inconclusive');
+      expect(r.outcome === 'inconclusive' && r.reason).toMatch(reason);
+    }
+    const { gh, urls } = serve([other(100, 100), other(200, 100), [mine]]);
+    const r = await gh.findPlatformDeployment('acme', 'shop', want, {
+      maxPages: 2,
+      maxMillis: 20_000,
+    });
+    expect(r).toMatchObject({ outcome: 'inconclusive', pages: 2 });
+    expect(urls).toHaveLength(2);
+    // A first page that fails is inconclusive too; bad credentials still throw.
+    expect((await serve([fail]).gh.findPlatformDeployment('acme', 'shop', want)).outcome).toBe(
+      'inconclusive',
+    );
+    await expect(
+      serve([() => Response.json({}, { status: 401 })]).gh.findPlatformDeployment(
+        'acme',
+        'shop',
+        want,
+      ),
+    ).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('asks for reconciliation when the matching record differs or more than one matches', async () => {
+    const cases: [unknown, RegExp][] = [
+      [
+        rec(8, { aicosDeploymentId: 'p-1', artifactDigest: `sha256:${'e'.repeat(64)}` }),
+        /artifact/,
+      ],
+      [
+        rec(8, { aicosDeploymentId: 'p-1', artifactDigest: DIGEST }, { sha: 'b'.repeat(40) }),
+        /revision/,
+      ],
+      [
+        rec(8, JSON.stringify({ aicosDeploymentId: 'p-1', artifactDigest: DIGEST }), {
+          repository_url: 'https://api.github.com/repos/acme/fork',
+        }),
+        /another repository/,
+      ],
+      [rec(8, { aicosDeploymentId: 'p-1', artifactDigest: DIGEST }), /holds 2 deployments/],
+    ];
+    for (const [second, reason] of cases) {
+      const r = await serve([[mine, second]]).gh.findPlatformDeployment('acme', 'shop', want);
+      expect(r.outcome).toBe('conflict');
+      expect(r.outcome === 'conflict' && r.reason).toMatch(reason);
+    }
   });
 });

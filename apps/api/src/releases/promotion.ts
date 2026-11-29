@@ -59,6 +59,7 @@ export function toDeployment(d: DeploymentRow, gated: readonly string[]): In<typ
     logUrl: d.log_url,
     statusDetail: d.status_detail,
     rollsBackDeploymentId: d.rolls_back_deployment_id,
+    restoresDeploymentId: d.restores_deployment_id,
     requestedBy: d.requested_by,
     promotedBy: d.promoted_by,
     startedAt: iso(d.started_at),
@@ -161,6 +162,13 @@ export async function promoteDeployment(
   // A rollback is promoted only while what it rolls back is still live there (ADR-0076): a newer
   // release that went live after it was requested (or approved) makes it moot. Nothing changes;
   // on the approval path the request is closed as failed.
+  // A rollback requested before it named the deployment it restores (ADR-0078) is promoted only
+  // once someone has chosen that deployment; nothing changes until then, and an approval stays.
+  if (d.rolls_back_deployment_id && !d.restores_deployment_id)
+    throw new DomainError(
+      'conflict',
+      'This rollback does not name the earlier deployment it restores. Choose it (PATCH the deployment with restoresDeploymentId) before promoting.',
+    );
   const moot = d.rolls_back_deployment_id ? await rollbackMoot(trx, d) : null;
   if (moot) return { kind: 'failed', deployment: d, error: moot };
   const active = await trx
@@ -250,26 +258,43 @@ export async function promoteDeployment(
     outcome = { kind: 'in_progress', deployment: row };
   } else {
     try {
-      // Idempotent on retry: an earlier attempt whose response was lost may already have created
-      // the GitHub deployment for this record (matched by its payload); reuse it.
-      let found;
+      // Idempotent on retry (ADR-0078): an earlier attempt whose response was lost may already
+      // have created the GitHub deployment for this record (matched by its payload). Only a
+      // complete listing without it permits a create; a partial or failed read says nothing, so
+      // the deployment stays requested and is retried later, and a conflicting record needs a
+      // person to reconcile it.
+      let lookup;
       try {
-        found = await gh.gh.findDeployments(
-          repo.owner_name,
-          repo.repo_name,
-          d.revision,
-          d.environment,
-        );
+        lookup = await gh.gh.findPlatformDeployment(repo.owner_name, repo.repo_name, {
+          sha: d.revision,
+          environment: d.environment,
+          platformId: d.id,
+          artifactDigest: d.artifact_digest,
+        });
       } catch (e) {
-        // Without the lookup a retry could create a second GitHub deployment, and a failed
-        // lookup says nothing about the deployment itself: leave it requested and retry later.
         if (!(e instanceof ProviderError)) throw e;
         throw new DomainError(
           'not_ready',
           'GitHub could not list existing deployments right now. Try again shortly.',
         );
       }
-      const existing = found.find((x) => x.payload.aicosDeploymentId === d.id);
+      if (lookup.outcome === 'inconclusive')
+        throw new DomainError(
+          'not_ready',
+          redact(
+            `GitHub could not list existing deployments completely (${lookup.reason}), so a new one is not created. Try again shortly.`,
+            [gh.token],
+          ).slice(0, 500),
+        );
+      if (lookup.outcome === 'conflict')
+        throw new DomainError(
+          'conflict',
+          redact(
+            `${lookup.reason}. Reconcile the GitHub deployments of ${d.revision.slice(0, 12)} in ${d.environment} (delete or correct the conflicting record), then promote again; nothing was created.`,
+            [gh.token],
+          ).slice(0, 500),
+        );
+      const existing = lookup.outcome === 'found' ? lookup.deployment : null;
       const created =
         existing ??
         (await gh.gh.createDeployment(repo.owner_name, repo.repo_name, {

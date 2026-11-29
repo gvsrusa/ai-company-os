@@ -26,8 +26,10 @@ const LEASE_SECONDS = 120;
  * Committed runs whose hand-off never finished (ADR-0065). Every run is created with a pending
  * dispatch record in its own transaction; the API dispatches it after commit and settles the
  * record. If the process stops in between, or the hand-off was ambiguous, the record stays
- * pending. This loop leases records past their due time (auth.claim_pending_run_dispatches,
- * FOR UPDATE SKIP LOCKED, safe in every API process) and, as the tenant's service principal,
+ * pending. This loop leases records past their due time
+ * (auth.claim_pending_run_dispatches_routed, FOR UPDATE SKIP LOCKED, safe in every API process;
+ * older API processes use the original claim, which leases them only legacy-route records, so a
+ * ledger run is never recovered onto the base queue — ADR-0081) and, as the tenant's service principal,
  * runs the same dispatch the API runs (`RuntimeService.dispatchRun`): it starts the
  * deterministic workflow `agent-run-<id>` with duplicate ids rejected — "already started" is
  * success — and settles the record and any run intent bound to the run exactly once. An
@@ -79,7 +81,8 @@ export class RunDispatchReconciler {
       skipped: 0,
     };
     const claims = await sql<{ tenant_id: string; run_id: string; claim_token: string }>`
-      SELECT * FROM auth.claim_pending_run_dispatches(${BATCH}::integer, ${LEASE_SECONDS}::integer)`.execute(
+      SELECT tenant_id, run_id, claim_token
+        FROM auth.claim_pending_run_dispatches_routed(${BATCH}::integer, ${LEASE_SECONDS}::integer)`.execute(
       this.db,
     );
     for (const c of claims.rows) {

@@ -61,6 +61,10 @@ export interface RunScope {
 /**
  * Worker transaction bound to one run (ADR-0023). Use only with the `aicos_worker` role and only
  * after the work envelope has been verified; RLS then limits the worker to that run.
+ *
+ * It also declares the spend-ledger capability (`app.spend_ledger`, ADR-0081): this code
+ * reserves every paid model call before sending it, so it may execute `ledger`-route work.
+ * Worker code from before the ledger never set it and sees no such run.
  */
 export async function withRunTx<T>(
   db: Kysely<DB>,
@@ -71,7 +75,8 @@ export async function withRunTx<T>(
   assertUuid('runId', scope.runId);
   return db.transaction().execute(async (trx) => {
     await sql`SELECT set_config('app.tenant_id', ${scope.tenantId}, true),
-                     set_config('app.run_id', ${scope.runId}, true)`.execute(trx);
+                     set_config('app.run_id', ${scope.runId}, true),
+                     set_config('app.spend_ledger', '1', true)`.execute(trx);
     return fn(trx);
   });
 }

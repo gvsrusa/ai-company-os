@@ -29,6 +29,15 @@ export function receiptSummary(
   return `Version ${r.taskVersion} accepted on ${when(r.acceptedAt)} by ${who}${basis}.`;
 }
 
+/** How the receipt's pull request was chosen (ADR-0080). */
+const SELECTION_TEXT: Record<string, string> = {
+  reviewed:
+    'The reviewer named this pull request, and the acceptance confirmed this head and CI read were the ones they saw.',
+  not_stated:
+    'The latest pull request at acceptance. The acceptance did not say which pull request was reviewed.',
+  unknown: 'Recorded before receipts said which pull request was reviewed.',
+};
+
 export const evidenceBasisText = (b: Receipt['evidenceBasis']) =>
   b === 'none_cited'
     ? 'None. The reviewer stated that no evidence informed the decision.'
@@ -77,7 +86,9 @@ export function AcceptanceReceiptSection({
             )}
             <dt>Pull request</dt>
             <dd>
-              {pr ? (
+              {r.pullRequestSelection === 'none_reviewed' ? (
+                'None reviewed. The reviewer stated that they reviewed no pull request.'
+              ) : pr ? (
                 <>
                   <a href={pr.url} rel="noreferrer noopener">
                     #{pr.number}
@@ -94,6 +105,9 @@ export function AcceptanceReceiptSection({
                       )}
                     </>
                   )}
+                  <span className="block text-muted-foreground">
+                    {SELECTION_TEXT[r.pullRequestSelection ?? 'unknown']}
+                  </span>
                 </>
               ) : (
                 'None at acceptance'
@@ -184,6 +198,7 @@ type TraceAcceptance = {
   citedEvidenceIds: string[];
   pullRequestNumber: number | null;
   pullRequestHeadSha: string | null;
+  pullRequestSelection: Receipt['pullRequestSelection'];
 };
 
 /** A requirement trace's one-line acceptance receipt of a linked task (ADR-0073). */
@@ -194,9 +209,19 @@ export function traceReceiptText(a: TraceAcceptance, people: People): string {
     : a.evidenceBasis === 'none_cited'
       ? 'stated that no evidence informed it'
       : 'did not say which evidence informed it';
-  const pr =
+  const at =
     a.pullRequestNumber !== null && a.pullRequestHeadSha
-      ? `; pull request #${a.pullRequestNumber} at ${a.pullRequestHeadSha.slice(0, 12)}`
-      : '';
+      ? `pull request #${a.pullRequestNumber} at ${a.pullRequestHeadSha.slice(0, 12)}`
+      : null;
+  const pr =
+    a.pullRequestSelection === 'none_reviewed'
+      ? '; reviewed no pull request'
+      : !at
+        ? ''
+        : a.pullRequestSelection === 'reviewed'
+          ? `; reviewed ${at}`
+          : a.pullRequestSelection === 'not_stated'
+            ? `; latest ${at} (which one was reviewed was not stated)`
+            : `; ${at}`;
   return `Version ${a.taskVersion} accepted on ${when(a.acceptedAt)} by ${personLabel(a.acceptedBy, people)}, who ${cited}${pr}.`;
 }

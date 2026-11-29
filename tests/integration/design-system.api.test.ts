@@ -695,5 +695,11 @@ describe('capability delivery respects the design gate (DES-006)', () => {
     expect(held.reason).toMatch(/pull request #9 awaits design re-review/);
     const state = await db.su.query(`SELECT state FROM tasks WHERE id = $1`, [providerTask]);
     expect(state.rows[0].state).toBe('in_review');
+    // Held, so not accepted: no acceptance receipt (ADR-0073).
+    const receipts = await db.su.query(
+      `SELECT 1 FROM task_acceptance_receipts WHERE task_id = $1`,
+      [providerTask],
+    );
+    expect(receipts.rowCount).toBe(0);
   });
 });

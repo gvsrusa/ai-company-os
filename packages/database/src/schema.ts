@@ -419,6 +419,10 @@ export interface TaskAcceptanceReceiptsTable {
   pr_head_sha: string | null;
   pr_checks_status: string | null;
   pr_checks_head_sha: string | null;
+  /** How the pull request was chosen (0067); null on receipts written before it. */
+  pr_selection: 'reviewed' | 'none_reviewed' | 'not_stated' | null;
+  /** Digest of the frozen pull request head and CI read (0067). */
+  pr_observation_sha256: string | null;
   created_at: CreatedAt;
 }
 
@@ -462,6 +466,9 @@ export interface RunAuthzCtx {
   grantIds: string[];
 }
 
+/** Which workers may execute a run or planning run (0068, ADR-0081). */
+export type ExecutionRoute = 'legacy' | 'ledger';
+
 export interface AgentRunsTable {
   id: Generated<string>;
   tenant_id: string;
@@ -498,6 +505,8 @@ export interface AgentRunsTable {
   feedback_transition_id: ColumnType<string | null, string | null | undefined, never>;
   /** The repository test profile the database snapshotted at insert (0060); null = no repository. */
   test_profile: ColumnType<RunTestProfile | null, never, never>;
+  /** 0068: `ledger` = only spend-ledger workers may execute it (ADR-0081); never updated. */
+  execution_route: ColumnType<ExecutionRoute, ExecutionRoute | undefined, never>;
   cancel_requested_at: Date | null;
   created_at: CreatedAt;
   started_at: Date | null;
@@ -947,6 +956,10 @@ export interface PullRequestsTable {
       status: string;
       conclusion: string | null;
       url: string | null;
+      /** The GitHub App that produced the run (ADR-0079; absent on earlier reads). */
+      app?: { id: string; slug: string | null } | null;
+      startedAt?: string | null;
+      completedAt?: string | null;
     }[],
     string | undefined,
     string
@@ -1529,6 +1542,7 @@ export interface DB {
   run_dispatches: RunDispatchesTable;
   pull_request_impact_checks: PullRequestImpactChecksTable;
   repository_merge_policies: RepositoryMergePoliciesTable;
+  repository_check_policies: RepositoryCheckPoliciesTable;
   repository_test_profiles: RepositoryTestProfilesTable;
   rework_continuations: ReworkContinuationsTable;
   contract_evidence_exceptions: ContractEvidenceExceptionsTable;
@@ -1615,6 +1629,8 @@ export interface DeploymentsTable {
   log_url: string | null;
   status_detail: string | null;
   rolls_back_deployment_id: ColumnType<string | null, string | null | undefined, never>;
+  /** The earlier deployment a rollback restores (migration 0065); fixed once promoted. */
+  restores_deployment_id: ColumnType<string | null, string | null | undefined, string | null>;
   requested_by: string;
   promoted_by: string | null;
   started_at: Date | null;
@@ -2029,6 +2045,8 @@ export interface PlanDraftsTable {
   dispatch_deadline: Date | null;
   reconcile_claim_token: string | null;
   reconcile_claimed_until: Date | null;
+  /** 0068: `ledger` = only spend-ledger workers may execute it (ADR-0081); never updated. */
+  execution_route: ColumnType<ExecutionRoute, ExecutionRoute | undefined, never>;
   version: Generated<number>;
   created_by: string;
   updated_by: string;
@@ -2191,6 +2209,8 @@ export interface RunDispatchesTable {
   due_at: Generated<Date>;
   claim_token: ColumnType<string | null, never, never>;
   claimed_until: ColumnType<Date | null, never, never>;
+  /** 0068: copied from the run on insert (ADR-0081). */
+  execution_route: ColumnType<ExecutionRoute, ExecutionRoute | undefined, never>;
   created_by: string;
   created_at: CreatedAt;
   settled_at: Date | null;
@@ -2256,4 +2276,23 @@ export interface ModelSpendReservationsTable {
   note: string | null;
   created_at: ColumnType<Date, never, never>;
   resolved_at: ColumnType<Date | null, never, never>;
+}
+
+/** One required CI check of a repository's merge policy (ADR-0079). */
+export interface RequiredCheckRow {
+  name: string;
+  /** The GitHub App that must produce the run; null: any app, when only one produces the name. */
+  appId: string | null;
+  appSlug: string | null;
+}
+
+/** Required named CI checks before merge (ADR-0079); no row or an empty list: none. */
+export interface RepositoryCheckPoliciesTable {
+  tenant_id: string;
+  company_id: string;
+  repository_id: string;
+  required_checks: ColumnType<RequiredCheckRow[], string, string>;
+  version: Generated<number>;
+  updated_by: string;
+  updated_at: ColumnType<Date, Date | undefined, Date>;
 }

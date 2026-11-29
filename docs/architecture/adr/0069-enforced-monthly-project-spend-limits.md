@@ -172,3 +172,13 @@ create (if absent) and lock the current UTC month's `project_spend_months` row u
 lock as reservations, then lock the `project_spend_limits` row. Hold both locks through commit;
 evaluate activation history and settled + held obligations only after taking the month lock.
 This order also applies to first-time activation and clearing a limit.
+
+## Amendment — 2026-11-28 (ADR-0081)
+
+The deferred limitation "old worker processes running pre-ledger code during a rolling deploy are
+not fenced" is resolved by ADR-0081: new task runs and planning runs go to a task queue only
+spend-ledger workers poll, the route is persisted (migration 0068) and fenced again in the
+worker's RLS, and activation counts every legacy-route run or planning run (not only those
+created before the ledger) and open paid private-pool jobs. A limit whose month has come is
+enforced but declared active (`activeThisMonth`) only once that work has drained
+(`spend_work_unfenced`).

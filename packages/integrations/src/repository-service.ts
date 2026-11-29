@@ -118,6 +118,14 @@ export interface CheckRunInfo {
   status: string;
   conclusion: string | null;
   url: string | null;
+  /**
+   * The GitHub App that produced the run (ADR-0079): its numeric id and slug. Two apps may
+   * report a run with the same name; only the id tells them apart. Null when not reported.
+   */
+  app: { id: string; slug: string | null } | null;
+  /** When the run started and completed (ISO 8601), as reported; orders reruns. */
+  startedAt: string | null;
+  completedAt: string | null;
 }
 
 /**

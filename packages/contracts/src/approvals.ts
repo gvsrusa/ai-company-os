@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { APPROVAL_STATUSES, APPROVER_ROLES } from '@aicos/domain';
 import { Timestamp, Uuid } from './common.js';
 import { Environment } from './catalog.js';
+import { RequiredChecksBinding } from './required-checks.js';
 
 /** Open action name (`noun.verb`); the API accepts only actions registered with an executor. */
 export const ApprovalActionName = z
@@ -44,6 +45,12 @@ export const PullRequestMergeTarget = z
       })
       .strict()
       .optional(),
+    /**
+     * Present when the repository requires named CI checks (ADR-0079): the policy version and
+     * digest, and the run that satisfied each check at the head. Decisions and execution
+     * (with a fresh provider read) re-check it.
+     */
+    requiredChecks: RequiredChecksBinding.optional(),
   })
   .strict()
   .meta({ id: 'PullRequestMergeTarget' });

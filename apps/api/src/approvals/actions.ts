@@ -14,7 +14,13 @@ import {
   type ApprovalPolicyRule,
   type ErrorCode,
 } from '@aicos/domain';
-import { buildMergeTarget, type DB as Schema, type TenantScope } from '@aicos/database';
+import {
+  buildMergeTarget,
+  storedCheckRead,
+  verifyRequiredChecks,
+  type DB as Schema,
+  type TenantScope,
+} from '@aicos/database';
 import { parseTarget } from './targets.js';
 import { architectureReuse, contractRetireException } from '../reuse/portfolio-actions.js';
 import { dataExport, httpWrite, mcpCall } from '../integrations/actions.js';
@@ -117,8 +123,12 @@ const pullRequestMerge: ApprovalActionDef = {
   },
 
   async beforeApprove(trx, raw) {
-    const v = await verifyMergeEvidence(trx, PullRequestMergeTarget.parse(raw));
+    const t = PullRequestMergeTarget.parse(raw);
+    const v = await verifyMergeEvidence(trx, t);
     if (!v.ok) throw new DomainError(v.code, v.error);
+    // ADR-0079: the bound policy and runs, against the pull request's last stored read.
+    const c = await verifyRequiredChecks(trx, t, await storedCheckRead(trx, t.pullRequestId));
+    if (!c.ok) throw new DomainError(c.code, c.error);
   },
 
   title(raw) {
@@ -163,6 +173,13 @@ const pullRequestMerge: ApprovalActionDef = {
       if (evidence.final) return { kind: 'failed', error: evidence.error, code: evidence.code };
       throw new DomainError(evidence.code, evidence.error);
     }
+    // ADR-0079: an edited policy, or a request raised without checks the repository now
+    // requires, closes the request before anything reaches GitHub. `needsRead`: the bound runs
+    // are re-judged on a fresh read of the approved head below, before the merge call.
+    const policyVerdict = await verifyRequiredChecks(trx, t, null);
+    if (!policyVerdict.ok && policyVerdict.final)
+      return { kind: 'failed', error: policyVerdict.error, code: policyVerdict.code };
+    const needsRead = !policyVerdict.ok;
     // Configuration problems leave the request approved: fix the connection and execute again.
     if (!row.credential_ref || row.connection_status !== 'active')
       throw new DomainError('conflict', 'The repository has no active GitHub connection.');
@@ -220,6 +237,21 @@ const pullRequestMerge: ApprovalActionDef = {
     } else if (live.state !== 'open') {
       return { kind: 'failed', error: `Pull request #${t.number} is ${live.state} on GitHub.` };
     } else {
+      if (needsRead) {
+        let fresh;
+        try {
+          fresh = await gh.getChecks(t.owner, t.repo, t.headSha);
+        } catch (e) {
+          return permanent(e);
+        }
+        const c = await verifyRequiredChecks(trx, t, fresh);
+        if (!c.ok) {
+          // A partial read leaves the request approved (read again and execute again); a newer
+          // run, a missing or failed check, or another head closes it. No merge call either way.
+          if (!c.final) throw new DomainError(c.code, c.error);
+          return { kind: 'failed', error: c.error, code: c.code };
+        }
+      }
       try {
         const r = await gh.mergePullRequest(
           t.owner,

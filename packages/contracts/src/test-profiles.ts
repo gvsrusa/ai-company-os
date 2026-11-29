@@ -58,6 +58,14 @@ export const TestReport = z
     outcome: z.enum(TEST_OUTCOMES),
     tests: z.number().int().min(0).nullable(),
     failed: z.number().int().min(0).nullable(),
+    /**
+     * Ordinary passes and the skipped, TODO and expected-failure counts (null: the runner does not
+     * report it, or printed no complete summary). Absent on reports recorded before they were read.
+     */
+    passing: z.number().int().min(0).nullable().optional(),
+    skipped: z.number().int().min(0).nullable().optional(),
+    todo: z.number().int().min(0).nullable().optional(),
+    expectedFailures: z.number().int().min(0).nullable().optional(),
     passed: z.boolean(),
     exitCode: z.number().int().nullable(),
     timedOut: z.boolean(),

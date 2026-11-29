@@ -28,6 +28,7 @@ import { syncSecurityAlertsAction } from '@/app/incident-actions';
 import { AccessGrants } from '@/components/reuse-bits';
 import { Releases } from '@/components/releases';
 import { MergePolicyControl } from '@/components/contract-evidence';
+import { RequiredChecksControl } from '@/components/required-checks';
 import { TestProfileControl } from '@/components/test-profile';
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
@@ -431,6 +432,15 @@ export default async function ApplicationRecord({
                     repositoryName={`${r.ownerName}/${r.repoName}`}
                     manage={manage}
                   />
+                  {r.provider === 'github' && (
+                    <RequiredChecksControl
+                      tenantId={tenantId}
+                      applicationId={applicationId}
+                      repositoryId={r.id}
+                      repositoryName={`${r.ownerName}/${r.repoName}`}
+                      manage={manage}
+                    />
+                  )}
                   {r.provider === 'github' && (
                     <TestProfileControl
                       tenantId={tenantId}

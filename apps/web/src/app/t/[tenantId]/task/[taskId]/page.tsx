@@ -305,6 +305,17 @@ export default async function TaskRecord({
       />
     </FormOverlay>
   );
+  // ADR-0080: the pull request the reviewer reviewed, at the head and CI read shown here. The
+  // acceptance refuses it if either changed since; the default is the latest run's latest one.
+  const prsNewestFirst = [...evidence.pullRequests].sort((a, b) => b.number - a.number);
+  const defaultPr =
+    prsNewestFirst.find((pr) => pr.runId === runsNewestFirst[0]?.id) ?? prsNewestFirst[0];
+  const prChecksText = (pr: (typeof prsNewestFirst)[number]) =>
+    pr.checksHeadSha === null
+      ? 'checks not read'
+      : pr.checksHeadSha !== pr.headSha
+        ? `checks ${pr.checksStatus} for an earlier commit`
+        : `checks ${pr.checksStatus}`;
   // Acceptance receipt (ADR-0073): the reviewer names the run accepted and the evidence that
   // informed the decision, or states that none did; the receipt freezes them with this version.
   const acceptForm = (
@@ -312,7 +323,7 @@ export default async function TaskRecord({
       key="accepted"
       trigger="Accept work"
       title="Accept work"
-      description={`Accept version ${d.task.version} because the result meets the criteria. The receipt keeps this version, its criteria, your note, the run and evidence you select, and the pull request head as it is now.`}
+      description={`Accept version ${d.task.version} because the result meets the criteria. The receipt keeps this version, its criteria, your note, the run and evidence you select, and the pull request you reviewed at the head and CI result shown here. If either changes before you accept, nothing is accepted and you are told what changed.`}
     >
       <ActionForm
         id="move-accepted"
@@ -334,6 +345,23 @@ export default async function TaskRecord({
                       label: `${r.agentName}, ${when(r.createdAt)}${i === 0 ? ' (latest)' : ''}`,
                     })),
                     { value: '', label: 'No specific run' },
+                  ],
+                },
+              ] satisfies FieldSpec[])
+            : []),
+          ...(defaultPr
+            ? ([
+                {
+                  kind: 'select',
+                  name: 'reviewedPullRequest',
+                  label: 'Pull request you reviewed',
+                  defaultValue: `${defaultPr.id}:${defaultPr.headSha}:${defaultPr.checksObservationSha256}`,
+                  options: [
+                    ...prsNewestFirst.map((pr) => ({
+                      value: `${pr.id}:${pr.headSha}:${pr.checksObservationSha256}`,
+                      label: `#${pr.number} at ${pr.headSha.slice(0, 12)}, ${prChecksText(pr)}${pr.state === 'open' ? '' : ` (${pr.state})`}`,
+                    })),
+                    { value: 'none', label: 'I did not review a pull request' },
                   ],
                 },
               ] satisfies FieldSpec[])

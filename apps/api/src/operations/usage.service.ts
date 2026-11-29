@@ -13,6 +13,7 @@ import { DomainError, usdFromMicros } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
+import { SpendLedgerWorkers, type LedgerWorkerState } from '../runtime/ledger-workers.js';
 import type { ActorCtx } from '../common/actor-tx.js';
 
 const iso = (d: Date) => d.toISOString();
@@ -51,7 +52,10 @@ export function utcMonth(month: string | undefined, now = new Date()) {
  */
 @Injectable()
 export class UsageService {
-  constructor(@Inject(DB) private readonly db: Kysely<Schema>) {}
+  constructor(
+    @Inject(DB) private readonly db: Kysely<Schema>,
+    @Inject(SpendLedgerWorkers) private readonly ledgerWorkers: SpendLedgerWorkers,
+  ) {}
 
   async month(
     scope: TenantScope,
@@ -435,6 +439,7 @@ export class UsageService {
     scope: TenantScope,
     projectId: string,
   ): Promise<z.infer<typeof ProjectSpendLimit>> {
+    const workers = await this.ledgerWorkers.state();
     return withTenantTx(this.db, scope, async (trx) => {
       const project = await trx
         .selectFrom('projects')
@@ -442,7 +447,7 @@ export class UsageService {
         .where('id', '=', projectId)
         .executeTakeFirst();
       if (!project) throw notFound();
-      return this.limitView(trx, project.id, project.company_id);
+      return this.limitView(trx, project.id, project.company_id, workers);
     });
   }
 
@@ -459,6 +464,7 @@ export class UsageService {
     expected: number,
     input: z.infer<typeof SpendLimitUpdate>,
   ): Promise<z.infer<typeof ProjectSpendLimit>> {
+    const workers = await this.ledgerWorkers.state();
     return withTenantTx(this.db, ctx.scope, async (trx) => {
       const project = await trx
         .selectFrom('projects')
@@ -536,7 +542,7 @@ export class UsageService {
           'precondition_failed',
           'If-Match does not match the current version.',
         );
-      const view = await this.limitView(trx, projectId, project.company_id);
+      const view = await this.limitView(trx, projectId, project.company_id, workers);
       await recordChange(trx, {
         tenantId: ctx.scope.tenantId,
         actorId: ctx.scope.userId,
@@ -572,6 +578,7 @@ export class UsageService {
     trx: Transaction<Schema>,
     projectId: string,
     companyId: string,
+    workers: LedgerWorkerState,
   ): Promise<z.infer<typeof ProjectSpendLimit>> {
     const month = await currentMonth(trx);
     const limit = await trx
@@ -613,9 +620,19 @@ export class UsageService {
        LIMIT 100`.execute(trx);
     const limitMicros = limit ? micros(limit.limit_micros) : null;
     const effectiveMonth = limitMicros === null ? null : (limit?.effective ?? null);
-    const active = effectiveMonth !== null && effectiveMonth <= month;
+    const enforced = effectiveMonth !== null && effectiveMonth <= month;
+    // ADR-0081: declared active only once nothing can still send a request outside the ledger.
+    const unfenced =
+      limitMicros === null ? { items: [], total: 0 } : await unfencedWork(trx, projectId);
+    const active = enforced && unfenced.total === 0;
+    const waiting = await waitingLedgerWork(trx, projectId);
     let deferral: z.infer<typeof ProjectSpendLimit>['deferral'] = null;
-    if (limitMicros !== null && !active && limit?.effective) {
+    if (enforced && !active) {
+      deferral = {
+        code: 'spend_work_unfenced',
+        message: `This limit is enforced on every paid call reserved in the spend ledger, but it is not active yet: ${unfencedWords(unfenced.total)} can still send model requests outside the ledger. It becomes active when that work finishes or is cancelled.`,
+      };
+    } else if (limitMicros !== null && !enforced && limit?.effective) {
       const open = await unresolvedHistory(trx, projectId, month);
       deferral = {
         code: 'spend_history_unresolved',
@@ -630,13 +647,19 @@ export class UsageService {
       limitMicros,
       effectiveMonth,
       activeThisMonth: active,
+      enforcedThisMonth: enforced,
       deferral,
+      unfencedWork: unfenced.items,
+      unfencedWorkTotal: unfenced.total,
+      ledgerWorkers: { state: workers, ...waiting },
       version: limit?.version ?? 0,
       month,
       settledMicros: head.settled,
       heldMicros: head.held,
       availableMicros:
-        active && limitMicros !== null ? Math.max(0, limitMicros - head.settled - head.held) : null,
+        enforced && limitMicros !== null
+          ? Math.max(0, limitMicros - head.settled - head.held)
+          : null,
       holds: holds.rows.flatMap((h) => {
         const source =
           h.run_kind === 'task_run' && h.agent_run_id && h.task_id
@@ -717,10 +740,12 @@ async function ledgerHead(trx: Transaction<Schema>, projectId: string, month: st
 }
 
 /**
- * What keeps this UTC month's spend from being fully known (ADR-0069): work from before the
- * ledger existed that could have spent in the month (historical zero backfills included,
- * ADR-0062), and paid calls of the month whose cost is unknown (ambiguous holds, or paid calls
- * in flight without a bound). Empty when the ledger accounts for every call of the month.
+ * What keeps this UTC month's spend from being fully known (ADR-0069, ADR-0081): runs and
+ * planning runs on the base task queue (`legacy` route: everything from before the ledger, and
+ * anything an older API process started) that could have spent in the month, since a worker
+ * from before the ledger may have executed them; paid calls of the month whose cost is unknown
+ * (ambiguous holds, or paid calls in flight without a bound); and paid private-pool jobs that can
+ * still send a request. Empty when the ledger accounts for every call of the month.
  */
 export async function unresolvedHistory(
   trx: Transaction<Schema>,
@@ -728,32 +753,141 @@ export async function unresolvedHistory(
   month: string,
 ): Promise<string[]> {
   const start = `${month}-01`;
-  const r = await sql<{ runs: number; plans: number; uncertain: number }>`
+  const r = await sql<{ runs: number; plans: number; uncertain: number; pool: number }>`
     SELECT
       (SELECT count(*)::int FROM agent_runs a
-        WHERE a.project_id = ${projectId} AND a.created_at < model_spend_ledger_since()
+        WHERE a.project_id = ${projectId} AND a.execution_route = 'legacy'
           AND (a.ended_at IS NULL OR a.ended_at >= ${start}::date::timestamp AT TIME ZONE 'UTC')) AS runs,
       (SELECT count(*)::int FROM plan_drafts d
-        WHERE d.project_id = ${projectId} AND d.status <> 'draft'
-          AND d.created_at < model_spend_ledger_since()
+        WHERE d.project_id = ${projectId} AND d.status <> 'draft' AND d.execution_route = 'legacy'
           AND (d.generated_at IS NULL OR d.generated_at >= ${start}::date::timestamp AT TIME ZONE 'UTC')) AS plans,
       (SELECT count(*)::int FROM model_spend_reservations x
         WHERE x.project_id = ${projectId} AND x.month = ${start}::date
           AND (x.prompt_per_1k_micros > 0 OR x.completion_per_1k_micros > 0)
-          AND (x.state = 'ambiguous' OR (x.state = 'held' AND x.prompt_token_bound IS NULL))) AS uncertain`.execute(
-    trx,
-  );
-  const row = r.rows[0] ?? { runs: 0, plans: 0, uncertain: 0 };
+          AND (x.state = 'ambiguous' OR (x.state = 'held' AND x.prompt_token_bound IS NULL))) AS uncertain,
+      (SELECT count(*)::int FROM pool_jobs j JOIN agent_runs a ON a.tenant_id = j.tenant_id AND a.id = j.run_id
+        WHERE a.project_id = ${projectId} AND ${openPaidPoolJob}) AS pool`.execute(trx);
+  const row = r.rows[0] ?? { runs: 0, plans: 0, uncertain: 0, pool: 0 };
   const out: string[] = [];
   const n = (k: number, one: string, many: string) => (k === 1 ? one : `${k} ${many}`);
-  if (row.runs) out.push(`${n(row.runs, '1 run', 'runs')} from before spend was reserved per call`);
+  if (row.runs)
+    out.push(
+      `${n(row.runs, '1 run', 'runs')} started outside the spend ledger (before it, or by an older version)`,
+    );
   if (row.plans)
     out.push(
-      `${n(row.plans, '1 planning run', 'planning runs')} from before spend was reserved per call`,
+      `${n(row.plans, '1 planning run', 'planning runs')} started outside the spend ledger (before it, or by an older version)`,
     );
   if (row.uncertain)
     out.push(
       `${n(row.uncertain, '1 paid call', 'paid calls')} whose cost is unknown (it may have been billed)`,
     );
+  if (row.pool)
+    out.push(
+      `${n(row.pool, '1 paid private-pool job', 'paid private-pool jobs')} that can still send a request`,
+    );
   return out;
+}
+
+/**
+ * A paid private-pool model job that can still send a request (ADR-0081): queued or leased, or
+ * expired or cancelled within the last 10 minutes after being leased (the pool may still be running
+ * it). Paid: its run reserved a priced private-pool call, or the run is outside the ledger.
+ */
+const openPaidPoolJob = sql<boolean>`j.kind = 'model_step'
+  AND (j.status IN ('queued','leased')
+       OR (j.status IN ('expired','cancelled') AND j.attempts > 0
+           AND j.finished_at > now() - interval '10 minutes'))
+  AND (a.execution_route = 'legacy'
+       OR EXISTS (SELECT 1 FROM model_spend_reservations x
+                   WHERE x.tenant_id = a.tenant_id AND x.agent_run_id = a.id AND x.private_pool
+                     AND (x.prompt_per_1k_micros > 0 OR x.completion_per_1k_micros > 0)))`;
+
+const UNFENCED_LIST = 50;
+type Unfenced = z.infer<typeof ProjectSpendLimit>['unfencedWork'][number];
+
+/** Work that can still send a model request outside the spend ledger, oldest first (ADR-0081). */
+export async function unfencedWork(
+  trx: Transaction<Schema>,
+  projectId: string,
+): Promise<{ items: Unfenced[]; total: number }> {
+  const r = await sql<{
+    kind: 'task_run' | 'planning_run' | 'pool_job';
+    id: string;
+    /** The run (the planning run's id for a draft). */
+    run_id: string;
+    /** The task, or the draft's objective. */
+    task_id: string;
+    title: string | null;
+    status: string;
+    created_at: Date;
+    total: number;
+  }>`
+    WITH w AS (
+      SELECT 'task_run' AS kind, a.id, a.id AS run_id, a.task_id, t.title, a.state AS status, a.created_at
+        FROM agent_runs a JOIN tasks t ON t.tenant_id = a.tenant_id AND t.id = a.task_id
+       WHERE a.project_id = ${projectId} AND a.execution_route = 'legacy'
+         AND a.state IN ('queued','running')
+      UNION ALL
+      SELECT 'planning_run', d.id, d.planning_run_id, d.objective_id, d.objective_title, d.status, d.created_at
+        FROM plan_drafts d
+       WHERE d.project_id = ${projectId} AND d.execution_route = 'legacy' AND d.status = 'generating'
+      UNION ALL
+      SELECT 'pool_job', j.id, a.id, a.task_id, t.title, j.status, j.created_at
+        FROM pool_jobs j
+        JOIN agent_runs a ON a.tenant_id = j.tenant_id AND a.id = j.run_id
+        JOIN tasks t ON t.tenant_id = a.tenant_id AND t.id = a.task_id
+       WHERE a.project_id = ${projectId} AND ${openPaidPoolJob}
+    )
+    SELECT w.*, count(*) OVER ()::int AS total FROM w
+     ORDER BY w.created_at, w.id
+     LIMIT ${UNFENCED_LIST}`.execute(trx);
+  const items = r.rows.map((x): Unfenced => {
+    const createdAt = iso(new Date(x.created_at));
+    if (x.kind === 'planning_run')
+      return {
+        kind: 'planning_run',
+        draftId: x.id,
+        objectiveId: x.task_id,
+        objectiveTitle: x.title ?? '',
+        createdAt,
+      };
+    if (x.kind === 'pool_job')
+      return {
+        kind: 'pool_job',
+        jobId: x.id,
+        runId: x.run_id,
+        taskId: x.task_id,
+        taskTitle: x.title ?? '',
+        status: x.status as 'queued' | 'leased' | 'expired' | 'cancelled',
+        createdAt,
+      };
+    return {
+      kind: 'task_run',
+      runId: x.id,
+      taskId: x.task_id,
+      taskTitle: x.title ?? '',
+      state: x.status as 'queued' | 'running',
+      createdAt,
+    };
+  });
+  return { items, total: r.rows[0]?.total ?? 0 };
+}
+
+const unfencedWords = (n: number) =>
+  n === 1
+    ? '1 run, planning run or private-pool job'
+    : `${n} runs, planning runs or private-pool jobs`;
+
+/** This project's ledger-route work not yet taken by a worker, or still generating. */
+async function waitingLedgerWork(trx: Transaction<Schema>, projectId: string) {
+  const r = await sql<{ runs: number; plans: number }>`
+    SELECT
+      (SELECT count(*)::int FROM agent_runs a
+        WHERE a.project_id = ${projectId} AND a.execution_route = 'ledger' AND a.state = 'queued') AS runs,
+      (SELECT count(*)::int FROM plan_drafts d
+        WHERE d.project_id = ${projectId} AND d.execution_route = 'ledger' AND d.status = 'generating') AS plans`.execute(
+    trx,
+  );
+  return { waitingTaskRuns: r.rows[0]?.runs ?? 0, waitingPlanningRuns: r.rows[0]?.plans ?? 0 };
 }

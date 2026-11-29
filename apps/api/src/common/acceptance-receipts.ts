@@ -1,6 +1,13 @@
+import { createHash } from 'node:crypto';
 import type { Selectable, Transaction } from 'kysely';
 import type { AcceptanceReceipt, CitedEvidence, RequirementTrace } from '@aicos/contracts';
-import type { DB, TaskAcceptanceReceiptsTable, TasksTable } from '@aicos/database';
+import { DomainError } from '@aicos/domain';
+import type {
+  DB,
+  PullRequestsTable,
+  TaskAcceptanceReceiptsTable,
+  TasksTable,
+} from '@aicos/database';
 import type { z } from 'zod';
 
 type Trx = Transaction<DB>;
@@ -10,11 +17,138 @@ type TraceAcceptance = NonNullable<In<typeof RequirementTrace>['tasks'][number][
 
 const iso = (d: Date) => d.toISOString();
 
+type PrRow = Pick<
+  Selectable<PullRequestsTable>,
+  | 'id'
+  | 'number'
+  | 'url'
+  | 'run_id'
+  | 'head_sha'
+  | 'checks_status'
+  | 'checks_head_sha'
+  | 'checks_completeness'
+  | 'checks_total'
+  | 'checks'
+>;
+const PR_COLUMNS = [
+  'id',
+  'number',
+  'url',
+  'run_id',
+  'head_sha',
+  'checks_status',
+  'checks_head_sha',
+  'checks_completeness',
+  'checks_total',
+  'checks',
+] as const;
+
 /**
- * ADR-0073: freezes what an acceptance accepted, in the acceptance's own transaction. The pull
- * request is the reviewed run's latest one when a run is named, otherwise the task's latest;
- * its head and checks are copied as they stand now, so a later CI refresh changes the pull
- * request, never the receipt. Cited evidence is the transition's citations (written before).
+ * ADR-0080: the identity of what a pull request showed a reviewer — its head and its last CI read
+ * (status, coverage and the check runs, in a stable order). The time of the read is left out: a
+ * refresh that observes the same thing is the same observation.
+ */
+export function checksObservationSha256(
+  p: Pick<
+    PrRow,
+    | 'head_sha'
+    | 'checks_status'
+    | 'checks_head_sha'
+    | 'checks_completeness'
+    | 'checks_total'
+    | 'checks'
+  >,
+): string {
+  const checks = p.checks
+    .map((c) => [c.id ?? null, c.name, c.status, c.conclusion, c.url] as const)
+    .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  const canonical = JSON.stringify([
+    'aicos.pr-observation.v1',
+    p.head_sha,
+    p.checks_status,
+    p.checks_head_sha,
+    p.checks_completeness,
+    p.checks_total,
+    checks,
+  ]);
+  return `sha256:${createHash('sha256').update(canonical).digest('hex')}`;
+}
+
+export interface PullRequestSelection {
+  pullRequestId: string;
+  headSha: string;
+  checksObservationSha256: string;
+}
+
+/**
+ * ADR-0080: the pull request a reviewer named must be one of the task's (and of the reviewed
+ * run, when one is named), and still show the head and CI read they saw. The row is locked
+ * (FOR SHARE) until the acceptance commits, so a concurrent refresh lands after the receipt or is
+ * seen here. Another task's or tenant's pull request is 404 on the field, as if it did not exist.
+ */
+export async function lockReviewedPullRequest(
+  trx: Trx,
+  taskId: string,
+  reviewedRunId: string | null,
+  sel: PullRequestSelection,
+): Promise<PrRow> {
+  const pr = await trx
+    .selectFrom('pull_requests')
+    .select([...PR_COLUMNS])
+    .where('id', '=', sel.pullRequestId)
+    .where('task_id', '=', taskId)
+    .forShare()
+    .executeTakeFirst();
+  if (!pr)
+    throw new DomainError('not_found', "The reviewed pull request is not one of this task's.", {
+      errors: [
+        { path: 'reviewedPullRequest.pullRequestId', message: 'Not a pull request of this task.' },
+      ],
+    });
+  if (reviewedRunId && pr.run_id !== reviewedRunId)
+    throw new DomainError(
+      'validation_failed',
+      `Pull request #${pr.number} was not opened by the run you reviewed. Select that run's pull request, or no specific run.`,
+      {
+        errors: [
+          {
+            path: 'reviewedPullRequest.pullRequestId',
+            message: 'Not a pull request of the reviewed run.',
+          },
+        ],
+      },
+    );
+  const current = checksObservationSha256(pr);
+  const moved = pr.head_sha !== sel.headSha;
+  if (moved || current !== sel.checksObservationSha256) {
+    const changed = moved
+      ? `moved from ${sel.headSha.slice(0, 12)} to ${pr.head_sha.slice(0, 12)} (checks now ${pr.checks_status})`
+      : `has a different CI read at ${pr.head_sha.slice(0, 12)} (now ${pr.checks_status}${pr.checks_completeness && pr.checks_completeness !== 'complete' ? `, ${pr.checks_completeness}` : ''})`;
+    throw new DomainError(
+      'review_observation_stale',
+      `Pull request #${pr.number} ${changed} since you reviewed it. Review it as it is now before accepting.`,
+      {
+        errors: [
+          {
+            path: moved
+              ? 'reviewedPullRequest.headSha'
+              : 'reviewedPullRequest.checksObservationSha256',
+            message: `#${pr.number} ${changed}. Review it as it is now.`,
+          },
+        ],
+      },
+    );
+  }
+  return pr;
+}
+
+/**
+ * ADR-0073/0080: freezes what an acceptance accepted, in the acceptance's own transaction. The
+ * pull request is the one the reviewer named and the acceptance validated (`reviewed`, passed as
+ * the locked row), none when they said they reviewed none, and otherwise (`not_stated`: an older
+ * client or the workflow) the reviewed run's latest one when a run is named, else the task's
+ * latest. Its head and checks are copied as they stand now, so a later CI refresh changes the
+ * pull request, never the receipt. Cited evidence is the transition's citations (written before).
  */
 export async function recordAcceptanceReceipt(
   trx: Trx,
@@ -30,14 +164,20 @@ export async function recordAcceptanceReceipt(
     reason: string;
     reviewedRunId: string | null;
     evidenceBasis: Receipt['evidence_basis'];
+    pullRequest?: { selection: 'reviewed'; row: PrRow } | { selection: 'none_reviewed' };
   },
 ): Promise<Receipt> {
-  let prs = trx
-    .selectFrom('pull_requests')
-    .select(['id', 'number', 'url', 'head_sha', 'checks_status', 'checks_head_sha'])
-    .where('task_id', '=', task.id);
-  if (r.reviewedRunId) prs = prs.where('run_id', '=', r.reviewedRunId);
-  const pr = await prs.orderBy('created_at', 'desc').orderBy('id', 'desc').executeTakeFirst();
+  let pr: PrRow | undefined;
+  const selection = r.pullRequest?.selection ?? 'not_stated';
+  if (r.pullRequest?.selection === 'reviewed') pr = r.pullRequest.row;
+  else if (!r.pullRequest) {
+    let prs = trx
+      .selectFrom('pull_requests')
+      .select([...PR_COLUMNS])
+      .where('task_id', '=', task.id);
+    if (r.reviewedRunId) prs = prs.where('run_id', '=', r.reviewedRunId);
+    pr = await prs.orderBy('created_at', 'desc').orderBy('id', 'desc').executeTakeFirst();
+  }
   return trx
     .insertInto('task_acceptance_receipts')
     .values({
@@ -60,6 +200,8 @@ export async function recordAcceptanceReceipt(
       pr_head_sha: pr?.head_sha ?? null,
       pr_checks_status: pr ? pr.checks_status : null,
       pr_checks_head_sha: pr?.checks_head_sha ?? null,
+      pr_selection: selection,
+      pr_observation_sha256: pr ? checksObservationSha256(pr) : null,
     })
     .returningAll()
     .executeTakeFirstOrThrow();
@@ -144,6 +286,7 @@ export async function taskAcceptance(
     reviewedRunId: r ? r.reviewed_run_id : t.reviewed_run_id,
     evidenceBasis: r?.evidence_basis ?? null,
     evidence,
+    pullRequestSelection: r?.pr_selection ?? null,
     pullRequest:
       r?.pull_request_id && r.pr_number !== null && r.pr_url !== null && r.pr_head_sha !== null
         ? {
@@ -153,6 +296,7 @@ export async function taskAcceptance(
             headSha: r.pr_head_sha,
             checksStatus: r.pr_checks_status,
             checksHeadSha: r.pr_checks_head_sha,
+            checksObservationSha256: r.pr_observation_sha256,
           }
         : null,
   };
@@ -178,6 +322,7 @@ export async function traceAcceptances(
         citedEvidenceIds: (cited.get(t.id) ?? []).map((e) => e.evidenceId),
         pullRequestNumber: r?.pr_number ?? null,
         pullRequestHeadSha: r?.pr_head_sha ?? null,
+        pullRequestSelection: r?.pr_selection ?? null,
       },
     ]),
   );

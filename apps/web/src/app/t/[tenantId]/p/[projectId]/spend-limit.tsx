@@ -43,6 +43,11 @@ export async function SpendLimitSection({
             <span className="text-muted-foreground">None</span>
           ) : l.activeThisMonth ? (
             usd(l.limitMicros)
+          ) : l.enforcedThisMonth ? (
+            <>
+              {usd(l.limitMicros)}{' '}
+              <span className="text-muted-foreground">enforced, not yet active</span>
+            </>
           ) : (
             <>
               {usd(l.limitMicros)}{' '}
@@ -62,6 +67,16 @@ export async function SpendLimitSection({
             <dd className="tabular-nums">{usd(l.availableMicros)}</dd>
           </>
         )}
+        <dt>Spend-ledger workers</dt>
+        <dd>
+          {WORKER_STATE[l.ledgerWorkers.state]}
+          {l.ledgerWorkers.state !== 'online' && waitingText(l.ledgerWorkers) && (
+            <span className="block text-[13px] text-muted-foreground">
+              {waitingText(l.ledgerWorkers)} in the queue until one is running. It is never handed
+              to an older worker.
+            </span>
+          )}
+        </dd>
       </dl>
       <p className="m-0 max-w-[80ch] border-b px-4 py-3 text-muted-foreground">
         Every paid model call reserves its upper bound before it is sent and is refused if it does
@@ -70,6 +85,59 @@ export async function SpendLimitSection({
         the call was authorized.
         {l.deferral && ` ${l.deferral.message}`}
       </p>
+      {l.unfencedWork.length > 0 && (
+        <>
+          <p className="m-0 border-b px-4 py-3">
+            Outside the spend ledger ({l.unfencedWorkTotal}
+            {l.unfencedWorkTotal > l.unfencedWork.length
+              ? `, oldest ${l.unfencedWork.length} shown`
+              : ''}
+            )
+            <span className="block text-[13px] text-muted-foreground">
+              Started on an earlier version or on a private pool; each can still send a model
+              request that is not reserved against this limit.
+            </span>
+          </p>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="pl-4">Work</TableHead>
+                <TableHead className="pr-4 max-sm:hidden">Since</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {l.unfencedWork.map((w) => (
+                <TableRow
+                  key={
+                    w.kind === 'pool_job' ? w.jobId : w.kind === 'task_run' ? w.runId : w.draftId
+                  }
+                >
+                  <TableCell className="pl-4 whitespace-normal">
+                    {w.kind === 'planning_run' ? (
+                      <Link href={`${base}/o/${w.objectiveId}`}>
+                        Plan draft for {w.objectiveTitle || 'an objective'}
+                      </Link>
+                    ) : (
+                      <Link href={`${base}/run/${w.runId}`}>Run of {w.taskTitle || 'a task'}</Link>
+                    )}
+                    <span className="block text-[13px] text-muted-foreground">
+                      {w.kind === 'task_run'
+                        ? `Earlier version, ${w.state}`
+                        : w.kind === 'planning_run'
+                          ? 'Earlier version, generating'
+                          : `Paid private-pool job, ${w.status}`}
+                      <span className="sm:hidden"> · {when(w.createdAt)}</span>
+                    </span>
+                  </TableCell>
+                  <TableCell className="pr-4 max-sm:hidden">
+                    <span className="tabular-nums">{when(w.createdAt)}</span>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </>
+      )}
       {l.holds.length === 0 ? (
         <p className="m-0 px-4 py-3 text-muted-foreground">Nothing is held this month.</p>
       ) : (
@@ -118,4 +186,20 @@ export async function SpendLimitSection({
       )}
     </Section>
   );
+}
+
+const WORKER_STATE = {
+  online: 'Running',
+  offline: 'None running',
+  unknown: 'Unknown (the execution service did not answer)',
+} as const;
+
+function waitingText(w: { waitingTaskRuns: number; waitingPlanningRuns: number }): string | null {
+  const parts = [
+    w.waitingTaskRuns && `${w.waitingTaskRuns} task run${w.waitingTaskRuns === 1 ? '' : 's'}`,
+    w.waitingPlanningRuns &&
+      `${w.waitingPlanningRuns} planning run${w.waitingPlanningRuns === 1 ? '' : 's'}`,
+  ].filter(Boolean);
+  if (!parts.length) return null;
+  return `${parts.join(' and ')} ${parts.length === 1 && (w.waitingTaskRuns || w.waitingPlanningRuns) === 1 ? 'waits' : 'wait'}`;
 }

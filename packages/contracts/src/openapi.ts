@@ -238,6 +238,11 @@ import {
   RepositoryMergePolicyUpdate,
 } from './contract-evidence.js';
 import {
+  RepositoryCheckPolicy,
+  RepositoryCheckPolicyUpdate,
+  RequiredChecksState,
+} from './required-checks.js';
+import {
   RepositoryTestProfile,
   RepositoryTestProfileUpdate,
   RunContinuation,
@@ -328,6 +333,7 @@ import {
   DeploymentComparison,
   DeploymentCompareQuery,
   DeploymentUpdate,
+  DeploymentRestoreCandidates,
   ReleaseOverviewPage,
   DeploymentVerification,
   DeploymentVerificationLinkCreate,
@@ -448,6 +454,10 @@ export const API_ROUTES = [
   ['get', '/v1/pull-requests/:pullRequestId/contract-evidence'],
   ['post', '/v1/pull-requests/:pullRequestId/impact-checks/:checkId/exception'],
   ['get', '/v1/approval-requests/:requestId/contract-evidence'],
+  // ADR-0079: required named CI checks before merge.
+  ['get', '/v1/repositories/:repositoryId/required-checks'],
+  ['put', '/v1/repositories/:repositoryId/required-checks'],
+  ['get', '/v1/approval-requests/:requestId/required-checks'],
   ['get', '/v1/tasks/:taskId/evidence'],
   ['get', '/v1/artifacts/:artifactId'],
   ['post', '/v1/projects/:projectId/design-briefs'],
@@ -568,6 +578,7 @@ export const API_ROUTES = [
   ['get', '/v1/applications/:applicationId/deployments'],
   ['get', '/v1/deployments/:deploymentId'],
   ['patch', '/v1/deployments/:deploymentId'],
+  ['get', '/v1/deployments/:deploymentId/restore-candidates'],
   ['post', '/v1/deployments/:deploymentId/promote'],
   ['post', '/v1/deployments/:deploymentId/report'],
   ['post', '/v1/deployments/:deploymentId/refresh'],
@@ -1193,7 +1204,9 @@ export function buildOpenApi(): OpenApiDocument {
           responses: {
             '200': { description: 'Transitioned', ...json(TaskTransitionResult) },
             ...errors,
-            '409': problem('Transition not allowed or blocked by an unaccepted dependency'),
+            '409': problem(
+              'Transition not allowed or blocked by an unaccepted dependency; review_observation_stale: the reviewed pull request head or CI read changed (ADR-0080)',
+            ),
             '412': problem('Stale version'),
             '428': problem('If-Match required'),
           },
@@ -1370,6 +1383,27 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/approval-requests/{requestId}/contract-evidence': {
         get: tenantGet({ requestId: Uuid }, ContractEvidence),
+      },
+      // ADR-0079: required named CI checks before merge.
+      '/v1/repositories/{repositoryId}/required-checks': {
+        get: tenantGet({ repositoryId: Uuid }, RepositoryCheckPolicy),
+        // policy.manage. If-Match "0" while none is stored; each check must have been observed.
+        put: op({
+          requestParams: {
+            path: z.object({ repositoryId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(RepositoryCheckPolicyUpdate),
+          responses: {
+            '200': { description: 'Stored policy', headers: etag, ...json(RepositoryCheckPolicy) },
+            ...errors,
+            '412': problem('Stale version ("0" while none is stored)'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/approval-requests/{requestId}/required-checks': {
+        get: tenantGet({ requestId: Uuid }, RequiredChecksState),
       },
       '/v1/tasks/{taskId}/evidence': { get: tenantGet({ taskId: Uuid }, TaskEvidence) },
       '/v1/artifacts/{artifactId}': {
@@ -1898,6 +1932,9 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
         patch: tenantPatch({ deploymentId: Uuid }, DeploymentUpdate, Deployment),
+      },
+      '/v1/deployments/{deploymentId}/restore-candidates': {
+        get: tenantGet({ deploymentId: Uuid }, DeploymentRestoreCandidates),
       },
       '/v1/deployments/{deploymentId}/promote': {
         post: op({

@@ -312,6 +312,10 @@ export const CheckRun = z
     status: z.string(),
     conclusion: z.string().nullable(),
     url: z.string().nullable(),
+    /** The GitHub App that produced the run (ADR-0079; absent or null on earlier reads). */
+    app: z.object({ id: z.string(), slug: z.string().nullable() }).strict().nullable().optional(),
+    startedAt: z.string().nullable().optional(),
+    completedAt: z.string().nullable().optional(),
   })
   .strict();
 export const PullRequest = z
@@ -341,6 +345,11 @@ export const PullRequest = z
     mergeCommitSha: z.string().nullable(),
     /** A replacement opened by a rework run continues this pull request of the task (ADR-0074). */
     continuesPullRequestId: Uuid.nullable(),
+    /**
+     * Digest of the head and the last CI read (status, coverage and check runs; not the time of
+     * the read), ADR-0080. An acceptance names it to say which observation the reviewer saw.
+     */
+    checksObservationSha256: z.string(),
   })
   .strict()
   .meta({ id: 'PullRequest' });

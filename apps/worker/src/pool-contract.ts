@@ -313,6 +313,11 @@ export interface TestReportData {
   outcome: TestOutcome;
   tests: number | null;
   failed: number | null;
+  /** Ordinary passes, skipped, TODO and expected-failure counts (null: not reported). */
+  passing: number | null;
+  skipped: number | null;
+  todo: number | null;
+  expectedFailures: number | null;
   passed: boolean;
   exitCode: number | null;
   timedOut: boolean;
@@ -321,7 +326,8 @@ export interface TestReportData {
 
 /**
  * The pre-publication test report (ADR-0074), computed from the sandbox output (`null`: the
- * runner was not offered). Passed only with at least one test, all passing, within the timeout.
+ * runner was not offered). Passed only with a complete, consistent summary showing at least one
+ * ordinary pass and no failure, within the timeout (`testOutcome`).
  */
 export function testReport(
   profile: TestProfileSnapshot,
@@ -337,12 +343,58 @@ export function testReport(
     outcome: c.outcome,
     tests: c.tests,
     failed: c.failed,
+    passing: c.passing,
+    skipped: c.skipped,
+    todo: c.todo,
+    expectedFailures: c.expectedFailures,
     passed: c.outcome === 'passed',
     exitCode: r?.exitCode ?? null,
     timedOut: r?.timedOut ?? false,
     logSha256,
   };
 }
+
+/**
+ * The counts a report carries, in words: `3 tests: 1 passed, 1 skipped, 1 failed` (zero counts
+ * and counts the runner does not report are left out).
+ */
+export function testCountText(r: {
+  tests: number | null;
+  failed: number | null;
+  passing?: number | null;
+  skipped?: number | null;
+  todo?: number | null;
+  expectedFailures?: number | null;
+}): string {
+  if (r.tests === null) return 'no complete test summary reported';
+  const parts = (
+    [
+      [r.passing, 'passed'],
+      [r.skipped, 'skipped'],
+      [r.todo, 'TODO'],
+      [r.expectedFailures, r.expectedFailures === 1 ? 'expected failure' : 'expected failures'],
+      [r.failed, 'failed'],
+    ] as const
+  )
+    .filter(([n]) => typeof n === 'number' && n > 0)
+    .map(([n, label]) => `${n} ${label}`);
+  return `${r.tests} test${r.tests === 1 ? '' : 's'}${parts.length ? `: ${parts.join(', ')}` : ''}`;
+}
+
+/** Short title suffixes where the outcome text is long. */
+const TITLE_NOTE: Partial<Record<TestOutcome, string>> = {
+  failed: 'tests failing',
+  all_skipped: 'all tests skipped',
+  unreadable_report: 'test report unreadable',
+};
+
+/** Why a draft stays a draft, where "until the tests pass" would mislead the reviewer. */
+const DRAFT_NOTE: Partial<Record<TestOutcome, string>> = {
+  all_skipped:
+    'Kept as a draft: no test passed outright. Every test was skipped, marked TODO or an expected failure, so nothing verified the change.',
+  unreadable_report:
+    "Kept as a draft: the runner's summary was missing, cut off or did not add up, so the result is unknown. The full log is stored with the run.",
+};
 
 /** Pull request text for a run (same on the platform and on a pool). */
 export function pullRequestText(input: {
@@ -353,15 +405,14 @@ export function pullRequestText(input: {
   continuation?: PoolContinuation | null;
 }): { title: string; body: string; commitMessage: string } {
   const r = input.report;
-  const ran =
-    r.tests === null ? 'no test count reported' : `${r.tests} test${r.tests === 1 ? '' : 's'}`;
+  const ran = testCountText(r);
   const result = r.passed
     ? `passed (${ran})`
-    : `${TEST_OUTCOME_TEXT[r.outcome]} (${r.outcome === 'unsupported_runner' ? 'not run' : `exit ${r.exitCode}${r.timedOut ? ', timed out' : ''}, ${ran}${r.failed ? `, ${r.failed} failed` : ''}`})`;
+    : `${TEST_OUTCOME_TEXT[r.outcome]} (${r.outcome === 'unsupported_runner' ? 'not run' : `exit ${r.exitCode}${r.timedOut ? ', timed out' : ''}, ${ran}`})`;
   const c = input.continuation;
   return {
     commitMessage: `${input.taskTitle.slice(0, 60)}\n\nAI Company OS run ${input.runId}`,
-    title: `[AI] ${input.taskTitle.slice(0, 200)}${r.passed ? '' : ` (${r.outcome === 'failed' ? 'tests failing' : TEST_OUTCOME_TEXT[r.outcome]})`}`,
+    title: `[AI] ${input.taskTitle.slice(0, 200)}${r.passed ? '' : ` (${TITLE_NOTE[r.outcome] ?? TEST_OUTCOME_TEXT[r.outcome]})`}`,
     body: [
       `Opened by an AI Company OS agent run (${input.runId}). **Unverified until a person reviews it.**`,
       ...(c
@@ -374,7 +425,7 @@ export function pullRequestText(input: {
       `Task: ${input.taskTitle}`,
       `Files changed: ${input.paths.map((p) => `\`${p}\``).join(', ')}`,
       `Sandbox tests before publishing: \`${r.command}\` (test profile version ${r.profileVersion}): ${result}; log digest \`${r.logSha256 ?? 'none'}\`.`,
-      ...(r.passed ? [] : ['', 'Kept as a draft until the tests pass.']),
+      ...(r.passed ? [] : ['', DRAFT_NOTE[r.outcome] ?? 'Kept as a draft until the tests pass.']),
     ].join('\n'),
   };
 }

@@ -75,6 +75,7 @@ import { PlanningService } from './planning/planning.service.js';
 import { PlanLaunchService } from './planning/plan-launch.service.js';
 import { PlanDraftReconciler } from './planning/plan-draft.reconciler.js';
 import { RunDispatchReconciler } from './runtime/run-dispatch.reconciler.js';
+import { SpendLedgerWorkers } from './runtime/ledger-workers.js';
 import { InsightsController } from './work/insights.controller.js';
 import { InsightsService } from './work/insights.service.js';
 import { BlockerImpactService } from './work/blocker-impact.service.js';
@@ -100,6 +101,8 @@ import { ContractEvidenceService } from './engineering/contract-evidence.js';
 import { ContractEvidenceController } from './engineering/contract-evidence.controller.js';
 import { TestProfileService } from './engineering/test-profile.service.js';
 import { TestProfileController } from './engineering/test-profile.controller.js';
+import { RequiredChecksService } from './engineering/required-checks.service.js';
+import { RequiredChecksController } from './engineering/required-checks.controller.js';
 import { IntegrationsController } from './integrations/integrations.controller.js';
 import { IntegrationsService } from './integrations/integrations.service.js';
 import { IncidentsController, SignalWebhookController } from './incidents/incidents.controller.js';
@@ -216,6 +219,7 @@ function appModule(deps: AppDeps) {
       PlanningController,
       ContractEvidenceController,
       TestProfileController,
+      RequiredChecksController,
     ],
     providers: [
       { provide: ENV, useValue: deps.env },
@@ -273,6 +277,7 @@ function appModule(deps: AppDeps) {
       ImpactCheckService,
       ContractEvidenceService,
       TestProfileService,
+      RequiredChecksService,
       IntegrationsService,
       SignalsService,
       ChangeRecordsService,
@@ -287,6 +292,7 @@ function appModule(deps: AppDeps) {
       PlanLaunchService,
       PlanDraftReconciler,
       RunDispatchReconciler,
+      SpendLedgerWorkers,
       {
         provide: SECRET_STORE,
         useValue: new SecretStore(deps.db, deps.env.SECRET_STORE_KEYRING, deps.log),
