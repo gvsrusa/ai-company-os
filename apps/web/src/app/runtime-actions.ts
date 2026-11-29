@@ -73,6 +73,7 @@ export async function createEndpointAction(
     credentialRef: text(fd, 'credentialRef').trim() || null,
     pricePer1kPromptMicros: int(fd, 'pricePer1kPromptMicros'),
     pricePer1kCompletionMicros: int(fd, 'pricePer1kCompletionMicros'),
+    storeCompletions: fd.get('storeCompletions') === 'true',
   };
   const r = await api(
     ModelEndpoint,

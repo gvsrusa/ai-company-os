@@ -334,6 +334,7 @@ const toEndpoint = (r: Selectable<ModelEndpointsTable>): In<typeof ModelEndpoint
   credentialRef: r.credential_ref,
   pricePer1kPromptMicros: r.price_per_1k_prompt_micros,
   pricePer1kCompletionMicros: r.price_per_1k_completion_micros,
+  storeCompletions: r.store_completions,
   version: r.version,
   createdAt: iso(r.created_at),
   updatedAt: iso(r.updated_at),
@@ -1849,6 +1850,23 @@ export class RuntimeService {
     // ADR-0069: a hard monthly limit. The worker's reservation per call is authoritative; this
     // only diagnoses what would certainly be refused.
     const spend = await this.spendLimitNow(trx, task.project_id);
+    // ADR-0088: the run's cost budget binds every paid call too. A private-pool job may run more
+    // than once, so a paid pool route can never be bounded: refused before dispatch, capped or not.
+    if (!spend && agent.worker_pool_id) {
+      const paid = await this.paidRoutes(
+        trx,
+        task.company_id,
+        routes.filter((r) => policy.allowedModelRoutes.includes(r)),
+      );
+      if (paid.length) {
+        const message = `${agent.name} runs on a private worker pool with the paid model ${paid.join(', ')}. Every run has a cost budget (${usdFromMicros(policy.maxCostMicros)}), and a paid call on a private pool cannot be bounded in advance (a pool job may run more than once), so it would be refused before sending; use a free local model on the pool, or the platform worker.`;
+        block(
+          'pool_paid_route_unbounded',
+          message,
+          new DomainError('model_cost_unbounded', message),
+        );
+      }
+    }
     if (spend) {
       const paid = await this.paidRoutes(
         trx,
@@ -3040,6 +3058,7 @@ export class RuntimeService {
           credential_ref: input.credentialRef,
           price_per_1k_prompt_micros: input.pricePer1kPromptMicros,
           price_per_1k_completion_micros: input.pricePer1kCompletionMicros,
+          store_completions: input.storeCompletions,
           created_by: ctx.scope.userId,
         })
         .returningAll()
@@ -3114,6 +3133,7 @@ export class RuntimeService {
         credential_ref: string | null;
         price_per_1k_prompt_micros: number;
         price_per_1k_completion_micros: number;
+        store_completions: boolean;
       }> = {};
       if (input.baseUrl !== undefined) changes.base_url = input.baseUrl;
       if (input.credentialRef !== undefined) changes.credential_ref = input.credentialRef;
@@ -3121,6 +3141,7 @@ export class RuntimeService {
         changes.price_per_1k_prompt_micros = input.pricePer1kPromptMicros;
       if (input.pricePer1kCompletionMicros !== undefined)
         changes.price_per_1k_completion_micros = input.pricePer1kCompletionMicros;
+      if (input.storeCompletions !== undefined) changes.store_completions = input.storeCompletions;
       let row: Selectable<ModelEndpointsTable> | undefined;
       try {
         row = await trx

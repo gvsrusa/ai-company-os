@@ -22,6 +22,13 @@ export const ModelEndpointCreate = z
     pricePer1kPromptMicros: Price,
     /** Integer micro-dollars per 1000 completion tokens. */
     pricePer1kCompletionMicros: Price,
+    /**
+     * Stored completion receipts (ADR-0088): send `store: true` with every call on this
+     * endpoint so the provider retains the prompt and the completion, and an ambiguous hold can
+     * later be settled from its usage record. The provider may keep that content under its own
+     * retention terms. Default off; owners and admins only.
+     */
+    storeCompletions: z.boolean().default(false),
   })
   .strict()
   .meta({ id: 'ModelEndpointCreate' });
@@ -31,6 +38,7 @@ export const ModelEndpointUpdate = z
     credentialRef: SecretRef.nullable().optional(),
     pricePer1kPromptMicros: Price.optional(),
     pricePer1kCompletionMicros: Price.optional(),
+    storeCompletions: z.boolean().optional(),
   })
   .strict()
   .refine((v) => Object.values(v).some((x) => x !== undefined), {
@@ -48,6 +56,8 @@ export const ModelEndpoint = z
     credentialRef: z.string().nullable(),
     pricePer1kPromptMicros: z.number().int(),
     pricePer1kCompletionMicros: z.number().int(),
+    /** `store: true` is sent with every call (stored completion receipts, ADR-0088). */
+    storeCompletions: z.boolean(),
     version: Version,
     createdAt: Timestamp,
     updatedAt: Timestamp,

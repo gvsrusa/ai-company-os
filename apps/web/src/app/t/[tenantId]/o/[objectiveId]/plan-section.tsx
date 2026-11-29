@@ -19,6 +19,7 @@ import { api } from '@/server/api';
 import { must } from '@/server/data';
 import {
   applyPlanAction,
+  cancelPlanAction,
   draftPlanAction,
   editPlanTaskAction,
   selectPlanTaskAction,
@@ -34,6 +35,7 @@ function DraftBadge({ status, confirming }: { status: Draft['status']; confirmin
   if (status === 'generating') return <StatusBadge status="running" text="Generating" />;
   if (status === 'applied') return <StatusBadge status="done" text="Applied" />;
   if (status === 'draft') return <StatusBadge status="draft" text="Not started" />;
+  if (status === 'cancelled') return <StatusBadge status="cancelled" text="Cancelled" />;
   return <StatusBadge status={status} />;
 }
 
@@ -67,6 +69,8 @@ export async function PlanSection({
   write,
   closedObjective,
   draftId,
+  userId,
+  role,
 }: {
   tenantId: string;
   objectiveId: string;
@@ -76,6 +80,9 @@ export async function PlanSection({
   write: boolean;
   closedObjective: boolean;
   draftId: string | undefined;
+  /** The caller and their tenant role: the creator or an owner/admin cancels (ADR-0091). */
+  userId: string;
+  role: string;
 }) {
   const t = { tenantId };
   const [list, agents] = await Promise.all([
@@ -107,6 +114,11 @@ export async function PlanSection({
   const self = `/t/${tenantId}/o/${objectiveId}`;
   const overdue = draft !== null && overdueRun(draft);
   const confirming = draft !== null && confirmingDispatch(draft);
+  const cancellable =
+    write &&
+    draft !== null &&
+    (draft.status === 'draft' || draft.status === 'generating') &&
+    (draft.createdBy === userId || role === 'owner' || role === 'admin');
   // The same planner and project, when both can still be used.
   const redraft =
     canDraft &&
@@ -184,13 +196,15 @@ export async function PlanSection({
                 from objective <Mono>v{draft.objectiveVersion}</Mono>
               </span>
               <span className="tabular-nums">{when(draft.createdAt)}</span>
-              {draft.status !== 'draft' && draft.status !== 'generating' && (
-                <span className="tabular-nums">
-                  {draft.usageMeasured
-                    ? `${tokens(draft)} tokens · ${usd(draft.usage.costMicros)}`
-                    : 'Usage unknown'}
-                </span>
-              )}
+              {draft.status !== 'draft' &&
+                draft.status !== 'generating' &&
+                draft.status !== 'cancelled' && (
+                  <span className="tabular-nums">
+                    {draft.usageMeasured
+                      ? `${tokens(draft)} tokens · ${usd(draft.usage.costMicros)}`
+                      : 'Usage unknown'}
+                  </span>
+                )}
               <span title="Record version. Edits must start from the latest version.">
                 <Mono>v{draft.version}</Mono>
               </span>
@@ -202,6 +216,55 @@ export async function PlanSection({
                 missing, so the plan is never drafted or billed twice. Do not draft again;{' '}
                 <Link href={`${self}?draft=${draft.id}`}>reload</Link> to see the result.
               </p>
+            )}
+            {cancellable && (
+              <div>
+                <ActionForm
+                  id="cancel-plan"
+                  fields={[]}
+                  action={cancelPlanAction.bind(
+                    null,
+                    tenantId,
+                    objectiveId,
+                    draft.id,
+                    draft.version,
+                  )}
+                  submit="Cancel generation"
+                  pending="Cancelling…"
+                  destructive
+                  compact
+                  confirm={{
+                    title: 'Cancel generation?',
+                    description:
+                      'The planning run is withdrawn: it is not started, or no further model call is made. A call already in flight may still be charged; its answer will not become tasks. This cannot be undone.',
+                    action: 'Cancel generation',
+                  }}
+                />
+              </div>
+            )}
+            {draft.status === 'cancelled' && draft.cancellation && (
+              <div className="grid gap-1.5" role="status">
+                <p className="m-0">
+                  Generation cancelled {when(draft.cancellation.cancelledAt)}. No task was proposed
+                  and nothing was created.
+                </p>
+                {draft.cancellation.afterCall ? (
+                  <p className="m-0 text-muted-foreground">
+                    A model call had already been authorized when it was cancelled, so it may have
+                    been sent. Its charge is kept (
+                    <span className="tabular-nums">
+                      {usd(draft.cancellation.settledMicros)} settled
+                      {draft.cancellation.unresolvedMicros > 0 &&
+                        `, up to ${usd(draft.cancellation.unresolvedMicros)} not yet confirmed`}
+                    </span>
+                    ); no further call was made and its answer is discarded.
+                  </p>
+                ) : (
+                  <p className="m-0 text-muted-foreground">
+                    No model call had been authorized, so nothing was spent.
+                  </p>
+                )}
+              </div>
             )}
             {draft.status === 'draft' && !confirming && (
               <p className="m-0">

@@ -81,6 +81,50 @@ describe('call bounds (ADR-0069)', () => {
     expect(JSON.parse(sent)).toMatchObject({ max_tokens: 512 });
   });
 
+  it('stored completion receipts: store is in the bounded body only when the endpoint opts in (ADR-0088)', async () => {
+    const bodies: string[] = [];
+    const capture = (async (_u: unknown, init?: RequestInit) => {
+      bodies.push(String(init?.body));
+      return new Response(
+        JSON.stringify({
+          id: 'chatcmpl-1',
+          choices: [{ message: { content: 'ok' } }],
+          usage: { prompt_tokens: 3, completion_tokens: 1 },
+        }),
+      );
+    }) as typeof fetch;
+    const off = new OpenAICompatibleAdapter('m', 'http://h/v1', pricing, undefined, capture);
+    const on = new OpenAICompatibleAdapter('m', 'http://h/v1', pricing, undefined, capture, true);
+    expect(off.storeCompletions).toBe(false);
+    const bOff = callBound(off, req)!;
+    const bOn = callBound(on, req)!;
+    expect(JSON.parse(bOff.body)).not.toHaveProperty('store');
+    expect(JSON.parse(bOn.body)).toMatchObject({ store: true, max_tokens: 512 });
+    // The reserved bound covers the flag's bytes: it is computed from the body actually sent.
+    expect(bOn.promptTokens).toBe(bOff.promptTokens + '"store":true,'.length);
+    await off.chat(req);
+    await on.chat(req);
+    expect(bodies).toEqual([bOff.body, bOn.body]);
+  });
+
+  it('a 4xx on an endpoint that sends store names the setting; nothing is retried', async () => {
+    let n = 0;
+    const rejecting = (async () => {
+      n += 1;
+      return new Response('{"error":"unknown parameter: store"}', { status: 400 });
+    }) as typeof fetch;
+    const on = new OpenAICompatibleAdapter('m', 'http://h/v1', pricing, undefined, rejecting, true);
+    const e = (await on.chat(req).catch((x: unknown) => x)) as ModelError;
+    expect(e.message).toMatch(/returned 400; this endpoint sends store: true/);
+    expect(e.delivery).toBe('refused');
+    expect(e.transient).toBe(false);
+    expect(n).toBe(1);
+    const off = new OpenAICompatibleAdapter('m', 'http://h/v1', pricing, undefined, rejecting);
+    expect(((await off.chat(req).catch((x: unknown) => x)) as ModelError).message).toBe(
+      'model endpoint returned 400',
+    );
+  });
+
   it('an adapter without an enforced output ceiling, or a call without one, is unbounded', () => {
     expect(callBound(new OllamaAdapter('qwen3:4b', 'http://h'), req)).toBeNull();
     const adapter = new OpenAICompatibleAdapter('m', 'http://h/v1', pricing);

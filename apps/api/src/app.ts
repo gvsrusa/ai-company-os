@@ -77,6 +77,7 @@ import { PlanLaunchService } from './planning/plan-launch.service.js';
 import { PlanDraftReconciler } from './planning/plan-draft.reconciler.js';
 import { PlanDispatchReconciler } from './planning/plan-dispatch.reconciler.js';
 import { RunDispatchReconciler } from './runtime/run-dispatch.reconciler.js';
+import { DeploymentStatusReconciler } from './releases/deployment-status.reconciler.js';
 import { SpendLedgerWorkers } from './runtime/ledger-workers.js';
 import { InsightsController } from './work/insights.controller.js';
 import { InsightsService } from './work/insights.service.js';
@@ -306,6 +307,7 @@ function appModule(deps: AppDeps) {
       PlanDraftReconciler,
       PlanDispatchReconciler,
       RunDispatchReconciler,
+      DeploymentStatusReconciler,
       SpendLedgerWorkers,
       {
         provide: SECRET_STORE,

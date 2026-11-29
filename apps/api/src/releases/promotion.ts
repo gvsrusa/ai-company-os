@@ -25,6 +25,11 @@ export interface ReleaseCtx {
    * scope is then the tenant's service principal, and audits name the application and credential.
    */
   service?: { applicationId: string; credentialId: string; clientId: string };
+  /**
+   * `service` when the tenant's service principal acts on its own (ADR-0089: the deployment
+   * status reconciler finishing a GitHub deployment); audits then name the actor as `service`.
+   */
+  actorType?: 'human' | 'service';
 }
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);

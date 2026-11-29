@@ -36,6 +36,11 @@ export const Problem = z
     detail: z.string(),
     correlationId: z.uuid(),
     errors: z.array(z.object({ path: z.string(), message: z.string() }).strict()).optional(),
+    /**
+     * The records a request could mean, when it matches several (e.g. `artifact_ambiguous`:
+     * ArtifactChoice items, ADR-0087). Resend naming one of them.
+     */
+    choices: z.array(z.record(z.string(), z.unknown())).optional(),
   })
   .meta({ id: 'Problem' });
 export type Problem = z.infer<typeof Problem>;

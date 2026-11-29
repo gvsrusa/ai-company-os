@@ -139,6 +139,34 @@ describe('work-queue rows (ADR-0051)', () => {
     expect(queueKindLabel(due)).toBe('Production check due');
     expect(queueHref(TENANT, due)).toBe(`/t/${TENANT}/d/${DEP}#verification-h`);
   });
+  it('links a staging invalidation to the production check and to the staging evidence', () => {
+    const DEP = '00000000-0000-4000-8000-0000000000e4';
+    const STAGING = '00000000-0000-4000-8000-0000000000e5';
+    const inv = {
+      ...handoff,
+      kind: 'staging_invalidated' as const,
+      record: {
+        type: 'deployment' as const,
+        id: DEP,
+        title: 'Orders · cccccccccccc in production',
+      },
+      link: {
+        resource: 'deployment' as const,
+        id: DEP,
+        tab: null,
+        anchor: 'verification' as const,
+      },
+      evidenceLink: {
+        resource: 'deployment' as const,
+        id: STAGING,
+        tab: null,
+        anchor: 'verification' as const,
+      },
+    };
+    expect(queueKindLabel(inv)).toBe('Staging evidence no longer holds');
+    expect(queueHref(TENANT, inv)).toBe(`/t/${TENANT}/d/${DEP}#verification-h`);
+    expect(queueHref(TENANT, inv, true)).toBe(`/t/${TENANT}/d/${STAGING}#verification-h`);
+  });
   it('labels a failed production check and links to the deployment’s recovery section', () => {
     const DEP = '00000000-0000-4000-8000-0000000000e3';
     const failed = {

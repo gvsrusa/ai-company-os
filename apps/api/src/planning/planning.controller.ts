@@ -12,7 +12,13 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import type { Kysely } from 'kysely';
-import { PlanDraftCreate, PlanDraftLaunch, PlanDraftUpdate, type AgentRun } from '@aicos/contracts';
+import {
+  PlanDraftCancel,
+  PlanDraftCreate,
+  PlanDraftLaunch,
+  PlanDraftUpdate,
+  type AgentRun,
+} from '@aicos/contracts';
 import type { z } from 'zod';
 import { withTenantTx, type DB as Schema } from '@aicos/database';
 import { DB } from '../tokens.js';
@@ -115,6 +121,31 @@ export class PlanningController {
       status: 200,
       body: await this.planning.updateDraft(this.ctx(req), draftId, expected, input),
     });
+  }
+
+  /**
+   * ADR-0091: withdraw a plan still being drafted or generated (If-Match). The creator, or an
+   * owner/admin; another member is refused 403.
+   */
+  @Post('plan-drafts/:draftId/cancel')
+  @HttpCode(200)
+  @RequireAction('task.write')
+  async cancel(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('draftId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const draftId = uuidParam('draftId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    parse(PlanDraftCancel, raw ?? {});
+    const d = await this.planning.cancelDraft(
+      this.ctx(req),
+      draftId,
+      expected,
+      requireTenant(req).role,
+    );
+    return send(res, { status: 200, body: d });
   }
 
   @Post('plan-drafts/:draftId/apply')

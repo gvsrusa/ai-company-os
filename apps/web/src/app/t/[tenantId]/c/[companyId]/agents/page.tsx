@@ -86,6 +86,8 @@ const ENDPOINT_URL_HELP =
 const CREDENTIAL_HELP =
   'Optional. vault:NAME for a secret stored on the Secrets page, or env:NAME in this organization’s namespace; never the key itself.';
 
+const STORE_HELP =
+  'Sends store: true with every call, asking the provider to keep the prompt and the completion under its own retention terms. A call whose answer arrived without usable usage can then be settled from the stored record. Leave off unless the provider supports it and you accept that it keeps this content.';
 const TABS = ['employees', 'policy', 'approvals', 'endpoints'] as const;
 
 export default async function Agents({
@@ -826,6 +828,13 @@ export default async function Agents({
                         max: 1_000_000_000,
                         defaultValue: 0,
                       },
+                      {
+                        kind: 'checkbox',
+                        name: 'storeCompletions',
+                        label: 'Ask the provider to store completions (receipts)',
+                        help: STORE_HELP,
+                        defaultChecked: false,
+                      },
                     ]}
                   />
                 </FormOverlay>
@@ -846,6 +855,7 @@ export default async function Agents({
                     <TableHead className="max-sm:hidden">
                       Price per 1k tokens (prompt / completion)
                     </TableHead>
+                    <TableHead className="max-sm:hidden">Completion receipts</TableHead>
                     {manage && (
                       <TableHead className="pr-4">
                         <span className="sr-only">Actions</span>
@@ -861,6 +871,7 @@ export default async function Agents({
                         <span className="block text-[13px] whitespace-normal break-all text-muted-foreground sm:hidden">
                           {e.baseUrl} · {usd(e.pricePer1kPromptMicros)} /{' '}
                           {usd(e.pricePer1kCompletionMicros)} per 1k tokens
+                          {e.storeCompletions ? ' · completions stored by the provider' : ''}
                         </span>
                       </TableCell>
                       <TableCell className="max-sm:hidden">
@@ -871,6 +882,9 @@ export default async function Agents({
                       </TableCell>
                       <TableCell className="max-sm:hidden">
                         {usd(e.pricePer1kPromptMicros)} / {usd(e.pricePer1kCompletionMicros)}
+                      </TableCell>
+                      <TableCell className="max-sm:hidden">
+                        {e.storeCompletions ? 'Stored by the provider' : 'Not requested'}
                       </TableCell>
                       {manage && (
                         <TableCell className="pr-4 text-right">
@@ -926,6 +940,13 @@ export default async function Agents({
                                   min: 0,
                                   max: 1_000_000_000,
                                   defaultValue: e.pricePer1kCompletionMicros,
+                                },
+                                {
+                                  kind: 'checkbox',
+                                  name: 'storeCompletions',
+                                  label: 'Ask the provider to store completions (receipts)',
+                                  help: `${STORE_HELP} Changing it makes a new endpoint version; calls authorized on the old version keep it.`,
+                                  defaultChecked: e.storeCompletions,
                                 },
                               ]}
                             />

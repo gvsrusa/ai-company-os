@@ -6,6 +6,7 @@ import {
   ApplicationReleasePolicy,
   ApprovalRequest,
   BuildSyncResult,
+  CiHistoryLoadResult,
   Deployment,
   DeploymentVerification,
 } from '@aicos/contracts';
@@ -35,6 +36,40 @@ export async function promoteDeploymentAction(
     return { error: 'This environment needs an approved request first. Use Request approval.' };
   if (!r.ok) return fromProblem(r.problem, {});
   return { done: `Promoted. The deployment is ${r.data.status.replace('_', ' ')}.` };
+}
+
+/**
+ * "Deploy this artifact" (ADR-0087): requests a deployment of exactly one recorded build artifact.
+ * Only its id is sent; the API takes build, repository, revision and digest from it, so another
+ * build of the same revision and digest is never credited instead. Opens the new deployment.
+ */
+export async function requestDeploymentAction(
+  tenantId: string,
+  applicationId: string,
+  artifactId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const environment = text(fd, 'environment');
+  if (!environment)
+    return {
+      fieldErrors: { environment: 'Choose the environment.' },
+      values: { environment },
+    };
+  const r = await api(
+    Deployment,
+    `/v1/applications/${encodeURIComponent(applicationId)}/deployments`,
+    {
+      method: 'POST',
+      body: { environment, artifactId },
+      tenantId,
+      idempotencyKey: text(fd, 'idempotencyKey'),
+      canWriteCookies: true,
+    },
+  );
+  revalidatePath(`/t/${tenantId}/a/${applicationId}`);
+  if (!r.ok) return fromProblem(r.problem, { environment });
+  redirect(`/t/${tenantId}/d/${r.data.id}`);
 }
 
 /** Asks for a gated promotion to be approved; the request binds revision and artifact digest. */
@@ -162,6 +197,7 @@ export async function recordCheckAction(
     outcome: text(fd, 'outcome'),
     evidenceUrls: text(fd, 'evidenceUrls'),
     correctsId: text(fd, 'correctsId'),
+    addressesStagingInvalidation: text(fd, 'addressesStagingInvalidation'),
   };
   const evidenceIds = fd.getAll('evidenceIds').filter((v): v is string => typeof v === 'string');
   const urls = values.evidenceUrls
@@ -180,6 +216,9 @@ export async function recordCheckAction(
         evidenceIds,
         evidenceUrls: urls,
         ...(values.correctsId ? { correctsId: values.correctsId } : {}),
+        ...(values.addressesStagingInvalidation
+          ? { addressesStagingInvalidation: values.addressesStagingInvalidation }
+          : {}),
       },
       tenantId,
       canWriteCookies: true,
@@ -388,5 +427,37 @@ export async function setReleasePolicyAction(
     done: r.data.requireVerifiedStaging
       ? 'Production now takes only artifacts verified in staging.'
       : 'Production no longer requires staging verification.',
+  };
+}
+
+/**
+ * "Load CI history" of a build or deployment (ADR-0091): every GitHub Actions attempt of its
+ * revision's runs, within a request budget; loading again resumes where it stopped.
+ */
+export async function loadCiHistoryAction(
+  tenantId: string,
+  subject: 'builds' | 'deployments',
+  id: string,
+  page: string,
+  _p: FormState,
+): Promise<FormState> {
+  const r = await api(CiHistoryLoadResult, `/v1/${subject}/${encodeURIComponent(id)}/ci-history`, {
+    method: 'POST',
+    body: {},
+    tenantId,
+    canWriteCookies: true,
+  });
+  revalidatePath(page);
+  if (!r.ok) return fromProblem(r.problem, {});
+  const n = (o: string) => r.data.attempts.filter((a) => a.outcome === o).length;
+  const gaps = n('missing') + n('refused') + n('mismatch');
+  const left = n('not_read');
+  return {
+    done:
+      `Read ${n('fetched')} earlier attempt${n('fetched') === 1 ? '' : 's'}: ${r.data.recorded} new build${r.data.recorded === 1 ? '' : 's'}.` +
+      (gaps
+        ? ` ${gaps} attempt${gaps === 1 ? '' : 's'} could not be recorded (shown as gaps).`
+        : '') +
+      (left ? ` ${left} not read yet; load again to continue.` : ''),
   };
 }

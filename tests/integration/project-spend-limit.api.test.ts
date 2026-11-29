@@ -19,7 +19,12 @@ import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.
 import { pgUrl } from '../support/env.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
-import { ScriptedModel, startTestWorker, waitForRun, type TestWorker } from '../support/runtime.js';
+import {
+  UnboundedModel,
+  startTestWorker,
+  waitForRun,
+  type TestWorker,
+} from '../support/runtime.js';
 
 /**
  * Enforced monthly project model-spend limits (ADR-0069). Real Keycloak users, real PostgreSQL
@@ -42,7 +47,7 @@ let h: Record<string, string>;
 let bh: Record<string, string>;
 let standIn: Server;
 const calls: Record<string, number> = {};
-const scripted = new ScriptedModel(() => ({ content: 'Scripted answer.' }));
+const scripted = new UnboundedModel(() => ({ content: 'Scripted answer.' }));
 const taskQueue = `test-spend-${randomUUID()}`;
 const registry = modelRegistry('http://127.0.0.1:9');
 const RESERVATION = 4096;

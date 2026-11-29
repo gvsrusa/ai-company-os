@@ -469,14 +469,34 @@ const deploymentPromote: ApprovalActionDef = {
         'conflict',
         `Promotion to ${d.environment} needs no approval under this company's policy; promote it directly.`,
       );
+    const replaced = await replacedRelease(trx, d.application_id, d.environment);
+    // ADR-0087: the replaced release's artifact too, so two builds of one revision are told apart.
+    const replacedRow = replaced
+      ? await trx
+          .selectFrom('deployments')
+          .select(['artifact_digest', 'build_id'])
+          .where('id', '=', replaced.deploymentId)
+          .executeTakeFirst()
+      : undefined;
     const target: PromoteTarget = {
       deploymentId: d.id,
       applicationId: d.application_id,
       environment: d.environment,
       revision: d.revision,
       artifactDigest: d.artifact_digest,
+      // ADR-0087: the exact recorded artifact, not any build of that revision and digest.
+      artifactId: d.artifact_id,
+      buildId: d.build_id,
+      repositoryId: d.repository_id,
       // ADR-0084: the release this promotion replaces (null: a first launch).
-      replaces: await replacedRelease(trx, d.application_id, d.environment),
+      replaces:
+        replaced && replacedRow
+          ? {
+              ...replaced,
+              artifactDigest: replacedRow.artifact_digest,
+              buildId: replacedRow.build_id,
+            }
+          : replaced,
       // ADR-0085: the verified staging deployment and deciding check it promotes, if any.
       ...stagingBinding(d),
     };
@@ -491,7 +511,11 @@ const deploymentPromote: ApprovalActionDef = {
       t.replaces === undefined
         ? ''
         : t.replaces
-          ? `, replacing ${t.replaces.revision.slice(0, 12)}`
+          ? `, replacing ${t.replaces.revision.slice(0, 12)}${
+              t.replaces.revision === t.revision && t.replaces.artifactDigest
+                ? ` (${t.replaces.artifactDigest.slice(7, 19)})`
+                : ''
+            }`
           : ', first launch';
     return `Promote ${t.revision.slice(0, 12)} (${t.artifactDigest.slice(7, 19)}) to ${t.environment}${from}`;
   },
@@ -521,10 +545,16 @@ const deploymentPromote: ApprovalActionDef = {
       d.environment !== t.environment
     )
       return { kind: 'failed', error: 'The approved deployment no longer exists as approved.' };
-    if (d.revision !== t.revision || d.artifact_digest !== t.artifactDigest)
+    if (
+      d.revision !== t.revision ||
+      d.artifact_digest !== t.artifactDigest ||
+      (t.artifactId !== undefined && d.artifact_id !== t.artifactId) ||
+      (t.buildId !== undefined && d.build_id !== t.buildId) ||
+      (t.repositoryId !== undefined && d.repository_id !== t.repositoryId)
+    )
       return {
         kind: 'failed',
-        error: `The deployment changed after approval (now ${d.revision.slice(0, 12)} / ${d.artifact_digest.slice(0, 19)}). Request a new approval for the new artifact.`,
+        error: `The deployment changed after approval (now ${d.revision.slice(0, 12)} / ${d.artifact_digest.slice(0, 19)}, build ${d.build_id.slice(0, 8)}). Request a new approval for the new artifact.`,
       };
     if (d.status !== 'requested')
       return {

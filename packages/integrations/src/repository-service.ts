@@ -82,6 +82,12 @@ export interface WorkflowRunRead {
   incomplete: string | null;
 }
 
+/**
+ * One run attempt read through GitHub's per-attempt lookup (ADR-0091): the attempt, or why the
+ * answer cannot be that attempt (another run, attempt, revision or repository, or malformed).
+ */
+export type WorkflowRunAttemptRead = { run: WorkflowRunInfo } | { mismatch: string };
+
 /** An open Dependabot alert as GitHub reports it (provider text is untrusted). */
 export interface DependabotAlertInfo {
   number: number;

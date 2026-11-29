@@ -21,6 +21,7 @@ import {
   type RepositoryFile,
   type RepositoryInfo,
   type RepositoryService,
+  type WorkflowRunAttemptRead,
   type WorkflowRunInfo,
   type WorkflowRunRead,
 } from './repository-service.js';
@@ -729,6 +730,67 @@ export class GitHubRepositoryService implements RepositoryService {
       if (list.length < PER_PAGE || (total !== null && seen.size >= total)) break;
     }
     return { runs, pages, complete: incomplete === null, incomplete };
+  }
+
+  /**
+   * One attempt of a workflow run (`GET /repos/{o}/{r}/actions/runs/{id}/attempts/{n}`, ADR-0091):
+   * GitHub's listing shows only a run's latest attempt, so earlier ones are read one by one. The
+   * answer is accepted only for exactly the asked repository, run, attempt and revision; anything
+   * else is a mismatch, never another attempt's result. HTTP failures throw (404: no such attempt).
+   */
+  async getWorkflowRunAttempt(
+    owner: string,
+    name: string,
+    runId: string,
+    attempt: number,
+    headSha: string,
+  ): Promise<WorkflowRunAttemptRead> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    check('sha', headSha, SHA);
+    if (!/^[1-9][0-9]{0,18}$/.test(runId) || !Number.isSafeInteger(Number(runId)))
+      throw new Error('invalid run id');
+    if (!Number.isSafeInteger(attempt) || attempt < 1 || attempt > 1_000_000)
+      throw new Error('invalid run attempt');
+    const body = await this.call<unknown>(
+      'GET',
+      `/repos/${enc(owner)}/${enc(name)}/actions/runs/${runId}/attempts/${attempt}`,
+    );
+    const w = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const text = (v: unknown) => (typeof v === 'string' ? v : null);
+    if (typeof w.id !== 'number' || String(w.id) !== runId)
+      return { mismatch: `GitHub answered for run ${String(w.id ?? 'unknown')}, not run ${runId}` };
+    if (w.run_attempt !== attempt)
+      return {
+        mismatch: `GitHub answered with attempt ${String(w.run_attempt ?? 'unknown')}, not attempt ${attempt}`,
+      };
+    if (w.head_sha !== headSha)
+      return {
+        mismatch: `the attempt ran on ${typeof w.head_sha === 'string' ? w.head_sha.slice(0, 40) : 'an unknown revision'}, not ${headSha}`,
+      };
+    const repo = (w.repository && typeof w.repository === 'object' ? w.repository : {}) as {
+      full_name?: unknown;
+    };
+    if (
+      typeof repo.full_name !== 'string' ||
+      repo.full_name.toLowerCase() !== `${owner}/${name}`.toLowerCase()
+    )
+      return {
+        mismatch: `the attempt belongs to ${typeof repo.full_name === 'string' ? repo.full_name.slice(0, 200) : 'an unnamed repository'}, not ${owner}/${name}`,
+      };
+    return {
+      run: {
+        id: runId,
+        attempt,
+        name: text(w.name),
+        headSha,
+        status: text(w.status) ?? 'queued',
+        conclusion: text(w.conclusion),
+        url: text(w.html_url),
+        startedAt: isoOrNull(w.run_started_at),
+        updatedAt: isoOrNull(w.updated_at),
+      },
+    };
   }
 
   /**

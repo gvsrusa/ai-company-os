@@ -131,6 +131,33 @@ export class ReleasesController {
     return this.releases.syncBuilds(ctxOf(req), uuidParam('repositoryId', id));
   }
 
+  /**
+   * ADR-0091: Load CI history of a recorded build or deployment — every GitHub Actions attempt of
+   * its revision's runs, within a request budget; loading again resumes. Same permission as a
+   * build sync (it uses the GitHub connection).
+   */
+  @Post('builds/:buildId/ci-history')
+  @HttpCode(200)
+  @RequireAction('integration.manage')
+  loadBuildCiHistory(@Req() req: AppRequest, @Param('buildId') id: string) {
+    return this.releases.loadCiHistory(ctxOf(req), { buildId: uuidParam('buildId', id) });
+  }
+
+  @Post('deployments/:deploymentId/ci-history')
+  @HttpCode(200)
+  @RequireAction('integration.manage')
+  loadDeploymentCiHistory(@Req() req: AppRequest, @Param('deploymentId') id: string) {
+    return this.releases.loadCiHistory(ctxOf(req), {
+      deploymentId: uuidParam('deploymentId', id),
+    });
+  }
+
+  @Get('applications/:applicationId/ci-history')
+  @RequireAction('catalog.read')
+  listCiHistory(@Req() req: AppRequest, @Param('applicationId') id: string) {
+    return this.releases.listCiHistory(scope(req), uuidParam('applicationId', id));
+  }
+
   @Post('applications/:applicationId/deployments')
   @HttpCode(201)
   @RequireAction('catalog.write')

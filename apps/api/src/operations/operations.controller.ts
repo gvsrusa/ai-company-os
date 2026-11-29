@@ -17,6 +17,7 @@ import {
   DriftFindingQuery,
   DriftFindingResolve,
   ListQuery,
+  OutstandingHoldsQuery,
   ReconciliationScheduleUpdate,
   SpendLimitUpdate,
   SpendReconciliationRequest,
@@ -152,6 +153,21 @@ export class OperationsController {
     );
     res.setHeader('ETag', etagFor(l.version));
     return l;
+  }
+
+  /**
+   * Outstanding holds of every UTC month, oldest first (ADR-0090); members read them like the
+   * limit, owners and admins reconcile them through the preview and settlement below.
+   */
+  @Get('projects/:projectId/spend-limit/holds')
+  @RequireAction('run.read')
+  outstandingHolds(@Req() req: AppRequest, @Param('projectId') id: string, @Query() raw: unknown) {
+    return this.usage.outstandingHolds(
+      scope(req),
+      uuidParam('projectId', id),
+      this.cursors,
+      parse(OutstandingHoldsQuery, raw),
+    );
   }
 
   /**

@@ -138,6 +138,7 @@ export const QUEUE_KINDS = [
   { value: 'failed_handoff', label: 'Failed handoffs' },
   { value: 'verification_due', label: 'Production checks' },
   { value: 'migration_ready', label: 'Migrations to close' },
+  { value: 'staging_invalidated', label: 'Staging evidence changed' },
 ] as const;
 
 const APPROVAL_KIND: Record<string, string> = {
@@ -155,6 +156,7 @@ const TASK_KIND: Record<Exclude<QueueItem['kind'], 'approval'>, string> = {
   failed_handoff: 'Failed handoff',
   verification_due: 'Production check due',
   migration_ready: 'Migration to close',
+  staging_invalidated: 'Staging evidence no longer holds',
 };
 
 /** "Review", "Failed run", or the approval's own kind ("Access request"…). */
@@ -185,10 +187,11 @@ const anchorId = (i: QueueItem) =>
       ? ANCHOR[i.link.anchor]
       : null;
 
-/** The page where the decision is taken. */
-export function queueHref(tenantId: string, i: QueueItem): string {
+/** The page where the decision is taken (or, with `evidence`, the evidence it is about). */
+export function queueHref(tenantId: string, i: QueueItem, evidence = false): string {
   const base = `/t/${tenantId}`;
-  const { resource, id, tab, anchor } = i.link;
+  const link = evidence && i.evidenceLink ? i.evidenceLink : i.link;
+  const { resource, id, tab, anchor } = link;
   const path =
     resource === 'task'
       ? `${base}/task/${id}`
@@ -201,6 +204,6 @@ export function queueHref(tenantId: string, i: QueueItem): string {
             : resource === 'deployment'
               ? `${base}/d/${id}`
               : `${base}/cr/${id}`;
-  const at = anchor ? anchorId(i) : null;
+  const at = anchor ? anchorId({ ...i, link }) : null;
   return `${tab ? `${path}?tab=${tab}` : path}${at ? `#${at}` : ''}`;
 }

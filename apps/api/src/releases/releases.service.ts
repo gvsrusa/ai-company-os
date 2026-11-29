@@ -8,6 +8,8 @@ import {
   type BuildSync,
   type BuildSyncResult,
   type BuiltArtifact,
+  type CiHistoryLoad,
+  type CiHistoryLoadResult,
   type Deployment,
   type DeploymentCreate,
   type DeploymentQuery,
@@ -34,6 +36,9 @@ import {
   type ArtifactsBuiltTable,
   type BuildSyncRevisionRow,
   type BuildSyncsTable,
+  type CiHistoryAttemptRow,
+  type CiHistoryListingRow,
+  type CiHistoryLoadsTable,
   type BuildsTable,
   type DB as Schema,
   type TenantScope,
@@ -55,6 +60,8 @@ import {
   type ReleaseCtx,
 } from './promotion.js';
 import { DeploymentVerificationService } from './verification.service.js';
+import { deploymentStatusReads } from './deployment-status-view.js';
+import { buildIdentity, resolveArtifact } from './artifact-identity.js';
 import {
   StagingPromotionService,
   requiresVerifiedStaging,
@@ -66,6 +73,7 @@ type In<T extends z.ZodType> = z.infer<T>;
 type BuildRow = Selectable<BuildsTable>;
 type ArtifactRow = Selectable<ArtifactsBuiltTable>;
 type SyncRow = Selectable<BuildSyncsTable>;
+type HistoryRow = Selectable<CiHistoryLoadsTable>;
 export interface Ctx extends ReleaseCtx {
   role: Role;
 }
@@ -83,6 +91,12 @@ const SYNC_PAGE_BUDGET = 40;
 const SYNC_REVISION_PAGES = 5;
 /** No new page is read after this long. */
 const SYNC_MILLIS = 45_000;
+/** GitHub requests one CI history load may make (listing pages and attempt lookups, ADR-0091). */
+const HISTORY_REQUESTS = 30;
+const HISTORY_LISTING_PAGES = 5;
+const HISTORY_MILLIS = 45_000;
+/** The latest attempts of one run a load looks for (a run is rarely rerun this often). */
+const HISTORY_ATTEMPTS_PER_RUN = 100;
 
 const toArtifact = (a: ArtifactRow): In<typeof BuiltArtifact> => ({
   id: a.id,
@@ -112,6 +126,21 @@ const toBuild = (b: BuildRow, artifacts: ArtifactRow[]): In<typeof Build> => ({
   artifacts: artifacts.filter((a) => a.build_id === b.id).map(toArtifact),
   createdAt: b.created_at.toISOString(),
   updatedAt: b.updated_at.toISOString(),
+});
+const toHistoryLoad = (r: HistoryRow): In<typeof CiHistoryLoad> => ({
+  id: r.id,
+  repositoryId: r.repository_id,
+  revision: r.revision,
+  buildId: r.build_id,
+  deploymentId: r.deployment_id,
+  result: r.result,
+  listing: r.listing,
+  attempts: r.attempts,
+  requests: r.requests,
+  recorded: r.recorded,
+  updated: r.updated,
+  loadedBy: r.loaded_by,
+  observedAt: r.observed_at.toISOString(),
 });
 const toSync = (r: SyncRow): In<typeof BuildSync> => ({
   id: r.id,
@@ -165,7 +194,7 @@ export class ReleasesService {
     return recordChange(trx, {
       tenantId: ctx.scope.tenantId,
       actorId: ctx.scope.userId,
-      actorType: ctx.service ? 'service' : 'human',
+      actorType: ctx.service || ctx.actorType === 'service' ? 'service' : 'human',
       correlationId: ctx.correlationId,
       action,
       resourceType: type,
@@ -477,86 +506,10 @@ export class ReleasesService {
       let updated = 0;
       const ids: string[] = [];
       for (const { sha, run } of ordered) {
-        const status: BuildStatus = workflowRunStatus(run.status, run.conclusion);
-        const terminal = TERMINAL_BUILD_STATUSES.includes(status);
-        const started = run.startedAt ? new Date(run.startedAt) : null;
-        let finished = terminal ? new Date(run.updatedAt ?? observedAt.toISOString()) : null;
-        if (finished && started && finished < started) finished = started;
-        const url = run.url && /^https?:\/\/\S+$/.test(run.url) ? run.url.slice(0, 500) : null;
-        await sql`SELECT build_run_lock(${repositoryId}::uuid, ${run.id})`.execute(trx);
-        const rows = await trx
-          .selectFrom('builds')
-          .selectAll()
-          .where('repository_id', '=', repositoryId)
-          .where('source', '=', 'github_actions')
-          .where('external_id', '=', run.id)
-          .orderBy('created_at')
-          .execute();
-        let existing = rows.find((r) => r.run_attempt === run.attempt);
-        if (!existing) {
-          // A build recorded before attempts were kept stays historical until GitHub's evidence
-          // identifies its attempt: the same start time, or this being the first attempt when no
-          // start time contradicts it.
-          const legacy = rows.find(
-            (r) =>
-              r.run_attempt === null &&
-              ((started && r.started_at && r.started_at.getTime() === started.getTime()) ||
-                (run.attempt === 1 && (!started || !r.started_at))),
-          );
-          if (legacy)
-            existing = await trx
-              .updateTable('builds')
-              .set({ run_attempt: run.attempt })
-              .where('id', '=', legacy.id)
-              .returningAll()
-              .executeTakeFirstOrThrow();
-        }
-        if (existing) {
-          ids.push(existing.id);
-          const order = ['queued', 'in_progress'];
-          const regress =
-            order.includes(status) && order.indexOf(status) < order.indexOf(existing.status);
-          // Terminal history is never rewritten; an older observation never moves a build back.
-          if (TERMINAL_BUILD_STATUSES.includes(existing.status) || regress) continue;
-          if (existing.status === status && existing.conclusion === run.conclusion) continue;
-          await trx
-            .updateTable('builds')
-            .set({
-              status,
-              conclusion: run.conclusion?.slice(0, 50) || null,
-              url,
-              name: run.name?.slice(0, 200) || null,
-              started_at: started,
-              finished_at: finished,
-            })
-            .where('id', '=', existing.id)
-            .execute();
-          updated += 1;
-          continue;
-        }
-        const row = await trx
-          .insertInto('builds')
-          .values({
-            tenant_id: ctx.scope.tenantId,
-            company_id: repo.company_id,
-            application_id: repo.application_id,
-            repository_id: repositoryId,
-            revision: sha,
-            source: 'github_actions',
-            external_id: run.id,
-            run_attempt: run.attempt,
-            name: run.name?.slice(0, 200) || null,
-            status,
-            conclusion: run.conclusion?.slice(0, 50) || null,
-            url,
-            started_at: started,
-            finished_at: finished,
-            recorded_by: ctx.scope.userId,
-          })
-          .returning('id')
-          .executeTakeFirstOrThrow();
-        ids.push(row.id);
-        recorded += 1;
+        const r = await this.upsertRun(trx, ctx, repo, sha, run, observedAt);
+        ids.push(r.id);
+        if (r.change === 'recorded') recorded += 1;
+        if (r.change === 'updated') updated += 1;
       }
       const total = attempts.size;
       const complete = [...reads.values()].every((r) => r.coverage === 'complete');
@@ -633,33 +586,439 @@ export class ReleasesService {
     });
   }
 
-  // ------------------------------------------------------------------ deployments
-  /** The built artifact a deployment names: a succeeded build of the application at the revision. */
-  private async resolveArtifact(trx: Trx, applicationId: string, revision: string, digest: string) {
-    const a = await trx
-      .selectFrom('artifacts_built as a')
-      .innerJoin('builds as b', 'b.id', 'a.build_id')
-      .select(['a.id as artifact_id', 'b.id as build_id', 'b.repository_id'])
-      .where('b.application_id', '=', applicationId)
-      .where('b.revision', '=', revision)
-      .where('b.status', '=', 'succeeded')
-      .where('a.digest', '=', digest)
-      .orderBy('b.finished_at', 'desc')
-      .executeTakeFirst();
-    if (!a)
-      throw new DomainError(
-        'conflict',
-        `No succeeded build of this application at ${revision.slice(0, 12)} produced the artifact ${digest.slice(0, 19)}. Record the build first.`,
+  /**
+   * Records one observed GitHub Actions run attempt as a build (ADR-0085), under the per-run lock:
+   * the build of that attempt, else a build recorded before attempts were kept that GitHub's
+   * evidence identifies, else a new build. Terminal history is never rewritten and an older
+   * observation never moves a build back. A new build has no artifacts (a CI run records none).
+   */
+  private async upsertRun(
+    trx: Trx,
+    ctx: ReleaseCtx,
+    repo: { id: string; company_id: string; application_id: string },
+    sha: string,
+    run: WorkflowRunInfo,
+    observedAt: Date,
+  ): Promise<{ id: string; change: 'recorded' | 'updated' | 'unchanged' }> {
+    const repositoryId = repo.id;
+    const status: BuildStatus = workflowRunStatus(run.status, run.conclusion);
+    const terminal = TERMINAL_BUILD_STATUSES.includes(status);
+    const started = run.startedAt ? new Date(run.startedAt) : null;
+    let finished = terminal ? new Date(run.updatedAt ?? observedAt.toISOString()) : null;
+    if (finished && started && finished < started) finished = started;
+    const url = run.url && /^https?:\/\/\S+$/.test(run.url) ? run.url.slice(0, 500) : null;
+    await sql`SELECT build_run_lock(${repositoryId}::uuid, ${run.id})`.execute(trx);
+    const rows = await trx
+      .selectFrom('builds')
+      .selectAll()
+      .where('repository_id', '=', repositoryId)
+      .where('source', '=', 'github_actions')
+      .where('external_id', '=', run.id)
+      .orderBy('created_at')
+      .execute();
+    let existing = rows.find((r) => r.run_attempt === run.attempt);
+    let identified = false;
+    if (!existing) {
+      // A build recorded before attempts were kept stays historical until GitHub's evidence
+      // identifies its attempt: the same start time, or this being the first attempt when no
+      // start time contradicts it.
+      const legacy = rows.find(
+        (r) =>
+          r.run_attempt === null &&
+          ((started && r.started_at && r.started_at.getTime() === started.getTime()) ||
+            (run.attempt === 1 && (!started || !r.started_at))),
       );
-    return a;
+      if (legacy) {
+        existing = await trx
+          .updateTable('builds')
+          .set({ run_attempt: run.attempt })
+          .where('id', '=', legacy.id)
+          .returningAll()
+          .executeTakeFirstOrThrow();
+        identified = true;
+      }
+    }
+    if (existing) {
+      const order = ['queued', 'in_progress'];
+      const regress =
+        order.includes(status) && order.indexOf(status) < order.indexOf(existing.status);
+      const same = existing.status === status && existing.conclusion === run.conclusion;
+      // Terminal history is never rewritten; an older observation never moves a build back.
+      if (TERMINAL_BUILD_STATUSES.includes(existing.status) || regress || same)
+        return { id: existing.id, change: identified ? 'updated' : 'unchanged' };
+      await trx
+        .updateTable('builds')
+        .set({
+          status,
+          conclusion: run.conclusion?.slice(0, 50) || null,
+          url,
+          name: run.name?.slice(0, 200) || null,
+          started_at: started,
+          finished_at: finished,
+        })
+        .where('id', '=', existing.id)
+        .execute();
+      return { id: existing.id, change: 'updated' };
+    }
+    const row = await trx
+      .insertInto('builds')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: repo.company_id,
+        application_id: repo.application_id,
+        repository_id: repositoryId,
+        revision: sha,
+        source: 'github_actions',
+        external_id: run.id,
+        run_attempt: run.attempt,
+        name: run.name?.slice(0, 200) || null,
+        status,
+        conclusion: run.conclusion?.slice(0, 50) || null,
+        url,
+        started_at: started,
+        finished_at: finished,
+        recorded_by: ctx.scope.userId,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    return { id: row.id, change: 'recorded' };
   }
 
+  // ------------------------------------------------------------------ CI history (ADR-0091)
+  /**
+   * Load CI history of a recorded build or deployment: its repository and revision — whatever
+   * pull requests are tracked — read from GitHub. The revision's run listing gives each run's
+   * latest attempt; every earlier attempt not yet recorded is read through the per-attempt lookup
+   * and accepted only for exactly that repository, run, attempt and revision. Requests are
+   * budgeted; what the budget, a rate limit or an outage left unread is `not_read`, and loading
+   * again resumes there (earlier gaps are retried last). A missing, refused or mismatched attempt
+   * stays a visible gap: no result is inferred and no artifact is copied from another attempt.
+   * Builds are written by the build sync's own rules (per-run lock, legacy identification,
+   * terminal history never rewritten); deployments keep the build they reference.
+   */
+  async loadCiHistory(
+    ctx: ReleaseCtx,
+    subject: { buildId: string } | { deploymentId: string },
+  ): Promise<In<typeof CiHistoryLoadResult>> {
+    const prep = await withTenantTx(this.db, ctx.scope, async (trx) => {
+      const s =
+        'buildId' in subject
+          ? await trx
+              .selectFrom('builds')
+              .select(['id', 'repository_id', 'revision'])
+              .where('id', '=', subject.buildId)
+              .executeTakeFirst()
+          : await trx
+              .selectFrom('deployments')
+              .select(['id', 'repository_id', 'revision'])
+              .where('id', '=', subject.deploymentId)
+              .executeTakeFirst();
+      if (!s) throw notFound();
+      const { repo, credentialRef } = await this.githubRepository(trx, s.repository_id);
+      const known = await trx
+        .selectFrom('builds')
+        .select(['id', 'external_id', 'run_attempt'])
+        .where('repository_id', '=', repo.id)
+        .where('source', '=', 'github_actions')
+        .where('revision', '=', s.revision)
+        .where('external_id', 'is not', null)
+        .execute();
+      const prior = await trx
+        .selectFrom('ci_history_loads')
+        .select('attempts')
+        .where('repository_id', '=', repo.id)
+        .where('revision', '=', s.revision)
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+      const gapped = new Set(
+        (prior?.attempts ?? [])
+          .filter((a) => ['missing', 'refused', 'mismatch'].includes(a.outcome))
+          .map((a) => `${a.runId}:${a.attempt}`),
+      );
+      return { revision: s.revision, repo, credentialRef, known, gapped };
+    });
+    const { repo, revision } = prep;
+    const { gh, token } = await github(
+      this.secrets,
+      prep.credentialRef,
+      { tenantId: ctx.scope.tenantId, companyId: repo.company_id, at: { scope: ctx.scope } },
+      this.githubClient,
+    );
+    const clean = (m: string) => redact(m, [token]).slice(0, 300);
+    const began = Date.now();
+    let requests = 0;
+    // Why no further request is sent (rate limit, outage, credential); null while reading.
+    let stopped: string | null = null;
+    const halt = (e: ProviderError) =>
+      e.status === 401
+        ? clean(`GitHub refused the credential (${e.message}); reconnect GitHub, then load again.`)
+        : clean(
+            `GitHub stopped answering (${e.message}); load again later to continue${e.status === 429 || e.status === 403 ? ' once the rate limit resets' : ''}.`,
+          );
+
+    // 1. The revision's run listing (each run at its latest attempt).
+    let listing: CiHistoryListingRow;
+    let listed: WorkflowRunInfo[] = [];
+    try {
+      const r = await gh.listWorkflowRuns(repo.owner_name, repo.repo_name, revision, {
+        maxPages: HISTORY_LISTING_PAGES,
+        maxMillis: HISTORY_MILLIS,
+      });
+      requests += Math.max(1, r.pages);
+      listed = r.runs.filter((x) => x.headSha === revision);
+      listing = {
+        coverage: r.complete ? 'complete' : r.pages > 0 ? 'partial' : 'unavailable',
+        pages: r.pages,
+        runs: listed.length,
+        reason: r.incomplete
+          ? clean(`GitHub’s listing was not read completely: ${r.incomplete}.`)
+          : null,
+      };
+    } catch (e) {
+      if (!(e instanceof ProviderError)) throw e;
+      requests += 1;
+      if (e.transient || e.status === 401) stopped = halt(e);
+      listing = {
+        coverage: 'unavailable',
+        pages: 0,
+        runs: 0,
+        reason: clean(`GitHub refused to list workflow runs: ${e.message}.`),
+      };
+    }
+
+    // 2. Every attempt of every discovered run: listed, already recorded, or to be looked up.
+    const RUN_ID = /^[1-9][0-9]{0,18}$/;
+    const latest = new Map<string, number>();
+    const bump = (id: string, n: number) => latest.set(id, Math.max(latest.get(id) ?? 0, n));
+    for (const r of listed) if (RUN_ID.test(r.id)) bump(r.id, r.attempt);
+    for (const b of prep.known)
+      if (b.external_id && RUN_ID.test(b.external_id)) bump(b.external_id, b.run_attempt ?? 1);
+    const listedBy = new Map(listed.map((r) => [`${r.id}:${r.attempt}`, r]));
+    const recordedBy = new Map(
+      prep.known
+        .filter((b) => b.run_attempt !== null)
+        .map((b) => [`${b.external_id}:${b.run_attempt}`, b.id]),
+    );
+    const entries: CiHistoryAttemptRow[] = [];
+    const lookups: CiHistoryAttemptRow[] = [];
+    for (const [runId, top] of [...latest].sort(
+      ([a], [b]) => a.length - b.length || a.localeCompare(b),
+    )) {
+      for (let n = Math.max(1, top - HISTORY_ATTEMPTS_PER_RUN + 1); n <= top; n += 1) {
+        const key = `${runId}:${n}`;
+        const e: CiHistoryAttemptRow = {
+          runId,
+          attempt: n,
+          outcome: listedBy.has(key)
+            ? 'listed'
+            : recordedBy.has(key)
+              ? 'already_recorded'
+              : 'not_read',
+          buildId: recordedBy.get(key) ?? null,
+          reason: null,
+        };
+        entries.push(e);
+        if (e.outcome === 'not_read') lookups.push(e);
+      }
+    }
+    // Attempts never looked at first; earlier gaps are retried with what budget is left.
+    lookups.sort(
+      (a, b) =>
+        Number(prep.gapped.has(`${a.runId}:${a.attempt}`)) -
+        Number(prep.gapped.has(`${b.runId}:${b.attempt}`)),
+    );
+    const fetched = new Map<string, WorkflowRunInfo>();
+    let budgetSpent = false;
+    for (const e of lookups) {
+      if (stopped) {
+        e.reason = stopped;
+        continue;
+      }
+      if (requests >= HISTORY_REQUESTS || Date.now() - began >= HISTORY_MILLIS) {
+        budgetSpent = true;
+        e.reason = `Not read: this load’s budget of ${HISTORY_REQUESTS} GitHub requests was spent; load again to continue.`;
+        continue;
+      }
+      requests += 1;
+      try {
+        const r = await gh.getWorkflowRunAttempt(
+          repo.owner_name,
+          repo.repo_name,
+          e.runId,
+          e.attempt,
+          revision,
+        );
+        if ('mismatch' in r) {
+          e.outcome = 'mismatch';
+          e.reason = clean(`Not recorded: ${r.mismatch}.`);
+        } else {
+          e.outcome = 'fetched';
+          fetched.set(`${e.runId}:${e.attempt}`, r.run);
+        }
+      } catch (err) {
+        if (!(err instanceof ProviderError)) throw err;
+        if (err.transient || err.status === 401) {
+          stopped = halt(err);
+          e.reason = stopped;
+        } else if (err.status === 404) {
+          e.outcome = 'missing';
+          e.reason = `GitHub has no record of attempt ${e.attempt} of run ${e.runId} any more (deleted or past its retention); its result is unknown.`;
+        } else {
+          e.outcome = 'refused';
+          e.reason = clean(`GitHub refused the lookup: ${err.message}.`);
+        }
+      }
+    }
+
+    // 3. Record what was observed, in one order (run id, then attempt) under the per-run locks.
+    const observedAt = new Date();
+    const observed = [...listed.filter((r) => RUN_ID.test(r.id)), ...fetched.values()].sort(
+      (a, b) => a.id.length - b.id.length || a.id.localeCompare(b.id) || a.attempt - b.attempt,
+    );
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      let recorded = 0;
+      let updated = 0;
+      for (const run of observed) {
+        const r = await this.upsertRun(trx, ctx, repo, revision, run, observedAt);
+        if (r.change === 'recorded') recorded += 1;
+        if (r.change === 'updated') updated += 1;
+        const e = entries.find((x) => x.runId === run.id && x.attempt === run.attempt);
+        if (e) e.buildId = r.id;
+      }
+      const result: In<typeof CiHistoryLoadResult>['result'] = entries.some(
+        (e) => e.outcome === 'not_read',
+      )
+        ? stopped && !budgetSpent
+          ? 'interrupted'
+          : budgetSpent && !stopped
+            ? 'budget_exhausted'
+            : 'interrupted'
+        : entries.some((e) => ['missing', 'refused', 'mismatch'].includes(e.outcome))
+          ? 'gaps'
+          : 'complete';
+      let stored = entries;
+      // Recorded attempts can be read from the builds; kept only while the row stays small.
+      if (JSON.stringify(stored).length > 250_000)
+        stored = entries.filter((e) => e.outcome !== 'already_recorded');
+      const buildId = 'buildId' in subject ? subject.buildId : null;
+      const deploymentId = 'deploymentId' in subject ? subject.deploymentId : null;
+      const row = await trx
+        .insertInto('ci_history_loads')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: repo.company_id,
+          application_id: repo.application_id,
+          repository_id: repo.id,
+          build_id: buildId,
+          deployment_id: deploymentId,
+          revision,
+          result,
+          listing: JSON.stringify(listing),
+          attempts: JSON.stringify(stored),
+          requests,
+          recorded,
+          updated,
+          loaded_by: ctx.scope.userId,
+          observed_at: observedAt,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      const count = (o: CiHistoryAttemptRow['outcome']) =>
+        entries.filter((e) => e.outcome === o).length;
+      await this.audit(
+        trx,
+        ctx,
+        'build.ci_history_loaded',
+        buildId ? 'build' : 'deployment',
+        'buildId' in subject ? subject.buildId : subject.deploymentId,
+        {
+          loadId: row.id,
+          repositoryId: repo.id,
+          revision,
+          result,
+          listing: listing.coverage,
+          requests,
+          recorded,
+          updated,
+          fetched: count('fetched'),
+          gaps: count('missing') + count('refused') + count('mismatch'),
+          notRead: count('not_read'),
+        },
+        'BuildCiHistoryLoaded',
+      );
+      const builds = await trx
+        .selectFrom('builds')
+        .selectAll()
+        .where('repository_id', '=', repo.id)
+        .where('revision', '=', revision)
+        .orderBy('created_at', 'desc')
+        .limit(200)
+        .execute();
+      const artifacts = await this.artifactsOf(
+        trx,
+        builds.map((b) => b.id),
+      );
+      return { ...toHistoryLoad(row), builds: builds.map((b) => toBuild(b, artifacts)) };
+    });
+  }
+
+  /** The latest CI history load of each revision of an application (ADR-0091). */
+  async listCiHistory(scope: TenantScope, applicationId: string) {
+    return withTenantTx(this.db, scope, async (trx) => {
+      await this.application(trx, applicationId);
+      const rows = await trx
+        .selectFrom('ci_history_loads')
+        .selectAll()
+        .where('application_id', '=', applicationId)
+        .distinctOn(['repository_id', 'revision'])
+        .orderBy('repository_id')
+        .orderBy('revision')
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .execute();
+      rows.sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
+      return { items: rows.slice(0, 50).map(toHistoryLoad) };
+    });
+  }
+
+  /** A GitHub repository with an active GitHub connection, or why its CI cannot be read. */
+  private async githubRepository(trx: Trx, repositoryId: string) {
+    const repo = await trx
+      .selectFrom('repositories')
+      .selectAll()
+      .where('id', '=', repositoryId)
+      .executeTakeFirst();
+    if (!repo) throw notFound();
+    if (repo.provider !== 'github')
+      throw new DomainError(
+        'conflict',
+        'This repository has no CI workflow runs to read (local git repositories do not offer the workflow_runs capability).',
+      );
+    const conn = repo.connection_id
+      ? await trx
+          .selectFrom('connections')
+          .select(['credential_ref', 'status', 'provider'])
+          .where('id', '=', repo.connection_id)
+          .executeTakeFirst()
+      : undefined;
+    if (!conn?.credential_ref || conn.provider !== 'github' || conn.status !== 'active')
+      throw new DomainError(
+        'integration_not_connected',
+        'The repository has no active GitHub connection.',
+      );
+    return { repo, credentialRef: conn.credential_ref };
+  }
+
+  // ------------------------------------------------------------------ deployments
   /**
    * The earlier deployment a rollback of `prior` (the live deployment it replaces) restores
    * (ADR-0078): named by id, or — for clients that send only revision and digest — the most
    * recent earlier deployment there that ran exactly that artifact. It is of the same application
-   * and environment (another tenant's is not visible: 404), went live no later than `prior`, at
-   * another revision. Revision, build, artifact and digest are all taken from it.
+   * and environment (another tenant's is not visible: 404), went live no later than `prior`, with
+   * another artifact than `prior` (another revision, or the same revision with another digest,
+   * ADR-0087). Revision, build, artifact and digest are all taken from it.
    */
   private async restoredDeployment(
     trx: Trx,
@@ -698,10 +1057,10 @@ export class ReleasesService {
           ? `A rollback restores an earlier deployment of this application that went live in ${prior.environment} before the one it replaces; ${pick.restoresDeploymentId} is not one.`
           : `No earlier deployment of this application in ${prior.environment} ran ${(pick.revision ?? '').slice(0, 12)} with the artifact ${(pick.artifactDigest ?? '').slice(0, 19)}. Choose the deployment to restore (restoresDeploymentId).`,
       );
-    if (r.revision === prior.revision)
+    if (r.revision === prior.revision && r.artifact_digest === prior.artifact_digest)
       throw new DomainError(
         'conflict',
-        'A rollback names a succeeded deployment of this application in the same environment, at another revision.',
+        `The deployment to restore ran exactly the artifact live now (${r.revision.slice(0, 12)}, ${r.artifact_digest.slice(0, 19)}); restoring it would change nothing. Choose an earlier deployment of another revision or artifact.`,
       );
     if (
       (pick.revision && pick.revision !== r.revision) ||
@@ -743,12 +1102,11 @@ export class ReleasesService {
       if (
         prior.application_id !== app.id ||
         prior.environment !== input.environment ||
-        prior.status !== 'succeeded' ||
-        (input.revision !== undefined && prior.revision === input.revision)
+        prior.status !== 'succeeded'
       )
         throw new DomainError(
           'conflict',
-          'A rollback names a succeeded deployment of this application in the same environment, at another revision.',
+          'A rollback names the succeeded deployment of this application it replaces, in the same environment.',
         );
       const later = await trx
         .selectFrom('deployments')
@@ -766,20 +1124,19 @@ export class ReleasesService {
         );
       restored = await this.restoredDeployment(trx, prior, input);
     }
+    // A rollback is derived entirely from the deployment it restores; a forward deployment from
+    // the exact artifact it names (ADR-0087).
     const a = restored
       ? {
           artifact_id: restored.artifact_id,
           build_id: restored.build_id,
           repository_id: restored.repository_id,
+          revision: restored.revision,
+          digest: restored.artifact_digest,
         }
-      : await this.resolveArtifact(
-          trx,
-          app.id,
-          input.revision as string,
-          input.artifactDigest as string,
-        );
-    const revision = restored?.revision ?? (input.revision as string);
-    const artifactDigest = restored?.artifact_digest ?? (input.artifactDigest as string);
+      : await resolveArtifact(trx, app.id, input);
+    const revision = a.revision;
+    const artifactDigest = a.digest;
     const row = await trx
       .insertInto('deployments')
       .values({
@@ -821,6 +1178,9 @@ export class ReleasesService {
         artifactDigest: row.artifact_digest,
         rollsBackDeploymentId: row.rolls_back_deployment_id,
         restoresDeploymentId: row.restores_deployment_id,
+        buildId: row.build_id,
+        artifactId: row.artifact_id,
+        repositoryId: row.repository_id,
       },
       'DeploymentRequested',
     );
@@ -869,21 +1229,28 @@ export class ReleasesService {
     return withTenantTx(this.db, scope, async (trx) => {
       const d = await this.load(trx, id);
       if (!d.rolls_back_deployment_id)
-        return { items: [], unavailable: 'This deployment is not a rollback.' };
+        return { items: [], replaces: null, unavailable: 'This deployment is not a rollback.' };
       if (d.status !== 'requested')
         return {
           items: [],
+          replaces: null,
           unavailable: `This rollback is ${d.status.replace('_', ' ')}; what it restores is fixed.`,
         };
       const moot = await rollbackMoot(trx, d);
-      if (moot) return { items: [], unavailable: moot };
+      if (moot) return { items: [], replaces: null, unavailable: moot };
       const prior = await this.load(trx, d.rolls_back_deployment_id);
       const items = await this.verification.rollbackTargets(trx, prior);
       return {
         items,
+        replaces: {
+          deploymentId: prior.id,
+          revision: prior.revision,
+          artifactDigest: prior.artifact_digest,
+          build: await buildIdentity(trx, prior.artifact_id),
+        },
         unavailable: items.length
           ? null
-          : `No earlier release of this application went live in ${d.environment} at another revision.`,
+          : `No earlier release of this application went live in ${d.environment} with another revision or artifact.`,
       };
     });
   }
@@ -913,6 +1280,19 @@ export class ReleasesService {
       // A rollback is re-pointed only at another earlier deployment it restores exactly
       // (ADR-0078); any other deployment at another succeeded build's artifact.
       let restored: DeploymentRow | null = null;
+      if (d.rolls_back_deployment_id && input.artifactId)
+        throw new DomainError(
+          'validation_failed',
+          'A rollback restores an earlier deployment (restoresDeploymentId), not an artifact.',
+          {
+            errors: [
+              {
+                path: 'artifactId',
+                message: 'A rollback is re-pointed with restoresDeploymentId.',
+              },
+            ],
+          },
+        );
       if (d.rolls_back_deployment_id) {
         const prior = await trx
           .selectFrom('deployments')
@@ -940,18 +1320,15 @@ export class ReleasesService {
             artifact_id: restored.artifact_id,
             build_id: restored.build_id,
             repository_id: restored.repository_id,
+            revision: restored.revision,
+            digest: restored.artifact_digest,
           }
-        : await this.resolveArtifact(
-            trx,
-            d.application_id,
-            input.revision as string,
-            input.artifactDigest as string,
-          );
+        : await resolveArtifact(trx, d.application_id, input);
       const row = await trx
         .updateTable('deployments')
         .set({
-          revision: restored?.revision ?? (input.revision as string),
-          artifact_digest: restored?.artifact_digest ?? (input.artifactDigest as string),
+          revision: a.revision,
+          artifact_digest: a.digest,
           build_id: a.build_id,
           artifact_id: a.artifact_id,
           repository_id: a.repository_id,
@@ -970,11 +1347,15 @@ export class ReleasesService {
           from: {
             revision: d.revision,
             artifactDigest: d.artifact_digest,
+            buildId: d.build_id,
+            artifactId: d.artifact_id,
             restoresDeploymentId: d.restores_deployment_id,
           },
           to: {
             revision: row.revision,
             artifactDigest: row.artifact_digest,
+            buildId: row.build_id,
+            artifactId: row.artifact_id,
             restoresDeploymentId: row.restores_deployment_id,
           },
         },
@@ -1016,6 +1397,8 @@ export class ReleasesService {
         return (
           t.revision === d.revision &&
           t.artifactDigest === d.artifact_digest &&
+          (t.artifactId === undefined || t.artifactId === d.artifact_id) &&
+          (t.buildId === undefined || t.buildId === d.build_id) &&
           (se?.deploymentId ?? null) === d.staging_deployment_id &&
           (se?.checkId ?? null) === d.staging_check_id
         );
@@ -1619,6 +2002,7 @@ export class ReleasesService {
           'Pull requests are matched when the deployed revision is their head commit or the merge commit the platform observed. Whether a revision contains a pull request through later commits is not computed, so an unknown link means "not established", not "absent".',
         verification: await this.verification.view(trx, d),
         stagingEvidence: await this.staging.view(trx, d),
+        statusReads: await deploymentStatusReads(trx, d),
       };
     });
   }

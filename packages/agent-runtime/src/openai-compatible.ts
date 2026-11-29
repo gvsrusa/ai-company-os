@@ -104,15 +104,25 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
     readonly pricing: ModelPricing,
     private readonly apiKey?: string,
     private readonly fetchImpl: typeof fetch = fetch,
+    /**
+     * The endpoint's opt-in to stored completion receipts (ADR-0088): `store: true` asks the
+     * provider to retain the prompt and the completion, so its usage record can be read back
+     * by response id. Off unless an owner or admin turned it on for the endpoint.
+     */
+    readonly storeCompletions = false,
   ) {}
 
-  /** The exact JSON body of a call (the input bound is computed from it, ADR-0069). */
+  /**
+   * The exact JSON body of a call (the input bound and the reservation digest are computed from
+   * it, ADR-0069; `chat` sends these bytes).
+   */
   serializeRequest(req: ModelRequest): string {
     return JSON.stringify({
       model: this.model,
       stream: false,
       temperature: 0,
       seed: 7,
+      ...(this.storeCompletions ? { store: true } : {}),
       ...(req.maxOutputTokens !== undefined ? { max_tokens: req.maxOutputTokens } : {}),
       messages: req.messages.map(toOpenAI),
       ...(req.tools.length
@@ -160,7 +170,9 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
       const transient = res.status >= 500 || res.status === 429;
       // A 4xx (429 included) is a refusal before any work; a 5xx may have done (billed) work.
       throw new ModelError(
-        `model endpoint returned ${res.status}`,
+        this.storeCompletions && res.status >= 400 && res.status < 500 && res.status !== 429
+          ? `model endpoint returned ${res.status}; this endpoint sends store: true (stored completion receipts), which a provider that does not support it refuses — turn the setting off if it does not`
+          : `model endpoint returned ${res.status}`,
         transient,
         res.status < 500 ? 'refused' : 'unknown',
       );

@@ -256,6 +256,12 @@ export const WorkQueueKind = z.enum([
    * which is still open (ADR-0086): its completion form waits, and it blocks retirement.
    */
   'migration_ready',
+  /**
+   * The live production deployment's bound staging evidence stopped holding after promotion
+   * (ADR-0089): a later staging check or a link withdrawal. Until the release is superseded or a
+   * production check addresses that exact invalidation.
+   */
+  'staging_invalidated',
 ]);
 /** Who may act on an item: the caller in person, or anyone holding at least this role. */
 export const WorkQueueActor = z.discriminatedUnion('type', [
@@ -314,6 +320,8 @@ export const WorkQueueItem = z
     runId: Uuid.nullable(),
     waitingSince: Timestamp,
     link: WorkQueueLink,
+    /** The evidence the item is about, when it is another record (ADR-0089: the staging check). */
+    evidenceLink: WorkQueueLink.optional(),
   })
   .strict()
   .meta({ id: 'WorkQueueItem' });
@@ -670,6 +678,51 @@ export const SpendReconciliation = z
   .strict()
   .meta({ id: 'SpendReconciliation' });
 
+// ------------------------------------------------------------------ outstanding holds (ADR-0090)
+export const OutstandingHoldsQuery = z
+  .object({
+    /** Only holds of calls authorized in this UTC month; every month when omitted. */
+    month: UsageMonthParam.optional(),
+    state: z.enum(['held', 'ambiguous']).optional(),
+    cursor: z.string().min(1).max(512).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  })
+  .strict()
+  .meta({ id: 'OutstandingHoldsQuery' });
+export const OutstandingHold = SpendHold.extend({
+  /** The UTC month the call was authorized in; a settlement counts there. */
+  month: UsageMonthParam,
+  /**
+   * Whether a provider receipt can be looked up for this hold: `available` (ambiguous, with the
+   * provider's response id, on a route whose records can be read back), `call_in_progress` (held:
+   * the worker settles or releases it), `no_provider_response` or `unsupported_route`.
+   */
+  receipt: z.enum(['available', 'call_in_progress', 'no_provider_response', 'unsupported_route']),
+})
+  .strict()
+  .meta({ id: 'OutstandingHold' });
+export const OutstandingHoldPage = z
+  .object({
+    /** Oldest first, by when the call was authorized (then id). */
+    items: z.array(OutstandingHold),
+    nextCursor: z.string().nullable(),
+    /** The ledger's current UTC month. */
+    currentMonth: UsageMonthParam,
+    /** Each month on this page and the current month, each with its own balance. */
+    balances: z.array(
+      z
+        .object({
+          month: UsageMonthParam,
+          settledMicros: Micros,
+          heldMicros: Micros,
+          current: z.boolean(),
+        })
+        .strict(),
+    ),
+  })
+  .strict()
+  .meta({ id: 'OutstandingHoldPage' });
+
 /**
  * Whether a worker that executes ledger-route work is polling (ADR-0081, ADR-0083), for forms
  * that queue work: `offline` (work can still be queued; it waits), `unknown` (the execution
@@ -696,14 +749,23 @@ export const DeliveryCostQuery = z
 const DeliveryFigures = {
   /** Tasks accepted in the month. */
   accepted: z.number().int().min(0),
-  /** Accepted tasks with at least one run, every run carrying a cost figure. */
+  /** Accepted tasks with at least one run, every run accounted for (ADR-0090). */
   fullyPriced: z.number().int().min(0),
   /** Accepted tasks with no run at all (done by people). */
   withoutRuns: z.number().int().min(0),
-  /** Recorded cost of every run of those tasks created up to acceptance. */
+  /**
+   * Known charge of every run of those tasks created up to acceptance: for a run in the spend
+   * ledger, the settlements of its physical calls (failed and fallback calls included, late
+   * reconciliations included); for a run from before the ledger, its recorded cost (ADR-0090).
+   */
   knownCostMicros: Micros,
-  /** Runs of those tasks whose usage carries no cost figure; not counted as zero. */
+  /**
+   * Runs of those tasks not accounted for, never counted as zero: no cost figure, a paid call
+   * still held or possibly billed, or partly recorded outside the ledger.
+   */
   runsWithoutCost: z.number().int().min(0),
+  /** What unresolved paid calls of those runs still hold (their upper bound, not a charge). */
+  unresolvedExposureMicros: Micros,
   /** Known cost of the fully priced tasks divided by `fullyPriced`; null when none. */
   averageCostMicros: Micros.nullable(),
 };
@@ -717,6 +779,48 @@ export const ProjectDeliveryCost = z
   })
   .strict()
   .meta({ id: 'ProjectDeliveryCost' });
+/**
+ * One run behind an accepted task and where its charge comes from (ADR-0090): `ledger` (every
+ * physical call reserved and settled in the spend ledger), `run_summary` (a run from before the
+ * ledger: its recorded cost) or `partial` (some calls in the ledger, the run outside it: neither
+ * source is complete, and they are never added together).
+ */
+export const DeliveryAttempt = z
+  .object({
+    id: Uuid,
+    state: z.string(),
+    createdAt: Timestamp,
+    costSource: z.enum(['ledger', 'run_summary', 'partial']),
+    /**
+     * Known charge: settled calls (ledger), the recorded cost (run summary; null without a
+     * figure), or the larger of the two incomplete figures (partial).
+     */
+    costMicros: Micros.nullable(),
+    /** Every call settled or released and the run finished; or a priced run summary. */
+    accounted: z.boolean(),
+    /** Paid calls still held or possibly billed (ambiguous). */
+    unresolvedCalls: z.number().int().min(0),
+    /** What those calls hold. */
+    exposureMicros: Micros,
+    /** An unresolved paid call had no upper bound: the exposure is not fully known. */
+    exposureUnbounded: z.boolean(),
+    /** The UTC months the run's ledger calls count in (their authorization months). */
+    ledgerMonths: z.array(UsageMonthParam),
+    /** Late settlements from provider receipts, each in its call's original month. */
+    corrections: z.array(
+      z
+        .object({
+          reservationId: Uuid,
+          month: UsageMonthParam,
+          reservedMicros: Micros,
+          settledMicros: Micros,
+          reconciledAt: Timestamp,
+        })
+        .strict(),
+    ),
+  })
+  .strict()
+  .meta({ id: 'DeliveryAttempt' });
 export const DeliveredTask = z
   .object({
     taskId: Uuid,
@@ -725,18 +829,9 @@ export const DeliveredTask = z
     fullyPriced: z.boolean(),
     knownCostMicros: Micros,
     runsWithoutCost: z.number().int().min(0),
+    unresolvedExposureMicros: Micros,
     /** Every run created up to acceptance, oldest first. */
-    attempts: z.array(
-      z
-        .object({
-          id: Uuid,
-          state: z.string(),
-          createdAt: Timestamp,
-          /** Null when the run recorded no cost figure. */
-          costMicros: Micros.nullable(),
-        })
-        .strict(),
-    ),
+    attempts: z.array(DeliveryAttempt),
   })
   .strict()
   .meta({ id: 'DeliveredTask' });

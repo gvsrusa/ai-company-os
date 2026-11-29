@@ -208,9 +208,115 @@ export const BuildSyncResult = z
   .strict()
   .meta({ id: 'BuildSyncResult' });
 
+// ------------------------------------------------------------------ CI history (ADR-0091)
+/**
+ * How completely GitHub's run listing of the revision was read by a CI history load — the
+ * revision-list coverage, reported apart from the attempt-history coverage below.
+ */
+export const CiHistoryListing = z
+  .object({
+    coverage: z.enum(['complete', 'partial', 'unavailable']),
+    pages: z.number().int().nonnegative(),
+    /** Runs the listing showed (each at its latest attempt). */
+    runs: z.number().int().nonnegative(),
+    reason: z.string().nullable(),
+  })
+  .strict()
+  .meta({ id: 'CiHistoryListing' });
+/**
+ * One run attempt a CI history load looked for. `fetched`: read through GitHub's per-attempt
+ * lookup and recorded; `listed`: the latest attempt, as the run listing showed it;
+ * `already_recorded`: a build already exists; `missing` (GitHub has no such attempt any more),
+ * `refused` (GitHub refused the lookup) and `mismatch` (the answer named another run, attempt,
+ * revision or repository) are visible gaps, never builds; `not_read`: the request budget, a rate
+ * limit or an outage stopped the load first — loading again resumes there.
+ */
+export const CiHistoryAttempt = z
+  .object({
+    runId: z.string(),
+    attempt: z.number().int().positive(),
+    outcome: z.enum([
+      'fetched',
+      'listed',
+      'already_recorded',
+      'missing',
+      'refused',
+      'mismatch',
+      'not_read',
+    ]),
+    buildId: Uuid.nullable(),
+    reason: z.string().nullable(),
+  })
+  .strict()
+  .meta({ id: 'CiHistoryAttempt' });
+/**
+ * `complete`: every attempt of every discovered run is a build; `gaps`: some attempts are
+ * missing, refused or mismatched (shown, not inferred); `budget_exhausted` / `interrupted`: some
+ * attempts were not read (request budget; rate limit, outage or credential) — load again to
+ * resume.
+ */
+export const CiHistoryResult = z.enum(['complete', 'gaps', 'budget_exhausted', 'interrupted']);
+export const CiHistoryLoad = z
+  .object({
+    id: Uuid,
+    repositoryId: Uuid,
+    revision: z.string(),
+    buildId: Uuid.nullable(),
+    deploymentId: Uuid.nullable(),
+    result: CiHistoryResult,
+    listing: CiHistoryListing,
+    attempts: z.array(CiHistoryAttempt),
+    /** GitHub requests this load made (listing pages and per-attempt lookups). */
+    requests: z.number().int().nonnegative(),
+    recorded: z.number().int().nonnegative(),
+    updated: z.number().int().nonnegative(),
+    loadedBy: Uuid,
+    observedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'CiHistoryLoad' });
+/** A CI history load with the builds now recorded at its revision (newest first). */
+export const CiHistoryLoadResult = CiHistoryLoad.extend({ builds: z.array(Build) })
+  .strict()
+  .meta({ id: 'CiHistoryLoadResult' });
+/** The latest CI history load of each revision of an application (newest first, at most 50). */
+export const CiHistoryLoadList = z
+  .object({ items: z.array(CiHistoryLoad) })
+  .strict()
+  .meta({ id: 'CiHistoryLoadList' });
+
 // ------------------------------------------------------------------ deployments
 /**
- * A deployment request. A rollback names the live deployment it replaces
+ * Which recorded build an artifact came from (ADR-0087): two builds of one revision can produce
+ * the same digest from different runs or repositories, so the build is shown beside the digest.
+ */
+export const BuildIdentity = z
+  .object({
+    buildId: Uuid,
+    artifactId: Uuid,
+    repositoryId: Uuid,
+    source: z.enum(['github_actions', 'manual', 'api']),
+    name: z.string().nullable(),
+    externalId: z.string().nullable(),
+    runAttempt: z.number().int().positive().nullable(),
+    finishedAt: Timestamp.nullable(),
+  })
+  .strict()
+  .meta({ id: 'BuildIdentity' });
+/**
+ * One of several recorded artifacts a revision-and-digest deployment request matches (problem
+ * `artifact_ambiguous`, ADR-0087): send its `artifactId` to choose it.
+ */
+export const ArtifactChoice = BuildIdentity.extend({
+  revision: CommitSha,
+  artifactDigest: ArtifactDigest,
+}).meta({ id: 'ArtifactChoice' });
+/**
+ * A deployment request. A forward deployment names the exact recorded artifact (`artifactId`,
+ * ADR-0087): build, repository, revision and digest are taken from it (if revision or digest are
+ * sent too, they must match it). Revision and digest alone still work when exactly one succeeded
+ * build artifact of the application matches; several matches are refused (409
+ * `artifact_ambiguous`, listing the choices). A rollback names the live deployment it replaces
  * (`rollsBackDeploymentId`) and the earlier deployment it restores (`restoresDeploymentId`,
  * ADR-0078); revision and digest are then taken from the restored deployment (if sent, they must
  * match it). A rollback sent with revision and digest only resolves to the most recent earlier
@@ -219,6 +325,8 @@ export const BuildSyncResult = z
 export const DeploymentCreate = z
   .object({
     environment: Environment,
+    /** The exact built artifact a forward deployment deploys (not with a rollback). */
+    artifactId: Uuid.optional(),
     revision: CommitSha.optional(),
     artifactDigest: ArtifactDigest.optional(),
     /** A succeeded deployment in the same environment this one rolls back. */
@@ -234,30 +342,45 @@ export const DeploymentCreate = z
         path: ['restoresDeploymentId'],
         message: 'Only a rollback (rollsBackDeploymentId) restores an earlier deployment.',
       });
-    if (!v.restoresDeploymentId)
+    if (v.artifactId && v.rollsBackDeploymentId)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['artifactId'],
+        message:
+          'A rollback restores an earlier deployment (restoresDeploymentId), not an artifact.',
+      });
+    if (!v.restoresDeploymentId && !v.artifactId)
       for (const k of ['revision', 'artifactDigest'] as const)
         if (!v[k])
           ctx.addIssue({
             code: 'custom',
             path: [k],
-            message: `${k} is required unless a rollback names restoresDeploymentId.`,
+            message: `${k} is required unless artifactId (or, for a rollback, restoresDeploymentId) is given.`,
           });
   })
   .meta({ id: 'DeploymentCreate' });
 /**
- * Re-points a requested deployment at another built artifact (invalidates approvals). A rollback
- * is re-pointed only at another earlier deployment it restores: `restoresDeploymentId`, or a
+ * Re-points a requested deployment at another built artifact (invalidates approvals): the exact
+ * `artifactId`, or a revision and digest that match exactly one (ADR-0087). A rollback is
+ * re-pointed only at another earlier deployment it restores: `restoresDeploymentId`, or a
  * revision and digest that resolve to one exactly (ADR-0078).
  */
 export const DeploymentUpdate = z
   .object({
+    artifactId: Uuid.optional(),
     revision: CommitSha.optional(),
     artifactDigest: ArtifactDigest.optional(),
     restoresDeploymentId: Uuid.optional(),
   })
   .strict()
   .superRefine((v, ctx) => {
-    if (v.restoresDeploymentId) return;
+    if (v.artifactId && v.restoresDeploymentId)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['artifactId'],
+        message: 'Send artifactId or restoresDeploymentId, not both.',
+      });
+    if (v.restoresDeploymentId || v.artifactId) return;
     for (const k of ['revision', 'artifactDigest'] as const)
       if (!v[k])
         ctx.addIssue({
@@ -339,22 +462,41 @@ export const DeploymentList = z
   .strict()
   .meta({ id: 'DeploymentList' });
 /**
- * The earlier deployments a requested rollback can restore (ADR-0078): those of its application
- * and environment that went live before the deployment it replaces, at another revision, latest
- * first, one per artifact. `unavailable` says why there is no choice to make.
+ * An earlier deployment a rollback can restore (ADR-0078, ADR-0087): its exact revision, digest
+ * and the build that produced the artifact. `sameRevision`: it ran the revision of the deployment
+ * being replaced, with another artifact digest.
+ */
+export const RollbackTarget = z
+  .object({
+    deploymentId: Uuid,
+    revision: CommitSha,
+    artifactDigest: ArtifactDigest,
+    finishedAt: Timestamp,
+    build: BuildIdentity,
+    sameRevision: z.boolean(),
+  })
+  .strict()
+  .meta({ id: 'RollbackTarget' });
+/** The live deployment a rollback replaces, with the build of its artifact (ADR-0087). */
+export const RollbackReplaced = z
+  .object({
+    deploymentId: Uuid,
+    revision: CommitSha,
+    artifactDigest: ArtifactDigest,
+    build: BuildIdentity,
+  })
+  .strict()
+  .meta({ id: 'RollbackReplaced' });
+/**
+ * The earlier deployments a requested rollback can restore (ADR-0078, ADR-0087): those of its
+ * application and environment that went live before the deployment it replaces with another
+ * artifact (another revision, or the same revision with another digest), latest first, one per
+ * artifact. `replaces` is the deployment it replaces. `unavailable` says why there is no choice.
  */
 export const DeploymentRestoreCandidates = z
   .object({
-    items: z.array(
-      z
-        .object({
-          deploymentId: Uuid,
-          revision: CommitSha,
-          artifactDigest: ArtifactDigest,
-          finishedAt: Timestamp,
-        })
-        .strict(),
-    ),
+    items: z.array(RollbackTarget),
+    replaces: RollbackReplaced.nullable(),
     unavailable: z.string().nullable(),
   })
   .strict()
@@ -487,6 +629,18 @@ export const DeploymentVerificationLinkWithdraw = z
   .strict()
   .meta({ id: 'DeploymentVerificationLinkWithdraw' });
 
+/**
+ * Names one invalidation of a production deployment's bound staging evidence (ADR-0089): the
+ * staging deployment, then what invalidated it — a later deciding `check`, a link `withdrawal`
+ * (by link id), or the staging deployment's `status`.
+ */
+export const StagingInvalidationKey = z
+  .string()
+  .regex(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(check|withdrawal|status):[0-9a-z_-]{1,64}$/,
+  )
+  .meta({ id: 'StagingInvalidationKey' });
+
 /** One post-release check. A correction names the check it corrects (`correctsId`). */
 export const DeploymentCheckCreate = z
   .object({
@@ -499,6 +653,12 @@ export const DeploymentCheckCreate = z
     evidenceIds: z.array(Uuid).max(10).default([]),
     evidenceUrls: z.array(HttpUrl).max(10).default([]),
     correctsId: Uuid.optional(),
+    /**
+     * On a production deployment: the current invalidation of its bound staging evidence this
+     * check addresses (`StagingEvidence.invalidation.key`, ADR-0089). Only the current one is
+     * accepted, so a check never acknowledges a later invalidation.
+     */
+    addressesStagingInvalidation: StagingInvalidationKey.optional(),
   })
   .strict()
   .meta({ id: 'DeploymentCheckCreate' });
@@ -596,6 +756,8 @@ export const DeploymentCheck = z
     reliesOnWithdrawnLinkIds: z.array(Uuid),
     /** Recovery actions recorded on this (failed) check, oldest first (ADR-0076). */
     responses: z.array(DeploymentCheckResponse),
+    /** The staging invalidation this production check addresses (ADR-0089), if any. */
+    addressesStagingInvalidation: z.string().nullable(),
     recordedBy: Uuid,
     createdAt: Timestamp,
   })
@@ -619,17 +781,13 @@ export const DeploymentRecovery = z
      */
     state: z.enum(['needed', 'rollback_unapproved', 'in_hand']),
     reason: z.string(),
-    /** Earlier releases of this application and environment it can roll back to, latest first. */
-    rollbackTargets: z.array(
-      z
-        .object({
-          deploymentId: Uuid,
-          revision: CommitSha,
-          artifactDigest: ArtifactDigest,
-          finishedAt: Timestamp,
-        })
-        .strict(),
-    ),
+    /**
+     * Earlier releases of this application and environment it can roll back to, latest first:
+     * another revision, or the same revision with another artifact digest (ADR-0087).
+     */
+    rollbackTargets: z.array(RollbackTarget),
+    /** The build that produced this deployment's artifact (compared with each target's). */
+    liveBuild: BuildIdentity,
     /** Why no rollback can be requested now; null when targets are offered. */
     rollbackUnavailable: z.string().nullable(),
     /** Open tasks of the application's owning project and of linked change records. */
@@ -699,6 +857,20 @@ export const DeploymentVerification = z
  * deployment: whether its application requires the evidence, which staging deployment and check
  * it is bound to, and whether that evidence still holds (`holds` null when there is none).
  */
+export const StagingInvalidation = z
+  .object({
+    key: StagingInvalidationKey,
+    cause: z.enum(['check_superseded', 'link_withdrawn', 'staging_not_live']),
+    reason: z.string(),
+    /** When the evidence stopped holding (the later check, the withdrawal, the status change). */
+    since: Timestamp,
+    /** The staging check that decides now, when a later one superseded the bound one. */
+    decidingCheckId: Uuid.nullable(),
+    /** The production check recorded to address exactly this invalidation, if any. */
+    addressedByCheckId: Uuid.nullable(),
+  })
+  .strict()
+  .meta({ id: 'StagingInvalidation' });
 export const StagingEvidence = z
   .discriminatedUnion('kind', [
     z
@@ -727,6 +899,12 @@ export const StagingEvidence = z
         checkId: Uuid.nullable(),
         holds: z.boolean().nullable(),
         reason: z.string(),
+        /**
+         * Why the bound evidence no longer holds, as one identifiable invalidation (ADR-0089):
+         * null while it holds or when there is none. The promotion's own evidence (staging
+         * deployment and check above) stays as it was recorded.
+         */
+        invalidation: StagingInvalidation.nullable(),
       })
       .strict(),
   ])
@@ -752,6 +930,28 @@ export const ApplicationReleasePolicyUpdate = z
   .object({ requireVerifiedStaging: z.boolean() })
   .strict()
   .meta({ id: 'ApplicationReleasePolicyUpdate' });
+
+/**
+ * How the platform reads a GitHub deployment's outcome without a person (ADR-0089): a
+ * `deployment_status` delivery prompts a read, and a periodic catch-up reads in-progress
+ * deployments a delivery never reached. The last read, why it ran, and any retryable failure.
+ */
+export const DeploymentStatusReads = z
+  .object({
+    lastReadAt: Timestamp.nullable(),
+    trigger: z.enum(['webhook', 'catch_up']).nullable(),
+    result: z.enum(['in_progress', 'finished', 'already_finished', 'failed']).nullable(),
+    /** What GitHub reported, or why the read failed (value-free). */
+    detail: z.string().nullable(),
+    consecutiveFailures: z.number().int().nonnegative(),
+    /** A delivery asked for a read that has not been taken yet. */
+    prompted: z.boolean(),
+    /** When the next automatic read is due; null once the deployment is no longer in progress. */
+    nextReadAt: Timestamp.nullable(),
+  })
+  .strict()
+  .nullable()
+  .meta({ id: 'DeploymentStatusReads' });
 
 export const DeploymentTrace = z
   .object({
@@ -797,6 +997,8 @@ export const DeploymentTrace = z
     verification: DeploymentVerification,
     /** Staging evidence for production (ADR-0085); null for other environments. */
     stagingEvidence: StagingEvidence,
+    /** The platform's own reads of a GitHub deployment's status (ADR-0089); null otherwise. */
+    statusReads: DeploymentStatusReads,
   })
   .strict()
   .meta({ id: 'DeploymentTrace' });

@@ -24,6 +24,8 @@ import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
 import type { ActorCtx } from '../common/actor-tx.js';
 import type { DeploymentRow } from './promotion.js';
+import { stagingInvalidation } from './staging-evidence.js';
+import { buildIdentities, buildIdentity } from './artifact-identity.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -355,40 +357,57 @@ export class DeploymentVerificationService {
   }
 
   /**
-   * Earlier releases a live deployment can roll back to (ADR-0076): deployments of the same
-   * application and environment that went live before it at another revision, one per exact
-   * revision and artifact, latest first.
+   * Earlier releases a live deployment can roll back to (ADR-0076, ADR-0087): deployments of the
+   * same application and environment that went live before it with another artifact — another
+   * revision, or the same revision with another digest (a second build of one commit) — one per
+   * recorded artifact, latest first, each with the build that produced it. The identical
+   * revision and digest is never offered: restoring it would change nothing. The same rule is
+   * applied by the request path and by the database (migration 0074).
    */
   async rollbackTargets(trx: Trx, d: DeploymentRow) {
     if (!d.finished_at) return [];
     const rows = await trx
       .selectFrom('deployments')
-      .select(['id', 'revision', 'artifact_digest', 'finished_at'])
+      .select(['id', 'revision', 'artifact_digest', 'artifact_id', 'finished_at'])
       .where('application_id', '=', d.application_id)
       .where('environment', '=', d.environment)
       .where('status', 'in', ['succeeded', 'rolled_back'])
       .where('id', '<>', d.id)
-      .where('revision', '<>', d.revision)
+      .where((eb) =>
+        eb.or([eb('revision', '<>', d.revision), eb('artifact_digest', '<>', d.artifact_digest)]),
+      )
       .where('finished_at', '<=', d.finished_at)
       .orderBy('finished_at', 'desc')
       .orderBy('id', 'desc')
       .limit(100)
       .execute();
     const seen = new Set<string>();
-    return rows
+    const picked = rows
       .filter((r) => {
-        const k = `${r.revision}:${r.artifact_digest}`;
-        if (seen.has(k) || !r.finished_at) return false;
-        seen.add(k);
+        if (seen.has(r.artifact_id) || !r.finished_at) return false;
+        seen.add(r.artifact_id);
         return true;
       })
-      .slice(0, ROLLBACK_TARGETS)
-      .map((r) => ({
-        deploymentId: r.id,
-        revision: r.revision,
-        artifactDigest: r.artifact_digest,
-        finishedAt: (r.finished_at as Date).toISOString(),
-      }));
+      .slice(0, ROLLBACK_TARGETS);
+    const builds = await buildIdentities(
+      trx,
+      picked.map((r) => r.artifact_id),
+    );
+    return picked.flatMap((r) => {
+      const build = builds.get(r.artifact_id);
+      return build
+        ? [
+            {
+              deploymentId: r.id,
+              revision: r.revision,
+              artifactDigest: r.artifact_digest,
+              finishedAt: (r.finished_at as Date).toISOString(),
+              build,
+              sameRevision: r.revision === d.revision,
+            },
+          ]
+        : [];
+    });
   }
 
   /** The recovery block of a deployment whose deciding check failed (ADR-0076), or null. */
@@ -441,13 +460,14 @@ export class DeploymentVerificationService {
             ? 'A rollback is requested, but nobody has asked for its promotion approval yet.'
             : 'The latest post-release check failed and nothing answers it yet: link a remediation task or request a rollback.',
       rollbackTargets: targets,
+      liveBuild: await buildIdentity(trx, d.artifact_id),
       rollbackUnavailable: !live
         ? `A later deployment is live in ${d.environment}; only the live deployment can be rolled back.`
         : openRollback
           ? 'A rollback from this check is already requested.'
           : targets.length
             ? null
-            : `No earlier release of this application went live in ${d.environment} at another revision.`,
+            : `No earlier release of this application went live in ${d.environment} with another revision or artifact.`,
       taskCandidates: tasks.filter((t) => !taken.has(t.id)).slice(0, TASK_CANDIDATES),
     };
   }
@@ -708,6 +728,7 @@ export class DeploymentVerificationService {
           correctedById: correctedBy.get(c.id) ?? null,
           reliesOnWithdrawnLinkIds: flags.get(c.id) ?? [],
           responses: (responses.get(c.id) ?? []).map(strip),
+          addressesStagingInvalidation: c.addresses_staging_invalidation,
           recordedBy: c.recorded_by,
           createdAt: c.created_at.toISOString(),
         })),
@@ -883,6 +904,23 @@ export class DeploymentVerificationService {
           .executeTakeFirst();
         if (already) throw new DomainError('conflict', 'That check was already corrected.');
       }
+      // ADR-0089: only the current invalidation of the bound staging evidence is addressed. The
+      // staging deployment's verification lock is held from here, so a withdrawal or staging
+      // check committing meanwhile is ordered before (a new key: refused) or after this check.
+      const addresses = input.addressesStagingInvalidation ?? null;
+      if (addresses) {
+        const inv = await stagingInvalidation(trx, d, true);
+        if (!inv)
+          throw invalid(
+            'The staging evidence of this deployment holds (or it has none); there is no invalidation to address.',
+            'addressesStagingInvalidation',
+          );
+        if (inv.key !== addresses)
+          throw new DomainError(
+            'conflict',
+            'The staging evidence changed again: this check would address an invalidation that is no longer the current one. Reload and review the current one.',
+          );
+      }
       const evidenceIds = [...new Set(input.evidenceIds)];
       if (evidenceIds.length) {
         const ev = await trx
@@ -968,6 +1006,7 @@ export class DeploymentVerificationService {
             outcome: input.outcome,
             evidence_urls: input.evidenceUrls,
             corrects_id: input.correctsId ?? null,
+            addresses_staging_invalidation: addresses,
             recorded_by: ctx.scope.userId,
           })
           .returning('id')
@@ -1004,6 +1043,7 @@ export class DeploymentVerificationService {
           outcome: input.outcome,
           correctsId: input.correctsId ?? null,
           evidenceIds,
+          addressesStagingInvalidation: addresses,
         },
         'DeploymentVerificationRecorded',
       );

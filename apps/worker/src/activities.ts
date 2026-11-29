@@ -375,6 +375,7 @@ async function adapterFor(
             promptPer1kMicros: e.price_per_1k_prompt_micros,
             completionPer1kMicros: e.price_per_1k_completion_micros,
           },
+          storeCompletions: e.store_completions,
         }
       : null;
     // Resolved per use in the run's scope, never cached (ADR-0028, ADR-0047).

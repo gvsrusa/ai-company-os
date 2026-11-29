@@ -14,6 +14,11 @@ import {
 import { monthLabel } from './spend';
 
 const n = (v: number) => v.toLocaleString('en-US');
+const SOURCE = {
+  ledger: 'Spend ledger',
+  run_summary: 'Run summary',
+  partial: 'Partly in the ledger',
+} as const;
 const num = 'text-right tabular-nums';
 
 /**
@@ -50,11 +55,15 @@ export function DeliveryCostSection({
     >
       <div className="border-b px-4 py-3">
         <p className="m-0 max-w-[80ch] text-muted-foreground">
-          Tasks accepted in this UTC calendar month, with the recorded model cost of every run up to
-          acceptance, failed attempts included. The average covers fully priced tasks only: at least
-          one run, and every run recorded a cost. Choose a project to list its tasks and attempts.
+          Tasks accepted in this UTC calendar month, with the known model charge of every run up to
+          acceptance, failed attempts included. A run in the spend ledger is priced from its settled
+          calls, fallback calls and later reconciliations included; an earlier run from its recorded
+          cost. The average covers fully priced tasks only: at least one run, and every run
+          accounted for. Choose a project to list its tasks and attempts.
           {cost.totals.runsWithoutCost > 0 &&
-            ` ${n(cost.totals.runsWithoutCost)} ${cost.totals.runsWithoutCost === 1 ? 'run' : 'runs'} recorded no cost; ${cost.totals.runsWithoutCost === 1 ? 'it is' : 'they are'} not counted as zero.`}
+            ` ${n(cost.totals.runsWithoutCost)} ${cost.totals.runsWithoutCost === 1 ? 'run is' : 'runs are'} not fully accounted for; ${cost.totals.runsWithoutCost === 1 ? 'it is' : 'they are'} not counted as zero.`}
+          {cost.totals.unresolvedExposureMicros > 0 &&
+            ` Unresolved paid calls still hold ${usd(cost.totals.unresolvedExposureMicros)}; that is an upper bound, not a charge.`}
         </p>
       </div>
       {cost.items.length === 0 ? (
@@ -68,7 +77,7 @@ export function DeliveryCostSection({
               <TableHead className={num}>Average per task</TableHead>
               <TableHead className={`${num} max-sm:hidden`}>Known cost</TableHead>
               <TableHead className={`${num} max-sm:hidden`}>Without runs</TableHead>
-              <TableHead className={`${num} pr-4 max-sm:hidden`}>Runs without cost</TableHead>
+              <TableHead className={`${num} pr-4 max-sm:hidden`}>Runs not accounted</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -87,7 +96,7 @@ export function DeliveryCostSection({
                   <span className="mt-1 block text-[13px] text-muted-foreground tabular-nums sm:hidden">
                     Known {usd(i.knownCostMicros)}
                     {i.withoutRuns > 0 && ` · ${n(i.withoutRuns)} without runs`}
-                    {i.runsWithoutCost > 0 && ` · ${n(i.runsWithoutCost)} runs without cost`}
+                    {i.runsWithoutCost > 0 && ` · ${n(i.runsWithoutCost)} runs not accounted`}
                   </span>
                 </TableCell>
                 <TableCell className={num}>{n(i.accepted)}</TableCell>
@@ -109,6 +118,8 @@ export function DeliveryCostSection({
           {cost.totals.averageCostMicros === null
             ? 'not available'
             : `${usd(cost.totals.averageCostMicros)} over ${n(cost.totals.fullyPriced)} fully priced`}
+          {cost.totals.unresolvedExposureMicros > 0 &&
+            ` · ${usd(cost.totals.unresolvedExposureMicros)} unresolved`}
         </p>
       )}
       {drill && (
@@ -140,7 +151,9 @@ export function DeliveryCostSection({
                         <span className="text-muted-foreground">
                           {x.attempts.length === 0
                             ? ' · no runs'
-                            : ` · ${n(x.runsWithoutCost)} without cost`}
+                            : ` · ${n(x.runsWithoutCost)} not accounted`}
+                          {x.unresolvedExposureMicros > 0 &&
+                            ` · ${usd(x.unresolvedExposureMicros)} unresolved`}
                         </span>
                       )}
                     </span>
@@ -164,7 +177,32 @@ export function DeliveryCostSection({
                               usd(a.costMicros)
                             )}
                           </span>
-                          <span className="text-muted-foreground">{when(a.createdAt)}</span>
+                          <span className="text-muted-foreground">
+                            {SOURCE[a.costSource]} · {when(a.createdAt)}
+                          </span>
+                          {a.unresolvedCalls > 0 && (
+                            <span className="basis-full text-muted-foreground">
+                              {n(a.unresolvedCalls)} paid{' '}
+                              {a.unresolvedCalls === 1 ? 'call is' : 'calls are'} unresolved,
+                              holding {usd(a.exposureMicros)}
+                              {a.exposureUnbounded && ' (one had no upper bound)'}
+                            </span>
+                          )}
+                          {a.costSource === 'partial' && (
+                            <span className="basis-full text-muted-foreground">
+                              Started outside the spend ledger and partly recorded in it; the larger
+                              of the two incomplete figures is shown.
+                            </span>
+                          )}
+                          {a.corrections.map((c) => (
+                            <span
+                              key={c.reservationId}
+                              className="basis-full text-muted-foreground"
+                            >
+                              Includes {usd(c.settledMicros)} settled from a provider receipt{' '}
+                              {when(c.reconciledAt)}, counted in {monthLabel(c.month)}
+                            </span>
+                          ))}
                         </li>
                       ))}
                     </ol>

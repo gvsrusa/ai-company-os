@@ -3,6 +3,7 @@ import { TriangleAlert } from 'lucide-react';
 import { ApprovalRequest, DeploymentLiveRelease, PullRequest } from '@aicos/contracts';
 import { when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
+import { shortDigest } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
 import { personLabel } from '@/components/person';
 import {
@@ -76,7 +77,15 @@ function Technical({ value }: { value: Record<string, unknown> }) {
   );
 }
 
-type ReplacedRelease = { deploymentId: string; revision: string };
+type ReplacedRelease = {
+  deploymentId: string;
+  revision: string;
+  /** ADR-0087: the replaced release's artifact (absent on older approvals). */
+  artifactDigest?: string;
+  buildId?: string;
+};
+const digestOf = (v: unknown) =>
+  typeof v === 'string' && /^sha256:[0-9a-f]{64}$/.test(v) ? v : null;
 const short = (sha: string) => sha.slice(0, 12);
 
 /** A release in a promotion's transition: its revision, linked to the deployment. */
@@ -381,12 +390,61 @@ export default async function ApprovalRequestPage({
                 </>
               )}
             </dd>
+            {promote && digestOf(t.artifactDigest) && (
+              <>
+                <dt>Artifact</dt>
+                <dd>
+                  <Mono>{shortDigest(digestOf(t.artifactDigest) as string)}</Mono>
+                  {typeof t.buildId === 'string' && (
+                    <>
+                      {' '}
+                      from build <Mono>{t.buildId.slice(0, 8)}</Mono>
+                    </>
+                  )}
+                  {typeof t.artifactId === 'string' && (
+                    <span className="block text-muted-foreground">
+                      Covers exactly this recorded artifact: another build, even of the same
+                      revision and digest, needs a new approval.
+                    </span>
+                  )}
+                </dd>
+              </>
+            )}
             {promote && replaces !== undefined && (
               <>
                 <dt>Release change</dt>
                 <dd>
-                  <ReleaseRef tenantId={tenantId} release={replaces} /> →{' '}
-                  <Mono>{short(show(t.revision))}</Mono>
+                  <ReleaseRef tenantId={tenantId} release={replaces} />
+                  {replaces?.artifactDigest && (
+                    <>
+                      {' '}
+                      (<Mono>{shortDigest(replaces.artifactDigest)}</Mono>
+                      {replaces.buildId ? (
+                        <>
+                          , build <Mono>{replaces.buildId.slice(0, 8)}</Mono>
+                        </>
+                      ) : null}
+                      )
+                    </>
+                  )}{' '}
+                  → <Mono>{short(show(t.revision))}</Mono>
+                  {replaces?.artifactDigest && digestOf(t.artifactDigest) && (
+                    <>
+                      {' '}
+                      (<Mono>{shortDigest(digestOf(t.artifactDigest) as string)}</Mono>
+                      {typeof t.buildId === 'string' && (
+                        <>
+                          , build <Mono>{t.buildId.slice(0, 8)}</Mono>
+                        </>
+                      )}
+                      )
+                    </>
+                  )}
+                  {replaces && replaces.revision === t.revision && (
+                    <span className="block text-muted-foreground">
+                      Same revision, another artifact: compare the digests and builds.
+                    </span>
+                  )}
                   {replaces === null && (
                     <span className="text-muted-foreground"> (first launch)</span>
                   )}

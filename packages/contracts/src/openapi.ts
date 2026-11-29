@@ -168,6 +168,8 @@ import {
   SpendReconciliation,
   SpendReconciliationPreview,
   SpendReconciliationRequest,
+  OutstandingHoldPage,
+  OutstandingHoldsQuery,
   LedgerWorkerAvailability,
   UsageQuery,
   WorkQueuePage,
@@ -205,6 +207,7 @@ import {
   PlanDraftLaunchView,
   PlanDraftList,
   PlanDraftUpdate,
+  PlanDraftCancel,
 } from './planning.js';
 import {
   Connection,
@@ -329,6 +332,8 @@ import {
   BuildCreate,
   BuildList,
   BuildSyncResult,
+  CiHistoryLoadList,
+  CiHistoryLoadResult,
   StagingPromotionCreate,
   ApplicationReleasePolicy,
   ApplicationReleasePolicyUpdate,
@@ -538,6 +543,7 @@ export const API_ROUTES = [
   ['put', '/v1/projects/:projectId/spend-target'],
   ['get', '/v1/projects/:projectId/spend-limit'],
   ['put', '/v1/projects/:projectId/spend-limit'],
+  ['get', '/v1/projects/:projectId/spend-limit/holds'],
   ['get', '/v1/projects/:projectId/spend-limit/holds/:reservationId/reconciliation'],
   ['post', '/v1/projects/:projectId/spend-limit/holds/:reservationId/reconciliation'],
   ['get', '/v1/tenants/:tenantId/ledger-workers'],
@@ -590,6 +596,9 @@ export const API_ROUTES = [
   ['post', '/v1/applications/:applicationId/builds'],
   ['get', '/v1/applications/:applicationId/builds'],
   ['post', '/v1/repositories/:repositoryId/sync-builds'],
+  ['post', '/v1/builds/:buildId/ci-history'],
+  ['post', '/v1/deployments/:deploymentId/ci-history'],
+  ['get', '/v1/applications/:applicationId/ci-history'],
   ['post', '/v1/applications/:applicationId/deployments'],
   ['get', '/v1/applications/:applicationId/deployments'],
   ['get', '/v1/deployments/:deploymentId'],
@@ -655,6 +664,7 @@ export const API_ROUTES = [
   ['get', '/v1/plan-drafts/:draftId'],
   ['patch', '/v1/plan-drafts/:draftId'],
   ['post', '/v1/plan-drafts/:draftId/apply'],
+  ['post', '/v1/plan-drafts/:draftId/cancel'],
   ['get', '/v1/plan-drafts/:draftId/launch'],
   ['post', '/v1/plan-drafts/:draftId/launch'],
 ] as const;
@@ -888,6 +898,9 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
         patch: tenantPatch({ draftId: Uuid }, PlanDraftUpdate, PlanDraft),
+      },
+      '/v1/plan-drafts/{draftId}/cancel': {
+        post: tenantIfMatch({ draftId: Uuid }, PlanDraftCancel, PlanDraft),
       },
       '/v1/plan-drafts/{draftId}/apply': {
         post: tenantIfMatch({ draftId: Uuid }, null, PlanDraft),
@@ -1816,6 +1829,24 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
       },
+      // ADR-0090: unresolved positive holds of every month, oldest first.
+      '/v1/projects/{projectId}/spend-limit/holds': {
+        get: op({
+          requestParams: {
+            path: z.object({ projectId: Uuid }),
+            query: OutstandingHoldsQuery,
+            header: tenantHeader,
+          },
+          responses: {
+            '200': {
+              description:
+                'Outstanding holds across UTC months, with each listed month’s balance and the current one',
+              ...json(OutstandingHoldPage),
+            },
+            ...errors,
+          },
+        }),
+      },
       // ADR-0083: settle an ambiguous hold from the provider's usage record of its answer.
       '/v1/projects/{projectId}/spend-limit/holds/{reservationId}/reconciliation': {
         get: op({
@@ -1996,6 +2027,37 @@ export function buildOpenApi(): OpenApiDocument {
             '503': problem('GitHub unavailable'),
           },
         }),
+      },
+      '/v1/builds/{buildId}/ci-history': {
+        post: op({
+          requestParams: { path: z.object({ buildId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': {
+              description:
+                'Every GitHub Actions attempt of the runs at the revision of the build, within a request budget (ADR-0091)',
+              ...json(CiHistoryLoadResult),
+            },
+            ...errors,
+            '409': problem('Local git repository or no active GitHub connection'),
+          },
+        }),
+      },
+      '/v1/deployments/{deploymentId}/ci-history': {
+        post: op({
+          requestParams: { path: z.object({ deploymentId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': {
+              description:
+                'Every GitHub Actions attempt of the runs at the deployed revision, within a request budget (ADR-0091)',
+              ...json(CiHistoryLoadResult),
+            },
+            ...errors,
+            '409': problem('Local git repository or no active GitHub connection'),
+          },
+        }),
+      },
+      '/v1/applications/{applicationId}/ci-history': {
+        get: tenantGet({ applicationId: Uuid }, CiHistoryLoadList),
       },
       '/v1/applications/{applicationId}/deployments': {
         post: tenantCreate({ applicationId: Uuid }, DeploymentCreate, Deployment),

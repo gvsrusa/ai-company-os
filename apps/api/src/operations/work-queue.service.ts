@@ -16,6 +16,11 @@ import type { CursorCodec } from '../common/cursor.js';
 import { reviewBasis } from '../common/review-authority.js';
 import { OperationsService } from './operations.service.js';
 import { DeploymentVerificationService } from '../releases/verification.service.js';
+import {
+  addressedBy,
+  stagingInvalidation,
+  type StagingInvalidation,
+} from '../releases/staging-evidence.js';
 
 type Item = z.infer<typeof WorkQueueItem>;
 type Actor = z.infer<typeof WorkQueueActor>;
@@ -102,7 +107,8 @@ export class WorkQueueService {
       ) => {
         const name = companies.get(companyId);
         if (name === undefined) return;
-        const key = `${it.record.type}:${it.record.id}`;
+        // A staging invalidation (ADR-0089) is its own item beside the deployment's check item.
+        const key = `${it.kind === 'staging_invalidated' ? 'staging:' : ''}${it.record.type}:${it.record.id}`;
         if (!out.has(key))
           out.set(key, { ...it, company: { id: companyId, name }, project: project(projectId) });
       };
@@ -148,59 +154,26 @@ export class WorkQueueService {
         }
       }
 
+      // The live production deployment of each application (its latest succeeded one, as on the
+      // Portfolio), read once for the items below that concern it.
+      const wantLive =
+        can(callerRole, 'signal.write') &&
+        (!q.kind || q.kind === 'verification_due' || q.kind === 'staging_invalidated');
+      const live = wantLive ? await liveProduction(trx) : [];
+
       // ---- production deployments whose post-release check is due (ADR-0072)
       if ((!q.kind || q.kind === 'verification_due') && can(callerRole, 'signal.write')) {
-        const live = await trx
-          .selectFrom('deployments')
-          .selectAll()
-          .where('environment', '=', 'production')
-          .where('status', '=', 'succeeded')
-          .distinctOn('application_id')
-          .orderBy('application_id')
-          .orderBy(sql`finished_at DESC NULLS LAST`)
-          .orderBy('created_at', 'desc')
-          .orderBy('id', 'desc')
-          .execute();
         const due = await this.verification.followUps(trx, live);
-        const appIds = [...new Set(live.filter((d) => due.has(d.id)).map((d) => d.application_id))];
-        const apps = new Map(
-          appIds.length
-            ? (
-                await trx
-                  .selectFrom('applications as a')
-                  .leftJoin('memberships as m', (j) =>
-                    j
-                      .onRef('m.tenant_id', '=', 'a.tenant_id')
-                      .onRef('m.user_id', '=', 'a.on_call_user_id'),
-                  )
-                  .select([
-                    'a.id',
-                    'a.name',
-                    'a.owning_project_id',
-                    'a.on_call_user_id',
-                    'm.role as on_call_role',
-                    'm.state as on_call_state',
-                  ])
-                  .where('a.id', 'in', appIds)
-                  .execute()
-              ).map((a) => [a.id, a])
-            : [],
+        const apps = await responders(
+          trx,
+          live.filter((d) => due.has(d.id)).map((d) => d.application_id),
         );
         for (const d of live) {
           const f = due.get(d.id);
           const a = apps.get(d.application_id);
           if (!f || !a) continue;
-          const onCall =
-            !!a.on_call_user_id &&
-            a.on_call_state === 'active' &&
-            isRole(a.on_call_role) &&
-            can(a.on_call_role, 'signal.write');
-          if (
-            onCall
-              ? a.on_call_user_id !== scope.userId
-              : callerRole !== 'owner' && callerRole !== 'admin'
-          )
-            continue;
+          const onCall = onCallResponder(a);
+          if (!routedToCaller(a, onCall, scope.userId, callerRole)) continue;
           const rev = d.revision.slice(0, 12);
           const what =
             f.reason === 'awaiting_first_check'
@@ -210,11 +183,7 @@ export class WorkQueueService {
                 : f.rollbackDeploymentId
                   ? 'Its post-release check failed and a rollback is requested, but nobody has asked for its promotion approval yet.'
                   : 'Its post-release check failed. Link a remediation task or request a rollback to an earlier release.';
-          const who = onCall
-            ? ' You are on call for this application.'
-            : a.on_call_user_id
-              ? ' Its on-call person can no longer record checks, so it falls to admins and owners.'
-              : ' No on-call person is set for this application, so it falls to admins and owners.';
+          const who = routingNote(a, onCall);
           add(
             {
               kind: 'verification_due',
@@ -229,6 +198,68 @@ export class WorkQueueService {
                 id: d.id,
                 tab: null,
                 anchor: f.reason === 'check_failed' ? 'recovery' : 'verification',
+              },
+            },
+            d.company_id,
+            a.owning_project_id,
+          );
+        }
+      }
+
+      // ---- the live release's staging evidence stopped holding after promotion (ADR-0089)
+      if ((!q.kind || q.kind === 'staging_invalidated') && can(callerRole, 'signal.write')) {
+        const found: { d: (typeof live)[number]; inv: StagingInvalidation }[] = [];
+        for (const d of live) {
+          const inv = await stagingInvalidation(trx, d);
+          if (inv && !(await addressedBy(trx, d.id, inv.key))) found.push({ d, inv });
+        }
+        const apps = await responders(
+          trx,
+          found.map((f) => f.d.application_id),
+        );
+        const checks = new Map(
+          found.length
+            ? (
+                await trx
+                  .selectFrom('deployment_verifications')
+                  .select(['id', 'checked', 'observed_at'])
+                  .where(
+                    'id',
+                    'in',
+                    found.map((f) => f.inv.boundCheckId),
+                  )
+                  .execute()
+              ).map((c) => [c.id, c])
+            : [],
+        );
+        for (const { d, inv } of found) {
+          const a = apps.get(d.application_id);
+          if (!a) continue;
+          const onCall = onCallResponder(a);
+          if (!routedToCaller(a, onCall, scope.userId, callerRole)) continue;
+          const c = checks.get(inv.boundCheckId);
+          const original = c
+            ? `the staging check “${c.checked.length > 80 ? `${c.checked.slice(0, 79)}…` : c.checked}” (observed ${c.observed_at.toISOString().slice(0, 16).replace('T', ' ')} UTC)`
+            : 'its staging check';
+          add(
+            {
+              kind: 'staging_invalidated',
+              approvalKind: null,
+              record: {
+                type: 'deployment',
+                id: d.id,
+                title: `${a.name} · ${d.revision.slice(0, 12)} in production`,
+              },
+              detail: `Live on ${original}, which no longer holds: ${inv.reason} Review production and record a check that addresses it.${routingNote(a, onCall)}`,
+              actor: onCall ? you : role('admin'),
+              runId: null,
+              waitingSince: iso(inv.since),
+              link: { resource: 'deployment', id: d.id, tab: null, anchor: 'verification' },
+              evidenceLink: {
+                resource: 'deployment',
+                id: inv.stagingDeploymentId,
+                tab: null,
+                anchor: 'verification',
               },
             },
             d.company_id,
@@ -507,6 +538,68 @@ export class WorkQueueService {
  * and the consumer evidence from that environment. Completion, removal or an executed retirement
  * exception closes the migration, which drops it from the next read.
  */
+/** The live production deployment of each application: its latest succeeded one. */
+function liveProduction(trx: Transaction<Schema>) {
+  return trx
+    .selectFrom('deployments')
+    .selectAll()
+    .where('environment', '=', 'production')
+    .where('status', '=', 'succeeded')
+    .distinctOn('application_id')
+    .orderBy('application_id')
+    .orderBy(sql`finished_at DESC NULLS LAST`)
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
+    .execute();
+}
+
+/** Applications with their on-call person's membership, for routing live-release items. */
+async function responders(trx: Transaction<Schema>, ids: string[]) {
+  const appIds = [...new Set(ids)];
+  const rows = await trx
+    .selectFrom('applications as a')
+    .leftJoin('memberships as m', (j) =>
+      j.onRef('m.tenant_id', '=', 'a.tenant_id').onRef('m.user_id', '=', 'a.on_call_user_id'),
+    )
+    .select([
+      'a.id',
+      'a.name',
+      'a.owning_project_id',
+      'a.on_call_user_id',
+      'm.role as on_call_role',
+      'm.state as on_call_state',
+    ])
+    .where(appIds.length ? sql<boolean>`a.id = ANY(${appIds}::uuid[])` : sql<boolean>`false`)
+    .execute();
+  return new Map(rows.map((a) => [a.id, a]));
+}
+
+/** The on-call person acts while an active member who may record checks (`signal.write`). */
+const onCallResponder = (a: {
+  on_call_user_id: string | null;
+  on_call_state: string | null;
+  on_call_role: string | null;
+}) =>
+  !!a.on_call_user_id &&
+  a.on_call_state === 'active' &&
+  isRole(a.on_call_role) &&
+  can(a.on_call_role, 'signal.write');
+
+/** The on-call person, or otherwise admins and owners (ADR-0072). */
+const routedToCaller = (
+  a: { on_call_user_id: string | null },
+  onCall: boolean,
+  userId: string,
+  callerRole: Role,
+) => (onCall ? a.on_call_user_id === userId : callerRole === 'owner' || callerRole === 'admin');
+
+const routingNote = (a: { on_call_user_id: string | null }, onCall: boolean) =>
+  onCall
+    ? ' You are on call for this application.'
+    : a.on_call_user_id
+      ? ' Its on-call person can no longer record checks, so it falls to admins and owners.'
+      : ' No on-call person is set for this application, so it falls to admins and owners.';
+
 async function migrationsReady(trx: Transaction<Schema>) {
   const open = await trx
     .selectFrom('consumer_migrations as m')

@@ -158,7 +158,7 @@ function NeedsAttention({
             {queue.items.map((i) => {
               const where = i.project ? `${i.company.name} › ${i.project.name}` : i.company.name;
               return (
-                <TableRow key={`${i.record.type}-${i.record.id}`}>
+                <TableRow key={`${i.kind}-${i.record.type}-${i.record.id}`}>
                   <TableCell className="pl-4 whitespace-normal">
                     <span className="block text-[13px] text-muted-foreground">
                       {queueKindLabel(i)}
@@ -167,6 +167,12 @@ function NeedsAttention({
                       {i.record.title}
                     </Link>
                     <span className="block text-[13px] text-muted-foreground">{i.detail}</span>
+                    {i.evidenceLink && (
+                      <Link className="block text-[13px]" href={queueHref(tenantId, i, true)}>
+                        Open the staging evidence
+                        <span className="sr-only"> for {i.record.title}</span>
+                      </Link>
+                    )}
                     <span className="block text-[13px] text-muted-foreground sm:hidden">
                       {where} · {queueActorLabel(i)} · waiting {elapsed(i.waitingSince)}
                     </span>

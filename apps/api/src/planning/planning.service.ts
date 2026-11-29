@@ -16,7 +16,7 @@ import {
   type PlanDraftSummary,
   type PlanDraftUpdate,
 } from '@aicos/contracts';
-import { DomainError, taskQueueFor } from '@aicos/domain';
+import { DomainError, taskQueueFor, type Role } from '@aicos/domain';
 import { signEnvelope } from '@aicos/agent-runtime';
 import {
   isCheckViolation,
@@ -45,7 +45,10 @@ export interface DispatchCtx extends Ctx {
 }
 export type PlanDispatchResult = { state: 'started' | 'refused' | 'pending' | 'settled' };
 type DraftRow = Selectable<PlanDraftsTable>;
-type Dispatch = { state: 'pending' | 'started' | 'refused'; attempts: number } | null;
+type Dispatch = { state: 'pending' | 'started' | 'refused' | 'cancelled'; attempts: number } | null;
+/** The model calls a planning run had authorized, from the spend ledger (ADR-0091). */
+type Charges = { calls: number; settledMicros: number; unresolvedMicros: number };
+const NO_CHARGES: Charges = { calls: 0, settledMicros: 0, unresolvedMicros: 0 };
 type TaskRow = Selectable<PlanDraftTasksTable>;
 
 /**
@@ -65,7 +68,17 @@ const notFound = () => new DomainError('not_found', 'The requested resource was 
 const iso = (d: Date) => d.toISOString();
 const isoOrNull = (d: Date | null) => (d ? d.toISOString() : null);
 
-function base(d: DraftRow, dispatch: Dispatch) {
+function cancellation(d: DraftRow, charges: Charges) {
+  if (d.status !== 'cancelled' || !d.cancelled_at || !d.cancelled_by) return null;
+  return {
+    cancelledAt: iso(d.cancelled_at),
+    cancelledBy: d.cancelled_by,
+    afterCall: d.cancelled_after_call === true,
+    ...charges,
+  };
+}
+
+function base(d: DraftRow, dispatch: Dispatch, charges: Charges = NO_CHARGES) {
   return {
     id: d.id,
     companyId: d.company_id,
@@ -94,6 +107,7 @@ function base(d: DraftRow, dispatch: Dispatch) {
     failureReason: d.failure_reason,
     dispatchDeadline: isoOrNull(d.dispatch_deadline),
     dispatch,
+    cancellation: cancellation(d, charges),
     createdBy: d.created_by,
     version: d.version,
     createdAt: iso(d.created_at),
@@ -176,10 +190,40 @@ export class PlanningService {
     return r ? { state: r.state, attempts: r.attempts } : null;
   }
 
+  /** Calls authorized for cancelled drafts' planning runs, and their charge (ADR-0091). */
+  private async charges(trx: Trx, draftIds: string[]): Promise<Map<string, Charges>> {
+    const out = new Map<string, Charges>();
+    if (draftIds.length === 0) return out;
+    const rows = await trx
+      .selectFrom('model_spend_reservations')
+      .select([
+        'plan_draft_id',
+        sql<number>`count(*)::int`.as('calls'),
+        sql<string>`coalesce(sum(settled_micros) FILTER (WHERE state = 'settled'), 0)::text`.as(
+          'settled',
+        ),
+        sql<string>`coalesce(sum(reserved_micros) FILTER (WHERE state IN ('held','ambiguous')), 0)::text`.as(
+          'unresolved',
+        ),
+      ])
+      .where('plan_draft_id', 'in', draftIds)
+      .groupBy('plan_draft_id')
+      .execute();
+    for (const r of rows)
+      if (r.plan_draft_id)
+        out.set(r.plan_draft_id, {
+          calls: Number(r.calls),
+          settledMicros: Number(r.settled),
+          unresolvedMicros: Number(r.unresolved),
+        });
+    return out;
+  }
+
   private async full(trx: Trx, id: string): Promise<In<typeof PlanDraft>> {
     const d = await this.draft(trx, id);
+    const charges = d.status === 'cancelled' ? (await this.charges(trx, [id])).get(id) : undefined;
     return {
-      ...base(d, await this.dispatchOf(trx, id)),
+      ...base(d, await this.dispatchOf(trx, id), charges),
       tasks: (await this.tasks(trx, id)).map(toTask),
     };
   }
@@ -353,6 +397,7 @@ export class PlanningService {
         await this.settleRow(trx, ctx, d, mode, { state: 'started' });
         return { done: 'started' as const };
       }
+      if (d.status === 'cancelled') return { done: 'settled' as const };
       if (d.status === 'failed') {
         // A result was recorded (by the worker or the outcome reconciler): the run was handed over.
         await this.settleRow(trx, ctx, d, mode, { state: 'started' });
@@ -568,16 +613,109 @@ export class PlanningService {
         .orderBy('d.id', 'desc')
         .limit(50)
         .execute();
+      const charges = await this.charges(
+        trx,
+        rows.filter((r) => r.status === 'cancelled').map((r) => r.id),
+      );
       const items: In<typeof PlanDraftSummary>[] = rows.map((r) => ({
         ...base(
           r,
           r.dispatch_state
             ? { state: r.dispatch_state, attempts: Number(r.dispatch_attempts ?? 0) }
             : null,
+          charges.get(r.id),
         ),
         taskCount: Number(r.task_count ?? 0),
       }));
       return { items };
+    });
+  }
+
+  // ------------------------------------------------------------------ cancel (ADR-0091)
+  /**
+   * Withdraws a plan that is still being drafted or generated, before it spends more. Only its
+   * creator or an owner/admin; If-Match on the draft version (412 when stale); a ready, failed or
+   * applied draft is refused (409); cancelling a cancelled draft returns it unchanged.
+   *
+   * Under the draft's generation lock — the same lock every model-call authorization of its
+   * planning run takes (database fence) — the draft becomes `cancelled` and a pending hand-off
+   * `cancelled`, so neither the after-commit dispatch, a client replay nor the reconciler starts
+   * it, and a worker that starts anyway is refused before its first call. Whether a call had
+   * already been authorized is recorded: then it may be in flight, its charge stays on the
+   * ledger and its late result never becomes tasks; otherwise no model was called (usage is a
+   * measured zero).
+   */
+  async cancelDraft(ctx: Ctx, id: string, expected: number, role: Role) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      // Lock order: generation lock, dispatch record, draft (the dispatch takes the last two in
+      // the same order; a call authorization takes the generation lock before the draft's key).
+      await sql`SELECT plan_generation_lock(${id}::uuid)`.execute(trx);
+      const rec = await trx
+        .selectFrom('plan_dispatches')
+        .select('state')
+        .where('draft_id', '=', id)
+        .forUpdate()
+        .executeTakeFirst();
+      const d = await this.draft(trx, id, true);
+      if (d.created_by !== ctx.scope.userId && role !== 'owner' && role !== 'admin')
+        throw new DomainError(
+          'forbidden',
+          'Only the person who drafted this plan, or an owner or admin, can cancel its generation.',
+        );
+      if (d.status === 'cancelled') return this.full(trx, id);
+      this.stale(d, expected);
+      if (d.status !== 'draft' && d.status !== 'generating')
+        throw new DomainError(
+          'conflict',
+          `Only a plan that is still being generated can be cancelled; this one is ${d.status}.`,
+        );
+      const authorized = await trx
+        .selectFrom('model_spend_reservations')
+        .select(sql<number>`count(*)::int`.as('n'))
+        .where('plan_draft_id', '=', id)
+        .executeTakeFirstOrThrow();
+      const afterCall = Number(authorized.n) > 0;
+      await trx
+        .updateTable('plan_drafts')
+        .set({
+          status: 'cancelled',
+          cancelled_at: new Date(),
+          cancelled_by: ctx.scope.userId,
+          cancelled_after_call: afterCall,
+          // No call was ever authorized, and none can be now: nothing was spent.
+          ...(afterCall ? {} : { usage_measured: true }),
+          updated_by: ctx.scope.userId,
+        })
+        .where('id', '=', id)
+        .execute();
+      if (rec?.state === 'pending')
+        await trx
+          .updateTable('plan_dispatches')
+          .set({
+            state: 'cancelled',
+            settled_at: new Date(),
+            last_error: 'The plan was cancelled before its hand-off was confirmed.',
+          })
+          .where('draft_id', '=', id)
+          .where('state', '=', 'pending')
+          .execute();
+      await this.audit(
+        trx,
+        ctx,
+        'plan_draft.cancelled',
+        'plan_draft',
+        id,
+        {
+          fromStatus: d.status,
+          fromVersion: expected,
+          afterCall,
+          dispatch: rec?.state ?? null,
+          planningRunId: d.planning_run_id,
+        },
+        'PlanDraftCancelled',
+        { draftId: id, objectiveId: d.objective_id },
+      );
+      return this.full(trx, id);
     });
   }
 

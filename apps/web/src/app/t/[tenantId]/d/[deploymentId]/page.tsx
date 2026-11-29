@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import type { z } from 'zod';
 import { ChecksBadge } from '@/components/ci-checks';
 import {
   ApplicationDetail,
@@ -15,7 +16,12 @@ import { ReleaseContents, sourceText } from '@/components/releases';
 import { VerificationBadge, VerificationSection } from '@/components/deployment-verification';
 import { ActionForm } from '@/components/action-form';
 import { FormOverlay } from '@/components/overlay';
-import { promoteVerifiedStagingAction, restoreDeploymentAction } from '@/app/release-actions';
+import {
+  loadCiHistoryAction,
+  promoteVerifiedStagingAction,
+  restoreDeploymentAction,
+} from '@/app/release-actions';
+import { buildText, rollbackTargetText } from '@/components/build-identity';
 import { randomUUID } from 'node:crypto';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
@@ -56,6 +62,90 @@ function Unknown({ reason }: { reason: string }) {
 }
 
 const H4 = 'm-0 text-sm font-semibold';
+
+type Trace = z.infer<typeof DeploymentTrace>;
+
+/**
+ * The platform's own reads of a GitHub deployment (ADR-0089): a delivery prompts a read and a
+ * catch-up reads what no delivery reached. The outcome is still only what GitHub reports.
+ */
+function StatusReadsText({
+  r,
+  inProgress,
+}: {
+  r: NonNullable<Trace['statusReads']>;
+  inProgress: boolean;
+}) {
+  const why = r.trigger === 'webhook' ? 'after a GitHub delivery' : 'by the periodic catch-up';
+  return (
+    <span className="grid gap-1">
+      {r.lastReadAt ? (
+        <span>
+          Last read <span className="tabular-nums">{when(r.lastReadAt)}</span> {why}
+          {r.result === 'failed' ? '' : `: ${r.detail ?? ''}`}
+        </span>
+      ) : (
+        <span className="text-muted-foreground">
+          {inProgress
+            ? 'Not read automatically yet; the next pass reads it.'
+            : 'Never read automatically.'}
+        </span>
+      )}
+      {r.result === 'failed' && (
+        <span className="notice m-0">
+          The last read failed
+          {r.consecutiveFailures > 1 ? ` (${r.consecutiveFailures} in a row)` : ''}: {r.detail} It
+          is retried
+          {r.nextReadAt ? (
+            <>
+              {' '}
+              after <span className="tabular-nums">{when(r.nextReadAt)}</span>
+            </>
+          ) : null}
+          .
+        </span>
+      )}
+      {inProgress && r.result !== 'failed' && (
+        <span className="text-muted-foreground">
+          {r.prompted
+            ? 'A GitHub delivery asked for a read; it runs within moments.'
+            : r.nextReadAt
+              ? `Read again after ${when(r.nextReadAt)}, or sooner when GitHub reports a status.`
+              : null}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Why the bound staging evidence stopped holding after promotion (ADR-0089). */
+function StagingInvalidationText({
+  tenantId,
+  stagingDeploymentId,
+  inv,
+}: {
+  tenantId: string;
+  stagingDeploymentId: string | null;
+  inv: NonNullable<Extract<Trace['stagingEvidence'], { kind: 'production' }>['invalidation']>;
+}) {
+  return (
+    <p className="m-0">
+      Changed after promotion, <span className="tabular-nums">{when(inv.since)}</span>. The
+      promotion evidence above is kept as it was recorded.{' '}
+      {stagingDeploymentId && (
+        <Link href={`/t/${tenantId}/d/${stagingDeploymentId}#verification-h`}>
+          Open the staging checks
+        </Link>
+      )}
+      {stagingDeploymentId && ' · '}
+      {inv.addressedByCheckId ? (
+        <span className="text-muted-foreground">A production check addresses this change.</span>
+      ) : (
+        <Link href="#verification-h">Record a production check addressing it</Link>
+      )}
+    </p>
+  );
+}
 const LIST = 'm-0 list-disc pl-5';
 
 /**
@@ -148,6 +238,13 @@ export default async function DeploymentTracePage({
                   <Link href={`/t/${tenantId}/d/${d.rollsBackDeploymentId}`}>
                     The deployment live when this rollback was requested
                   </Link>
+                  {candidates?.ok && candidates.data.replaces && (
+                    <span className="block text-muted-foreground">
+                      <Mono>{candidates.data.replaces.revision.slice(0, 12)}</Mono>,{' '}
+                      <Mono>{shortDigest(candidates.data.replaces.artifactDigest)}</Mono>,{' '}
+                      {buildText(candidates.data.replaces.build)}
+                    </span>
+                  )}
                 </dd>
                 <dt>Restores</dt>
                 <dd className="grid justify-items-start gap-2">
@@ -183,7 +280,7 @@ export default async function DeploymentTracePage({
                               label: 'Deployment to restore',
                               options: restoreChoices.map((c) => ({
                                 value: c.deploymentId,
-                                label: `${c.revision.slice(0, 12)} (${shortDigest(c.artifactDigest)}), live from ${when(c.finishedAt)}`,
+                                label: rollbackTargetText(c),
                               })),
                             },
                           ]}
@@ -213,6 +310,14 @@ export default async function DeploymentTracePage({
                   ? 'The platform only (no external deployment record)'
                   : 'None yet'}
             </dd>
+            {t.statusReads && (
+              <>
+                <dt>Read from GitHub</dt>
+                <dd>
+                  <StatusReadsText r={t.statusReads} inProgress={d.status === 'in_progress'} />
+                </dd>
+              </>
+            )}
             <dt>Approval</dt>
             <dd>
               {d.approvalRequestId ? (
@@ -254,6 +359,33 @@ export default async function DeploymentTracePage({
                 Built from {t.repository.value.ownerName}/{t.repository.value.repoName}.
               </p>
             )}
+            {/* ADR-0091: every GitHub Actions attempt of this revision, whatever PRs are tracked. */}
+            {t.repository.status !== 'unknown' &&
+              t.repository.value.provider === 'github' &&
+              (tenant.role === 'owner' || tenant.role === 'admin') && (
+                <div>
+                  <ActionForm
+                    id="load-ci-history"
+                    action={loadCiHistoryAction.bind(
+                      null,
+                      tenantId,
+                      'deployments',
+                      deploymentId,
+                      `/t/${tenantId}/d/${deploymentId}`,
+                    )}
+                    fields={[]}
+                    submit="Load CI history"
+                    pending="Loading…"
+                    secondary
+                    compact
+                  />
+                  <p className="m-0 mt-1 text-muted-foreground">
+                    Reads every GitHub Actions attempt of this revision’s runs, including earlier
+                    attempts the run listing no longer shows. Results appear under Builds on the
+                    application’s Releases tab.
+                  </p>
+                </div>
+              )}
           </div>
         </Section>
 
@@ -342,6 +474,13 @@ export default async function DeploymentTracePage({
               >
                 {t.stagingEvidence.reason}
               </p>
+              {t.stagingEvidence.invalidation && (
+                <StagingInvalidationText
+                  tenantId={tenantId}
+                  stagingDeploymentId={t.stagingEvidence.stagingDeploymentId}
+                  inv={t.stagingEvidence.invalidation}
+                />
+              )}
             </div>
           </Section>
         )}
@@ -351,6 +490,9 @@ export default async function DeploymentTracePage({
           deployment={d}
           v={t.verification}
           write={canCreateProjects(tenant.role)}
+          stagingInvalidation={
+            t.stagingEvidence?.kind === 'production' ? t.stagingEvidence.invalidation : null
+          }
         />
 
         <ReleaseContents tenantId={tenantId} deploymentId={d.id} />

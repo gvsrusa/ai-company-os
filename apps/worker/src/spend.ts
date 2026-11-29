@@ -19,7 +19,8 @@ import { usdFromMicros } from '@aicos/domain';
 
 /**
  * Model-spend ledger calls of the run-bound worker (ADR-0069). Every provider call is authorized
- * by `auth.model_spend_reserve` in its own committed transaction before any network I/O, and
+ * by `auth.model_spend_reserve` in its own committed transaction before any network I/O (against
+ * the project's monthly limit when one binds, and the run's cost budget always, ADR-0088), and
  * settled, released or kept ambiguous afterwards. The definer functions derive the tenant,
  * project and budgets from the current run only; the worker cannot write the ledger otherwise.
  */
@@ -44,6 +45,8 @@ export interface ReserveResult {
   heldMicros?: number | undefined;
   runUsedMicros?: number | undefined;
   runMaxMicros?: number | undefined;
+  /** What binds a refused call (ADR-0088): the run's cost ceiling or the project's limit. */
+  binding?: 'run' | 'project' | undefined;
 }
 
 /** Failure types the workflow maps to an outcome (ProjectSpendLimitExceeded → budget_exhausted). */
@@ -61,22 +64,28 @@ export function refusal(r: ReserveResult, route: string): { code: string; messag
     case 'run_budget_exceeded':
       return {
         code: 'project_spend_limit_exceeded',
-        message: `project_spend_limit_exceeded: the next call on ${route} needs up to ${usdFromMicros(r.reservedMicros ?? 0)}, more than the ${usdFromMicros(Math.max(0, (r.runMaxMicros ?? 0) - (r.runUsedMicros ?? 0)))} left of this run's cost budget; no call was made`,
+        message: `project_spend_limit_exceeded: the next call on ${route} needs up to ${usdFromMicros(r.reservedMicros ?? 0)}, more than the ${usdFromMicros(Math.max(0, (r.runMaxMicros ?? 0) - (r.runUsedMicros ?? 0)))} left of this run's cost budget of ${usdFromMicros(r.runMaxMicros ?? 0)} (${usdFromMicros(r.runUsedMicros ?? 0)} settled or held by its earlier calls); no call was made`,
       };
     case 'unbounded':
       return {
         code: 'model_cost_unbounded',
-        message: `model_cost_unbounded: ${route} is a paid route whose usage cannot be bounded before the call, and the project has a hard spend limit; no call was made`,
+        message:
+          r.binding === 'run'
+            ? `model_cost_unbounded: ${route} is a paid route whose usage cannot be bounded before the call, so this run's cost budget cannot be enforced before sending; no call was made`
+            : `model_cost_unbounded: ${route} is a paid route whose usage cannot be bounded before the call, and the project has a hard spend limit; no call was made`,
       };
     case 'pool_paid_capped':
       return {
         code: 'model_cost_unbounded',
-        message: `model_cost_unbounded: ${route} is a paid route on a private worker pool, which a project with a hard spend limit cannot use (pool jobs may run more than once); no call was made`,
+        message:
+          r.binding === 'run'
+            ? `model_cost_unbounded: ${route} is a paid route on a private worker pool; pool jobs may run more than once, so this run's cost budget cannot be enforced before sending; no call was made`
+            : `model_cost_unbounded: ${route} is a paid route on a private worker pool, which a project with a hard spend limit cannot use (pool jobs may run more than once); no call was made`,
       };
     case 'tariff_disabled':
       return {
         code: 'model_cost_unbounded',
-        message: `model_cost_unbounded: an earlier call on ${route} used more than its authorized bound at this price, so the route is disabled for capped work until its endpoint changes; no call was made`,
+        message: `model_cost_unbounded: an earlier call on ${route} used more than its authorized bound at this price, so the route is disabled for budgeted work until its endpoint changes; no call was made`,
       };
     case 'no_run':
       return { code: 'not_found', message: 'the run is no longer in progress; no call was made' };
@@ -153,6 +162,7 @@ export async function reserveCall(
       limitMicros: raw.limitMicros === null ? null : num(raw.limitMicros),
       runUsedMicros: num(raw.runUsedMicros),
       runMaxMicros: num(raw.runMaxMicros),
+      binding: raw.binding === 'run' || raw.binding === 'project' ? raw.binding : undefined,
     },
   };
 }

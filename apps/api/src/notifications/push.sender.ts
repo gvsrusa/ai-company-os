@@ -56,6 +56,8 @@ const TEXT: Record<QueueKind, string> = {
   failed_handoff: 'An authorized run did not start in',
   verification_due: 'A production release needs a post-release check in',
   migration_ready: 'A consumer migration is ready to complete in',
+  // Not pushed (no push kind delivers it, ADR-0089); listed so the text table stays complete.
+  staging_invalidated: 'A live release’s staging evidence no longer holds in',
 };
 /** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
 const FAILED_CHECK_TEXT = 'A production release failed its post-release check in';

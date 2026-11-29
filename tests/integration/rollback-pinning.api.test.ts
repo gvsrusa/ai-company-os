@@ -401,6 +401,8 @@ describe('a rollback restores exactly the earlier deployment that ran (ADR-0078)
     );
     expect(c).toEqual({
       items: [expect.objectContaining({ deploymentId: ids.prodA, artifactDigest: dg('a') })],
+      // ADR-0087: the deployment it replaces, with the build of its artifact.
+      replaces: expect.objectContaining({ deploymentId: ids.prodC, artifactDigest: dg('c') }),
       unavailable: null,
     });
     await bob.get(`/v1/deployments/${byId.id}/restore-candidates`, bh).expect(404);
@@ -452,7 +454,8 @@ describe('a rollback restores exactly the earlier deployment that ran (ADR-0078)
            FROM deployments WHERE id = $3`,
         [ids.prodC, ids.alice, ids.stagingB],
       ),
-    ).rejects.toThrow(/restores exactly an earlier deployment/);
+      // B's artifact never went live in production (migration 0074 says so first).
+    ).rejects.toThrow(/returns to an artifact deployed successfully there before/);
     await expect(
       db.su.query(
         `INSERT INTO deployments (tenant_id, company_id, application_id, environment, repository_id,

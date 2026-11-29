@@ -475,6 +475,7 @@ export async function updateEndpointAction(
       credentialRef: text(fd, 'credentialRef').trim() || null,
       pricePer1kPromptMicros: int(fd, 'pricePer1kPromptMicros'),
       pricePer1kCompletionMicros: int(fd, 'pricePer1kCompletionMicros'),
+      storeCompletions: fd.get('storeCompletions') === 'true',
     },
     tenantId,
     ifMatch: version,
@@ -497,6 +498,10 @@ export async function updateEndpointAction(
           {
             label: 'Price per 1k tokens',
             value: `${usd(e.data.pricePer1kPromptMicros)} / ${usd(e.data.pricePer1kCompletionMicros)}`,
+          },
+          {
+            label: 'Completion receipts',
+            value: e.data.storeCompletions ? 'Stored by the provider' : 'Not requested',
           },
         ],
       };

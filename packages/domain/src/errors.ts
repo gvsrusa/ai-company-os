@@ -52,6 +52,9 @@ export const ERROR_CODES = {
   /** The staging evidence a production deployment is bound to no longer holds, or its deciding
    * check changed (ADR-0085). */
   staging_evidence_stale: 409,
+  /** A revision and digest match several recorded build artifacts; choose one by artifactId
+   * (ADR-0087). The problem lists the choices. */
+  artifact_ambiguous: 409,
   conflict: 409,
   precondition_failed: 412,
   payload_too_large: 413,

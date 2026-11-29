@@ -59,6 +59,7 @@ import {
 import type { Metadata } from 'next';
 import { CodingSetupPanel } from './coding-setup';
 import { SpendLimitSection } from './spend-limit';
+import { holdFilters, OutstandingHoldsSection } from './outstanding-holds';
 
 /** Page title (WCAG 2.4.2): the project's name; the root layout appends the product name. */
 export async function generateMetadata({
@@ -89,10 +90,19 @@ export default async function ProjectRecord({
   searchParams,
 }: {
   params: Promise<{ tenantId: string; projectId: string }>;
-  searchParams: Promise<{ tab?: string; timeline?: string; cursor?: string }>;
+  searchParams: Promise<{
+    tab?: string;
+    timeline?: string;
+    cursor?: string;
+    holds?: string;
+    holdsMonth?: string;
+    holdsState?: string;
+  }>;
 }) {
   const { tenantId, projectId } = await params;
-  const { tab: asked, timeline: olderThan, cursor: requestedCursor } = await searchParams;
+  const query = await searchParams;
+  const { tab: asked, timeline: olderThan, cursor: requestedCursor } = query;
+  const holds = holdFilters(query);
   // An older page of the timeline lives on the Activity tab.
   const tab = TABS.find((x) => x === asked) ?? (olderThan ? 'activity' : 'tasks');
   const cursor = tab === 'tasks' ? requestedCursor : undefined;
@@ -757,6 +767,13 @@ export default async function ProjectRecord({
             tenantId={tenantId}
             projectId={projectId}
             manage={canManageCompanies(tenant.role)}
+          />
+
+          <OutstandingHoldsSection
+            tenantId={tenantId}
+            projectId={projectId}
+            manage={canManageCompanies(tenant.role)}
+            {...holds}
           />
 
           {dash.counts.runs > 0 && (

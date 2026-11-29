@@ -601,6 +601,8 @@ export const RUN_READINESS_CODES = [
   'spend_limit_exhausted',
   /** A private-pool employee with a paid route on a project with a hard limit (ADR-0069). */
   'pool_paid_route_capped',
+  /** A private-pool employee with a paid route: the run's cost budget cannot bound it (ADR-0088). */
+  'pool_paid_route_unbounded',
   /** Not blocking: a hard limit binds the project; each call reserves its bound first. */
   'spend_limit_active',
   /** Not blocking: no spend-ledger worker polls; the run can be queued and waits (ADR-0083). */

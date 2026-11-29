@@ -71,7 +71,16 @@ export const DeploymentPromoteRequest = z
  * and environment when the approval was requested. Null is an explicit first launch.
  */
 export const DeploymentPromoteReplaces = z
-  .object({ deploymentId: Uuid, revision: Sha })
+  .object({
+    deploymentId: Uuid,
+    revision: Sha,
+    /** The replaced release's artifact digest and build (ADR-0087; absent on older approvals). */
+    artifactDigest: z
+      .string()
+      .regex(/^sha256:[0-9a-f]{64}$/)
+      .optional(),
+    buildId: Uuid.optional(),
+  })
   .strict()
   .meta({ id: 'DeploymentPromoteReplaces' });
 /**
@@ -88,6 +97,14 @@ export const DeploymentPromoteTarget = z
     environment: Environment,
     revision: Sha,
     artifactDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+    /**
+     * ADR-0087: the exact recorded artifact, its build and repository. Execution (and the
+     * database) refuse when the deployment was re-pointed at another record, even one of identical
+     * revision and digest. Absent on approvals requested before that binding.
+     */
+    artifactId: Uuid.optional(),
+    buildId: Uuid.optional(),
+    repositoryId: Uuid.optional(),
     replaces: DeploymentPromoteReplaces.nullable().optional(),
     /**
      * ADR-0085: the verified staging deployment a production deployment promotes and its

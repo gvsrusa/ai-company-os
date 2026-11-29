@@ -360,6 +360,7 @@ describe('model cost per accepted task (OPS-002)', () => {
       withoutRuns: 1,
       knownCostMicros: 400_000,
       runsWithoutCost: 1,
+      unresolvedExposureMicros: 0,
       averageCostMicros: 350_000,
     });
     expect(by[p.analyticsProject]).toMatchObject({
@@ -375,6 +376,7 @@ describe('model cost per accepted task (OPS-002)', () => {
       withoutRuns: 1,
       knownCostMicros: 400_030,
       runsWithoutCost: 1,
+      unresolvedExposureMicros: 0,
       averageCostMicros: Math.round(350_030 / 3),
     });
   });
@@ -407,13 +409,30 @@ describe('model cost per accepted task (OPS-002)', () => {
       knownCostMicros: 350_000,
       runsWithoutCost: 0,
     });
+    // Runs from before the spend ledger are priced from their recorded summary (ADR-0090).
+    const summary = {
+      costSource: 'run_summary',
+      accounted: true,
+      unresolvedCalls: 0,
+      exposureMicros: 0,
+      exposureUnbounded: false,
+      ledgerMonths: [],
+      corrections: [],
+    };
     expect(t1.attempts).toEqual([
-      { id: ids.t1a, state: 'failed', createdAt: '2026-09-03T10:00:00.000Z', costMicros: 100_000 },
+      {
+        id: ids.t1a,
+        state: 'failed',
+        createdAt: '2026-09-03T10:00:00.000Z',
+        costMicros: 100_000,
+        ...summary,
+      },
       {
         id: ids.t1b,
         state: 'succeeded',
         createdAt: '2026-09-04T10:00:00.000Z',
         costMicros: 250_000,
+        ...summary,
       },
     ]);
     const t2 = d.tasks.find((x) => x.taskId === t.T2)!;

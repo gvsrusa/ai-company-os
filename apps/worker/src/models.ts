@@ -16,6 +16,8 @@ export interface ModelEndpointConfig {
   /** Tenant-namespaced secret reference (ADR-0028), or null for a keyless local server. */
   credentialRef: string | null;
   pricing: ModelPricing;
+  /** Send `store: true` on every call (stored completion receipts, ADR-0088). Default off. */
+  storeCompletions?: boolean;
 }
 
 export interface RouteContext {
@@ -66,6 +68,8 @@ export function modelRegistry(
         ctx.endpoint.baseUrl,
         ctx.endpoint.pricing,
         key,
+        fetch,
+        ctx.endpoint.storeCompletions === true,
       );
     }
     const hit = cache.get(route);

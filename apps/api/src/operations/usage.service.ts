@@ -4,17 +4,21 @@ import type { z } from 'zod';
 import type {
   DeliveryCost,
   MonthlyUsage,
+  OutstandingHoldPage,
+  OutstandingHoldsQuery,
   ProjectSpendLimit,
   ProjectSpendTarget,
   SpendLimitUpdate,
   SpendTargetUpdate,
 } from '@aicos/contracts';
 import { DomainError, usdFromMicros } from '@aicos/domain';
+import { parseOpenAICompatibleRoute } from '@aicos/agent-runtime';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
 import { SpendLedgerWorkers, type LedgerWorkerState } from '../runtime/ledger-workers.js';
 import type { ActorCtx } from '../common/actor-tx.js';
+import type { CursorCodec } from '../common/cursor.js';
 
 const iso = (d: Date) => d.toISOString();
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
@@ -197,10 +201,13 @@ export class UsageService {
   }
 
   /**
-   * Model cost per accepted task (OPS-002): tasks accepted in one UTC calendar month, by project,
-   * with the recorded cost of every run created up to acceptance (all attempts, failed ones too).
-   * A run without a cost figure is counted apart, never as zero; the average is taken over the
-   * fully priced tasks only (at least one run, every run priced) and says how many those are.
+   * Model cost per accepted task (OPS-002, ADR-0090): tasks accepted in one UTC calendar month,
+   * by project, with the known charge of every run created up to acceptance (all attempts, failed
+   * ones too). A run in the spend ledger is priced from its physical calls' settlements, fallback
+   * and failed calls and late reconciliations included; a run from before the ledger from its
+   * recorded summary; the two are never added for the same calls. A run not accounted for is
+   * counted apart, never as zero; the average is taken over fully priced tasks only (at least one
+   * run, every run accounted for) and says how many those are. Reads only; changes nothing.
    */
   async deliveryCost(
     scope: TenantScope,
@@ -218,12 +225,6 @@ export class UsageService {
           .executeTakeFirst())
       )
         throw notFound();
-      // Accepted is terminal, so a task has one acceptance; max() guards against a re-entry.
-      const accepted = sql`
-        SELECT x.task_id, max(x.created_at) AS accepted_at
-          FROM task_transitions x JOIN tasks t ON t.id = x.task_id
-         WHERE x.to_state = 'accepted' AND t.state = 'accepted'
-         GROUP BY x.task_id`;
       const rows = (
         await sql<{
           task_id: string;
@@ -236,19 +237,20 @@ export class UsageService {
           runs: number;
           priced: number;
           cost: string;
+          exposure: string;
         }>`
+          ${runCosts(period)}
           SELECT a.task_id, t.title, a.accepted_at, p.id AS project_id, p.name AS project_name,
                  c.id AS company_id, c.name AS company_name,
-                 count(r.id)::int AS runs,
-                 count(r.id) FILTER (WHERE jsonb_typeof(r.usage->'costMicros') = 'number')::int AS priced,
-                 coalesce(sum((r.usage->>'costMicros')::numeric)
-                   FILTER (WHERE jsonb_typeof(r.usage->'costMicros') = 'number'), 0)::text AS cost
-            FROM (${accepted}) a
+                 count(rc.id)::int AS runs,
+                 count(rc.id) FILTER (WHERE rc.accounted)::int AS priced,
+                 coalesce(sum(rc.known), 0)::text AS cost,
+                 coalesce(sum(rc.exposure), 0)::text AS exposure
+            FROM a
             JOIN tasks t ON t.id = a.task_id
             JOIN projects p ON p.id = t.project_id
             JOIN companies c ON c.id = p.company_id
-            LEFT JOIN agent_runs r ON r.task_id = t.id AND r.created_at <= a.accepted_at
-           WHERE a.accepted_at >= ${period.start} AND a.accepted_at < ${period.end}
+            LEFT JOIN rc ON rc.task_id = a.task_id
            GROUP BY a.task_id, t.title, a.accepted_at, p.id, p.name, c.id, c.name
            ORDER BY c.name, p.name, p.id, a.accepted_at DESC, a.task_id`.execute(trx)
       ).rows;
@@ -258,6 +260,7 @@ export class UsageService {
         withoutRuns: 0,
         knownCostMicros: 0,
         runsWithoutCost: 0,
+        unresolvedExposureMicros: 0,
         pricedCost: 0,
       });
       type Acc = ReturnType<typeof empty>;
@@ -267,6 +270,7 @@ export class UsageService {
         a.accepted += 1;
         a.knownCostMicros += cost;
         a.runsWithoutCost += r.runs - r.priced;
+        a.unresolvedExposureMicros += Number(r.exposure);
         if (r.runs === 0) a.withoutRuns += 1;
         if (full) {
           a.fullyPriced += 1;
@@ -291,21 +295,46 @@ export class UsageService {
       if (projectId) {
         const mine = rows.filter((r) => r.project_id === projectId);
         const listed = mine.slice(0, DRILL_DOWN_TASKS);
-        const attempts = listed.length
+        const taskIds = listed.map((r) => r.task_id);
+        const attempts = taskIds.length
           ? await sql<{
               id: string;
               task_id: string;
               state: string;
               created_at: Date;
-              cost: string | null;
+              source: 'ledger' | 'run_summary' | 'partial';
+              known: string | null;
+              accounted: boolean;
+              unresolved: number;
+              exposure: string;
+              unbounded: boolean;
+              months: string[];
             }>`
-              SELECT r.id, r.task_id, r.state, r.created_at,
-                     CASE WHEN jsonb_typeof(r.usage->'costMicros') = 'number'
-                          THEN (r.usage->>'costMicros')::numeric::text END AS cost
-                FROM agent_runs r JOIN (${accepted}) a ON a.task_id = r.task_id
-               WHERE r.task_id IN (${sql.join(listed.map((r) => r.task_id))})
-                 AND r.created_at <= a.accepted_at
-               ORDER BY r.created_at, r.id`.execute(trx)
+              ${runCosts(period, taskIds)}
+              SELECT rc.id, rc.task_id, rc.state, rc.created_at, rc.source, rc.known::text AS known,
+                     rc.accounted, rc.unresolved, rc.exposure::text AS exposure, rc.unbounded,
+                     rc.months
+                FROM rc
+               ORDER BY rc.created_at, rc.id`.execute(trx)
+          : { rows: [] };
+        const runIds = attempts.rows.map((a) => a.id);
+        const corrections = runIds.length
+          ? await sql<{
+              run_id: string;
+              reservation_id: string;
+              month: string;
+              reserved: string;
+              settled: string;
+              created_at: Date;
+            }>`
+              SELECT x.run_id, c.reservation_id, to_char(c.month, 'YYYY-MM') AS month,
+                     c.reserved_micros::text AS reserved, c.settled_micros::text AS settled,
+                     c.created_at
+                FROM model_spend_reconciliations c
+                JOIN model_spend_reservations x
+                  ON x.tenant_id = c.tenant_id AND x.id = c.reservation_id
+               WHERE x.run_kind = 'task_run' AND x.run_id IN (${sql.join(runIds)})
+               ORDER BY c.created_at, c.id`.execute(trx)
           : { rows: [] };
         drillDown = {
           projectId,
@@ -317,13 +346,29 @@ export class UsageService {
             fullyPriced: t.runs > 0 && t.priced === t.runs,
             knownCostMicros: Number(t.cost),
             runsWithoutCost: t.runs - t.priced,
+            unresolvedExposureMicros: Number(t.exposure),
             attempts: attempts.rows
               .filter((a) => a.task_id === t.task_id)
               .map((a) => ({
                 id: a.id,
                 state: a.state,
                 createdAt: iso(new Date(a.created_at)),
-                costMicros: micros(a.cost),
+                costSource: a.source,
+                costMicros: micros(a.known),
+                accounted: a.accounted,
+                unresolvedCalls: a.unresolved,
+                exposureMicros: Number(a.exposure),
+                exposureUnbounded: a.unbounded,
+                ledgerMonths: a.months,
+                corrections: corrections.rows
+                  .filter((c) => c.run_id === a.id)
+                  .map((c) => ({
+                    reservationId: c.reservation_id,
+                    month: c.month,
+                    reservedMicros: Number(c.reserved),
+                    settledMicros: Number(c.settled),
+                    reconciledAt: iso(new Date(c.created_at)),
+                  })),
               })),
           })),
         };
@@ -574,6 +619,97 @@ export class UsageService {
     });
   }
 
+  /**
+   * Outstanding holds of a project across UTC months (ADR-0090): unresolved positive holds (held
+   * or ambiguous, reserved above zero), oldest first by a stable `(created_at, id)` keyset,
+   * optionally of one month or state. Each names its original accounting month; the page carries
+   * the balance of each listed month and of the current month separately. Reads only.
+   */
+  async outstandingHolds(
+    scope: TenantScope,
+    projectId: string,
+    cursors: CursorCodec,
+    q: z.infer<typeof OutstandingHoldsQuery>,
+  ): Promise<z.infer<typeof OutstandingHoldPage>> {
+    const listScope = `spend-holds:${scope.tenantId}:${projectId}:${q.month ?? '*'}:${q.state ?? '*'}`;
+    const after = q.cursor ? cursors.decode(listScope, q.cursor) : undefined;
+    return withTenantTx(this.db, scope, async (trx) => {
+      const project = await trx
+        .selectFrom('projects')
+        .select('id')
+        .where('id', '=', projectId)
+        .executeTakeFirst();
+      if (!project) throw notFound();
+      const current = await currentMonth(trx);
+      const rows = (
+        await sql<HoldRow & { month: string; cursor_ts: string }>`
+          SELECT x.id, x.state, x.reserved_micros::text AS reserved, x.route, x.created_at,
+                 x.created_at::text AS cursor_ts, to_char(x.month, 'YYYY-MM') AS month, x.note,
+                 x.provider_response_id, x.run_kind, x.agent_run_id, r.task_id,
+                 t.title AS task_title, x.plan_draft_id, d.objective_id, d.objective_title
+            FROM model_spend_reservations x
+            LEFT JOIN agent_runs r ON r.tenant_id = x.tenant_id AND r.id = x.agent_run_id
+            LEFT JOIN tasks t ON t.tenant_id = r.tenant_id AND t.id = r.task_id
+            LEFT JOIN plan_drafts d ON d.tenant_id = x.tenant_id AND d.id = x.plan_draft_id
+           WHERE x.project_id = ${projectId}
+             AND x.state IN ('held','ambiguous') AND x.reserved_micros > 0
+             ${q.month ? sql`AND x.month = ${`${q.month}-01`}::date` : sql``}
+             ${q.state ? sql`AND x.state = ${q.state}` : sql``}
+             ${after ? sql`AND (x.created_at, x.id) > (${after.ts}::timestamptz, ${after.id}::uuid)` : sql``}
+           ORDER BY x.created_at, x.id
+           LIMIT ${q.limit + 1}`.execute(trx)
+      ).rows;
+      const page = rows.slice(0, q.limit);
+      const last = page.at(-1);
+      const months = [...new Set([current, ...page.map((r) => r.month)])].sort();
+      const heads = await sql<{ m: string; s: string; h: string }>`
+        SELECT to_char(month, 'YYYY-MM') AS m, settled_micros::text AS s, held_micros::text AS h
+          FROM project_spend_months
+         WHERE project_id = ${projectId}
+           AND month IN (${sql.join(months.map((m) => sql`${`${m}-01`}::date`))})`.execute(trx);
+      const head = new Map(heads.rows.map((r) => [r.m, r]));
+      return {
+        items: page.flatMap((h) => {
+          const source = holdSource(h);
+          if (!source) return [];
+          const receipt =
+            h.state === 'held'
+              ? ('call_in_progress' as const)
+              : !parseOpenAICompatibleRoute(h.route)
+                ? ('unsupported_route' as const)
+                : !h.provider_response_id
+                  ? ('no_provider_response' as const)
+                  : ('available' as const);
+          return [
+            {
+              reservationId: h.id,
+              state: h.state,
+              reservedMicros: Number(h.reserved),
+              route: h.route,
+              createdAt: iso(new Date(h.created_at)),
+              note: h.note,
+              providerResponseId: h.provider_response_id,
+              source,
+              month: h.month,
+              receipt,
+            },
+          ];
+        }),
+        nextCursor:
+          rows.length > q.limit && last
+            ? cursors.encode(listScope, { ts: last.cursor_ts, id: last.id })
+            : null,
+        currentMonth: current,
+        balances: months.map((m) => ({
+          month: m,
+          settledMicros: Number(head.get(m)?.s ?? 0),
+          heldMicros: Number(head.get(m)?.h ?? 0),
+          current: m === current,
+        })),
+      };
+    });
+  }
+
   private async limitView(
     trx: Transaction<Schema>,
     projectId: string,
@@ -592,22 +728,7 @@ export class UsageService {
       .where('project_id', '=', projectId)
       .executeTakeFirst();
     const head = await ledgerHead(trx, projectId, month);
-    const holds = await sql<{
-      id: string;
-      state: 'held' | 'ambiguous';
-      reserved: string;
-      route: string;
-      created_at: Date;
-      note: string | null;
-      provider_response_id: string | null;
-      run_kind: 'task_run' | 'planning_run';
-      agent_run_id: string | null;
-      task_id: string | null;
-      task_title: string | null;
-      plan_draft_id: string | null;
-      objective_id: string | null;
-      objective_title: string | null;
-    }>`
+    const holds = await sql<HoldRow>`
       SELECT x.id, x.state, x.reserved_micros::text AS reserved, x.route, x.created_at, x.note,
              x.provider_response_id, x.run_kind, x.agent_run_id, r.task_id, t.title AS task_title, x.plan_draft_id,
              d.objective_id, d.objective_title
@@ -662,22 +783,7 @@ export class UsageService {
           ? Math.max(0, limitMicros - head.settled - head.held)
           : null,
       holds: holds.rows.flatMap((h) => {
-        const source =
-          h.run_kind === 'task_run' && h.agent_run_id && h.task_id
-            ? {
-                kind: 'task_run' as const,
-                runId: h.agent_run_id,
-                taskId: h.task_id,
-                taskTitle: h.task_title ?? '',
-              }
-            : h.run_kind === 'planning_run' && h.plan_draft_id && h.objective_id
-              ? {
-                  kind: 'planning_run' as const,
-                  draftId: h.plan_draft_id,
-                  objectiveId: h.objective_id,
-                  objectiveTitle: h.objective_title ?? '',
-                }
-              : null;
+        const source = holdSource(h);
         return source
           ? [
               {
@@ -892,4 +998,100 @@ async function waitingLedgerWork(trx: Transaction<Schema>, projectId: string) {
     trx,
   );
   return { waitingTaskRuns: r.rows[0]?.runs ?? 0, waitingPlanningRuns: r.rows[0]?.plans ?? 0 };
+}
+
+/** A paid call whose charge is not yet known: still held, or possibly billed (ambiguous). */
+const unresolvedCall = sql<boolean>`x.state IN ('held','ambiguous')
+  AND (x.prompt_per_1k_micros > 0 OR x.completion_per_1k_micros > 0)`;
+
+/**
+ * CTEs for cost per accepted task (ADR-0090): `a` the tasks accepted in the period (accepted is
+ * terminal, so one acceptance; max() guards against a re-entry), and `rc` every run created up to
+ * acceptance with where its charge comes from:
+ *   ledger       the run went to the spend ledger (execution_route = 'ledger'), which reserves
+ *                every physical call: known = Σ settled calls; accounted once the run ended and
+ *                no paid call is held or ambiguous;
+ *   run_summary  a run from before the ledger with no reserved call: its recorded cost figure;
+ *   partial      a run outside the ledger with some reserved calls: neither figure is complete,
+ *                and the run summary may already include the same calls' charges, so they are
+ *                not added: known = the larger of the two lower bounds; never accounted.
+ * With `taskIds`, only those tasks' runs.
+ */
+function runCosts(period: { start: Date; end: Date }, taskIds?: string[]) {
+  return sql`
+    WITH a AS (
+      SELECT x.task_id, max(x.created_at) AS accepted_at
+        FROM task_transitions x JOIN tasks t ON t.id = x.task_id
+       WHERE x.to_state = 'accepted' AND t.state = 'accepted'
+       GROUP BY x.task_id
+      HAVING max(x.created_at) >= ${period.start} AND max(x.created_at) < ${period.end}),
+    ra AS (
+      SELECT r.id, r.task_id, r.state, r.created_at, r.execution_route,
+             CASE WHEN jsonb_typeof(r.usage->'costMicros') = 'number'
+                  THEN (r.usage->>'costMicros')::numeric END AS summary
+        FROM agent_runs r JOIN a ON a.task_id = r.task_id
+       WHERE r.created_at <= a.accepted_at
+         ${taskIds ? sql`AND r.task_id IN (${sql.join(taskIds)})` : sql``}),
+    l AS (
+      SELECT x.run_id, count(*)::int AS calls,
+             coalesce(sum(x.settled_micros) FILTER (WHERE x.state = 'settled'), 0)::numeric AS settled,
+             count(*) FILTER (WHERE ${unresolvedCall})::int AS unresolved,
+             coalesce(sum(x.reserved_micros) FILTER (WHERE ${unresolvedCall}), 0)::numeric AS exposure,
+             coalesce(bool_or(${unresolvedCall} AND x.prompt_token_bound IS NULL), false) AS unbounded,
+             array_agg(DISTINCT to_char(x.month, 'YYYY-MM') ORDER BY to_char(x.month, 'YYYY-MM')) AS months
+        FROM model_spend_reservations x
+       WHERE x.run_kind = 'task_run' AND x.run_id IN (SELECT id FROM ra)
+       GROUP BY x.run_id),
+    rc AS (
+      SELECT ra.id, ra.task_id, ra.state, ra.created_at,
+             CASE WHEN ra.execution_route = 'ledger' THEN 'ledger'
+                  WHEN l.calls IS NOT NULL THEN 'partial' ELSE 'run_summary' END AS source,
+             CASE WHEN ra.execution_route = 'ledger' THEN coalesce(l.settled, 0)
+                  WHEN l.calls IS NOT NULL THEN greatest(l.settled, coalesce(ra.summary, 0))
+                  ELSE ra.summary END AS known,
+             CASE WHEN ra.execution_route = 'ledger'
+                    THEN ra.state NOT IN ('queued','running') AND coalesce(l.unresolved, 0) = 0
+                  WHEN l.calls IS NOT NULL THEN false
+                  ELSE ra.summary IS NOT NULL END AS accounted,
+             coalesce(l.unresolved, 0) AS unresolved,
+             coalesce(l.exposure, 0) AS exposure,
+             coalesce(l.unbounded, false) AS unbounded,
+             coalesce(l.months, ARRAY[]::text[]) AS months
+        FROM ra LEFT JOIN l ON l.run_id = ra.id)`;
+}
+
+interface HoldRow {
+  id: string;
+  state: 'held' | 'ambiguous';
+  reserved: string;
+  route: string;
+  created_at: Date;
+  note: string | null;
+  provider_response_id: string | null;
+  run_kind: 'task_run' | 'planning_run';
+  agent_run_id: string | null;
+  task_id: string | null;
+  task_title: string | null;
+  plan_draft_id: string | null;
+  objective_id: string | null;
+  objective_title: string | null;
+}
+
+/** The work behind a hold: a task run or a plan draft's planning run. */
+function holdSource(h: HoldRow) {
+  return h.run_kind === 'task_run' && h.agent_run_id && h.task_id
+    ? {
+        kind: 'task_run' as const,
+        runId: h.agent_run_id,
+        taskId: h.task_id,
+        taskTitle: h.task_title ?? '',
+      }
+    : h.run_kind === 'planning_run' && h.plan_draft_id && h.objective_id
+      ? {
+          kind: 'planning_run' as const,
+          draftId: h.plan_draft_id,
+          objectiveId: h.objective_id,
+          objectiveTitle: h.objective_title ?? '',
+        }
+      : null;
 }

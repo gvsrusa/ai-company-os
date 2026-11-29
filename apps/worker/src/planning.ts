@@ -145,6 +145,7 @@ async function adapterFor(
           promptPer1kMicros: e.price_per_1k_prompt_micros,
           completionPer1kMicros: e.price_per_1k_completion_micros,
         },
+        storeCompletions: e.store_completions,
       }
     : null;
   let credential: string | null = null;
@@ -172,6 +173,16 @@ async function adapterFor(
 
 const short = (s: string, n = 300) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
+/**
+ * The database fence refused to authorize a call because the draft is no longer generating
+ * (cancelled, ADR-0091): nothing was sent.
+ */
+const generationStopped = (e: unknown) =>
+  typeof e === 'object' &&
+  e !== null &&
+  (e as { code?: unknown }).code === '55000' &&
+  /plan_generation_stopped/.test(String((e as { message?: unknown }).message));
+
 export function createPlanningActivities(deps: Deps) {
   const { db, envelopeKey } = deps;
 
@@ -188,6 +199,21 @@ export function createPlanningActivities(deps: Deps) {
     await closeRunHolds(db, env, 'the planning run ended with this call unsettled');
     return withRunTx(db, env, async (trx) => {
       const d = await draftRow(trx, env);
+      // ADR-0091: cancelled while a call was in flight. Its usage is recorded once (its charge is
+      // on the ledger either way); its answer never becomes tasks.
+      if (d.status === 'cancelled' && d.generated_at === null && d.cancelled_after_call) {
+        await trx
+          .updateTable('plan_drafts')
+          .set({
+            ...(usage ? { usage: JSON.stringify(usage) } : {}),
+            usage_measured: measured && usage !== null,
+            ...(route ? { model_route: route } : {}),
+            generated_at: new Date(),
+          })
+          .where('id', '=', d.id)
+          .execute();
+        return 'already-finished';
+      }
       if (d.status !== 'generating') return 'already-finished';
       if (result.status === 'ready' && result.tasks.length)
         await trx
@@ -252,6 +278,10 @@ export function createPlanningActivities(deps: Deps) {
           continue;
         }
         credentialProblem = null;
+        // ADR-0091: a cancelled draft authorizes no further call, fallback included (the database
+        // fence refuses it too; this only avoids asking).
+        if ((await withRunTx(db, env, (trx) => draftRow(trx, env))).status !== 'generating')
+          return finish(env, { status: 'failed', reason: 'cancelled' }, usage, null, measured);
         const timeoutMs = deadline - Date.now();
         if (timeoutMs <= 0) {
           lastError = 'the planning run reached its time limit';
@@ -322,6 +352,9 @@ export function createPlanningActivities(deps: Deps) {
             measured,
           );
         } catch (e) {
+          if (generationStopped(e))
+            // Refused at authorization: nothing was sent on this route.
+            return finish(env, { status: 'failed', reason: 'cancelled' }, usage, null, measured);
           if (isSpendRefusal(e))
             // Refused before anything was sent: no call, so nothing unknown was spent.
             return finish(

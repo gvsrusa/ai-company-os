@@ -666,6 +666,8 @@ export interface ModelEndpointsTable {
   credential_ref: string | null;
   price_per_1k_prompt_micros: number;
   price_per_1k_completion_micros: number;
+  /** Send `store: true` so the provider retains the completion (ADR-0088); owner/admin only. */
+  store_completions: Generated<boolean>;
   version: ColumnType<number, never, never>;
   created_by: string;
   created_at: CreatedAt;
@@ -1558,9 +1560,11 @@ export interface DB {
   drift_findings: DriftFindingsTable;
   builds: BuildsTable;
   build_syncs: BuildSyncsTable;
+  ci_history_loads: CiHistoryLoadsTable;
   application_release_policies: ApplicationReleasePoliciesTable;
   artifacts_built: ArtifactsBuiltTable;
   deployments: DeploymentsTable;
+  deployment_status_reads: DeploymentStatusReadsTable;
   operations_settings: OperationsSettingsTable;
   signal_sources: SignalSourcesTable;
   signals: SignalsTable;
@@ -2015,7 +2019,14 @@ export interface ContractEvidenceExceptionsTable {
 }
 
 /** Task plan draft from an objective (ADR-0059); scope and snapshot never change. */
-export type PlanDraftStatus = 'draft' | 'generating' | 'ready' | 'failed' | 'applied';
+export type PlanDraftStatus =
+  | 'draft'
+  | 'generating'
+  | 'ready'
+  | 'failed'
+  | 'applied'
+  /** 0078: withdrawn by a person before the plan was generated (final). */
+  | 'cancelled';
 export interface PlanDraftUsage {
   promptTokens: number;
   completionTokens: number;
@@ -2058,6 +2069,11 @@ export interface PlanDraftsTable {
   reconcile_claimed_until: Date | null;
   /** 0068: `ledger` = only spend-ledger workers may execute it (ADR-0081); never updated. */
   execution_route: ColumnType<ExecutionRoute, ExecutionRoute | undefined, never>;
+  /** 0078: set once, when a person cancels the draft (ADR-0091). */
+  cancelled_at: ColumnType<Date | null, never, Date>;
+  cancelled_by: ColumnType<string | null, never, string>;
+  /** 0078: whether a model call of the planning run was already authorized at cancellation. */
+  cancelled_after_call: ColumnType<boolean | null, never, boolean>;
   version: Generated<number>;
   created_by: string;
   updated_by: string;
@@ -2195,6 +2211,8 @@ export interface DeploymentVerificationsTable {
   corrects_id: string | null;
   recorded_by: string;
   created_at: CreatedAt;
+  /** The staging invalidation this production check addresses (ADR-0089); set on insert only. */
+  addresses_staging_invalidation: ColumnType<string | null, string | null | undefined, never>;
 }
 
 /** Evidence records a post-release check cites (ADR-0064). */
@@ -2235,7 +2253,8 @@ export interface PlanDispatchesTable {
   planning_run_id: string;
   workflow_id: string;
   execution_route: ColumnType<ExecutionRoute, ExecutionRoute, never>;
-  state: Generated<'pending' | 'started' | 'refused'>;
+  /** 0078: `cancelled` — the pending hand-off was withdrawn with its draft. */
+  state: Generated<'pending' | 'started' | 'refused' | 'cancelled'>;
   attempts: Generated<number>;
   last_error: string | null;
   due_at: Generated<Date>;
@@ -2389,6 +2408,43 @@ export interface BuildSyncsTable {
   created_at: CreatedAt;
 }
 
+/** How completely GitHub's run listing of one revision was read by a CI history load (0078). */
+export interface CiHistoryListingRow {
+  coverage: 'complete' | 'partial' | 'unavailable';
+  pages: number;
+  runs: number;
+  reason: string | null;
+}
+/** One run attempt a CI history load looked for (0078). */
+export interface CiHistoryAttemptRow {
+  runId: string;
+  attempt: number;
+  outcome:
+    'fetched' | 'listed' | 'already_recorded' | 'missing' | 'refused' | 'mismatch' | 'not_read';
+  buildId: string | null;
+  reason: string | null;
+}
+/** One "Load CI history" of a build or deployment's revision (migration 0078); immutable. */
+export interface CiHistoryLoadsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  application_id: string;
+  repository_id: string;
+  build_id: string | null;
+  deployment_id: string | null;
+  revision: string;
+  result: 'complete' | 'gaps' | 'budget_exhausted' | 'interrupted';
+  listing: ColumnType<CiHistoryListingRow, string, never>;
+  attempts: ColumnType<CiHistoryAttemptRow[], string, never>;
+  requests: number;
+  recorded: number;
+  updated: number;
+  loaded_by: string;
+  observed_at: Date;
+  created_at: CreatedAt;
+}
+
 /** Opt-in release policy of an application (ADR-0085); no row: off, version 0. */
 export interface ApplicationReleasePoliciesTable {
   tenant_id: string;
@@ -2398,4 +2454,27 @@ export interface ApplicationReleasePoliciesTable {
   version: Generated<number>;
   updated_by: string;
   updated_at: ColumnType<Date, Date | undefined, Date>;
+}
+
+/**
+ * The platform's own reads of a GitHub deployment's statuses (ADR-0089): the last
+ * `deployment_status` prompt, when the next read is due, the reconciler's lease and the last read.
+ */
+export interface DeploymentStatusReadsTable {
+  tenant_id: string;
+  company_id: string;
+  deployment_id: string;
+  prompted_at: Date | null;
+  prompt_delivery_id: string | null;
+  prompts: ColumnType<number, never, never>;
+  next_read_at: ColumnType<Date, never, Date>;
+  claim_token: string | null;
+  claimed_at: Date | null;
+  claimed_until: Date | null;
+  last_read_at: Date | null;
+  last_trigger: 'webhook' | 'catch_up' | null;
+  last_result: 'in_progress' | 'finished' | 'already_finished' | 'failed' | null;
+  last_detail: string | null;
+  failures: ColumnType<number, never, number>;
+  created_at: CreatedAt;
 }

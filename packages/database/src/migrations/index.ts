@@ -72,6 +72,11 @@ import * as m0070 from './0070_model_spend_reconciliation.js';
 import * as m0071 from './0071_promotion_replaces_live.js';
 import * as m0072 from './0072_staging_provenance_and_run_attempts.js';
 import * as m0073 from './0073_plan_dispatches.js';
+import * as m0074 from './0074_exact_artifact_rollbacks.js';
+import * as m0075 from './0075_run_cost_ceiling_and_stored_receipts.js';
+import * as m0076 from './0076_deployment_status_reads.js';
+import * as m0077 from './0077_outstanding_spend_holds.js';
+import * as m0078 from './0078_ci_history_and_plan_cancellation.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -148,4 +153,9 @@ export const migrations: Record<string, Migration> = {
   '0071_promotion_replaces_live': m0071,
   '0072_staging_provenance_and_run_attempts': m0072,
   '0073_plan_dispatches': m0073,
+  '0074_exact_artifact_rollbacks': m0074,
+  '0075_run_cost_ceiling_and_stored_receipts': m0075,
+  '0076_deployment_status_reads': m0076,
+  '0077_outstanding_spend_holds': m0077,
+  '0078_ci_history_and_plan_cancellation': m0078,
 };

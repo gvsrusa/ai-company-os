@@ -106,6 +106,124 @@ export async function stagingEvidenceProblem(
   return null;
 }
 
+/**
+ * One identifiable invalidation of a promoted production deployment's bound staging evidence
+ * (ADR-0089), or null while it holds (or there is none, or the deployment was never promoted).
+ * The key names the staging deployment and what invalidated it: the later deciding check, the
+ * withdrawn link the bound check relied on, or the staging deployment's status. A later change
+ * of the same kind is a new key, so a production check addressing one never covers the next.
+ * With `lock` the staging deployment's verification lock is held (see stagingCheck).
+ */
+export interface StagingInvalidation {
+  key: string;
+  cause: 'check_superseded' | 'link_withdrawn' | 'staging_not_live';
+  reason: string;
+  since: Date;
+  stagingDeploymentId: string;
+  boundCheckId: string;
+  decidingCheckId: string | null;
+}
+export async function stagingInvalidation(
+  trx: Trx,
+  d: DeploymentRow,
+  lock = false,
+): Promise<StagingInvalidation | null> {
+  if (d.environment !== 'production' || d.status === 'requested') return null;
+  const stagingId = d.staging_deployment_id;
+  const bound = d.staging_check_id;
+  if (!stagingId || !bound) return null;
+  const now = await stagingCheck(trx, stagingId, lock);
+  if (!now.problem && now.checkId === bound) return null;
+  const base = { stagingDeploymentId: stagingId, boundCheckId: bound };
+  const staging = await trx
+    .selectFrom('deployments')
+    .select(['status', 'updated_at'])
+    .where('id', '=', stagingId)
+    .executeTakeFirst();
+  if (!staging) return null;
+  if (staging.status !== 'succeeded')
+    return {
+      ...base,
+      key: `${stagingId}:status:${staging.status}`,
+      cause: 'staging_not_live',
+      reason: now.problem ?? `The staging deployment is ${staging.status.replace('_', ' ')}.`,
+      since: staging.updated_at,
+      decidingCheckId: null,
+    };
+  if (now.checkId && now.checkId !== bound) {
+    const c = await trx
+      .selectFrom('deployment_verifications')
+      .select(['outcome', 'created_at', 'corrects_id'])
+      .where('id', '=', now.checkId)
+      .executeTakeFirstOrThrow();
+    const what =
+      c.corrects_id === bound
+        ? `The staging check it was promoted on was corrected; the correction is ${c.outcome}.`
+        : `A later staging check (${c.outcome}) now decides instead of the one it was promoted on.`;
+    return {
+      ...base,
+      key: `${stagingId}:check:${now.checkId}`,
+      cause: 'check_superseded',
+      reason: now.problem && c.outcome === 'verified' ? `${what} ${now.problem}` : what,
+      since: c.created_at,
+      decidingCheckId: now.checkId,
+    };
+  }
+  // The bound check still decides but relied on a link that was withdrawn (ADR-0068).
+  const w = await trx
+    .selectFrom('deployment_verification_evidence as ev')
+    .innerJoin('evidence_records as r', (j) =>
+      j.onRef('r.tenant_id', '=', 'ev.tenant_id').onRef('r.id', '=', 'ev.evidence_id'),
+    )
+    .innerJoin('deployment_verification_links as l', (j) =>
+      j.onRef('l.tenant_id', '=', 'ev.tenant_id').onRef('l.change_record_id', '=', 'r.subject_id'),
+    )
+    .innerJoin('deployment_verification_link_withdrawals as wd', (j) =>
+      j.onRef('wd.tenant_id', '=', 'l.tenant_id').onRef('wd.link_id', '=', 'l.id'),
+    )
+    .select(['wd.link_id', 'wd.reason', 'wd.created_at'])
+    .where('ev.verification_id', '=', bound)
+    .where('r.subject_type', '=', 'change_record')
+    .where('l.deployment_id', '=', stagingId)
+    .orderBy('wd.created_at', 'desc')
+    .orderBy('wd.link_id', 'desc')
+    .executeTakeFirst();
+  if (w)
+    return {
+      ...base,
+      key: `${stagingId}:withdrawal:${w.link_id}`,
+      cause: 'link_withdrawn',
+      reason: `A link the staging check relied on was withdrawn: ${w.reason}`,
+      since: w.created_at,
+      decidingCheckId: null,
+    };
+  return {
+    ...base,
+    key: `${stagingId}:check:${now.checkId ?? bound}`,
+    cause: 'check_superseded',
+    reason: now.problem ?? 'The staging evidence no longer holds.',
+    since: staging.updated_at,
+    decidingCheckId: now.checkId,
+  };
+}
+
+/** The production check recorded to address exactly this invalidation, if any (ADR-0089). */
+export async function addressedBy(
+  trx: Trx,
+  deploymentId: string,
+  key: string,
+): Promise<string | null> {
+  const r = await trx
+    .selectFrom('deployment_verifications')
+    .select('id')
+    .where('deployment_id', '=', deploymentId)
+    .where('addresses_staging_invalidation', '=', key)
+    .orderBy('created_at')
+    .orderBy('id')
+    .executeTakeFirst();
+  return r?.id ?? null;
+}
+
 /** What a `deployment.promote` approval binds of a deployment's staging evidence. */
 export function stagingBinding(d: DeploymentRow): { stagingEvidence?: StagingBinding } {
   return d.staging_deployment_id && d.staging_check_id
@@ -313,9 +431,11 @@ export class StagingPromotionService {
           : need && d.status === 'requested'
             ? required('production')
             : 'Not promoted from a verified staging deployment.',
+        invalidation: null,
       };
     const now = await stagingCheck(trx, d.staging_deployment_id, false);
     const holds = !now.problem && now.checkId === d.staging_check_id;
+    const inv = holds ? null : await stagingInvalidation(trx, d);
     return {
       kind: 'production',
       required: need,
@@ -327,6 +447,16 @@ export class StagingPromotionService {
         : holds
           ? 'The staging deployment of this exact artifact is verified by the check it was bound to.'
           : 'The deciding staging check changed after this deployment was bound to it; promote the staging deployment again to bind the new check.',
+      invalidation: inv
+        ? {
+            key: inv.key,
+            cause: inv.cause,
+            reason: inv.reason,
+            since: inv.since.toISOString(),
+            decidingCheckId: inv.decidingCheckId,
+            addressedByCheckId: await addressedBy(trx, d.id, inv.key),
+          }
+        : null,
     };
   }
 

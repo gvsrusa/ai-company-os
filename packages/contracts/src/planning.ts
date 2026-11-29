@@ -13,7 +13,33 @@ export const PlanTaskKey = z
 const Criteria = z.array(z.string().trim().min(1).max(500)).max(20);
 const DependsOn = z.array(PlanTaskKey).max(PLAN_MAX_TASKS);
 
-export const PlanDraftStatus = z.enum(['draft', 'generating', 'ready', 'failed', 'applied']);
+/** `cancelled` (ADR-0091): withdrawn by a person before a plan was generated; final. */
+export const PlanDraftStatus = z.enum([
+  'draft',
+  'generating',
+  'ready',
+  'failed',
+  'applied',
+  'cancelled',
+]);
+
+/**
+ * A cancelled draft (ADR-0091). `afterCall`: a model call of the planning run had already been
+ * authorized when it was cancelled — it may have been sent and billed; its charge is kept
+ * (`settledMicros` once the provider reported usage, `unresolvedMicros` while the hold is open
+ * or ambiguous), and nothing further was authorized. Otherwise no model was called at all.
+ */
+export const PlanDraftCancellation = z
+  .object({
+    cancelledAt: Timestamp,
+    cancelledBy: Uuid,
+    afterCall: z.boolean(),
+    calls: z.number().int().min(0),
+    settledMicros: z.number().int().min(0),
+    unresolvedMicros: z.number().int().min(0),
+  })
+  .strict()
+  .meta({ id: 'PlanDraftCancellation' });
 
 export const PlanDraftCreate = z
   .object({
@@ -82,11 +108,14 @@ const PlanDraftBase = z.object({
    */
   dispatch: z
     .object({
-      state: z.enum(['pending', 'started', 'refused']),
+      /** `cancelled`: withdrawn with its draft before the hand-off was confirmed (ADR-0091). */
+      state: z.enum(['pending', 'started', 'refused', 'cancelled']),
       attempts: z.number().int().min(0),
     })
     .strict()
     .nullable(),
+  /** Set when the draft was cancelled (ADR-0091). */
+  cancellation: PlanDraftCancellation.nullable(),
   createdBy: Uuid,
   version: Version,
   createdAt: Timestamp,
@@ -105,6 +134,9 @@ export const PlanDraftList = z
   .object({ items: z.array(PlanDraftSummary) })
   .strict()
   .meta({ id: 'PlanDraftList' });
+
+/** Cancels a draft or generating plan (If-Match); the creator or an owner/admin (ADR-0091). */
+export const PlanDraftCancel = z.object({}).strict().meta({ id: 'PlanDraftCancel' });
 
 /** Edits proposed tasks by key while the draft is ready (If-Match). Keys never change. */
 export const PlanDraftTaskEdit = z

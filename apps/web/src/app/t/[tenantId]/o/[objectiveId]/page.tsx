@@ -267,6 +267,8 @@ export default async function ObjectiveRecord({
           write={write}
           closedObjective={closedObjective}
           draftId={typeof draft === 'string' ? draft : undefined}
+          userId={people.me.id}
+          role={tenant.role}
         />
       </div>
     </>

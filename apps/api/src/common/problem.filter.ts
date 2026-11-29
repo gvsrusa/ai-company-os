@@ -52,6 +52,7 @@ export class ProblemFilter implements ExceptionFilter {
     let code: string = 'internal_error';
     let detail = 'An unexpected error occurred.';
     let errors: Problem['errors'];
+    let choices: Problem['choices'];
     const headers: Record<string, string> = {};
 
     if (exception instanceof DomainError) {
@@ -61,6 +62,8 @@ export class ProblemFilter implements ExceptionFilter {
       if (Array.isArray(exception.extra.errors))
         errors = exception.extra.errors as Problem['errors'];
       if (typeof exception.extra.etag === 'string') headers.ETag = exception.extra.etag;
+      if (Array.isArray(exception.extra.choices))
+        choices = exception.extra.choices as Problem['choices'];
     } else if (exception instanceof HttpException) {
       status = exception.getStatus();
       code =
@@ -92,6 +95,7 @@ export class ProblemFilter implements ExceptionFilter {
       detail,
       correlationId,
       ...(errors ? { errors } : {}),
+      ...(choices ? { choices } : {}),
     };
     res
       .status(status)

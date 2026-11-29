@@ -260,7 +260,7 @@ beforeAll(async () => {
     maxToolCalls: 10,
     maxTotalTokens: 100_000,
     maxDurationSeconds: 240,
-    maxCostMicros: 500,
+    maxCostMicros: 1_000_000,
   });
 }, 120_000);
 
@@ -386,14 +386,14 @@ describe('model endpoints (RUN-007)', () => {
 });
 
 describe('cost budget (RUN-003, OPS-002)', () => {
-  it('stops at the cost limit, charging the endpoint price, and shows cost next to tokens', async () => {
+  it('charges the endpoint price and shows cost next to tokens', async () => {
     // Each step: 100 prompt tokens at 1000 + 20 completion tokens at 5000 per 1k = 200 µ$.
-    model = new ScriptedModel(() => ({ toolCalls: [call('task_details')] }));
+    model = new ScriptedModel((step) =>
+      step < 2 ? { toolCalls: [call('task_details')] } : { content: 'Done.' },
+    );
     const r = await run(await agent('spender', [ROUTES.priced]));
-    expect(r.limits.maxCostMicros).toBe(500);
     const done = await finished(r.id);
-    expect(done.outcome).toBe('budget_exhausted');
-    expect(done.failureReason).toMatch(/cost limit of 500 micro-dollars reached/);
+    expect(done.outcome).toBe('completed_unverified');
     expect(done.usage).toMatchObject({ steps: 3, costMicros: 600 });
     const ev = await events(alice, h['X-Tenant-Id']!, r.id);
     expect(ev.filter((e) => e.type === 'MODEL_COMPLETED').map((e) => e.payload.costMicros)).toEqual(
@@ -404,6 +404,22 @@ describe('cost budget (RUN-003, OPS-002)', () => {
     );
     const analytics = ops.usageByProject.find((u) => u.projectId === p.analyticsProject);
     expect(analytics?.costMicros).toBeGreaterThanOrEqual(600);
+  });
+
+  it('refuses a paid call whose upper bound does not fit the cost budget, before sending (ADR-0088)', async () => {
+    await putPolicy({ maxCostMicros: 500 });
+    try {
+      model = new ScriptedModel(() => ({ toolCalls: [call('task_details')] }));
+      const r = await run(await agent('over-budget', [ROUTES.priced]));
+      expect(r.limits.maxCostMicros).toBe(500);
+      const done = await finished(r.id);
+      expect(done.outcome).toBe('budget_exhausted');
+      expect(done.failureReason).toMatch(/left of this run's cost budget/);
+      expect(model.calls).toBe(0);
+      expect(done.usage).toMatchObject({ steps: 0, costMicros: 0 });
+    } finally {
+      await putPolicy({ maxCostMicros: 1_000_000 });
+    }
   });
 });
 

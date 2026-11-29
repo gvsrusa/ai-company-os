@@ -1,9 +1,11 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
+import type { z } from 'zod';
 import {
   ApplicationReleasePolicy,
   ApprovalRequestList,
   BuildList,
+  CiHistoryLoadList,
   DeploymentComparison,
   DeploymentList,
 } from '@aicos/contracts';
@@ -25,9 +27,11 @@ import {
   abandonDeploymentAction,
   promoteDeploymentAction,
   reportDeploymentAction,
+  requestDeploymentAction,
   requestPromotionAction,
   setReleasePolicyAction,
   syncBuildsAction,
+  loadCiHistoryAction,
 } from '@/app/release-actions';
 import { api } from '@/server/api';
 import { must } from '@/server/data';
@@ -42,6 +46,24 @@ const syncResultText = (r: string) =>
     none: 'no runs for any inspected revision',
     incomplete: 'no runs found, but not every revision was read completely',
   })[r] ?? r;
+/** A CI history load's outcome (ADR-0091), as people say it. */
+const historyResultText = (r: string) =>
+  ({
+    complete: 'every attempt recorded',
+    gaps: 'some attempts could not be recorded',
+    budget_exhausted: 'request budget spent before every attempt was read',
+    interrupted: 'stopped before every attempt was read',
+  })[r] ?? r;
+const attemptText = (o: string) =>
+  ({
+    fetched: 'read now',
+    listed: 'latest attempt',
+    already_recorded: 'already recorded',
+    missing: 'gap: no longer on GitHub',
+    refused: 'gap: GitHub refused',
+    mismatch: 'gap: GitHub answered for something else',
+    not_read: 'not read yet',
+  })[o] ?? o;
 /** Where a build came from, as people say it. */
 export const sourceText = (s: string) =>
   ({ github_actions: 'GitHub Actions', api: 'API', manual: 'Manual' })[s] ?? s;
@@ -87,7 +109,7 @@ export async function Releases({
           )
         : null,
     );
-  const [builds, deployments, pendingFor, approvedFor, policy] = await Promise.all([
+  const [builds, deployments, pendingFor, approvedFor, policy, history] = await Promise.all([
     api(BuildList, `/v1/applications/${encodeURIComponent(applicationId)}/builds`, {
       tenantId,
     }).then(must),
@@ -101,7 +123,19 @@ export async function Releases({
       `/v1/applications/${encodeURIComponent(applicationId)}/release-policy`,
       { tenantId },
     ),
+    api(CiHistoryLoadList, `/v1/applications/${encodeURIComponent(applicationId)}/ci-history`, {
+      tenantId,
+    }).then((r) => (r.ok ? r.data.items : [])),
   ]);
+  // ADR-0091: the newest GitHub Actions build of each revision offers "Load CI history".
+  const seenRevisions = new Set<string>();
+  const historyFor = new Set<string>();
+  for (const b of builds.items)
+    if (b.source === 'github_actions' && !seenRevisions.has(b.revision)) {
+      seenRevisions.add(b.revision);
+      historyFor.add(b.id);
+    }
+  const appPage = `/t/${tenantId}/a/${applicationId}`;
   const syncOf = new Map(builds.syncs.map((x) => [x.repositoryId, x]));
   return (
     <div role="region" aria-label="Releases" className="grid gap-5">
@@ -477,6 +511,60 @@ export async function Releases({
             <p className="m-0 text-muted-foreground">{builds.syncScope}</p>
           </div>
         )}
+        {history.length > 0 && (
+          <div className="grid gap-2 border-b px-4 py-3">
+            <p className="m-0 font-semibold">CI history loaded</p>
+            <ul className="m-0 grid list-none gap-2 p-0">
+              {history.map((h) => {
+                const gaps = h.attempts.filter((a) =>
+                  ['missing', 'refused', 'mismatch', 'not_read'].includes(a.outcome),
+                );
+                return (
+                  <li key={h.id}>
+                    <details>
+                      <summary className="cursor-pointer">
+                        <Mono>{h.revision.slice(0, 12)}</Mono>{' '}
+                        <span className="tabular-nums">{when(h.observedAt)}</span>:{' '}
+                        {historyResultText(h.result)}
+                        <span className="text-muted-foreground">
+                          {' '}
+                          · run listing {coverageText(h.listing.coverage)}
+                        </span>
+                      </summary>
+                      <div className="mt-2 grid gap-1">
+                        {h.listing.reason && (
+                          <p className="m-0 text-muted-foreground [overflow-wrap:anywhere]">
+                            {h.listing.reason}
+                          </p>
+                        )}
+                        <ul className="m-0 grid list-none gap-1 p-0">
+                          {h.attempts.map((a) => (
+                            <li
+                              key={`${a.runId}:${a.attempt}`}
+                              className="[overflow-wrap:anywhere]"
+                            >
+                              Run <Mono>{a.runId}</Mono> attempt {a.attempt}:{' '}
+                              <span
+                                className={
+                                  gaps.includes(a) ? 'text-warning' : 'text-muted-foreground'
+                                }
+                              >
+                                {attemptText(a.outcome)}
+                              </span>
+                              {a.reason ? (
+                                <span className="text-muted-foreground"> ({a.reason})</span>
+                              ) : null}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </details>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
         {builds.items.length === 0 ? (
           <p className="m-0 px-4 py-5 text-muted-foreground">
             No builds recorded. Pipelines post builds to the API; GitHub Actions runs are read for
@@ -490,7 +578,8 @@ export async function Releases({
                 <TableHead className="hidden sm:table-cell">Source</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead className="hidden lg:table-cell">Artifacts</TableHead>
-                <TableHead className="hidden pr-4 sm:table-cell">Finished</TableHead>
+                <TableHead className="hidden sm:table-cell">Finished</TableHead>
+                {write && <TableHead className="pr-4">Next step</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -531,7 +620,7 @@ export async function Releases({
                           </div>
                         ))}
                   </TableCell>
-                  <TableCell className="hidden pr-4 sm:table-cell">
+                  <TableCell className="hidden sm:table-cell">
                     {b.finishedAt ? (
                       <span className="tabular-nums">{when(b.finishedAt)}</span>
                     ) : (
@@ -543,6 +632,53 @@ export async function Releases({
                       </span>
                     )}
                   </TableCell>
+                  {write && (
+                    <TableCell className="pr-4 whitespace-normal">
+                      {manage && historyFor.has(b.id) && (
+                        <div className="mb-1.5">
+                          <ActionForm
+                            id={`history-${b.id}`}
+                            action={loadCiHistoryAction.bind(
+                              null,
+                              tenantId,
+                              'builds',
+                              b.id,
+                              appPage,
+                            )}
+                            fields={[]}
+                            submit={
+                              <>
+                                Load CI history
+                                <span className="sr-only"> of {b.revision.slice(0, 12)}</span>
+                              </>
+                            }
+                            secondary
+                            compact
+                            pending="Loading…"
+                          />
+                        </div>
+                      )}
+                      {b.status !== 'succeeded' ? (
+                        <span className="text-muted-foreground">Not deployable</span>
+                      ) : b.artifacts.length === 0 ? (
+                        <span className="text-muted-foreground">No artifact recorded</span>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {b.artifacts.map((a) => (
+                            <DeployArtifact
+                              key={a.id}
+                              tenantId={tenantId}
+                              applicationId={applicationId}
+                              build={b}
+                              artifact={a}
+                              several={b.artifacts.length > 1}
+                              production={!(policy.ok && policy.data.requireVerifiedStaging)}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </TableCell>
+                  )}
                 </TableRow>
               ))}
             </TableBody>
@@ -550,6 +686,66 @@ export async function Releases({
         )}
       </Section>
     </div>
+  );
+}
+
+type BuildItem = z.infer<typeof BuildList>['items'][number];
+
+/**
+ * "Deploy this artifact" (ADR-0087): a deployment request bound to exactly this recorded artifact
+ * of this build. Production is offered only when the release policy lets a forward release skip
+ * staging; with it on, production is reached from the verified staging deployment's trace.
+ */
+function DeployArtifact({
+  tenantId,
+  applicationId,
+  build,
+  artifact,
+  several,
+  production,
+}: {
+  tenantId: string;
+  applicationId: string;
+  build: BuildItem;
+  artifact: BuildItem['artifacts'][number];
+  several: boolean;
+  production: boolean;
+}) {
+  const what = `${artifact.name} ${shortDigest(artifact.digest)} from ${build.revision.slice(0, 12)}`;
+  return (
+    <FormOverlay
+      trigger={
+        <>
+          {several ? `Deploy ${artifact.name}` : 'Deploy this artifact'}
+          <span className="sr-only"> {what}</span>
+        </>
+      }
+      variant="outline"
+      size="sm"
+      title="Deploy this artifact"
+      description={`${what}, recorded by ${build.name ?? sourceText(build.source)}${build.runAttempt ? ` (attempt ${build.runAttempt})` : ''}, build ${build.id.slice(0, 8)}. The deployment names exactly this artifact; another build of the same revision and digest is not used instead. It is recorded as requested; a gated environment still needs an approved request before promotion.`}
+    >
+      <ActionForm
+        id={`deploy-${artifact.id}`}
+        action={requestDeploymentAction.bind(null, tenantId, applicationId, artifact.id)}
+        idempotencyKey={randomUUID()}
+        fields={[
+          {
+            kind: 'select',
+            name: 'environment',
+            label: 'Environment',
+            options: [
+              { value: 'development', label: 'Development' },
+              { value: 'staging', label: 'Staging' },
+              ...(production ? [{ value: 'production', label: 'Production' }] : []),
+            ],
+            defaultValue: 'staging',
+          },
+        ]}
+        submit="Request deployment"
+        pending="Requesting…"
+      />
+    </FormOverlay>
   );
 }
 

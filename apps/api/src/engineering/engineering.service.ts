@@ -736,6 +736,7 @@ export class EngineeringService {
       pull_request?: { number?: unknown };
       issue?: { number?: unknown };
       repository?: { full_name?: unknown };
+      deployment?: { id?: unknown };
     };
     try {
       payload = JSON.parse(raw.toString('utf8'));
@@ -761,11 +762,21 @@ export class EngineeringService {
       payload.issue.number <= 2_147_483_647
         ? payload.issue.number
         : null;
+    // ADR-0089: a `deployment_status` delivery prompts a read of that GitHub deployment (never
+    // trusted for its state, never creates or finishes anything here).
+    const deploymentId =
+      headers.event === 'deployment_status' &&
+      typeof payload.deployment?.id === 'number' &&
+      Number.isSafeInteger(payload.deployment.id) &&
+      payload.deployment.id > 0
+        ? String(payload.deployment.id)
+        : null;
     const summary = {
       action: typeof payload.action === 'string' ? payload.action.slice(0, 50) : null,
       prNumber,
       repository: repoName,
       ...(issueNumber !== null ? { issueNumber } : {}),
+      ...(deploymentId !== null ? { deploymentId } : {}),
     };
     const digest = `sha256:${createHash('sha256').update(raw).digest('hex')}`;
     // Recording the delivery and flagging linked issues commit together, so a retried delivery
@@ -779,6 +790,10 @@ export class EngineeringService {
       if (!r.rows[0]?.inserted) return 'duplicate' as const;
       if (issueNumber !== null && repoName)
         await sql`SELECT auth.flag_tracker_links(${connectionId}::uuid, ${headers.delivery}, ${repoName}, ${issueNumber}::integer)`.execute(
+          trx,
+        );
+      if (deploymentId !== null && repoName)
+        await sql`SELECT auth.flag_deployment_status(${connectionId}::uuid, ${headers.delivery}, ${repoName}, ${deploymentId})`.execute(
           trx,
         );
       return 'recorded' as const;

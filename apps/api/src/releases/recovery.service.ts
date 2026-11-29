@@ -181,7 +181,7 @@ export class DeploymentRecoveryService {
       );
       if (!target)
         throw invalid(
-          'targetDeploymentId is not an earlier release of this application that went live in this environment at another revision.',
+          'targetDeploymentId is not an earlier release of this application that went live in this environment with another revision or artifact.',
           'targetDeploymentId',
         );
       const open = await trx
@@ -196,7 +196,7 @@ export class DeploymentRecoveryService {
           'conflict',
           `A rollback from this check is already requested (${open.id}).`,
         );
-      // The ordinary rollback rules apply (only the live deployment, back to a revision that went
+      // The ordinary rollback rules apply (only the live deployment, back to an artifact that went
       // live there before); the database re-checks them.
       const created = await this.releases.requestDeployment(trx, ctx, d.application_id, {
         environment: d.environment,

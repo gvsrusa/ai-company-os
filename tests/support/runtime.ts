@@ -33,6 +33,20 @@ export class ScriptedModel implements ModelAdapter {
     /** Declared price; an `openai-compatible:` route is charged at its endpoint's price instead. */
     readonly pricing: ModelPricing = { promptPer1kMicros: 0, completionPer1kMicros: 0 },
   ) {}
+  /**
+   * Like a provider that honours `max_tokens`, so a paid scripted route can be reserved before
+   * the call (the run's cost budget binds every paid call, ADR-0088). The scripted usage must
+   * stay within the bound for the test to be meaningful. `UnboundedModel` opts out.
+   */
+  readonly boundsOutput: boolean = true;
+  serializeRequest(req: ModelRequest): string {
+    return JSON.stringify({
+      model: this.model,
+      max_tokens: req.maxOutputTokens,
+      messages: req.messages,
+      tools: req.tools,
+    });
+  }
   async chat(req: ModelRequest): Promise<ModelResponse> {
     const step = this.calls++;
     const r = this.script(step, req.messages);
@@ -45,6 +59,11 @@ export class ScriptedModel implements ModelAdapter {
       durationMs: r.delayMs ?? 1,
     };
   }
+}
+
+/** TEST-ONLY: a scripted model whose usage cannot be bounded before the call (ADR-0069). */
+export class UnboundedModel extends ScriptedModel {
+  override readonly boundsOutput: boolean = false;
 }
 
 export const call = (name: string, args: Record<string, unknown> = {}): ToolCall => ({

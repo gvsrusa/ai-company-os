@@ -220,3 +220,31 @@ export async function launchPlanAction(
     };
   return { done: parts.join(' ') || 'Nothing to launch.', nextKey: randomUUID() };
 }
+
+/** ADR-0091: withdraw a plan still being drafted or generated, before it spends more. */
+export async function cancelPlanAction(
+  tenantId: string,
+  objectiveId: string,
+  draftId: string,
+  version: number,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const r = await api(PlanDraft, `/v1/plan-drafts/${encodeURIComponent(draftId)}/cancel`, {
+    method: 'POST',
+    body: {},
+    tenantId,
+    ifMatch: version,
+    canWriteCookies: true,
+  });
+  revalidatePath(page(tenantId, objectiveId));
+  if (!r.ok)
+    return r.status === 412
+      ? { error: STALE, values: values(fd) }
+      : fromProblem(r.problem, values(fd));
+  return {
+    done: r.data.cancellation?.afterCall
+      ? 'Generation cancelled. A model call had already been authorized; its charge is kept and its answer will not become tasks.'
+      : 'Generation cancelled before any model call. Nothing was spent.',
+  };
+}

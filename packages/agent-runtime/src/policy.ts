@@ -79,8 +79,9 @@ export function exhaustedBudget(
   // (local) inference never exhausts it. A zero budget therefore allows at most one paid step:
   // the check sees cost 0 before the first priced call, which completes and is charged, and the
   // run stops before the next step. Runs queued before cost budgets existed carry no limit.
-  // On a project with a hard spend limit the worker also refuses, before sending, any call whose
-  // reservation would not fit this budget (ADR-0069).
+  // The worker also refuses, before sending, any paid call whose reservation would not fit what
+  // is left of this budget (settled, held and ambiguous calls of the run counted), on every
+  // project (ADR-0069, ADR-0088); this check remains for runs whose usage is only known after.
   const cost = usage.costMicros;
   if (cost > 0 && cost >= (limits.maxCostMicros ?? Number.POSITIVE_INFINITY))
     return `cost limit of ${limits.maxCostMicros} micro-dollars reached`;

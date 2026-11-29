@@ -57,6 +57,7 @@ interface Loaded {
     base_url: string;
     credential_ref: string | null;
     version: number;
+    store_completions: boolean;
   } | null;
   limit: { limit: number; settled: number; held: number } | null;
   reconciliation: ReconciliationRow | null;
@@ -140,7 +141,7 @@ export class SpendReconciliationService {
     const endpoint = route
       ? ((await trx
           .selectFrom('model_endpoints')
-          .select(['id', 'alias', 'base_url', 'credential_ref', 'version'])
+          .select(['id', 'alias', 'base_url', 'credential_ref', 'version', 'store_completions'])
           .where('company_id', '=', res.company_id)
           .where('alias', '=', route.alias)
           .executeTakeFirst()) ?? null)
@@ -217,7 +218,15 @@ export class SpendReconciliationService {
       if (!(e instanceof ModelError)) throw e;
       return unmatched('provider_unavailable', e.message);
     }
-    if (found.kind === 'not_found') return unmatched('provider_record_not_found');
+    // The endpoint is at the call's frozen version, so its receipt setting is the one the call
+    // was sent with (ADR-0088).
+    if (found.kind === 'not_found')
+      return unmatched(
+        'provider_record_not_found',
+        endpoint.store_completions
+          ? 'the call asked the provider to store it (store: true), but the provider retained nothing'
+          : 'this endpoint does not ask the provider to store completions; an owner or admin can turn on stored completion receipts for later calls',
+      );
     if (found.kind === 'unusable') return unmatched('provider_record_unusable', found.reason);
     if (!sameModel(route.model, found.record.model))
       return unmatched('model_mismatch', `${found.record.model}, not ${route.model}`);

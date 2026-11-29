@@ -590,6 +590,10 @@ describe('production promotion (OPS-003)', () => {
       environment: 'production',
       revision: MERGE,
       artifactDigest: dg('a'),
+      // ADR-0087: the exact recorded artifact, its build and repository.
+      artifactId: (await getDeployment(ids.prod!)).artifactId,
+      buildId: (await getDeployment(ids.prod!)).buildId,
+      repositoryId: (await getDeployment(ids.prod!)).repositoryId,
       replaces: null, // ADR-0084: a first launch
     });
     expect(req.title).toBe(

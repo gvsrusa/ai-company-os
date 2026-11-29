@@ -112,7 +112,7 @@ note with the other non-blocking reasons; the plan dialog shows it above the for
 ## Deferred
 
 - Only the OpenAI-compatible stored-completion lookup; no other provider's usage API, no client
-  correlation header for timeouts, no `store: true` opt-in per endpoint.
+  correlation header for timeouts, no `store: true` opt-in per endpoint (resolved by ADR-0088).
 - The hold list shows the current UTC month only; earlier months' holds reconcile through the
   API by reservation id.
 

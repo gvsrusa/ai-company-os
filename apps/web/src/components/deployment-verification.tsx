@@ -1,10 +1,11 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
-import type { Deployment, DeploymentVerification } from '@aicos/contracts';
+import type { Deployment, DeploymentVerification, StagingInvalidation } from '@aicos/contracts';
 import { label, when } from '@/components/chrome';
 import { Mono, Section, StatusBadge } from '@/components/bits';
 import { shortDigest } from '@/components/catalog-bits';
+import { buildText, rollbackTargetText } from '@/components/build-identity';
 import { FormOverlay } from '@/components/overlay';
 import { ActionForm } from '@/components/action-form';
 import {
@@ -57,11 +58,17 @@ export function VerificationSection({
   deployment: d,
   v,
   write,
+  stagingInvalidation: inv = null,
 }: {
   tenantId: string;
   deployment: z.infer<typeof Deployment>;
   v: Verification;
   write: boolean;
+  /**
+   * The current invalidation of this production deployment's bound staging evidence
+   * (ADR-0089): offered as a check that addresses exactly it, until one does.
+   */
+  stagingInvalidation?: z.infer<typeof StagingInvalidation> | null;
 }) {
   const live = (d.status === 'succeeded' || d.status === 'rolled_back') && !!d.finishedAt;
   const linkedSignals = new Set(
@@ -103,8 +110,11 @@ export function VerificationSection({
   const row = `${label(d.environment)} ${d.revision.slice(0, 12)}`;
   const linkTitle = (t: Verification['links'][number]['target']) =>
     t.type === 'signal' ? t.title : t.summary;
-  /** The check form; with `corrects` it records a correction of that check. */
-  const checkForm = (id: string, corrects?: Check) => (
+  /**
+   * The check form; with `corrects` it records a correction of that check, with `addresses` a
+   * check of production that addresses that staging invalidation (ADR-0089).
+   */
+  const checkForm = (id: string, corrects?: Check, addresses?: string) => (
     <ActionForm
       id={id}
       action={recordCheckAction.bind(null, tenantId, d.id)}
@@ -151,6 +161,9 @@ export function VerificationSection({
           help: 'Optional. One http(s) link per line (dashboards, logs), up to 10.',
           maxLength: 5100,
         },
+        ...(addresses
+          ? [{ kind: 'hidden' as const, name: 'addressesStagingInvalidation', value: addresses }]
+          : []),
         ...(corrects
           ? [{ kind: 'hidden' as const, name: 'correctsId', value: corrects.id }]
           : correctable.length
@@ -208,6 +221,39 @@ export function VerificationSection({
           </p>
         )}
       </div>
+      {inv && (
+        <div className="grid justify-items-start gap-2 border-t px-4 py-3">
+          {inv.addressedByCheckId ? (
+            <p className="m-0 text-muted-foreground">
+              The staging evidence this release was promoted on stopped holding after promotion:{' '}
+              {inv.reason} A production check recorded since addresses it.
+            </p>
+          ) : (
+            <>
+              <p className="notice m-0">
+                The staging evidence this release was promoted on stopped holding after promotion,{' '}
+                <span className="tabular-nums">{when(inv.since)}</span>: {inv.reason} Review
+                production and record what you observe.
+              </p>
+              {write && live && (
+                <FormOverlay
+                  trigger={
+                    <>
+                      Record a check addressing it<span className="sr-only"> for {row}</span>
+                    </>
+                  }
+                  variant="outline"
+                  size="sm"
+                  title="Record a production check for the staging change"
+                  description={`What you observe in production now that its staging evidence no longer holds: ${inv.reason}`}
+                >
+                  {checkForm('address-staging', undefined, inv.key)}
+                </FormOverlay>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       <h3 className={`${H3} border-t`}>What this deployment is meant to fix</h3>
       {active.length === 0 ? (
@@ -384,6 +430,13 @@ export function VerificationSection({
                   </span>
                   {c.correctsId && (
                     <span className="block text-muted-foreground">Corrects an earlier check.</span>
+                  )}
+                  {c.addressesStagingInvalidation && (
+                    <span className="block text-muted-foreground">
+                      {c.addressesStagingInvalidation === inv?.key
+                        ? 'Addresses the current staging evidence change.'
+                        : 'Addresses an earlier staging evidence change.'}
+                    </span>
                   )}
                   {c.reliesOnWithdrawnLinkIds.length > 0 && (
                     <span className="mt-1 flex flex-wrap items-center gap-2">
@@ -651,7 +704,7 @@ function Recovery({
                   variant="outline"
                   size="sm"
                   title="Request a rollback"
-                  description={`Return ${label(d.environment)} to an earlier release of this application, at its exact revision and artifact.`}
+                  description={`Return ${label(d.environment)} to an earlier release of this application, at its exact revision and artifact. Live now: ${d.revision.slice(0, 12)}, ${shortDigest(d.artifactDigest)}, ${buildText(r.liveBuild)}.`}
                 >
                   <ActionForm
                     id="request-rollback"
@@ -663,7 +716,7 @@ function Recovery({
                         label: 'Release to return to',
                         options: r.rollbackTargets.map((t) => ({
                           value: t.deploymentId,
-                          label: `${t.revision.slice(0, 12)} (${shortDigest(t.artifactDigest)}), live from ${utcMinute(new Date(t.finishedAt))} UTC`,
+                          label: rollbackTargetText(t),
                         })),
                       },
                       {
