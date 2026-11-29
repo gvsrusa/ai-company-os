@@ -187,9 +187,13 @@ describe('project-scoped search (ADR-0120)', () => {
     const scoped = await ok(alice, TITLE, { projectId: p.analyticsProject });
     expect(of(scoped, 'task')).toEqual([ids.analyticsTask]);
     // Only project-scoped kinds are searched: the project itself or its company is not listed.
+    // ADR-0140: the task's run (recorded in this project) is listed by its task title.
     expect(
-      scoped.items.every((i) => ['task', 'requirement', 'pull_request'].includes(i.kind)),
+      scoped.items.every((i) => ['task', 'requirement', 'pull_request', 'run'].includes(i.kind)),
     ).toBe(true);
+    expect(scoped.items.filter((i) => i.kind === 'run').map((i) => i.context.projectId)).toEqual([
+      p.analyticsProject,
+    ]);
     expect(
       (await ok(alice, 'Analytics', { projectId: p.analyticsProject })).items.map((i) => i.kind),
     ).not.toContain('project');

@@ -7,8 +7,8 @@ import { fromProblem, text, type FormState } from '@/server/forms';
 
 /**
  * ADR-0135: mark exactly the entries of the page the reader saw as reviewed by them. The token,
- * window start and project filter come from that page; the API checks all three against the
- * reader and company and refuses anything else.
+ * window start (and, ADR-0140, an earlier period's end) and project filter come from that page;
+ * the API checks them against the reader and company and refuses anything else.
  */
 export async function markChangesReviewedAction(
   tenantId: string,
@@ -18,6 +18,8 @@ export async function markChangesReviewedAction(
 ): Promise<FormState> {
   // The page's project filter, comma-separated (one hidden field).
   const project = text(fd, 'projects').split(',').filter(Boolean);
+  // ADR-0140: an earlier period's end, as the page was read with it (empty for the latest).
+  const until = text(fd, 'until');
   const r = await api(
     ChangeReviewResult,
     `/v1/companies/${encodeURIComponent(companyId)}/changes/reviews`,
@@ -26,6 +28,7 @@ export async function markChangesReviewedAction(
       body: {
         token: text(fd, 'token'),
         since: text(fd, 'since'),
+        ...(until ? { until } : {}),
         ...(project.length ? { project } : {}),
       },
       tenantId,

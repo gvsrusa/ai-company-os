@@ -89,6 +89,7 @@ import { ChangesService } from './work/changes.service.js';
 import { InsightsService } from './work/insights.service.js';
 import { BlockerImpactService } from './work/blocker-impact.service.js';
 import { CodingSetupService } from './work/coding-setup.service.js';
+import { FirstDeliverableService } from './work/first-deliverable.service.js';
 import { ReviewerAssignmentService } from './work/reviewer-assignment.service.js';
 import { RequirementsService } from './work/requirements.service.js';
 import { MembersController } from './people/members.controller.js';
@@ -270,6 +271,7 @@ function appModule(deps: AppDeps) {
       InsightsService,
       BlockerImpactService,
       CodingSetupService,
+      FirstDeliverableService,
       ReviewerAssignmentService,
       RequirementsService,
       KnowledgeService,

@@ -98,6 +98,9 @@ export const ERROR_CODES = {
   /** The run cannot start from that baseline check: it did not complete passing, the provider
    * head could not be read, or the task continues a reviewed pull request (ADR-0128). */
   baseline_start_unavailable: 409,
+  /** The teammate cannot be handed a ready plan's review: not an active member here whose role
+   * may apply plans, or the person it already waits for (ADR-0139). */
+  plan_reviewer_ineligible: 409,
   conflict: 409,
   precondition_failed: 412,
   payload_too_large: 413,

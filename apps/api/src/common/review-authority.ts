@@ -4,6 +4,12 @@ import { DomainError } from '@aicos/domain';
 import type { DB } from '@aicos/database';
 
 type Trx = Transaction<DB>;
+/** ADR-0138: one record, and the company and project a work-queue read is narrowed to. */
+export interface QueueScope {
+  taskId?: string | undefined;
+  companyId?: string | undefined;
+  projectId?: string | undefined;
+}
 
 /** Membership roles whose holders may review agent work (`task.review` in the role matrix). */
 export const REVIEW_ROLES = (['owner', 'admin', 'member', 'auditor'] as const).filter((r) =>
@@ -148,7 +154,7 @@ export async function assertEligibleReviewer(
 }
 
 /** Open tasks whose named reviewer cannot decide their review, with why (RLS applies). */
-export async function unavailableReviewers(trx: Trx, opts: { taskId?: string } = {}) {
+export async function unavailableReviewers(trx: Trx, opts: QueueScope = {}) {
   let q = trx
     .selectFrom('tasks as t')
     .leftJoin('memberships as m', (j) =>
@@ -176,6 +182,8 @@ export async function unavailableReviewers(trx: Trx, opts: { taskId?: string } =
       ]),
     );
   if (opts.taskId) q = q.where('t.id', '=', opts.taskId);
+  if (opts.companyId) q = q.where('t.company_id', '=', opts.companyId);
+  if (opts.projectId) q = q.where('t.project_id', '=', opts.projectId);
   const rows = await q.orderBy('t.updated_at').orderBy('t.id').execute();
   return rows.map((r) => {
     const reason =

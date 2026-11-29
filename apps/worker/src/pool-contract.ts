@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   MAX_OUTPUT_TOKENS_PER_CALL,
+  POOL_MODEL_MAX_MESSAGES,
   untrusted,
   type ChatMessage,
   type ToolCall,
@@ -114,7 +115,8 @@ export const PoolModelInput = z
     runId: Uuid,
     route: z.string().regex(/^[a-z0-9-]+:[A-Za-z0-9._:/-]{1,100}$/),
     endpoint: PoolEndpoint.nullable(),
-    messages: z.array(PoolChatMessage).max(500),
+    // ADR-0137: the platform's bounded conversation keeps every call within this cap.
+    messages: z.array(PoolChatMessage).max(POOL_MODEL_MAX_MESSAGES),
     tools: z.array(PoolToolSpec).max(20),
     /**
      * ADR-0119: the step's output allowance, computed on the platform from the run's recorded

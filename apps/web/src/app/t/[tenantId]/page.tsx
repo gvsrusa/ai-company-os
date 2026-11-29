@@ -2,7 +2,14 @@ import Link from 'next/link';
 import { Fragment } from 'react';
 import { unstable_rethrow } from 'next/navigation';
 import { randomUUID } from 'node:crypto';
-import { ApprovalList, CompanyPage, PushSubscriptionList, WorkQueuePage } from '@aicos/contracts';
+import {
+  ApprovalList,
+  CompanyPage,
+  FirstDeliverableResume,
+  ProjectPage,
+  PushSubscriptionList,
+  WorkQueuePage,
+} from '@aicos/contracts';
 import { Building2, Plus } from 'lucide-react';
 import { ago, label, when } from '@/components/chrome';
 import { PageHead, Section, StatusBadge } from '@/components/bits';
@@ -43,6 +50,7 @@ import { dismissFailedPlanAction, dismissPlanAction, retryPlanAction } from '@/a
 import { setDesignRolesAction } from '@/app/design-actions';
 import { api } from '@/server/api';
 import { canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
+import { FirstDeliverableSection } from './first-deliverable';
 import type { Metadata } from 'next';
 import type { z } from 'zod';
 
@@ -72,6 +80,23 @@ function companyOptions(
 }
 
 /**
+ * ADR-0138: projects to filter by. With a company chosen, its projects (by name); otherwise the
+ * projects named on this page of the queue, with their company. Plus the selected one.
+ */
+function projectOptions(
+  listed: { id: string; name: string }[] | null,
+  items: Queue['items'],
+  selected: string | undefined,
+) {
+  const all = new Map((listed ?? []).map((p) => [p.id, p.name]));
+  for (const i of items)
+    if (i.project && !all.has(i.project.id))
+      all.set(i.project.id, listed ? i.project.name : `${i.company.name} › ${i.project.name}`);
+  if (selected && !all.has(selected)) all.set(selected, 'Selected project');
+  return [...all].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
  * "Needs attention" (ADR-0051): one queue across companies of what the signed-in person can act
  * on now — approvals they may decide, reviews, failed runs and blocked tasks that wait for them.
  */
@@ -79,7 +104,9 @@ function NeedsAttention({
   tenantId,
   queue,
   companies,
+  projects,
   company,
+  project,
   kind,
   next,
   push,
@@ -88,7 +115,10 @@ function NeedsAttention({
   tenantId: string;
   queue: Queue;
   companies: { id: string; name: string }[];
+  /** ADR-0138: projects to filter by. */
+  projects: { id: string; name: string }[];
   company: string | undefined;
+  project: string | undefined;
   kind: string | undefined;
   next: string | undefined;
   /** Browser push state (ADR-0058); null when it could not be loaded. */
@@ -96,10 +126,11 @@ function NeedsAttention({
   /** Names for items that fell to admins from a stranded person (ADR-0098). */
   people: People;
 }) {
-  const filtered = Boolean(company || kind);
+  const filtered = Boolean(company || project || kind);
   const keep = (extra: Record<string, string>) => {
     const sp = new URLSearchParams();
     if (company) sp.set('company', company);
+    if (project) sp.set('project', project);
     if (kind) sp.set('kind', kind);
     for (const [k, v] of Object.entries(extra)) sp.set(k, v);
     const s = sp.toString();
@@ -125,6 +156,17 @@ function NeedsAttention({
             {companies.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field min-w-44 flex-1 sm:max-w-64">
+          <label htmlFor="attention-project">Project</label>
+          <select id="attention-project" name="project" defaultValue={project ?? ''}>
+            <option value="">All projects</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
               </option>
             ))}
           </select>
@@ -395,8 +437,11 @@ export default async function TenantPage({
     cursor?: string;
     joined?: string;
     company?: string;
+    project?: string;
     kind?: string;
     next?: string;
+    /** ADR-0138: the project in setup to continue the first deliverable of. */
+    setup?: string;
     suspended?: string;
     reinstated?: string;
   }>;
@@ -406,8 +451,10 @@ export default async function TenantPage({
     cursor,
     joined,
     company: askedCompany,
+    project: askedProject,
     kind: askedKind,
     next,
+    setup: askedSetup,
     suspended,
     reinstated,
   } = await searchParams;
@@ -417,11 +464,14 @@ export default async function TenantPage({
   // Unknown filter values are dropped rather than sent: the list then shows everything.
   const company = askedCompany && UUID.test(askedCompany) ? askedCompany : undefined;
   const kind = QUEUE_KINDS.find((k) => k.value === askedKind)?.value;
+  const project = askedProject && UUID.test(askedProject) ? askedProject : undefined;
+  const setup = askedSetup && UUID.test(askedSetup) ? askedSetup : undefined;
   const wq = new URLSearchParams({ limit: '25' });
   if (company) wq.set('company', company);
+  if (project) wq.set('project', project);
   if (kind) wq.set('kind', kind);
   if (next) wq.set('cursor', next);
-  const [tenant, page, people, approvals, queue, pushList] = await Promise.all([
+  const [tenant, page, people, approvals, queue, pushList, resume, listed] = await Promise.all([
     loadTenant(tenantId),
     api(CompanyPage, `/v1/tenants/${t}/companies?${q}`).then(must),
     loadPeople(tenantId),
@@ -432,6 +482,21 @@ export default async function TenantPage({
       unstable_rethrow(e); // sign-in redirects still happen
       return null;
     }),
+    // ADR-0138: a project asked for that is not found (another tenant's, or deleted) falls back
+    // to the default choice; reading it starts nothing.
+    api(
+      FirstDeliverableResume,
+      `/v1/tenants/${t}/first-deliverable${setup ? `?project=${setup}` : ''}`,
+    ).then(async (r) =>
+      !r.ok && r.status === 404 && setup
+        ? must(await api(FirstDeliverableResume, `/v1/tenants/${t}/first-deliverable`))
+        : must(r),
+    ),
+    company
+      ? api(ProjectPage, `/v1/companies/${encodeURIComponent(company)}/projects?limit=100`, {
+          tenantId,
+        }).then((r) => (r.ok ? r.data.items : null))
+      : null,
   ]);
   const manage = canManageCompanies(tenant.role);
   // Only an owner suspends a membership (ADR-0096).
@@ -506,12 +571,25 @@ export default async function TenantPage({
         </p>
       )}
 
+      <FirstDeliverableSection
+        tenantId={tenantId}
+        resume={resume}
+        people={people}
+        keep={Object.fromEntries(
+          Object.entries({ company, project, kind }).filter(
+            (e): e is [string, string] => e[1] !== undefined,
+          ),
+        )}
+      />
+
       <NeedsAttention
         tenantId={tenantId}
         queue={queue}
         people={people}
         companies={companyOptions(page.items, queue.items, company)}
+        projects={projectOptions(listed, queue.items, project)}
         company={company}
+        project={project}
         kind={kind}
         next={next}
         push={
@@ -521,8 +599,10 @@ export default async function TenantPage({
                 publicKey: pushList.data.publicKey,
                 subscriptions: pushList.data.items.map((s) => ({
                   id: s.id,
-                  endpoint: s.endpoint,
+                  label: s.label,
+                  endpointDigest: s.endpointDigest,
                   kinds: s.kinds,
+                  createdAt: s.createdAt,
                 })),
               }
             : null

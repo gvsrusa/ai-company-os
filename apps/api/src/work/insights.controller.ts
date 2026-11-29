@@ -17,6 +17,7 @@ import type { Kysely, Transaction } from 'kysely';
 import type { z } from 'zod';
 import {
   CodingSetupQuery,
+  FirstDeliverableQuery,
   ListQuery,
   RequirementCarryForwardCreate,
   RequirementCreate,
@@ -37,6 +38,7 @@ import { RequireAction } from '../tenancy/tenant.guard.js';
 import { InsightsService } from './insights.service.js';
 import { BlockerImpactService } from './blocker-impact.service.js';
 import { CodingSetupService } from './coding-setup.service.js';
+import { FirstDeliverableService } from './first-deliverable.service.js';
 import { ReviewerAssignmentService } from './reviewer-assignment.service.js';
 import { RequirementsService, type Ctx } from './requirements.service.js';
 
@@ -51,6 +53,7 @@ export class InsightsController {
     @Inject(BlockerImpactService) private readonly impact: BlockerImpactService,
     @Inject(CodingSetupService) private readonly codingSetup: CodingSetupService,
     @Inject(ReviewerAssignmentService) private readonly reviewers: ReviewerAssignmentService,
+    @Inject(FirstDeliverableService) private readonly firstDeliverable: FirstDeliverableService,
   ) {}
 
   private ctx(req: AppRequest): Ctx {
@@ -114,6 +117,18 @@ export class InsightsController {
       q.task,
       q.cursor,
     );
+  }
+
+  /** ADR-0138: where to continue the first deliverable from organization Home; starts nothing. */
+  @Get('tenants/:tenantId/first-deliverable')
+  @RequireAction('project.read')
+  firstDeliverableFor(
+    @Req() req: AppRequest,
+    @Param('tenantId') _id: string,
+    @Query() raw: unknown,
+  ) {
+    const q = parse(FirstDeliverableQuery, raw);
+    return this.firstDeliverable.resume(this.ctx(req).scope, requireTenant(req).role, q.project);
   }
 
   /** Who a review may be assigned to: the role set assignment writes enforce (ADR-0094). */

@@ -82,6 +82,8 @@ export const PUSH_EVENT_TYPES = new Set([
   'PlanDraftReady',
   // A plan's generation failed: worker, dispatch or reconciliation (ADR-0103).
   'PlanDraftFailed',
+  // A ready plan's review was handed to a teammate: tell its new recipient (ADR-0139).
+  'PlanReviewHandedOff',
   // A suspension handed the person's open failed or blocked tasks to owners and admins (ADR-0104).
   'MemberSuspended',
   // An open review changed hands: tell the incoming reviewer (ADR-0109).
@@ -370,6 +372,41 @@ async function planCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | nu
     recordId: d.id,
     companyId: d.company_id,
     episode: planEpisode(d),
+  };
+}
+
+/**
+ * ADR-0139: the `plan_ready` item a handoff gave its recipient. The handoff is the episode
+ * (`plan:<draft>:<planning run>:review:<assignment>`, as the API's push sender names it), so a
+ * replayed event plans nothing new and a handoff back is a new episode. Planned only while the
+ * draft is still ready and the event's handoff is still its latest, for the recipient only;
+ * whether they still hold it (eligible, not dismissed in this assignment) is the sender's call.
+ */
+async function planHandoffCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> {
+  if (ev.aggregate_type !== 'plan_draft' || !UUID.test(ev.aggregate_id)) return null;
+  const assignmentId = uuidOf(ev.payload, 'id');
+  if (!assignmentId) return null;
+  const d = await trx
+    .selectFrom('plan_drafts')
+    .select(['id', 'company_id', 'status', 'planning_run_id'])
+    .where('id', '=', ev.aggregate_id)
+    .executeTakeFirst();
+  if (!d || d.status !== 'ready') return null;
+  const a = await trx
+    .selectFrom('plan_review_assignments')
+    .select(['id', 'assignee_id'])
+    .where('draft_id', '=', d.id)
+    .orderBy('revision', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  if (a?.id !== assignmentId) return null;
+  return {
+    kind: 'plan_ready',
+    recordType: 'plan_draft',
+    recordId: d.id,
+    companyId: d.company_id,
+    episode: `${planEpisode(d)}:review:${a.id}`,
+    userIds: [a.assignee_id],
   };
 }
 
@@ -737,6 +774,7 @@ async function candidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> 
   // A handoff changes who answers, not who decides: only the question item (questionCandidate).
   if (ev.event_type === 'CapabilityQuestionAssigned') return null;
   if (ev.event_type === 'PlanDraftReady') return planCandidate(trx, ev);
+  if (ev.event_type === 'PlanReviewHandedOff') return planHandoffCandidate(trx, ev);
   if (ev.event_type === 'PlanDraftFailed') return planFailedCandidate(trx, ev);
   if (DEPLOYMENT_EVENTS.has(ev.event_type)) return verificationCandidate(trx, ev);
   if (ev.event_type === 'TaskTransitioned' || ev.event_type === 'AgentRunFinished') {

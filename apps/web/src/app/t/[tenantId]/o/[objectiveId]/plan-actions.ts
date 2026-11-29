@@ -2,7 +2,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
-import { PlanDraft, PlanDraftLaunchResult } from '@aicos/contracts';
+import { PlanDraft, PlanDraftLaunchResult, PlanReview } from '@aicos/contracts';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
 
@@ -21,6 +21,7 @@ const lines = (s: string) =>
 const STALE =
   'This plan draft changed since you opened it. The page now shows the current version; review it and try again.';
 const page = (tenantId: string, objectiveId: string) => `/t/${tenantId}/o/${objectiveId}`;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function draftPlanAction(
   tenantId: string,
@@ -171,7 +172,7 @@ export async function launchPlanAction(
   tenantId: string,
   objectiveId: string,
   draftId: string,
-  tasks: { id: string; title: string; baselineCheckId?: string }[],
+  tasks: { id: string; title: string }[],
   _p: FormState,
   fd: FormData,
 ): Promise<FormState> {
@@ -192,9 +193,10 @@ export async function launchPlanAction(
         ...(expiresAt ? { expiresAt } : {}),
         // ADR-0128: one repair of a failing final test, now or when the task's dependencies clear.
         ...(text(fd, `testRepair:${t.id}`) === 'true' ? { testRepair: true } : {}),
-        // ADR-0133: start from the tested revision shown for this task (the API re-checks it).
-        ...(t.baselineCheckId && text(fd, `baseline:${t.id}`) === 'true'
-          ? { baselineCheckId: t.baselineCheckId }
+        // ADR-0133, ADR-0139: start from the tested revision previewed for this row's employee
+        // and repository; only the check id is sent and the API resolves and re-checks it.
+        ...(UUID.test(text(fd, `baseline:${t.id}`))
+          ? { baselineCheckId: text(fd, `baseline:${t.id}`) }
           : {}),
       };
     });
@@ -314,5 +316,48 @@ export async function remapToSuccessorAction(
       : fromProblem(r.problem, values(fd));
   return {
     done: `${taskKeys.length === 1 ? 'The task now maps' : `${taskKeys.length} tasks now map`} to ${successorKey}.`,
+  };
+}
+
+/**
+ * ADR-0139: "Hand off plan review": the ready plan's queue item moves to the chosen teammate.
+ * Bound to the draft version and the assignment revision shown; the API rechecks who may hand
+ * it off and whether the teammate may apply plans. Authorship and apply permission are unchanged.
+ */
+export async function handOffPlanReviewAction(
+  tenantId: string,
+  objectiveId: string,
+  draftId: string,
+  version: number,
+  revision: number,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const assigneeId = text(fd, 'assigneeId');
+  if (!UUID.test(assigneeId))
+    return { error: 'Choose a teammate.', fieldErrors: { assigneeId: 'Choose a teammate.' } };
+  const r = await api(
+    PlanReview,
+    `/v1/plan-drafts/${encodeURIComponent(draftId)}/review-handoffs`,
+    {
+      method: 'POST',
+      body: { assigneeId, expectedRevision: revision },
+      tenantId,
+      ifMatch: version,
+      canWriteCookies: true,
+    },
+  );
+  revalidatePath(page(tenantId, objectiveId));
+  revalidatePath(`/t/${tenantId}`);
+  if (!r.ok)
+    return r.status === 412
+      ? {
+          error:
+            'This plan changed or was handed off since you opened it. The page now shows who it waits for; try again.',
+          values: values(fd),
+        }
+      : fromProblem(r.problem, values(fd));
+  return {
+    done: `Handed the review to ${r.data.recipient?.displayName ?? 'your teammate'}. It is in their queue now.`,
   };
 }

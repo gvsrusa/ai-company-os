@@ -106,4 +106,19 @@ describe('runFailureText', () => {
       'Publishing stopped: the pull request for the run branch targets another branch than the destination. Nothing was recorded as published and nothing was overwritten; the branch and pull request found are shown on this page.',
     );
   });
+
+  it('explains a repeated refusal and an oversized private model step (ADR-0137)', () => {
+    expect(
+      runFailureText(
+        'repeated_tool_refusal: the agent repeated the same refused workspace_write call after one correction (path_refused: path .git/x is not allowed); refused at events #12, #20, #28. Nothing was published.',
+      ),
+    ).toMatch(/^The agent kept repeating the same workspace_write call .* Nothing was published\./);
+    expect(
+      runFailureText(
+        'model_job_too_large: the smallest conversation this model step can send (the instructions, the run brief, any repair request and the latest turn) makes the private worker job 1300000 bytes, more than its limit of 1048576 bytes; nothing was sent to the model',
+      ),
+    ).toBe(
+      'The smallest conversation the next model step could send was 1,300,000 bytes as a private worker job, over its limit of 1,048,576 bytes. Nothing was sent to the model and nothing was charged for that step.',
+    );
+  });
 });

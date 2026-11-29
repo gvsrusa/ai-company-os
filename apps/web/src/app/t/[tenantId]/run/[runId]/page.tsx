@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { Fragment } from 'react';
 import { runFailureText } from '@/components/messages';
 import {
   AgentRun,
@@ -182,6 +183,15 @@ function Budget({ name, used, limit }: { name: string; used: number; limit: numb
   );
 }
 
+/** ADR-0137: the refusal codes the platform records for deterministic workspace refusals. */
+const REFUSAL_TEXT: Record<string, string> = {
+  path_refused: 'the path is not allowed',
+  size_limit: 'over a size limit',
+  not_found: 'no such file',
+  stale_cursor: 'a read continuation that no longer applies',
+  invalid_input: 'invalid input',
+};
+
 const ids = (list: string[]) =>
   list.length
     ? list.map((id) => (
@@ -305,6 +315,13 @@ export default async function RunInspector({
   const expected = conflict?.expected as
     { baseSha?: unknown; treeSha?: unknown; baseBranch?: unknown } | undefined;
   const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  // ADR-0137: a run ended for repeating one refused workspace call: which tool, why, and where.
+  const repeated = ev.items.find((e) => e.type === 'RUN_FAILED')?.payload.repeatedRefusal as
+    { tool?: unknown; code?: unknown; seqs?: unknown } | undefined;
+  const refusedRows = (Array.isArray(repeated?.seqs) ? repeated.seqs : [])
+    .filter((x): x is number => typeof x === 'number')
+    .map((seq) => ({ seq, row: ev.items.findIndex((e) => e.seq === seq) + 1 }))
+    .filter((x) => x.row > 0);
   return (
     <>
       <LiveRefresh active={live} />
@@ -524,6 +541,28 @@ export default async function RunInspector({
                     </Link>
                   )}
                 </p>
+                {repeated && (
+                  <dl className="kv m-0">
+                    <dt>Tool</dt>
+                    <dd>
+                      <Mono>{str(repeated.tool)}</Mono>
+                    </dd>
+                    <dt>Refused because</dt>
+                    <dd>{REFUSAL_TEXT[str(repeated.code)] ?? str(repeated.code)}</dd>
+                    <dt>Refused calls</dt>
+                    <dd>
+                      {refusedRows.map((x, i) => (
+                        <Fragment key={x.seq}>
+                          {i > 0 && ', '}
+                          <a href={`#event-${x.seq}`} title={`Event sequence ${x.seq}`}>
+                            event {x.row}
+                          </a>
+                        </Fragment>
+                      ))}{' '}
+                      in What happened
+                    </dd>
+                  </dl>
+                )}
                 <p className="m-0">
                   <Link href={`/t/${tenantId}/task/${run.taskId}`}>Back to the task</Link> to retry
                   it.
@@ -717,7 +756,7 @@ export default async function RunInspector({
                   e.type.endsWith('FAILED') ||
                   e.type === 'BUDGET_EXHAUSTED';
                 return (
-                  <TableRow key={e.seq}>
+                  <TableRow key={e.seq} id={`event-${e.seq}`}>
                     <TableCell className="pl-4 max-sm:hidden" title={`Event sequence ${e.seq}`}>
                       <Mono>{i + 1}</Mono>
                     </TableCell>

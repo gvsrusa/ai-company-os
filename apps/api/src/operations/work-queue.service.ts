@@ -9,7 +9,7 @@ import type {
   WorkQueueQuery,
 } from '@aicos/contracts';
 import { can } from '@aicos/authz';
-import { isRole, type Role } from '@aicos/domain';
+import { DomainError, isRole, type Role } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB } from '../tokens.js';
 import type { CursorCodec } from '../common/cursor.js';
@@ -36,7 +36,48 @@ type Item = z.infer<typeof WorkQueueItem>;
 type Actor = z.infer<typeof WorkQueueActor>;
 type Approval = z.infer<typeof ApprovalItem>;
 type Query = z.infer<typeof WorkQueueQuery>;
+type Kind = NonNullable<Query['kind']>;
 const iso = (d: Date) => d.toISOString();
+
+/**
+ * ADR-0138: kinds that compete for one slot of the same record, in the order `collect` adds them
+ * (the first wins). Reading one kind reads the kinds before it in its slot, so a filtered list and
+ * the one-record lookup show the item the unfiltered list shows, never one it replaced. Every
+ * other kind has a slot of its own.
+ */
+const SLOTS: readonly (readonly Kind[])[] = [
+  ['task_review', 'failed_run', 'blocked_task', 'failed_handoff', 'rework_requested'],
+  ['plan_ready', 'plan_failed'],
+];
+const slotKinds = (kind: Kind | undefined): ReadonlySet<Kind> | null => {
+  if (!kind) return null;
+  const slot = SLOTS.find((s) => s.includes(kind));
+  return new Set(slot ? slot.slice(0, slot.indexOf(kind) + 1) : [kind]);
+};
+
+/** The queue's total order: oldest waiting first, then record id, then kind (ADR-0138). */
+interface Position {
+  ts: string;
+  id: string;
+  k: string;
+}
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const byQueueOrder = (a: Item, b: Item | Position) =>
+  cmp(a.waitingSince, 'ts' in b ? b.ts : b.waitingSince) ||
+  cmp(a.record.id, 'ts' in b ? b.id : b.record.id) ||
+  cmp(a.kind, 'ts' in b ? b.k : b.kind);
+const position = (v: unknown): Position => {
+  const p = v as Partial<Position> | null;
+  if (
+    typeof p !== 'object' ||
+    p === null ||
+    typeof p.ts !== 'string' ||
+    typeof p.id !== 'string' ||
+    typeof p.k !== 'string'
+  )
+    throw new DomainError('invalid_cursor', 'The pagination cursor is invalid.');
+  return { ts: p.ts, id: p.id, k: p.k };
+};
 const you: Actor = { type: 'you' };
 const role = (r: 'owner' | 'admin' | 'member'): Actor => ({ type: 'role', role: r });
 /** ADR-0130: why a provider question's holder cannot answer it, in the item's words. */
@@ -119,32 +160,31 @@ export class WorkQueueService {
     cursors: CursorCodec,
     q: Query,
   ): Promise<z.infer<typeof WorkQueuePage>> {
-    const listScope = `work-queue:${scope.tenantId}:${scope.userId}:${q.company ?? ''}:${q.project ?? ''}:${q.kind ?? ''}`;
-    const after = q.cursor ? cursors.decode(listScope, q.cursor) : undefined;
-    const items = await this.collect(scope, callerRole, q.kind);
+    // ADR-0138: the cursor is bound to the reader and every filter, and carries the full sort key.
+    const listScope = `work-queue.v2:${scope.tenantId}:${scope.userId}:${q.company ?? ''}:${q.project ?? ''}:${q.kind ?? ''}`;
+    const after = q.cursor ? position(cursors.open(listScope, q.cursor)) : undefined;
+    const items = await this.collect(scope, callerRole, slotKinds(q.kind), {
+      company: q.company,
+      project: q.project,
+    });
 
-    // Oldest waiting first; keyset on (waitingSince, record id).
-    const filtered = items
-      .filter((i) => !q.company || i.company.id === q.company)
-      .filter((i) => !q.project || i.project?.id === q.project)
-      .filter((i) => !q.kind || i.kind === q.kind)
-      .sort(
-        (a, b) =>
-          a.waitingSince.localeCompare(b.waitingSince) || a.record.id.localeCompare(b.record.id),
-      );
-    const rest = after
-      ? filtered.filter(
-          (i) =>
-            i.waitingSince > after.ts || (i.waitingSince === after.ts && i.record.id > after.id),
-        )
-      : filtered;
+    // Oldest waiting first; keyset on the total order (waitingSince, record id, kind). Two items
+    // may share a record (ADR-0089, ADR-0094, ADR-0117, ADR-0130) and then a timestamp, so the
+    // kind breaks the tie. The continuation and the page limit apply after eligibility and
+    // de-duplication: a source query cannot drop the item that wins a shared slot.
+    const filtered = items.filter((i) => !q.kind || i.kind === q.kind).sort(byQueueOrder);
+    const rest = after ? filtered.filter((i) => byQueueOrder(i, after) > 0) : filtered;
     const page = rest.slice(0, q.limit);
     const last = page.at(-1);
     return {
       items: page,
       nextCursor:
         rest.length > q.limit && last
-          ? cursors.encode(listScope, { ts: last.waitingSince, id: last.record.id })
+          ? cursors.seal(listScope, {
+              ts: last.waitingSince,
+              id: last.record.id,
+              k: last.kind,
+            } satisfies Position)
           : null,
     };
   }
@@ -153,26 +193,35 @@ export class WorkQueueService {
    * ADR-0112: the caller's own queue item of `kind` for one record, or null when it is not theirs
    * to act on now. The same predicates and routing as `list` (one code path, `collect`), read for
    * that record only, so its answer never depends on how many other items the caller has.
+   * ADR-0138: the kinds that share the record's slot are read too, so an item the list shows
+   * another kind for (the same record) is not offered here either.
    */
   async item(
     scope: TenantScope,
     callerRole: Role,
-    kind: NonNullable<Query['kind']>,
+    kind: Kind,
     recordId: string,
   ): Promise<Item | null> {
-    const items = await this.collect(scope, callerRole, kind, recordId);
+    const items = await this.collect(scope, callerRole, slotKinds(kind), { rid: recordId });
     return items.find((i) => i.kind === kind && i.record.id === recordId) ?? null;
   }
 
-  /** Every item of the caller (of `kind` when given), or only those about record `rid`. */
+  /**
+   * Every item of the caller (of the `kinds` given, all when null), or only those about record
+   * `rid`, in `company` and `project` when given (ADR-0138: those predicates are pushed into the
+   * source queries where the source takes them, and every item is checked against them before it
+   * takes its slot; one record has one company and project, so they never change which kind wins).
+   */
   private async collect(
     scope: TenantScope,
     callerRole: Role,
-    kind: Query['kind'],
-    rid?: string,
+    kinds: ReadonlySet<Kind> | null,
+    f: { rid?: string; company?: string | undefined; project?: string | undefined },
   ): Promise<Item[]> {
-    const q = { kind };
-    const wantApprovals = !q.kind || q.kind === 'approval';
+    const { rid } = f;
+    const want = (k: Kind) => !kinds || kinds.has(k);
+    const where = { companyId: f.company, projectId: f.project };
+    const wantApprovals = want('approval');
     // ADR-0117: for one record, the approval center reads that record only (the id is a
     // predicate of each source query); the decision logic is the list's own.
     const approvals = wantApprovals
@@ -183,16 +232,23 @@ export class WorkQueueService {
     return withTenantTx(this.db, scope, async (trx) => {
       const out = new Map<string, Item>();
       const companies = new Map(
-        (await trx.selectFrom('companies').select(['id', 'name']).execute()).map((c) => [
-          c.id,
-          c.name,
-        ]),
+        (
+          await trx
+            .selectFrom('companies')
+            .select(['id', 'name'])
+            .$if(!!f.company, (x) => x.where('id', '=', f.company ?? ''))
+            .execute()
+        ).map((c) => [c.id, c.name]),
       );
       const projects = new Map(
-        (await trx.selectFrom('projects').select(['id', 'name']).execute()).map((p) => [
-          p.id,
-          p.name,
-        ]),
+        (
+          await trx
+            .selectFrom('projects')
+            .select(['id', 'name'])
+            .$if(!!f.company, (x) => x.where('company_id', '=', f.company ?? ''))
+            .$if(!!f.project, (x) => x.where('id', '=', f.project ?? ''))
+            .execute()
+        ).map((p) => [p.id, p.name]),
       );
       const project = (id: string | null) => {
         const name = id ? projects.get(id) : undefined;
@@ -205,6 +261,7 @@ export class WorkQueueService {
       ) => {
         const name = companies.get(companyId);
         if (name === undefined) return;
+        if (f.project && projectId !== f.project) return;
         // A staging invalidation (ADR-0089) is its own item beside the deployment's check item.
         // So is an unavailable reviewer (ADR-0094) beside the same task's other items.
         const prefix =
@@ -267,11 +324,11 @@ export class WorkQueueService {
       // Portfolio), read once for the items below that concern it.
       const wantLive =
         can(callerRole, 'signal.write') &&
-        (!q.kind || q.kind === 'verification_due' || q.kind === 'staging_invalidated');
-      const live = wantLive ? await liveProduction(trx, rid) : [];
+        (want('verification_due') || want('staging_invalidated'));
+      const live = wantLive ? await liveProduction(trx, rid, f.company) : [];
 
       // ---- production deployments whose post-release check is due (ADR-0072)
-      if ((!q.kind || q.kind === 'verification_due') && can(callerRole, 'signal.write')) {
+      if (want('verification_due') && can(callerRole, 'signal.write')) {
         const due = await this.verification.followUps(trx, live);
         const apps = await responders(
           trx,
@@ -316,7 +373,7 @@ export class WorkQueueService {
       }
 
       // ---- the live release's staging evidence stopped holding after promotion (ADR-0089)
-      if ((!q.kind || q.kind === 'staging_invalidated') && can(callerRole, 'signal.write')) {
+      if (want('staging_invalidated') && can(callerRole, 'signal.write')) {
         const found: { d: (typeof live)[number]; inv: StagingInvalidation }[] = [];
         for (const d of live) {
           const inv = await stagingInvalidation(trx, d);
@@ -378,8 +435,8 @@ export class WorkQueueService {
       }
 
       // ---- consumer migrations whose task closed but which are still open (ADR-0086)
-      if ((!q.kind || q.kind === 'migration_ready') && can(callerRole, 'catalog.write'))
-        for (const m of await migrationsReady(trx, rid))
+      if (want('migration_ready') && can(callerRole, 'catalog.write'))
+        for (const m of await migrationsReady(trx, rid, where))
           add(
             {
               kind: 'migration_ready',
@@ -401,7 +458,7 @@ export class WorkQueueService {
           );
 
       // ---- generated plans waiting for a decision (ADR-0095)
-      if (!q.kind || q.kind === 'plan_ready')
+      if (want('plan_ready'))
         for (const p of await plansReady(trx, scope.userId, callerRole, { draftId: rid }))
           add(
             {
@@ -426,7 +483,7 @@ export class WorkQueueService {
           );
 
       // ---- plans whose generation failed, to generate again or dismiss (ADR-0103)
-      if (!q.kind || q.kind === 'plan_failed')
+      if (want('plan_failed'))
         for (const p of await plansFailed(trx, scope.userId, callerRole, { draftId: rid }))
           add(
             {
@@ -451,7 +508,7 @@ export class WorkQueueService {
           );
 
       // ---- live runs whose outcome is unknown: owners decide whether to close them (ADR-0104)
-      if (callerRole === 'owner' && (!q.kind || q.kind === 'run_outcome_unknown'))
+      if (callerRole === 'owner' && want('run_outcome_unknown'))
         for (const r of (await unknownOutcomes(trx)).filter((x) => !rid || x.id === rid)) {
           const why =
             r.workflow_status === 'NOT_FOUND'
@@ -487,7 +544,7 @@ export class WorkQueueService {
       // ---- provider questions, to the one person who holds them (ADR-0117, ADR-0125): the
       // requester, or the teammate it was handed to. Never routed onward: a stranded holder's
       // question waits for an owner's recovery.
-      if ((!q.kind || q.kind === 'capability_question') && can(callerRole, 'catalog.write'))
+      if (want('capability_question') && can(callerRole, 'catalog.write'))
         for (const c of await capabilityQuestions(trx, scope.userId, rid))
           add(
             {
@@ -532,7 +589,7 @@ export class WorkQueueService {
 
       // ---- provider questions nobody can answer now, to owners for recovery (ADR-0130): the
       // holder fails the one responsibility check. Recovering grants no authority to answer.
-      if (callerRole === 'owner' && (!q.kind || q.kind === 'capability_question_stranded'))
+      if (callerRole === 'owner' && want('capability_question_stranded'))
         for (const { q: c, cause, holderName, recipients } of await strandedQuestions(trx, rid)) {
           if (c.assigneeId === scope.userId) continue;
           const who = holderName ?? 'A former member';
@@ -595,7 +652,7 @@ export class WorkQueueService {
       if (!can(callerRole, 'task.review')) return [...out.values()];
 
       // ---- task reviews: whoever the one review rule lets accept them (ADR-0061)
-      if (!q.kind || q.kind === 'task_review') {
+      if (want('task_review')) {
         let reviewQuery = trx
           .selectFrom('tasks as t')
           .select([
@@ -609,6 +666,8 @@ export class WorkQueueService {
           .where('t.state', '=', 'in_review')
           .where(sql<boolean>`${reviewBasis('t', scope.userId)} IS NOT NULL`);
         if (rid) reviewQuery = reviewQuery.where('t.id', '=', rid);
+        if (f.company) reviewQuery = reviewQuery.where('t.company_id', '=', f.company);
+        if (f.project) reviewQuery = reviewQuery.where('t.project_id', '=', f.project);
         const reviews = await reviewQuery.execute();
         for (const t of reviews)
           add(
@@ -634,8 +693,8 @@ export class WorkQueueService {
 
       // ---- failed tasks: the latest run's initiator (or, without a run, the creator) while
       // they may act, otherwise owners and admins (ADR-0098)
-      if (!q.kind || q.kind === 'failed_run') {
-        for (const f of await failedTasks(trx, rid ? { taskId: rid } : {})) {
+      if (want('failed_run')) {
+        for (const f of await failedTasks(trx, { taskId: rid, ...where })) {
           if (!receivesFollowUp(f.followUp, scope.userId, callerRole)) continue;
           const stranded = f.followUp.stranded;
           const reason = f.failure_reason?.replace(/\.$/, '');
@@ -666,8 +725,8 @@ export class WorkQueueService {
 
       // ---- blocked tasks: whoever blocked it (or, when an agent or the system did, its
       // creator) while they may act, otherwise owners and admins (ADR-0098)
-      if (!q.kind || q.kind === 'blocked_task') {
-        for (const b of await blockedTasks(trx, rid ? { taskId: rid } : {})) {
+      if (want('blocked_task')) {
+        for (const b of await blockedTasks(trx, { taskId: rid, ...where })) {
           if (!receivesFollowUp(b.followUp, scope.userId, callerRole)) continue;
           const stranded = b.followUp.stranded;
           const who =
@@ -698,7 +757,7 @@ export class WorkQueueService {
       }
 
       // ---- failed handoffs: the latest run intent of an open task failed and nothing replaced it
-      if ((!q.kind || q.kind === 'failed_handoff') && can(callerRole, 'run.start')) {
+      if (want('failed_handoff') && can(callerRole, 'run.start')) {
         const handoffs = await failedHandoffs(trx, rid ? { taskId: rid } : {});
         for (const f of handoffs) {
           const authorMay =
@@ -725,11 +784,8 @@ export class WorkQueueService {
       }
 
       // ---- open tasks whose named reviewer can no longer decide the review (ADR-0094)
-      if (
-        (callerRole === 'owner' || callerRole === 'admin') &&
-        (!q.kind || q.kind === 'reviewer_unavailable')
-      ) {
-        for (const r of await unavailableReviewers(trx, rid ? { taskId: rid } : {}))
+      if ((callerRole === 'owner' || callerRole === 'admin') && want('reviewer_unavailable')) {
+        for (const r of await unavailableReviewers(trx, { taskId: rid, ...where }))
           add(
             {
               kind: 'reviewer_unavailable',
@@ -750,7 +806,7 @@ export class WorkQueueService {
       }
 
       // ---- requested rework whose replacement run has not started (ADR-0112)
-      if ((!q.kind || q.kind === 'rework_requested') && can(callerRole, 'run.start'))
+      if (want('rework_requested') && can(callerRole, 'run.start'))
         for (const r of await reworkRequests(trx, rid ? { taskId: rid } : {})) {
           if (!receivesRework(r, scope.userId, callerRole)) continue;
           const refused = r.dispatchRefused
@@ -810,12 +866,13 @@ export class WorkQueueService {
  * exception closes the migration, which drops it from the next read.
  */
 /** The live production deployment of each application: its latest succeeded one. */
-function liveProduction(trx: Transaction<Schema>, deploymentId?: string) {
+function liveProduction(trx: Transaction<Schema>, deploymentId?: string, companyId?: string) {
   let q = trx
     .selectFrom('deployments')
     .selectAll()
     .where('environment', '=', 'production')
     .where('status', '=', 'succeeded');
+  if (companyId) q = q.where('company_id', '=', companyId);
   // One deployment's application only (ADR-0112): whether that deployment is still its live one.
   if (deploymentId)
     q = q.where(
@@ -882,7 +939,11 @@ const routingNote = (a: { on_call_user_id: string | null }, onCall: boolean) =>
       ? ' Its on-call person can no longer record checks, so it falls to admins and owners.'
       : ' No on-call person is set for this application, so it falls to admins and owners.';
 
-async function migrationsReady(trx: Transaction<Schema>, migrationId?: string) {
+async function migrationsReady(
+  trx: Transaction<Schema>,
+  migrationId: string | undefined,
+  where: { companyId?: string | undefined; projectId?: string | undefined },
+) {
   let openQuery = trx
     .selectFrom('consumer_migrations as m')
     .innerJoin('tasks as t', 't.id', 'm.migration_task_id')
@@ -908,6 +969,8 @@ async function migrationsReady(trx: Transaction<Schema>, migrationId?: string) {
     .where('v.lifecycle', '=', 'deprecated')
     .where('t.state', 'in', ['accepted', 'cancelled']);
   if (migrationId) openQuery = openQuery.where('m.id', '=', migrationId);
+  if (where.companyId) openQuery = openQuery.where('m.company_id', '=', where.companyId);
+  if (where.projectId) openQuery = openQuery.where('a.owning_project_id', '=', where.projectId);
   const open = await openQuery.execute();
   if (!open.length) return [];
   // Live, declared or verified pins of these consumers on these interfaces, in any environment.

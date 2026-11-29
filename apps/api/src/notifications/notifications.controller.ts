@@ -6,12 +6,13 @@ import {
   HttpCode,
   Inject,
   Param,
+  Patch,
   Post,
   Req,
   Res,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import { PushSubscriptionCreate } from '@aicos/contracts';
+import { PushSubscriptionCreate, PushSubscriptionUpdate } from '@aicos/contracts';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
@@ -49,6 +50,18 @@ export class NotificationsController {
     return r.subscription;
   }
 
+  /** ADR-0141: rename one of the caller's own browsers ("My notification devices"). */
+  @Patch(':subscriptionId')
+  @RequireAction('tenant.read')
+  relabel(@Req() req: AppRequest, @Param('subscriptionId') id: string, @Body() body: unknown) {
+    return this.svc.relabel(
+      scope(req),
+      uuidParam('subscriptionId', id),
+      parse(PushSubscriptionUpdate, body),
+    );
+  }
+
+  /** Revokes any one of the caller's own browsers in this tenant (ADR-0141). */
   @Delete(':subscriptionId')
   @RequireAction('tenant.read')
   @HttpCode(204)

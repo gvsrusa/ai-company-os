@@ -98,6 +98,18 @@ export function runFailureText(reason: string): string {
     /^(?:PublicationConflict: )?publication_conflict: (.+?); nothing was recorded/.exec(r)?.[1];
   if (conflict)
     return `Publishing stopped: ${conflict}. Nothing was recorded as published and nothing was overwritten; the branch and pull request found are shown on this page.`;
+  // ADR-0137: a refused workspace call repeated after one correction ended the run.
+  const repeated =
+    /^repeated_tool_refusal: the agent repeated the same refused (\S+) call after one correction/.exec(
+      r,
+    );
+  if (repeated)
+    return `The agent kept repeating the same ${repeated[1]} call that the platform refused, even after being told once that it could not succeed, so the run was stopped. Nothing was published. The refused calls are listed below; change the task or the instructions, then retry.`;
+  // ADR-0137: the smallest conversation of a private model step could not fit one job.
+  const tooLarge =
+    /^model_job_too_large: .*?job (\d+) bytes, more than its limit of (\d+) bytes/.exec(r);
+  if (tooLarge)
+    return `The smallest conversation the next model step could send was ${Number(tooLarge[1]).toLocaleString('en')} bytes as a private worker job, over its limit of ${Number(tooLarge[2]).toLocaleString('en')} bytes. Nothing was sent to the model and nothing was charged for that step.`;
   if (/^(?:InstructionsChanged: )?instructions_changed: /.test(r))
     return 'The AI employee was edited after this run was queued, and the run kept no copy of the instructions it was authorized with. Nothing was sent to a model. Start a new run to use the current instructions.';
   return r ? r.charAt(0).toUpperCase() + r.slice(1) : reason;

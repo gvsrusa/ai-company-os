@@ -22,6 +22,12 @@ export const ChangesQuery = z
   .object({
     /** Lower bound (exclusive). The upper bound is fixed by the first page (see `window`). */
     since: Timestamp,
+    /**
+     * ADR-0140: upper bound (inclusive) of an earlier period, for reading back past the latest
+     * window; not in the future, after `since`, and at most CHANGES_MAX_WINDOW_DAYS from it.
+     * Without it the first page ends now. Bound to the cursor and the review token.
+     */
+    until: Timestamp.optional(),
     /** Only changes in these projects of the company (one id, or the parameter repeated). */
     project: z.union([Uuid, z.array(Uuid).min(1).max(CHANGES_MAX_PROJECTS)]).optional(),
     /** From `nextCursor`; it carries the upper bound and is bound to `since` and `project`. */
@@ -303,6 +309,8 @@ export const ChangeReviewCreate = z
     token: z.string().min(1).max(16_384),
     /** The page's `since`, as it was requested. */
     since: Timestamp,
+    /** ADR-0140: the page's `until`, as it was requested (omit when the page had none). */
+    until: Timestamp.optional(),
     /** The page's project filter, as it was requested (omit for every project). */
     project: z.array(Uuid).min(1).max(CHANGES_MAX_PROJECTS).optional(),
   })

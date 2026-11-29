@@ -1,0 +1,137 @@
+import Link from 'next/link';
+import type { z } from 'zod';
+import type { FirstDeliverableResume } from '@aicos/contracts';
+import { ago, when } from '@/components/chrome';
+import { Section } from '@/components/bits';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { personLabel, type People } from '@/components/person';
+
+type Resume = z.infer<typeof FirstDeliverableResume>;
+const where = (x: { company: { name: string }; project: { name: string } }) =>
+  `${x.company.name} › ${x.project.name}`;
+
+/**
+ * ADR-0138: "Continue first deliverable" on organization Home. Names the actual project and the
+ * next step its checklist shows (recomputed on every visit, so a teammate's acceptance, a
+ * cancelled attempt or a replacement run changes it), and lets the founder choose between several
+ * projects in setup by company and project name. Opening it starts nothing.
+ */
+export function FirstDeliverableSection({
+  tenantId,
+  resume,
+  people,
+  keep,
+}: {
+  tenantId: string;
+  resume: Resume;
+  people: People;
+  /** The page's other query parameters, kept when another project is chosen. */
+  keep: Record<string, string>;
+}) {
+  const { selected, accepted, candidates } = resume;
+  if (!selected && !accepted) return null;
+  const base = `/t/${tenantId}`;
+  const options = [...candidates];
+  if (selected && !options.some((c) => c.project.id === selected.project.id))
+    options.push({ ...selected, lastActivityAt: resume.generatedAt });
+  options.sort(
+    (a, b) =>
+      a.company.name.localeCompare(b.company.name) ||
+      a.project.name.localeCompare(b.project.name) ||
+      a.project.id.localeCompare(b.project.id),
+  );
+  const next = selected?.next;
+  const action = next?.nextAction;
+  return (
+    <Section
+      id="first-deliverable-h"
+      title="First deliverable"
+      className="mb-5"
+      {...(options.length > 1 ? { count: options.length } : {})}
+    >
+      {accepted && (
+        <p className="m-0 border-b px-4 py-2 break-words" role="status">
+          “{accepted.taskTitle}” in {where(accepted)} was accepted by{' '}
+          {personLabel(accepted.acceptedBy, people)}{' '}
+          <time dateTime={accepted.acceptedAt} title={when(accepted.acceptedAt)}>
+            {ago(accepted.acceptedAt)}
+          </time>
+          .{' '}
+          <Link href={`${base}/task/${accepted.taskId}`}>
+            Open the accepted task<span className="sr-only"> “{accepted.taskTitle}”</span>
+          </Link>
+        </p>
+      )}
+      {selected && (
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-2 px-4 py-3">
+          <div className="min-w-0 flex-1 basis-72">
+            <p className="m-0 font-semibold break-words">{where(selected)}</p>
+            <p className="m-0 text-[13px] text-muted-foreground tabular-nums">
+              {selected.delivering ? 'Delivering the first result' : 'Setting up coding'} ·{' '}
+              {selected.done} of {selected.total} steps done
+            </p>
+            {next && (
+              <>
+                <p className="m-0 mt-1.5">
+                  <span className="text-muted-foreground">Next: </span>
+                  {next.title}
+                  {next.state === 'waiting' && (
+                    <span className="text-muted-foreground"> (waiting)</span>
+                  )}
+                </p>
+                <p className="m-0 text-[13px] break-words text-muted-foreground line-clamp-3">
+                  {next.evidence}
+                </p>
+                {action && !action.permitted && (
+                  <p className="m-0 text-[13px] text-muted-foreground">{action.label}</p>
+                )}
+              </>
+            )}
+          </div>
+          <Link
+            href={`${base}/p/${selected.project.id}?tab=tasks#setup-h`}
+            className={buttonVariants({ variant: 'default', size: 'sm' })}
+          >
+            Continue first deliverable
+            <span className="sr-only"> in {where(selected)}</span>
+          </Link>
+        </div>
+      )}
+      {options.length > 1 && (
+        <form
+          method="get"
+          action={`${base}#first-deliverable-h`}
+          aria-label="Choose a project in setup"
+          className="flex flex-wrap items-end gap-3 border-t px-4 py-3"
+        >
+          {Object.entries(keep).map(([k, v]) => (
+            <input key={k} type="hidden" name={k} value={v} />
+          ))}
+          <div className="field min-w-44 flex-1 sm:max-w-96">
+            <label htmlFor="first-deliverable-project">Project in setup</label>
+            <select
+              id="first-deliverable-project"
+              name="setup"
+              defaultValue={selected?.project.id ?? ''}
+            >
+              {options.map((c) => (
+                <option key={c.project.id} value={c.project.id}>
+                  {where(c)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <Button type="submit" variant="outline" size="lg">
+            Show project
+          </Button>
+          {resume.more && (
+            <p className="m-0 basis-full text-[13px] text-muted-foreground">
+              Showing the {candidates.length} projects changed most recently; open a company to find
+              the others.
+            </p>
+          )}
+        </form>
+      )}
+    </Section>
+  );
+}

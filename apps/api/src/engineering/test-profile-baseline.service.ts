@@ -111,8 +111,12 @@ export class BaselineCheckService {
     @Inject(EngineeringService) private readonly engineering: EngineeringService,
   ) {}
 
-  /** The task, its repository and connection, and the employee's execution environment. */
-  private async selection(trx: Trx, taskId: string, agentId: string) {
+  /**
+   * The task, its repository and connection, and the employee's execution environment.
+   * `repositoryId` (ADR-0139): a repository proposed for the task but not attached yet (the
+   * plan launch preview); the caller checks that it may be attached.
+   */
+  private async selection(trx: Trx, taskId: string, agentId: string, repositoryId?: string) {
     const task = await trx
       .selectFrom('tasks')
       .select(['id', 'company_id', 'project_id', 'repository_id', 'state', 'title'])
@@ -129,11 +133,13 @@ export class BaselineCheckService {
       throw new DomainError('not_found', 'The AI employee was not found in this company.', {
         errors: [{ path: 'agentId', message: 'not an AI employee of the task’s company' }],
       });
-    const repo = task.repository_id
+    const repositoryOf = repositoryId ?? task.repository_id;
+    const repo = repositoryOf
       ? await trx
           .selectFrom('repositories')
           .selectAll()
-          .where('id', '=', task.repository_id)
+          .where('id', '=', repositoryOf)
+          .where('company_id', '=', task.company_id)
           .executeTakeFirst()
       : undefined;
     if (!repo) throw unavailable('The task names no repository, so there is nothing to test.');
@@ -224,9 +230,11 @@ export class BaselineCheckService {
     role: Role,
     taskId: string,
     agentId: string,
+    /** ADR-0139: preview a repository proposed for the task instead of the attached one. */
+    repositoryId?: string,
   ): Promise<Selection> {
     const s = await withTenantTx(this.db, scope, async (trx) => {
-      const sel = await this.selection(trx, taskId, agentId);
+      const sel = await this.selection(trx, taskId, agentId, repositoryId);
       const latest = await this.latest(trx, sel.repo.id, sel.agent.worker_pool_id);
       return { ...sel, latest };
     });

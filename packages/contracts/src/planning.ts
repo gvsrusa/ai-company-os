@@ -241,7 +241,17 @@ export const PlanDraftCancel = z.object({}).strict().meta({ id: 'PlanDraftCancel
  * ADR-0095: the caller removes a ready plan from their own work queue for the version in If-Match.
  * Nothing else changes: the draft stays ready and other recipients still see it.
  */
-export const PlanDraftQueueDismiss = z.object({}).strict().meta({ id: 'PlanDraftQueueDismiss' });
+export const PlanDraftQueueDismiss = z
+  .object({
+    /**
+     * ADR-0139: the review assignment revision the caller saw (0: never handed off). When given,
+     * a dismissal made after the plan was handed off again is refused (412), so it cannot hide
+     * an item that came back to the caller. Omitted: the current revision.
+     */
+    assignmentRevision: z.number().int().min(0).optional(),
+  })
+  .strict()
+  .meta({ id: 'PlanDraftQueueDismiss' });
 
 /**
  * ADR-0103: "Generate again" for a failed draft (If-Match): a new draft and planning run for the
@@ -254,6 +264,8 @@ export const PlanDraftQueueDismissal = z
   .object({
     draftId: Uuid,
     draftVersion: z.number().int().positive(),
+    /** ADR-0139: the review assignment revision the dismissal belongs to (0: before any handoff). */
+    assignmentRevision: z.number().int().min(0),
     dismissedAt: Timestamp,
   })
   .strict()
@@ -381,6 +393,104 @@ export const PlanDraftLaunchView = z
   .object({ draftId: Uuid, tasks: z.array(PlanLaunchTask) })
   .strict()
   .meta({ id: 'PlanDraftLaunchView' });
+
+/**
+ * ADR-0139: preview one launch row for the employee and repository actually selected, without
+ * attaching the repository. Every response names the task version, employee and repository it
+ * describes, so a client can drop a response that no longer matches the row.
+ */
+export const PlanLaunchPreviewQuery = z
+  .object({
+    taskId: Uuid,
+    agentId: Uuid,
+    /** The repository the row would attach; omitted: the one attached now (or none). */
+    repositoryId: Uuid.optional(),
+  })
+  .strict()
+  .meta({ id: 'PlanLaunchPreviewQuery' });
+export const PlanLaunchPreview = z
+  .object({
+    draftId: Uuid,
+    taskId: Uuid,
+    taskVersion: Version,
+    agentId: Uuid,
+    /** The repository the preview describes: the proposed one, else the attached one. */
+    repositoryId: Uuid.nullable(),
+    repositoryName: z.string().nullable(),
+    /** Where a run of this employee executes. */
+    execution: z.enum(['platform', 'pool']),
+    workerPoolId: Uuid.nullable(),
+    workerPoolName: z.string().nullable(),
+    /** Whether the task waits for other work (its start would be deferred). */
+    waits: z.boolean(),
+    /** The first reason a launch of this row would be refused, or null. */
+    blocking: z.object({ code: z.string(), message: z.string() }).strict().nullable(),
+    /**
+     * A current passing baseline check this row may start from now (ADR-0133): of this
+     * repository, on this employee's execution environment, at the provider head. Null for a
+     * row that would wait, has no repository, or has no such check; `testedNote` says why.
+     */
+    tested: z
+      .object({
+        checkId: Uuid,
+        repositoryName: z.string(),
+        defaultBranch: z.string(),
+        commitSha: z.string(),
+        runner: z.string(),
+        profileVersion: z.number().int().min(0),
+      })
+      .strict()
+      .nullable(),
+    testedNote: z.string().nullable(),
+  })
+  .strict()
+  .meta({ id: 'PlanLaunchPreview' });
+
+// ------------------------------------------------------------------ plan review handoff (ADR-0139)
+/**
+ * Hand a ready plan's review to a teammate (If-Match: the draft version). `expectedRevision` is
+ * the assignment revision the caller saw (0: never handed off); a later handoff is 412.
+ */
+export const PlanReviewHandoff = z
+  .object({ assigneeId: Uuid, expectedRevision: z.number().int().min(0) })
+  .strict()
+  .meta({ id: 'PlanReviewHandoff' });
+const PlanReviewPerson = z.object({ userId: Uuid, displayName: z.string() }).strict();
+/**
+ * Who a ready plan's queue item waits for now, and how it got there. `recipient` null: it is
+ * with owners and admins (`fallback` says why). Authorship and apply permission are unchanged by
+ * a handoff: anyone who may apply plans still may.
+ */
+export const PlanReview = z
+  .object({
+    draftId: Uuid,
+    draftVersion: Version,
+    status: z.string(),
+    /** The current assignment revision (0: never handed off). */
+    revision: z.number().int().min(0),
+    recipient: PlanReviewPerson.nullable(),
+    /** creator: its creator; assignee: a teammate it was handed to; fallback: owners and admins. */
+    routing: z.enum(['creator', 'assignee', 'fallback']),
+    fallback: z.enum(['creator_ineligible', 'assignee_ineligible']).nullable(),
+    assignment: z
+      .object({
+        id: Uuid,
+        revision: z.number().int().positive(),
+        draftVersion: Version,
+        assignee: PlanReviewPerson,
+        previous: PlanReviewPerson.nullable(),
+        assignedBy: PlanReviewPerson,
+        createdAt: Timestamp,
+      })
+      .strict()
+      .nullable(),
+    /** Whether the caller may hand it off now (its current recipient, or an owner/admin). */
+    mayHandOff: z.boolean(),
+    /** Who it may be handed to: active members who may apply plans, the recipient excluded. */
+    candidates: z.array(PlanReviewPerson),
+  })
+  .strict()
+  .meta({ id: 'PlanReview' });
 
 // ------------------------------------------------------------------ model output
 /** What the planner must answer: JSON only, validated strictly (unknown fields are refused). */

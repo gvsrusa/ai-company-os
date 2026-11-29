@@ -38,6 +38,7 @@ import { DB, ENV, LOGGER } from '../tokens.js';
 import type { Env } from '../config/env.js';
 import { WorkQueueService } from '../operations/work-queue.service.js';
 import { taskStateEpisode } from '../operations/stranded-work.js';
+import { planReadyEpisodeCurrent } from '../operations/plan-ready.js';
 import { DeploymentVerificationService } from '../releases/verification.service.js';
 import { pushRequest } from './web-push.js';
 
@@ -335,16 +336,12 @@ export class PushSender {
         scope,
         async (trx) => (await migrationReadiness(trx, d.record_id))?.episode === d.episode,
       );
-    // ADR-0101: one generation per draft (`plan:<draft>:<planning run>`, apps/worker push-plan).
+    // ADR-0101: one generation per draft (`plan:<draft>:<planning run>`, apps/worker push-plan);
+    // ADR-0139: until it is handed off, then only the latest handoff (`…:review:<assignment>`).
     if (d.kind === 'plan_ready')
-      return withTenantTx(this.db, scope, async (trx) => {
-        const p = await trx
-          .selectFrom('plan_drafts')
-          .select(['id', 'status', 'planning_run_id'])
-          .where('id', '=', d.record_id)
-          .executeTakeFirst();
-        return p?.status === 'ready' && `plan:${p.id}:${p.planning_run_id}` === d.episode;
-      });
+      return withTenantTx(this.db, scope, (trx) =>
+        planReadyEpisodeCurrent(trx, d.record_id, d.episode),
+      );
     // ADR-0103: one failed generation per draft (`plan_failed:<draft>:<planning run>`).
     if (d.kind === 'plan_failed')
       return withTenantTx(this.db, scope, async (trx) => {
@@ -459,6 +456,21 @@ export class PushSender {
     return prior ? 'already alerted for this review' : null;
   }
 
+  /**
+   * ADR-0141: the subscription's kinds as they are now, or null once it was revoked: re-read
+   * right before the request, on every attempt (a backoff retry included).
+   */
+  private async liveKinds(tenantId: string, subscriptionId: string): Promise<PushKind[] | null> {
+    const r = await withServiceTx(this.db, tenantId, (trx) =>
+      trx
+        .selectFrom('push_subscriptions')
+        .select('kinds')
+        .where('id', '=', subscriptionId)
+        .executeTakeFirst(),
+    );
+    return r?.kinds ?? null;
+  }
+
   private async send(d: Claimed, payload: string): Promise<Outcome> {
     const vapid = this.env.VAPID;
     if (!vapid) return { status: 'skipped', reason: 'push is not configured' };
@@ -566,7 +578,13 @@ export class PushSender {
         const hold =
           (await this.takeoverHold(c.tenant_id, d, item)) ??
           (await this.handoffHold(c.tenant_id, d));
+        // ADR-0141: the eligibility checks above take time; the subscriber may have revoked this
+        // browser (from any of their browsers) meanwhile. Its deliveries went with it.
+        const live = hold ? null : await this.liveKinds(c.tenant_id, d.subscription_id);
+        if (!hold && !live) return null;
         if (hold) outcome = { status: 'skipped', reason: hold };
+        else if (!live?.includes(d.kind))
+          outcome = { status: 'skipped', reason: 'kind turned off' };
         else {
           outcome = await this.send(
             d,

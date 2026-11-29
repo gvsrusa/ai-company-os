@@ -7,9 +7,10 @@ import {
   SearchPage,
   type SearchKind,
   type SearchResult,
+  type SearchRun,
 } from '@aicos/contracts';
 import { approvalHref, approvalKind } from '@/components/approvals';
-import { label as cap } from '@/components/chrome';
+import { label as cap, when } from '@/components/chrome';
 import { MORE_SECTIONS, SECTIONS } from '@/components/sections';
 import { api } from '@/server/api';
 
@@ -254,7 +255,42 @@ function capabilityContext(
     .join(' · ');
 }
 
+const RUN_STATE: Record<SearchRun['state'], string> = {
+  queued: 'Queued',
+  running: 'Running',
+  succeeded: 'Succeeded',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+};
+
+/**
+ * ADR-0140: a run's project, employee, recorded state and time, so two attempts at one task read
+ * apart, and where its title came from: the brief it pinned (with the task's current title when
+ * the task was renamed since) or, for a run from before briefs were pinned, the current title.
+ */
+function runContext(r: SearchResult, run: SearchRun): string {
+  const at = run.endedAt
+    ? `ended ${when(run.endedAt)}`
+    : run.startedAt
+      ? `started ${when(run.startedAt)}`
+      : `queued ${when(run.queuedAt)}`;
+  return [
+    r.context.projectName,
+    run.agentName,
+    `${RUN_STATE[run.state]}, ${at}`,
+    run.titleSource === 'task'
+      ? 'No pinned brief: current task title'
+      : r.title !== `Run of ${run.taskTitle}`
+        ? `Task now “${clip(run.taskTitle, 60)}”`
+        : null,
+    r.identifier === 'id' ? MATCHED.id : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 function contextOf(r: SearchResult): string {
+  if (r.run) return runContext(r, r.run);
   if (r.capabilityRequest) return capabilityContext(r, r.capabilityRequest);
   if (r.knowledge) return knowledgeContext(r, r.knowledge);
   if (r.requirement) return requirementContext(r, r.requirement);
@@ -280,18 +316,24 @@ function contextOf(r: SearchResult): string {
  * Work records matching `q` (or with exactly that id) that this person may open, from the tenant
  * search endpoint (ADR-0052). The palette calls this as the person types. With `projectId`, only
  * that project's tasks, requirements, pull requests (ADR-0120) and knowledge scoped to it, such
- * as accepted-work summaries (ADR-0124), and capability requests it asked for or provides
- * (ADR-0134).
+ * as accepted-work summaries (ADR-0124), capability requests it asked for or provides
+ * (ADR-0134), and runs recorded in it, by task title (ADR-0140), optionally in one state.
  */
 export async function searchRecords(
   tenantId: string,
   q: string,
   projectId?: string,
+  runState?: SearchRun['state'],
 ): Promise<RecordSearch> {
   const text = q.trim();
   if (text.length < 2 || text.length > 200) return { ok: true, items: [] };
   const params = new URLSearchParams({ q: text, limit: '25' });
   if (projectId) params.set('projectId', projectId);
+  // ADR-0140: a run state keeps a project search to that project's runs in that state.
+  if (projectId && runState && runState in RUN_STATE) {
+    params.set('kind', 'run');
+    params.set('runState', runState);
+  }
   const r = await api(SearchPage, `/v1/tenants/${encodeURIComponent(tenantId)}/search?${params}`);
   if (!r.ok) return { ok: false, message: r.problem.detail };
   return {

@@ -13,10 +13,25 @@ import {
   incompleteAnswer,
   MODEL_STEP_ATTEMPTS,
   MODEL_STEP_SEQS,
+  NO_REFUSAL_STREAK,
+  nextRefusalStreak,
+  REFUSAL_CORRECTION_AT,
+  REFUSAL_STOP_AT,
+  refusalCorrection,
+  refusalStopReason,
   tokensOverLimit,
   toolCallBudgetExhausted,
+  type RefusalStreak,
   type RunUsage,
+  type ToolRefusal,
 } from '@aicos/agent-runtime/policy';
+import {
+  indispensable,
+  jsonBytes,
+  modelWindow,
+  type WindowShape,
+} from '@aicos/agent-runtime/window';
+import { POOL_JOB_MAX_BYTES } from '@aicos/domain';
 import type { Activities, Outcome, PoolStepNext, StepResult } from './activities.js';
 import type { PoolModelInput, PoolPrepareInput, PoolPublishInput } from './pool-contract.js';
 import type { ChatMessage, ToolSpec } from '@aicos/agent-runtime';
@@ -145,6 +160,29 @@ const TEST_REPAIR_PATCH = 'final-test-repair-v1';
  * histories recorded before it (prepare, then the tool again) replay as recorded.
  */
 const SAME_WORKER_RECOVERY_PATCH = 'pool-same-worker-recovery-v1';
+/**
+ * ADR-0137: a private run's model call carries a bounded conversation (pinned instructions and
+ * brief, a kept repair request, recent complete turns; older workspace exchanges shortened to
+ * factual records or left out), measured for the actual route and its fallback; a step whose
+ * indispensable job cannot fit fails before any spend is held. Gated so that histories recorded
+ * before it (every call carried the whole conversation) replay as recorded.
+ */
+const BOUNDED_WINDOW_PATCH = 'pool-bounded-model-window-v1';
+/**
+ * ADR-0137: the same deterministic workspace refusal in consecutive complete batches earns one
+ * correction, and a third such batch ends the run. Gated so that histories recorded before it
+ * (which ran until a general budget expired) replay as recorded.
+ */
+const REPEATED_REFUSAL_PATCH = 'repeated-tool-refusal-v1';
+/** ADR-0137: the step's indispensable conversation cannot fit one private model job. */
+class ModelJobTooLarge extends Error {
+  constructor(
+    readonly reason: string,
+    readonly info: { bytes: number; limitBytes: number; messages: number },
+  ) {
+    super(reason);
+  }
+}
 const RUN_CANCEL_REQUESTED = 'RunCancelRequested';
 const RUN_DEADLINE_PASSED = 'RunDeadlinePassed';
 const failureType = (e: unknown): string | undefined => {
@@ -173,7 +211,11 @@ async function poolModelStep(input: {
   usage: RunUsage;
   /** Absolute run deadline (workflow time, epoch ms); null on workflows started before it. */
   deadline: number | null;
+  /** ADR-0137: what the bounded conversation must keep; null: send it whole (older histories). */
+  window: WindowShape | null;
 }): Promise<StepResult> {
+  const shape = input.window;
+  const minimal = shape ? indispensable(input.messages, shape, input.tools) : null;
   for (let attempt = 1; ; attempt += 1) {
     const plan = await store.poolStepPlan({
       token: input.token,
@@ -182,7 +224,12 @@ async function poolModelStep(input: {
       routeIndex: input.routeIndex,
       messages: input.messages.length,
       usage: input.usage,
+      ...(minimal ? { window: minimal } : {}),
     });
+    if (plan.tooLarge) {
+      const { reason, ...info } = plan.tooLarge;
+      throw new ModelJobTooLarge(reason, info);
+    }
     let target = { route: plan.route, routeIndex: plan.routeIndex, endpoint: plan.endpoint };
     // ADR-0119: the platform's output allowance for this step goes with the call and with its
     // fallback. A plan recorded before it has none (replayed histories send what they sent).
@@ -190,7 +237,7 @@ async function poolModelStep(input: {
       typeof plan.maxOutputTokens === 'number' ? { maxOutputTokens: plan.maxOutputTokens } : {};
     let next: PoolStepNext | undefined;
     for (const call of [1, 2] as const) {
-      const outcome = await poolModelCall(input.token, input.seq, {
+      const job = {
         tenantId: plan.tenantId,
         runId: plan.runId,
         route: target.route,
@@ -198,7 +245,23 @@ async function poolModelStep(input: {
         messages: input.messages,
         tools: input.tools,
         ...allowance,
-      });
+      };
+      if (shape) {
+        // ADR-0137: measured for this call's own route and endpoint (a fallback's differ).
+        const w = modelWindow({
+          ...shape,
+          messages: input.messages,
+          fixedBytes: jsonBytes({ ...job, messages: [] }),
+          limitBytes: POOL_JOB_MAX_BYTES,
+        });
+        if (!w.ok)
+          throw new ModelJobTooLarge(
+            `model_job_too_large: the smallest conversation this model step can send on ${target.route} makes the private worker job ${w.bytes} bytes, more than its limit of ${POOL_JOB_MAX_BYTES} bytes; nothing was sent to the model`,
+            { bytes: w.bytes, limitBytes: POOL_JOB_MAX_BYTES, messages: w.messages },
+          );
+        job.messages = w.messages;
+      }
+      const outcome = await poolModelCall(input.token, input.seq, job);
       next = await store.poolStepRecord({
         token: input.token,
         seq: input.seq,
@@ -275,6 +338,12 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
   const deadline = fence
     ? (ctx.deadlineAt ?? startedAt + ctx.limits.maxDurationSeconds * 1000)
     : null;
+  // ADR-0137: decided once per workflow, at the same point on every replay.
+  const bounded = ctx.pool ? patched(BOUNDED_WINDOW_PATCH) : false;
+  const refusalCutoff = patched(REPEATED_REFUSAL_PATCH);
+  /** Conversation positions the bounded window always keeps (repair requests). */
+  const keep: number[] = [];
+  let streak: RefusalStreak = NO_REFUSAL_STREAK;
   const elapsed = () =>
     deadline === null
       ? Date.now() - startedAt
@@ -288,6 +357,8 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       reason?: string;
       incomplete?: { kind: 'truncated' | 'empty' | 'filtered'; finishReason: string | null };
       tokenLimit?: { limit: number; used: number };
+      repeatedRefusal?: { tool: string; code: string; seqs: number[] };
+      jobTooLarge?: { bytes: number; limitBytes: number; messages: number };
     } = {},
   ) =>
     CancellationScope.nonCancellable(() =>
@@ -389,7 +460,11 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
         usage: { ...usage },
       };
       const res = pool
-        ? await poolModelStep({ ...stepInput, deadline })
+        ? await poolModelStep({
+            ...stepInput,
+            deadline,
+            window: bounded ? { pinned: ctx.messages.length, keep: [...keep] } : null,
+          })
         : await model.modelStep(stepInput);
       routeIndex = res.routeIndex;
       usage.steps += 1;
@@ -453,7 +528,9 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
           const pr = await publish(offer);
           if (pr && 'repair' in pr) {
             repairOf = output;
+            keep.push(messages.length);
             messages.push({ role: 'user', content: pr.repair.message });
+            streak = NO_REFUSAL_STREAK;
             continue;
           }
           output += prLine(pr);
@@ -461,6 +538,7 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
         await finish('completed_unverified', { output });
         return 'completed_unverified';
       }
+      const batch: ({ refusal: ToolRefusal; seq: number } | null)[] = [];
       for (const call of res.toolCalls) {
         // ADR-0092: a tool never starts at or after the deadline, even mid-batch.
         if (expired()) {
@@ -484,6 +562,7 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
           effectiveTools: ctx.effectiveTools,
         });
         let content = r.content;
+        let refusal = r.refusal;
         if (r.delegate && pool) {
           // An allowed workspace tool of a pool run: executed on the pool, recorded here.
           const delegate = r.delegate;
@@ -505,24 +584,49 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
               };
             },
           );
-          content = (
-            await store.poolToolRecord({
-              token,
-              seq: toolSeq,
-              name: delegate.name,
-              arguments: delegate.arguments,
-              result,
-            })
-          ).content;
+          const recorded = await store.poolToolRecord({
+            token,
+            seq: toolSeq,
+            name: delegate.name,
+            arguments: delegate.arguments,
+            result,
+          });
+          content = recorded.content;
+          refusal = recorded.refusal;
         }
         usage.toolCalls += 1;
         messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content });
+        batch.push(refusal ? { refusal, seq: toolSeq + 2 } : null);
+      }
+      // ADR-0137: judged on the complete batch, so a successful sibling resets the streak.
+      if (refusalCutoff) {
+        streak = nextRefusalStreak(streak, batch);
+        if (streak.count >= REFUSAL_STOP_AT && streak.refusal) {
+          const reason = refusalStopReason(streak);
+          if (repairOf !== null) return await endRepair(repairOf, reason);
+          await finish('failed', {
+            reason,
+            repeatedRefusal: {
+              tool: streak.refusal.tool,
+              code: streak.refusal.code,
+              seqs: streak.seqs,
+            },
+          });
+          return 'failed';
+        }
+        if (streak.count === REFUSAL_CORRECTION_AT)
+          messages.push({ role: 'user', content: refusalCorrection(streak) });
       }
     }
   } catch (e) {
     if (isCancellation(e)) {
       await finish('cancelled', { reason: 'cancelled by a person' });
       throw e;
+    }
+    // ADR-0137: nothing was held or dispatched for the step; its measured size is recorded.
+    if (e instanceof ModelJobTooLarge) {
+      await finish('failed', { reason: e.reason, jobTooLarge: e.info });
+      return 'failed';
     }
     if (fence) {
       const type = failureType(e);

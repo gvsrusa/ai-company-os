@@ -8,9 +8,12 @@ import {
   type PlanDraftLaunchResult,
   type PlanDraftLaunchView,
   type PlanLaunchOutcome,
+  type PlanLaunchPreview,
+  type PlanLaunchPreviewQuery,
   type RunPreview,
 } from '@aicos/contracts';
-import { DomainError } from '@aicos/domain';
+import { can } from '@aicos/authz';
+import { DomainError, type Role } from '@aicos/domain';
 import {
   isUniqueViolation,
   withTenantTx,
@@ -167,6 +170,158 @@ export class PlanLaunchService {
       }
       return { draftId, tasks: out };
     });
+  }
+
+  /**
+   * ADR-0139: one launch row previewed for the employee and repository the person selected,
+   * read-only: the repository is not attached. The run preview (RUN-013) gives the execution
+   * environment and the first blocking reason; a proposed repository must be attachable (a
+   * repository of the task's project, before its first run); a tested revision is offered only
+   * for a row that would start now, from a current passing check of that repository on that
+   * employee's execution environment (another employee on the same pool shares it). The launch
+   * re-checks everything under the item's savepoint; this only shows what it would find.
+   */
+  async preview(
+    scope: TenantScope,
+    role: Role,
+    draftId: string,
+    q: In<typeof PlanLaunchPreviewQuery>,
+  ): Promise<In<typeof PlanLaunchPreview>> {
+    const t = await withTenantTx(this.db, scope, async (trx) => {
+      await this.appliedDraft(trx, draftId);
+      const task = (await this.created(trx, draftId)).find((x) => x.id === q.taskId);
+      if (!task)
+        throw new DomainError('not_found', 'The task was not created by this plan.', {
+          errors: [{ path: 'taskId', message: 'not a task of this plan' }],
+        });
+      const waits = await firstOpenDependency(trx, task.id);
+      const proposed =
+        q.repositoryId !== undefined && q.repositoryId !== task.repository_id
+          ? q.repositoryId
+          : null;
+      let attach: { code: string; message: string } | null = null;
+      if (proposed) {
+        const ran = await trx
+          .selectFrom('agent_runs')
+          .select('id')
+          .where('task_id', '=', task.id)
+          .limit(1)
+          .executeTakeFirst();
+        const ok = await trx
+          .selectFrom('repositories as r')
+          .innerJoin('applications as a', 'a.id', 'r.application_id')
+          .select('r.id')
+          .where('r.id', '=', proposed)
+          .where('a.owning_project_id', '=', task.project_id)
+          .executeTakeFirst();
+        if (ran)
+          attach = {
+            code: 'conflict',
+            message:
+              'This task has already run, so its repository is fixed; keep the attached one.',
+          };
+        else if (!ok)
+          attach = {
+            code: 'not_found',
+            message: 'The repository was not found in this task’s project.',
+          };
+      }
+      const repositoryId = attach ? null : (proposed ?? task.repository_id);
+      const repo = repositoryId
+        ? await trx
+            .selectFrom('repositories')
+            .select(['owner_name', 'repo_name'])
+            .where('id', '=', repositoryId)
+            .executeTakeFirst()
+        : undefined;
+      return {
+        task,
+        waits,
+        attach,
+        repositoryId,
+        repositoryName: repo ? `${repo.owner_name}/${repo.repo_name}` : null,
+      };
+    });
+    const run = await this.runtime.previewRun(scope, q.taskId, q.agentId);
+    const block =
+      t.attach ??
+      run.reasons
+        .filter((r) => r.blocking && r.code !== 'task_not_ready' && r.code !== 'dependency_open')
+        .map((r) => ({ code: r.code, message: r.message }))[0] ??
+      (LAUNCHABLE.includes(t.task.state)
+        ? null
+        : {
+            code: 'task_not_ready',
+            message: `The task is ${t.task.state.replace('_', ' ')}; only a proposed or ready task can be launched.`,
+          });
+    let tested: In<typeof PlanLaunchPreview>['tested'] = null;
+    let testedNote: string | null = null;
+    if (t.waits)
+      testedNote = `It waits for "${t.waits.title}", so it starts later; a tested revision pins an immediate start only.`;
+    // Without a repository there is nothing to test: the row says it runs without one.
+    else if (!t.repositoryId) testedNote = null;
+    else if (!can(role, 'run.start')) testedNote = null;
+    else if (block) testedNote = null;
+    else {
+      try {
+        const sel = await this.baselines.selectionView(
+          scope,
+          role,
+          q.taskId,
+          q.agentId,
+          t.repositoryId ?? undefined,
+        );
+        const c = sel.latest;
+        if (
+          c?.status === 'completed' &&
+          c.report?.passed === true &&
+          sel.current &&
+          !sel.unavailable &&
+          sel.canRequest
+        )
+          tested = {
+            checkId: c.id,
+            repositoryName: c.repositoryName,
+            defaultBranch: c.defaultBranch,
+            commitSha: c.commitSha,
+            runner: c.profile.runner,
+            profileVersion: c.profile.version,
+          };
+        else
+          testedNote =
+            sel.unavailable ??
+            (!c
+              ? `No baseline check of ${sel.repositoryName} has run on this employee’s environment.`
+              : c.status !== 'completed'
+                ? `The latest baseline check of ${sel.repositoryName} on this environment has not completed.`
+                : c.report?.passed !== true
+                  ? `The latest baseline check of ${sel.repositoryName} on this environment did not pass.`
+                  : sel.stale.includes('head_moved')
+                    ? `${c.defaultBranch} moved since the passing check of ${c.commitSha.slice(0, 12)}.`
+                    : sel.freshness === 'unverified'
+                      ? 'GitHub did not report the branch head right now, so the passing check could not be confirmed current.'
+                      : 'The passing check is out of date (the test profile or runner changed).');
+      } catch (e) {
+        if (!(e instanceof DomainError)) throw e;
+        testedNote = e.detail;
+      }
+    }
+    const pool = run.workerPool;
+    return {
+      draftId,
+      taskId: q.taskId,
+      taskVersion: t.task.version,
+      agentId: q.agentId,
+      repositoryId: t.repositoryId,
+      repositoryName: t.repositoryName,
+      execution: pool ? 'pool' : 'platform',
+      workerPoolId: pool?.id ?? null,
+      workerPoolName: pool?.name ?? null,
+      waits: t.waits !== undefined && t.waits !== null,
+      blocking: block,
+      tested,
+      testedNote,
+    };
   }
 
   /**

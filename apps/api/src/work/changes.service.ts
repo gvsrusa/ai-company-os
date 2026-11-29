@@ -110,8 +110,15 @@ const reviewScope = (
   companyId: string,
   since: string,
   wanted: string[] | null,
+  until: string | undefined,
 ) =>
-  `change-review:${scope.tenantId}:${scope.userId}:${companyId.toLowerCase()}:${new Date(since).toISOString()}:${wanted?.join(',') ?? '*'}`;
+  `change-review:${scope.tenantId}:${scope.userId}:${companyId.toLowerCase()}:${new Date(since).toISOString()}:${wanted?.join(',') ?? '*'}${untilKey(until)}`;
+/**
+ * ADR-0140: a requested period end as it binds cursors and review tokens (empty for a window
+ * that ends now, so those keep their earlier form). Compared as text: the end a page was read
+ * with is the end its cursor and token accept.
+ */
+const untilKey = (until: string | undefined) => (until === undefined ? '' : `:until=${until}`);
 
 interface Row {
   reviewed_at: Date | null;
@@ -173,7 +180,7 @@ export class ChangesService {
     q: Query,
   ): Promise<z.infer<typeof ChangesPage>> {
     const wanted = filterOf(q.project);
-    const listScope = `changes:${scope.tenantId}:${companyId}:${q.since}:${wanted?.join(',') ?? '*'}${q.view === 'all' ? '' : `:${q.view}`}`;
+    const listScope = `changes:${scope.tenantId}:${companyId}:${q.since}:${wanted?.join(',') ?? '*'}${q.view === 'all' ? '' : `:${q.view}`}${untilKey(q.until)}`;
     let after: Position | undefined;
     if (q.cursor) {
       const v = cursors.open(listScope, q.cursor);
@@ -189,16 +196,23 @@ export class ChangesService {
           .executeTakeFirst())
       )
         throw notFound();
-      // The window: the session's bound, or now (to the millisecond) on a first page.
+      // The window: the session's bound, or on a first page the requested earlier end (ADR-0140)
+      // or now (to the millisecond).
       const span = (
-        await sql<{ until: string; ok: boolean; early: boolean }>`
+        await sql<{ until: string; ok: boolean; early: boolean; future: boolean }>`
           SELECT u::text AS until, ${q.since}::timestamptz < u AS ok,
-                 ${q.since}::timestamptz < u - make_interval(days => ${CHANGES_MAX_WINDOW_DAYS}) AS early
+                 ${q.since}::timestamptz < u - make_interval(days => ${CHANGES_MAX_WINDOW_DAYS}) AS early,
+                 ${q.until ?? null}::timestamptz > now() AS future
             FROM (SELECT coalesce(${after?.until ?? null}::timestamptz,
+                                  ${q.until ?? null}::timestamptz,
                                   date_trunc('milliseconds', now())) AS u) b`.execute(trx)
       ).rows[0];
       if (!span) throw new Error('the window read returned no row');
       const bound = span.until;
+      if (span.future)
+        throw new DomainError('validation_failed', 'The period cannot end in the future.', {
+          errors: [{ path: 'until', message: 'Choose an end that has already passed.' }],
+        });
       if (!span.ok)
         throw new DomainError('validation_failed', 'The window must start before it ends.', {
           errors: [{ path: 'since', message: 'Choose a start in the past.' }],
@@ -461,7 +475,7 @@ export class ChangesService {
               } satisfies Position)
             : null,
         reviewToken: page.length
-          ? cursors.seal(reviewScope(scope, companyId, q.since, wanted), {
+          ? cursors.seal(reviewScope(scope, companyId, q.since, wanted, q.until), {
               e: page.map((r) => [SOURCE_TYPES.indexOf(r.source_type), r.id]),
               p: [
                 ...new Set(
@@ -502,7 +516,10 @@ export class ChangesService {
         throw notFound();
       // The company first, so a reader outside it learns nothing from the token check.
       const wanted = filterOf(body.project);
-      const v = cursors.open(reviewScope(scope, companyId, body.since, wanted), body.token);
+      const v = cursors.open(
+        reviewScope(scope, companyId, body.since, wanted, body.until),
+        body.token,
+      );
       if (!isReviewToken(v)) throw invalidToken();
       if (
         Date.now() - v.at > CHANGE_REVIEW_TOKEN_TTL_HOURS * 3_600_000 ||

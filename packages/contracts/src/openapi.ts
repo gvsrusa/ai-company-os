@@ -221,6 +221,7 @@ import {
   TaskDependencyCreate,
   TimelinePage,
 } from './work.js';
+import { FirstDeliverableQuery, FirstDeliverableResume } from './first-deliverable.js';
 import {
   PlanDraft,
   PlanDraftCreate,
@@ -234,6 +235,10 @@ import {
   PlanDraftQueueDismissal,
   PlanDraftRetry,
   PlanDraftSuccessorRemap,
+  PlanLaunchPreview,
+  PlanLaunchPreviewQuery,
+  PlanReview,
+  PlanReviewHandoff,
 } from './planning.js';
 import {
   Connection,
@@ -397,7 +402,12 @@ import {
   SearchQuery,
 } from './search.js';
 import { TaskDependencyCandidatePage, TaskDependencyCandidateQuery } from './dependencies.js';
-import { PushSubscription, PushSubscriptionCreate, PushSubscriptionList } from './notifications.js';
+import {
+  PushSubscription,
+  PushSubscriptionCreate,
+  PushSubscriptionList,
+  PushSubscriptionUpdate,
+} from './notifications.js';
 
 const json = <T extends z.ZodType>(schema: T) => ({ content: { 'application/json': { schema } } });
 const problem = (description: string) => ({
@@ -425,6 +435,7 @@ export const API_ROUTES = [
   ['get', '/v1/me'],
   ['get', '/v1/me/push-subscriptions'],
   ['post', '/v1/me/push-subscriptions'],
+  ['patch', '/v1/me/push-subscriptions/:subscriptionId'],
   ['delete', '/v1/me/push-subscriptions/:subscriptionId'],
   ['post', '/v1/tenants'],
   ['get', '/v1/tenants/:tenantId'],
@@ -593,6 +604,7 @@ export const API_ROUTES = [
   ['get', '/v1/tenants/:tenantId/audit-events'],
   ['get', '/v1/tenants/:tenantId/operations'],
   ['get', '/v1/tenants/:tenantId/work-queue'],
+  ['get', '/v1/tenants/:tenantId/first-deliverable'],
   ['get', '/v1/tenants/:tenantId/usage'],
   ['get', '/v1/tenants/:tenantId/delivery-cost'],
   ['put', '/v1/projects/:projectId/spend-target'],
@@ -740,6 +752,9 @@ export const API_ROUTES = [
   ['post', '/v1/plan-drafts/:draftId/successor-remaps'],
   ['get', '/v1/plan-drafts/:draftId/launch'],
   ['post', '/v1/plan-drafts/:draftId/launch'],
+  ['get', '/v1/plan-drafts/:draftId/launch-preview'],
+  ['get', '/v1/plan-drafts/:draftId/review'],
+  ['post', '/v1/plan-drafts/:draftId/review-handoffs'],
 ] as const;
 
 const tenantPost = (
@@ -855,6 +870,14 @@ export function buildOpenApi(): OpenApiDocument {
         }),
       },
       '/v1/me/push-subscriptions/{subscriptionId}': {
+        patch: op({
+          requestParams: { header: tenantHeader, path: z.object({ subscriptionId: Uuid }) },
+          requestBody: json(PushSubscriptionUpdate),
+          responses: {
+            '200': { description: 'Renamed (ADR-0141)', ...json(PushSubscription) },
+            ...errors,
+          },
+        }),
         delete: op({
           requestParams: { header: tenantHeader, path: z.object({ subscriptionId: Uuid }) },
           responses: { '204': { description: 'Unsubscribed' }, ...errors },
@@ -981,6 +1004,17 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/plan-drafts/{draftId}/queue-dismissal': {
         post: tenantIfMatch({ draftId: Uuid }, PlanDraftQueueDismiss, PlanDraftQueueDismissal),
+      },
+      // ADR-0139: who a ready plan waits for, and handing its review to a teammate.
+      '/v1/plan-drafts/{draftId}/review': {
+        get: tenantGet({ draftId: Uuid }, PlanReview),
+      },
+      '/v1/plan-drafts/{draftId}/review-handoffs': {
+        post: tenantIfMatch({ draftId: Uuid }, PlanReviewHandoff, PlanReview),
+      },
+      // ADR-0139: one launch row previewed for the selected employee and repository.
+      '/v1/plan-drafts/{draftId}/launch-preview': {
+        get: tenantGet({ draftId: Uuid }, PlanLaunchPreview, PlanLaunchPreviewQuery),
       },
       // ADR-0103: generate a failed draft again (a new draft; 200 when it was already replaced).
       '/v1/plan-drafts/{draftId}/retry': {
@@ -2081,6 +2115,18 @@ export function buildOpenApi(): OpenApiDocument {
           requestParams: { path: z.object({ tenantId: Uuid }), query: WorkQueueQuery },
           responses: {
             '200': { description: 'What the caller can act on now', ...json(WorkQueuePage) },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tenants/{tenantId}/first-deliverable': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }), query: FirstDeliverableQuery },
+          responses: {
+            '200': {
+              description: 'Projects whose first deliverable is not accepted, and the next step',
+              ...json(FirstDeliverableResume),
+            },
             ...errors,
           },
         }),

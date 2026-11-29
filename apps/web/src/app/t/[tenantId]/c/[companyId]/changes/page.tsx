@@ -50,6 +50,29 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/;
 /** The start of a window that ends now (read per request; pages are dynamic). */
 const startOf = (ms: number) => new Date(Date.now() - ms).toISOString();
+/** The API's longest window (CHANGES_MAX_WINDOW_DAYS): a previous period never spans more. */
+const MAX_SPAN = 90 * 24 * HOUR;
+/**
+ * ADR-0140: the period just before a window, `(earlier, boundary]` where the boundary is this
+ * window's start, so an entry exactly on it belongs to the earlier period only. As long as the
+ * window (at most the API's maximum span).
+ */
+function previousOf(w: { since: string; until: string }) {
+  const start = Date.parse(w.since);
+  const span = Math.min(Math.max(Date.parse(w.until) - start, HOUR), MAX_SPAN);
+  return { since: new Date(start - span).toISOString(), until: w.since };
+}
+/**
+ * The period of the same length just after an earlier window, or null when it would reach now
+ * (the latest window is then the next one).
+ */
+function nextOf(w: { since: string; until: string }) {
+  const end = Date.parse(w.until);
+  const span = end - Date.parse(w.since);
+  return end + span < Date.now()
+    ? { since: w.until, until: new Date(end + span).toISOString() }
+    : null;
+}
 const words = (s: string) => s.replace(/_/g, ' ');
 
 const OUTCOME: Record<string, { status: string; text: string }> = {
@@ -265,6 +288,7 @@ export default async function Changes({
     project?: string | string[];
     cursor?: string;
     view?: string;
+    until?: string;
   }>;
 }) {
   const { tenantId, companyId } = await params;
@@ -272,14 +296,22 @@ export default async function Changes({
   const t = { tenantId };
   const c = encodeURIComponent(companyId);
   const preset = WINDOWS.find((w) => w.value === sp.window) ?? WINDOWS[0];
+  // ADR-0140: an earlier period names both ends; the API rejects a future, inverted or
+  // oversized one.
+  const period =
+    sp.since && ISO.test(sp.since) && sp.until && ISO.test(sp.until)
+      ? { since: sp.since, until: sp.until }
+      : null;
   // A session's `since` comes back in the URL so later pages read the same window.
-  const since = sp.since && ISO.test(sp.since) && sp.cursor ? sp.since : startOf(preset.ms);
+  const since =
+    period?.since ?? (sp.since && ISO.test(sp.since) && sp.cursor ? sp.since : startOf(preset.ms));
+  const untilQ: Record<string, string> = period ? { until: period.until } : {};
   const chosen = [...new Set([sp.project ?? []].flat().filter((x) => UUID.test(x)))].slice(0, 50);
   // ADR-0135: only the entries this reader has not marked reviewed.
   const unreviewed = sp.view === 'unreviewed';
   const viewQ: Record<string, string> = unreviewed ? { view: 'unreviewed' } : {};
   const query = (extra: Record<string, string> = {}) => {
-    const q = new URLSearchParams({ since, limit: '50', ...viewQ, ...extra });
+    const q = new URLSearchParams({ since, ...untilQ, limit: '50', ...viewQ, ...extra });
     for (const id of chosen) q.append('project', id);
     return q;
   };
@@ -294,9 +326,15 @@ export default async function Changes({
       t,
     ),
   ]);
+  // ADR-0140: an earlier period the API refused (in the future, inverted or too long).
+  const badPeriod =
+    period !== null &&
+    !result.ok &&
+    result.status === 400 &&
+    result.problem.code === 'validation_failed';
   // A stale or altered link (cursor from another window or filter) starts the window again.
   const stale = !result.ok && result.status === 400 && result.problem.code === 'invalid_cursor';
-  const page = stale ? null : must(result);
+  const page = stale || badPeriod ? null : must(result);
   const here = `/t/${tenantId}/c/${companyId}/changes`;
   const base = `/t/${tenantId}`;
   const keep = (extra: Record<string, string>) => {
@@ -308,6 +346,18 @@ export default async function Changes({
   const names = new Map(projects.items.map((p) => [p.id, p.name]));
   const filtered = chosen.length > 0;
   const toMark = page?.items.filter((i) => !i.reviewedAt).length ?? 0;
+  // ADR-0140: the period before this window, and (in an earlier period) the one after it.
+  const previous = page ? previousOf(page.window) : null;
+  const restart = keep(period ? { since: period.since, until: period.until } : {});
+  const next = period && page ? nextOf(page.window) : null;
+  const later = !period
+    ? null
+    : next
+      ? { href: keep(next), text: 'Next period' }
+      : {
+          href: `${here}?${new URLSearchParams({ window: preset.value, ...viewQ })}#changes-h`,
+          text: 'Back to the latest changes',
+        };
 
   return (
     <>
@@ -377,10 +427,15 @@ export default async function Changes({
         )}
       </form>
 
-      {stale || !page ? (
+      {badPeriod ? (
+        <p className="notice" role="status">
+          That period can’t be shown: it must end in the past, start before it ends and span at most
+          90 days. <Link href={keep({})}>Show the {preset.text.toLowerCase()}</Link>.
+        </p>
+      ) : stale || !page ? (
         <p className="notice" role="status">
           That page belonged to an earlier window or filter.{' '}
-          <Link href={keep({})}>Start this window again</Link>.
+          <Link href={restart}>Start this window again</Link>.
         </p>
       ) : (
         <Section
@@ -389,12 +444,12 @@ export default async function Changes({
           {...(sp.cursor || page.nextCursor ? {} : { count: page.items.length })}
         >
           <p className="m-0 border-b px-4 py-2 text-[13px] text-muted-foreground tabular-nums">
-            Covers the {preset.text.toLowerCase()}: from {when(page.window.since)} to{' '}
-            {when(page.window.until)}
+            {period ? 'Covers an earlier period' : `Covers the ${preset.text.toLowerCase()}`}: from{' '}
+            {when(page.window.since)} to {when(page.window.until)}
             {filtered && ` · ${chosen.map((id) => names.get(id) ?? 'Selected project').join(', ')}`}
             {sp.cursor && ' · continued'}
             {unreviewed &&
-              '. Entries you marked reviewed are hidden; anything older than this window is not shown, so choose a longer window to look further back.'}
+              '. Entries you marked reviewed are hidden; anything older than this window is not shown, so read the previous period to look further back.'}
           </p>
           {page.items.length === 0 ? (
             <Empty>
@@ -415,14 +470,14 @@ export default async function Changes({
                   <EmptyDescription>
                     {unreviewed ? (
                       <>
-                        Choose a longer window to look further back, or{' '}
+                        Read the previous period to look further back, or{' '}
                         <Link href={`${here}?${new URLSearchParams({ window: preset.value })}`}>
                           show all changes
                         </Link>
                         .
                       </>
                     ) : (
-                      `Choose a longer window${filtered ? ' or more projects' : ''}.`
+                      `Read the previous period${filtered ? ' or choose more projects' : ''}.`
                     )}
                   </EmptyDescription>
                 )}
@@ -530,6 +585,7 @@ export default async function Changes({
                 fields={[
                   { kind: 'hidden', name: 'token', value: page.reviewToken },
                   { kind: 'hidden', name: 'since', value: since },
+                  { kind: 'hidden', name: 'until', value: period?.until ?? '' },
                   { kind: 'hidden', name: 'projects', value: chosen.join(',') },
                 ]}
               />
@@ -539,16 +595,24 @@ export default async function Changes({
               </span>
             </div>
           )}
-          {(sp.cursor || page.nextCursor) && (
-            <p className="m-0 flex flex-wrap gap-x-4 border-t px-4 py-2">
-              {page.nextCursor && (
-                <Link href={keep({ since: page.window.since, cursor: page.nextCursor })}>
-                  Later changes
-                </Link>
-              )}
-              {sp.cursor && <Link href={keep({})}>Start this window again</Link>}
-            </p>
-          )}
+          <p className="m-0 flex flex-wrap gap-x-4 gap-y-1 border-t px-4 py-2">
+            {page.nextCursor && (
+              <Link href={keep({ since: page.window.since, ...untilQ, cursor: page.nextCursor })}>
+                Later changes
+              </Link>
+            )}
+            {sp.cursor && <Link href={restart}>Start this window again</Link>}
+            {previous && (
+              <Link href={keep(previous)}>
+                Previous period
+                <span className="text-muted-foreground">
+                  {' '}
+                  ({when(previous.since)} to {when(previous.until)})
+                </span>
+              </Link>
+            )}
+            {later && <Link href={later.href}>{later.text}</Link>}
+          </p>
         </Section>
       )}
     </>

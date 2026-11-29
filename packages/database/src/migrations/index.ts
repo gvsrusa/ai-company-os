@@ -108,6 +108,8 @@ import * as m0118 from './0118_acceptance_receipt_description.js';
 import * as m0119 from './0119_pool_job_needs_and_same_worker_recovery.js';
 import * as m0121 from './0121_persistent_unknown_outcome_push.js';
 import * as m0122 from './0122_change_reviews.js';
+import * as m0125 from './0125_plan_review_handoff.js';
+import * as m0127 from './0127_push_subscription_labels.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -220,4 +222,6 @@ export const migrations: Record<string, Migration> = {
   '0119_pool_job_needs_and_same_worker_recovery': m0119,
   '0121_persistent_unknown_outcome_push': m0121,
   '0122_change_reviews': m0122,
+  '0125_plan_review_handoff': m0125,
+  '0127_push_subscription_labels': m0127,
 };

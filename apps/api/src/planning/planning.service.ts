@@ -16,6 +16,7 @@ import {
   type PlanDraftSummary,
   type PlanDraftSuccessorRemap,
   type PlanDraftUpdate,
+  type PlanReviewHandoff,
 } from '@aicos/contracts';
 import { DomainError, taskQueueFor, type Role } from '@aicos/domain';
 import { signEnvelope } from '@aicos/agent-runtime';
@@ -33,7 +34,8 @@ import { recordChange } from '../audit/record.js';
 import { cycle } from '../common/members.js';
 import { DEFAULT_POLICY, startFailure } from '../runtime/runtime.service.js';
 import { assertPlanAffordable } from '../runtime/spend-assessment.js';
-import { receivesPlan } from '../operations/plan-ready.js';
+import { currentReviewRoute, receivesPlan } from '../operations/plan-ready.js';
+import { handOffReview, reviewView } from './plan-review.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -930,25 +932,47 @@ export class PlanningService {
    * Dismissing again returns the same dismissal. The draft, its tasks and everyone else's queue
    * are unchanged, and nothing starts.
    */
-  async dismissFromQueue(ctx: Ctx, id: string, expected: number, role: Role) {
+  async dismissFromQueue(
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    role: Role,
+    /** ADR-0139: the assignment revision the caller saw, when they sent it. */
+    seenRevision?: number,
+  ) {
     return withTenantTx(this.db, ctx.scope, async (trx) => {
-      const d = await this.draft(trx, id);
+      // Locked: a dismissal serializes with a handoff, so it binds to the episode it was made in.
+      const d = await this.draft(trx, id, true);
+      const revision = (await currentReviewRoute(trx, d)).assignment?.revision ?? 0;
       if (!(await receivesPlan(trx, d, ctx.scope.userId, role)))
         throw new DomainError(
           'forbidden',
-          'Only the person this plan waits for can dismiss it from their queue: its creator, or owners and admins when the creator can no longer apply plans.',
+          'Only the person this plan waits for can dismiss it from their queue: its creator or the teammate it was handed to, or owners and admins when that person can no longer apply plans.',
+        );
+      if (seenRevision !== undefined && seenRevision !== revision)
+        throw new DomainError(
+          'precondition_failed',
+          'This plan was handed off since you saw it. Reload your queue; nothing was dismissed.',
+          { revision },
         );
       const mine = () =>
         trx
           .selectFrom('plan_draft_queue_dismissals')
-          .select(['draft_id', 'draft_version', 'dismissed_at'])
+          .select(['draft_id', 'draft_version', 'assignment_revision', 'dismissed_at'])
           .where('draft_id', '=', id)
           .where('draft_version', '=', expected)
+          .where('assignment_revision', '=', revision)
           .where('user_id', '=', ctx.scope.userId)
           .executeTakeFirst();
-      const view = (r: { draft_id: string; draft_version: number; dismissed_at: Date }) => ({
+      const view = (r: {
+        draft_id: string;
+        draft_version: number;
+        assignment_revision: number;
+        dismissed_at: Date;
+      }) => ({
         draftId: r.draft_id,
         draftVersion: r.draft_version,
+        assignmentRevision: r.assignment_revision,
         dismissedAt: iso(r.dismissed_at),
       });
       const prior = await mine();
@@ -967,6 +991,7 @@ export class PlanningService {
           company_id: d.company_id,
           draft_id: id,
           draft_version: d.version,
+          assignment_revision: revision,
           user_id: ctx.scope.userId,
         })
         .execute();
@@ -976,7 +1001,12 @@ export class PlanningService {
         'plan_draft.queue_dismissed',
         'plan_draft',
         id,
-        { draftVersion: d.version, objectiveId: d.objective_id, status: d.status },
+        {
+          draftVersion: d.version,
+          assignmentRevision: revision,
+          objectiveId: d.objective_id,
+          status: d.status,
+        },
         'PlanDraftQueueDismissed',
         { draftId: id, objectiveId: d.objective_id, draftVersion: d.version },
       );
@@ -984,6 +1014,27 @@ export class PlanningService {
       if (!row) throw new Error('queue dismissal was not recorded');
       return view(row);
     });
+  }
+
+  // ------------------------------------------------------------------ review handoff (ADR-0139)
+  /** Who a plan's queue item waits for, and whether the caller may hand it off. */
+  async review(scope: TenantScope, id: string, role: Role) {
+    return withTenantTx(this.db, scope, async (trx) =>
+      reviewView(trx, scope.userId, role, await this.draft(trx, id)),
+    );
+  }
+
+  /** Hands a ready plan's review to a teammate (If-Match: the draft version). */
+  async handOffReview(
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    role: Role,
+    input: In<typeof PlanReviewHandoff>,
+  ) {
+    return withTenantTx(this.db, ctx.scope, (trx) =>
+      handOffReview(trx, ctx, role, id, expected, input),
+    );
   }
 
   // ------------------------------------------------------------------ edit

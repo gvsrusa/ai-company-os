@@ -1,6 +1,6 @@
 import type { Transaction } from 'kysely';
 import type { DB as Schema } from '@aicos/database';
-import { ineligibility, ineligibilityText } from '../common/review-authority.js';
+import { ineligibility, ineligibilityText, type QueueScope } from '../common/review-authority.js';
 
 type Trx = Transaction<Schema>;
 
@@ -58,7 +58,7 @@ export const receivesFollowUp = (f: FollowUp, userId: string, callerRole: string
  * two equally timed runs always resolve to the same one) and who acts on each. A task with no run
  * waits for its creator. RLS applies.
  */
-export async function failedTasks(trx: Trx, opts: { taskId?: string } = {}) {
+export async function failedTasks(trx: Trx, opts: QueueScope = {}) {
   let q = trx
     .selectFrom('tasks as t')
     .leftJoin(
@@ -87,6 +87,8 @@ export async function failedTasks(trx: Trx, opts: { taskId?: string } = {}) {
     ])
     .where('t.state', '=', 'failed');
   if (opts.taskId) q = q.where('t.id', '=', opts.taskId);
+  if (opts.companyId) q = q.where('t.company_id', '=', opts.companyId);
+  if (opts.projectId) q = q.where('t.project_id', '=', opts.projectId);
   const rows = await q.orderBy('t.id').execute();
   const m = await memberships(
     trx,
@@ -108,7 +110,7 @@ export async function failedTasks(trx: Trx, opts: { taskId?: string } = {}) {
  * the larger transition id) and who acts on each: the human who blocked it, or for an agent or
  * system transition the task's creator. RLS applies.
  */
-export async function blockedTasks(trx: Trx, opts: { taskId?: string } = {}) {
+export async function blockedTasks(trx: Trx, opts: QueueScope = {}) {
   let q = trx
     .selectFrom('task_transitions as x')
     .innerJoin('tasks as t', 't.id', 'x.task_id')
@@ -128,6 +130,8 @@ export async function blockedTasks(trx: Trx, opts: { taskId?: string } = {}) {
     .where('t.state', '=', 'blocked')
     .where('x.to_state', '=', 'blocked');
   if (opts.taskId) q = q.where('t.id', '=', opts.taskId);
+  if (opts.companyId) q = q.where('t.company_id', '=', opts.companyId);
+  if (opts.projectId) q = q.where('t.project_id', '=', opts.projectId);
   const rows = await q
     .orderBy('x.task_id')
     .orderBy('x.created_at', 'desc')

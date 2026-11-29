@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
 import { Pencil } from 'lucide-react';
-import { AgentList, LedgerWorkerAvailability, PlanDraft, PlanDraftList } from '@aicos/contracts';
+import {
+  AgentList,
+  LedgerWorkerAvailability,
+  PlanDraft,
+  PlanDraftList,
+  PlanReview,
+} from '@aicos/contracts';
 import type { z } from 'zod';
 import { usd, when } from '@/components/chrome';
 import { Mono, Section, StatusBadge } from '@/components/bits';
@@ -22,6 +28,7 @@ import {
   cancelPlanAction,
   draftPlanAction,
   editPlanTaskAction,
+  handOffPlanReviewAction,
   remapToSuccessorAction,
   selectPlanTaskAction,
 } from './plan-actions';
@@ -127,6 +134,13 @@ export async function PlanSection({
         t,
       ).then((r) => (r.ok ? r.data : null))
     : null;
+  // ADR-0139: who a ready plan waits for, and whether the caller may hand its review on.
+  const review =
+    draft?.status === 'ready'
+      ? await api(PlanReview, `/v1/plan-drafts/${encodeURIComponent(draft.id)}/review`, t).then(
+          (r) => (r.ok ? r.data : null),
+        )
+      : null;
   const editable = write && draft?.status === 'ready';
   const staleObjective = draft !== null && draft.objectiveVersion !== objectiveVersion;
   const included = draft?.tasks.filter((x) => x.selected) ?? [];
@@ -452,6 +466,69 @@ export async function PlanSection({
                 Proposed by {draft.plannerName}; review before applying. Applying creates the
                 included tasks as proposed tasks in {draft.projectName}, with their dependencies.
               </p>
+            )}
+            {review && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                <p className="m-0">
+                  {review.recipient ? (
+                    <>
+                      Review waits for{' '}
+                      <span className="font-semibold">
+                        {review.recipient.userId === userId ? 'you' : review.recipient.displayName}
+                      </span>
+                    </>
+                  ) : (
+                    'Review waits for owners and admins'
+                  )}
+                  <span className="text-muted-foreground">
+                    {review.assignment
+                      ? `, handed off by ${review.assignment.assignedBy.userId === userId ? 'you' : review.assignment.assignedBy.displayName} ${when(review.assignment.createdAt)}`
+                      : review.routing === 'creator'
+                        ? ', who drafted it'
+                        : ''}
+                    {review.fallback === 'assignee_ineligible'
+                      ? ': the teammate it was handed to can no longer apply plans here'
+                      : review.fallback === 'creator_ineligible'
+                        ? ': the person who drafted it can no longer apply plans here'
+                        : ''}
+                    . Anyone who may apply plans can still apply it.
+                  </span>
+                </p>
+                {review.mayHandOff && review.candidates.length > 0 && (
+                  <FormOverlay
+                    trigger="Hand off plan review"
+                    size="sm"
+                    variant="outline"
+                    title="Hand off plan review"
+                    description="The plan moves to your teammate’s Needs attention queue (and their plan-ready notification, if they turned it on). It stays your draft; applying it is unchanged."
+                  >
+                    <ActionForm
+                      id="hand-off-plan"
+                      action={handOffPlanReviewAction.bind(
+                        null,
+                        tenantId,
+                        objectiveId,
+                        draft.id,
+                        draft.version,
+                        review.revision,
+                      )}
+                      fields={[
+                        {
+                          kind: 'select',
+                          name: 'assigneeId',
+                          label: 'Teammate',
+                          options: review.candidates.map((c) => ({
+                            value: c.userId,
+                            label: c.userId === userId ? `${c.displayName} (you)` : c.displayName,
+                          })),
+                        },
+                      ]}
+                      submit="Hand off"
+                      pending="Handing off…"
+                    />
+                  </FormOverlay>
+                )}
+              </div>
             )}
             {draft.status === 'applied' && draft.appliedAt && (
               <p className="m-0">

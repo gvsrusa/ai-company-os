@@ -199,3 +199,6 @@ export function filteredAnswer(res: {
         : 'content_filtered: the model provider stopped the answer with its content filter (finish reason "content_filter"); nothing was published',
   };
 }
+
+// ADR-0137: the repeated deterministic tool refusal cutoff (workflow-safe, like this module).
+export * from './refusal-streak.js';

@@ -4,7 +4,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
 import { PanelLeft, Search } from 'lucide-react';
-import type { SearchKind } from '@aicos/contracts';
+import type { SearchKind, SearchRun } from '@aicos/contracts';
 import {
   paletteItems,
   searchRecords,
@@ -46,6 +46,15 @@ type Records =
   | { state: 'done'; items: PaletteRecord[] }
   | { state: 'failed'; message: string };
 
+/** ADR-0140: run states a project search can keep to (recorded state words). */
+const RUN_STATES: { value: SearchRun['state']; text: string }[] = [
+  { value: 'failed', text: 'Failed runs' },
+  { value: 'succeeded', text: 'Succeeded runs' },
+  { value: 'cancelled', text: 'Cancelled runs' },
+  { value: 'running', text: 'Running runs' },
+  { value: 'queued', text: 'Queued runs' },
+];
+
 const matches = (i: PaletteItem, q: string) => i.label.toLowerCase().includes(q.toLowerCase());
 
 /** The project a page belongs to, from its path (`/t/<tenant>/p/<project>`), if any. */
@@ -83,6 +92,11 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   /** ADR-0120: on a project page, records can be kept to that project; off by default. */
   const [inProject, setInProject] = useState(false);
   const scopeId = inProject && projectId ? projectId : null;
+  /** ADR-0140: in a project, keep to that project's runs in one recorded state; '' = any. */
+  const [runState, setRunState] = useState<SearchRun['state'] | ''>('');
+  const stateIn = scopeId ? runState : '';
+  /** What one answer was asked for: the project scope and run state. */
+  const scopeKey = scopeId ? `${scopeId}:${stateIn}` : null;
   const [railHidden, setRailHidden] = useState(collapsed);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<PaletteItem[] | null>(null);
@@ -98,7 +112,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   const records: Records =
     trimmed.length < 2
       ? { state: 'idle' }
-      : answer?.q === trimmed && answer.scope === scopeId
+      : answer?.q === trimmed && answer.scope === scopeKey
         ? answer.records
         : { state: 'searching' };
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -128,12 +142,12 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     if (!open || q.length < 2) return;
     let current = true;
     const timer = setTimeout(() => {
-      searchRecords(tenantId, q, scopeId ?? undefined).then(
+      searchRecords(tenantId, q, scopeId ?? undefined, stateIn || undefined).then(
         (r) => {
           if (current)
             setAnswer({
               q,
-              scope: scopeId,
+              scope: scopeKey,
               records: r.ok
                 ? { state: 'done', items: r.items }
                 : { state: 'failed', message: r.message },
@@ -143,7 +157,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
           if (current)
             setAnswer({
               q,
-              scope: scopeId,
+              scope: scopeKey,
               records: { state: 'failed', message: 'Record search is unavailable.' },
             });
         },
@@ -153,7 +167,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
       current = false;
       clearTimeout(timer);
     };
-  }, [open, query, tenantId, scopeId]);
+  }, [open, query, tenantId, scopeId, stateIn, scopeKey]);
 
   const groups = items ? groupsOf(items, trimmed, records, scopeId !== null) : [];
   const scopeTo = (project: boolean) => {
@@ -174,6 +188,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     setQuery('');
     setAnswer(null);
     setInProject(false);
+    setRunState('');
     setOpen(true);
   };
 
@@ -241,7 +256,9 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                 }
                 placeholder={
                   scopeId
-                    ? 'Find a task, requirement, pull request or knowledge in this project'
+                    ? stateIn
+                      ? 'Find a run in this project by its task’s title'
+                      : 'Find a task, run, requirement, pull request or knowledge in this project'
                     : 'Find a task, project, application, approval… or paste an id, commit, digest or pull request'
                 }
                 className="h-12 w-full bg-transparent outline-none placeholder:text-muted-foreground"
@@ -272,6 +289,29 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                 >
                   Whole workspace
                 </Button>
+                {scopeId ? (
+                  <>
+                    <label htmlFor="palette-run-state" className="ml-auto max-sm:sr-only">
+                      Runs
+                    </label>
+                    <select
+                      id="palette-run-state"
+                      value={runState}
+                      onChange={(e) => {
+                        setRunState(e.target.value as SearchRun['state'] | '');
+                        inputRef.current?.focus();
+                      }}
+                      className="h-6 rounded-md border bg-background px-1.5 text-xs text-foreground"
+                    >
+                      <option value="">Any record</option>
+                      {RUN_STATES.map((s) => (
+                        <option key={s.value} value={s.value}>
+                          {s.text}
+                        </option>
+                      ))}
+                    </select>
+                  </>
+                ) : null}
               </div>
             ) : null}
             <div className="max-h-[min(60dvh,24rem)] overflow-y-auto p-1">
@@ -290,8 +330,10 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                       ? null
                       : scopeId
                         ? trimmed.length < 2
-                          ? 'Type at least two characters to search this project’s tasks, requirements, pull requests and knowledge.'
-                          : 'No matches in this project.'
+                          ? 'Type at least two characters to search this project’s tasks, runs, requirements, pull requests and knowledge.'
+                          : stateIn
+                            ? `No ${RUN_STATES.find((s) => s.value === stateIn)?.text.toLowerCase() ?? 'runs'} in this project match.`
+                            : 'No matches in this project.'
                         : 'No matches.'}
                   </Combobox.Empty>
                   <Combobox.List>

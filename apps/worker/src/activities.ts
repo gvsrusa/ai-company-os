@@ -26,7 +26,9 @@ import {
   type RunLimits,
   type RunUsage,
   type ToolCall,
+  type ToolRefusal,
   type ToolSpec,
+  POOL_MODEL_MAX_MESSAGES,
   type WorkEnvelope,
   WORKSPACE_TOOLS,
   DESIGN_TOOLS,
@@ -118,6 +120,7 @@ import {
 } from './read-window.js';
 import { WorkspacePathError } from './workspace.js';
 import { poolPublication, privateWriteRefusal } from './publication-limit.js';
+import { argumentsDigest, REFUSABLE_TOOLS, workspaceRefusal } from './tool-refusal.js';
 import { baselinePayload, runBaselinePin } from './baseline-pin.js';
 import { poolPickupFailure } from './pool-wait.js';
 import { conflictMessage, runBranch, workspaceRevision } from './publication.js';
@@ -443,6 +446,77 @@ export async function poolOf(
 }
 
 /** Endpoint row for an `openai-compatible:` route as a pool receives it (no secret values). */
+/**
+ * ADR-0137: the structured refusal of a deterministic workspace call, keyed over the operation,
+ * its arguments, the refusal and the run's committed workspace state (unknown state: none).
+ */
+async function refusalOf(
+  trx: Transaction<DB>,
+  env: WorkEnvelope,
+  name: string,
+  args: Record<string, unknown>,
+  message: string,
+): Promise<ToolRefusal | undefined> {
+  if (!REFUSABLE_TOOLS.includes(name)) return undefined;
+  let state: string | null;
+  try {
+    state = await committedState(trx, env);
+  } catch {
+    return undefined;
+  }
+  return workspaceRefusal(name, args, message, state);
+}
+
+/**
+ * ADR-0137: the indispensable model-step job measured for the step's route and for its fallback
+ * (the next route, when it resolves), with the step's allowance: over the pool job limit or the
+ * message cap, the step cannot be sent on either and is refused before any spend is held.
+ */
+async function indispensableOverLimit(
+  trx: Transaction<DB>,
+  companyId: string,
+  routes: readonly string[],
+  index: number,
+  out: {
+    tenantId: string;
+    runId: string;
+    route: string;
+    endpoint: PoolEndpoint;
+    maxOutputTokens: number;
+  },
+  window: { payloadBytes: number; messages: number },
+): Promise<{ bytes: number; limitBytes: number; messages: number; reason: string } | null> {
+  const fields = (route: string, endpoint: PoolEndpoint) =>
+    Buffer.byteLength(
+      JSON.stringify({
+        tenantId: out.tenantId,
+        runId: out.runId,
+        route,
+        endpoint,
+        messages: [],
+        tools: [],
+        maxOutputTokens: out.maxOutputTokens,
+      }),
+    );
+  let widest = fields(out.route, out.endpoint);
+  const next = routes[index + 1];
+  if (next) {
+    try {
+      widest = Math.max(widest, fields(next, await poolEndpoint(trx, companyId, next)));
+    } catch {
+      // A fallback that cannot be resolved is refused when it is chosen (MODEL_FAILED).
+    }
+  }
+  const bytes = widest + Math.max(0, Math.floor(window.payloadBytes));
+  const messages = Math.max(0, Math.floor(window.messages));
+  if (bytes <= POOL_JOB_MAX_BYTES && messages <= POOL_MODEL_MAX_MESSAGES) return null;
+  const reason =
+    bytes > POOL_JOB_MAX_BYTES
+      ? `model_job_too_large: the smallest conversation this model step can send (the instructions, the run brief, any repair request and the latest turn) makes the private worker job ${bytes} bytes, more than its limit of ${POOL_JOB_MAX_BYTES} bytes; nothing was sent to the model`
+      : `model_job_too_large: the smallest conversation this model step can send has ${messages} messages, more than the ${POOL_MODEL_MAX_MESSAGES} one private model call carries; nothing was sent to the model`;
+  return { bytes, limitBytes: POOL_JOB_MAX_BYTES, messages, reason };
+}
+
 async function poolEndpoint(
   trx: Transaction<DB>,
   companyId: string,
@@ -989,6 +1063,8 @@ export function createActivities(deps: Deps) {
         /** ADR-0136: a bounded workspace_read. */
         readWindow?: { cursor: string | null; maxBytes: number };
       };
+      /** ADR-0137: a deterministic workspace refusal (absent for any other result). */
+      refusal?: ToolRefusal;
     }> {
       const env = envelope(input.token, envelopeKey);
       // ADR-0092: the tool's effect is authorized (and committed) before anything runs; after
@@ -1162,11 +1238,19 @@ export function createActivities(deps: Deps) {
         } catch (e) {
           if (e instanceof ApplicationFailure) throw e;
           const message = e instanceof ToolInputError ? e.message : 'tool failed';
+          // ADR-0137: a deterministic workspace refusal, keyed for the repeated-refusal cutoff.
+          const refusal =
+            e instanceof ToolInputError
+              ? await refusalOf(trx, env, name, input.call.arguments, message)
+              : undefined;
           await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_FAILED', {
             tool: name,
             error: message,
+            ...(refusal
+              ? { refusal: refusal.code, argumentsSha256: argumentsDigest(input.call.arguments) }
+              : {}),
           });
-          return { allowed: true, content: toolError(message) };
+          return { allowed: true, content: toolError(message), ...(refusal ? { refusal } : {}) };
         }
       });
     },
@@ -1394,6 +1478,12 @@ export function createActivities(deps: Deps) {
       messages: number;
       /** The usage the workflow carries (absent in histories recorded before ADR-0119). */
       usage?: RunUsage;
+      /**
+       * ADR-0137: what the step's conversation can never leave out (pinned messages, a kept
+       * repair request, the latest turn, a note), as serialized bytes beyond the job's empty
+       * `messages` and `tools` arrays, and as a message count. Absent before ADR-0137.
+       */
+      window?: { payloadBytes: number; messages: number };
     }): Promise<{
       tenantId: string;
       runId: string;
@@ -1406,6 +1496,12 @@ export function createActivities(deps: Deps) {
        * because a result recorded in a history from before it has none.
        */
       maxOutputTokens?: number;
+      /**
+       * ADR-0137: the indispensable job is over the pool job limit for this route or its
+       * fallback: MODEL_FAILED is recorded with the measured size; no spend is held and nothing
+       * is dispatched.
+       */
+      tooLarge?: { bytes: number; limitBytes: number; messages: number; reason: string };
     }> {
       const env = envelope(input.token, envelopeKey);
       const seqs = modelStepSeqs(input.seq, input.attempt);
@@ -1421,18 +1517,28 @@ export function createActivities(deps: Deps) {
           workerPool: pool?.task_queue,
           messages: input.messages,
         });
-        return {
-          companyId: run.company_id,
-          out: {
-            tenantId: env.tenantId,
-            runId: env.runId,
-            route,
-            routeIndex: index,
-            endpoint,
-            maxOutputTokens: stepOutputAllowance(run.limits.maxTotalTokens, run.usage, input.usage),
-          },
+        const out = {
+          tenantId: env.tenantId,
+          runId: env.runId,
+          route,
+          routeIndex: index,
+          endpoint,
+          maxOutputTokens: stepOutputAllowance(run.limits.maxTotalTokens, run.usage, input.usage),
         };
+        const tooLarge = input.window
+          ? await indispensableOverLimit(trx, run.company_id, routes, index, out, input.window)
+          : null;
+        if (tooLarge)
+          await emit(trx, env, run.company_id, seqs.first, 'MODEL_FAILED', {
+            route,
+            error: tooLarge.reason,
+            jobBytes: tooLarge.bytes,
+            limitBytes: tooLarge.limitBytes,
+            messagesSent: tooLarge.messages,
+          });
+        return { companyId: run.company_id, out, tooLarge };
       });
+      if (plan.tooLarge) return { ...plan.out, tooLarge: plan.tooLarge };
       await reservePoolCall(env, plan.companyId, seqs.first, {
         key: `${input.seq}:${input.attempt}:1`,
         seq: input.seq,
@@ -1810,7 +1916,7 @@ export function createActivities(deps: Deps) {
       name: string;
       arguments: Record<string, unknown>;
       result: unknown;
-    }): Promise<{ content: string }> {
+    }): Promise<{ content: string; refusal?: ToolRefusal }> {
       const env = envelope(input.token, envelopeKey);
       const name = input.name.slice(0, 64);
       const parsed = PoolWorkspaceToolResult.safeParse(input.result);
@@ -1839,11 +1945,17 @@ export function createActivities(deps: Deps) {
           return { content: toolError(error) };
         }
         if (r.status === 'error') {
+          // ADR-0137: the pool's refusal of a workspace call is deterministic (path, size,
+          // missing file); its message is untrusted and only digested and classified here.
+          const refusal = await refusalOf(trx, env, name, input.arguments, r.message);
           await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_FAILED', {
             tool: name,
             error: r.message,
+            ...(refusal
+              ? { refusal: refusal.code, argumentsSha256: argumentsDigest(input.arguments) }
+              : {}),
           });
-          return { content: toolError(r.message) };
+          return { content: toolError(r.message), ...(refusal ? { refusal } : {}) };
         }
         let data: unknown;
         let extra: Record<string, unknown>;
@@ -2339,6 +2451,10 @@ export function createActivities(deps: Deps) {
       incomplete?: { kind: 'truncated' | 'empty' | 'filtered'; finishReason: string | null };
       /** ADR-0102: the answer that ended the run took it over its token limit. */
       tokenLimit?: { limit: number; used: number };
+      /** ADR-0137: the run repeated one deterministic workspace refusal after a correction. */
+      repeatedRefusal?: { tool: string; code: string; seqs: number[] };
+      /** ADR-0137: the indispensable model-step job was over the pool job limit. */
+      jobTooLarge?: { bytes: number; limitBytes: number; messages: number };
     }): Promise<void> {
       const env = envelope(input.token, envelopeKey);
       // ADR-0069: a hold still open at the end may have been sent (a crash after authorization).
@@ -2408,6 +2524,16 @@ export function createActivities(deps: Deps) {
           ...(input.tokenLimit
             ? { tokenLimit: input.tokenLimit.limit, tokensUsed: input.tokenLimit.used }
             : {}),
+          ...(input.repeatedRefusal
+            ? {
+                repeatedRefusal: {
+                  tool: input.repeatedRefusal.tool.slice(0, 64),
+                  code: input.repeatedRefusal.code.slice(0, 40),
+                  seqs: input.repeatedRefusal.seqs.slice(0, 100),
+                },
+              }
+            : {}),
+          ...(input.jobTooLarge ? { jobTooLarge: input.jobTooLarge } : {}),
           usage: input.usage,
         });
         const task = await trx

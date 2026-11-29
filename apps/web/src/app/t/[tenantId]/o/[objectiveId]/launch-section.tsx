@@ -4,14 +4,13 @@ import {
   AgentList,
   ApplicationDetail,
   ApplicationPage,
-  BaselineCheckSelection,
   PlanDraftLaunchView,
-  RunPreview,
+  PlanLaunchPreview,
 } from '@aicos/contracts';
 import type { z } from 'zod';
 import { Mono, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
-import { ActionForm, type FieldSpec } from '@/components/action-form';
+import { ActionForm } from '@/components/action-form';
 import {
   Table,
   TableBody,
@@ -23,11 +22,10 @@ import {
 import { api } from '@/server/api';
 import { must } from '@/server/data';
 import { launchPlanAction } from './plan-actions';
+import { LaunchRows } from './launch-fields';
+import type { LaunchRowPreview } from './launch-preview-actions';
 
 type LaunchTask = z.infer<typeof PlanDraftLaunchView>['tasks'][number];
-type Preview = z.infer<typeof RunPreview>;
-type Selection = z.infer<typeof BaselineCheckSelection>;
-type Tested = NonNullable<Selection['latest']>;
 const LAUNCHABLE = ['proposed', 'ready'];
 
 /** What happened to the task's launch, or what a launch would do now. */
@@ -38,7 +36,7 @@ function Execution({
 }: {
   tenantId: string;
   task: LaunchTask;
-  preview: Preview | null;
+  preview: LaunchRowPreview | null;
 }) {
   const l = task.launch;
   // ADR-0128: the one-repair choice recorded for the run or the authorization.
@@ -79,9 +77,7 @@ function Execution({
   }
   if (!LAUNCHABLE.includes(task.state))
     return <span className="text-muted-foreground">{task.state.replace('_', ' ')}</span>;
-  const block = preview?.reasons.find(
-    (r) => r.blocking && r.code !== 'task_not_ready' && r.code !== 'dependency_open',
-  );
+  const block = preview?.blocking;
   if (block) return <span className="text-warning">{block.message}</span>;
   return (
     <span className="text-muted-foreground">
@@ -123,50 +119,20 @@ export async function LaunchSection({
         ).items.filter((a) => a.status === 'active')
       : [];
   const first = agents[0];
-  // Readiness of each task not yet launched, for the first employee offered (RUN-013 preview).
-  const previews = new Map<string, Preview>();
+  // ADR-0139: each row not yet launched, previewed for the first employee offered and the
+  // repository attached now. The sheet reads a row again whenever its employee or repository
+  // changes (LaunchRows); the table shows the first employee's readiness.
+  const previews = new Map<string, LaunchRowPreview>();
   if (first)
     await Promise.all(
       open.map(async (x) => {
         const r = await api(
-          RunPreview,
-          `/v1/tasks/${encodeURIComponent(x.taskId)}/run-preview?agentId=${encodeURIComponent(first.id)}`,
+          PlanLaunchPreview,
+          `/v1/plan-drafts/${encodeURIComponent(draftId)}/launch-preview?taskId=${encodeURIComponent(x.taskId)}&agentId=${encodeURIComponent(first.id)}`,
           t,
         );
         if (r.ok) previews.set(x.taskId, r.data);
       }),
-    );
-  // ADR-0133: a current passing baseline check of each item that can start now, for the first
-  // employee offered (the same selection the setup panel shows); the launch re-checks it.
-  const tested = new Map<string, { check: Tested; where: string }>();
-  if (first && write)
-    await Promise.all(
-      open
-        .filter((x) => x.repositoryId && x.waitsFor.length === 0)
-        .map(async (x) => {
-          const r = await api(
-            BaselineCheckSelection,
-            `/v1/tasks/${encodeURIComponent(x.taskId)}/baseline-check?agentId=${encodeURIComponent(first.id)}`,
-            t,
-          );
-          if (!r.ok) return;
-          const sel = r.data;
-          const c = sel.latest;
-          if (
-            c?.status === 'completed' &&
-            c.report?.passed === true &&
-            sel.current &&
-            !sel.unavailable &&
-            sel.canRequest
-          )
-            tested.set(x.taskId, {
-              check: c,
-              where:
-                sel.execution === 'pool'
-                  ? `the private worker pool${sel.workerPoolName ? ` ${sel.workerPoolName}` : ''}`
-                  : 'the platform worker',
-            });
-        }),
     );
   const repositories =
     write && open.length
@@ -191,77 +157,6 @@ export async function LaunchSection({
         ).flat()
       : [];
   const waiting = open.some((x) => x.waitsFor.length > 0);
-  const fields: FieldSpec[] = open.flatMap((x): FieldSpec[] => [
-    {
-      kind: 'checkbox',
-      name: `include:${x.taskId}`,
-      label: `Launch “${x.title}”`,
-      defaultChecked: true,
-    },
-    {
-      kind: 'select',
-      name: `agent:${x.taskId}`,
-      label: `Employee for “${x.title}”`,
-      options: agents.map((a) => ({ value: a.id, label: `${a.name} (${a.roleTitle})` })),
-    },
-    ...(repositories.length
-      ? [
-          {
-            kind: 'select' as const,
-            name: `repo:${x.taskId}`,
-            label: `Repository for “${x.title}”`,
-            defaultValue: x.repositoryId ?? '',
-            options: [
-              {
-                value: '',
-                label: x.repositoryId ? 'Keep the attached one' : 'None (no code changes)',
-              },
-              ...repositories.map((r) => ({ value: r.id, label: `${r.ownerName}/${r.repoName}` })),
-            ],
-          },
-        ]
-      : []),
-    // ADR-0128: a coding task (one with a repository, or offered one) may repair one failing
-    // final test, whether it starts now or when its dependencies clear.
-    ...(x.repositoryId || repositories.length
-      ? [
-          {
-            kind: 'checkbox' as const,
-            name: `testRepair:${x.taskId}`,
-            label: `Let the agent fix a failing final test once for “${x.title}”`,
-            help: x.waitsFor.length
-              ? 'Applies to the run that starts when its dependencies clear. Needs a repository and an employee with workspace tools.'
-              : 'Needs a repository and an employee with workspace tools.',
-          },
-        ]
-      : []),
-    ...((): FieldSpec[] => {
-      const b = tested.get(x.taskId);
-      if (!b || !first) return [];
-      const c = b.check;
-      return [
-        {
-          kind: 'checkbox',
-          name: `baseline:${x.taskId}`,
-          label: `Start “${x.title}” from this tested revision`,
-          help: `${c.repositoryName}, ${c.defaultBranch} at ${c.commitSha.slice(0, 12)}; runner ${c.profile.runner} (${c.profile.version === 0 ? 'platform default profile' : `profile version ${c.profile.version}`}); on ${b.where}. Checked for ${first.name}: another employee, another repository, or a branch that moved since refuses this task alone, and nothing changes for it.`,
-        },
-      ];
-    })(),
-    { kind: 'hidden', name: `version:${x.taskId}`, value: String(x.version) },
-  ]);
-  if (waiting)
-    fields.push({
-      kind: 'select',
-      name: 'expiresInDays',
-      label: 'Authorizations for waiting tasks expire after',
-      defaultValue: '7',
-      options: [
-        { value: '1', label: '1 day' },
-        { value: '3', label: '3 days' },
-        { value: '7', label: '7 days (the longest)' },
-      ],
-    });
   const started = view.tasks.filter((x) => x.launch).length;
 
   return (
@@ -285,21 +180,33 @@ export async function LaunchSection({
                   tenantId,
                   objectiveId,
                   draftId,
-                  open.map((x) => {
-                    // ADR-0133: only the check id is sent; the API resolves the rest.
-                    const b = tested.get(x.taskId);
-                    return {
-                      id: x.taskId,
-                      title: x.title,
-                      ...(b ? { baselineCheckId: b.check.id } : {}),
-                    };
-                  }),
+                  open.map((x) => ({ id: x.taskId, title: x.title })),
                 )}
                 idempotencyKey={randomUUID()}
-                fields={fields}
+                fields={[]}
                 submit="Authorize and start"
                 pending="Authorizing…"
-              />
+              >
+                <LaunchRows
+                  tenantId={tenantId}
+                  draftId={draftId}
+                  defaultAgentId={first?.id ?? ''}
+                  agents={agents.map((a) => ({ value: a.id, label: `${a.name} (${a.roleTitle})` }))}
+                  repositories={repositories.map((r) => ({
+                    value: r.id,
+                    label: `${r.ownerName}/${r.repoName}`,
+                  }))}
+                  expiry={waiting}
+                  rows={open.map((x) => ({
+                    taskId: x.taskId,
+                    title: x.title,
+                    version: x.version,
+                    repositoryId: x.repositoryId,
+                    waits: x.waitsFor.length > 0,
+                    initial: previews.get(x.taskId) ?? null,
+                  }))}
+                />
+              </ActionForm>
             </FormOverlay>
           )}
         </div>

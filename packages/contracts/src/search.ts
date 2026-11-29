@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { RUN_OUTCOMES, RUN_STATES } from '@aicos/domain';
 import { Timestamp, Uuid } from './common.js';
 import { KnowledgeFreshness, KnowledgeKind, KnowledgeProvenance } from './knowledge.js';
 import { ChecksStatus } from './engineering.js';
@@ -14,7 +15,8 @@ import { CapabilityState } from './reuse.js';
  * request only by a reference to it: its GitHub URL, `owner/repo#n`, a bare `#n` (every visible
  * match) or its record id, from stored records only (ADR-0115). `capability_request` finds a
  * cross-team capability request by its id, its title or its requested outcome text, in every
- * state, consolidated ones included (ADR-0134).
+ * state, consolidated ones included (ADR-0134). ADR-0140: within one project (`projectId`), a
+ * `run` is also found by its task title, as pinned in its brief or, for older runs, as current.
  */
 export const SEARCH_KINDS = [
   'company',
@@ -47,6 +49,8 @@ export const PROJECT_SCOPED_KINDS = [
   'knowledge',
   // ADR-0134: a request whose requester or provider project is that project.
   'capability_request',
+  // ADR-0140: a run recorded in that project, found by its task title (pinned brief or current).
+  'run',
 ] as const satisfies readonly SearchKind[];
 
 /** Largest page the search returns; with no `kind`, each kind is capped lower (ADR-0052). */
@@ -68,7 +72,8 @@ export const SearchQuery = z
     /**
      * ADR-0108, ADR-0120, ADR-0124: keep to one project. Applies to `kind=task`, `requirement`,
      * `pull_request` or `knowledge` (knowledge scoped directly to the project), and (ADR-0134)
-     * `capability_request` (its requester or provider project); with no `kind`,
+     * `capability_request` (its requester or provider project), and (ADR-0140) `run` (its
+     * recorded project; runs are found by task title only in a project); with no `kind`,
      * only those kinds are searched (PROJECT_SCOPED_KINDS).
      * Resolved under the caller's tenant (404 when not visible) and applied before ranking,
      * per-kind caps and paging; bound to the cursor.
@@ -76,6 +81,11 @@ export const SearchQuery = z
     projectId: Uuid.optional(),
     /** ADR-0108: with `kind=requirement` only, keep to one lifecycle status (bound to the cursor). */
     status: z.enum(['draft', 'agreed', 'superseded']).optional(),
+    /**
+     * ADR-0140: with `kind=run` and `projectId` only, keep to runs in this recorded state.
+     * Applied before ranking and paging; bound to the cursor.
+     */
+    runState: z.enum(RUN_STATES).optional(),
   })
   .strict()
   .meta({ id: 'SearchQuery' });
@@ -203,6 +213,31 @@ export const SearchCapabilityRequest = z
   .meta({ id: 'SearchCapabilityRequest' });
 export type SearchCapabilityRequest = z.infer<typeof SearchCapabilityRequest>;
 
+/**
+ * ADR-0140: what a run result is, so separate attempts at one task read apart: its recorded
+ * state and outcome, the employee, when it was queued, started and ended, and its task. The
+ * result's title names the task as the run pinned it (`titleSource: 'brief'`), or, for a run
+ * queued before briefs were pinned, as the task is titled now (`'task'`); `taskTitle` is always
+ * the current title, so a renamed task shows both. Only titles and structured state are
+ * searched; prompts, tool arguments and workspace contents are not.
+ */
+export const SearchRun = z
+  .object({
+    state: z.enum(RUN_STATES),
+    outcome: z.enum(RUN_OUTCOMES).nullable(),
+    taskId: Uuid,
+    taskTitle: z.string(),
+    titleSource: z.enum(['brief', 'task']),
+    agentId: Uuid,
+    agentName: z.string(),
+    queuedAt: Timestamp,
+    startedAt: Timestamp.nullable(),
+    endedAt: Timestamp.nullable(),
+  })
+  .strict()
+  .meta({ id: 'SearchRun' });
+export type SearchRun = z.infer<typeof SearchRun>;
+
 export const SearchResult = z
   .object({
     kind: SearchKind,
@@ -229,6 +264,8 @@ export const SearchResult = z
     taskMatch: SearchTaskMatch.nullable(),
     /** ADR-0134: set for a `capability_request` result only; null otherwise. */
     capabilityRequest: SearchCapabilityRequest.nullable(),
+    /** ADR-0140: set for a `run` result only; null otherwise. */
+    run: SearchRun.nullable(),
     updatedAt: Timestamp,
   })
   .strict()

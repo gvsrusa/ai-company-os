@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Kysely } from 'kysely';
 import type { z } from 'zod';
@@ -5,6 +6,7 @@ import type {
   PushSubscription,
   PushSubscriptionCreate,
   PushSubscriptionList,
+  PushSubscriptionUpdate,
 } from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
@@ -16,27 +18,44 @@ interface Row {
   id: string;
   tenant_id: string;
   endpoint: string;
+  label: string | null;
   kinds: Sub['kinds'];
   created_at: Date;
   updated_at: Date;
 }
 
+/**
+ * ADR-0141: SHA-256 of the endpoint, base64url. The browser holding the endpoint computes the same
+ * digest to mark "this browser"; the list itself never carries endpoint URLs.
+ */
+export const endpointDigest = (endpoint: string) =>
+  createHash('sha256').update(endpoint, 'utf8').digest('base64url');
+
 const toSub = (r: Row): Sub => ({
   id: r.id,
   tenantId: r.tenant_id,
-  endpoint: r.endpoint,
+  label: r.label,
+  endpointDigest: endpointDigest(r.endpoint),
   kinds: r.kinds,
   createdAt: r.created_at.toISOString(),
   updatedAt: r.updated_at.toISOString(),
 });
-const COLUMNS = ['id', 'tenant_id', 'endpoint', 'kinds', 'created_at', 'updated_at'] as const;
+const COLUMNS = [
+  'id',
+  'tenant_id',
+  'endpoint',
+  'label',
+  'kinds',
+  'created_at',
+  'updated_at',
+] as const;
 /** A person keeps a handful of browsers per tenant; more is a misbehaving client. */
 const MAX_PER_USER = 20;
 
 /**
  * A person's browser push subscriptions in one tenant (ADR-0058). RLS limits every statement to
  * the caller's own rows, so another person's subscription is indistinguishable from none (404).
- * The keys are stored for delivery only and never returned.
+ * The keys are stored for delivery only and never returned; nor is the endpoint (ADR-0141).
  */
 @Injectable()
 export class NotificationsService {
@@ -83,7 +102,13 @@ export class NotificationsService {
       if (existing) {
         const row = await trx
           .updateTable('push_subscriptions')
-          .set({ p256dh: input.keys.p256dh, auth: input.keys.auth, kinds: input.kinds })
+          .set({
+            p256dh: input.keys.p256dh,
+            auth: input.keys.auth,
+            kinds: input.kinds,
+            // Omitted keeps this browser's name (ADR-0141).
+            ...(input.label !== undefined ? { label: input.label } : {}),
+          })
           .where('id', '=', existing.id)
           .returning(COLUMNS)
           .executeTakeFirstOrThrow();
@@ -97,7 +122,7 @@ export class NotificationsService {
       if (Number(n.n) >= MAX_PER_USER)
         throw new DomainError(
           'conflict',
-          `You already have ${MAX_PER_USER} browsers subscribed here; turn one off first.`,
+          `You already have ${MAX_PER_USER} browsers subscribed here; revoke one under My notification devices first.`,
         );
       const row = await trx
         .insertInto('push_subscriptions')
@@ -108,6 +133,7 @@ export class NotificationsService {
           p256dh: input.keys.p256dh,
           auth: input.keys.auth,
           kinds: input.kinds,
+          label: input.label ?? null,
         })
         .onConflict((oc) => oc.columns(['tenant_id', 'user_id', 'endpoint']).doNothing())
         .returning(COLUMNS)
@@ -117,6 +143,33 @@ export class NotificationsService {
     });
   }
 
+  /**
+   * ADR-0141: renames one of the caller's own browsers in this tenant. RLS (and the explicit
+   * owner filter) make another person's or tenant's subscription indistinguishable from none.
+   */
+  async relabel(
+    scope: TenantScope,
+    id: string,
+    input: z.infer<typeof PushSubscriptionUpdate>,
+  ): Promise<Sub> {
+    const row = await withTenantTx(this.db, scope, (trx) =>
+      trx
+        .updateTable('push_subscriptions')
+        .set({ label: input.label })
+        .where('id', '=', id)
+        .where('user_id', '=', scope.userId)
+        .returning(COLUMNS)
+        .executeTakeFirst(),
+    );
+    if (!row) throw new DomainError('not_found', 'The requested resource was not found.');
+    return toSub(row);
+  }
+
+  /**
+   * Revokes one of the caller's own browsers in this tenant (any of them, not only the current
+   * one: ADR-0141). Its pending deliveries, backoff retries included, go with it (ON DELETE
+   * CASCADE), and the sender re-checks the subscription right before each request.
+   */
   async remove(scope: TenantScope, id: string): Promise<void> {
     const r = await withTenantTx(this.db, scope, (trx) =>
       trx

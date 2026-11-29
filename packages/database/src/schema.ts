@@ -1768,6 +1768,8 @@ export interface DB {
   plan_draft_queue_dismissals: PlanDraftQueueDismissalsTable;
   /** 0122 (ADR-0135). */
   change_reviews: ChangeReviewsTable;
+  /** 0125 (ADR-0139). */
+  plan_review_assignments: PlanReviewAssignmentsTable;
 }
 
 /** A CI or reported build of an application's repository at an exact revision (ADR-0038). */
@@ -2424,6 +2426,8 @@ export interface PushSubscriptionsTable {
   p256dh: string;
   auth: string;
   kinds: ColumnType<PushKind[], PushKind[], PushKind[]>;
+  /** The subscriber's own name for this browser (ADR-0141, migration 0127). */
+  label: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
 }
@@ -2814,8 +2818,26 @@ export interface PlanDraftQueueDismissalsTable {
   draft_id: string;
   draft_version: number;
   user_id: string;
+  /** 0125 (ADR-0139): the review assignment revision it was made in (0: before any handoff). */
+  assignment_revision: ColumnType<number, number | undefined, never>;
   /** Set by the database. */
   dismissed_at: ColumnType<Date, never, never>;
+}
+
+/** 0125 (ADR-0139): who a ready plan draft's queue item waits for, one row per handoff. */
+export interface PlanReviewAssignmentsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  draft_id: string;
+  draft_version: number;
+  revision: number;
+  assignee_id: string;
+  /** Null: the item was with owners and admins when it was handed off. */
+  previous_assignee_id: string | null;
+  assigned_by: string;
+  /** Set by the database. */
+  created_at: ColumnType<Date, never, never>;
 }
 
 /**

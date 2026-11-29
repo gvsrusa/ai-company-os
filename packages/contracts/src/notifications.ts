@@ -77,6 +77,19 @@ export const PushEndpoint = z
   }, 'must be an https URL without credentials or fragment')
   .meta({ example: 'https://fcm.googleapis.com/fcm/send/…' });
 
+/**
+ * ADR-0141: the subscriber's own name for one browser ("Work laptop"): plain text, trimmed,
+ * 1–60 characters, no control characters. Rendered as text only.
+ */
+export const PushDeviceLabel = z
+  .string()
+  .trim()
+  .min(1)
+  .max(60)
+  // eslint-disable-next-line no-control-regex
+  .refine((v) => !/[\u0000-\u001f\u007f-\u009f]/.test(v), 'must not contain control characters')
+  .meta({ example: 'Work laptop' });
+
 export const PushSubscriptionCreate = z
   .object({
     endpoint: PushEndpoint,
@@ -93,16 +106,30 @@ export const PushSubscriptionCreate = z
       .min(1)
       .max(12)
       .refine((k) => new Set(k).size === k.length, 'kinds must not repeat'),
+    /** ADR-0141: optional name for this browser; omitted keeps an existing name. */
+    label: PushDeviceLabel.nullable().optional(),
   })
   .strict()
   .meta({ id: 'PushSubscriptionCreate' });
 
-/** A subscription as its owner sees it; the keys are never returned. */
+/**
+ * The SHA-256 of a subscription's endpoint, base64url without padding (43 characters): lets the
+ * browser that holds the endpoint recognize its own subscription (ADR-0141) without the list
+ * carrying endpoint URLs, which are delivery capabilities.
+ */
+export const PushEndpointDigest = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+
+/**
+ * A subscription as its owner sees it ("My notification devices", ADR-0141). Neither the
+ * endpoint nor the keys are returned: only the endpoint's digest, so this browser can be marked.
+ */
 export const PushSubscription = z
   .object({
     id: Uuid,
     tenantId: Uuid,
-    endpoint: z.string(),
+    /** Null for a browser its owner has not named (legacy subscriptions included). */
+    label: PushDeviceLabel.nullable(),
+    endpointDigest: PushEndpointDigest,
     kinds: z.array(PushKind),
     createdAt: Timestamp,
     updatedAt: Timestamp,
@@ -120,6 +147,12 @@ export const PushSubscriptionList = z
   })
   .strict()
   .meta({ id: 'PushSubscriptionList' });
+
+/** ADR-0141: rename one of the caller's own browsers; null clears the name. */
+export const PushSubscriptionUpdate = z
+  .object({ label: PushDeviceLabel.nullable() })
+  .strict()
+  .meta({ id: 'PushSubscriptionUpdate' });
 
 /**
  * A same-origin app path a notification may open: `/t/<tenant uuid>` followed by plain path

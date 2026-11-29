@@ -7,6 +7,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Req,
   Res,
 } from '@nestjs/common';
@@ -20,6 +21,8 @@ import {
   PlanDraftRetry,
   PlanDraftSuccessorRemap,
   PlanDraftUpdate,
+  PlanLaunchPreviewQuery,
+  PlanReviewHandoff,
   type AgentRun,
 } from '@aicos/contracts';
 import type { z } from 'zod';
@@ -183,13 +186,53 @@ export class PlanningController {
   async dismiss(@Req() req: AppRequest, @Param('draftId') id: string, @Body() raw: unknown) {
     const draftId = uuidParam('draftId', id);
     const expected = expectedVersion(req.header('if-match'));
-    parse(PlanDraftQueueDismiss, raw ?? {});
+    const input = parse(PlanDraftQueueDismiss, raw ?? {});
     return this.planning.dismissFromQueue(
       this.ctx(req),
       draftId,
       expected,
       requireTenant(req).role,
+      input.assignmentRevision,
     );
+  }
+
+  /** ADR-0139: who a plan's queue item waits for, and whether the caller may hand it off. */
+  @Get('plan-drafts/:draftId/review')
+  @RequireAction('company.read')
+  review(@Req() req: AppRequest, @Param('draftId') id: string) {
+    return this.planning.review(
+      this.ctx(req).scope,
+      uuidParam('draftId', id),
+      requireTenant(req).role,
+    );
+  }
+
+  /**
+   * ADR-0139: "Hand off plan review" (If-Match: the draft version). Its current recipient, or an
+   * owner/admin, names an active teammate who may apply plans; the queue item and its push move
+   * to them. Authorship and apply permission do not change.
+   */
+  @Post('plan-drafts/:draftId/review-handoffs')
+  @HttpCode(200)
+  @RequireAction('task.write')
+  async handOff(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('draftId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const draftId = uuidParam('draftId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(PlanReviewHandoff, raw);
+    const r = await this.planning.handOffReview(
+      this.ctx(req),
+      draftId,
+      expected,
+      requireTenant(req).role,
+      input,
+    );
+    res.setHeader('ETag', etagFor(r.draftVersion));
+    return r;
   }
 
   /**
@@ -268,6 +311,25 @@ export class PlanningController {
   @RequireAction('company.read')
   launchView(@Req() req: AppRequest, @Param('draftId') id: string) {
     return this.launcher.view(this.ctx(req).scope, uuidParam('draftId', id));
+  }
+
+  /**
+   * ADR-0139: one launch row previewed for the employee and repository selected for it, without
+   * attaching the repository. Read-only (`company.read`); the launch re-checks everything.
+   */
+  @Get('plan-drafts/:draftId/launch-preview')
+  @RequireAction('company.read')
+  launchPreview(
+    @Req() req: AppRequest,
+    @Param('draftId') id: string,
+    @Query() raw: Record<string, unknown>,
+  ) {
+    return this.launcher.preview(
+      this.ctx(req).scope,
+      requireTenant(req).role,
+      uuidParam('draftId', id),
+      parse(PlanLaunchPreviewQuery, raw),
+    );
   }
 
   /**

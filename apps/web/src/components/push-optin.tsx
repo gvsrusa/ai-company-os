@@ -4,6 +4,8 @@ import { useEffect, useId, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { subscribePushAction, unsubscribePushAction } from '@/app/notification-actions';
+import { PushDevices, type PushDevice } from '@/components/push-devices';
+import { endpointDigest } from '@/components/push-digest';
 
 type Kind =
   | 'approval'
@@ -40,11 +42,16 @@ const KINDS: { value: Kind; label: string; optIn?: true }[] = [
   { value: 'run_outcome_unknown', label: 'Run outcomes still unknown (owners)', optIn: true },
 ];
 
+const KIND_LABELS: Record<string, string> = Object.fromEntries(
+  KINDS.map((k) => [k.value, k.label]),
+);
+
 export interface PushState {
   /** False when the deployment has no VAPID keys. */
   available: boolean;
   publicKey: string | null;
-  subscriptions: { id: string; endpoint: string; kinds: Kind[] }[];
+  /** The person's browsers here (ADR-0141): no endpoint URLs, only their digests. */
+  subscriptions: (PushDevice & { kinds: Kind[] })[];
 }
 
 /** What this browser can do, found out after mount (the server cannot know). */
@@ -52,7 +59,7 @@ type Local =
   | { state: 'checking' }
   | { state: 'unsupported' }
   | { state: 'blocked' }
-  | { state: 'ready'; endpoint: string | null };
+  | { state: 'ready'; digest: string | null };
 
 const keyBytes = (b64url: string) => {
   const s = atob(b64url.replace(/-/g, '+').replace(/_/g, '/'));
@@ -85,7 +92,8 @@ export function PushOptIn({ tenantId, push }: { tenantId: string; push: PushStat
       if (Notification.permission === 'denied') return live && setLocal({ state: 'blocked' });
       const reg = await navigator.serviceWorker.getRegistration('/');
       const sub = await reg?.pushManager.getSubscription();
-      if (live) setLocal({ state: 'ready', endpoint: sub?.endpoint ?? null });
+      const digest = sub ? await endpointDigest(sub.endpoint) : null;
+      if (live) setLocal({ state: 'ready', digest });
     })().catch(() => live && setLocal({ state: 'unsupported' }));
     return () => {
       live = false;
@@ -93,8 +101,8 @@ export function PushOptIn({ tenantId, push }: { tenantId: string; push: PushStat
   }, []);
 
   const mine =
-    local.state === 'ready' && local.endpoint
-      ? (push?.subscriptions.find((s) => s.endpoint === local.endpoint) ?? null)
+    local.state === 'ready' && local.digest
+      ? (push?.subscriptions.find((s) => s.endpointDigest === local.digest) ?? null)
       : null;
   // The person's unsaved choice; until they change something, what is saved (or every kind
   // that is not opt-in only).
@@ -157,7 +165,7 @@ export function PushOptIn({ tenantId, push }: { tenantId: string; push: PushStat
           setMessage({ tone: 'error', text: r.message });
           return;
         }
-        setLocal({ state: 'ready', endpoint: sub.endpoint });
+        setLocal({ state: 'ready', digest: await endpointDigest(sub.endpoint) });
         setKinds(null);
         setMessage({ tone: 'ok', text: mine ? 'Saved.' : 'Notifications are on in this browser.' });
         router.refresh();
@@ -251,6 +259,15 @@ export function PushOptIn({ tenantId, push }: { tenantId: string; push: PushStat
         >
           {message?.text}
         </p>
+        {push && (
+          <PushDevices
+            tenantId={tenantId}
+            devices={push.subscriptions}
+            current={local.state === 'ready' ? local.digest : null}
+            kindLabels={KIND_LABELS}
+            headingId={`${id}-devices`}
+          />
+        )}
       </div>
     </details>
   );

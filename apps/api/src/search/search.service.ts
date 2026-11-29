@@ -3,6 +3,7 @@ import { sql, type Kysely, type RawBuilder, type Transaction } from 'kysely';
 import { can, type Action } from '@aicos/authz';
 import type {
   ProjectRequirementSearchPage,
+  SearchRun,
   ProjectRequirementSearchQuery,
   SearchIdentifier,
   SearchKind,
@@ -11,7 +12,7 @@ import type {
   SearchResult,
 } from '@aicos/contracts';
 import { PROJECT_SCOPED_KINDS, SEARCH_KINDS } from '@aicos/contracts';
-import { DomainError, type Role } from '@aicos/domain';
+import { DomainError, type Role, type RunOutcome, type RunState } from '@aicos/domain';
 import {
   knowledgeProvenance,
   withTenantTx,
@@ -102,14 +103,17 @@ const KIND_ACTION: Record<SearchKind, Action> = {
   capability_request: 'catalog.read',
 };
 
-/** Kinds found only by an exact identifier, never by title text (ADR-0095). */
+/**
+ * Kinds found only by an exact identifier, never by title text (ADR-0095). ADR-0140: a run is
+ * also found by its task title, but only within one project (`projectId`).
+ */
 const IDENTIFIER_ONLY: ReadonlySet<SearchKind> = new Set(['run', 'build']);
 
 /** Approval titles exist only in code: requests are read in pages of this size (ADR-0095). */
 export const APPROVAL_BATCH = 500;
 
 /** Kinds read by their own query rather than the shared `base` SELECT. */
-type Own = 'approval' | 'knowledge' | 'requirement' | 'pull_request' | 'capability_request';
+type Own = 'approval' | 'knowledge' | 'requirement' | 'pull_request' | 'capability_request' | 'run';
 
 /** The alias each kind's SELECT gives its own table (constant SQL, never user input). */
 const ALIAS: Record<Exclude<SearchKind, Own>, string> = {
@@ -120,7 +124,6 @@ const ALIAS: Record<Exclude<SearchKind, Own>, string> = {
   application: 'a',
   interface: 'i',
   deployment: 'd',
-  run: 'r',
   build: 'b',
 };
 
@@ -144,6 +147,20 @@ function identifierWhere(
       WHERE x.tenant_id = b.tenant_id AND x.build_id = b.id AND x.digest = ${ident.value})`;
   return null;
 }
+
+/** ADR-0140: a run row: the shared columns plus what tells two attempts apart. */
+type RunRow = Row & {
+  brief_title: string | null;
+  task_id: string;
+  task_title: string;
+  state: RunState;
+  outcome: RunOutcome | null;
+  agent_id: string;
+  agent_name: string;
+  created_at: Date;
+  started_at: Date | null;
+  ended_at: Date | null;
+};
 
 interface Row {
   id: string;
@@ -224,17 +241,6 @@ function base(kind: Exclude<SearchKind, Own>, t: string): RawBuilder<Row> {
         JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id
         JOIN repositories g ON g.tenant_id = d.tenant_id AND g.id = d.repository_id
         WHERE d.tenant_id = ${t}`;
-    case 'run':
-      return sql`SELECT r.id, 'Run of ' || k.title AS title, c.id AS company_id, c.name AS company_name,
-          p.id AS project_id, p.name AS project_name,
-          NULL::uuid AS application_id, NULL::text AS application_name,
-          NULL::uuid AS repository_id, NULL::text AS repository_name,
-          coalesce(r.ended_at, r.started_at, r.created_at) AS ts
-        FROM agent_runs r
-        JOIN tasks k ON k.tenant_id = r.tenant_id AND k.id = r.task_id
-        JOIN projects p ON p.tenant_id = r.tenant_id AND p.id = r.project_id
-        JOIN companies c ON c.tenant_id = r.tenant_id AND c.id = r.company_id
-        WHERE r.tenant_id = ${t}`;
     case 'build':
       // The build's own id, its run and attempt tell two builds of one commit apart.
       return sql`SELECT b.id,
@@ -273,6 +279,7 @@ function result(
   pullRequest: SearchResult['pullRequest'] = null,
   taskMatch: SearchResult['taskMatch'] = null,
   capabilityRequest: SearchResult['capabilityRequest'] = null,
+  run: SearchResult['run'] = null,
 ): SearchResult {
   return {
     kind,
@@ -295,6 +302,7 @@ function result(
     pullRequest,
     taskMatch,
     capabilityRequest,
+    run,
     updatedAt: r.ts.toISOString(),
   };
 }
@@ -327,15 +335,24 @@ export class SearchService {
     if (input.projectId !== undefined && input.kind && !PROJECT_SCOPED.has(input.kind))
       throw new DomainError(
         'validation_failed',
-        'The project filter needs kind=task, requirement, pull_request, knowledge or capability_request, or no kind.',
+        'The project filter needs kind=task, requirement, pull_request, knowledge, capability_request or run, or no kind.',
         {
           errors: [
             {
               path: 'projectId',
               message:
-                'requires kind=task, requirement, pull_request, knowledge or capability_request',
+                'requires kind=task, requirement, pull_request, knowledge, capability_request or run',
             },
           ],
+        },
+      );
+    // ADR-0140: the run-state filter keeps a project's run search to one recorded state.
+    if (input.runState !== undefined && (input.kind !== 'run' || input.projectId === undefined))
+      throw new DomainError(
+        'validation_failed',
+        'The run state filter needs kind=run and a project.',
+        {
+          errors: [{ path: 'runState', message: 'requires kind=run and projectId' }],
         },
       );
     const scoped = input.projectId !== undefined || input.status !== undefined;
@@ -349,7 +366,7 @@ export class SearchService {
       input.kind === 'requirement' && scoped
         ? `search-requirement:${JSON.stringify([scope.tenantId, q.toLowerCase(), filter.projectId ?? null, filter.status ?? null])}`
         : input.projectId !== undefined
-          ? `search-project:${JSON.stringify([scope.tenantId, input.projectId, input.kind, text])}`
+          ? `search-project:${JSON.stringify([scope.tenantId, input.projectId, input.kind, text, input.runState ?? null])}`
           : `search:${scope.tenantId}:${input.kind}:${text}`;
     const offset = input.cursor ? this.offsetOf(cursorScope, input.cursor) : 0;
     const kinds = (input.kind ? [input.kind] : SEARCH_KINDS).filter(
@@ -358,7 +375,11 @@ export class SearchService {
         (input.projectId === undefined || PROJECT_SCOPED.has(k)) &&
         (k === 'pull_request'
           ? pr !== null || ident?.type === 'id'
-          : ident !== null || !IDENTIFIER_ONLY.has(k)),
+          : k === 'run'
+            ? // ADR-0140: by task title only within a project; by id anywhere (not a SHA/digest).
+              ident?.type === 'id' ||
+              (ident === null && pr === null && input.projectId !== undefined)
+            : ident !== null || !IDENTIFIER_ONLY.has(k)),
     );
     // One more than the page so we know whether another page exists.
     const take = input.kind ? input.limit + 1 : Math.min(input.limit, PER_KIND_CAP);
@@ -397,26 +418,31 @@ export class SearchService {
                       offset,
                       input.projectId,
                     )
-                  : kind === 'pull_request'
-                    ? await this.pullRequests(
-                        trx,
-                        scope.tenantId,
-                        ident,
-                        pr,
-                        take,
-                        offset,
-                        input.projectId,
-                      )
-                    : await this.records(
-                        trx,
-                        kind,
-                        scope.tenantId,
-                        q,
-                        ident,
-                        take,
-                        offset,
-                        input.projectId,
-                      )),
+                  : kind === 'run'
+                    ? await this.runs(trx, scope.tenantId, q, ident, take, offset, {
+                        projectId: input.projectId,
+                        state: input.runState,
+                      })
+                    : kind === 'pull_request'
+                      ? await this.pullRequests(
+                          trx,
+                          scope.tenantId,
+                          ident,
+                          pr,
+                          take,
+                          offset,
+                          input.projectId,
+                        )
+                      : await this.records(
+                          trx,
+                          kind,
+                          scope.tenantId,
+                          q,
+                          ident,
+                          take,
+                          offset,
+                          input.projectId,
+                        )),
         );
       return all;
     });
@@ -470,6 +496,87 @@ export class SearchService {
       ORDER BY tier, b.ts DESC, b.id DESC
       LIMIT ${take} OFFSET ${offset}`.execute(trx);
     return rows.map((r) => result(kind, r, MATCH_TIERS[r.tier] ?? 'contains'));
+  }
+
+  /**
+   * ADR-0140: agent runs, by their exact id anywhere in the tenant or, within one project, by
+   * their task's title: the title the run pinned in its brief and the task's current title (so
+   * a renamed task is found by either name), exact → prefix → contains, LIKE metacharacters
+   * literal. The run's own recorded project and the optional state filter are in the WHERE, so
+   * they apply before ranking, per-kind caps, LIMIT and OFFSET; ties order by time, then id.
+   * Only titles and structured state are read; prompts, tool arguments, output and workspace
+   * contents are not.
+   */
+  private async runs(
+    trx: Trx,
+    tenantId: string,
+    q: string,
+    ident: Identifier | null,
+    take: number,
+    offset: number,
+    f: { projectId?: string | undefined; state?: RunState | undefined },
+  ): Promise<SearchResult[]> {
+    if (ident && ident.type !== 'id') return [];
+    if (!ident && f.projectId === undefined) return [];
+    const from = sql<RunRow>`SELECT r.id, coalesce(r.brief_snapshot->>'title', k.title) AS title,
+          c.id AS company_id, c.name AS company_name, p.id AS project_id, p.name AS project_name,
+          NULL::uuid AS application_id, NULL::text AS application_name,
+          NULL::uuid AS repository_id, NULL::text AS repository_name,
+          coalesce(r.ended_at, r.started_at, r.created_at) AS ts,
+          r.brief_snapshot->>'title' AS brief_title, k.id AS task_id, k.title AS task_title,
+          r.state, r.outcome, r.agent_id, a.name AS agent_name,
+          r.created_at, r.started_at, r.ended_at
+        FROM agent_runs r
+        JOIN tasks k ON k.tenant_id = r.tenant_id AND k.id = r.task_id
+        JOIN projects p ON p.tenant_id = r.tenant_id AND p.id = r.project_id
+        JOIN companies c ON c.tenant_id = r.tenant_id AND c.id = r.company_id
+        JOIN agents a ON a.tenant_id = r.tenant_id AND a.id = r.agent_id
+        WHERE r.tenant_id = ${tenantId}
+          ${f.projectId === undefined ? sql`` : sql`AND r.project_id = ${f.projectId}::uuid`}
+          ${f.state === undefined ? sql`` : sql`AND r.state = ${f.state}`}
+          ${ident ? sql`AND r.id = ${ident.value}::uuid` : sql``}`;
+    const lit = likeEscape(q);
+    const any = `%${lit}%`;
+    const tierOf = (col: RawBuilder<unknown>) =>
+      sql`CASE WHEN ${col} IS NULL THEN 3 WHEN lower(${col}) = lower(${q}) THEN 0
+               WHEN ${col} ILIKE ${`${lit}%`} ESCAPE '\\' THEN 1
+               WHEN ${col} ILIKE ${any} ESCAPE '\\' THEN 2 ELSE 3 END`;
+    const { rows } = ident
+      ? await sql<RunRow & { tier: number }>`
+          SELECT b.*, 0 AS tier FROM (${from}) b
+          ORDER BY b.ts DESC, b.id DESC LIMIT ${take} OFFSET ${offset}`.execute(trx)
+      : await sql<RunRow & { tier: number }>`
+          SELECT b.*, LEAST(${tierOf(sql`b.brief_title`)}, ${tierOf(sql`b.task_title`)}) AS tier
+            FROM (${from}) b
+           WHERE b.brief_title ILIKE ${any} ESCAPE '\\' OR b.task_title ILIKE ${any} ESCAPE '\\'
+           ORDER BY tier, b.ts DESC, b.id DESC
+           LIMIT ${take} OFFSET ${offset}`.execute(trx);
+    return rows.map((r) => {
+      const run: SearchRun = {
+        state: r.state,
+        outcome: r.outcome,
+        taskId: r.task_id,
+        taskTitle: r.task_title,
+        titleSource: r.brief_title === null ? 'task' : 'brief',
+        agentId: r.agent_id,
+        agentName: r.agent_name,
+        queuedAt: new Date(r.created_at).toISOString(),
+        startedAt: r.started_at ? new Date(r.started_at).toISOString() : null,
+        endedAt: r.ended_at ? new Date(r.ended_at).toISOString() : null,
+      };
+      return result(
+        'run',
+        { ...r, title: `Run of ${r.title}` },
+        ident ? 'exact' : (MATCH_TIERS[r.tier] ?? 'contains'),
+        ident ? 'id' : null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        run,
+      );
+    });
   }
 
   /**
