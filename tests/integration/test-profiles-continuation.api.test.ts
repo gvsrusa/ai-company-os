@@ -795,7 +795,12 @@ describe.skipIf(!dockerUp)('skipped suites and readable reports stay honest (ADR
     ).evidence;
     const tested = evidence.find((e) => e.evidenceType === 'provider_test');
     const pr = evidence.find((e) => e.evidenceType === 'pull_request');
-    expect(tested?.summary).toEqual(rep);
+    // ADR-0122: the stored report is the event's, bound to the workspace revision it tested.
+    expect(tested?.summary).toEqual({
+      ...rep,
+      revision: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
+      treeSha: expect.stringMatching(/^[0-9a-f]{40}$/),
+    });
     expect(opened).toMatchObject({
       testsPassed: rep.passed,
       testOutcome: rep.outcome,

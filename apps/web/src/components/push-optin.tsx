@@ -15,7 +15,8 @@ type Kind =
   | 'migration_ready'
   | 'plan_ready'
   | 'plan_failed'
-  | 'rework_requested';
+  | 'rework_requested'
+  | 'capability_question';
 const KINDS: { value: Kind; label: string }[] = [
   { value: 'approval', label: 'Approvals' },
   { value: 'task_review', label: 'Reviews' },
@@ -31,6 +32,8 @@ const KINDS: { value: Kind; label: string }[] = [
   { value: 'plan_failed', label: 'Plans that failed to generate' },
   // ADR-0117: opens the task's run preview; nothing starts until you choose.
   { value: 'rework_requested', label: 'Requested rework to start' },
+  // ADR-0125: opens the request's answer form; the question itself stays on the page.
+  { value: 'capability_question', label: 'Provider questions to answer' },
 ];
 
 export interface PushState {

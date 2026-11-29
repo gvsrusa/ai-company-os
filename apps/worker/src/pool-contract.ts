@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { MAX_OUTPUT_TOKENS_PER_CALL, type ChatMessage, type ToolCall } from '@aicos/agent-runtime';
+import {
+  MAX_OUTPUT_TOKENS_PER_CALL,
+  untrusted,
+  type ChatMessage,
+  type ToolCall,
+} from '@aicos/agent-runtime';
 import {
   TEST_OUTCOME_TEXT,
   TEST_RUNNER_SPECS,
@@ -11,6 +16,7 @@ import {
   type TestProfileSnapshot,
   type TestRunner,
 } from '@aicos/domain';
+import { PUBLICATION_CONFLICT_KINDS } from './publication.js';
 
 /**
  * Data contract between the platform worker and a private worker pool (RUN-012, ADR-0035).
@@ -259,15 +265,32 @@ export const PoolPublishInput = z
     repo: PoolRepo,
     baseSha: Sha,
     defaultBranch: z.string().min(1).max(255),
-    branch: z.string().regex(/^aicos\/run-[0-9a-f]{8}$/),
+    /** ADR-0122: the full run id; runs prepared before it keep the eight-character branch. */
+    branch: z
+      .string()
+      .regex(
+        /^aicos\/run-(?:[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/,
+      ),
     paths: z.array(RelPath).min(1).max(1000),
     taskTitle: z.string().max(300),
     testProfile: PoolTestProfile,
     /** The pull request this replacement continues (linked in its text), or null. */
     continuation: PoolContinuation.nullable(),
+    /**
+     * ADR-0122: the run's one repair is still available. A repairable test failure is then
+     * returned (`repair`) without publishing anything.
+     */
+    repair: z.boolean().optional(),
   })
   .strict();
 export type PoolPublishInput = z.infer<typeof PoolPublishInput>;
+
+const PrUrl = z
+  .string()
+  .max(500)
+  .regex(/^https:\/\/[^\s/]+\/[^\s]+\/pull\/[0-9]+$/);
+const Revision = z.string().regex(/^sha256:[0-9a-f]{64}$/);
+const BranchName = z.string().max(255);
 
 export const PoolPublished = z.discriminatedUnion('status', [
   z.object({ status: z.literal('lost') }).strict(),
@@ -282,11 +305,56 @@ export const PoolPublished = z.discriminatedUnion('status', [
       pr: z
         .object({
           number: z.number().int().positive(),
-          url: z
-            .string()
-            .max(500)
-            .regex(/^https:\/\/[^\s/]+\/[^\s]+\/pull\/[0-9]+$/),
+          url: PrUrl,
           state: z.enum(['open', 'closed', 'merged']),
+        })
+        .strict(),
+      /** ADR-0122 (absent from older pools): the verified commit's git tree. */
+      treeSha: Sha.optional(),
+      /** ADR-0122: the workspace revision the tests ran on. */
+      revision: Revision.optional(),
+      /** ADR-0122: the branch or pull request existed from an earlier attempt. */
+      recovered: z.boolean().optional(),
+    })
+    .strict(),
+  /** ADR-0122: the tests failed repairably and the run's repair is available: nothing published. */
+  z
+    .object({
+      status: z.literal('repair'),
+      sandbox: PoolSandboxResult,
+      testRunner: z.enum(TEST_RUNNERS),
+      revision: Revision,
+    })
+    .strict(),
+  /** ADR-0122: what the branch or pull request holds is not the tested code: nothing recorded. */
+  z
+    .object({
+      status: z.literal('conflict'),
+      sandbox: PoolSandboxResult.nullable(),
+      testRunner: z.enum(TEST_RUNNERS),
+      revision: Revision,
+      conflict: z
+        .object({
+          kind: z.enum(PUBLICATION_CONFLICT_KINDS),
+          branch: BranchName,
+          expected: z.object({ baseSha: Sha, treeSha: Sha, baseBranch: BranchName }).strict(),
+          observed: z
+            .object({
+              branchSha: Sha.nullable(),
+              treeSha: Sha.nullable(),
+              parents: z.array(Sha).max(20).nullable(),
+              pullRequest: z
+                .object({
+                  number: z.number().int().positive(),
+                  url: PrUrl,
+                  state: z.enum(['open', 'closed', 'merged']),
+                  headSha: Sha,
+                  baseBranch: BranchName,
+                })
+                .strict()
+                .nullable(),
+            })
+            .strict(),
         })
         .strict(),
     })
@@ -301,13 +369,52 @@ export type PoolPublished = z.infer<typeof PoolPublished>;
 export function publicationProblem(
   pr: { url: string; number: number; state: string },
   repo: { owner: string; name: string },
+  /** ADR-0122: a recovered pull request may already have been merged (never closed). */
+  recovered = false,
 ): string | null {
   // GitHub owner and repository names are case-insensitive.
   const expected = `https://github.com/${repo.owner}/${repo.name}/pull/${pr.number}`;
   if (pr.url.toLowerCase() !== expected.toLowerCase())
     return "the pull request is not in the run's GitHub repository";
-  if (pr.state !== 'open') return `the pull request is ${pr.state}, not open`;
+  if (pr.state !== 'open' && !(recovered && pr.state === 'merged'))
+    return `the pull request is ${pr.state}, not open`;
   return null;
+}
+
+/**
+ * ADR-0122: a report the run's one repair may be offered for: an actual test failure (a complete
+ * summary with at least one failed test, not a timeout) with output to learn from. Missing
+ * dependencies, an unsupported runner, zero tests and an unreadable report keep their outcomes.
+ */
+export function repairableFailure(
+  report: Pick<TestReportData, 'outcome' | 'tests' | 'failed' | 'timedOut'>,
+  r: PoolSandboxResult | null,
+): boolean {
+  return (
+    report.outcome === 'failed' &&
+    !report.timedOut &&
+    report.tests !== null &&
+    report.tests > 0 &&
+    report.failed !== null &&
+    report.failed > 0 &&
+    r !== null &&
+    `${r.stdout}${r.stderr}`.trim().length > 0
+  );
+}
+
+/** The most output a repair message carries (the end of the log, where failures are summarized). */
+export const REPAIR_OUTPUT_CHARS = 6000;
+
+/**
+ * ADR-0122: the message that returns the failing report to the run. The test output is untrusted
+ * data (it can contain anything the repository prints), wrapped like a tool result.
+ */
+export function repairMessage(report: TestReportData, log: string): string {
+  return [
+    `The pre-publication tests failed: \`${report.command}\` exited ${report.exitCode} (${testCountText(report)}).`,
+    'Nothing has been published yet. You have one attempt to fix the failure: change the code with the workspace tools (change a test only if the test itself is wrong), then give your final answer without tool calls. The tests run again before publishing, and the pull request is published according to that result. Your remaining limits still apply.',
+    untrusted('run_tests', { outputTail: log.slice(-REPAIR_OUTPUT_CHARS) }),
+  ].join('\n\n');
 }
 
 /** The sandbox test log as stored (same format on the platform and on a pool). */

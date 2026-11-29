@@ -15,6 +15,8 @@ import {
   POOL_LEASE_MAX_WAIT_SECONDS,
   POOL_OFFLINE_AFTER_SECONDS,
   POOL_TOKEN_PATTERN,
+  poolWorkerVersionStatus,
+  PRIVATE_WORKER_REQUIRED,
   type PoolJobKind,
 } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
@@ -74,6 +76,7 @@ const toPool = (r: PoolRow): In<typeof WorkerPool> => ({
   online: r.status === 'active' && r.online,
   lastSeenAt: r.last_seen_at ? r.last_seen_at.toISOString() : null,
   lastVersion: r.last_version,
+  versionStatus: poolWorkerVersionStatus(r.last_version),
   createdAt: r.created_at.toISOString(),
   revokedAt: r.revoked_at ? r.revoked_at.toISOString() : null,
 });
@@ -198,7 +201,11 @@ export class WorkerPoolsService {
         .orderBy('created_at')
         .limit(200)
         .execute();
-      return { items: rows.map((r) => toPool(r as PoolRow)), poolsEnabled: this.enabled() };
+      return {
+        items: rows.map((r) => toPool(r as PoolRow)),
+        poolsEnabled: this.enabled(),
+        requiredWorkerVersion: PRIVATE_WORKER_REQUIRED,
+      };
     });
   }
 

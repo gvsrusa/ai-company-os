@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { RUN_OUTCOMES } from '@aicos/domain';
-import { Timestamp, Uuid } from './common.js';
+import { Timestamp, Uuid, Version } from './common.js';
 import { TaskState } from './runtime.js';
 
 /**
@@ -38,6 +38,10 @@ export const ChangeKind = z.enum([
   'pull_request_reported',
   'design_review',
   'capability_decision',
+  'requirement_agreed',
+  'requirement_replaced',
+  'requirement_dropped',
+  'requirement_tasks_carried',
 ]);
 
 /** The record an entry was read from; `(type, id)` is unique and never changes. */
@@ -52,12 +56,16 @@ export const ChangeSource = z
       'pull_request_webhook_event',
       'design_review',
       'capability_decision',
+      'requirement_decision',
+      'requirement_carry_forward',
     ]),
     id: Uuid,
   })
   .strict();
 
 const Ref = z.object({ id: Uuid, name: z.string() }).strict();
+/** A requirement as an entry names it (ADR-0126). */
+const RequirementKeyRef = z.object({ id: Uuid, key: z.string() }).strict();
 const PullRequestState = z.enum(['open', 'closed', 'merged']);
 const Sha = z.string().regex(/^[0-9a-f]{40}$/);
 
@@ -161,6 +169,49 @@ export const ChangeDetail = z.discriminatedUnion('kind', [
       reason: z.string(),
     })
     .strict(),
+  /**
+   * ADR-0126: a person's decision about a requirement, read from its immutable record. The
+   * entry's actor is that person and its `at` when it was recorded. Versions are the
+   * requirement's before and after (`fromVersion` null when not recorded, on history).
+   */
+  z
+    .object({
+      kind: z.literal('requirement_agreed'),
+      key: z.string(),
+      fromVersion: Version.nullable(),
+      toVersion: Version,
+    })
+    .strict(),
+  z
+    .object({
+      /** Replaced: one decision, though the same transaction created the successor (a draft). */
+      kind: z.literal('requirement_replaced'),
+      key: z.string(),
+      successor: RequirementKeyRef,
+      /** The reason given (untrusted text; plain text). Null on history recorded without one. */
+      reason: z.string().nullable(),
+      fromVersion: Version.nullable(),
+      toVersion: Version,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('requirement_dropped'),
+      key: z.string(),
+      reason: z.string().nullable(),
+      fromVersion: Version.nullable(),
+      toVersion: Version,
+    })
+    .strict(),
+  z
+    .object({
+      /** ADR-0121: tasks of a replaced requirement linked to its agreed successor as well. */
+      kind: z.literal('requirement_tasks_carried'),
+      predecessor: RequirementKeyRef.extend({ version: Version }).strict(),
+      successor: RequirementKeyRef.extend({ version: Version }).strict(),
+      tasks: z.array(z.object({ id: Uuid, title: z.string() }).strict()),
+    })
+    .strict(),
 ]);
 
 export const ChangeItem = z
@@ -174,12 +225,22 @@ export const ChangeItem = z
     project: Ref,
     /** A capability decision's other project (the provider), when it is a different one. */
     counterpartProject: Ref.nullable(),
-    /** The task the entry is grouped under; null for design reviews and capability decisions. */
+    /**
+     * The task the entry is grouped under; null for design reviews, capability decisions and
+     * requirement decisions (grouped under the requirement).
+     */
     task: z.object({ id: Uuid, title: z.string(), state: TaskState }).strict().nullable(),
     /** What the entry links to. */
     subject: z
       .object({
-        type: z.enum(['task', 'agent_run', 'pull_request', 'design_brief', 'capability_request']),
+        type: z.enum([
+          'task',
+          'agent_run',
+          'pull_request',
+          'design_brief',
+          'capability_request',
+          'requirement',
+        ]),
         id: Uuid,
         title: z.string(),
       })

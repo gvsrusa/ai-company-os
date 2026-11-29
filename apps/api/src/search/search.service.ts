@@ -310,7 +310,8 @@ export class SearchService {
         errors: [{ path: 'cursor', message: 'requires kind' }],
       });
     // ADR-0108: status scopes only requirements. ADR-0120: a project scopes tasks, requirements
-    // and tracked pull requests (all three when no kind is given). Both are bound to the cursor.
+    // and tracked pull requests, and (ADR-0124) knowledge scoped directly to it (all of these
+    // when no kind is given). Both are bound to the cursor.
     if (input.status !== undefined && input.kind !== 'requirement')
       throw new DomainError('validation_failed', 'The status filter needs kind=requirement.', {
         errors: [{ path: 'status', message: 'requires kind=requirement' }],
@@ -318,10 +319,13 @@ export class SearchService {
     if (input.projectId !== undefined && input.kind && !PROJECT_SCOPED.has(input.kind))
       throw new DomainError(
         'validation_failed',
-        'The project filter needs kind=task, requirement or pull_request, or no kind.',
+        'The project filter needs kind=task, requirement, pull_request or knowledge, or no kind.',
         {
           errors: [
-            { path: 'projectId', message: 'requires kind=task, requirement or pull_request' },
+            {
+              path: 'projectId',
+              message: 'requires kind=task, requirement, pull_request or knowledge',
+            },
           ],
         },
       );
@@ -362,7 +366,16 @@ export class SearchService {
           ...(kind === 'approval'
             ? await this.approvals(trx, scope.tenantId, q, ident, take, offset)
             : kind === 'knowledge'
-              ? await this.knowledge(trx, scope.tenantId, role, q, ident, take, offset)
+              ? await this.knowledge(
+                  trx,
+                  scope.tenantId,
+                  role,
+                  q,
+                  ident,
+                  take,
+                  offset,
+                  input.projectId,
+                )
               : kind === 'requirement'
                 ? await this.requirements(trx, scope.tenantId, q, ident, take, offset, filter)
                 : kind === 'pull_request'
@@ -445,7 +458,9 @@ export class SearchService {
    * admins only, both applied in the WHERE before ranking, LIMIT and OFFSET, so nothing hidden
    * shapes a page or its cursor; the row policy enforces the same. Text matches the title
    * (exact → prefix → contains) or, ranked as `contains`, the full-text index over title and
-   * body. An identifier matches only an item's own id, under the same filters.
+   * body. An identifier matches only an item's own id, under the same filters. ADR-0124: with a
+   * project, only knowledge scoped directly to that project (`scope_type = 'project'`), in the
+   * same WHERE; a summary of accepted work names the acceptance decision it records.
    */
   private async knowledge(
     trx: Trx,
@@ -455,8 +470,13 @@ export class SearchService {
     ident: Identifier | null,
     take: number,
     offset: number,
+    projectId?: string,
   ): Promise<SearchResult[]> {
     if (ident && ident.type !== 'id') return [];
+    const inProject =
+      projectId === undefined
+        ? sql``
+        : sql`AND k.scope_type = 'project' AND k.scope_id = ${projectId}::uuid`;
     const restricted = seesRestricted(role) ? sql`` : sql`AND k.classification <> 'restricted'`;
     const lit = likeEscape(q);
     const match = ident
@@ -477,6 +497,9 @@ export class SearchService {
         source_revision: string | null;
         captured_at: Date;
         valid_until: Date | null;
+        origin_task_id: string | null;
+        origin_transition_id: string | null;
+        origin_task_title: string | null;
       }
     >`
       SELECT k.id, k.title, c.id AS company_id, c.name AS company_name,
@@ -484,15 +507,19 @@ export class SearchService {
           a.id AS application_id, a.name AS application_name,
           NULL::uuid AS repository_id, NULL::text AS repository_name, k.updated_at AS ts,
           k.kind, k.status, k.source_type, k.source_uri, k.source_revision, k.captured_at,
-          k.valid_until, ${tier} AS tier
+          k.valid_until, ${tier} AS tier,
+          k.origin_task_id, k.origin_transition_id, ot.title AS origin_task_title
         FROM knowledge_items k
         JOIN companies c ON c.tenant_id = k.tenant_id AND c.id = k.company_id
+        LEFT JOIN tasks ot ON k.source_type = 'task_completion'
+          AND ot.tenant_id = k.tenant_id AND ot.company_id = k.company_id AND ot.id = k.origin_task_id
         LEFT JOIN projects p ON k.scope_type = 'project'
           AND p.tenant_id = k.tenant_id AND p.id = k.scope_id
         LEFT JOIN applications a ON k.scope_type = 'application'
           AND a.tenant_id = k.tenant_id AND a.id = k.scope_id
         WHERE k.tenant_id = ${tenantId}
           AND k.status IN (${sql.join(ORDINARY_STATUSES.map((x) => sql`${x}`))})
+          ${inProject}
           ${restricted}
           ${match}
         ORDER BY tier, k.updated_at DESC, k.id DESC
@@ -504,7 +531,18 @@ export class SearchService {
         r,
         ident ? 'exact' : (MATCH_TIERS[r.tier] ?? 'contains'),
         ident ? 'id' : null,
-        { kind: r.kind, ...knowledgeProvenance(r, now) },
+        {
+          kind: r.kind,
+          ...knowledgeProvenance(r, now),
+          acceptance:
+            r.origin_task_id && r.origin_task_title !== null
+              ? {
+                  taskId: r.origin_task_id,
+                  taskTitle: r.origin_task_title,
+                  transitionId: r.origin_transition_id,
+                }
+              : null,
+        },
       ),
     );
   }

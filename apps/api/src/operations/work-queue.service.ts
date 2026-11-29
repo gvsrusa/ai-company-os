@@ -81,9 +81,10 @@ const role = (r: 'owner' | 'admin' | 'member'): Actor => ({ type: 'role', role: 
  *   routed as a ready plan, until it is generated again (or a newer plan for the same objective
  *   and project exists) or the recipient dismisses that draft version.
  *
- * - Provider questions (ADR-0117): a capability request waiting in `needs_clarification` for the
- *   person who asked, while they may record the answer (`catalog.write`). Nobody else is given
- *   it, and a suspension hands it to nobody (the decision endpoint lets only the requester answer).
+ * - Provider questions (ADR-0117, ADR-0125): a capability request waiting in
+ *   `needs_clarification` for the person who holds its open question (the requester, or the
+ *   teammate it was handed to), while they may record the answer (`catalog.write`). Nobody else is
+ *   given it; a suspension hands it to nobody until an owner recovers it to an eligible teammate.
  *
  * - Requested rework (ADR-0112): a Ready task sent back from review whose replacement run has not
  *   started (rework-requests.ts). To the reviewed run's initiator, else the task's creator, while
@@ -471,30 +472,50 @@ export class WorkQueueService {
           );
         }
 
-      // ---- provider questions only the requester may answer (ADR-0117): never routed onward
+      // ---- provider questions, to the one person who holds them (ADR-0117, ADR-0125): the
+      // requester, or the teammate it was handed to. Never routed onward: a stranded holder's
+      // question waits for an owner's recovery.
       if ((!q.kind || q.kind === 'capability_question') && can(callerRole, 'catalog.write'))
         for (const c of await capabilityQuestions(trx, scope.userId, rid))
           add(
             {
               kind: 'capability_question',
               approvalKind: null,
-              record: { type: 'capability_request', id: c.id, title: c.title },
-              detail: `${c.provider_name} asked a question about the capability you requested for ${c.requester_name}. Only you can answer it; the request waits for your answer.`,
+              record: { type: 'capability_request', id: c.requestId, title: c.title },
+              detail: c.assignment
+                ? `${c.providerName} asked a question about a capability requested for ${c.requesterName}. It was handed to you; only you can answer it, and the request waits for your answer.`
+                : `${c.providerName} asked a question about the capability you requested for ${c.requesterName}. Only you can answer it; the request waits for your answer.`,
               actor: you,
               runId: null,
-              waitingSince: iso(c.created_at),
-              link: { resource: 'capability_request', id: c.id, tab: null, anchor: 'answer' },
+              waitingSince: iso(c.assignment?.createdAt ?? c.askedAt),
+              link: {
+                resource: 'capability_request',
+                id: c.requestId,
+                tab: null,
+                anchor: 'answer',
+              },
               question: {
-                decisionId: c.decision_id,
-                text: c.reason,
-                askedBy: c.actor_id,
-                askedAt: iso(c.created_at),
-                requesterProject: { id: c.requester_project_id, name: c.requester_name },
-                providerProject: { id: c.provider_project_id, name: c.provider_name },
+                decisionId: c.decisionId,
+                text: c.text,
+                askedBy: c.askedBy,
+                askedAt: iso(c.askedAt),
+                requesterProject: { id: c.requesterProjectId, name: c.requesterName },
+                providerProject: { id: c.providerProjectId, name: c.providerName },
+                requestedBy: c.requestedBy,
+                assignment: c.assignment
+                  ? {
+                      id: c.assignment.id,
+                      kind: c.assignment.kind,
+                      assignedBy: c.assignment.assignedBy,
+                      from: c.assignment.previousAssigneeId,
+                      reason: c.assignment.reason,
+                      assignedAt: iso(c.assignment.createdAt),
+                    }
+                  : null,
               },
             },
-            c.company_id,
-            c.requester_project_id,
+            c.companyId,
+            c.requesterProjectId,
           );
 
       if (!can(callerRole, 'task.review')) return [...out.values()];

@@ -379,7 +379,9 @@ export class RuntimeController {
             { repositoryId: cur.repository_id },
           );
       }
-      return this.runtime.createRun(trx, ctx, taskId, input.agentId);
+      return this.runtime.createRun(trx, ctx, taskId, input.agentId, undefined, {
+        testRepair: input.testRepair === true,
+      });
     });
     await this.runtime.dispatch(this.scope(req), result.body as never);
     return send(res, result);

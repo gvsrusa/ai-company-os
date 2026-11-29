@@ -589,6 +589,8 @@ export interface AgentRunsTable {
   instructions_snapshot: ColumnType<string | null, string | null | undefined, never>;
   /** 0093: the task brief pinned at queue time (ADR-0107); null on runs queued before it. */
   brief_snapshot: ColumnType<RunBriefSnapshot | null, string | null | undefined, never>;
+  /** 0109: one repair attempt for a failing final test (ADR-0122); pinned at queue time. */
+  test_repair: ColumnType<boolean, boolean | undefined, never>;
   created_at: CreatedAt;
   started_at: Date | null;
   ended_at: Date | null;
@@ -646,6 +648,10 @@ export const RUN_EVENT_TYPES = [
   'SANDBOX_EXECUTED',
   'ARTIFACT_RECORDED',
   'PR_OPENED',
+  /** 0109 (ADR-0122): the failing pre-publication report went back to the run for a repair. */
+  'TEST_REPAIR_REQUESTED',
+  /** 0109 (ADR-0122): a retried publication found code other than the tested tree. */
+  'PUBLICATION_CONFLICT',
 ] as const;
 export type RunEventType = (typeof RUN_EVENT_TYPES)[number];
 
@@ -1309,6 +1315,26 @@ export interface CapabilityDecisionsTable {
   created_at: CreatedAt;
 }
 
+/**
+ * Who answers one provider question (ADR-0125, migration 0112): append-only; the latest row for a
+ * clarification decision names its assignee, and with none the requester answers.
+ */
+export interface CapabilityQuestionAssignmentsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  request_id: string;
+  decision_id: string;
+  /** The request version the assignment was made at (one per version). */
+  request_version: number;
+  assignee_id: string;
+  previous_assignee_id: string;
+  assigned_by: string;
+  kind: 'handoff' | 'recovery';
+  reason: string;
+  created_at: CreatedAt;
+}
+
 export type ConsumerMigrationStatus =
   'pending' | 'in_progress' | 'migrated' | 'removed' | 'exception';
 export interface ConsumerMigrationsTable {
@@ -1451,6 +1477,10 @@ export interface KnowledgeItemsTable {
   /** Automatic ingestion (KNW-005): the accepted task or published version the item came from. */
   origin_task_id: ColumnType<string | null, string | null | undefined, never>;
   origin_interface_version_id: ColumnType<string | null, string | null | undefined, never>;
+  /** ADR-0124: the acceptance transition a task_completion summary records (one item each). */
+  origin_transition_id: ColumnType<string | null, string | null | undefined, never>;
+  /** ADR-0124: the recorded ingestion failure a rebuilt summary recovers. */
+  rebuilt_from_failure_id: ColumnType<string | null, string | null | undefined, never>;
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
@@ -1625,6 +1655,7 @@ export interface DB {
   capability_requests: CapabilityRequestsTable;
   capability_request_links: CapabilityRequestLinksTable;
   capability_decisions: CapabilityDecisionsTable;
+  capability_question_assignments: CapabilityQuestionAssignmentsTable;
   consumer_migrations: ConsumerMigrationsTable;
   consumer_migration_completions: ConsumerMigrationCompletionsTable;
   reuse_proposals: ReuseProposalsTable;
@@ -1662,6 +1693,9 @@ export interface DB {
   /** 0108 (ADR-0121). */
   requirement_carry_forwards: RequirementCarryForwardsTable;
   pull_request_webhook_events: PullRequestWebhookEventsTable;
+  /** 0113 (ADR-0126). */
+  requirement_decisions: RequirementDecisionsTable;
+  task_follow_ups: TaskFollowUpsTable;
   plan_draft_launches: PlanDraftLaunchesTable;
   run_dispatches: RunDispatchesTable;
   run_cancellations: RunCancellationsTable;
@@ -2377,7 +2411,9 @@ export type PushKind =
   /** ADR-0103, migration 0090. */
   | 'plan_failed'
   /** ADR-0117, migration 0104: requested rework waiting for its starter. */
-  | 'rework_requested';
+  | 'rework_requested'
+  /** ADR-0125, migration 0112: a provider question waiting for the person who must answer it. */
+  | 'capability_question';
 
 /** One push per (subscription, queue-item episode), planned by the relay (ADR-0058). */
 export interface PushDeliveriesTable {
@@ -2822,4 +2858,38 @@ export interface RunAbandonmentsTable {
   unsettled_calls: number;
   unsettled_micros: ColumnType<string, number, never>;
   decided_at: ColumnType<Date, never, never>;
+}
+
+/** 0113: a person's agreement, replacement or drop of a requirement (ADR-0126). Immutable. */
+export interface RequirementDecisionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  requirement_id: string;
+  kind: 'agreed' | 'replaced' | 'dropped';
+  from_version: number | null;
+  to_version: number;
+  successor_id: string | null;
+  reason: string | null;
+  actor_id: string;
+  created_at: CreatedAt;
+}
+
+/**
+ * 0113: a fresh backlog task on an agreed successor that follows a task of the replaced
+ * requirement which can no longer be carried forward (ADR-0126). Immutable.
+ */
+export interface TaskFollowUpsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  task_id: string;
+  predecessor_task_id: string;
+  requirement_id: string;
+  requirement_version: number;
+  predecessor_requirement_id: string;
+  created_by: string;
+  created_at: CreatedAt;
 }

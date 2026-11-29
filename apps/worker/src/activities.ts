@@ -60,6 +60,7 @@ import { vaultSecretName, type MasterKeyring, type RepositoryService } from '@ai
 import type { ModelRegistry } from './models.js';
 import { resolveInTx } from './vault.js';
 import {
+  artifactText,
   assertContinuationRepository,
   codingTarget,
   continuationPayload,
@@ -67,6 +68,8 @@ import {
   prepareWorkspace,
   publishChanges,
   recordedWrites,
+  repairRequested,
+  repairSummary,
   runContinuation,
   runTestProfile,
   storeArtifact,
@@ -84,6 +87,8 @@ import {
   PoolPrepared,
   PoolPublished,
   PoolWorkspaceToolResult,
+  repairableFailure,
+  repairMessage,
   testLog,
   testReport,
   unsupportedLog,
@@ -93,6 +98,7 @@ import {
   type PoolRepo,
 } from './pool-contract.js';
 import { poolReadyDespiteTests } from './pool-discrepancy.js';
+import { conflictMessage, publicationBranch, runBranch, workspaceRevision } from './publication.js';
 import { requestPullRequestMerge } from './approvals.js';
 import {
   authorizedChat,
@@ -139,6 +145,11 @@ export interface RunContext {
    * the database when the run started. Absent on runs whose start was recorded before 0079.
    */
   deadlineAt?: number | null;
+  /**
+   * ADR-0122: the run-start choice of one repair for a failing final test (pinned on the run).
+   * Absent on runs started before it.
+   */
+  testRepair?: boolean;
 }
 
 /** Endpoint coordinates sent to a pool: the credential by reference name only. */
@@ -150,6 +161,22 @@ interface Decided {
   fail?: ApplicationFailure;
   stat?: { ok: boolean; costMicros?: number; error?: string };
 }
+
+/**
+ * ADR-0122: what a publication attempt produced: the pull request, a repair the workflow returns
+ * to the run (nothing published), or null (nothing changed). A conflict is a failure.
+ */
+export type PublishOutcome =
+  | { url: string; number: number; testsPassed: boolean | null }
+  | { repair: { message: string } }
+  | null;
+
+export const PUBLICATION_CONFLICT = 'PublicationConflict';
+const publicationConflict = (message: string) =>
+  ApplicationFailure.nonRetryable(
+    `publication_conflict: ${message}; nothing was recorded as published. The branch and pull request are shown with the run.`,
+    PUBLICATION_CONFLICT,
+  );
 
 /** What the workflow does next after a pool model call was recorded. */
 export type PoolStepNext =
@@ -666,6 +693,7 @@ export function createActivities(deps: Deps) {
           taskTitle: brief.title,
           pool: pool ? { taskQueue: pool.task_queue, workspaceTools: [...WORKSPACE_TOOLS] } : null,
           deadlineAt: deadline ? deadline.getTime() : null,
+          ...(run.test_repair ? { testRepair: true } : {}),
         };
       });
     },
@@ -1189,12 +1217,18 @@ export function createActivities(deps: Deps) {
                 "pool_worker_outdated: the private worker is older than this platform and cannot enforce the run's output allowance, so it made no model call; upgrade the private worker (aicos-private-worker/0.3.0 or later)",
                 'PoolWorkerOutdated',
               );
-            const type =
+            const named =
               job.status === 'expired'
                 ? 'PoolJobExpired'
                 : (POOL_JOB_ERROR_TYPES as readonly string[]).includes(reported)
                   ? reported
                   : 'PoolJobFailed';
+            // ADR-0122: a provider failure the pool called transient (e.g. a lost acknowledgement)
+            // is dispatched again; `ProviderError` is a non-retryable type of the workflow.
+            const type =
+              named === 'ProviderError' && job.status === 'failed' && job.retryable === true
+                ? 'ProviderUnavailable'
+                : named;
             throw ApplicationFailure.create({
               type,
               message: `${job.status === 'expired' ? '' : 'the private worker reported: '}${job.error_message ?? 'failed'}`,
@@ -1558,6 +1592,8 @@ export function createActivities(deps: Deps) {
           );
         await emit(trx, env, run.company_id, input.seq, 'WORKSPACE_PREPARED', {
           ...r.data,
+          // ADR-0122: the branch this run publishes on (runs prepared before it record none).
+          branch: runBranch(env.runId),
           ...(cont
             ? { defaultBranch: cont.baseBranch, continuation: continuationPayload(cont) }
             : {}),
@@ -1683,10 +1719,13 @@ export function createActivities(deps: Deps) {
       taskTitle: string;
       /** The publication's sequence number (absent from workflows started before 0079). */
       seq?: number;
+      /** ADR-0122: the run's one repair is still available (absent: never offered). */
+      repair?: boolean;
     }): Promise<
       | { existing: { url: string; number: number } }
       | { nothing: true }
       | { publish: PoolPublishInput }
+      | { repair: { message: string } }
     > {
       const env = envelope(input.token, envelopeKey);
       // ADR-0092: publication is authorized (committed) before the pool is asked to publish.
@@ -1703,6 +1742,17 @@ export function createActivities(deps: Deps) {
           .where('run_id', '=', env.runId)
           .executeTakeFirst();
         if (existing) return { existing };
+        // ADR-0122: a retried plan of the attempt that offered the repair returns that repair.
+        const first = await repairRequested(trx, env);
+        if (first && input.seq !== undefined && first.seq === input.seq + 1)
+          return {
+            repair: {
+              message: repairMessage(
+                first.payload.report,
+                await artifactText(trx, first.payload.artifactId),
+              ),
+            },
+          };
         await poolOf(trx, deps, run);
         const task = await trx
           .selectFrom('tasks')
@@ -1733,19 +1783,22 @@ export function createActivities(deps: Deps) {
           baseSha: string;
           defaultBranch: string;
           continuation?: PreparedContinuation;
+          branch?: unknown;
         };
         return {
           publish: {
             repo: poolRepo(env, target),
             baseSha: p.baseSha,
             defaultBranch: p.defaultBranch,
-            branch: `aicos/run-${env.runId.slice(0, 8)}`,
+            branch: publicationBranch(env.runId, p),
             paths: [...new Set(writes.map((w) => w.path))],
             taskTitle: input.taskTitle.slice(0, 300),
             testProfile: await runTestProfile(trx, env),
             continuation: p.continuation
               ? { number: p.continuation.number, headSha: p.continuation.headSha }
               : null,
+            // ADR-0122: one repair per run, never after one was offered.
+            ...(input.repair === true && !first ? { repair: true } : {}),
           },
         };
       });
@@ -1754,167 +1807,261 @@ export function createActivities(deps: Deps) {
     /**
      * Pool runs: records the pool's publication after re-validating it (the pull request must be
      * in the run's repository): test log artifact, SANDBOX_EXECUTED, the PR row, evidence, PR_OPENED.
+     * ADR-0122: the pool's tested workspace revision must be the one the run recorded; a repair
+     * the pool returned is accepted only when it was asked for and the platform's own report is
+     * repairable; a conflict is recorded (PUBLICATION_CONFLICT) and fails the run.
      */
     async poolPublishRecord(input: {
       token: string;
       seq: number;
       plan: PoolPublishInput;
       result: unknown;
-    }): Promise<{ url: string; number: number; testsPassed: boolean | null }> {
+    }): Promise<
+      { url: string; number: number; testsPassed: boolean | null } | { repair: { message: string } }
+    > {
       const env = envelope(input.token, envelopeKey);
       const r = PoolPublished.safeParse(input.result);
-      if (!r.success || r.data.status !== 'published')
+      if (!r.success || r.data.status === 'lost')
         throw poolFailure(
           `the private worker returned an invalid publication result (${r.success ? 'the working copy was lost' : firstIssue(r.error)})`,
         );
       const pub = r.data;
-      return withRunTx(db, env, async (trx) => {
-        const run = await runRow(trx, env);
-        const existing = await trx
-          .selectFrom('pull_requests')
-          .select(['url', 'number'])
-          .where('run_id', '=', env.runId)
-          .executeTakeFirst();
-        if (existing) return { url: existing.url, number: existing.number, testsPassed: null };
-        const task = await trx
-          .selectFrom('tasks')
-          .select('repository_id')
-          .where('id', '=', run.task_id)
-          .executeTakeFirstOrThrow();
-        const target = await codingTarget(
+      const outcome = await withRunTx(
+        db,
+        env,
+        async (
           trx,
-          task.repository_id,
-          run,
-          {
-            db: deps.db,
-            keyring: deps.secretKeyring ?? null,
-            log: deps.log,
-          },
-          deps.repoFor,
-        );
-        if (!target) throw poolFailure('the task has no repository');
-        const problem = publicationProblem(pub.pr, target);
-        if (problem)
-          throw poolFailure(`the private worker returned an invalid publication: ${problem}`);
-        // Re-checked at record time (as for steps and tools): a revoked pool's publication is refused.
-        await poolOf(trx, deps, run);
-        // ADR-0074: the report is computed here from the pool's raw output for the run's own
-        // snapshotted profile; the pool's own pass/fail claim is not taken.
-        const profile = await runTestProfile(trx, env);
-        if (pub.testRunner !== profile.runner)
-          throw poolFailure(
-            `the private worker ran ${pub.testRunner}, not the run's test profile ${profile.runner}`,
+        ): Promise<
+          | { url: string; number: number; testsPassed: boolean | null }
+          | { repair: { message: string } }
+          | { conflict: string }
+        > => {
+          const run = await runRow(trx, env);
+          const existing = await trx
+            .selectFrom('pull_requests')
+            .select(['url', 'number'])
+            .where('run_id', '=', env.runId)
+            .executeTakeFirst();
+          if (existing) return { url: existing.url, number: existing.number, testsPassed: null };
+          const first = await repairRequested(trx, env);
+          // A retried record of the attempt that offered the repair returns that repair.
+          if (first && first.seq === input.seq + 1)
+            return {
+              repair: {
+                message: repairMessage(
+                  first.payload.report,
+                  await artifactText(trx, first.payload.artifactId),
+                ),
+              },
+            };
+          const task = await trx
+            .selectFrom('tasks')
+            .select('repository_id')
+            .where('id', '=', run.task_id)
+            .executeTakeFirstOrThrow();
+          const target = await codingTarget(
+            trx,
+            task.repository_id,
+            run,
+            {
+              db: deps.db,
+              keyring: deps.secretKeyring ?? null,
+              log: deps.log,
+            },
+            deps.repoFor,
           );
-        const log = pub.sandbox
-          ? testLog(pub.sandbox, profile.runner)
-          : unsupportedLog(profile.runner);
-        const prepared = await trx
-          .selectFrom('run_events')
-          .select('payload')
-          .where('run_id', '=', env.runId)
-          .where('type', '=', 'WORKSPACE_PREPARED')
-          .executeTakeFirst();
-        const continuation = (
-          prepared?.payload as { continuation?: PreparedContinuation } | undefined
-        )?.continuation;
-        const art = await storeArtifact(
-          trx,
-          env,
-          run.company_id,
-          'test_log',
-          'text/plain; charset=utf-8',
-          log,
-        );
-        const report = testReport(profile, pub.sandbox, art.sha256);
-        const passed = report.passed;
-        // The platform's own report is authoritative: a pool (e.g. an older build) that opened
-        // the pull request ready for review although the tests did not pass is recorded as such,
-        // never echoed as a correctly kept draft.
-        const readyDespiteTests = poolReadyDespiteTests(report, pub.draft);
-        await emit(trx, env, run.company_id, input.seq, 'SANDBOX_EXECUTED', {
-          purpose: 'pre-publish verification',
-          exitCode: report.exitCode,
-          timedOut: report.timedOut,
-          artifactId: art.id,
-          report,
-          workerPool: true,
-        });
-        const plan = input.plan;
-        const prRow = await trx
-          .insertInto('pull_requests')
-          .values({
-            tenant_id: env.tenantId,
-            company_id: run.company_id,
-            repository_id: target.repositoryId,
-            task_id: run.task_id,
-            run_id: env.runId,
-            number: pub.pr.number,
+          if (!target) throw poolFailure('the task has no repository');
+          if (pub.status === 'published') {
+            const problem = publicationProblem(pub.pr, target, pub.recovered === true);
+            if (problem)
+              throw poolFailure(`the private worker returned an invalid publication: ${problem}`);
+          }
+          // Re-checked at record time (as for steps and tools): a revoked pool's publication is refused.
+          await poolOf(trx, deps, run);
+          // ADR-0074: the report is computed here from the pool's raw output for the run's own
+          // snapshotted profile; the pool's own pass/fail claim is not taken.
+          const profile = await runTestProfile(trx, env);
+          if (pub.testRunner !== profile.runner)
+            throw poolFailure(
+              `the private worker ran ${pub.testRunner}, not the run's test profile ${profile.runner}`,
+            );
+          // ADR-0122: the report is bound to the revision the run recorded (last write per path).
+          const recorded = new Map<string, string>();
+          for (const w of await recordedWrites(trx, env)) recorded.set(w.path, w.content);
+          const revision = workspaceRevision(
+            input.plan.baseSha,
+            [...recorded].map(([path, content]) => ({ path, content })),
+          );
+          if (pub.revision !== undefined && pub.revision !== revision)
+            throw poolFailure(
+              'the private worker tested another workspace revision than the run recorded',
+            );
+          const log = pub.sandbox
+            ? testLog(pub.sandbox, profile.runner)
+            : unsupportedLog(profile.runner);
+          const prepared = await trx
+            .selectFrom('run_events')
+            .select('payload')
+            .where('run_id', '=', env.runId)
+            .where('type', '=', 'WORKSPACE_PREPARED')
+            .executeTakeFirst();
+          const continuation = (
+            prepared?.payload as { continuation?: PreparedContinuation } | undefined
+          )?.continuation;
+          const art = await storeArtifact(
+            trx,
+            env,
+            run.company_id,
+            'test_log',
+            'text/plain; charset=utf-8',
+            log,
+          );
+          const report = testReport(profile, pub.sandbox, art.sha256);
+          const passed = report.passed;
+          if (pub.status === 'repair') {
+            if (input.plan.repair !== true || first || !repairableFailure(report, pub.sandbox))
+              throw poolFailure(
+                'the private worker withheld the publication although no repair was available for this report',
+              );
+            await emit(trx, env, run.company_id, input.seq, 'SANDBOX_EXECUTED', {
+              purpose: 'pre-publish verification',
+              exitCode: report.exitCode,
+              timedOut: report.timedOut,
+              artifactId: art.id,
+              report,
+              revision,
+              repair: 'offered',
+              workerPool: true,
+            });
+            await emit(trx, env, run.company_id, input.seq + 1, 'TEST_REPAIR_REQUESTED', {
+              revision,
+              artifactId: art.id,
+              logSha256: art.sha256,
+              report,
+              workerPool: true,
+            });
+            return { repair: { message: repairMessage(report, log) } };
+          }
+          await emit(trx, env, run.company_id, input.seq, 'SANDBOX_EXECUTED', {
+            purpose: 'pre-publish verification',
+            exitCode: report.exitCode,
+            timedOut: report.timedOut,
+            artifactId: art.id,
+            report,
+            revision,
+            ...(first ? { repair: 'after_repair' } : {}),
+            workerPool: true,
+          });
+          if (pub.status === 'conflict') {
+            const message = conflictMessage(pub.conflict.kind);
+            await emit(trx, env, run.company_id, input.seq + 1, 'PUBLICATION_CONFLICT', {
+              ...pub.conflict,
+              message,
+              revision,
+              workerPool: true,
+              correlationId: correlationOf(run),
+            });
+            return { conflict: message };
+          }
+          // The platform's own report is authoritative: a pool (e.g. an older build) that opened
+          // the pull request ready for review although the tests did not pass is recorded as such,
+          // never echoed as a correctly kept draft.
+          const readyDespiteTests = poolReadyDespiteTests(report, pub.draft);
+          const repaired = first ? repairSummary(first.payload, revision) : null;
+          // ADR-0122: an older pool build does not verify what it recovers; the evidence says so.
+          const verified = pub.treeSha !== undefined;
+          const plan = input.plan;
+          const prRow = await trx
+            .insertInto('pull_requests')
+            .values({
+              tenant_id: env.tenantId,
+              company_id: run.company_id,
+              repository_id: target.repositoryId,
+              task_id: run.task_id,
+              run_id: env.runId,
+              number: pub.pr.number,
+              url: pub.pr.url,
+              head_branch: plan.branch,
+              head_sha: pub.commitSha,
+              base_branch: plan.defaultBranch,
+              base_sha: continuation?.baseSha ?? plan.baseSha,
+              state: pub.pr.state,
+              observed_at: new Date(),
+              continues_pull_request_id: continuation?.pullRequestId ?? null,
+            })
+            .returning('id')
+            .executeTakeFirstOrThrow();
+          await trx
+            .insertInto('evidence_records')
+            .values([
+              {
+                tenant_id: env.tenantId,
+                company_id: run.company_id,
+                subject_type: 'pull_request',
+                subject_id: prRow.id,
+                evidence_type: 'pull_request',
+                origin: 'github',
+                artifact_uri: pub.pr.url,
+                summary: JSON.stringify({
+                  number: pub.pr.number,
+                  headSha: pub.commitSha,
+                  ...(verified ? { treeSha: pub.treeSha } : { publicationVerified: false }),
+                  baseSha: continuation?.baseSha ?? plan.baseSha,
+                  branch: plan.branch,
+                  files: plan.paths,
+                  draft: pub.draft,
+                  revision,
+                  ...(pub.recovered ? { recovered: true } : {}),
+                  ...(readyDespiteTests ? { readyDespiteTests } : {}),
+                  ...(continuation
+                    ? { continues: { number: continuation.number, headSha: continuation.headSha } }
+                    : {}),
+                  workerPool: true,
+                }),
+                verifier_id: run.agent_id,
+              },
+              {
+                tenant_id: env.tenantId,
+                company_id: run.company_id,
+                subject_type: 'pull_request',
+                subject_id: prRow.id,
+                evidence_type: 'provider_test',
+                origin: `sandbox:${report.command} (private worker pool)`,
+                artifact_uri: `artifact:${art.id}`,
+                content_sha256: art.sha256,
+                summary: JSON.stringify({
+                  ...report,
+                  revision,
+                  ...(verified ? { treeSha: pub.treeSha } : {}),
+                  ...(repaired ? { testRepair: repaired } : {}),
+                }),
+                verifier_id: run.agent_id,
+              },
+            ])
+            .execute();
+          await emit(trx, env, run.company_id, input.seq + 1, 'PR_OPENED', {
             url: pub.pr.url,
-            head_branch: plan.branch,
-            head_sha: pub.commitSha,
-            base_branch: plan.defaultBranch,
-            base_sha: continuation?.baseSha ?? plan.baseSha,
-            state: pub.pr.state,
-            observed_at: new Date(),
-            continues_pull_request_id: continuation?.pullRequestId ?? null,
-          })
-          .returning('id')
-          .executeTakeFirstOrThrow();
-        await trx
-          .insertInto('evidence_records')
-          .values([
-            {
-              tenant_id: env.tenantId,
-              company_id: run.company_id,
-              subject_type: 'pull_request',
-              subject_id: prRow.id,
-              evidence_type: 'pull_request',
-              origin: 'github',
-              artifact_uri: pub.pr.url,
-              summary: JSON.stringify({
-                number: pub.pr.number,
-                headSha: pub.commitSha,
-                baseSha: continuation?.baseSha ?? plan.baseSha,
-                branch: plan.branch,
-                files: plan.paths,
-                draft: pub.draft,
-                ...(readyDespiteTests ? { readyDespiteTests } : {}),
-                ...(continuation
-                  ? { continues: { number: continuation.number, headSha: continuation.headSha } }
-                  : {}),
-                workerPool: true,
-              }),
-              verifier_id: run.agent_id,
-            },
-            {
-              tenant_id: env.tenantId,
-              company_id: run.company_id,
-              subject_type: 'pull_request',
-              subject_id: prRow.id,
-              evidence_type: 'provider_test',
-              origin: `sandbox:${report.command} (private worker pool)`,
-              artifact_uri: `artifact:${art.id}`,
-              content_sha256: art.sha256,
-              summary: JSON.stringify(report),
-              verifier_id: run.agent_id,
-            },
-          ])
-          .execute();
-        await emit(trx, env, run.company_id, input.seq + 1, 'PR_OPENED', {
-          url: pub.pr.url,
-          number: pub.pr.number,
-          headSha: pub.commitSha,
-          branch: plan.branch,
-          testsPassed: passed,
-          testOutcome: report.outcome,
-          draft: pub.draft,
-          ...(readyDespiteTests ? { readyDespiteTests } : {}),
-          ...(continuation ? { continuesNumber: continuation.number } : {}),
-          workerPool: true,
-          correlationId: correlationOf(run),
-        });
-        return { url: pub.pr.url, number: pub.pr.number, testsPassed: passed };
-      });
+            number: pub.pr.number,
+            headSha: pub.commitSha,
+            ...(verified ? { treeSha: pub.treeSha } : {}),
+            branch: plan.branch,
+            testsPassed: passed,
+            testOutcome: report.outcome,
+            draft: pub.draft,
+            revision,
+            ...(pub.recovered ? { recovered: true } : {}),
+            ...(repaired ? { testRepair: repaired } : {}),
+            ...(readyDespiteTests ? { readyDespiteTests } : {}),
+            ...(continuation ? { continuesNumber: continuation.number } : {}),
+            workerPool: true,
+            correlationId: correlationOf(run),
+          });
+          return { url: pub.pr.url, number: pub.pr.number, testsPassed: passed };
+        },
+      );
+      // ADR-0122: the conflict is recorded (committed above); the run ends failed with it.
+      if ('conflict' in outcome) throw publicationConflict(outcome.conflict);
+      return outcome;
     },
 
     /** Records the outcome exactly once and moves the task (never to accepted, WORK-005). */
@@ -2108,11 +2255,13 @@ export function createActivities(deps: Deps) {
       token: string;
       seq: number;
       taskTitle: string;
-    }): Promise<{ url: string; number: number; testsPassed: boolean | null } | null> {
+      /** ADR-0122: the run's one repair is still available (absent: never offered). */
+      repair?: boolean;
+    }): Promise<PublishOutcome> {
       const env = envelope(input.token, envelopeKey);
       // ADR-0092: publication is authorized (committed) before any repository write.
       await authorizeEffect(db, env, { kind: 'publication', seq: input.seq, name: 'pull_request' });
-      return withRunTx(db, env, async (trx) => {
+      const outcome = await withRunTx(db, env, async (trx) => {
         const run = await runRow(trx, env);
         const task = await trx
           .selectFrom('tasks')
@@ -2131,7 +2280,7 @@ export function createActivities(deps: Deps) {
           deps.repoFor,
         );
         if (!target) return null;
-        const r = await publishChanges(
+        return publishChanges(
           trx,
           env,
           run,
@@ -2139,9 +2288,14 @@ export function createActivities(deps: Deps) {
           input.taskTitle,
           input.seq,
           (seq, type, payload) => emit(trx, env, run.company_id, seq, type, payload),
+          { repair: input.repair === true },
         );
-        return r ? { url: r.url, number: r.number, testsPassed: r.testsPassed } : null;
       });
+      if (!outcome) return null;
+      // ADR-0122: the conflict is recorded (committed above); the run ends failed with it.
+      if (outcome.kind === 'conflict') throw publicationConflict(outcome.message);
+      if (outcome.kind === 'repair') return { repair: { message: outcome.message } };
+      return { url: outcome.url, number: outcome.number, testsPassed: outcome.testsPassed };
     },
   };
 }

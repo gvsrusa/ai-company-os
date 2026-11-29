@@ -50,6 +50,11 @@ export interface AcceptanceSummaryInput {
   evidence: readonly SummaryEvidence[];
   /** The evidence the reviewer cited on acceptance (ADR-0073). */
   cited: ReadonlySet<string>;
+  /**
+   * ADR-0124: set when the summary is rebuilt after a recorded ingestion failure, from the
+   * acceptance's immutable records; `omitted` names, in words, what could not be reconstructed.
+   */
+  rebuilt?: { failureId: string; rebuiltAt: Date; omitted: readonly string[] } | null;
 }
 
 /** How much of the descriptive text and detail one rendering keeps. */
@@ -141,6 +146,12 @@ function render(x: AcceptanceSummaryInput, fit: Fit, maxBytes: number): string {
     x.receipt
       ? `Decision: acceptance ${x.receipt.transitionId} of version ${x.receipt.taskVersion}, receipt at ${x.decisionLink}`
       : `Decision: ${x.decisionLink}`,
+    ...(x.rebuilt
+      ? [
+          `Rebuilt on ${x.rebuilt.rebuiltAt.toISOString()} from the acceptance's recorded receipt, assessments and citations, after ingestion failure ${x.rebuilt.failureId}.`,
+          ...x.rebuilt.omitted.map((o) => `Not included: ${o}`),
+        ]
+      : []),
     ...(x.description ? ['', 'Description:', cut(x.description, fit.description)] : []),
     ...criteria(),
     '',

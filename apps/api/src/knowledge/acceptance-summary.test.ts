@@ -181,3 +181,38 @@ describe('acceptance summary body (ADR-0120)', () => {
     expect(shorten('abc', 3)).toBe('abc');
   });
 });
+
+describe('rebuilt acceptance summary (ADR-0124)', () => {
+  it('says it was rebuilt, from which failure, and what it leaves out', () => {
+    const body = acceptanceSummaryBody(
+      input({
+        description: null,
+        rebuilt: {
+          failureId: id(77),
+          rebuiltAt: new Date('2026-11-30T00:00:00Z'),
+          omitted: ['the task description as it read at acceptance.'],
+        },
+      }),
+    );
+    const lines = body.split('\n');
+    expect(lines[0]).toBe('Task "Export totals" was accepted on 2026-11-29T00:00:00.000Z.');
+    expect(lines[3]).toBe(
+      `Rebuilt on 2026-11-30T00:00:00.000Z from the acceptance's recorded receipt, assessments and citations, after ingestion failure ${id(77)}.`,
+    );
+    expect(lines[4]).toBe('Not included: the task description as it read at acceptance.');
+    expect(body).not.toContain('Description:');
+  });
+
+  it('keeps the rebuild note within the byte budget', () => {
+    const body = acceptanceSummaryBody(
+      input({
+        description: null,
+        criteria: Array.from({ length: 20 }, () => '€'.repeat(500)),
+        rebuilt: { failureId: id(77), rebuiltAt: new Date(), omitted: ['x'] },
+      }),
+      4000,
+    );
+    expect(utf8Bytes(body)).toBeLessThanOrEqual(4000);
+    expect(body).toContain(`after ingestion failure ${id(77)}.`);
+  });
+});

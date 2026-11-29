@@ -4,7 +4,10 @@ import { ago, when } from '@/components/chrome';
 import { Mono, StatusBadge } from '@/components/bits';
 import { ActionForm } from '@/components/action-form';
 import { LiveRefresh } from '@/components/live-refresh';
-import { testRepositorySetupAction } from '@/app/test-profile-actions';
+import {
+  recoverRepositorySetupCheckAction,
+  testRepositorySetupAction,
+} from '@/app/test-profile-actions';
 import { api } from '@/server/api';
 
 type Check = z.infer<typeof BaselineCheck>;
@@ -111,6 +114,8 @@ export async function BaselineCheckPanel({
   const s = r.data;
   const c = s.latest;
   const open = c?.status === 'queued' || c?.status === 'running';
+  // ADR-0123: open past its deadline by the database's clock: the result will not arrive.
+  const lost = open && s.overdue;
   const where =
     s.execution === 'pool'
       ? `the AI employee’s private worker pool${s.workerPoolName ? ` ${s.workerPoolName}` : ''}`
@@ -118,7 +123,7 @@ export async function BaselineCheckPanel({
   const outcome = c?.report ? OUTCOME[c.report.outcome] : null;
   return (
     <div className="border-t px-4 py-3" aria-labelledby="baseline-h">
-      <LiveRefresh active={open} intervalMs={3000} />
+      <LiveRefresh active={open && !lost} intervalMs={3000} />
       <h3 id="baseline-h" className="m-0 text-sm font-semibold">
         Repository tests before the first run
       </h3>
@@ -133,7 +138,9 @@ export async function BaselineCheckPanel({
         {!c && <p className="m-0 text-muted-foreground">Not tested on {where} yet.</p>}
         {c && (
           <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1">
-            {open ? (
+            {lost ? (
+              <StatusBadge status="expired" text="Deadline passed" />
+            ) : open ? (
               <StatusBadge status={c.status} text={c.status === 'queued' ? 'Queued' : 'Running'} />
             ) : c.status === 'failed' ? (
               <StatusBadge status="failed" text="Check failed" />
@@ -154,6 +161,16 @@ export async function BaselineCheckPanel({
             </span>
           </p>
         )}
+        {c && lost && (
+          <p className="m-0 text-muted-foreground">
+            It was {c.status === 'queued' ? 'waiting for a worker' : 'running'} and did not finish
+            by its deadline,{' '}
+            <time dateTime={c.deadlineAt} title={when(c.deadlineAt)}>
+              {ago(c.deadlineAt)}
+            </time>
+            . The worker running it was probably lost, so no result will arrive.
+          </p>
+        )}
         {c && !open && c.status === 'failed' && (
           <p className="m-0 text-muted-foreground">{c.failureReason}</p>
         )}
@@ -163,6 +180,9 @@ export async function BaselineCheckPanel({
             <strong className="font-semibold">Out of date:</strong>{' '}
             {s.stale.map((x) => STALE[x]).join(', and ')} this check ran.
           </p>
+        )}
+        {c?.status === 'completed' && s.headSha === null && (
+          <p className="m-0">Current branch revision could not be verified.</p>
         )}
         {c?.report && !c.report.passed && !open && (
           <p className="m-0 text-muted-foreground">
@@ -189,6 +209,24 @@ export async function BaselineCheckPanel({
           </p>
         ) : s.unavailable ? (
           <p className="m-0 text-[13px] text-muted-foreground">{s.unavailable}</p>
+        ) : lost && c ? (
+          <ActionForm
+            id={`baseline-recover-${c.id}`}
+            action={recoverRepositorySetupCheckAction.bind(
+              null,
+              tenantId,
+              projectId,
+              s.taskId,
+              s.agentId,
+              c.id,
+              s.profile.version,
+            )}
+            fields={[]}
+            submit="Mark it failed and test again"
+            pending="Queuing…"
+            secondary
+            compact
+          />
         ) : open ? null : (
           <ActionForm
             id={`baseline-${s.repositoryId}`}

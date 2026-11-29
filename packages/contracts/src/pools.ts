@@ -7,6 +7,11 @@ import {
 } from '@aicos/domain';
 import { Timestamp, Uuid } from './common.js';
 
+/** ADR-0123: a reported private worker version against the required release. */
+export const PoolWorkerVersionStatus = z
+  .enum(['compatible', 'outdated', 'unknown'])
+  .meta({ id: 'PoolWorkerVersionStatus' });
+
 /** Private outbound-only worker pools (RUN-012, ADR-0035; HTTPS job transport ADR-0046). */
 export const WorkerPoolCreate = z
   .object({ name: z.string().trim().min(1).max(100) })
@@ -25,6 +30,8 @@ export const WorkerPool = z
     lastSeenAt: Timestamp.nullable(),
     /** Version string the private worker reported in its last heartbeat. */
     lastVersion: z.string().nullable(),
+    /** ADR-0123: `lastVersion` against the required release (unknown when unrecognized). */
+    versionStatus: PoolWorkerVersionStatus,
     createdAt: Timestamp,
     revokedAt: Timestamp.nullable(),
   })
@@ -42,6 +49,8 @@ export const WorkerPoolList = z
     items: z.array(WorkerPool),
     /** False unless the operator set WORKER_POOLS_ENABLED=true: creating a pool is refused. */
     poolsEnabled: z.boolean(),
+    /** ADR-0123: the oldest private worker release the platform works with. */
+    requiredWorkerVersion: z.string(),
   })
   .strict()
   .meta({ id: 'WorkerPoolList' });

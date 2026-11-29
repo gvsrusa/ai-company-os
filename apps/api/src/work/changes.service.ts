@@ -28,6 +28,8 @@ const SOURCE_TYPES: readonly SourceType[] = [
   'pull_request_webhook_event',
   'design_review',
   'capability_decision',
+  'requirement_decision',
+  'requirement_carry_forward',
 ];
 
 /** Where a paging session stands: its fixed upper bound and the last entry it returned. */
@@ -86,7 +88,10 @@ interface Row {
  *   reports next to the last refreshed state, never as the state;
  * - design reviews of the projects' briefs;
  * - capability decisions on requests one of the projects makes or serves (once, even when both
- *   projects are in view).
+ *   projects are in view);
+ * - requirement decisions (ADR-0126): a person agreeing, replacing (one entry naming the
+ *   successor) or dropping a requirement, from the immutable decision record, and carrying
+ *   tasks forward to a successor (ADR-0121), from the carry-forward record.
  *
  * The first page fixes the window's upper bound; every later page of that session reads the
  * same `(since, until]` and continues after the last `(at, source type, id)` it returned, so a
@@ -284,6 +289,38 @@ export class ChangesService {
              WHERE dd.company_id = ${c}
                AND (cr.requester_project_id IN (${ids}) OR cr.provider_project_id IN (${ids}))
                AND ${between('dd.created_at')}
+            UNION ALL
+            -- ADR-0126: as recorded by the person, at the versions they saw.
+            SELECT 'requirement_decision', rd.id, rd.created_at, 'requirement_' || rd.kind,
+                   'human', rd.actor_id,
+                   rd.project_id, NULL::uuid,
+                   NULL::uuid, NULL, NULL,
+                   'requirement', r.id, r.statement,
+                   jsonb_build_object('key', r.key, 'fromVersion', rd.from_version,
+                                      'toVersion', rd.to_version, 'reason', rd.reason,
+                                      'successorId', sr.id, 'successorKey', sr.key)
+              FROM requirement_decisions rd JOIN requirements r ON r.id = rd.requirement_id
+              LEFT JOIN requirements sr ON sr.id = rd.successor_id
+             WHERE rd.company_id = ${c} AND rd.project_id IN (${ids}) AND ${between('rd.created_at')}
+            UNION ALL
+            SELECT 'requirement_carry_forward', cf.id, cf.created_at, 'requirement_tasks_carried',
+                   'human', cf.created_by,
+                   cf.project_id, NULL::uuid,
+                   NULL::uuid, NULL, NULL,
+                   'requirement', sr.id, sr.statement,
+                   jsonb_build_object(
+                     'predecessorId', pr.id, 'predecessorKey', pr.key,
+                     'predecessorVersion', cf.predecessor_version,
+                     'successorId', sr.id, 'successorKey', sr.key,
+                     'successorVersion', cf.successor_version,
+                     'tasks', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'title', t.title)
+                                                         ORDER BY x.ord), '[]'::jsonb)
+                                 FROM unnest(cf.task_ids) WITH ORDINALITY x(id, ord)
+                                 JOIN tasks t ON t.id = x.id))
+              FROM requirement_carry_forwards cf
+              JOIN requirements sr ON sr.id = cf.successor_id
+              JOIN requirements pr ON pr.id = cf.predecessor_id
+             WHERE cf.company_id = ${c} AND cf.project_id IN (${ids}) AND ${between('cf.created_at')}
           ) s
           ${continued}
           ORDER BY s.at, s.source_type, s.id
@@ -407,5 +444,50 @@ function detail(r: Row): Item['detail'] {
         to: str(d.to),
         reason: str(d.reason),
       };
+    case 'requirement_agreed':
+      return {
+        kind: r.kind,
+        key: str(d.key),
+        fromVersion: ver(d.fromVersion),
+        toVersion: Number(d.toVersion),
+      };
+    case 'requirement_replaced':
+      return {
+        kind: r.kind,
+        key: str(d.key),
+        successor: { id: str(d.successorId), key: str(d.successorKey) },
+        reason: typeof d.reason === 'string' ? d.reason : null,
+        fromVersion: ver(d.fromVersion),
+        toVersion: Number(d.toVersion),
+      };
+    case 'requirement_dropped':
+      return {
+        kind: r.kind,
+        key: str(d.key),
+        reason: typeof d.reason === 'string' ? d.reason : null,
+        fromVersion: ver(d.fromVersion),
+        toVersion: Number(d.toVersion),
+      };
+    case 'requirement_tasks_carried':
+      return {
+        kind: r.kind,
+        predecessor: {
+          id: str(d.predecessorId),
+          key: str(d.predecessorKey),
+          version: Number(d.predecessorVersion),
+        },
+        successor: {
+          id: str(d.successorId),
+          key: str(d.successorKey),
+          version: Number(d.successorVersion),
+        },
+        tasks: Array.isArray(d.tasks)
+          ? (d.tasks as { id: unknown; title: unknown }[]).map((t) => ({
+              id: str(t.id),
+              title: str(t.title),
+            }))
+          : [],
+      };
   }
 }
+const ver = (v: unknown) => (typeof v === 'number' && v > 0 ? v : null);

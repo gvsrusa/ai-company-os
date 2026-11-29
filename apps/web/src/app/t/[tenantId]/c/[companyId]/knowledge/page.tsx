@@ -7,6 +7,7 @@ import {
   KnowledgeItem,
   KnowledgeSearchResult,
   ProjectPage,
+  type KnowledgeSummaryRecovery,
 } from '@aicos/contracts';
 import { Plus } from 'lucide-react';
 import { label, when } from '@/components/chrome';
@@ -23,7 +24,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { ActionForm } from '@/components/action-form';
-import { createKnowledgeAction } from '@/app/knowledge-actions';
+import { createKnowledgeAction, rebuildSummaryAction } from '@/app/knowledge-actions';
 import { editKnowledgeAction, invalidateKnowledgeAction } from '@/app/admin-actions';
 import { SectionTitle } from '@/components/catalog-bits';
 import {
@@ -440,7 +441,8 @@ export default async function Knowledge({
           <p className="m-0 border-b px-4 py-3 text-muted-foreground">
             Accepted tasks, published interface versions and merged pull requests are recorded as
             knowledge automatically. When that fails, the original action still succeeds and the
-            failure is listed here.
+            failure is listed here. A missing summary of accepted work can be rebuilt from its
+            acceptance receipt; the failure stays listed.
           </p>
           {!failures.ok ? (
             <div className="px-4 py-4">
@@ -481,6 +483,15 @@ export default async function Knowledge({
                           (<Mono>{f.errorCode}</Mono>)
                         </>
                       ) : null}
+                      {f.recovery && (
+                        <SummaryRecovery
+                          tenantId={tenantId}
+                          companyId={companyId}
+                          failureId={f.id}
+                          recovery={f.recovery}
+                          write={write}
+                        />
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -495,5 +506,75 @@ export default async function Knowledge({
         </Section>
       </div>
     </>
+  );
+}
+
+/**
+ * ADR-0124: what can be done about a failed acceptance summary. Rebuildable: rebuild it from the
+ * acceptance receipt (people who can write knowledge), saying what it leaves out. Rebuilt: the
+ * summary. Not reconstructable: which records are missing. Each links the acceptance receipt.
+ */
+function SummaryRecovery({
+  tenantId,
+  companyId,
+  failureId,
+  recovery: r,
+  write,
+}: {
+  tenantId: string;
+  companyId: string;
+  failureId: string;
+  recovery: KnowledgeSummaryRecovery;
+  write: boolean;
+}) {
+  const receipt = r.transitionId ? (
+    <Link href={`/t/${tenantId}/task/${r.taskId}#receipt-h`}>
+      Acceptance receipt<span className="sr-only"> of this task</span>
+    </Link>
+  ) : null;
+  if (r.state === 'rebuilt')
+    return (
+      <p className="m-0 mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[13px]">
+        <span>Summary rebuilt.</span>
+        {r.summaryId && (
+          <Link href={`/t/${tenantId}/c/${companyId}/knowledge/${r.summaryId}`}>
+            Open the summary
+          </Link>
+        )}
+        {receipt}
+      </p>
+    );
+  if (r.state === 'not_reconstructable')
+    return (
+      <div className="mt-2 text-[13px]">
+        <p className="m-0 text-muted-foreground">Cannot be rebuilt. {r.missing.join(' ')}</p>
+        {receipt && <p className="m-0 mt-1">{receipt}</p>}
+      </div>
+    );
+  return (
+    <div className="mt-2 text-[13px]">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {write && (
+          <ActionForm
+            id={`rebuild-${failureId}`}
+            action={rebuildSummaryAction.bind(null, tenantId, companyId, failureId)}
+            fields={[]}
+            submit={
+              <>
+                Rebuild summary<span className="sr-only"> of this acceptance</span>
+              </>
+            }
+            pending="Rebuilding…"
+            secondary
+            compact
+          />
+        )}
+        {receipt}
+      </div>
+      <p className="m-0 mt-1 text-muted-foreground">
+        {r.acceptedAt ? `Rebuilt as accepted ${when(r.acceptedAt)}, from the receipt. ` : ''}
+        Not included: {r.missing.join(' ')}
+      </p>
+    </div>
   );
 }

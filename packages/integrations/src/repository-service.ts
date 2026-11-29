@@ -50,6 +50,18 @@ export interface PullRequestInfo {
   mergeCommitSha: string | null;
   /** Who GitHub reports merged it (login, provider text; ADR-0082). Absent unless reported. */
   mergedBy?: string;
+  /**
+   * ADR-0122: `owner/name` of the repository the head branch lives in (a fork's differs), as
+   * reported; absent when the provider did not say (e.g. the fork was deleted).
+   */
+  headRepository?: string;
+}
+
+/** ADR-0122: the commit a branch points at, with its tree and parents. */
+export interface BranchCommit {
+  sha: string;
+  treeSha: string;
+  parents: string[];
 }
 
 /** One CI workflow run attempt for a commit (GitHub Actions). */
@@ -265,6 +277,27 @@ export interface RepositoryService {
     input: { head: string; base: string; title: string; body: string; draft?: boolean },
   ): Promise<PullRequestInfo>;
   findPullRequest(owner: string, name: string, head: string): Promise<PullRequestInfo | null>;
+  /**
+   * ADR-0122: the commit `branch` points at (sha, tree, parents), or null when the repository
+   * has no such branch. Capability `read`.
+   */
+  getBranchCommit(owner: string, name: string, branch: string): Promise<BranchCommit | null>;
+  /**
+   * ADR-0122: the git tree that `baseSha`'s tree with `changes` applied has, exactly as
+   * `commitToNewBranch` builds it. Trees are content-addressed: equal content, equal SHA. Moves
+   * no branch. Capability `write`.
+   */
+  treeWithChanges(
+    owner: string,
+    name: string,
+    baseSha: string,
+    changes: FileChange[],
+  ): Promise<string>;
+  /**
+   * ADR-0122: every pull request (open, closed or merged) whose head is exactly `branch` of this
+   * repository, newest first. Capability `read`.
+   */
+  listBranchPullRequests(owner: string, name: string, branch: string): Promise<PullRequestInfo[]>;
   getPullRequest(owner: string, name: string, number: number): Promise<PullRequestInfo>;
   /**
    * The check runs of exactly `sha`, page by page within `budget`. A read that could not cover

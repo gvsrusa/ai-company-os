@@ -290,7 +290,7 @@ describe.skipIf(!enabled)('coding loop against a real GitHub repository', () => 
       expect(pr).toMatchObject({
         state: 'open',
         baseBranch: 'main',
-        headBranch: `aicos/run-${run.id.slice(0, 8)}`,
+        headBranch: `aicos/run-${run.id}`,
       });
       expect(evidence.evidence.map((e) => e.evidenceType).sort()).toEqual([
         'provider_test',

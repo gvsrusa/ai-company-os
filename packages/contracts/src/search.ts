@@ -31,11 +31,16 @@ export const SEARCH_KINDS = [
 export const SearchKind = z.enum(SEARCH_KINDS).meta({ id: 'SearchKind' });
 export type SearchKind = z.infer<typeof SearchKind>;
 
-/** ADR-0120: the kinds `projectId` can keep to one project. */
+/**
+ * ADR-0120: the kinds `projectId` can keep to one project. ADR-0124: `knowledge` too, meaning
+ * knowledge scoped directly to that project (such as accepted-work summaries); company- and
+ * application-wide knowledge stays in the tenant-wide search.
+ */
 export const PROJECT_SCOPED_KINDS = [
   'task',
   'requirement',
   'pull_request',
+  'knowledge',
 ] as const satisfies readonly SearchKind[];
 
 /** Largest page the search returns; with no `kind`, each kind is capped lower (ADR-0052). */
@@ -55,8 +60,9 @@ export const SearchQuery = z
     cursor: z.string().min(1).max(512).optional(),
     limit: z.coerce.number().int().min(1).max(SEARCH_LIMIT_MAX).default(20),
     /**
-     * ADR-0108, ADR-0120: keep to one project. Applies to `kind=task`, `requirement` or
-     * `pull_request`; with no `kind`, only those three kinds are searched (PROJECT_SCOPED_KINDS).
+     * ADR-0108, ADR-0120, ADR-0124: keep to one project. Applies to `kind=task`, `requirement`,
+     * `pull_request` or `knowledge` (knowledge scoped directly to the project); with no `kind`,
+     * only those kinds are searched (PROJECT_SCOPED_KINDS).
      * Resolved under the caller's tenant (404 when not visible) and applied before ranking,
      * per-kind caps and paging; bound to the cursor.
      */
@@ -103,6 +109,15 @@ export const SearchKnowledge = z
     kind: KnowledgeKind,
     provenance: KnowledgeProvenance,
     freshness: KnowledgeFreshness,
+    /**
+     * ADR-0124: for a summary of accepted work, the acceptance decision it records: the task
+     * (whose page shows the acceptance receipt) and, when recorded, the exact acceptance
+     * transition. Null for every other item.
+     */
+    acceptance: z
+      .object({ taskId: Uuid, taskTitle: z.string(), transitionId: Uuid.nullable() })
+      .strict()
+      .nullable(),
   })
   .strict()
   .meta({ id: 'SearchKnowledge' });

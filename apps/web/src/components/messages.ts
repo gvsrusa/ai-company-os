@@ -93,6 +93,11 @@ export function runFailureText(reason: string): string {
     );
   if (overLimit)
     return `The model’s answer brought the run to ${Number(overLimit[1]).toLocaleString('en')} tokens, over its limit of ${Number(overLimit[2]).toLocaleString('en')}. None of its tool calls ran and nothing was published.`;
+  // ADR-0122: a retried publication found other code on the run branch or pull request.
+  const conflict =
+    /^(?:PublicationConflict: )?publication_conflict: (.+?); nothing was recorded/.exec(r)?.[1];
+  if (conflict)
+    return `Publishing stopped: ${conflict}. Nothing was recorded as published and nothing was overwritten; the branch and pull request found are shown on this page.`;
   if (/^(?:InstructionsChanged: )?instructions_changed: /.test(r))
     return 'The AI employee was edited after this run was queued, and the run kept no copy of the instructions it was authorized with. Nothing was sent to a model. Start a new run to use the current instructions.';
   return r ? r.charAt(0).toUpperCase() + r.slice(1) : reason;

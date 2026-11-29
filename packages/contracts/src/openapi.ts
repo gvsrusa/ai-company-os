@@ -93,6 +93,7 @@ import {
 import {
   KnowledgeCreate,
   KnowledgeIngestFailureList,
+  KnowledgeSummaryRebuildResult,
   KnowledgeIngestFailureQuery,
   KnowledgeInvalidate,
   KnowledgeItem,
@@ -118,6 +119,8 @@ import {
   CapabilityRequest,
   CapabilityRequestCreate,
   CapabilityRequestList,
+  CapabilityQuestion,
+  CapabilityQuestionAssign,
   CapabilitySchedule,
   ConsumerMigrationComplete,
   ConsumerMigrationUpdate,
@@ -212,6 +215,8 @@ import {
   RequirementSupersedeResult,
   RequirementCarryForward,
   RequirementCarryForwardCreate,
+  TaskFollowUp,
+  TaskFollowUpCreate,
   TaskDependency,
   TaskDependencyCreate,
   TimelinePage,
@@ -277,7 +282,13 @@ import {
   RepositoryTestProfileUpdate,
   RunContinuation,
 } from './test-profiles.js';
-import { BaselineCheck, BaselineCheckRequest, BaselineCheckSelection } from './baseline-checks.js';
+import {
+  BaselineCheck,
+  BaselineCheckRecover,
+  BaselineCheckRecovery,
+  BaselineCheckRequest,
+  BaselineCheckSelection,
+} from './baseline-checks.js';
 import {
   Agent,
   AgentCreate,
@@ -499,6 +510,8 @@ export const API_ROUTES = [
   ['get', '/v1/tasks/:taskId/baseline-check'],
   ['post', '/v1/tasks/:taskId/baseline-checks'],
   ['get', '/v1/baseline-checks/:checkId'],
+  // ADR-0123: recovery of a baseline check whose worker was lost.
+  ['post', '/v1/tasks/:taskId/baseline-checks/:checkId/recover'],
   // ADR-0093: the outcome reconciler's last look at a dispatched run.
   ['get', '/v1/agent-runs/:runId/outcome-check'],
   // ADR-0097: an owner closes a fenced run whose outcome is unknown.
@@ -560,6 +573,8 @@ export const API_ROUTES = [
   ['post', '/v1/capability-requests/:requestId/escalation'],
   ['post', '/v1/capability-requests/:requestId/consolidate'],
   ['post', '/v1/capability-requests/:requestId/schedule'],
+  ['get', '/v1/capability-requests/:requestId/question'],
+  ['post', '/v1/capability-requests/:requestId/question/assignment'],
   ['get', '/v1/projects/:projectId/capability-queue'],
   ['get', '/v1/companies/:companyId/reuse-candidates'],
   ['post', '/v1/companies/:companyId/reuse-proposals'],
@@ -616,6 +631,7 @@ export const API_ROUTES = [
   ['get', '/v1/requirements/:requirementId/link-candidates'],
   ['get', '/v1/requirements/:requirementId/carry-forward'],
   ['post', '/v1/requirements/:requirementId/carry-forward'],
+  ['post', '/v1/requirements/:requirementId/follow-ups'],
   ['get', '/v1/tenants/:tenantId/members'],
   ['get', '/v1/tenants/:tenantId/members/:userId/suspension'],
   ['post', '/v1/tenants/:tenantId/members/:userId/suspension'],
@@ -627,6 +643,7 @@ export const API_ROUTES = [
   ['patch', '/v1/knowledge/:knowledgeId'],
   ['post', '/v1/knowledge/:knowledgeId/invalidate'],
   ['get', '/v1/companies/:companyId/knowledge/ingest-failures'],
+  ['post', '/v1/knowledge/ingest-failures/:failureId/rebuild'],
   ['post', '/v1/companies/:companyId/asset-relations'],
   ['get', '/v1/assets/:assetType/:assetId/graph'],
   ['get', '/v1/companies/:companyId/approval-policies'],
@@ -1091,6 +1108,25 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
       },
+      '/v1/requirements/{requirementId}/follow-ups': {
+        post: op({
+          requestParams: {
+            path: z.object({ requirementId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape).extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(TaskFollowUpCreate),
+          responses: {
+            '201': {
+              description: 'A new backlog task, linked to the successor, following the task',
+              ...json(TaskFollowUp),
+            },
+            ...errors,
+            '409': problem('Successor not agreed, or the task cannot be followed up here'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
       '/v1/requirements/{requirementId}/link-candidates': {
         get: tenantGet(
           { requirementId: Uuid },
@@ -1136,6 +1172,9 @@ export function buildOpenApi(): OpenApiDocument {
           KnowledgeIngestFailureList,
           KnowledgeIngestFailureQuery,
         ),
+      },
+      '/v1/knowledge/ingest-failures/{failureId}/rebuild': {
+        post: tenantPost({ failureId: Uuid }, null, KnowledgeSummaryRebuildResult),
       },
       '/v1/companies/{companyId}/asset-relations': {
         post: tenantCreate({ companyId: Uuid }, AssetRelationCreate, AssetRelation),
@@ -1563,6 +1602,29 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/baseline-checks/{checkId}': {
         get: tenantGet({ checkId: Uuid }, BaselineCheck),
       },
+      // ADR-0123: fails the exact open check past its deadline and queues a replacement.
+      '/v1/tasks/{taskId}/baseline-checks/{checkId}/recover': {
+        // run.start. If-Match: the test profile version shown ("0" for the platform default).
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid, checkId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(BaselineCheckRecover),
+          responses: {
+            '202': {
+              description: 'Lost check failed, replacement queued',
+              ...json(BaselineCheckRecovery),
+            },
+            ...errors,
+            '409': problem(
+              'The check is still within its deadline, already ended, or the selection cannot run one',
+            ),
+            '412': problem('The test profile changed since it was shown'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
       // ADR-0074: the pull request a rework run continues from (404 when none).
       '/v1/agent-runs/{runId}/continuation': {
         get: tenantGet({ runId: Uuid }, RunContinuation),
@@ -1923,6 +1985,13 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/capability-requests/{requestId}/schedule': {
         post: tenantIfMatch({ requestId: Uuid }, CapabilitySchedule, CapabilityRequest),
+      },
+      // ADR-0125: the open provider question, who answers it, and its handoff.
+      '/v1/capability-requests/{requestId}/question': {
+        get: tenantGet({ requestId: Uuid }, CapabilityQuestion),
+      },
+      '/v1/capability-requests/{requestId}/question/assignment': {
+        post: tenantIfMatch({ requestId: Uuid }, CapabilityQuestionAssign, CapabilityQuestion),
       },
       '/v1/projects/{projectId}/capability-queue': {
         get: tenantGet({ projectId: Uuid }, CapabilityQueue),

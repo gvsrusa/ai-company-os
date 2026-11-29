@@ -62,6 +62,7 @@ const AGENT_BLOCKERS = new Set<ReadinessCode>([
   'pools_disabled',
   'pool_revoked',
   'pool_offline',
+  'pool_worker_outdated',
   'pool_paid_route_capped',
   'pool_paid_route_unbounded',
   'spend_limit_exhausted',
@@ -904,6 +905,7 @@ export class CodingSetupService {
       case 'pools_disabled':
       case 'pool_revoked':
       case 'pool_offline':
+      case 'pool_worker_outdated':
       case 'pool_paid_route_capped':
       case 'pool_paid_route_unbounded':
         return c.action('configure_employee', 'Open the AI employee', c.agent);

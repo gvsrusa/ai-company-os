@@ -459,6 +459,25 @@ export const WorkQueueItem = z
         askedAt: Timestamp,
         requesterProject: z.object({ id: Uuid, name: z.string() }).strict(),
         providerProject: z.object({ id: Uuid, name: z.string() }).strict(),
+        /** ADR-0125: the person who asked for the capability (they keep that role). */
+        requestedBy: Uuid.optional(),
+        /**
+         * ADR-0125: how the question reached the caller when it was handed to them: who assigned
+         * it, from whom, why and when (`handoff` by its holder, `recovery` by an owner). Null
+         * while the requester holds it.
+         */
+        assignment: z
+          .object({
+            id: Uuid,
+            kind: z.enum(['handoff', 'recovery']),
+            assignedBy: Uuid,
+            from: Uuid,
+            reason: z.string(),
+            assignedAt: Timestamp,
+          })
+          .strict()
+          .nullable()
+          .optional(),
       })
       .strict()
       .optional(),

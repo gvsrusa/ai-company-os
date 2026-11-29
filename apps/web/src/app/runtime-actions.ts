@@ -155,6 +155,8 @@ export async function startRunAction(
       ...(fd.has('expectedRepositoryId')
         ? { expectedRepositoryId: text(fd, 'expectedRepositoryId') || null }
         : {}),
+      // ADR-0122: one repair of a failing final test, chosen at start and pinned on the run.
+      ...(fd.get('testRepair') === 'true' ? { testRepair: true } : {}),
     },
     tenantId,
     idempotencyKey: text(fd, 'idempotencyKey'),

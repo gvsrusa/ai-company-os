@@ -31,6 +31,7 @@ type Trx = Transaction<Schema>;
 type Check = z.infer<typeof BaselineCheck>;
 type Selection = z.infer<typeof BaselineCheckSelection>;
 type Row = Selectable<RepositoryBaselineChecksTable>;
+type Sel = Awaited<ReturnType<BaselineCheckService['selection']>>;
 
 interface Ctx {
   scope: TenantScope;
@@ -39,6 +40,12 @@ interface Ctx {
 }
 
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
+const profileChanged = () =>
+  new DomainError(
+    'precondition_failed',
+    'The repository’s test profile changed since it was shown. Review it, then check again.',
+  );
+const LOST = 'The check did not finish before its deadline; the worker running it was lost.';
 const unavailable = (detail: string) => new DomainError('baseline_check_unavailable', detail);
 /** A selection shows the end of the log; the check itself carries all of it. */
 const SELECTION_LOG_CHARS = 16_000;
@@ -190,7 +197,13 @@ export class BaselineCheckService {
       poolId === null
         ? q.where('worker_pool_id', 'is', null)
         : q.where('worker_pool_id', '=', poolId);
-    return q.orderBy('created_at', 'desc').orderBy('id', 'desc').limit(1).executeTakeFirst();
+    // ADR-0123: overdue by the database's clock (the same clock as the deadline), never the API's.
+    return q
+      .select(sql<boolean>`status IN ('queued','running') AND deadline_at <= now()`.as('overdue'))
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
   }
 
   /** The provider's current head of the repository's default branch, or null when unreadable. */
@@ -218,9 +231,13 @@ export class BaselineCheckService {
       return { ...sel, latest };
     });
     const image = TEST_RUNNER_SPECS[s.snapshot.runner].image;
-    const head = s.reason === null ? await this.head(scope, s.repo) : null;
+    // ADR-0123: the head is read whenever a request could be made or a completed check is to be
+    // judged; an unreadable head (GitHub unreachable, connection gone) is null, never "current".
+    const head =
+      s.reason === null || s.latest?.status === 'completed' ? await this.head(scope, s.repo) : null;
     const latest = s.latest ? view(s.latest, SELECTION_LOG_CHARS) : null;
     const stale: Selection['stale'] = [];
+    let freshness: Selection['freshness'] = null;
     if (latest) {
       if (
         latest.profile.version !== s.snapshot.version ||
@@ -229,6 +246,9 @@ export class BaselineCheckService {
         stale.push('profile_changed');
       if (latest.profile.image !== image) stale.push('runner_image_changed');
       if (head && head.headSha !== latest.commitSha) stale.push('head_moved');
+      // Outcome, freshness and pool availability stay apart: a failing suite can be current.
+      if (latest.status === 'completed')
+        freshness = stale.length ? 'stale' : head ? 'current' : 'unverified';
     }
     const poolReason =
       s.reason === null && s.pool && !poolOnline(s.pool.last_seen_at, new Date())
@@ -246,7 +266,9 @@ export class BaselineCheckService {
       headSha: head?.headSha ?? null,
       unavailable: s.reason ?? poolReason,
       latest,
-      current: latest?.status === 'completed' && stale.length === 0,
+      overdue: s.latest?.overdue === true,
+      freshness,
+      current: freshness === 'current',
       stale,
       canRequest: can(role, 'run.start'),
     };
@@ -265,12 +287,10 @@ export class BaselineCheckService {
   }
 
   /**
-   * Requests a check of the selection. `profileVersion` is the version the person saw (If-Match):
-   * a profile changed since is 412, so the person never queues a check of a profile they did not
-   * read. One open check per repository and execution environment (409).
+   * What every request (and recovery) checks before reading the provider: the selection can run a
+   * check, the pool is online, and the profile is the version the person saw (412).
    */
-  async request(ctx: Ctx, taskId: string, agentId: string, profileVersion: number): Promise<Check> {
-    const s = await withTenantTx(this.db, ctx.scope, (trx) => this.selection(trx, taskId, agentId));
+  private assertRequestable(s: Sel, profileVersion: number) {
     if (s.reason) throw unavailable(s.reason);
     const conn = s.conn;
     if (!conn) throw unavailable(`${s.name} has no active GitHub connection.`);
@@ -279,20 +299,15 @@ export class BaselineCheckService {
         'pool_offline',
         'The AI employee’s private worker pool has not been seen recently; start it and try again.',
       );
-    if (s.snapshot.version !== profileVersion)
-      throw new DomainError(
-        'precondition_failed',
-        'The repository’s test profile changed since it was shown. Review it, then check again.',
-      );
-    // The commit is pinned now, with the platform's read of the repository's connection.
-    let info;
+    if (s.snapshot.version !== profileVersion) throw profileChanged();
+    return conn;
+  }
+
+  /** The commit is pinned now, with the platform's read of the repository's connection. */
+  private async pin(scope: TenantScope, s: Sel) {
     try {
-      info = await withTenantTx(this.db, ctx.scope, async (trx) => {
-        const { service } = await this.engineering.repositoryClient(
-          trx,
-          ctx.scope.tenantId,
-          s.repo,
-        );
+      return await withTenantTx(this.db, scope, async (trx) => {
+        const { service } = await this.engineering.repositoryClient(trx, scope.tenantId, s.repo);
         return service.getRepository(s.repo.owner_name, s.repo.repo_name);
       });
     } catch (e) {
@@ -302,89 +317,85 @@ export class BaselineCheckService {
         `GitHub did not report the head of ${s.name} right now; nothing was queued. Try again shortly.`,
       );
     }
-    const row = await withTenantTx(this.db, ctx.scope, async (trx) => {
-      // Re-read under a share lock: a concurrent profile change waits for this request (or wins
-      // before it and is refused here as stale).
-      const cur = await trx
-        .selectFrom('repository_test_profiles')
-        .select(['version'])
-        .where('repository_id', '=', s.repo.id)
-        .forShare()
-        .executeTakeFirst();
-      if ((cur?.version ?? 0) !== profileVersion)
-        throw new DomainError(
-          'precondition_failed',
-          'The repository’s test profile changed since it was shown. Review it, then check again.',
-        );
-      // An open check past its deadline never finished (the worker was lost): fail it visibly so
-      // the repository can be checked again.
-      await trx
-        .updateTable('repository_baseline_checks')
-        .set({
-          status: 'failed',
-          failure_reason:
-            'The check did not finish before its deadline; the worker running it was lost.',
-          finished_at: new Date(),
+  }
+
+  /** Re-reads the profile under a share lock: a concurrent change waits for (or beats) this. */
+  private async lockProfile(trx: Trx, s: Sel, profileVersion: number) {
+    const cur = await trx
+      .selectFrom('repository_test_profiles')
+      .select(['version'])
+      .where('repository_id', '=', s.repo.id)
+      .forShare()
+      .executeTakeFirst();
+    if ((cur?.version ?? 0) !== profileVersion) throw profileChanged();
+  }
+
+  /** Inserts the check of the selection at the pinned head, with its audit record. */
+  private async insertCheck(
+    trx: Trx,
+    ctx: Ctx,
+    s: Sel,
+    conn: { id: string },
+    info: { defaultBranch: string; headSha: string },
+  ): Promise<Row> {
+    let inserted: Row;
+    try {
+      inserted = await trx
+        .insertInto('repository_baseline_checks')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: s.task.company_id,
+          project_id: s.task.project_id,
+          task_id: s.task.id,
+          agent_id: s.agent.id,
+          repository_id: s.repo.id,
+          connection_id: conn.id,
+          owner_name: s.repo.owner_name,
+          repo_name: s.repo.repo_name,
+          default_branch: info.defaultBranch,
+          commit_sha: info.headSha,
+          runner_image: TEST_RUNNER_SPECS[s.snapshot.runner].image,
+          execution: s.agent.worker_pool_id ? 'pool' : 'platform',
+          worker_pool_id: s.agent.worker_pool_id,
+          requested_by: ctx.scope.userId,
         })
-        .where('repository_id', '=', s.repo.id)
-        .where('status', 'in', ['queued', 'running'])
-        .where('deadline_at', '<=', sql<Date>`now()`)
-        .execute();
-      let inserted: Row;
-      try {
-        inserted = await trx
-          .insertInto('repository_baseline_checks')
-          .values({
-            tenant_id: ctx.scope.tenantId,
-            company_id: s.task.company_id,
-            project_id: s.task.project_id,
-            task_id: s.task.id,
-            agent_id: s.agent.id,
-            repository_id: s.repo.id,
-            connection_id: conn.id,
-            owner_name: s.repo.owner_name,
-            repo_name: s.repo.repo_name,
-            default_branch: info.defaultBranch,
-            commit_sha: info.headSha,
-            runner_image: TEST_RUNNER_SPECS[s.snapshot.runner].image,
-            execution: s.agent.worker_pool_id ? 'pool' : 'platform',
-            worker_pool_id: s.agent.worker_pool_id,
-            requested_by: ctx.scope.userId,
-          })
-          .returningAll()
-          .executeTakeFirstOrThrow();
-      } catch (e) {
-        if ((e as { code?: string }).code === '23505')
-          throw new DomainError(
-            'baseline_check_in_progress',
-            `A baseline check of ${s.name} on this execution environment is still running; wait for its result.`,
-          );
-        throw e;
-      }
-      await recordChange(trx, {
-        tenantId: ctx.scope.tenantId,
-        actorId: ctx.scope.userId,
-        correlationId: ctx.correlationId,
-        action: 'repository.baseline_check_requested',
-        resourceType: 'repository_baseline_check',
-        resourceId: inserted.id,
-        metadata: {
-          repositoryId: s.repo.id,
-          taskId: s.task.id,
-          agentId: s.agent.id,
-          commitSha: inserted.commit_sha,
-          profileVersion: testProfileOf(inserted.test_profile).version,
-          execution: inserted.execution,
-          workerPoolId: inserted.worker_pool_id,
-        },
-        event: {
-          type: 'RepositoryBaselineCheckRequested',
-          version: 1,
-          payload: { id: inserted.id, repositoryId: s.repo.id },
-        },
-      });
-      return inserted;
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    } catch (e) {
+      if ((e as { code?: string }).code === '23505')
+        throw new DomainError(
+          'baseline_check_in_progress',
+          `A baseline check of ${s.name} on this execution environment is still running; wait for its result.`,
+        );
+      throw e;
+    }
+    await recordChange(trx, {
+      tenantId: ctx.scope.tenantId,
+      actorId: ctx.scope.userId,
+      correlationId: ctx.correlationId,
+      action: 'repository.baseline_check_requested',
+      resourceType: 'repository_baseline_check',
+      resourceId: inserted.id,
+      metadata: {
+        repositoryId: s.repo.id,
+        taskId: s.task.id,
+        agentId: s.agent.id,
+        commitSha: inserted.commit_sha,
+        profileVersion: testProfileOf(inserted.test_profile).version,
+        execution: inserted.execution,
+        workerPoolId: inserted.worker_pool_id,
+      },
+      event: {
+        type: 'RepositoryBaselineCheckRequested',
+        version: 1,
+        payload: { id: inserted.id, repositoryId: s.repo.id },
+      },
     });
+    return inserted;
+  }
+
+  /** Starts the check's workflow; a check that could not be dispatched fails visibly. */
+  private async dispatch(ctx: Ctx, row: Row): Promise<Check> {
     const p = testProfileOf(row.test_profile);
     const token = signEnvelope(
       {
@@ -420,5 +431,120 @@ export class BaselineCheckService {
       return view(failed ?? row);
     }
     return view(row);
+  }
+
+  /**
+   * Requests a check of the selection. `profileVersion` is the version the person saw (If-Match):
+   * a profile changed since is 412, so the person never queues a check of a profile they did not
+   * read. One open check per repository and execution environment (409).
+   */
+  async request(ctx: Ctx, taskId: string, agentId: string, profileVersion: number): Promise<Check> {
+    const s = await withTenantTx(this.db, ctx.scope, (trx) => this.selection(trx, taskId, agentId));
+    const conn = this.assertRequestable(s, profileVersion);
+    const info = await this.pin(ctx.scope, s);
+    const row = await withTenantTx(this.db, ctx.scope, async (trx) => {
+      await this.lockProfile(trx, s, profileVersion);
+      // An open check past its deadline never finished (the worker was lost): fail it visibly so
+      // the repository can be checked again.
+      await trx
+        .updateTable('repository_baseline_checks')
+        .set({ status: 'failed', failure_reason: LOST, finished_at: new Date() })
+        .where('repository_id', '=', s.repo.id)
+        .where('status', 'in', ['queued', 'running'])
+        .where('deadline_at', '<=', sql<Date>`now()`)
+        .execute();
+      return this.insertCheck(trx, ctx, s, conn, info);
+    });
+    return this.dispatch(ctx, row);
+  }
+
+  /**
+   * ADR-0123: recovers the selection's latest check after its worker was lost. Exactly that check
+   * is failed, and only while it is still open and past its deadline by the database's clock, in
+   * the same transaction that re-checks the profile version and queues the replacement (the
+   * insert policy re-checks the caller's role). A late completion by the worker, another recovery
+   * or a plain request is serialized on the check's row: exactly one of them wins, and every
+   * loser changes nothing (409). A check of another repository or execution environment than the
+   * selection's is not found here.
+   */
+  async recover(
+    ctx: Ctx,
+    taskId: string,
+    agentId: string,
+    checkId: string,
+    profileVersion: number,
+  ): Promise<{ expired: Check; replacement: Check }> {
+    const s = await withTenantTx(this.db, ctx.scope, (trx) => this.selection(trx, taskId, agentId));
+    const target = async (trx: Trx) => {
+      let q = trx
+        .selectFrom('repository_baseline_checks')
+        .selectAll()
+        .select(sql<boolean>`deadline_at <= now()`.as('past_deadline'))
+        .where('id', '=', checkId)
+        .where('repository_id', '=', s.repo.id);
+      q = s.agent.worker_pool_id
+        ? q.where('worker_pool_id', '=', s.agent.worker_pool_id)
+        : q.where('worker_pool_id', 'is', null);
+      const c = await q.executeTakeFirst();
+      if (!c) throw notFound();
+      return c;
+    };
+    const refuse = (c: Row & { past_deadline: boolean }) => {
+      if (c.status === 'completed' || c.status === 'failed')
+        return new DomainError(
+          'baseline_check_already_finished',
+          c.status === 'completed'
+            ? 'The check finished after all; its result is shown now and nothing was queued.'
+            : 'The check already ended (it was recovered or failed); nothing was queued.',
+          { checkId: c.id, status: c.status },
+        );
+      return new DomainError(
+        'baseline_check_in_progress',
+        `The check is still within its deadline (${c.deadline_at.toISOString()}); wait for its result.`,
+        { checkId: c.id, deadlineAt: c.deadline_at.toISOString() },
+      );
+    };
+    // Cheap refusals first, before the provider is asked for the head.
+    const before = await withTenantTx(this.db, ctx.scope, target);
+    if (before.status === 'completed' || before.status === 'failed' || !before.past_deadline)
+      throw refuse(before);
+    const conn = this.assertRequestable(s, profileVersion);
+    const info = await this.pin(ctx.scope, s);
+    const { expired, replacement } = await withTenantTx(this.db, ctx.scope, async (trx) => {
+      await this.lockProfile(trx, s, profileVersion);
+      // The conditional transition on the exact check: it waits for a concurrent writer of the
+      // row and re-evaluates, so a completed or already recovered check is never overwritten.
+      const expired = await trx
+        .updateTable('repository_baseline_checks')
+        .set({ status: 'failed', failure_reason: LOST, finished_at: new Date() })
+        .where('id', '=', checkId)
+        .where('status', 'in', ['queued', 'running'])
+        .where('deadline_at', '<=', sql<Date>`now()`)
+        .returningAll()
+        .executeTakeFirst();
+      if (!expired) throw refuse(await target(trx));
+      const replacement = await this.insertCheck(trx, ctx, s, conn, info);
+      await recordChange(trx, {
+        tenantId: ctx.scope.tenantId,
+        actorId: ctx.scope.userId,
+        correlationId: ctx.correlationId,
+        action: 'repository.baseline_check_recovered',
+        resourceType: 'repository_baseline_check',
+        resourceId: expired.id,
+        metadata: {
+          repositoryId: s.repo.id,
+          previousStatus: before.status,
+          deadlineAt: expired.deadline_at.toISOString(),
+          replacementId: replacement.id,
+        },
+        event: {
+          type: 'RepositoryBaselineCheckRecovered',
+          version: 1,
+          payload: { id: expired.id, replacementId: replacement.id, repositoryId: s.repo.id },
+        },
+      });
+      return { expired, replacement };
+    });
+    return { expired: view(expired), replacement: await this.dispatch(ctx, replacement) };
   }
 }

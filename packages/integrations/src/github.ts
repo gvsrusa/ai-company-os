@@ -4,6 +4,7 @@ import {
   repositoryPathProblem,
   DEFAULT_CHECK_READ_BUDGET,
   summarizeCheckRead,
+  type BranchCommit,
   type CheckReadBudget,
   type CheckRunInfo,
   type ChecksCompleteness,
@@ -322,12 +323,81 @@ export class GitHubRepositoryService implements RepositoryService {
     try {
       const existing = await this.call<{ object: { sha: string } }>(
         'GET',
-        `${base}/git/ref/heads/${branch.split('/').map(enc).join('/')}`,
+        this.branchPath(owner, name, branch),
       );
       return { sha: existing.object.sha };
     } catch (e) {
       if (!(e instanceof ProviderError) || e.status !== 404) throw e;
     }
+    const tree = await this.buildTree(base, baseSha, changes);
+    const commit = await this.call<{ sha: string }>('POST', `${base}/git/commits`, {
+      message,
+      tree: tree.sha,
+      parents: [baseSha],
+      ...(author ? { author: { name: author.name, email: author.email } } : {}),
+    });
+    try {
+      await this.call('POST', `${base}/git/refs`, { ref: `refs/heads/${branch}`, sha: commit.sha });
+    } catch (e) {
+      // 422: the branch appeared meanwhile (a concurrent attempt). Its commit is returned for
+      // the caller to verify (ADR-0122); it is never overwritten.
+      if (!(e instanceof ProviderError) || e.status !== 422) throw e;
+      const now = await this.getBranchCommit(owner, name, branch);
+      if (!now) throw e;
+      return { sha: now.sha };
+    }
+    return { sha: commit.sha };
+  }
+
+  private branchPath(owner: string, name: string, branch: string) {
+    return `/repos/${enc(owner)}/${enc(name)}/git/ref/heads/${branch.split('/').map(enc).join('/')}`;
+  }
+
+  /** ADR-0122: `GET git/ref/heads/{branch}` then `GET git/commits/{sha}`; 404 → null. */
+  async getBranchCommit(owner: string, name: string, branch: string): Promise<BranchCommit | null> {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    check('branch', branch, BRANCH);
+    let ref: { ref?: unknown; object?: { sha?: unknown; type?: unknown } };
+    try {
+      ref = await this.call('GET', this.branchPath(owner, name, branch));
+    } catch (e) {
+      if (e instanceof ProviderError && e.status === 404) return null;
+      throw e;
+    }
+    // GitHub answers a prefix of several refs with an array (no exact match): no such branch.
+    if (Array.isArray(ref) || ref.ref !== `refs/heads/${branch}`) return null;
+    const sha = ref.object?.sha;
+    if (typeof sha !== 'string' || !SHA.test(sha))
+      throw new ProviderError('malformed branch reference', 502, true);
+    const c = await this.call<{ sha?: unknown; tree?: { sha?: unknown }; parents?: unknown }>(
+      'GET',
+      `/repos/${enc(owner)}/${enc(name)}/git/commits/${sha}`,
+    );
+    const tree = c.tree?.sha;
+    const parents = Array.isArray(c.parents)
+      ? c.parents.map((p) => (p as { sha?: unknown } | null)?.sha)
+      : null;
+    if (
+      typeof tree !== 'string' ||
+      !SHA.test(tree) ||
+      !parents ||
+      !parents.every((p): p is string => typeof p === 'string' && SHA.test(p))
+    )
+      throw new ProviderError('malformed commit', 502, true);
+    return { sha, treeSha: tree, parents };
+  }
+
+  /** ADR-0122: `POST git/trees` with the base commit's tree, as commitToNewBranch builds it. */
+  async treeWithChanges(owner: string, name: string, baseSha: string, changes: FileChange[]) {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    check('sha', baseSha, SHA);
+    const base = `/repos/${enc(owner)}/${enc(name)}`;
+    return (await this.buildTree(base, baseSha, changes)).sha;
+  }
+
+  private async buildTree(base: string, baseSha: string, changes: FileChange[]) {
     const baseCommit = await this.call<{ tree: { sha: string } }>(
       'GET',
       `${base}/git/commits/${baseSha}`,
@@ -341,14 +411,9 @@ export class GitHubRepositoryService implements RepositoryService {
         ...(c.content === null ? { sha: null } : { content: c.content }),
       })),
     });
-    const commit = await this.call<{ sha: string }>('POST', `${base}/git/commits`, {
-      message,
-      tree: tree.sha,
-      parents: [baseSha],
-      ...(author ? { author: { name: author.name, email: author.email } } : {}),
-    });
-    await this.call('POST', `${base}/git/refs`, { ref: `refs/heads/${branch}`, sha: commit.sha });
-    return { sha: commit.sha };
+    if (typeof tree.sha !== 'string' || !SHA.test(tree.sha))
+      throw new ProviderError('malformed tree', 502, true);
+    return tree;
   }
 
   private toPr(p: {
@@ -358,7 +423,7 @@ export class GitHubRepositoryService implements RepositoryService {
     merged_at: string | null;
     merge_commit_sha?: string | null;
     merged_by?: { login?: unknown } | null;
-    head: { ref: string; sha: string };
+    head: { ref: string; sha: string; repo?: { full_name?: unknown } | null };
     base: { ref: string };
   }): PullRequestInfo {
     // GitHub fills merge_commit_sha with a test merge for open PRs; only a merge's commit counts.
@@ -380,6 +445,9 @@ export class GitHubRepositoryService implements RepositoryService {
       typeof p.merged_by?.login === 'string' &&
       /^[A-Za-z0-9-]{1,39}(\[bot\])?$/.test(p.merged_by.login)
         ? { mergedBy: p.merged_by.login }
+        : {}),
+      ...(typeof p.head.repo?.full_name === 'string'
+        ? { headRepository: p.head.repo.full_name }
         : {}),
     };
   }
@@ -412,6 +480,29 @@ export class GitHubRepositoryService implements RepositoryService {
       `/repos/${enc(owner)}/${enc(name)}/pulls?state=all&head=${enc(`${owner}:${head}`)}`,
     );
     return list[0] ? this.toPr(list[0]) : null;
+  }
+
+  /**
+   * ADR-0122: every pull request whose head is exactly `owner:branch` (GitHub's `head` filter),
+   * any state, newest first; entries for another head branch or repository are dropped.
+   */
+  async listBranchPullRequests(owner: string, name: string, branch: string) {
+    check('owner', owner, NAME);
+    check('repository', name, NAME);
+    check('branch', branch, BRANCH);
+    const list = await this.call<Parameters<GitHubRepositoryService['toPr']>[0][]>(
+      'GET',
+      `/repos/${enc(owner)}/${enc(name)}/pulls?state=all&per_page=100&sort=created&direction=desc&head=${enc(`${owner}:${branch}`)}`,
+    );
+    if (!Array.isArray(list)) throw new ProviderError('malformed pull request list', 502, true);
+    const full = `${owner}/${name}`.toLowerCase();
+    return list
+      .map((p) => this.toPr(p))
+      .filter(
+        (p) =>
+          p.headBranch === branch &&
+          (p.headRepository === undefined || p.headRepository.toLowerCase() === full),
+      );
   }
 
   async getPullRequest(owner: string, name: string, number: number) {

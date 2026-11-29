@@ -34,6 +34,41 @@ export function poolOnline(lastSeenAt: Date | null, now: Date): boolean {
 }
 
 /**
+ * ADR-0123: the oldest private worker release the platform's pool jobs work with. Releases before
+ * it refuse the output allowance on model steps (ADR-0119) and so cannot run a coding run.
+ */
+export const PRIVATE_WORKER_NAME = 'aicos-private-worker';
+export const PRIVATE_WORKER_REQUIRED_VERSION = '0.3.0';
+export const PRIVATE_WORKER_REQUIRED = `${PRIVATE_WORKER_NAME}/${PRIVATE_WORKER_REQUIRED_VERSION}`;
+
+/**
+ * What a reported worker version says about compatibility (ADR-0123), as an observation of the
+ * worker that sent the last heartbeat only. `compatible`/`outdated` need a recognized release
+ * string (`aicos-private-worker/MAJOR.MINOR.PATCH`, optional `+build`), compared numerically
+ * (0.10.0 is after 0.9.0). Anything else, a pre-release of the required version included, and no
+ * report at all, is `unknown`: the platform cannot tell, and the job-time check still decides.
+ */
+export type PoolWorkerVersionStatus = 'compatible' | 'outdated' | 'unknown';
+
+const RELEASE =
+  /^aicos-private-worker\/(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
+
+export function poolWorkerVersionStatus(version: string | null): PoolWorkerVersionStatus {
+  if (version === null) return 'unknown';
+  const m = RELEASE.exec(version);
+  if (!m) return 'unknown';
+  const need = PRIVATE_WORKER_REQUIRED_VERSION.split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    const a = Number(m[i + 1]);
+    const b = need[i] ?? 0;
+    if (a > b) return 'compatible';
+    if (a < b) return 'outdated';
+  }
+  // Exactly the required release; a pre-release of it may predate what it needs.
+  return m[4] ? 'unknown' : 'compatible';
+}
+
+/**
  * Pool jobs (ADR-0046): private workers lease work over HTTPS with their pool token.
  * Kinds mirror the pool activities; the platform waits for each job with heartbeats.
  */

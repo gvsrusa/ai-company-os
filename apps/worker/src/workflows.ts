@@ -131,6 +131,13 @@ const TOKEN_LIMIT_PATCH = 'post-response-token-limit-v1';
  * on) replay as recorded.
  */
 const CONTENT_FILTER_PATCH = 'provider-content-filter-v1';
+/**
+ * ADR-0122: a run started with the final-test repair option gets its first repairable failing
+ * pre-publication report back once, in the same loop (same workspace, route, pool, deadline and
+ * remaining limits), before it publishes. Gated so that histories recorded before it replay as
+ * recorded (they never offered a repair).
+ */
+const TEST_REPAIR_PATCH = 'final-test-repair-v1';
 const RUN_CANCEL_REQUESTED = 'RunCancelRequested';
 const RUN_DEADLINE_PASSED = 'RunDeadlinePassed';
 const failureType = (e: unknown): string | undefined => {
@@ -294,6 +301,46 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
     return fn();
   };
 
+  type Published = { url: string; testsPassed: boolean | null } | null;
+  /** One publication attempt (two sequence numbers); `repair`: the one repair may be offered. */
+  const publish = async (repair: boolean): Promise<Published | { repair: { message: string } }> => {
+    const publishSeq = seq;
+    seq += 2;
+    const ask = repair ? { repair: true } : {};
+    if (!pool)
+      return code.publishChanges({ token, seq: publishSeq, taskTitle: ctx.taskTitle, ...ask });
+    const plan = await store.poolPublishPlan({
+      token,
+      taskTitle: ctx.taskTitle,
+      ...(fence ? { seq: publishSeq } : {}),
+      ...ask,
+    });
+    if ('existing' in plan) return { url: plan.existing.url, testsPassed: null };
+    if ('nothing' in plan) return null;
+    if ('repair' in plan) return plan;
+    const result = await withWorkingCopy(publishSeq, () =>
+      poolPublish(token, publishSeq, plan.publish),
+    );
+    return store.poolPublishRecord({ token, seq: publishSeq, plan: plan.publish, result });
+  };
+  // ADR-0122: the final answer that the failing report was returned for (null: no repair yet).
+  let repairOf: string | null = null;
+  const prLine = (pr: Published) =>
+    pr
+      ? `\n\nPull request: ${pr.url} (sandbox tests ${pr.testsPassed === null ? 'previously recorded' : pr.testsPassed ? 'passed' : 'FAILED'}${repairOf !== null && pr.testsPassed !== null ? ' after one repair attempt' : ''}).`
+      : '\n\nNo files were changed, so no pull request was opened.';
+  /**
+   * ADR-0122: the repair ran out of allowance (not time): the workspace is published as it
+   * stands, with its own test result; the run is not offered another repair.
+   */
+  const endRepair = async (answer: string, reason: string) => {
+    const pr = (await publish(false)) as Published;
+    await finish('completed_unverified', {
+      output: `${answer}\n\nThe repair attempt stopped before the agent finished it (${reason}); the workspace was published as it stands.${prLine(pr)}`,
+    });
+    return 'completed_unverified' as const;
+  };
+
   try {
     if (ctx.coding) {
       const prepSeq = seq;
@@ -309,6 +356,7 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
     for (;;) {
       const exhausted = exhaustedBudget(usage, ctx.limits, elapsed());
       if (exhausted) {
+        if (repairOf !== null && !expired()) return await endRepair(repairOf, exhausted);
         await finish('budget_exhausted', { reason: exhausted });
         return 'budget_exhausted';
       }
@@ -345,6 +393,8 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       // answer finishes, a tool batch runs, and the next model step is refused (exhaustedBudget).
       const overLimit = tokensOverLimit(usage, ctx.limits);
       if (overLimit && patched(TOKEN_LIMIT_PATCH)) {
+        // ADR-0122: the over-limit answer is not acted on; the workspace from before it is.
+        if (repairOf !== null) return await endRepair(repairOf, overLimit.reason);
         await finish('budget_exhausted', {
           reason: overLimit.reason,
           tokenLimit: { limit: overLimit.limit, used: overLimit.used },
@@ -377,34 +427,20 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       if (res.toolCalls.length === 0) {
         let output = res.content || '(the agent returned no text)';
         if (ctx.coding) {
-          const publishSeq = seq;
-          seq += 2;
-          let pr: { url: string; testsPassed: boolean | null } | null;
-          if (pool) {
-            const plan = await store.poolPublishPlan({
-              token,
-              taskTitle: ctx.taskTitle,
-              ...(fence ? { seq: publishSeq } : {}),
-            });
-            if ('existing' in plan) pr = { url: plan.existing.url, testsPassed: null };
-            else if ('nothing' in plan) pr = null;
-            else {
-              const result = await withWorkingCopy(publishSeq, () =>
-                poolPublish(token, publishSeq, plan.publish),
-              );
-              pr = await store.poolPublishRecord({
-                token,
-                seq: publishSeq,
-                plan: plan.publish,
-                result,
-              });
-            }
-          } else {
-            pr = await code.publishChanges({ token, seq: publishSeq, taskTitle: ctx.taskTitle });
+          // ADR-0122: offered once, only while a model step and a tool call remain.
+          const offer =
+            ctx.testRepair === true &&
+            repairOf === null &&
+            exhaustedBudget(usage, ctx.limits, elapsed()) === null &&
+            toolCallBudgetExhausted(usage, ctx.limits) === null &&
+            patched(TEST_REPAIR_PATCH);
+          const pr = await publish(offer);
+          if (pr && 'repair' in pr) {
+            repairOf = output;
+            messages.push({ role: 'user', content: pr.repair.message });
+            continue;
           }
-          output += pr
-            ? `\n\nPull request: ${pr.url} (sandbox tests ${pr.testsPassed === null ? 'previously recorded' : pr.testsPassed ? 'passed' : 'FAILED'}).`
-            : '\n\nNo files were changed, so no pull request was opened.';
+          output += prLine(pr);
         }
         await finish('completed_unverified', { output });
         return 'completed_unverified';
@@ -419,6 +455,7 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
         }
         const callBudget = toolCallBudgetExhausted(usage, ctx.limits);
         if (callBudget) {
+          if (repairOf !== null) return await endRepair(repairOf, callBudget);
           await finish('budget_exhausted', { reason: callBudget });
           return 'budget_exhausted';
         }

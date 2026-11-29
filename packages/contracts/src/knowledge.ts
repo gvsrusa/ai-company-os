@@ -186,6 +186,27 @@ export const KnowledgeSearchResult = z
   .strict()
   .meta({ id: 'KnowledgeSearchResult' });
 
+/**
+ * ADR-0124: whether a failed acceptance summary can be rebuilt from the acceptance's immutable
+ * records. `rebuildable`: the exact acceptance transition and its receipt are recorded and no
+ * summary of that acceptance exists; `rebuilt`: one exists (`summaryId`; null only when it is not
+ * visible to the caller); `not_reconstructable`: the records a faithful summary needs are
+ * missing. `missing` says, in words, what the summary leaves out (rebuildable, rebuilt) or which
+ * records are missing (not_reconstructable).
+ */
+export const KnowledgeSummaryRecovery = z
+  .object({
+    state: z.enum(['rebuildable', 'rebuilt', 'not_reconstructable']),
+    taskId: Uuid,
+    transitionId: Uuid.nullable(),
+    acceptedAt: Timestamp.nullable(),
+    summaryId: Uuid.nullable(),
+    missing: z.array(z.string()),
+  })
+  .strict()
+  .meta({ id: 'KnowledgeSummaryRecovery' });
+export type KnowledgeSummaryRecovery = z.infer<typeof KnowledgeSummaryRecovery>;
+
 /** Automatic ingestion that failed; the operation that triggered it still succeeded (KNW-005). */
 export const KnowledgeIngestFailure = z
   .object({
@@ -199,9 +220,25 @@ export const KnowledgeIngestFailure = z
     actorId: Uuid,
     correlationId: Uuid,
     at: Timestamp,
+    /** ADR-0124: for a task's acceptance summary, whether it can be rebuilt; null otherwise. */
+    recovery: KnowledgeSummaryRecovery.nullable(),
   })
   .strict()
   .meta({ id: 'KnowledgeIngestFailure' });
+
+/**
+ * ADR-0124: the outcome of `POST /v1/knowledge/ingest-failures/{id}/rebuild`. `rebuilt`: this
+ * request wrote the summary; `already_present`: a summary of that acceptance already existed
+ * (a retry, or a concurrent rebuild), and nothing was written. The failure record is kept.
+ */
+export const KnowledgeSummaryRebuildResult = z
+  .object({
+    failureId: Uuid,
+    outcome: z.enum(['rebuilt', 'already_present']),
+    recovery: KnowledgeSummaryRecovery,
+  })
+  .strict()
+  .meta({ id: 'KnowledgeSummaryRebuildResult' });
 export const KnowledgeIngestFailureQuery = z
   .object({ limit: z.coerce.number().int().min(1).max(100).default(50) })
   .strict();

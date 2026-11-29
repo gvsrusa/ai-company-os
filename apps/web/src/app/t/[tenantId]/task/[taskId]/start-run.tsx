@@ -125,6 +125,27 @@ export function StartRunForm({
           </>
         )}
       </div>
+      {check.state === 'done' &&
+        expectedRepositoryId &&
+        check.preview.effectiveTools.includes('workspace_write') && (
+          <div className="field check">
+            <label>
+              <input
+                type="checkbox"
+                name="testRepair"
+                value="true"
+                defaultChecked={state.values?.testRepair === 'true'}
+                aria-describedby="run-testRepair-help"
+              />{' '}
+              Let the agent fix a failing final test once
+            </label>
+            <span className="help" id="run-testRepair-help">
+              If the tests before publishing fail with a readable assertion failure, the report goes
+              back to this run for one repair attempt within the same limits. The pull request then
+              follows the final result. The choice is fixed once the run starts.
+            </span>
+          </div>
+        )}
       <Actions
         close={close}
         disabled={check.state === 'loading' || blocking.length > 0 || !agentId}
@@ -184,6 +205,22 @@ function Summary({ preview: p }: { preview: Preview }) {
                 ? `, last seen ${ago(p.workerPool.lastSeenAt)}`
                 : ', never connected'}
               )
+            </span>
+            {/* ADR-0123: the last heartbeat's version, an observation of the worker that sent it. */}
+            <span className="block text-muted-foreground">
+              {p.workerPool.lastVersion ? (
+                <>
+                  Last worker reported <code>{p.workerPool.lastVersion}</code>
+                  {p.workerPool.versionStatus === 'outdated'
+                    ? ' (too old)'
+                    : p.workerPool.versionStatus === 'unknown'
+                      ? ' (not a recognized release)'
+                      : ''}
+                </>
+              ) : (
+                'No worker version reported yet'
+              )}
+              ; needs <code>{p.workerPool.requiredVersion}</code> or later
             </span>
           </>
         ) : (

@@ -1,5 +1,10 @@
 import Link from 'next/link';
-import { ApplicationDetail, CapabilityRequest, Company } from '@aicos/contracts';
+import {
+  ApplicationDetail,
+  CapabilityQuestion,
+  CapabilityRequest,
+  Company,
+} from '@aicos/contracts';
 import { label as cap, when } from '@/components/chrome';
 import { PageHead, Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
@@ -7,6 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { ActionForm } from '@/components/action-form';
 import { RailPlace } from '@/components/rail';
 import {
+  assignQuestionAction,
   capabilityStepAction,
   deliverCapabilityAction,
   escalateCapabilityAction,
@@ -16,6 +22,7 @@ import { consolidateCapabilityAction, scheduleCapabilityAction } from '@/app/por
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadMe, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
+import type { z } from 'zod';
 
 /** Page title (WCAG 2.4.2): the request's title; the root layout appends the product name. */
 export async function generateMetadata({
@@ -66,6 +73,14 @@ const STEPS: Record<string, { value: string; label: string }[]> = {
   provider_review: [{ value: 'rework', label: 'Send back for rework' }],
 };
 
+/** Why the question's holder cannot answer now (ADR-0125). */
+const STRANDED: Record<NonNullable<z.infer<typeof CapabilityQuestion>['stranded']>, string> = {
+  not_a_member: 'no longer a member',
+  suspended: 'suspended',
+  invited: 'not yet joined',
+  role_cannot_answer: 'their role cannot write the catalog',
+};
+
 export default async function CapabilityRequestPage({
   params,
 }: {
@@ -94,7 +109,14 @@ export default async function CapabilityRequestPage({
   ]);
   const companyId = consumer.application.companyId;
   // Only the breadcrumb needs the company's name; the page still renders without it.
-  const company = await api(Company, `/v1/companies/${encodeURIComponent(companyId)}`, t);
+  const [company, questionRes] = await Promise.all([
+    api(Company, `/v1/companies/${encodeURIComponent(companyId)}`, t),
+    // ADR-0125: the open question and who answers it (the requester, or whom it was handed to).
+    r.state === 'needs_clarification'
+      ? api(CapabilityQuestion, `/v1/capability-requests/${encodeURIComponent(r.id)}/question`, t)
+      : null,
+  ]);
+  const question = questionRes?.ok ? questionRes.data : null;
   const versions = provider.interfaces.flatMap((i) =>
     i.versions
       .filter((v) => v.environments.includes(r.targetEnvironment))
@@ -102,18 +124,31 @@ export default async function CapabilityRequestPage({
   );
   const write = canCreateProjects(tenant.role);
   const manage = canManageCompanies(tenant.role);
-  // The API's rule: provider steps need an owner/admin who did not ask; answering a
-  // clarification is the requester's; cancelling is the requester's or a manager's.
+  // The API's rule: provider steps need an owner/admin who did not ask (nor answered for the
+  // asking side); answering a clarification is its holder's (ADR-0125); cancelling is the
+  // requester's or a manager's.
   const requester = r.requestedBy === me.id;
   const steps = (STEPS[r.state] ?? []).filter((s) =>
     s.value === 'clarified'
-      ? requester
+      ? question
+        ? question.you.mayAnswer
+        : requester
       : s.value === 'cancel'
         ? requester || manage
         : manage && !requester,
   );
+  const holder = question
+    ? question.assignee.userId === me.id
+      ? 'you'
+      : question.assignee.displayName
+    : 'the requester';
   const waitingOn =
-    r.state === 'needs_clarification' ? 'the requester' : 'the provider team’s owner or admin';
+    r.state === 'needs_clarification'
+      ? question?.stranded
+        ? `${holder}, who cannot answer now (${STRANDED[question.stranded]})`
+        : holder
+      : 'the provider team’s owner or admin';
+  const assignTo = question && (question.you.mayHandOff || question.you.mayRecover);
   // Steps the API allows someone else to take here (provider decisions, or the clarification).
   const othersDecide = (STEPS[r.state] ?? []).some(
     (s) => !steps.includes(s) && s.value !== 'cancel',
@@ -298,6 +333,97 @@ export default async function CapabilityRequestPage({
 
       {write && steps.length === 0 && (STEPS[r.state] ?? []).length > 0 && (
         <p className="notice">Waiting for {waitingOn}.</p>
+      )}
+
+      {question && (
+        <Section
+          id="question-h"
+          title="Provider question"
+          className="mb-5"
+          action={
+            write &&
+            assignTo && (
+              <FormOverlay
+                trigger={question.you.mayRecover ? 'Recover question' : 'Hand off question'}
+                size="sm"
+                title={question.you.mayRecover ? 'Recover the question' : 'Hand off the question'}
+                description="The teammate becomes the only person who can answer it. The request stays yours, and a later question comes back to the person who asked for the capability."
+              >
+                {question.eligibleAssignees.length === 0 ? (
+                  <p className="m-0 text-muted-foreground">
+                    Nobody else can take it: a teammate must be an active member who may write the
+                    catalog and who made no provider decision on this request.
+                  </p>
+                ) : (
+                  <ActionForm
+                    id="handoff"
+                    action={assignQuestionAction.bind(
+                      null,
+                      tenantId,
+                      r.id,
+                      question.requestVersion,
+                      question.decisionId,
+                    )}
+                    submit={question.you.mayRecover ? 'Recover question' : 'Hand off'}
+                    pending="Handing off…"
+                    fields={[
+                      {
+                        kind: 'select',
+                        name: 'assigneeId',
+                        label: 'Teammate',
+                        options: question.eligibleAssignees.map((p) => ({
+                          value: p.userId,
+                          label: p.displayName,
+                        })),
+                      },
+                      { kind: 'textarea', name: 'reason', label: 'Why', maxLength: 500 },
+                    ]}
+                  />
+                )}
+              </FormOverlay>
+            )
+          }
+        >
+          <dl className="kv px-4 py-3">
+            <dt>Asked</dt>
+            <dd>
+              <span className="break-words whitespace-pre-wrap">{question.text}</span>
+              <span className="block text-[13px] text-muted-foreground">
+                {question.askedBy.displayName}, {when(question.askedAt)}
+              </span>
+            </dd>
+            <dt>Answered by</dt>
+            <dd>
+              {holder === 'you' ? 'You' : holder}
+              {question.stranded && (
+                <span className="block text-[13px] text-muted-foreground">
+                  Cannot answer now: {STRANDED[question.stranded]}.
+                  {question.you.mayRecover
+                    ? ' As an owner you can recover the question for an eligible teammate.'
+                    : ' An owner can recover the question for an eligible teammate.'}
+                </span>
+              )}
+            </dd>
+            <dt>Requested by</dt>
+            <dd>{question.requestedBy.displayName}</dd>
+            {question.assignments.length > 0 && (
+              <>
+                <dt>Handoffs</dt>
+                <dd>
+                  <ol className="m-0 list-none p-0">
+                    {question.assignments.map((a) => (
+                      <li key={a.id} className="break-words">
+                        {a.kind === 'recovery' ? 'Recovered' : 'Handed'} from {a.from.displayName}{' '}
+                        to {a.assignee.displayName} by {a.assignedBy.displayName},{' '}
+                        <span className="tabular-nums">{when(a.assignedAt)}</span>: {a.reason}
+                      </li>
+                    ))}
+                  </ol>
+                </dd>
+              </>
+            )}
+          </dl>
+        </Section>
       )}
 
       {write && steps.length > 0 && (

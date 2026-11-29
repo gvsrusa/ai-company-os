@@ -4,6 +4,9 @@ import { isRole, type TaskState } from '@aicos/domain';
 import {
   currentReviewHandoff,
   migrationReadiness,
+  openQuestion,
+  questionEpisode,
+  questionStranded,
   REVIEWER_CHANGED_EVENT,
   reworkEpisode,
   reworkRecipients,
@@ -75,6 +78,8 @@ export const PUSH_EVENT_TYPES = new Set([
   'MemberSuspended',
   // An open review changed hands: tell the incoming reviewer (ADR-0109).
   REVIEWER_CHANGED_EVENT,
+  // A provider question was handed to a teammate: tell its new holder (ADR-0125).
+  'CapabilityQuestionAssigned',
 ]);
 const DEPLOYMENT_EVENTS = new Set([
   'DeploymentSucceeded',
@@ -567,13 +572,45 @@ async function reworkCandidate(trx: Trx, taskId: string): Promise<Candidate | nu
   };
 }
 
+/** The platform's policy for answering a provider question (`catalog.write`). */
+const mayAnswer = (role: string) => isRole(role) && can(role, 'catalog.write');
+
+/**
+ * The `capability_question` item (ADR-0117, ADR-0125) a question asked or handed on may have
+ * opened: the request's open question, read with the work queue's own calculation (packages/
+ * database capability-questions.ts), planned only for the person who holds it while they can
+ * answer it (an active member who may write the catalog). The question and its assignment are
+ * the episode, so a replayed event plans nothing new, and a handoff is a new episode for the new
+ * holder only. Nothing is planned for a stranded holder, and nobody else is ever planned for.
+ */
+async function questionCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> {
+  if (ev.aggregate_type !== 'capability_request') return null;
+  if (
+    ev.event_type !== 'CapabilityRequestChanged' &&
+    ev.event_type !== 'CapabilityQuestionAssigned'
+  )
+    return null;
+  const q = await openQuestion(trx, ev.aggregate_id);
+  if (!q || (await questionStranded(trx, q, mayAnswer)) !== null) return null;
+  return {
+    kind: 'capability_question',
+    recordType: 'capability_request',
+    recordId: q.requestId,
+    companyId: q.companyId,
+    episode: questionEpisode(q),
+    userIds: [q.assigneeId],
+  };
+}
+
 /** Every queue item the event points at, as it stands now. */
 async function candidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return [];
   if (ev.event_type === 'MemberSuspended') return takeoverCandidates(trx, ev);
   const one = await candidate(trx, ev);
+  const question = await questionCandidate(trx, ev);
   return [
     ...(one ? [one] : []),
+    ...(question ? [question] : []),
     ...(STAGING_EVENTS.has(ev.event_type) ? await stagingCandidates(trx, ev) : []),
     ...(await migrationCandidates(trx, ev)),
   ];
@@ -584,6 +621,8 @@ async function candidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> 
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return null;
   if (ev.event_type === 'TaskRunIntentFailed') return handoffCandidate(trx, ev);
   if (ev.event_type === REVIEWER_CHANGED_EVENT) return reviewHandoffCandidate(trx, ev);
+  // A handoff changes who answers, not who decides: only the question item (questionCandidate).
+  if (ev.event_type === 'CapabilityQuestionAssigned') return null;
   if (ev.event_type === 'PlanDraftReady') return planCandidate(trx, ev);
   if (ev.event_type === 'PlanDraftFailed') return planFailedCandidate(trx, ev);
   if (DEPLOYMENT_EVENTS.has(ev.event_type)) return verificationCandidate(trx, ev);

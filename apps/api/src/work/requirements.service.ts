@@ -6,6 +6,8 @@ import type {
   CarryForwardEligibility,
   RequirementCarryForward,
   RequirementCarryForwardCreate,
+  TaskFollowUp,
+  TaskFollowUpCreate,
   TaskState as TaskStateSchema,
   AcceptanceCitationSummary,
   CriterionCoverage,
@@ -222,6 +224,35 @@ export class RequirementsService {
     });
   }
 
+  /**
+   * ADR-0126: the person's decision, recorded with the change it makes (same transaction): the
+   * requirement as it now is, the version it was at, and for a supersession the reason given.
+   */
+  private async decide(
+    trx: Trx,
+    ctx: Ctx,
+    r: Selectable<RequirementsTable>,
+    kind: 'agreed' | 'replaced' | 'dropped',
+    fromVersion: number,
+    successorId: string | null,
+  ) {
+    await trx
+      .insertInto('requirement_decisions')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: r.company_id,
+        project_id: r.project_id,
+        requirement_id: r.id,
+        kind,
+        from_version: fromVersion,
+        to_version: r.version,
+        successor_id: successorId,
+        reason: kind === 'agreed' ? null : r.supersession_reason,
+        actor_id: ctx.scope.userId,
+      })
+      .execute();
+  }
+
   async create(trx: Trx, ctx: Ctx, projectId: string, input: In<typeof RequirementCreate>) {
     const project = await trx
       .selectFrom('projects')
@@ -363,6 +394,8 @@ export class RequirementsService {
           throw e;
         });
       if (!row) throw stale();
+      if (cur.status === 'draft' && row.status === 'agreed')
+        await this.decide(trx, ctx, row, 'agreed', expected, null);
       await this.audit(
         trx,
         ctx,
@@ -451,6 +484,7 @@ export class RequirementsService {
       .executeTakeFirst()
       .catch(refused);
     if (!row) throw stale();
+    await this.decide(trx, ctx, row, supersession, expected, successor?.id ?? null);
     await this.audit(
       trx,
       ctx,
@@ -946,7 +980,14 @@ export class RequirementsService {
           .where('id', '=', s.replaces_id)
           .executeTakeFirst()
       : undefined;
-    if (!p) return { successor: carryRef(s), predecessor: null, candidates: [], records: [] };
+    if (!p)
+      return {
+        successor: carryRef(s),
+        predecessor: null,
+        candidates: [],
+        records: [],
+        followUps: [],
+      };
     const tasks = await carryTasks(trx, p.id, s.id, null);
     const records = await trx
       .selectFrom('requirement_carry_forwards')
@@ -955,16 +996,43 @@ export class RequirementsService {
       .orderBy('created_at')
       .orderBy('id')
       .execute();
+    const followUps = await followUpsOf(trx, s.id);
+    // ADR-0126: what a follow-up of a task that was accepted would be created next to.
+    const accepted = await traceAcceptances(
+      trx,
+      tasks.map((t) => t.id),
+    );
     return {
       successor: carryRef(s),
       predecessor: carryRef(p),
-      candidates: tasks.map((t) => ({
-        taskId: t.id,
-        title: t.title,
-        state: t.state,
-        projectId: t.project_id,
-        eligibility: eligibilityOf(t, s.project_id),
-      })),
+      candidates: tasks.map((t) => {
+        const a = accepted.get(t.id);
+        const f = followUps.find((x) => x.predecessorTaskId === t.id);
+        return {
+          taskId: t.id,
+          title: t.title,
+          state: t.state,
+          projectId: t.project_id,
+          eligibility: eligibilityOf(t, s.project_id),
+          description: t.description,
+          acceptanceCriteria: t.acceptance_criteria,
+          acceptance: a
+            ? {
+                kind: a.kind,
+                acceptedAt: a.acceptedAt,
+                acceptedBy: a.acceptedBy,
+                taskVersion: a.taskVersion,
+                evidenceBasis: a.evidenceBasis,
+                citedEvidenceIds: a.citedEvidenceIds,
+                pullRequestNumber: a.pullRequestNumber,
+                pullRequestHeadSha: a.pullRequestHeadSha,
+                pullRequestSelection: a.pullRequestSelection,
+              }
+            : null,
+          followUp: f ? { taskId: f.taskId, title: f.taskTitle } : null,
+        };
+      }),
+      followUps,
       records: records.map((r) => ({
         id: r.id,
         predecessorId: r.predecessor_id,
@@ -976,6 +1044,156 @@ export class RequirementsService {
         createdAt: iso(r.created_at),
       })),
     };
+  }
+
+  /**
+   * ADR-0126: a fresh backlog task on this agreed successor, for a task of the predecessor that
+   * can no longer be carried forward (it ran, is authorized to run, or is past ready). One
+   * version-checked transaction: the task (with only the title, description and criteria the
+   * person confirmed), its link to the successor and the provenance record. The successor and
+   * predecessor are held as in `carryForward` (a supersession waits), and the predecessor task
+   * `FOR SHARE`. Runs, run intents, evidence, approvals and acceptance stay with the original.
+   */
+  async createFollowUp(
+    trx: Trx,
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    input: In<typeof TaskFollowUpCreate>,
+  ): Promise<In<typeof TaskFollowUp>> {
+    const s = await trx
+      .selectFrom('requirements')
+      .selectAll()
+      .where('id', '=', id)
+      .forShare()
+      .executeTakeFirst();
+    if (!s) throw notFound();
+    if (s.version !== expected) throw stale();
+    if (!s.replaces_id)
+      throw new DomainError(
+        'requirement_successor_unavailable',
+        `${s.key} replaces no requirement, so there is no earlier task to follow up.`,
+      );
+    if (s.status !== 'agreed')
+      throw new DomainError(
+        'requirement_successor_unavailable',
+        `${s.key} is ${s.status}; follow-up tasks are created only on an agreed successor.`,
+      );
+    const p = await trx
+      .selectFrom('requirements')
+      .selectAll()
+      .where('id', '=', s.replaces_id)
+      .forShare()
+      .executeTakeFirst();
+    if (!p || p.status !== 'superseded' || p.supersession !== 'replaced')
+      throw new DomainError(
+        'requirement_successor_unavailable',
+        `${s.key} does not replace a requirement that was replaced.`,
+      );
+    const source = input.predecessorTaskId.toLowerCase();
+    await trx.selectFrom('tasks').select('id').where('id', '=', source).forShare().execute();
+    const [t] = await carryTasks(trx, p.id, s.id, [source]);
+    const refuse = (why: string) =>
+      new DomainError('follow_up_source_ineligible', why, {
+        errors: [{ path: 'predecessorTaskId', message: why }],
+      });
+    if (!t) throw refuse(`Not a task linked to ${p.key} and not to ${s.key}.`);
+    const eligibility = eligibilityOf(t, s.project_id);
+    if (eligibility === 'other_project')
+      throw refuse(
+        `This task is in another project; follow-ups are created in ${s.key}'s project.`,
+      );
+    if (eligibility === 'eligible')
+      throw refuse(`This task has not started; carry it forward to ${s.key} instead.`);
+    if ((await followUpsOf(trx, s.id)).some((f) => f.predecessorTaskId === source))
+      throw refuse(`This task already has a follow-up on ${s.key}.`);
+    const task = await trx
+      .insertInto('tasks')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: s.company_id,
+        project_id: s.project_id,
+        title: input.title,
+        description: input.description,
+        acceptance_criteria: JSON.stringify(input.acceptanceCriteria),
+        assignee_agent_id: null,
+        source: 'human',
+        created_by: ctx.scope.userId,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    const link = await trx
+      .insertInto('requirement_links')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: s.company_id,
+        requirement_id: s.id,
+        subject_type: 'task',
+        subject_id: task.id,
+        created_by: ctx.scope.userId,
+      })
+      .returning(['id'])
+      .executeTakeFirstOrThrow();
+    const record = await trx
+      .insertInto('task_follow_ups')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: s.company_id,
+        project_id: s.project_id,
+        task_id: task.id,
+        predecessor_task_id: source,
+        requirement_id: s.id,
+        requirement_version: s.version,
+        predecessor_requirement_id: p.id,
+        created_by: ctx.scope.userId,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow()
+      .catch((e: unknown) => {
+        if (isUniqueViolation(e)) throw refuse(`This task already has a follow-up on ${s.key}.`);
+        if (isCheckViolation(e))
+          throw refuse('The task or a requirement changed; reload and try again.');
+        throw e;
+      });
+    await recordChange(trx, {
+      tenantId: ctx.scope.tenantId,
+      actorId: ctx.scope.userId,
+      correlationId: ctx.correlationId,
+      action: 'task.created',
+      resourceType: 'task',
+      resourceId: task.id,
+      metadata: {
+        projectId: s.project_id,
+        title: task.title,
+        source: task.source,
+        followsTaskId: source,
+        requirementId: s.id,
+      },
+      event: {
+        type: 'TaskCreated',
+        version: 1,
+        payload: { taskId: task.id, projectId: s.project_id },
+      },
+    });
+    await this.audit(
+      trx,
+      ctx,
+      'requirement.task_followed_up',
+      s.id,
+      {
+        followUpId: record.id,
+        key: s.key,
+        successorVersion: s.version,
+        predecessorId: p.id,
+        predecessorKey: p.key,
+        predecessorTaskId: source,
+        taskId: task.id,
+        linkId: link.id,
+      },
+      'RequirementTaskFollowedUp',
+      { requirementId: s.id, followUpId: record.id, taskId: task.id, predecessorTaskId: source },
+    );
+    return toFollowUp({ ...record, task_title: task.title });
   }
 
   /**
@@ -1130,6 +1348,8 @@ const carryRef = (r: Selectable<RequirementsTable>) => ({
 interface CarryTask {
   id: string;
   title: string;
+  description: string;
+  acceptance_criteria: string[];
   state: In<typeof TaskStateSchema>;
   project_id: string;
   has_run: boolean;
@@ -1148,7 +1368,7 @@ async function carryTasks(
 ): Promise<CarryTask[]> {
   if (only && only.length === 0) return [];
   const res = await sql<CarryTask>`
-    SELECT t.id, t.title, t.state, t.project_id,
+    SELECT t.id, t.title, t.description, t.acceptance_criteria, t.state, t.project_id,
            EXISTS (SELECT 1 FROM agent_runs r WHERE r.task_id = t.id) AS has_run,
            EXISTS (SELECT 1 FROM task_run_intents i
                     WHERE i.task_id = t.id AND i.state = 'active') AS intent,
@@ -1179,3 +1399,29 @@ const REASON: Record<Eligibility, string | null> = {
   has_run: 'This task has already been run.',
   launch_authorized: 'This task has a run authorized to start.',
 };
+
+type FollowUpRow = Selectable<Schema['task_follow_ups']> & { task_title: string };
+const toFollowUp = (r: FollowUpRow): In<typeof TaskFollowUp> => ({
+  id: r.id,
+  taskId: r.task_id,
+  taskTitle: r.task_title,
+  predecessorTaskId: r.predecessor_task_id,
+  requirementId: r.requirement_id,
+  requirementVersion: r.requirement_version,
+  predecessorRequirementId: r.predecessor_requirement_id,
+  createdBy: r.created_by,
+  createdAt: iso(r.created_at),
+});
+/** ADR-0126: follow-up tasks created on this successor, oldest first. */
+async function followUpsOf(trx: Trx, successorId: string) {
+  const rows = await trx
+    .selectFrom('task_follow_ups as f')
+    .innerJoin('tasks as t', 't.id', 'f.task_id')
+    .selectAll('f')
+    .select('t.title as task_title')
+    .where('f.requirement_id', '=', successorId)
+    .orderBy('f.created_at')
+    .orderBy('f.id')
+    .execute();
+  return rows.map(toFollowUp);
+}

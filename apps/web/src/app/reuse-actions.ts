@@ -5,6 +5,7 @@ import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import {
   AccessGrant,
+  CapabilityQuestion,
   CapabilityRequest,
   ChangeProposal,
   ChangeSimulation,
@@ -85,6 +86,31 @@ export async function capabilityStepAction(
   if (!r.ok) return fromProblem(r.problem, values(fd));
   refresh(tenantId, id);
   return { done: `Recorded. The request is now ${r.data.state.replace(/_/g, ' ')}.` };
+}
+
+/** ADR-0125: hand the open provider question to a teammate (bound to the question and version). */
+export async function assignQuestionAction(
+  tenantId: string,
+  id: string,
+  version: number,
+  decisionId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const r = await api(
+    CapabilityQuestion,
+    `/v1/capability-requests/${encodeURIComponent(id)}/question/assignment`,
+    {
+      method: 'POST',
+      body: { decisionId, assigneeId: text(fd, 'assigneeId'), reason: text(fd, 'reason') },
+      tenantId,
+      ifMatch: version,
+      canWriteCookies: true,
+    },
+  );
+  if (!r.ok) return fromProblem(r.problem, values(fd));
+  refresh(tenantId, id);
+  return { done: `Handed to ${r.data.assignee.displayName}. Only they can answer it now.` };
 }
 
 export async function deliverCapabilityAction(

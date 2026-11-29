@@ -16,7 +16,7 @@ import {
 import type { z } from 'zod';
 import { personLabel } from '@/components/person';
 import { TriangleAlert } from 'lucide-react';
-import { usd, when } from '@/components/chrome';
+import { label, usd, when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
 import {
   Table,
@@ -71,6 +71,8 @@ const EVENT_TEXT: Record<string, string> = {
   WORKSPACE_PREPARED: 'Prepared the working copy',
   SANDBOX_EXECUTED: 'Ran tests in the sandbox',
   PR_OPENED: 'Opened a pull request',
+  TEST_REPAIR_REQUESTED: 'Returned failing tests for one repair',
+  PUBLICATION_CONFLICT: 'Publication conflict',
 };
 
 /**
@@ -86,6 +88,19 @@ const TEST_NOT_PASSED: Record<string, string> = {
   timed_out: 'tests timed out',
   unsupported_runner: 'tests not run (runner unsupported)',
 };
+
+/** ADR-0122: the test report an event carries (worker-written, read defensively). */
+type Report = { outcome: string; tests: number | null; failed: number | null };
+function report(p: Record<string, unknown>): Report | null {
+  const r = p.report as Record<string, unknown> | undefined;
+  if (!r || typeof r.outcome !== 'string') return null;
+  const n = (v: unknown) => (typeof v === 'number' ? v : null);
+  return { outcome: r.outcome, tests: n(r.tests), failed: n(r.failed) };
+}
+const countText = (r: Report) =>
+  r.tests === null
+    ? 'no complete test summary'
+    : `${r.tests} test${r.tests === 1 ? '' : 's'}${r.failed ? `, ${r.failed} failed` : ''}`;
 
 function detail(type: string, p: Record<string, unknown>): string {
   const s = (k: string) =>
@@ -110,10 +125,29 @@ function detail(type: string, p: Record<string, unknown>): string {
       return `${s('tool')}: ${s('error')}`;
     case 'WORKSPACE_PREPARED':
       return `base ${s('baseSha').slice(0, 12)} on ${s('defaultBranch')}, ${s('files')} files`;
-    case 'SANDBOX_EXECUTED':
-      return `exit ${s('exitCode')}${p.timedOut ? ' (timed out)' : ''}`;
+    case 'SANDBOX_EXECUTED': {
+      const r = report(p);
+      const result = r
+        ? r.outcome === 'passed'
+          ? 'tests passed, '
+          : `${TEST_NOT_PASSED[r.outcome] ?? 'tests failed'}, `
+        : '';
+      const repair =
+        p.repair === 'offered'
+          ? '; returned to the agent for one repair'
+          : p.repair === 'after_repair'
+            ? '; after the repair'
+            : '';
+      return `${result}exit ${s('exitCode')}${p.timedOut ? ' (timed out)' : ''}${repair}`;
+    }
+    case 'TEST_REPAIR_REQUESTED': {
+      const r = report(p);
+      return r ? `${countText(r)}; nothing published yet` : '';
+    }
+    case 'PUBLICATION_CONFLICT':
+      return `${s('message')}; nothing was recorded as published`;
     case 'PR_OPENED':
-      return `#${s('number')} ${s('url')}, ${p.testsPassed ? 'tests passed' : `${TEST_NOT_PASSED[s('testOutcome')] ?? 'tests failed'}${p.draft === true ? ', draft' : ''}`}${typeof p.readyDespiteTests === 'string' ? `. ${p.readyDespiteTests}` : ''}`;
+      return `#${s('number')} ${s('url')}, ${p.testsPassed ? 'tests passed' : `${TEST_NOT_PASSED[s('testOutcome')] ?? 'tests failed'}${p.draft === true ? ', draft' : ''}`}${p.recovered === true ? ', recovered from an earlier attempt' : ''}${typeof p.readyDespiteTests === 'string' ? `. ${p.readyDespiteTests}` : ''}`;
     case 'BUDGET_EXHAUSTED':
     case 'RUN_FAILED':
     case 'RUN_CANCELLED':
@@ -250,6 +284,27 @@ export default async function RunInspector({
     : [null, null];
   const live = run.state === 'queued' || run.state === 'running';
   const write = canCreateProjects(tenant.role);
+  // ADR-0122: every pre-publication report (a repaired run has two) and a publication conflict.
+  const testReports = ev.items.filter(
+    (e) => e.type === 'SANDBOX_EXECUTED' && e.payload.purpose === 'pre-publish verification',
+  );
+  const conflict = ev.items.find((e) => e.type === 'PUBLICATION_CONFLICT')?.payload;
+  const observed = conflict?.observed as
+    | {
+        branchSha?: unknown;
+        treeSha?: unknown;
+        pullRequest?: {
+          number?: unknown;
+          url?: unknown;
+          state?: unknown;
+          headSha?: unknown;
+          baseBranch?: unknown;
+        } | null;
+      }
+    | undefined;
+  const expected = conflict?.expected as
+    { baseSha?: unknown; treeSha?: unknown; baseBranch?: unknown } | undefined;
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
   return (
     <>
       <LiveRefresh active={live} />
@@ -393,6 +448,57 @@ export default async function RunInspector({
         </div>
       )}
 
+      {conflict && (
+        <div className="mb-5">
+          <Section id="conflict-h" title="Publication conflict">
+            <p className="m-0 border-b px-4 py-2">
+              A retried publication found {str(conflict.message)}. Nothing was recorded as published
+              and nothing was overwritten. Inspect the branch and the pull request on GitHub, then
+              start the task again.
+            </p>
+            <dl className="kv px-4 py-3">
+              <dt>Branch</dt>
+              <dd>
+                <Mono>{str(conflict.branch)}</Mono>
+                {str(observed?.branchSha) && (
+                  <span className="block text-muted-foreground">
+                    at <Mono>{str(observed?.branchSha).slice(0, 12)}</Mono>
+                    {str(observed?.treeSha) && (
+                      <>
+                        , tree <Mono>{str(observed?.treeSha).slice(0, 12)}</Mono>
+                      </>
+                    )}
+                  </span>
+                )}
+              </dd>
+              {observed?.pullRequest && (
+                <>
+                  <dt>Pull request</dt>
+                  <dd>
+                    {str(observed.pullRequest.url).startsWith('https://') ? (
+                      <a href={str(observed.pullRequest.url)} rel="noreferrer noopener">
+                        #{String(observed.pullRequest.number)}
+                      </a>
+                    ) : (
+                      `#${String(observed.pullRequest.number)}`
+                    )}{' '}
+                    ({str(observed.pullRequest.state)}), head{' '}
+                    <Mono>{str(observed.pullRequest.headSha).slice(0, 12)}</Mono> into{' '}
+                    <Mono>{str(observed.pullRequest.baseBranch)}</Mono>
+                  </dd>
+                </>
+              )}
+              <dt>Tested</dt>
+              <dd>
+                base <Mono>{str(expected?.baseSha).slice(0, 12)}</Mono>, tree{' '}
+                <Mono>{str(expected?.treeSha).slice(0, 12)}</Mono> into{' '}
+                <Mono>{str(expected?.baseBranch)}</Mono>
+              </dd>
+            </dl>
+          </Section>
+        </div>
+      )}
+
       {/* Why it stopped (or what it wrote) comes first: it is what the reader came for. */}
       <div className="mb-5">
         {(run.output || run.failureReason) && (
@@ -493,6 +599,12 @@ export default async function RunInspector({
                   : 'Queued before instructions were fixed per run: it runs only if the employee is still this version.'}
               </p>
             </dd>
+            <dt>Final test repair</dt>
+            <dd>
+              {run.testRepair
+                ? 'On: a failing final test goes back to the agent once (chosen at start)'
+                : 'Off'}
+            </dd>
             <dt>Cost</dt>
             <dd>
               {usd(run.usage.costMicros)} for{' '}
@@ -532,6 +644,60 @@ export default async function RunInspector({
           </div>
         </Section>
 
+        {testReports.length > 0 && (
+          <Section id="tests-h" title="Tests before publishing" className="md:col-span-2">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-4">Report</TableHead>
+                  <TableHead>Result</TableHead>
+                  <TableHead className="max-sm:hidden">Tests</TableHead>
+                  <TableHead className="pr-4 max-sm:hidden">Workspace revision</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {testReports.map((e) => {
+                  const r = report(e.payload);
+                  const rev = str(e.payload.revision)
+                    .replace(/^sha256:/, '')
+                    .slice(0, 12);
+                  const name =
+                    e.payload.repair === 'offered'
+                      ? 'First run, returned for repair'
+                      : e.payload.repair === 'after_repair'
+                        ? 'After the repair'
+                        : 'Before publishing';
+                  return (
+                    <TableRow key={e.seq}>
+                      <TableCell className="pl-4 whitespace-normal">
+                        {name}
+                        <span className="block text-[13px] text-muted-foreground sm:hidden">
+                          {r ? countText(r) : 'no report'}
+                          {rev ? ` · revision ${rev}` : ''}
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        {r?.outcome === 'passed' ? (
+                          <StatusBadge status="succeeded" text="Passed" />
+                        ) : (
+                          <StatusBadge
+                            status="failed"
+                            text={label(TEST_NOT_PASSED[r?.outcome ?? ''] ?? 'tests failed')}
+                          />
+                        )}
+                      </TableCell>
+                      <TableCell className="max-sm:hidden">{r ? countText(r) : '—'}</TableCell>
+                      <TableCell className="pr-4 max-sm:hidden">
+                        {rev ? <Mono>{rev}</Mono> : '—'}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </Section>
+        )}
+
         <Section id="events-h" title="What happened" className="md:col-span-2">
           <Table>
             <TableHeader>
@@ -546,6 +712,7 @@ export default async function RunInspector({
               {ev.items.map((e, i) => {
                 const alert =
                   e.type === 'TOOL_REJECTED' ||
+                  e.type === 'PUBLICATION_CONFLICT' ||
                   e.type === 'MODEL_FALLBACK' ||
                   e.type.endsWith('FAILED') ||
                   e.type === 'BUDGET_EXHAUSTED';

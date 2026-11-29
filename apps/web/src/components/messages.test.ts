@@ -96,4 +96,14 @@ describe('runFailureText', () => {
       ),
     ).toMatch(/^The AI employee was edited after this run was queued/);
   });
+
+  it('explains a publication conflict (ADR-0122)', () => {
+    expect(
+      runFailureText(
+        'PublicationConflict: publication_conflict: the pull request for the run branch targets another branch than the destination; nothing was recorded as published. The branch and pull request are shown with the run.',
+      ),
+    ).toBe(
+      'Publishing stopped: the pull request for the run branch targets another branch than the destination. Nothing was recorded as published and nothing was overwritten; the branch and pull request found are shown on this page.',
+    );
+  });
 });

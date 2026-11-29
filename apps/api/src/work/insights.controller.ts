@@ -24,6 +24,7 @@ import {
   RequirementLinkCreate,
   RequirementSupersede,
   RequirementUpdate,
+  TaskFollowUpCreate,
 } from '@aicos/contracts';
 import { withTenantTx, type DB as Schema } from '@aicos/database';
 import { CURSORS, DB } from '../tokens.js';
@@ -325,6 +326,42 @@ export class InsightsController {
       async (trx) => ({
         status: 200,
         body: await this.requirements.carryForward(trx, ctx, requirementId, expected, input),
+      }),
+    );
+    return send(res, result);
+  }
+
+  /**
+   * ADR-0126: a fresh backlog task on this agreed successor for a task of the predecessor that
+   * can no longer be carried forward. `If-Match` is the successor's version; idempotent with
+   * `Idempotency-Key` (a replay returns the same task).
+   */
+  @Post('requirements/:requirementId/follow-ups')
+  @RequireAction('requirement.write')
+  async createFollowUp(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('requirementId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const requirementId = uuidParam('requirementId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const ctx = this.ctx(req);
+    const input = parse(TaskFollowUpCreate, raw);
+    const result = await runIdempotent(
+      this.db,
+      (fn) => withTenantTx(this.db, ctx.scope, fn),
+      {
+        userId: ctx.scope.userId,
+        key: req.header('idempotency-key'),
+        method: 'POST',
+        path: req.path,
+        tenantId: ctx.scope.tenantId,
+        body: { ...input, expected },
+      },
+      async (trx) => ({
+        status: 201,
+        body: await this.requirements.createFollowUp(trx, ctx, requirementId, expected, input),
       }),
     );
     return send(res, result);

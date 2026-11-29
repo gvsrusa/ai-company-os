@@ -179,6 +179,55 @@ export const RequirementCarryForwardRecord = z
   })
   .strict()
   .meta({ id: 'RequirementCarryForwardRecord' });
+/**
+ * ADR-0126: a fresh backlog task created on the successor for a task of the predecessor that
+ * could no longer be carried forward (immutable). The new task starts with only what the person
+ * confirmed; the predecessor task keeps its runs, evidence, approvals and acceptance.
+ */
+export const TaskFollowUp = z
+  .object({
+    id: Uuid,
+    /** The new task. */
+    taskId: Uuid,
+    taskTitle: z.string(),
+    /** The task of the replaced requirement it follows. */
+    predecessorTaskId: Uuid,
+    requirementId: Uuid,
+    /** The successor's version when the follow-up was created. */
+    requirementVersion: Version,
+    predecessorRequirementId: Uuid,
+    createdBy: Uuid,
+    createdAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'TaskFollowUp' });
+/**
+ * ADR-0126: what the person saw and confirmed for the new task. `If-Match` carries the
+ * successor's version; idempotent with `Idempotency-Key`.
+ */
+export const TaskFollowUpCreate = z
+  .object({
+    predecessorTaskId: Uuid,
+    title: z.string().trim().min(1).max(300),
+    description: z.string().trim().max(10000).default(''),
+    acceptanceCriteria: z.array(z.string().trim().min(1).max(500)).max(20).default([]),
+  })
+  .strict()
+  .meta({ id: 'TaskFollowUpCreate' });
+/** ADR-0126: the predecessor task's latest acceptance, for reference (from its receipt). */
+const FollowUpSourceAcceptance = z
+  .object({
+    kind: z.enum(['recorded', 'workflow', 'historical']),
+    acceptedAt: Timestamp,
+    acceptedBy: Uuid,
+    taskVersion: z.number().int().nullable(),
+    evidenceBasis: z.enum(['cited', 'none_cited', 'not_stated']).nullable(),
+    citedEvidenceIds: z.array(Uuid),
+    pullRequestNumber: z.number().int().nullable(),
+    pullRequestHeadSha: z.string().nullable(),
+    pullRequestSelection: z.enum(['reviewed', 'none_reviewed', 'not_stated']).nullable(),
+  })
+  .strict();
 const CarryForwardRequirement = z
   .object({
     id: Uuid,
@@ -205,10 +254,19 @@ export const RequirementCarryForward = z
           state: TaskState,
           projectId: Uuid,
           eligibility: CarryForwardEligibility,
+          /** ADR-0126: what a follow-up starts from (the person edits it before saving). */
+          description: z.string(),
+          acceptanceCriteria: z.array(z.string()),
+          /** The task's latest acceptance, when it was ever accepted. */
+          acceptance: FollowUpSourceAcceptance.nullable(),
+          /** The follow-up already created on this successor for this task, if any. */
+          followUp: z.object({ taskId: Uuid, title: z.string() }).strict().nullable(),
         })
         .strict(),
     ),
     records: z.array(RequirementCarryForwardRecord),
+    /** ADR-0126: follow-up tasks created on this successor, oldest first. */
+    followUps: z.array(TaskFollowUp),
   })
   .strict()
   .meta({ id: 'RequirementCarryForward' });

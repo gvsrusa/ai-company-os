@@ -639,6 +639,13 @@ describe('runs on a private pool', () => {
             return { sha: 'b'.repeat(40) };
           },
           findPullRequest: async () => null,
+          // ADR-0122: the branch exists once committed, holding the tree publishing expects.
+          treeWithChanges: async () => 'c'.repeat(40),
+          getBranchCommit: async () =>
+            seen.commits.length
+              ? { sha: 'b'.repeat(40), treeSha: 'c'.repeat(40), parents: [head] }
+              : null,
+          listBranchPullRequests: async () => [],
           openPullRequest: async (_o: string, _n: string, input: { head: string }) => ({
             number: 7,
             url: 'https://github.com/acme/orders/pull/7',
@@ -700,9 +707,7 @@ describe('runs on a private pool', () => {
       expect(run.state, run.failureReason ?? '').toBe('succeeded');
       expect(run.output).toContain('https://github.com/acme/orders/pull/7');
       expect([...seen.tokens]).toEqual(['test-only-pool-repo-token']);
-      expect(seen.commits).toEqual([
-        { branch: `aicos/run-${run.id.slice(0, 8)}`, files: ['notes/hello.txt'] },
-      ]);
+      expect(seen.commits).toEqual([{ branch: `aicos/run-${run.id}`, files: ['notes/hello.txt'] }]);
       const ev = await events(alice, h['X-Tenant-Id']!, run.id);
       const types = ev.map((e) => e.type);
       expect(types).toContain('WORKSPACE_PREPARED');

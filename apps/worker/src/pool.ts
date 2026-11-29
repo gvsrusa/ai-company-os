@@ -20,6 +20,7 @@ import {
 } from '@aicos/integrations';
 import type { ModelRegistry } from './models.js';
 import { runTestRunner } from './sandbox.js';
+import { publishVerified, workspaceRevision } from './publication.js';
 import { poolBaselineTests } from './pool-baseline.js';
 import {
   extractTarball,
@@ -36,6 +37,7 @@ import {
   PoolPublishInput,
   PoolWorkspaceToolInput,
   pullRequestText,
+  repairableFailure,
   testLog,
   testReport,
   unsupportedLog,
@@ -311,8 +313,11 @@ export function createPoolActivities(deps: PoolDeps) {
     },
 
     /**
-     * Verifies in the sandbox, commits the changed files on the run branch and opens (or finds)
-     * the pull request with the pool's own token.
+     * Verifies in the sandbox, commits the changed files on the run branch and opens (or
+     * recovers) the pull request with the pool's own token. ADR-0122: whatever an earlier attempt
+     * left on the branch or as a pull request is verified against the tested tree first (a
+     * mismatch is returned as a conflict, nothing is overwritten or opened), and with `repair` a
+     * repairable test failure is returned without publishing.
      */
     async poolPublish(raw: unknown): Promise<PoolPublished> {
       const input = parsed(PoolPublishInput, raw);
@@ -322,11 +327,15 @@ export function createPoolActivities(deps: PoolDeps) {
       const { gh, token } = repo(input.repo);
       const files = [];
       for (const path of input.paths) files.push({ path, content: await readText(dir, path) });
+      const revision = workspaceRevision(input.baseSha, files);
       const tests = await sandbox(dir, input.testProfile);
       const log = tests
         ? testLog(tests, input.testProfile.runner)
         : unsupportedLog(input.testProfile.runner);
       const report = testReport(input.testProfile, tests, sha(Buffer.from(log, 'utf8')));
+      const testRunner = input.testProfile.runner;
+      if (input.repair === true && tests && repairableFailure(report, tests))
+        return { status: 'repair', sandbox: tests, testRunner, revision };
       const text = pullRequestText({
         runId: input.repo.runId,
         taskTitle: input.taskTitle,
@@ -335,28 +344,42 @@ export function createPoolActivities(deps: PoolDeps) {
         continuation: input.continuation,
       });
       const { owner, name } = input.repo;
-      const commit = await gh
-        .commitToNewBranch(owner, name, input.branch, input.baseSha, text.commitMessage, files)
-        .catch(providerFailure);
-      const pr =
-        (await gh.findPullRequest(owner, name, input.branch).catch(providerFailure)) ??
-        (await gh
-          .openPullRequest(owner, name, {
-            head: input.branch,
-            base: input.defaultBranch,
-            title: text.title,
-            body: redact(text.body, [token]),
-            // ADR-0074: anything but a passing suite stays a draft.
-            draft: !report.passed,
-          })
-          .catch(providerFailure));
-      deps.log.info({ runId: input.repo.runId, pr: pr.number }, 'pool published changes');
+      const published = await publishVerified(gh, owner, name, {
+        branch: input.branch,
+        baseSha: input.baseSha,
+        base: input.defaultBranch,
+        commitMessage: text.commitMessage,
+        changes: files,
+        title: text.title,
+        body: redact(text.body, [token]),
+        // ADR-0074: anything but a passing suite stays a draft.
+        draft: !report.passed,
+      }).catch(providerFailure);
+      if (published.status === 'conflict') {
+        const { kind, branch, expected, observed } = published.conflict;
+        deps.log.warn({ runId: input.repo.runId, kind }, 'pool publication conflict');
+        return {
+          status: 'conflict',
+          sandbox: tests,
+          testRunner,
+          revision,
+          conflict: { kind, branch, expected, observed },
+        };
+      }
+      const { commit, pr, recovered } = published;
+      deps.log.info(
+        { runId: input.repo.runId, pr: pr.number, recovered },
+        'pool published changes',
+      );
       return {
         status: 'published',
         sandbox: tests,
-        testRunner: input.testProfile.runner,
+        testRunner,
         draft: !report.passed,
         commitSha: commit.sha,
+        treeSha: commit.treeSha,
+        revision,
+        recovered,
         pr: { number: pr.number, url: pr.url, state: pr.state },
       };
     },

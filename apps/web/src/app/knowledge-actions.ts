@@ -1,7 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { KnowledgeItem } from '@aicos/contracts';
+import { KnowledgeItem, KnowledgeSummaryRebuildResult } from '@aicos/contracts';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
 
@@ -52,4 +52,30 @@ export async function createKnowledgeAction(
   revalidatePath(`/t/${tenantId}/c/${companyId}/knowledge`);
   const article = r.data.kind === 'inference' ? 'an' : 'a';
   return { done: `Recorded “${r.data.title}” as ${article} ${r.data.kind}.` };
+}
+
+/**
+ * ADR-0124: rebuilds a task's missing acceptance summary from the acceptance's own records. The
+ * outcome is said in words: rebuilt now, or already present (a retry or another rebuild).
+ */
+export async function rebuildSummaryAction(
+  tenantId: string,
+  companyId: string,
+  failureId: string,
+  _p: FormState,
+  _fd: FormData,
+): Promise<FormState> {
+  const r = await api(
+    KnowledgeSummaryRebuildResult,
+    `/v1/knowledge/ingest-failures/${encodeURIComponent(failureId)}/rebuild`,
+    { method: 'POST', tenantId, canWriteCookies: true },
+  );
+  if (!r.ok) return fromProblem(r.problem, {});
+  revalidatePath(`/t/${tenantId}/c/${companyId}/knowledge`);
+  return {
+    done:
+      r.data.outcome === 'rebuilt'
+        ? 'Summary rebuilt from the acceptance receipt. It is searchable now.'
+        : 'A summary of this acceptance already exists; nothing was written.',
+  };
 }

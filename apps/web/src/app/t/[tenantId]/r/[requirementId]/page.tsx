@@ -10,6 +10,7 @@ import { ActionForm } from '@/components/action-form';
 import { unlinkRequirementAction, updateRequirementAction } from '@/app/work-actions';
 import { supersedeRequirementAction } from '@/app/requirement-supersede-actions';
 import { carryForwardAction } from '@/app/requirement-carry-forward-actions';
+import { createFollowUpAction } from '@/app/requirement-follow-up-actions';
 import { RequirementLinkPicker } from '@/components/link-picker';
 import { personLabel, type People } from '@/components/person';
 import type { LinkCandidateType } from '@/app/requirement-link-actions';
@@ -137,6 +138,103 @@ const INELIGIBLE: Record<Carry['candidates'][number]['eligibility'], string | nu
   launch_authorized: 'A run is authorized to start',
 };
 
+type Candidate = Carry['candidates'][number];
+
+/**
+ * ADR-0126: for a task that can no longer be carried forward, a fresh backlog task on the
+ * agreed successor. The form starts from the original's title, description and criteria, shows
+ * the original and its acceptance for reference, and saves only what the person confirms.
+ */
+function FollowUpForm({
+  tenantId,
+  cf,
+  prev,
+  c,
+  people,
+}: {
+  tenantId: string;
+  cf: Carry;
+  prev: NonNullable<Carry['predecessor']>;
+  c: Candidate;
+  people: People;
+}) {
+  const next = cf.successor;
+  return (
+    <FormOverlay
+      trigger="Create follow-up task"
+      size="sm"
+      variant="outline"
+      title={`Follow up “${c.title}” on ${next.key}`}
+      description={`A new backlog task in this project, linked to ${next.key}. The original stays linked to ${prev.key} with its runs, evidence and acceptance; none of it counts for ${next.key}.`}
+    >
+      <ActionForm
+        id={`follow-up-${c.taskId}`}
+        action={createFollowUpAction.bind(null, tenantId, next.id, next.version, c.taskId)}
+        idempotencyKey={randomUUID()}
+        submit="Create task"
+        pending="Creating…"
+        afterField={{
+          name: 'reference',
+          node: (
+            <dl className="kv m-0">
+              <dt>Follows</dt>
+              <dd className="[overflow-wrap:anywhere]">
+                <Link href={`/t/${tenantId}/task/${c.taskId}`}>{c.title}</Link>{' '}
+                <StatusBadge status={c.state} />
+              </dd>
+              <dt>Its criteria</dt>
+              <dd>
+                {c.acceptanceCriteria.length === 0 ? (
+                  'None recorded'
+                ) : (
+                  <ul className="m-0 list-disc pl-5">
+                    {c.acceptanceCriteria.map((x, i) => (
+                      <li key={i} className="[overflow-wrap:anywhere]">
+                        {x}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </dd>
+              <dt>Its acceptance</dt>
+              <dd>{c.acceptance ? traceReceiptText(c.acceptance, people) : 'Never accepted'}</dd>
+              <dt>
+                <Mono>{next.key}</Mono> agreed <Mono>v{next.version}</Mono>
+              </dt>
+              <dd className="[overflow-wrap:anywhere]">{next.statement}</dd>
+            </dl>
+          ),
+        }}
+        fields={[
+          { kind: 'hidden', name: 'reference', value: '' },
+          {
+            kind: 'text',
+            name: 'title',
+            label: 'Title',
+            required: true,
+            maxLength: 300,
+            defaultValue: c.title,
+          },
+          {
+            kind: 'textarea',
+            name: 'description',
+            label: 'Description',
+            maxLength: 10000,
+            defaultValue: c.description,
+          },
+          {
+            kind: 'textarea',
+            name: 'acceptanceCriteria',
+            label: 'Acceptance criteria',
+            help: `One per line, up to 20. Write them for ${next.key}.`,
+            defaultValue: c.acceptanceCriteria.join('\n'),
+          },
+        ]}
+      />
+    </FormOverlay>
+  );
+}
+
 /**
  * ADR-0121: on a successor, the tasks still linked only to the requirement it replaces. The
  * person compares both statements and links chosen unstarted tasks to this one as well; the
@@ -156,7 +254,8 @@ function CarryForward({
   titles: Map<string, string>;
 }) {
   const prev = cf.predecessor;
-  if (!prev || (cf.candidates.length === 0 && cf.records.length === 0)) return null;
+  if (!prev || (cf.candidates.length === 0 && cf.records.length === 0 && cf.followUps.length === 0))
+    return null;
   const next = cf.successor;
   const eligible = cf.candidates.filter((c) => c.eligibility === 'eligible');
   const agreed = next.status === 'agreed';
@@ -219,8 +318,8 @@ function CarryForward({
         Linked to <Mono>{prev.key}</Mono>, which this requirement replaces, and not to{' '}
         <Mono>{next.key}</Mono>.{' '}
         {agreed
-          ? 'Unstarted tasks of this project can be linked here too; nothing they recorded against the old requirement counts for this one.'
-          : `Agree ${next.key} before carrying tasks forward.`}
+          ? 'Unstarted tasks of this project can be linked here too; for one that already started, create a follow-up task instead. Nothing recorded against the old requirement counts for this one.'
+          : `Agree ${next.key} before carrying tasks forward or creating follow-up tasks.`}
       </p>
       {cf.candidates.length === 0 ? (
         <p className={NONE}>Every task of {prev.key} is linked here too.</p>
@@ -238,6 +337,19 @@ function CarryForward({
                 <span className="text-muted-foreground">{INELIGIBLE[c.eligibility]}</span>
               )}
               <StatusBadge status={c.state} />
+              {c.followUp ? (
+                <span className="basis-full text-muted-foreground sm:basis-auto">
+                  Follow-up:{' '}
+                  <Link href={`/t/${tenantId}/task/${c.followUp.taskId}`}>{c.followUp.title}</Link>
+                </span>
+              ) : (
+                write &&
+                agreed &&
+                c.eligibility !== 'eligible' &&
+                c.eligibility !== 'other_project' && (
+                  <FollowUpForm tenantId={tenantId} cf={cf} prev={prev} c={c} people={people} />
+                )
+              )}
             </li>
           ))}
         </ul>
@@ -258,6 +370,28 @@ function CarryForward({
                 </Mono>
               </span>
               <span className="tabular-nums">{when(x.createdAt)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {cf.followUps.length > 0 && (
+        <ul className="m-0 list-none divide-y border-t p-0" aria-label="Follow-up tasks">
+          {cf.followUps.map((f) => (
+            <li key={f.id} className={`${ROW} text-muted-foreground`}>
+              <span className="min-w-40 flex-1 [overflow-wrap:anywhere]">
+                {personLabel(f.createdBy, people)} created{' '}
+                <Link href={`/t/${tenantId}/task/${f.taskId}`}>{f.taskTitle}</Link> on{' '}
+                <Mono>
+                  {next.key} v{f.requirementVersion}
+                </Mono>{' '}
+                to follow{' '}
+                <Link href={`/t/${tenantId}/task/${f.predecessorTaskId}`}>
+                  {titles.get(f.predecessorTaskId) ??
+                    cf.candidates.find((c) => c.taskId === f.predecessorTaskId)?.title ??
+                    'a task'}
+                </Link>
+              </span>
+              <span className="tabular-nums">{when(f.createdAt)}</span>
             </li>
           ))}
         </ul>

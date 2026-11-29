@@ -103,6 +103,17 @@ export class KnowledgeController {
     );
   }
 
+  /**
+   * ADR-0124: rebuilds a task's missing acceptance summary from the acceptance's immutable
+   * records. Deduplicated by the acceptance: a retry answers `already_present`.
+   */
+  @Post('knowledge/ingest-failures/:failureId/rebuild')
+  @HttpCode(200)
+  @RequireAction('knowledge.write')
+  rebuild(@Req() req: AppRequest, @Param('failureId') id: string) {
+    return this.ingest.rebuildSummary(this.ctx(req), uuidParam('failureId', id));
+  }
+
   @Get('knowledge/:knowledgeId')
   @RequireAction('knowledge.read')
   async get(

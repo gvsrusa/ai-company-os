@@ -245,6 +245,13 @@ function NeedsAttention({
                           Requested by {i.question.requesterProject.name} from{' '}
                           {i.question.providerProject.name}
                         </span>
+                        {i.question.assignment && (
+                          <span className="block text-[13px] break-words text-muted-foreground">
+                            {i.question.assignment.kind === 'recovery' ? 'Recovered' : 'Handed'} to
+                            you by {personLabel(i.question.assignment.assignedBy, people)}:{' '}
+                            {i.question.assignment.reason}
+                          </span>
+                        )}
                         <div className="mt-1.5">
                           <Link
                             href={queueHref(tenantId, i)}

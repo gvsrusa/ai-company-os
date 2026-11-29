@@ -240,7 +240,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                 }
                 placeholder={
                   scopeId
-                    ? 'Find a task, requirement or pull request in this project'
+                    ? 'Find a task, requirement, pull request or knowledge in this project'
                     : 'Find a task, project, application, approval… or paste an id, commit, digest or pull request'
                 }
                 className="h-12 w-full bg-transparent outline-none placeholder:text-muted-foreground"
@@ -289,7 +289,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                       ? null
                       : scopeId
                         ? trimmed.length < 2
-                          ? 'Type at least two characters to search this project’s tasks, requirements and pull requests.'
+                          ? 'Type at least two characters to search this project’s tasks, requirements, pull requests and knowledge.'
                           : 'No matches in this project.'
                         : 'No matches.'}
                   </Combobox.Empty>

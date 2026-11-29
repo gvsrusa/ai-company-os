@@ -11,6 +11,7 @@ import {
 import { DisplayName, pageOf, Slug, Timestamp, Uuid, Version } from './common.js';
 import { AgentDesignRole } from './design-system.js';
 import { ReworkContinuationRequest } from './test-profiles.js';
+import { PoolWorkerVersionStatus } from './pools.js';
 
 export const BuiltinToolName = z.enum([
   'catalog_search',
@@ -453,6 +454,11 @@ export const AgentRun = z
      * queued; false on runs queued before it (they run only while the employee is unchanged).
      */
     instructionsPinned: z.boolean(),
+    /**
+     * ADR-0122: chosen at start: a first failing pre-publication test report goes back to the run
+     * for one repair attempt before it publishes. False on runs started before it.
+     */
+    testRepair: z.boolean(),
     modelProvider: z.string(),
     modelId: z.string(),
     adapterId: z.string(),
@@ -502,6 +508,12 @@ export const RunStart = z
      * a task whose repository is now another is refused (412) instead of running on it unseen.
      */
     expectedRepositoryId: Uuid.nullable().optional(),
+    /**
+     * ADR-0122: when the pre-publication tests fail with a readable assertion failure, return
+     * that report to the same run for one repair attempt (same workspace, route, pool, deadline
+     * and remaining limits) before publishing. Only for runs that publish a pull request.
+     */
+    testRepair: z.boolean().optional(),
   })
   .strict()
   .meta({ id: 'RunStart' });
@@ -730,6 +742,11 @@ export const RUN_READINESS_CODES = [
   'pool_revoked',
   /** The agent's pool sent no heartbeat recently: a run would fail at dispatch. */
   'pool_offline',
+  /** ADR-0123: the pool's last heartbeat came from a private worker release too old to run. */
+  'pool_worker_outdated',
+  /** Not blocking (ADR-0123): the pool's last heartbeat named a version the platform does not
+   * recognize, so compatibility is not known before a job runs. */
+  'pool_worker_version_unknown',
   /** Not blocking: a tool granted to the agent is not allowed by the execution policy. */
   'policy_denies_tool',
   /** Not blocking: a granted tool needs a repository or design brief the task does not have. */
@@ -775,6 +792,11 @@ export const RunPreview = z
         status: z.enum(['active', 'revoked']),
         online: z.boolean(),
         lastSeenAt: Timestamp.nullable(),
+        /** ADR-0123: what the last heartbeat reported, as an observation of the worker that sent it. */
+        lastVersion: z.string().nullable(),
+        versionStatus: PoolWorkerVersionStatus,
+        /** The oldest private worker release the platform works with. */
+        requiredVersion: z.string(),
       })
       .strict()
       .nullable(),

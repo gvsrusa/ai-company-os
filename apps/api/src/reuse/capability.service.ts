@@ -4,6 +4,8 @@ import type { z } from 'zod';
 import type {
   CapabilityAction,
   CapabilityConsolidate,
+  CapabilityQuestion,
+  CapabilityQuestionAssign,
   CapabilityQueue,
   CapabilityRequest,
   CapabilityRequestCreate,
@@ -14,8 +16,12 @@ import type {
 } from '@aicos/contracts';
 import { DomainError, type Role } from '@aicos/domain';
 import {
+  cannotAnswer,
   isUniqueViolation,
+  openQuestion,
+  questionStranded,
   withTenantTx,
+  type OpenQuestion,
   type CapabilityRequestsTable,
   type CapabilityState,
   type DB as Schema,
@@ -27,6 +33,7 @@ import { recordChange } from '../audit/record.js';
 import { firstOpenDependency } from '../common/dependencies.js';
 import { recordAcceptanceReceipt } from '../common/acceptance-receipts.js';
 import { RuntimeService, type AuthorizedStart } from '../runtime/runtime.service.js';
+import { mayAnswer } from '../operations/capability-questions.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -58,6 +65,23 @@ export const PROVIDER_OPEN_STATES: CapabilityState[] = [
   'accepted',
   'provider_in_progress',
   'provider_review',
+];
+/**
+ * Decisions only the provider side records (CAP-010): whoever recorded one on a request is a
+ * provider decision-maker there and is never handed its question to answer (ADR-0125).
+ */
+const PROVIDER_DECISION_KINDS = [
+  'triage',
+  'accepted',
+  'rejected',
+  'needs_clarification',
+  'alternative_proposed',
+  'provider_started',
+  'provider_review',
+  'provider_rework',
+  'published',
+  'scheduled',
+  'consolidated',
 ];
 /** pg_trgm similarity (title + outcome) at or above which an open request is a possible duplicate. */
 export const DUPLICATE_SIMILARITY = 0.45;
@@ -521,6 +545,228 @@ export class CapabilityService {
     });
   }
 
+  // -------------------------------------------------------------------- provider question handoff (ADR-0125)
+  /** Whether `userId` was ever handed a provider question on this request. */
+  private async heldQuestion(trx: Trx, requestId: string, userId: string) {
+    return !!(await trx
+      .selectFrom('capability_question_assignments')
+      .select('id')
+      .where('request_id', '=', requestId)
+      .where('assignee_id', '=', userId)
+      .executeTakeFirst());
+  }
+
+  /** Everyone who recorded a provider-side decision on the request (CAP-010). */
+  private async providerDeciders(trx: Trx, requestId: string) {
+    const rows = await trx
+      .selectFrom('capability_decisions')
+      .select('actor_id')
+      .distinct()
+      .where('request_id', '=', requestId)
+      .where('kind', 'in', PROVIDER_DECISION_KINDS)
+      .execute();
+    return new Set(rows.map((x) => x.actor_id));
+  }
+
+  private async questionView(
+    trx: Trx,
+    ctx: Ctx,
+    q: OpenQuestion,
+  ): Promise<In<typeof CapabilityQuestion>> {
+    const members = (
+      await sql<{ user_id: string; display_name: string; role: string; state: string }>`
+        SELECT user_id, display_name, role, state FROM auth.tenant_members()`.execute(trx)
+    ).rows;
+    const byId = new Map(members.map((m) => [m.user_id, m]));
+    const person = (userId: string) => ({
+      userId,
+      displayName: byId.get(userId)?.display_name ?? 'Former member',
+    });
+    const stranded = await questionStranded(trx, q, mayAnswer);
+    const assignments = await trx
+      .selectFrom('capability_question_assignments')
+      .selectAll()
+      .where('decision_id', '=', q.decisionId)
+      .orderBy('created_at')
+      .orderBy('id')
+      .execute();
+    const me = ctx.scope.userId;
+    const holds = q.assigneeId === me && mayAnswer(ctx.role);
+    const mayRecover = ctx.role === 'owner' && stranded !== null && q.assigneeId !== me;
+    const deciders = holds || mayRecover ? await this.providerDeciders(trx, q.requestId) : null;
+    return {
+      requestId: q.requestId,
+      requestVersion: q.requestVersion,
+      decisionId: q.decisionId,
+      text: q.text,
+      askedBy: person(q.askedBy),
+      askedAt: q.askedAt.toISOString(),
+      requestedBy: person(q.requestedBy),
+      assignee: person(q.assigneeId),
+      stranded,
+      assignments: assignments.map((a) => ({
+        id: a.id,
+        kind: a.kind,
+        assignee: person(a.assignee_id),
+        from: person(a.previous_assignee_id),
+        assignedBy: person(a.assigned_by),
+        reason: a.reason,
+        requestVersion: a.request_version,
+        assignedAt: a.created_at.toISOString(),
+      })),
+      you: { mayAnswer: holds && stranded === null, mayHandOff: holds, mayRecover },
+      eligibleAssignees: deciders
+        ? members
+            .filter(
+              (m) =>
+                cannotAnswer(m, mayAnswer) === null &&
+                m.user_id !== q.assigneeId &&
+                !deciders.has(m.user_id),
+            )
+            .map((m) => person(m.user_id))
+        : [],
+    };
+  }
+
+  /** The request's open provider question and who answers it (ADR-0125). */
+  async question(ctx: Ctx, id: string) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      if (!(await this.row(trx, id))) throw notFound();
+      const q = await openQuestion(trx, id);
+      if (!q)
+        throw new DomainError('not_found', 'This request is not waiting on a provider question.');
+      return this.questionView(trx, ctx, q);
+    });
+  }
+
+  /**
+   * Hands the open provider question to an eligible teammate (ADR-0125), bound to the question
+   * (`decisionId`) and the request version (If-Match). Its holder hands it on; an owner recovers
+   * it when the holder can no longer answer (suspended, gone, or a role that cannot write the
+   * catalog). The recipient must be an active member who may write the catalog, not its holder,
+   * and never someone who made a provider decision on the request (CAP-010). The requester stays
+   * the requester. The request's version advances, so an answer, a cancellation or another
+   * handoff read at the old version is refused (412).
+   */
+  async assignQuestion(
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    input: In<typeof CapabilityQuestionAssign>,
+  ) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const r = await trx
+        .selectFrom('capability_requests')
+        .selectAll()
+        .where('id', '=', id)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!r) throw notFound();
+      if (r.version !== expected)
+        throw new DomainError('precondition_failed', 'The request changed since you loaded it.', {
+          etag: `"${r.version}"`,
+        });
+      const q = await openQuestion(trx, id);
+      if (!q)
+        throw new DomainError('conflict', 'This request is not waiting on a provider question.');
+      if (q.decisionId !== input.decisionId)
+        throw new DomainError(
+          'question_not_current',
+          'That is not the request’s open question. Reload to see the current one.',
+          { decisionId: q.decisionId },
+        );
+      const me = ctx.scope.userId;
+      const stranded = await questionStranded(trx, q, mayAnswer);
+      let kind: 'handoff' | 'recovery';
+      if (q.assigneeId === me && mayAnswer(ctx.role)) kind = 'handoff';
+      else if (ctx.role === 'owner' && stranded !== null) kind = 'recovery';
+      else
+        throw new DomainError(
+          'forbidden',
+          'Only the person who holds the question hands it off; an owner may recover it when they can no longer answer.',
+        );
+      const ineligible = (detail: string) =>
+        new DomainError('question_assignee_ineligible', detail, {
+          errors: [{ path: 'assigneeId', message: detail }],
+        });
+      if (input.assigneeId === q.assigneeId)
+        throw ineligible('That teammate already holds this question.');
+      const m = await trx
+        .selectFrom('memberships')
+        .select(['role', 'state'])
+        .where('user_id', '=', input.assigneeId)
+        .executeTakeFirst();
+      if (cannotAnswer(m, mayAnswer) !== null)
+        throw ineligible(
+          'The question can only be handed to an active member of this organization who may write the catalog.',
+        );
+      if ((await this.providerDeciders(trx, id)).has(input.assigneeId))
+        throw ineligible(
+          'That teammate made a provider decision on this request, so they cannot answer for the requesting side (CAP-010).',
+        );
+      try {
+        const a = await trx
+          .insertInto('capability_question_assignments')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: r.company_id,
+            request_id: r.id,
+            decision_id: q.decisionId,
+            request_version: r.version,
+            assignee_id: input.assigneeId,
+            previous_assignee_id: q.assigneeId,
+            assigned_by: me,
+            kind,
+            reason: input.reason,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        // The request's version advances: anything read before the handoff is refused.
+        const u = await trx
+          .updateTable('capability_requests')
+          .set({ state: r.state })
+          .where('id', '=', r.id)
+          .where('version', '=', r.version)
+          .executeTakeFirst();
+        if (Number(u.numUpdatedRows) !== 1) throw changedConcurrently();
+        await recordChange(trx, {
+          tenantId: ctx.scope.tenantId,
+          actorId: me,
+          correlationId: ctx.correlationId,
+          action: 'capability_request.question_assigned',
+          resourceType: 'capability_request',
+          resourceId: r.id,
+          metadata: {
+            decisionId: q.decisionId,
+            assignmentId: a.id,
+            kind,
+            from: q.assigneeId,
+            to: input.assigneeId,
+            requestVersion: r.version,
+            reason: input.reason,
+          },
+          // No question text: the planner reads the records.
+          event: {
+            type: 'CapabilityQuestionAssigned',
+            version: 1,
+            payload: { requestId: r.id, decisionId: q.decisionId, assignmentId: a.id, kind },
+          },
+        });
+      } catch (e) {
+        if (isUniqueViolation(e)) throw changedConcurrently();
+        if (e instanceof Error && 'code' in e && (e as { code?: string }).code === '23514')
+          throw new DomainError(
+            'question_not_current',
+            'That is not the request’s open question. Reload to see the current one.',
+          );
+        throw e;
+      }
+      const now = await openQuestion(trx, id);
+      if (!now) throw changedConcurrently();
+      return this.questionView(trx, ctx, now);
+    });
+  }
+
   // -------------------------------------------------------------------- provider decisions (CAP-004, 006, 010)
   async act(ctx: Ctx, id: string, expected: number, input: In<typeof CapabilityAction>) {
     return withTenantTx(this.db, ctx.scope, async (trx) => {
@@ -546,8 +792,23 @@ export class CapabilityService {
             'forbidden',
             'The requester cannot make the provider’s decisions (CAP-010).',
           );
-      } else if (input.action === 'clarified' && r.requested_by !== ctx.scope.userId) {
-        throw new DomainError('forbidden', 'Only the requester can answer a clarification.');
+        // ADR-0125: a teammate handed this request's question answered for the consumer side.
+        if (await this.heldQuestion(trx, r.id, ctx.scope.userId))
+          throw new DomainError(
+            'forbidden',
+            'Someone who was handed this request’s provider question cannot make the provider’s decisions (CAP-010).',
+          );
+      } else if (input.action === 'clarified') {
+        // ADR-0125: only the person holding the open question answers it (the requester, or the
+        // teammate it was handed to), by the same calculation as My Work and the push sender.
+        const q = await openQuestion(trx, r.id);
+        if ((q?.assigneeId ?? r.requested_by) !== ctx.scope.userId || !mayAnswer(ctx.role))
+          throw new DomainError(
+            'forbidden',
+            r.requested_by === ctx.scope.userId
+              ? 'This question was handed to a teammate; only they can answer it now.'
+              : 'Only the person the provider question is assigned to can answer it.',
+          );
       }
       if (providerSide) await this.assertNotFollowing(trx, r);
       let follow: Omit<Follow, 'reason' | 'primaryTitle' | 'primaryId'> | null = null;

@@ -6,6 +6,7 @@ import {
   MAX_COMPARE_COMMITS,
   MAX_REPOSITORY_FILE_BYTES,
   repositoryPathProblem,
+  type BranchCommit,
   type ChecksSummary,
   type CommitComparison,
   type MergeResult,
@@ -248,6 +249,15 @@ export class LocalGitRepositoryService implements RepositoryService {
     return Promise.reject(this.unsupported());
   }
   findPullRequest(): Promise<PullRequestInfo | null> {
+    return Promise.reject(this.unsupported());
+  }
+  getBranchCommit(): Promise<BranchCommit | null> {
+    return Promise.reject(this.unsupported());
+  }
+  treeWithChanges(): Promise<string> {
+    return Promise.reject(this.unsupported());
+  }
+  listBranchPullRequests(): Promise<PullRequestInfo[]> {
     return Promise.reject(this.unsupported());
   }
   getPullRequest(): Promise<PullRequestInfo> {

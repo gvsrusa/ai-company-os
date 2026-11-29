@@ -412,6 +412,63 @@ export const CapabilityRequestList = z
   .strict()
   .meta({ id: 'CapabilityRequestList' });
 
+/**
+ * ADR-0125: hand the open provider question to an eligible teammate. `decisionId` is the question
+ * (its clarification decision) and If-Match the request version it was read at, so a handoff never
+ * lands on a later question or a changed request.
+ */
+export const CapabilityQuestionAssign = z
+  .object({
+    decisionId: Uuid,
+    assigneeId: Uuid,
+    reason: z.string().trim().min(1).max(500),
+  })
+  .strict()
+  .meta({ id: 'CapabilityQuestionAssign' });
+
+const QuestionPerson = z.object({ userId: Uuid, displayName: z.string() }).strict();
+/** One assignment of the question, oldest first. */
+export const CapabilityQuestionAssignment = z
+  .object({
+    id: Uuid,
+    kind: z.enum(['handoff', 'recovery']),
+    assignee: QuestionPerson,
+    from: QuestionPerson,
+    assignedBy: QuestionPerson,
+    reason: z.string(),
+    /** The request version the handoff was bound to. */
+    requestVersion: z.number().int().positive(),
+    assignedAt: Timestamp,
+  })
+  .strict();
+/**
+ * ADR-0125: a capability request's open provider question and who answers it. `assignee` is the
+ * one person whose answer the decision endpoint takes; `stranded` says why they cannot answer now
+ * (null when they can). `you` is what the caller may do; `eligibleAssignees` lists who it may be
+ * handed to (active members who may write the catalog, never the current holder or anyone who
+ * made a provider decision on the request), empty when the caller may not hand it off.
+ */
+export const CapabilityQuestion = z
+  .object({
+    requestId: Uuid,
+    requestVersion: z.number().int().positive(),
+    decisionId: Uuid,
+    /** Untrusted provider text: show it as text. */
+    text: z.string(),
+    askedBy: QuestionPerson,
+    askedAt: Timestamp,
+    requestedBy: QuestionPerson,
+    assignee: QuestionPerson,
+    stranded: z.enum(['not_a_member', 'suspended', 'invited', 'role_cannot_answer']).nullable(),
+    assignments: z.array(CapabilityQuestionAssignment),
+    you: z
+      .object({ mayAnswer: z.boolean(), mayHandOff: z.boolean(), mayRecover: z.boolean() })
+      .strict(),
+    eligibleAssignees: z.array(QuestionPerson),
+  })
+  .strict()
+  .meta({ id: 'CapabilityQuestion' });
+
 // ------------------------------------------------------------------ portfolio (CAP-012..015, LIF-008)
 const IsoDate = z.iso.date().meta({ example: '2027-03-31' });
 

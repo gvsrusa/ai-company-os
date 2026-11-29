@@ -32,6 +32,12 @@ export const PushKind = z.enum([
    * The click opens the task's run preview; nothing starts until they choose.
    */
   'rework_requested',
+  /**
+   * ADR-0125: a provider question (ADR-0117) waiting for the person who must answer it, the
+   * requester or the teammate it was handed to; its own opt-in. The text names the company only;
+   * the click opens the request's answer form.
+   */
+  'capability_question',
 ]);
 
 const B64URL = /^[A-Za-z0-9_-]+={0,2}$/;
@@ -78,7 +84,7 @@ export const PushSubscriptionCreate = z
     kinds: z
       .array(PushKind)
       .min(1)
-      .max(10)
+      .max(11)
       .refine((k) => new Set(k).size === k.length, 'kinds must not repeat'),
   })
   .strict()

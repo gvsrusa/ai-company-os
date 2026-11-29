@@ -13,7 +13,11 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
-import { BaselineCheckRequest, RepositoryTestProfileUpdate } from '@aicos/contracts';
+import {
+  BaselineCheckRecover,
+  BaselineCheckRequest,
+  RepositoryTestProfileUpdate,
+} from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
@@ -112,6 +116,31 @@ export class TestProfileController {
       this.ctx(req),
       taskId,
       input.agentId,
+      profileVersion(req.header('if-match')),
+    );
+  }
+
+  /**
+   * ADR-0123: fails the selection's lost check (open past its deadline) and queues a replacement
+   * (If-Match: profile). Auditors cannot; another tenant's or environment's check is 404.
+   */
+  @Post('tasks/:taskId/baseline-checks/:checkId/recover')
+  @HttpCode(202)
+  @RequireAction('run.start')
+  recoverBaseline(
+    @Req() req: AppRequest,
+    @Param('taskId') id: string,
+    @Param('checkId') checkId: string,
+    @Body() raw: unknown,
+  ) {
+    const taskId = uuidParam('taskId', id);
+    const check = uuidParam('checkId', checkId);
+    const input = parse(BaselineCheckRecover, raw);
+    return this.baseline.recover(
+      this.ctx(req),
+      taskId,
+      input.agentId,
+      check,
       profileVersion(req.header('if-match')),
     );
   }

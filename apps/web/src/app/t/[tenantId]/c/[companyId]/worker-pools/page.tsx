@@ -171,7 +171,19 @@ export default async function WorkerPools({
                         'Never'
                       )}
                     </TableCell>
-                    <TableCell>{p.lastVersion ? <Mono>{p.lastVersion}</Mono> : '—'}</TableCell>
+                    <TableCell>
+                      {p.lastVersion ? <Mono>{p.lastVersion}</Mono> : '—'}
+                      {/* ADR-0123: only a recognized release older than required is called out. */}
+                      {p.versionStatus === 'outdated' ? (
+                        <span className="mt-0.5 block">
+                          <StatusBadge status="blocked" text="Upgrade needed" />
+                        </span>
+                      ) : p.lastVersion && p.versionStatus === 'unknown' ? (
+                        <span className="block text-muted-foreground">
+                          Not a recognized release
+                        </span>
+                      ) : null}
+                    </TableCell>
                     <TableCell
                       className={`max-w-64 whitespace-normal ${manage ? '' : 'pr-4'} ${names.length ? '' : 'text-muted-foreground'}`}
                     >
@@ -209,6 +221,14 @@ export default async function WorkerPools({
               })}
             </TableBody>
           </Table>
+        )}
+        {pools.items.length > 0 && (
+          <p className="m-0 border-t px-4 py-3 text-muted-foreground">
+            Runs need <Mono>{pools.requiredWorkerVersion}</Mono> or later. The worker version is
+            what the last worker to connect reported; with several workers in a pool, upgrade every
+            one of them. A run whose job is taken by an older worker still stops before any model
+            call.
+          </p>
         )}
         {canRevoke && (
           <p className="m-0 border-t px-4 py-3 text-muted-foreground">

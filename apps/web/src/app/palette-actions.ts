@@ -137,7 +137,8 @@ const KNOWLEDGE_SOURCE: Record<string, string> = {
 
 /**
  * A knowledge result's kind, company, freshness and source (ADR-0100). Stale and expired items
- * say so in words, not only by position.
+ * say so in words, not only by position. ADR-0124: a summary of accepted work names the task
+ * whose acceptance it records; its page links the acceptance receipt.
  */
 function knowledgeContext(r: SearchResult, k: NonNullable<SearchResult['knowledge']>): string {
   const f = k.freshness;
@@ -148,7 +149,9 @@ function knowledgeContext(r: SearchResult, k: NonNullable<SearchResult['knowledg
     r.context.applicationName ?? r.context.projectName,
     f.status === 'stale' ? 'Stale: re-check its source' : null,
     f.isExpired ? 'Expired' : null,
-    `from ${KNOWLEDGE_SOURCE[k.provenance.sourceType] ?? k.provenance.sourceType}, ${age}`,
+    k.acceptance
+      ? `from the acceptance of “${clip(k.acceptance.taskTitle, 60)}”, ${age}`
+      : `from ${KNOWLEDGE_SOURCE[k.provenance.sourceType] ?? k.provenance.sourceType}, ${age}`,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -238,7 +241,8 @@ function contextOf(r: SearchResult): string {
 /**
  * Work records matching `q` (or with exactly that id) that this person may open, from the tenant
  * search endpoint (ADR-0052). The palette calls this as the person types. With `projectId`, only
- * that project's tasks, requirements and pull requests (ADR-0120).
+ * that project's tasks, requirements, pull requests (ADR-0120) and knowledge scoped to it, such
+ * as accepted-work summaries (ADR-0124).
  */
 export async function searchRecords(
   tenantId: string,

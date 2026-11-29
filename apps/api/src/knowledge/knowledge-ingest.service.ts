@@ -2,12 +2,18 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type { Logger } from 'pino';
-import type { KnowledgeIngestFailure, KnowledgeIngestFailureList } from '@aicos/contracts';
+import type {
+  KnowledgeIngestFailure,
+  KnowledgeIngestFailureList,
+  KnowledgeSummaryRebuildResult,
+  KnowledgeSummaryRecovery,
+} from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
 import {
   withTenantTx,
   type DB as Schema,
   type InterfacesTable,
+  type KnowledgeIngestFailuresTable,
   type KnowledgeIngestSubjectType,
   type TaskAcceptanceReceiptsTable,
   type TasksTable,
@@ -16,7 +22,11 @@ import {
 import { DB, LOGGER } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
 import type { ActorCtx } from '../common/actor-tx.js';
-import { acceptanceSummaryBody, type Assessed } from './acceptance-summary.js';
+import {
+  acceptanceSummaryBody,
+  type Assessed,
+  type SummaryEvidence,
+} from './acceptance-summary.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -38,6 +48,24 @@ const sqlState = (e: unknown): string | null =>
     : null;
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+type Recovery = In<typeof KnowledgeSummaryRecovery>;
+type Failure = Selectable<KnowledgeIngestFailuresTable>;
+
+/** ADR-0124: what a rebuilt summary cannot reconstruct from the acceptance's records. */
+export const REBUILD_OMITS = [
+  'the task description as it read at acceptance (the receipt does not record it).',
+] as const;
+
+/** The acceptance records a rebuild reads, when they are all recorded. */
+interface Reconstruction {
+  recovery: Recovery;
+  task?: Selectable<TasksTable>;
+  receipt?: Selectable<TaskAcceptanceReceiptsTable>;
+  acceptedAt?: Date;
+  evidence?: SummaryEvidence[];
+  cited?: Set<string>;
+}
 
 /**
  * Automatic knowledge ingestion and invalidation (KNW-005, KNW-010). Ingestion runs inside the
@@ -180,41 +208,7 @@ export class KnowledgeIngestService {
       { companyId: task.company_id, type: 'task', id: task.id },
       async () => {
         // Evidence about the task itself, its runs and its pull requests (typed subjects).
-        const evidence = await trx
-          .selectFrom('evidence_records')
-          .select([
-            'id',
-            'evidence_type',
-            'origin',
-            'artifact_uri',
-            'content_sha256',
-            'observed_at',
-          ])
-          .where('company_id', '=', task.company_id)
-          .where((eb) =>
-            eb.or([
-              eb.and([eb('subject_type', '=', 'task'), eb('subject_id', '=', task.id)]),
-              eb.and([
-                eb('subject_type', '=', 'run'),
-                eb(
-                  'subject_id',
-                  'in',
-                  eb.selectFrom('agent_runs').select('id').where('task_id', '=', task.id),
-                ),
-              ]),
-              eb.and([
-                eb('subject_type', '=', 'pull_request'),
-                eb(
-                  'subject_id',
-                  'in',
-                  eb.selectFrom('pull_requests').select('id').where('task_id', '=', task.id),
-                ),
-              ]),
-            ]),
-          )
-          .orderBy('observed_at')
-          .orderBy('id')
-          .execute();
+        const evidence = await this.linkedEvidence(trx, task.company_id, task.id, null);
         if (evidence.length === 0) return;
         const receipt = review.receipt ?? null;
         // ADR-0120: one short reference per cited record, budgeted in UTF-8 bytes to the body
@@ -248,6 +242,10 @@ export class KnowledgeIngestService {
             source_uri: `/v1/tasks/${task.id}`,
             source_revision: `v${task.version}`,
             origin_task_id: task.id,
+            // ADR-0124: the acceptance this summary records (one summary per acceptance).
+            origin_transition_id: receipt
+              ? receipt.transition_id
+              : await this.acceptanceInThisTransaction(trx, task.id),
             author_type: 'human',
             author_id: ctx.scope.userId,
           })
@@ -267,6 +265,65 @@ export class KnowledgeIngestService {
         });
       },
     );
+  }
+
+  /**
+   * Evidence about the task itself, its runs and its pull requests (typed subjects), in listing
+   * order. ADR-0124: with `upTo` (a task transition id), only records that existed when that
+   * transition was recorded, so a rebuilt summary never lists evidence recorded after it.
+   */
+  private linkedEvidence(trx: Trx, companyId: string, taskId: string, upTo: string | null) {
+    return trx
+      .selectFrom('evidence_records')
+      .select(['id', 'evidence_type', 'origin', 'artifact_uri', 'content_sha256', 'observed_at'])
+      .where('company_id', '=', companyId)
+      .where((eb) =>
+        eb.or([
+          eb.and([eb('subject_type', '=', 'task'), eb('subject_id', '=', taskId)]),
+          eb.and([
+            eb('subject_type', '=', 'run'),
+            eb(
+              'subject_id',
+              'in',
+              eb.selectFrom('agent_runs').select('id').where('task_id', '=', taskId),
+            ),
+          ]),
+          eb.and([
+            eb('subject_type', '=', 'pull_request'),
+            eb(
+              'subject_id',
+              'in',
+              eb.selectFrom('pull_requests').select('id').where('task_id', '=', taskId),
+            ),
+          ]),
+        ]),
+      )
+      .$if(upTo !== null, (q) =>
+        q.where(
+          'created_at',
+          '<=',
+          trx
+            .selectFrom('task_transitions as tt')
+            .select('tt.created_at')
+            .where('tt.id', '=', upTo ?? ''),
+        ),
+      )
+      .orderBy('observed_at')
+      .orderBy('id')
+      .execute();
+  }
+
+  /** The task's acceptance recorded in the current transaction (one without a receipt). */
+  private async acceptanceInThisTransaction(trx: Trx, taskId: string): Promise<string | null> {
+    const row = await trx
+      .selectFrom('task_transitions')
+      .select('id')
+      .where('task_id', '=', taskId)
+      .where('to_state', '=', 'accepted')
+      .where('created_at', '=', sql<Date>`now()`)
+      .orderBy('id')
+      .executeTakeFirst();
+    return row?.id ?? null;
   }
 
   /**
@@ -524,9 +581,16 @@ export class KnowledgeIngestService {
         .orderBy('id')
         .limit(limit + 1)
         .execute();
+      const listed = rows.slice(0, limit);
+      // ADR-0124: a task's failed summary says whether it can be rebuilt, and what is missing.
+      const recoveries: (Recovery | null)[] = [];
+      for (const r of listed)
+        recoveries.push(
+          r.subject_type === 'task' ? (await this.reconstruct(trx, r)).recovery : null,
+        );
       return {
         truncated: rows.length > limit,
-        items: rows.slice(0, limit).map((r): In<typeof KnowledgeIngestFailure> => ({
+        items: listed.map((r, i): In<typeof KnowledgeIngestFailure> => ({
           id: r.id,
           companyId: r.company_id,
           subjectType: r.subject_type,
@@ -536,7 +600,260 @@ export class KnowledgeIngestService {
           actorId: r.actor_id,
           correlationId: r.correlation_id,
           at: r.at.toISOString(),
+          recovery: recoveries[i] ?? null,
         })),
+      };
+    });
+  }
+
+  /**
+   * ADR-0124: what is recorded about the acceptance a task-summary failure belongs to. The exact
+   * transition is the task's acceptance recorded in the failure's own transaction (same time and
+   * correlation id). A rebuild needs that transition and its receipt (frozen title, criteria,
+   * reason and reviewer), and at least one evidence record that existed at acceptance; the
+   * per-criterion assessments and cited-evidence snapshots are read as recorded. A summary that
+   * already records the transition makes it `rebuilt`.
+   */
+  private async reconstruct(trx: Trx, f: Failure): Promise<Reconstruction> {
+    const base = { taskId: f.subject_id, summaryId: null, missing: [] as string[] };
+    const transition = await trx
+      .selectFrom('task_transitions')
+      .select(['id', 'created_at'])
+      .where('company_id', '=', f.company_id)
+      .where('task_id', '=', f.subject_id)
+      .where('to_state', '=', 'accepted')
+      // Compared in SQL: a JS Date drops the microseconds the two timestamps share.
+      .where(
+        'created_at',
+        '=',
+        trx.selectFrom('knowledge_ingest_failures as x').select('x.at').where('x.id', '=', f.id),
+      )
+      .where('correlation_id', '=', f.correlation_id)
+      .orderBy('id')
+      .executeTakeFirst();
+    if (!transition)
+      return {
+        recovery: {
+          ...base,
+          state: 'not_reconstructable',
+          transitionId: null,
+          acceptedAt: null,
+          missing: ['The acceptance this failure belongs to is not recorded for the task.'],
+        },
+      };
+    const known = {
+      ...base,
+      transitionId: transition.id,
+      acceptedAt: transition.created_at.toISOString(),
+    };
+    const existing = await trx
+      .selectFrom('knowledge_items')
+      .select(['id', 'rebuilt_from_failure_id'])
+      .where('origin_transition_id', '=', transition.id)
+      .executeTakeFirst();
+    if (existing)
+      return {
+        recovery: {
+          ...known,
+          state: 'rebuilt',
+          summaryId: existing.id,
+          missing: existing.rebuilt_from_failure_id ? [...REBUILD_OMITS] : [],
+        },
+      };
+    const receipt = await trx
+      .selectFrom('task_acceptance_receipts')
+      .selectAll()
+      .where('transition_id', '=', transition.id)
+      .executeTakeFirst();
+    if (!receipt)
+      return {
+        recovery: {
+          ...known,
+          state: 'not_reconstructable',
+          missing: [
+            'The acceptance receipt: this acceptance has none (it predates receipts), so the title, criteria, reason and cited evidence accepted were not frozen and are not reconstructed from today’s task.',
+          ],
+        },
+      };
+    const task = await trx
+      .selectFrom('tasks')
+      .selectAll()
+      .where('id', '=', f.subject_id)
+      .executeTakeFirstOrThrow();
+    // The reviewer's citations as they saw them (snapshots), and every record that existed then.
+    const citedRows = await trx
+      .selectFrom('task_transition_evidence as te')
+      .innerJoin('evidence_records as e', (j) =>
+        j.onRef('e.tenant_id', '=', 'te.tenant_id').onRef('e.id', '=', 'te.evidence_id'),
+      )
+      .select([
+        'te.evidence_id as id',
+        'te.evidence_type',
+        'te.origin',
+        'te.artifact_uri',
+        sql<string | null>`coalesce(te.content_sha256, e.content_sha256)`.as('content_sha256'),
+        sql<Date>`coalesce(te.observed_at, e.observed_at)`.as('observed_at'),
+      ])
+      .where('te.transition_id', '=', transition.id)
+      .execute();
+    const linked = await this.linkedEvidence(trx, task.company_id, task.id, transition.id);
+    const cited = new Set(citedRows.map((e) => e.id));
+    const evidence: SummaryEvidence[] = [
+      ...citedRows,
+      ...linked.filter((e) => !cited.has(e.id)),
+    ].sort(
+      (a, b) =>
+        a.observed_at.getTime() - b.observed_at.getTime() ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
+    if (evidence.length === 0)
+      return {
+        recovery: {
+          ...known,
+          state: 'not_reconstructable',
+          missing: [
+            'Evidence: no evidence was linked to the task when it was accepted, so no summary was due.',
+          ],
+        },
+      };
+    return {
+      recovery: { ...known, state: 'rebuildable', missing: [...REBUILD_OMITS] },
+      task,
+      receipt,
+      acceptedAt: transition.created_at,
+      evidence,
+      cited,
+    };
+  }
+
+  /**
+   * ADR-0124: rebuilds the missing summary of a task acceptance from its immutable records (the
+   * receipt's title, criteria and reason, the acceptance time, the recorded assessments and the
+   * cited-evidence snapshots, and only evidence that existed then), never from the task as it is
+   * now. One summary per acceptance: serialized per task, deduplicated by the transition (unique
+   * index), so a retry or a concurrent rebuild writes nothing. The failure record is kept and no
+   * task event is written; the rebuild is audited.
+   */
+  async rebuildSummary(
+    ctx: Ctx,
+    failureId: string,
+  ): Promise<In<typeof KnowledgeSummaryRebuildResult>> {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const f = await trx
+        .selectFrom('knowledge_ingest_failures')
+        .selectAll()
+        .where('id', '=', failureId)
+        .executeTakeFirst();
+      if (!f) throw new DomainError('not_found', 'The requested resource was not found.');
+      if (f.subject_type !== 'task')
+        throw new DomainError(
+          'summary_not_reconstructable',
+          'Only the summary of an accepted task can be rebuilt.',
+          { errors: [{ path: 'failureId', message: 'not a task acceptance summary' }] },
+        );
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`knowledge-summary:${f.tenant_id}:${f.subject_id}`}, 0))`.execute(
+        trx,
+      );
+      const r = await this.reconstruct(trx, f);
+      if (r.recovery.state === 'rebuilt')
+        return { failureId, outcome: 'already_present', recovery: r.recovery };
+      const { task, receipt, acceptedAt, evidence, cited } = r;
+      if (r.recovery.state !== 'rebuildable' || !task || !receipt || !acceptedAt || !evidence)
+        throw new DomainError(
+          'summary_not_reconstructable',
+          `This summary cannot be rebuilt: ${r.recovery.missing.join(' ')}`,
+          { errors: r.recovery.missing.map((message) => ({ path: 'records', message })) },
+        );
+      const body = acceptanceSummaryBody({
+        title: receipt.task_title,
+        acceptedAt,
+        reason: receipt.reason,
+        decisionLink: `/t/${ctx.scope.tenantId}/task/${task.id}#receipt-h`,
+        receipt: { transitionId: receipt.transition_id, taskVersion: receipt.task_version },
+        description: null,
+        criteria: receipt.acceptance_criteria,
+        criteriaVersion: receipt.task_version,
+        assessed: await this.assessments(trx, receipt.transition_id),
+        evidence,
+        cited: cited ?? new Set(),
+        rebuilt: { failureId, rebuiltAt: new Date(), omitted: REBUILD_OMITS },
+      });
+      const item = await trx
+        .insertInto('knowledge_items')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: task.company_id,
+          scope_type: 'project',
+          scope_id: task.project_id,
+          kind: 'summary',
+          title: clip(`Task accepted: ${receipt.task_title}`, 300),
+          body,
+          source_type: 'task_completion',
+          source_uri: `/v1/tasks/${task.id}`,
+          source_revision: `v${receipt.task_version}`,
+          captured_at: acceptedAt,
+          origin_task_id: task.id,
+          origin_transition_id: receipt.transition_id,
+          rebuilt_from_failure_id: f.id,
+          author_type: 'human',
+          author_id: ctx.scope.userId,
+        })
+        .onConflict((oc) =>
+          oc
+            .columns(['tenant_id', 'origin_transition_id'])
+            .where('origin_transition_id', 'is not', null)
+            .doNothing(),
+        )
+        .returning('id')
+        .executeTakeFirst();
+      if (!item) {
+        // Another rebuild committed first (or the summary is not visible to the caller).
+        const again = await this.reconstruct(trx, f);
+        return {
+          failureId,
+          outcome: 'already_present',
+          recovery: { ...again.recovery, state: 'rebuilt', missing: [...REBUILD_OMITS] },
+        };
+      }
+      await this.link(
+        trx,
+        ctx,
+        task.company_id,
+        item.id,
+        evidence.map((e) => e.id),
+      );
+      await recordChange(trx, {
+        tenantId: ctx.scope.tenantId,
+        actorId: ctx.scope.userId,
+        actorType: ctx.actorType ?? 'human',
+        correlationId: ctx.correlationId,
+        action: 'knowledge.summary_rebuilt',
+        resourceType: 'knowledge_item',
+        resourceId: item.id,
+        metadata: {
+          companyId: task.company_id,
+          taskId: task.id,
+          transitionId: receipt.transition_id,
+          failureId: f.id,
+          evidenceCount: evidence.length,
+        },
+        event: {
+          type: 'KnowledgeItemCreated',
+          version: 1,
+          payload: {
+            knowledgeItemId: item.id,
+            companyId: task.company_id,
+            sourceType: 'task_completion',
+            taskId: task.id,
+            transitionId: receipt.transition_id,
+            rebuiltFromFailureId: f.id,
+          },
+        },
+      });
+      return {
+        failureId,
+        outcome: 'rebuilt',
+        recovery: { ...r.recovery, state: 'rebuilt', summaryId: item.id },
       };
     });
   }

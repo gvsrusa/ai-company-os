@@ -3,6 +3,8 @@ import {
   POOL_TASK_QUEUE_PATTERN,
   POOL_TOKEN_PATTERN,
   poolOnline,
+  poolWorkerVersionStatus,
+  PRIVATE_WORKER_REQUIRED,
   workerPoolsEnabled,
 } from './pools.js';
 
@@ -29,5 +31,26 @@ describe('worker pools (RUN-012)', () => {
     expect(POOL_TOKEN_PATTERN.test(`aicos_pool_${'A'.repeat(42)}`)).toBe(false);
     expect(POOL_TASK_QUEUE_PATTERN.test('pool-0f8fad5b-d9cb-469f-a165-70867728950e')).toBe(true);
     expect(POOL_TASK_QUEUE_PATTERN.test('agent-runs')).toBe(false);
+  });
+
+  it('orders reported private worker versions numerically against the required release (ADR-0123)', () => {
+    expect(PRIVATE_WORKER_REQUIRED).toBe('aicos-private-worker/0.3.0');
+    const v = (x: string | null) => poolWorkerVersionStatus(x);
+    expect(v('aicos-private-worker/0.3.0')).toBe('compatible');
+    expect(v('aicos-private-worker/0.3.1')).toBe('compatible');
+    expect(v('aicos-private-worker/0.10.0')).toBe('compatible');
+    expect(v('aicos-private-worker/1.0.0')).toBe('compatible');
+    expect(v('aicos-private-worker/0.3.0+build.7')).toBe('compatible');
+    expect(v('aicos-private-worker/0.2.9')).toBe('outdated');
+    expect(v('aicos-private-worker/0.2.10')).toBe('outdated');
+    expect(v('aicos-private-worker/0.1.0')).toBe('outdated');
+    expect(v('aicos-private-worker/0.2.0-rc.1')).toBe('outdated');
+    // A pre-release of the required version, an unrecognized build and no report: unknown.
+    expect(v('aicos-private-worker/0.3.0-rc.1')).toBe('unknown');
+    expect(v('aicos-private-worker/0.3')).toBe('unknown');
+    expect(v('aicos-private-worker/00.3.0')).toBe('unknown');
+    expect(v('test-pool/1')).toBe('unknown');
+    expect(v('my-fork/9.9.9')).toBe('unknown');
+    expect(v(null)).toBe('unknown');
   });
 });

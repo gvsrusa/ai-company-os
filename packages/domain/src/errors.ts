@@ -66,11 +66,31 @@ export const ERROR_CODES = {
   requirement_successor_unavailable: 409,
   /** A chosen task is not an unstarted task of the project linked to the predecessor (ADR-0121). */
   carry_forward_task_ineligible: 409,
+  /** The task cannot be followed up on this successor: not a task of the project linked to the
+   * predecessor, still eligible to carry forward, or already followed up (ADR-0126). */
+  follow_up_source_ineligible: 409,
   /** A baseline check of this repository on this execution environment is still open (ADR-0118). */
   baseline_check_in_progress: 409,
   /** The repository or the employee's execution environment cannot run a baseline check now:
    * not a verified GitHub repository on an active connection, or a revoked pool (ADR-0118). */
   baseline_check_unavailable: 409,
+  /** A final-test repair was asked for a run that publishes no pull request: its task has no
+   * repository or the employee holds no workspace tools (ADR-0122). */
+  test_repair_unavailable: 409,
+  /** The baseline check to recover already ended: its worker finished it or another recovery
+   * replaced it (ADR-0123). */
+  baseline_check_already_finished: 409,
+  /** The private worker that last reported for the pool is a release too old for the platform's
+   * pool jobs; upgrade it before starting a run (ADR-0123). */
+  pool_worker_outdated: 409,
+  /** The acceptance records a faithful summary needs are missing; the problem lists what
+   * (ADR-0124). */
+  summary_not_reconstructable: 409,
+  /** The provider question a handoff names is not the request's open question (ADR-0125). */
+  question_not_current: 409,
+  /** The teammate cannot be handed the question: not an active member who may write the catalog,
+   * its current holder, or someone who made a provider decision on the request (ADR-0125). */
+  question_assignee_ineligible: 409,
   conflict: 409,
   precondition_failed: 412,
   payload_too_large: 413,

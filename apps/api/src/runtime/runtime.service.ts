@@ -55,6 +55,7 @@ import {
   type TaskState,
   usdFromMicros,
 } from '@aicos/domain';
+import { poolVersionFields, poolVersionReason } from './pool-worker-version.js';
 import {
   DESIGN_TOOLS,
   effectiveTools,
@@ -239,6 +240,7 @@ const toRun = (r: RunRow): In<typeof AgentRun> => ({
   agentVersion: r.agent_version,
   instructionsDigest: r.instructions_digest,
   instructionsPinned: typeof r.instructions_snapshot === 'string',
+  testRepair: r.test_repair === true,
   modelProvider: r.model_provider,
   modelId: r.model_id,
   adapterId: r.adapter_id,
@@ -1846,6 +1848,7 @@ export class RuntimeService {
           'name',
           'status',
           'last_seen_at',
+          'last_version',
           sql<boolean>`coalesce(last_seen_at > now() - make_interval(secs => ${POOL_OFFLINE_AFTER_SECONDS}), false)`.as(
             'online',
           ),
@@ -1860,6 +1863,7 @@ export class RuntimeService {
           status: p.status,
           online: p.status === 'active' && p.online,
           lastSeenAt: isoOrNull(p.last_seen_at),
+          ...poolVersionFields(p.last_version),
         };
       try {
         await assertUsablePool(trx, task.company_id, agent.worker_pool_id, this.poolsEnabled());
@@ -1870,6 +1874,10 @@ export class RuntimeService {
               pool.lastSeenAt ? `last seen ${pool.lastSeenAt}` : 'it has never connected'
             }); a run would not start.`,
           );
+        // ADR-0123: a known-incompatible worker is refused before a run or reservation exists.
+        const v = pool && poolVersionReason(pool);
+        if (v?.blocking) block(v.code, v.message, v.error);
+        else if (v) reasons.push({ code: v.code, blocking: false, message: v.message });
       } catch (e) {
         if (!(e instanceof DomainError)) throw e;
         if (!this.poolsEnabled())
@@ -2036,6 +2044,8 @@ export class RuntimeService {
     agentId: string,
     /** Set when a run intent starts the run: the person whose authority it runs on. */
     intent?: { id: string; authorizedBy: string; cause?: Record<string, string> },
+    /** ADR-0122: choices made at start, pinned on the run. */
+    options: { testRepair?: boolean } = {},
   ) {
     const task = await trx
       .selectFrom('tasks')
@@ -2056,6 +2066,13 @@ export class RuntimeService {
       throw new DomainError('not_found', 'The agent was not found in this company.');
     const { errors, policy, routes, tools } = await this.assessRun(trx, task, agent);
     if (errors[0]) throw errors[0];
+    // ADR-0122: a final-test repair needs a run that tests and publishes a pull request.
+    const testRepair = options.testRepair === true;
+    if (testRepair && !(task.repository_id && tools.some((t) => WORKSPACE_TOOLS.includes(t))))
+      throw new DomainError(
+        'test_repair_unavailable',
+        'A repair of failing tests needs a task with a repository and an AI employee with workspace tools.',
+      );
     // ADR-0107: the requirements linked to the task are held while the brief is pinned below, so a
     // supersession (or agreement) waits for this run; the task row lock above already holds task
     // edits, and a link added or removed meanwhile waits on it (migration 0093).
@@ -2124,6 +2141,8 @@ export class RuntimeService {
           feedback_transition_id: feedback?.id ?? null,
           // ADR-0081: only spend-ledger workers may execute it (persisted for every retry).
           execution_route: 'ledger',
+          // Written only when chosen; the column's default (false) covers every other run.
+          ...(testRepair ? { test_repair: true } : {}),
         })
         .returningAll()
         .executeTakeFirstOrThrow();
@@ -2152,6 +2171,7 @@ export class RuntimeService {
           routing: policy.routing,
           authz,
           workerPoolId: agent.worker_pool_id,
+          ...(testRepair ? { testRepair: true } : {}),
         }),
       })
       .execute();
@@ -2210,6 +2230,7 @@ export class RuntimeService {
         initiatedBy,
         ...(intent ? { runIntentId: intent.id } : {}),
         feedbackTransitionId: feedback?.id ?? null,
+        testRepair,
       },
       'AgentRunQueued',
       { runId, taskId, agentId },

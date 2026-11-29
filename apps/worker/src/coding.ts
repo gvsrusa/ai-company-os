@@ -14,7 +14,16 @@ import type { WorkEnvelope } from '@aicos/agent-runtime';
 import type { DB, RunEventType } from '@aicos/database';
 import { testProfileOf, type TestProfileSnapshot } from '@aicos/domain';
 import { runTestRunner } from './sandbox.js';
-import { pullRequestText, testLog, testReport, type TestReportData } from './pool-contract.js';
+import {
+  pullRequestText,
+  repairableFailure,
+  repairMessage,
+  testLog,
+  testReport,
+  type PoolSandboxResult,
+  type TestReportData,
+} from './pool-contract.js';
+import { publicationBranch, publishVerified, runBranch, workspaceRevision } from './publication.js';
 import {
   extractTarball,
   listFiles,
@@ -125,10 +134,17 @@ export async function repoService(
   }
 }
 
-/** Provider errors: transient ones are retried by Temporal, permanent ones fail the run. */
+/**
+ * Provider errors: transient ones are retried by Temporal, permanent ones fail the run. A
+ * transient one is rethrown as a retryable `ProviderUnavailable` failure: Temporal names a plain
+ * error by its class, and `ProviderError` is a non-retryable type of the workflow, so rethrowing
+ * it unchanged made a lost acknowledgement fail the run instead of being retried (ADR-0122).
+ */
 export function providerFailure(e: unknown): never {
   if (e instanceof ProviderError && !e.transient)
     throw ApplicationFailure.nonRetryable(e.message, 'ProviderError');
+  if (e instanceof ProviderError)
+    throw ApplicationFailure.retryable(e.message, 'ProviderUnavailable');
   throw e;
 }
 
@@ -292,6 +308,8 @@ export async function prepareWorkspace(
     defaultBranch: base,
     files: files.length,
     tarballSha256: sha(tar),
+    // ADR-0122: the branch this run publishes on (runs prepared before it record none).
+    branch: runBranch(env.runId),
     ...(cont ? { continuation: continuationPayload(cont) } : {}),
   });
   return { baseSha: start, defaultBranch: base };
@@ -426,6 +444,9 @@ export async function runTests(
   sha256: string;
   tail: string;
   report: TestReportData;
+  /** ADR-0122: the raw runner output and the full stored log (for a repair message). */
+  sandbox: PoolSandboxResult;
+  log: string;
 }> {
   const profile = await runTestProfile(trx, env);
   const r = await runTestRunner(workspaceDir(env.runId), profile);
@@ -447,56 +468,73 @@ export async function runTests(
     sha256: art.sha256,
     tail: log.slice(-4000),
     report,
+    sandbox: r,
+    log,
   };
 }
 
 /**
  * Publishes the agent's changes as a pull request in the provider's repository (CAP/LIF-003):
- * re-runs the tests, commits the changed files on a run-specific branch, opens (or finds) the PR
+ * re-runs the tests, commits the changed files on the run's branch, opens (or recovers) the PR
  * — as a draft when tests fail — and records the PR, evidence and event. Returns null when the
  * agent changed nothing.
+ *
+ * NFR-003 / ADR-0122: idempotent per branch, so an activity retried after a lost acknowledgement
+ * reuses what an earlier attempt created, but only after verifying it holds exactly the tested
+ * tree (`publishVerified`); a mismatch is recorded as PUBLICATION_CONFLICT with what was observed,
+ * and nothing is recorded as published.
+ *
+ * ADR-0122 repair: with `repair` (the run's one repair is still available), a repairable test
+ * failure is recorded (SANDBOX_EXECUTED + TEST_REPAIR_REQUESTED) and returned to the workflow
+ * instead of publishing. A retry of that same attempt returns the same repair.
  */
-/**
- * Provider side of publishing (NFR-003): idempotent per branch, so an activity retried after a
- * lost acknowledgement (the provider created the branch or the pull request but the answer never
- * arrived, or the database transaction that records it rolled back) reuses what exists instead of
- * creating a second pull request. The branch is per run; `commitToNewBranch` reuses an existing
- * branch's commit, and an existing pull request for the branch is found before one is opened.
- */
-export async function ensurePullRequest(
-  gh: RepositoryService,
-  owner: string,
-  name: string,
-  input: {
-    branch: string;
-    baseSha: string;
-    base: string;
-    commitMessage: string;
-    changes: { path: string; content: string }[];
-    title: string;
-    body: string;
-    /** ADR-0074: opened as a draft unless the pre-publication tests passed. */
-    draft?: boolean;
+export type HostedPublication =
+  | { kind: 'published'; url: string; number: number; draft: boolean; testsPassed: boolean | null }
+  | { kind: 'repair'; message: string }
+  | { kind: 'conflict'; message: string };
+
+/** The first report of a repaired run, as TEST_REPAIR_REQUESTED recorded it. */
+export interface RepairRequested {
+  revision: string;
+  artifactId: string;
+  logSha256: string;
+  report: TestReportData;
+}
+
+export async function repairRequested(
+  trx: Trx,
+  env: WorkEnvelope,
+): Promise<{ seq: number; payload: RepairRequested } | null> {
+  const r = await trx
+    .selectFrom('run_events')
+    .select(['seq', 'payload'])
+    .where('run_id', '=', env.runId)
+    .where('type', '=', 'TEST_REPAIR_REQUESTED')
+    .orderBy('seq')
+    .executeTakeFirst();
+  return r ? { seq: r.seq, payload: r.payload as unknown as RepairRequested } : null;
+}
+
+/** ADR-0122: what the final evidence says about a repaired run's first report. */
+export const repairSummary = (first: RepairRequested, finalRevision: string) => ({
+  firstReport: {
+    revision: first.revision,
+    outcome: first.report.outcome,
+    tests: first.report.tests,
+    failed: first.report.failed,
+    artifactId: first.artifactId,
+    logSha256: first.logSha256,
   },
-) {
-  const commit = await gh.commitToNewBranch(
-    owner,
-    name,
-    input.branch,
-    input.baseSha,
-    input.commitMessage,
-    input.changes,
-  );
-  const pr =
-    (await gh.findPullRequest(owner, name, input.branch)) ??
-    (await gh.openPullRequest(owner, name, {
-      head: input.branch,
-      base: input.base,
-      title: input.title,
-      body: input.body,
-      ...(input.draft ? { draft: true } : {}),
-    }));
-  return { commit, pr };
+  changedByRepair: first.revision !== finalRevision,
+});
+
+export async function artifactText(trx: Trx, id: string): Promise<string> {
+  const a = await trx
+    .selectFrom('artifacts')
+    .select('bytes')
+    .where('id', '=', id)
+    .executeTakeFirstOrThrow();
+  return Buffer.from(a.bytes).toString('utf8');
 }
 
 export async function publishChanges(
@@ -507,7 +545,8 @@ export async function publishChanges(
   taskTitle: string,
   seq: number,
   emit: Emit,
-) {
+  opts: { repair?: boolean } = {},
+): Promise<HostedPublication | null> {
   const existing = await trx
     .selectFrom('pull_requests')
     .selectAll()
@@ -515,6 +554,7 @@ export async function publishChanges(
     .executeTakeFirst();
   if (existing)
     return {
+      kind: 'published',
       url: existing.url,
       number: existing.number,
       draft: false,
@@ -532,23 +572,49 @@ export async function publishChanges(
     defaultBranch: string;
     continuation?: PreparedContinuation;
   };
+  const branch = publicationBranch(env.runId, prepared.payload as { branch?: unknown });
+  // A retry of the attempt that offered the repair returns the same repair (nothing published).
+  const first = await repairRequested(trx, env);
+  if (first && first.seq === seq + 1)
+    return {
+      kind: 'repair',
+      message: repairMessage(
+        first.payload.report,
+        await artifactText(trx, first.payload.artifactId),
+      ),
+    };
   await ensureWorkspace(trx, env, target, baseSha);
   const writes = await recordedWrites(trx, env);
   if (writes.length === 0) return null;
   const finalContent = new Map<string, string>();
   for (const w of writes) finalContent.set(w.path, await readText(workspaceDir(env.runId), w.path));
+  const files = [...finalContent].map(([path, content]) => ({ path, content }));
+  const revision = workspaceRevision(baseSha, files);
 
   const tests = await runTests(trx, env, run.company_id);
+  // ADR-0122: one repair per run, never after one was offered (whatever the workflow asks).
+  const repair =
+    opts.repair === true && first === null && repairableFailure(tests.report, tests.sandbox);
   await emit(seq, 'SANDBOX_EXECUTED', {
     purpose: 'pre-publish verification',
     exitCode: tests.exitCode,
     timedOut: tests.timedOut,
     artifactId: tests.artifactId,
     report: tests.report,
+    revision,
+    ...(repair ? { repair: 'offered' } : first ? { repair: 'after_repair' } : {}),
   });
+  if (repair) {
+    await emit(seq + 1, 'TEST_REPAIR_REQUESTED', {
+      revision,
+      artifactId: tests.artifactId,
+      logSha256: tests.sha256,
+      report: tests.report,
+    } satisfies RepairRequested);
+    return { kind: 'repair', message: repairMessage(tests.report, tests.log) };
+  }
 
   const { gh, token } = await repoService(trx, target);
-  const branch = `aicos/run-${env.runId.slice(0, 8)}`;
   const text = pullRequestText({
     runId: env.runId,
     taskTitle,
@@ -558,16 +624,26 @@ export async function publishChanges(
       ? { number: continuation.number, headSha: continuation.headSha }
       : null,
   });
-  const { commit, pr } = await ensurePullRequest(gh, target.owner, target.name, {
+  const published = await publishVerified(gh, target.owner, target.name, {
     branch,
     baseSha,
     base: defaultBranch,
     commitMessage: text.commitMessage,
-    changes: [...finalContent].map(([path, content]) => ({ path, content })),
+    changes: files,
     title: text.title,
     body: redact(text.body, [token]),
     draft: !tests.passed,
   }).catch(providerFailure);
+  if (published.status === 'conflict') {
+    await emit(seq + 1, 'PUBLICATION_CONFLICT', {
+      ...published.conflict,
+      revision,
+      correlationId: correlationOf(run),
+    });
+    return { kind: 'conflict', message: published.conflict.message };
+  }
+  const { commit, pr, recovered } = published;
+  const repaired = first ? repairSummary(first.payload, revision) : null;
   const prRow = await trx
     .insertInto('pull_requests')
     .values({
@@ -603,10 +679,13 @@ export async function publishChanges(
         summary: JSON.stringify({
           number: pr.number,
           headSha: commit.sha,
+          treeSha: commit.treeSha,
           baseSha: continuation?.baseSha ?? baseSha,
           branch,
           files: [...finalContent.keys()],
           draft: !tests.passed,
+          revision,
+          ...(recovered ? { recovered: true } : {}),
           ...(continuation
             ? { continues: { number: continuation.number, headSha: continuation.headSha } }
             : {}),
@@ -622,7 +701,13 @@ export async function publishChanges(
         origin: `sandbox:${tests.report.command}`,
         artifact_uri: `artifact:${tests.artifactId}`,
         content_sha256: tests.sha256,
-        summary: JSON.stringify(tests.report),
+        // ADR-0122: the report of the tree the pull request holds (bound by revision and tree).
+        summary: JSON.stringify({
+          ...tests.report,
+          revision,
+          treeSha: commit.treeSha,
+          ...(repaired ? { testRepair: repaired } : {}),
+        }),
         verifier_id: run.agent_id,
       },
     ])
@@ -631,14 +716,24 @@ export async function publishChanges(
     url: pr.url,
     number: pr.number,
     headSha: commit.sha,
+    treeSha: commit.treeSha,
     branch,
     testsPassed: tests.passed,
     testOutcome: tests.report.outcome,
     draft: !tests.passed,
+    revision,
+    ...(recovered ? { recovered: true } : {}),
+    ...(repaired ? { testRepair: repaired } : {}),
     ...(continuation ? { continuesNumber: continuation.number } : {}),
     correlationId: correlationOf(run),
   });
-  return { url: pr.url, number: pr.number, draft: !tests.passed, testsPassed: tests.passed };
+  return {
+    kind: 'published',
+    url: pr.url,
+    number: pr.number,
+    draft: !tests.passed,
+    testsPassed: tests.passed,
+  };
 }
 
 /** Records an agent-authored design concept for the task's brief (DES-002). Rendering is done by the API. */

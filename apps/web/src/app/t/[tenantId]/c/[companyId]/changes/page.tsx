@@ -78,11 +78,40 @@ function href(base: string, i: Item) {
       return `${base}/design/${i.subject.id}`;
     case 'capability_request':
       return `${base}/cr/${i.subject.id}`;
+    case 'requirement':
+      return `${base}/r/${i.subject.id}`;
   }
 }
 
+/** ADR-0126: a requirement's key as its entries name it (the group heading leads with it). */
+function requirementKey(i: Item): string | null {
+  const d = i.detail;
+  switch (d.kind) {
+    case 'requirement_agreed':
+    case 'requirement_replaced':
+    case 'requirement_dropped':
+      return d.key;
+    case 'requirement_tasks_carried':
+      return d.successor.key;
+    default:
+      return null;
+  }
+}
+
+const versions = (from: number | null, to: number) =>
+  from === null ? `Now at version ${to}` : `Version ${from} → ${to}`;
+
 /** The change in a few words, plus the recorded reason or failure, as plain text. */
-function describe(i: Item): { text: string; note: string | null; status?: [string, string] } {
+function describe(
+  base: string,
+  i: Item,
+): {
+  text: string;
+  note: string | null;
+  status?: [string, string];
+  /** Further records the entry names (another requirement's trace). */
+  links?: { href: string; text: string }[];
+} {
   const d = i.detail;
   switch (d.kind) {
     case 'task_transition':
@@ -155,6 +184,31 @@ function describe(i: Item): { text: string; note: string | null; status?: [strin
       return {
         text: `${label(words(d.decision))} (${words(d.from)} → ${words(d.to)})`,
         note: d.reason || null,
+      };
+    // ADR-0126: the person's decision, with their reason when one was recorded.
+    case 'requirement_agreed':
+      return { text: `${d.key} agreed`, note: versions(d.fromVersion, d.toVersion) };
+    case 'requirement_replaced':
+      return {
+        text: `${d.key} replaced by ${d.successor.key}`,
+        note: [d.reason, versions(d.fromVersion, d.toVersion)].filter(Boolean).join(' · '),
+        links: [{ href: `${base}/r/${d.successor.id}`, text: `Open ${d.successor.key}` }],
+      };
+    case 'requirement_dropped':
+      return {
+        text: `${d.key} dropped; nothing replaces it`,
+        note: [d.reason, versions(d.fromVersion, d.toVersion)].filter(Boolean).join(' · '),
+      };
+    case 'requirement_tasks_carried':
+      return {
+        text: `${d.tasks.length === 1 ? '1 task' : `${d.tasks.length} tasks`} of ${d.predecessor.key} carried forward to ${d.successor.key}`,
+        note: [
+          d.tasks.map((t) => t.title).join(', '),
+          `${d.predecessor.key} v${d.predecessor.version} → ${d.successor.key} v${d.successor.version}`,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        links: [{ href: `${base}/r/${d.predecessor.id}`, text: `Open ${d.predecessor.key}` }],
       };
   }
 }
@@ -341,7 +395,9 @@ export default async function Changes({
               </TableHeader>
               {groups(page.items).map(([k, g]) => {
                 const h = g.head;
-                const title = h.task?.title ?? h.subject.title;
+                const key = h.task ? null : requirementKey(h);
+                const title =
+                  h.task?.title ?? (key ? `${key}: ${h.subject.title}` : h.subject.title);
                 const link = h.task
                   ? `${base}/task/${h.task.id}`
                   : (href(base, h) ?? `${base}/p/${h.project.id}`);
@@ -368,7 +424,9 @@ export default async function Changes({
                               ? ''
                               : h.subject.type === 'design_brief'
                                 ? 'Design brief · '
-                                : 'Cross-team request · '}
+                                : h.subject.type === 'requirement'
+                                  ? 'Requirement · '
+                                  : 'Cross-team request · '}
                             {where}
                           </span>
                           {h.task && <StatusBadge status={h.task.state} />}
@@ -376,7 +434,7 @@ export default async function Changes({
                       </TableHead>
                     </TableRow>
                     {g.items.map((i) => {
-                      const d = describe(i);
+                      const d = describe(base, i);
                       const to = href(base, i);
                       const by = who(i, people, agentNames);
                       return (
@@ -385,6 +443,11 @@ export default async function Changes({
                             <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                               {to ? <Link href={to}>{d.text}</Link> : <span>{d.text}</span>}
                               {d.status && <StatusBadge status={d.status[0]} text={d.status[1]} />}
+                              {d.links?.map((l) => (
+                                <Link key={l.href} href={l.href}>
+                                  {l.text}
+                                </Link>
+                              ))}
                             </span>
                             {d.note && (
                               <span className="block max-w-[80ch] text-[13px] text-muted-foreground [overflow-wrap:anywhere]">

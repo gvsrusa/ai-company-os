@@ -141,6 +141,47 @@ export function repoStandIn(
           s.commits.push({ branch, baseSha, sha, files: changes.map((c) => c.path) });
           return { sha };
         },
+        // ADR-0122: the branch's commit with its real tree and parents.
+        getBranchCommit: async (_o: string, _n: string, branch: string) => {
+          let sha: string;
+          try {
+            sha = git(dir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`);
+          } catch {
+            return null;
+          }
+          if (!sha) return null;
+          const parents = git(dir, 'rev-list', '--parents', '-n', '1', sha).split(' ').slice(1);
+          return { sha, treeSha: git(dir, 'rev-parse', `${sha}^{tree}`), parents };
+        },
+        // ADR-0122: the tree commitToNewBranch would build, without moving any branch.
+        treeWithChanges: async (
+          _o: string,
+          _n: string,
+          baseSha: string,
+          changes: { path: string; content: string }[],
+        ) => {
+          const tmp = mkdtempSync(join(tmpdir(), 'aicos-standin-idx-'));
+          const env = { ...process.env, GIT_INDEX_FILE: join(tmp, 'index') };
+          const run = (args: string[], input?: string) =>
+            execFileSync('git', ['-C', dir, ...args], {
+              env,
+              encoding: 'utf8',
+              ...(input === undefined ? {} : { input }),
+            }).trim();
+          run(['read-tree', baseSha]);
+          for (const c of changes) {
+            const blob = run(['hash-object', '-w', '--stdin'], c.content);
+            run(['update-index', '--add', '--cacheinfo', `100644,${blob},${c.path}`]);
+          }
+          const tree = run(['write-tree']);
+          rmSync(tmp, { recursive: true, force: true });
+          return tree;
+        },
+        listBranchPullRequests: async (_o: string, _n: string, branch: string) =>
+          s.pulls
+            .filter((x) => x.headBranch === branch)
+            .reverse()
+            .map((x) => ({ ...x })),
         findPullRequest: async (_o: string, _n: string, branch: string) => {
           const p = s.pulls.find((x) => x.headBranch === branch);
           return p ? { ...p } : null;

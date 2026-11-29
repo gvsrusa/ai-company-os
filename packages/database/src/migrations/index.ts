@@ -97,6 +97,10 @@ import * as m0103 from './0103_pull_request_state_changes.js';
 import * as m0104 from './0104_rework_requested_push.js';
 import * as m0105 from './0105_repository_baseline_checks.js';
 import * as m0108 from './0108_requirement_carry_forward_and_pr_webhook_events.js';
+import * as m0109 from './0109_run_test_repair.js';
+import * as m0111 from './0111_acceptance_summary_origin.js';
+import * as m0112 from './0112_capability_question_handoff.js';
+import * as m0113 from './0113_requirement_decisions_and_follow_up_tasks.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -198,4 +202,8 @@ export const migrations: Record<string, Migration> = {
   '0104_rework_requested_push': m0104,
   '0105_repository_baseline_checks': m0105,
   '0108_requirement_carry_forward_and_pr_webhook_events': m0108,
+  '0109_run_test_repair': m0109,
+  '0111_acceptance_summary_origin': m0111,
+  '0112_capability_question_handoff': m0112,
+  '0113_requirement_decisions_and_follow_up_tasks': m0113,
 };

@@ -4,6 +4,7 @@ import {
   AccessGrantDecision,
   AccessGrantRequest,
   CapabilityAction,
+  CapabilityQuestionAssign,
   CapabilityRequestCreate,
   ChangeProposalCreate,
   ChangeProposalDecision,
@@ -296,6 +297,41 @@ export class ReuseController {
         parse(CapabilityAction, raw),
       ),
     );
+  }
+
+  /** ADR-0125: the open provider question, who answers it, and what the caller may do. */
+  @Get('capability-requests/:requestId/question')
+  @RequireAction('catalog.read')
+  async capabilityQuestion(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('requestId') id: string,
+  ) {
+    const q = await this.cap.question(this.ctx(req), uuidParam('requestId', id));
+    res.setHeader('ETag', etagFor(q.requestVersion));
+    res.setHeader('Cache-Control', 'no-store');
+    return q;
+  }
+
+  /** ADR-0125: hand the open question to a teammate; If-Match is the request version. */
+  @Post('capability-requests/:requestId/question/assignment')
+  @HttpCode(200)
+  @RequireAction('catalog.write')
+  async assignCapabilityQuestion(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('requestId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const q = await this.cap.assignQuestion(
+      this.ctx(req),
+      uuidParam('requestId', id),
+      expectedVersion(req.header('if-match')),
+      parse(CapabilityQuestionAssign, raw),
+    );
+    res.setHeader('ETag', etagFor(q.requestVersion));
+    res.setHeader('Cache-Control', 'no-store');
+    return q;
   }
 
   @Post('capability-requests/:requestId/delivery')

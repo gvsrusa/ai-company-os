@@ -20,6 +20,7 @@ import {
   currentReviewHandoff,
   membershipRole,
   migrationReadiness,
+  questionEpisodeOf,
   reviewHandoffOf,
   reworkTransitionOf,
   stagingInvalidationEpisode,
@@ -117,7 +118,7 @@ const TEXT: Record<QueueKind, string> = {
   run_outcome_unknown: 'A run’s outcome is unknown in',
   // ADR-0117: its own opt-in; the reviewer's note and evidence stay on the authenticated page.
   rework_requested: 'Requested rework is waiting for you to start in',
-  // Not pushed (ADR-0117); listed so the text table stays complete.
+  // ADR-0125: its own opt-in; the question text stays on the authenticated page.
   capability_question: 'A provider question is waiting for your answer in',
 };
 /** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
@@ -225,7 +226,9 @@ type Outcome =
  *    draft is still ready from that generation and in the subscriber's queue: the creator's
  *    (owners' and admins' once the creator can no longer apply plans), not dismissed by them at
  *    the draft's current version (ADR-0095, ADR-0101). A `rework_requested` one only while the
- *    subscriber's item is still the rework its episode names (`rework:<transition>`, ADR-0117).
+ *    subscriber's item is still the rework its episode names (`rework:<transition>`, ADR-0117). A
+ *    `capability_question` one only while the subscriber still holds that question in that
+ *    assignment (`question:<decision>:<assignment|requester>`, ADR-0125).
  * 3. The message is generic text plus the queue link's same-origin app path (page, tab and
  *    anchor, so the click lands on the action), encrypted to the browser; the
  *    request goes through the guarded HTTP client (public addresses only). A 404/410 from the
@@ -274,6 +277,16 @@ export class PushSender {
     // ADR-0117: a rework delivery is current while the subscriber's item is still that rework
     // (the same transition); a newer rework is its own episode, with its own delivery.
     if (d.kind === 'rework_requested') return item.transitionId === reworkTransitionOf(d.episode);
+    // ADR-0125: a question delivery is current while the subscriber's item is still that question
+    // in that assignment; a handoff is a new episode for the new holder, with its own delivery.
+    if (d.kind === 'capability_question') {
+      const ep = questionEpisodeOf(d.episode);
+      return (
+        !!ep &&
+        item.question?.decisionId === ep.decisionId &&
+        (item.question.assignment?.id ?? null) === ep.assignmentId
+      );
+    }
     if (d.kind === 'verification_due') return this.currentEpisode(scope, d.record_id, d.episode);
     if (d.kind === 'staging_invalidated')
       return withTenantTx(this.db, scope, async (trx) => {

@@ -66,6 +66,10 @@ export const BaselineCheckStaleReason = z
   .enum(['profile_changed', 'runner_image_changed', 'head_moved'])
   .meta({ id: 'BaselineCheckStaleReason' });
 
+export const BaselineCheckFreshness = z
+  .enum(['current', 'stale', 'unverified'])
+  .meta({ id: 'BaselineCheckFreshness' });
+
 /**
  * `GET /v1/tasks/:taskId/baseline-check?agentId=`: what a check of this selection would run, and
  * the latest check of the same repository on the same execution environment. A check of another
@@ -89,7 +93,20 @@ export const BaselineCheckSelection = z
     /** Why a check cannot be requested now (plain text), or null. */
     unavailable: z.string().nullable(),
     latest: BaselineCheck.nullable(),
-    /** The latest check completed and still matches the profile, image and head. */
+    /**
+     * ADR-0123: the latest check is still queued or running and its deadline passed by the
+     * database's clock: its worker was lost. A person who may request checks can recover it.
+     */
+    overdue: z.boolean(),
+    /**
+     * ADR-0123: what the latest completed check says about the selection now, apart from its
+     * outcome (a failing suite can be current). `current`: the provider's head was read and is the
+     * tested commit, and the profile and runner image match. `stale`: a known difference (see
+     * `stale`). `unverified`: profile and image match, but the head could not be read. Null when
+     * the latest check did not complete.
+     */
+    freshness: BaselineCheckFreshness.nullable(),
+    /** The latest check completed and is `freshness: current`. */
     current: z.boolean(),
     stale: z.array(BaselineCheckStaleReason),
     /** The caller may request a check (run.start). */
@@ -97,3 +114,22 @@ export const BaselineCheckSelection = z
   })
   .strict()
   .meta({ id: 'BaselineCheckSelection' });
+
+/**
+ * ADR-0123: `POST /v1/tasks/:taskId/baseline-checks/:checkId/recover` (If-Match: the profile
+ * version shown). Fails exactly that open check once its deadline passed, then queues a
+ * replacement for the selection, in one transaction.
+ */
+export const BaselineCheckRecover = z
+  .object({ agentId: Uuid })
+  .strict()
+  .meta({ id: 'BaselineCheckRecover' });
+export const BaselineCheckRecovery = z
+  .object({
+    /** The lost check, now failed with the deadline reason. */
+    expired: BaselineCheck,
+    /** The check queued in its place (failed at once when the worker service is unreachable). */
+    replacement: BaselineCheck,
+  })
+  .strict()
+  .meta({ id: 'BaselineCheckRecovery' });
