@@ -137,6 +137,7 @@ export const QUEUE_KINDS = [
   { value: 'blocked_task', label: 'Blocked tasks' },
   { value: 'failed_handoff', label: 'Failed handoffs' },
   { value: 'verification_due', label: 'Production checks' },
+  { value: 'migration_ready', label: 'Migrations to close' },
 ] as const;
 
 const APPROVAL_KIND: Record<string, string> = {
@@ -153,6 +154,7 @@ const TASK_KIND: Record<Exclude<QueueItem['kind'], 'approval'>, string> = {
   blocked_task: 'Blocked',
   failed_handoff: 'Failed handoff',
   verification_due: 'Production check due',
+  migration_ready: 'Migration to close',
 };
 
 /** "Review", "Failed run", or the approval's own kind ("Access request"…). */
@@ -170,12 +172,18 @@ export function queueActorLabel(i: QueueItem): string {
   return { member: 'Any member', admin: 'Admins and owners', owner: 'Owners' }[i.actor.role];
 }
 
-/** The element id each link anchor lands on. */
-const ANCHOR: Record<NonNullable<QueueItem['link']['anchor']>, string> = {
+/** The element id each link anchor lands on (a migration's row is named by its id). */
+const ANCHOR: Record<Exclude<NonNullable<QueueItem['link']['anchor']>, 'migration'>, string> = {
   handoff: 'handoff',
   verification: 'verification-h',
   recovery: 'recovery-h',
 };
+const anchorId = (i: QueueItem) =>
+  i.link.anchor === 'migration'
+    ? `migration-${i.record.id}`
+    : i.link.anchor
+      ? ANCHOR[i.link.anchor]
+      : null;
 
 /** The page where the decision is taken. */
 export function queueHref(tenantId: string, i: QueueItem): string {
@@ -193,5 +201,6 @@ export function queueHref(tenantId: string, i: QueueItem): string {
             : resource === 'deployment'
               ? `${base}/d/${id}`
               : `${base}/cr/${id}`;
-  return `${tab ? `${path}?tab=${tab}` : path}${anchor ? `#${ANCHOR[anchor]}` : ''}`;
+  const at = anchor ? anchorId(i) : null;
+  return `${tab ? `${path}?tab=${tab}` : path}${at ? `#${at}` : ''}`;
 }

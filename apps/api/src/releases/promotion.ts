@@ -1,7 +1,12 @@
 import { sql, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type { Deployment } from '@aicos/contracts';
-import { DEFAULT_GATED_ENVIRONMENTS, DomainError, type DeploymentEnvironment } from '@aicos/domain';
+import {
+  DEFAULT_GATED_ENVIRONMENTS,
+  DomainError,
+  type DeploymentEnvironment,
+  type ErrorCode,
+} from '@aicos/domain';
 import { ProviderError, redact } from '@aicos/integrations';
 import type { DB as Schema, DeploymentsTable, TenantScope } from '@aicos/database';
 import { recordChange } from '../audit/record.js';
@@ -60,6 +65,8 @@ export function toDeployment(d: DeploymentRow, gated: readonly string[]): In<typ
     statusDetail: d.status_detail,
     rollsBackDeploymentId: d.rolls_back_deployment_id,
     restoresDeploymentId: d.restores_deployment_id,
+    stagingDeploymentId: d.staging_deployment_id,
+    stagingCheckId: d.staging_check_id,
     requestedBy: d.requested_by,
     promotedBy: d.promoted_by,
     startedAt: iso(d.started_at),
@@ -107,7 +114,88 @@ export async function lockDeployment(trx: Trx, id: string): Promise<DeploymentRo
  */
 export type PromotionOutcome =
   | { kind: 'in_progress'; deployment: DeploymentRow }
-  | { kind: 'failed'; deployment: DeploymentRow; error: string };
+  | { kind: 'failed'; deployment: DeploymentRow; error: string; code?: ErrorCode };
+
+/**
+ * The live deployment of an application in an environment (ADR-0084): the latest `succeeded`
+ * one by finish time, as the release overview and the database guard (migration 0071) read it;
+ * undefined when nothing has gone live there.
+ */
+export async function liveDeployment(
+  trx: Trx,
+  applicationId: string,
+  environment: DeploymentEnvironment,
+): Promise<{ id: string; revision: string; finished_at: Date | null } | undefined> {
+  return trx
+    .selectFrom('deployments')
+    .select(['id', 'revision', 'finished_at'])
+    .where('application_id', '=', applicationId)
+    .where('environment', '=', environment)
+    .where('status', '=', 'succeeded')
+    .orderBy(sql`finished_at DESC NULLS LAST`)
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
+    .executeTakeFirst();
+}
+
+/** What a promotion approval binds as the release it replaces (null: a first launch). */
+export async function replacedRelease(
+  trx: Trx,
+  applicationId: string,
+  environment: DeploymentEnvironment,
+): Promise<{ deploymentId: string; revision: string } | null> {
+  const live = await liveDeployment(trx, applicationId, environment);
+  return live ? { deploymentId: live.id, revision: live.revision } : null;
+}
+
+/**
+ * Why an approval bound to `replaces` (absent: requested before the binding) no longer describes
+ * the release transition, or null (ADR-0084). A production approval without the binding needs a
+ * fresh review; elsewhere it keeps the earlier rule.
+ */
+export async function replacedReleaseStale(
+  trx: Trx,
+  t: {
+    applicationId: string;
+    environment: DeploymentEnvironment;
+    revision: string;
+    replaces?: { deploymentId: string; revision: string } | null | undefined;
+  },
+): Promise<string | null> {
+  if (t.replaces === undefined)
+    return t.environment === 'production'
+      ? `This approval was requested before production approvals named the release they replace, so it needs a fresh review. Request a new approval for ${t.revision.slice(0, 12)}.`
+      : null;
+  const live = await liveDeployment(trx, t.applicationId, t.environment);
+  if ((live?.id ?? null) === (t.replaces?.deploymentId ?? null)) return null;
+  const was = t.replaces ? t.replaces.revision.slice(0, 12) : 'nothing (a first launch)';
+  const now = live
+    ? `${live.revision.slice(0, 12)} (deployment ${live.id.slice(0, 8)})`
+    : 'nothing';
+  return `This approval reviewed ${was} → ${t.revision.slice(0, 12)} in ${t.environment}, but ${now} is live there now. Request a new approval to review ${live ? live.revision.slice(0, 12) : 'nothing'} → ${t.revision.slice(0, 12)}; nothing was changed.`;
+}
+
+/**
+ * Takes the release lane of an application and environment for this transaction (ADR-0084):
+ * every live-state change there takes the same lock (migration 0071), so a promotion reads what
+ * is live with no completion in between. A lane held by another change answers 409, not a wait.
+ */
+export async function lockReleaseLane(
+  trx: Trx,
+  applicationId: string,
+  environment: DeploymentEnvironment,
+): Promise<void> {
+  const r = await sql<{
+    ok: boolean;
+  }>`SELECT pg_try_advisory_xact_lock(hashtextextended(${`deployment-live:${applicationId}:${environment}`}, 0)) AS ok`.execute(
+    trx,
+  );
+  if (!r.rows[0]?.ok)
+    throw new DomainError(
+      'conflict',
+      `Another release change of this application in ${environment} is being recorded. Try again shortly.`,
+    );
+}
 
 /**
  * Why a rollback can no longer be promoted, or null: the deployment it rolls back is no longer
@@ -153,6 +241,11 @@ export async function promoteDeployment(
   secrets: SecretStore,
   d: DeploymentRow,
   approvalRequestId: string | null,
+  /**
+   * The approval's binding of the release it replaces (ADR-0084), re-checked under the release
+   * lane before anything is written; omitted for a promotion that needs no approval.
+   */
+  bound?: { replaces?: { deploymentId: string; revision: string } | null | undefined },
 ): Promise<PromotionOutcome> {
   if (d.status !== 'requested')
     throw new DomainError(
@@ -169,8 +262,20 @@ export async function promoteDeployment(
       'conflict',
       'This rollback does not name the earlier deployment it restores. Choose it (PATCH the deployment with restoresDeploymentId) before promoting.',
     );
+  // ADR-0084: hold the lane, then re-check what the approval reviewed; nothing has been written.
+  await lockReleaseLane(trx, d.application_id, d.environment);
   const moot = d.rolls_back_deployment_id ? await rollbackMoot(trx, d) : null;
   if (moot) return { kind: 'failed', deployment: d, error: moot };
+  if (bound) {
+    const stale = await replacedReleaseStale(trx, {
+      applicationId: d.application_id,
+      environment: d.environment,
+      revision: d.revision,
+      ...bound,
+    });
+    if (stale)
+      return { kind: 'failed', deployment: d, error: stale, code: 'release_predecessor_stale' };
+  }
   const active = await trx
     .selectFrom('deployments')
     .select('id')
@@ -283,6 +388,16 @@ export async function promoteDeployment(
           'not_ready',
           redact(
             `GitHub could not list existing deployments completely (${lookup.reason}), so a new one is not created. Try again shortly.`,
+            [gh.token],
+          ).slice(0, 500),
+        );
+      // ADR-0084: one match read before the listing broke off is a candidate, not a verified
+      // match: it is neither adopted nor followed, and nothing is created. A retry reads again.
+      if (lookup.outcome === 'candidate')
+        throw new DomainError(
+          'not_ready',
+          redact(
+            `GitHub deployment ${lookup.candidateId} matches this deployment, but the listing could not be read completely (${lookup.reason}), so another record may also match. Nothing was attached or created; try again shortly.`,
             [gh.token],
           ).slice(0, 500),
         );

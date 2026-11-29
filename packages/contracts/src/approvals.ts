@@ -3,6 +3,7 @@ import { APPROVAL_STATUSES, APPROVER_ROLES } from '@aicos/domain';
 import { Timestamp, Uuid } from './common.js';
 import { Environment } from './catalog.js';
 import { RequiredChecksBinding } from './required-checks.js';
+import { MergeModeBinding } from './merge-mode.js';
 
 /** Open action name (`noun.verb`); the API accepts only actions registered with an executor. */
 export const ApprovalActionName = z
@@ -51,6 +52,11 @@ export const PullRequestMergeTarget = z
      * (with a fresh provider read) re-check it.
      */
     requiredChecks: RequiredChecksBinding.optional(),
+    /**
+     * Present when the repository has a stored merge mode (ADR-0082): the mode and its version.
+     * Absent: direct, version 0. Any change of the repository's mode invalidates the request.
+     */
+    mergeMode: MergeModeBinding.optional(),
   })
   .strict()
   .meta({ id: 'PullRequestMergeTarget' });
@@ -61,8 +67,19 @@ export const DeploymentPromoteRequest = z
   .strict()
   .meta({ id: 'DeploymentPromoteRequest' });
 /**
+ * The release a promotion replaces (ADR-0084): the deployment live in the target's application
+ * and environment when the approval was requested. Null is an explicit first launch.
+ */
+export const DeploymentPromoteReplaces = z
+  .object({ deploymentId: Uuid, revision: Sha })
+  .strict()
+  .meta({ id: 'DeploymentPromoteReplaces' });
+/**
  * The exact, stored target of `deployment.promote`: the application, environment, revision and
- * artifact digest. Any change to the deployment after approval invalidates the approval.
+ * artifact digest, and the live deployment it replaces (`replaces`, ADR-0084). Any change to
+ * the deployment after approval, or another release going live there first, invalidates the
+ * approval. `replaces` is absent only on approvals requested before that binding; a production
+ * one of those needs a fresh review.
  */
 export const DeploymentPromoteTarget = z
   .object({
@@ -71,9 +88,32 @@ export const DeploymentPromoteTarget = z
     environment: Environment,
     revision: Sha,
     artifactDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+    replaces: DeploymentPromoteReplaces.nullable().optional(),
+    /**
+     * ADR-0085: the verified staging deployment a production deployment promotes and its
+     * deciding check when the approval was requested. Execution refuses if either changed.
+     */
+    stagingEvidence: z.object({ deploymentId: Uuid, checkId: Uuid }).strict().optional(),
   })
   .strict()
   .meta({ id: 'DeploymentPromoteTarget' });
+/**
+ * What a promotion of a requested deployment would replace now (ADR-0084): the live deployment
+ * of its application and environment (null: nothing has gone live there). An approval page
+ * compares it with the target's `replaces`.
+ */
+export const DeploymentLiveRelease = z
+  .object({
+    deploymentId: Uuid,
+    applicationId: Uuid,
+    environment: Environment,
+    live: z
+      .object({ deploymentId: Uuid, revision: Sha, finishedAt: Timestamp.nullable() })
+      .strict()
+      .nullable(),
+  })
+  .strict()
+  .meta({ id: 'DeploymentLiveRelease' });
 
 /** What a proposer asks for: approval of their reuse proposal (CAP-014). */
 export const ArchitectureReuseRequest = z

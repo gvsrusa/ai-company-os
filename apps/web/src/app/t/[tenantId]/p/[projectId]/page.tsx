@@ -48,7 +48,14 @@ import { personFields, personLabel } from '@/components/person';
 import { RailPlace } from '@/components/rail';
 import { attentionItems, type AttentionItem } from '@/components/attention';
 import { api } from '@/server/api';
-import { canCreateProjects, canSelfReview, loadPeople, loadTenant, must } from '@/server/data';
+import {
+  canCreateProjects,
+  canManageCompanies,
+  canSelfReview,
+  loadPeople,
+  loadTenant,
+  must,
+} from '@/server/data';
 import type { Metadata } from 'next';
 import { CodingSetupPanel } from './coding-setup';
 import { SpendLimitSection } from './spend-limit';
@@ -746,7 +753,11 @@ export default async function ProjectRecord({
             </p>
           )}
 
-          <SpendLimitSection tenantId={tenantId} projectId={projectId} />
+          <SpendLimitSection
+            tenantId={tenantId}
+            projectId={projectId}
+            manage={canManageCompanies(tenant.role)}
+          />
 
           {dash.counts.runs > 0 && (
             <Section id="runs-h" title="Agent activity" count={dash.counts.runs}>

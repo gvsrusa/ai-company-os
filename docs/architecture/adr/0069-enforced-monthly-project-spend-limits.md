@@ -182,3 +182,12 @@ worker's RLS, and activation counts every legacy-route run or planning run (not 
 created before the ledger) and open paid private-pool jobs. A limit whose month has come is
 enforced but declared active (`activeThisMonth`) only once that work has drained
 (`spend_work_unfenced`).
+
+## Amendment — 2026-11-28 (ADR-0083)
+
+The deferred "no reconciliation endpoint" is resolved by ADR-0083: an owner or admin settles an
+ambiguous hold once, in its original month, through `auth.model_spend_reconcile`, which calls
+`auth.model_spend_settle`, from the provider's stored-completion record of the answer whose id the
+worker captured (migration 0070). The deferred "no API-side readiness check for plan drafts" is
+resolved too: a paid-only plan with nothing available is refused (409
+`project_spend_limit_exceeded`) before its draft exists.

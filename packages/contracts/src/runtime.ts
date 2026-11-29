@@ -603,6 +603,10 @@ export const RUN_READINESS_CODES = [
   'pool_paid_route_capped',
   /** Not blocking: a hard limit binds the project; each call reserves its bound first. */
   'spend_limit_active',
+  /** Not blocking: no spend-ledger worker polls; the run can be queued and waits (ADR-0083). */
+  'ledger_worker_offline',
+  /** Not blocking: the execution service could not be asked whether a worker polls. */
+  'ledger_worker_unknown',
 ] as const;
 export const RunReadinessReason = z
   .object({

@@ -7,6 +7,7 @@ import {
   callBound,
   isPriced,
   ModelError,
+  PROVIDER_RESPONSE_ID,
   type ModelResponse,
   type ModelAdapter,
   type ModelPricing,
@@ -156,18 +157,29 @@ export async function reserveCall(
   };
 }
 
-/** Settles from provider usage at the frozen tariff; idempotent. Returns the settled micros. */
+const recordable = (id: string | undefined): id is string =>
+  typeof id === 'string' && PROVIDER_RESPONSE_ID.test(id);
+
+/**
+ * Settles from provider usage at the frozen tariff; idempotent. Returns the settled micros. The
+ * provider's response id, when it sent one, is recorded on the reservation first, in the same
+ * transaction (ADR-0083: a receipt settles one attempt only).
+ */
 export async function settleCall(
   db: Kysely<DB>,
   env: WorkEnvelope,
   key: string,
-  usage: { promptTokens: number; completionTokens: number },
+  usage: { promptTokens: number; completionTokens: number; providerResponseId?: string },
 ): Promise<{ outcome: string; settledMicros: number; exceededBound: boolean }> {
-  const r = await withRunTx(db, env, (trx) =>
-    sql<{ r: Record<string, unknown> }>`
+  const r = await withRunTx(db, env, async (trx) => {
+    if (recordable(usage.providerResponseId))
+      await sql`SELECT auth.model_spend_record_response(${key}, ${usage.providerResponseId})`.execute(
+        trx,
+      );
+    return sql<{ r: Record<string, unknown> }>`
       SELECT auth.model_spend_settle(${key}, ${usage.promptTokens}::bigint,
-        ${usage.completionTokens}::bigint) AS r`.execute(trx),
-  );
+        ${usage.completionTokens}::bigint) AS r`.execute(trx);
+  });
   const out = r.rows[0]?.r ?? {};
   return {
     outcome: String(out.outcome ?? 'not_found'),
@@ -183,11 +195,24 @@ export async function releaseCall(db: Kysely<DB>, env: WorkEnvelope, key: string
   );
 }
 
-/** Keeps a hold in full: the call may have been sent and billed. */
-export async function keepAmbiguous(db: Kysely<DB>, env: WorkEnvelope, key: string, note: string) {
-  await withRunTx(db, env, (trx) =>
-    sql`SELECT auth.model_spend_mark_ambiguous(${key}, ${note.slice(0, 500)})`.execute(trx),
-  );
+/**
+ * Keeps a hold in full: the call may have been sent and billed. An answer's provider response
+ * id, when one arrived, is recorded so its usage record can be matched later (ADR-0083).
+ */
+export async function keepAmbiguous(
+  db: Kysely<DB>,
+  env: WorkEnvelope,
+  key: string,
+  note: string,
+  providerResponseId?: string,
+) {
+  await withRunTx(db, env, async (trx) => {
+    if (recordable(providerResponseId))
+      await sql`SELECT auth.model_spend_record_response(${key}, ${providerResponseId})`.execute(
+        trx,
+      );
+    await sql`SELECT auth.model_spend_mark_ambiguous(${key}, ${note.slice(0, 500)})`.execute(trx);
+  });
 }
 
 /** At the end of a run or planning run: every still-open hold becomes ambiguous. */
@@ -249,18 +274,29 @@ export async function authorizedChat(
     const note = `${delivery === 'unknown' ? 'may have been billed' : delivery}: ${
       e instanceof Error ? e.message : 'model call failed'
     }`;
+    const responseId = e instanceof ModelError ? e.providerResponseId : undefined;
     await quietly(delivery === 'unknown' ? 'hold' : 'release', () =>
-      delivery === 'unknown' ? keepAmbiguous(db, env, key, note) : releaseCall(db, env, key, note),
+      delivery === 'unknown'
+        ? keepAmbiguous(db, env, key, note, responseId)
+        : releaseCall(db, env, key, note),
     );
     throw e;
   }
   if (isPriced(a.pricing) && res.usageReported === false) {
     await quietly('hold', () =>
-      keepAmbiguous(db, env, key, 'the provider reported no usage for a priced call'),
+      keepAmbiguous(
+        db,
+        env,
+        key,
+        'the provider reported no usage for a priced call',
+        res.providerResponseId,
+      ),
     );
     throw new ModelError(
       'model endpoint reported no token usage, so a priced route cannot be metered',
       false,
+      'unknown',
+      res.providerResponseId,
     );
   }
   let costMicros = callCostMicros(res, a.pricing);

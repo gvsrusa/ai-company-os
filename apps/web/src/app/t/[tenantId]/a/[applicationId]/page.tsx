@@ -29,6 +29,7 @@ import { AccessGrants } from '@/components/reuse-bits';
 import { Releases } from '@/components/releases';
 import { MergePolicyControl } from '@/components/contract-evidence';
 import { RequiredChecksControl } from '@/components/required-checks';
+import { MergeModeControl } from '@/components/merge-mode';
 import { TestProfileControl } from '@/components/test-profile';
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
@@ -433,6 +434,15 @@ export default async function ApplicationRecord({
                     manage={manage}
                   />
                   {r.provider === 'github' && (
+                    <MergeModeControl
+                      tenantId={tenantId}
+                      applicationId={applicationId}
+                      repositoryId={r.id}
+                      repositoryName={`${r.ownerName}/${r.repoName}`}
+                      manage={manage}
+                    />
+                  )}
+                  {r.provider === 'github' && (
                     <RequiredChecksControl
                       tenantId={tenantId}
                       applicationId={applicationId}
@@ -465,6 +475,9 @@ export default async function ApplicationRecord({
           write={write}
           promote={write}
           manage={manage}
+          repositories={d.repositories
+            .filter((r) => r.provider === 'github')
+            .map((r) => ({ id: r.id, name: `${r.ownerName}/${r.repoName}` }))}
         />
       )}
 

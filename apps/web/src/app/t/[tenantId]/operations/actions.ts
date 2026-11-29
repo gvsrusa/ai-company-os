@@ -2,7 +2,13 @@
 
 import { randomUUID } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
-import { ProjectSpendLimit, ProjectSpendTarget } from '@aicos/contracts';
+import {
+  ProjectSpendLimit,
+  ProjectSpendTarget,
+  SpendReconciliation,
+  SpendReconciliationPreview,
+} from '@aicos/contracts';
+import type { z } from 'zod';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
 import { parseUsd } from './spend';
@@ -94,4 +100,51 @@ export async function setSpendLimitAction(
           ? `Saved the hard spend limit of ${projectName}. ${r.data.deferral.message}`
           : `Saved the hard spend limit of ${projectName}; it applies now.`,
   };
+}
+
+/**
+ * What settling an ambiguous hold would do, from the provider's usage record of the call's
+ * answer, or why none matches (ADR-0083). Read when the Reconcile dialog opens.
+ */
+export async function previewReconciliationAction(
+  tenantId: string,
+  projectId: string,
+  reservationId: string,
+): Promise<
+  { ok: true; preview: z.infer<typeof SpendReconciliationPreview> } | { ok: false; error: string }
+> {
+  const r = await api(
+    SpendReconciliationPreview,
+    `/v1/projects/${encodeURIComponent(projectId)}/spend-limit/holds/${encodeURIComponent(reservationId)}/reconciliation`,
+    { tenantId, canWriteCookies: true },
+  );
+  if (r.ok) return { ok: true, preview: r.data };
+  return {
+    ok: false,
+    error: fromProblem(r.problem, {}).error ?? 'The provider record could not be checked.',
+  };
+}
+
+/** Settles an ambiguous hold once from the provider record previewed for it (ADR-0083). */
+export async function reconcileHoldAction(
+  tenantId: string,
+  projectId: string,
+  reservationId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const r = await api(
+    SpendReconciliation,
+    `/v1/projects/${encodeURIComponent(projectId)}/spend-limit/holds/${encodeURIComponent(reservationId)}/reconciliation`,
+    {
+      method: 'POST',
+      body: { providerResponseId: text(fd, 'providerResponseId') },
+      tenantId,
+      canWriteCookies: true,
+    },
+  );
+  if (!r.ok) return fromProblem(r.problem, {});
+  revalidatePath(`/t/${tenantId}/p/${projectId}`);
+  revalidatePath(`/t/${tenantId}/operations`);
+  return { done: 'Settled from the provider’s usage record.' };
 }

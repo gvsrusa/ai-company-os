@@ -19,6 +19,7 @@ import {
   ListQuery,
   ReconciliationScheduleUpdate,
   SpendLimitUpdate,
+  SpendReconciliationRequest,
   SpendTargetUpdate,
   UsageQuery,
   WorkQueueQuery,
@@ -33,6 +34,9 @@ import { RequireAction } from '../tenancy/tenant.guard.js';
 import { OperationsService } from './operations.service.js';
 import { ReconciliationService } from './reconciliation.service.js';
 import { UsageService } from './usage.service.js';
+import { SpendReconciliationService } from './spend-reconciliation.service.js';
+import { SpendLedgerWorkers } from '../runtime/ledger-workers.js';
+import { ledgerWorkerMessage } from '../runtime/spend-assessment.js';
 import { WorkQueueService } from './work-queue.service.js';
 
 /** If-Match for a record that may not exist yet: "0" means "create it". */
@@ -62,6 +66,8 @@ export class OperationsController {
     @Inject(CURSORS) private readonly cursors: CursorCodec,
     @Inject(WorkQueueService) private readonly queue: WorkQueueService,
     @Inject(UsageService) private readonly usage: UsageService,
+    @Inject(SpendReconciliationService) private readonly spendRecon: SpendReconciliationService,
+    @Inject(SpendLedgerWorkers) private readonly ledgerWorkers: SpendLedgerWorkers,
   ) {}
 
   /** One queue of what the caller can act on, across companies (ADR-0051). */
@@ -146,6 +152,50 @@ export class OperationsController {
     );
     res.setHeader('ETag', etagFor(l.version));
     return l;
+  }
+
+  /**
+   * What settling an ambiguous hold would do, from the provider's usage record of the call's
+   * answer (ADR-0083); or why no record matches (the hold then stays in full).
+   */
+  @Get('projects/:projectId/spend-limit/holds/:reservationId/reconciliation')
+  @RequireAction('policy.manage')
+  reconciliationPreview(
+    @Req() req: AppRequest,
+    @Param('projectId') id: string,
+    @Param('reservationId') reservationId: string,
+  ) {
+    return this.spendRecon.preview(
+      scope(req),
+      uuidParam('projectId', id),
+      uuidParam('reservationId', reservationId),
+    );
+  }
+
+  /** Owners and admins settle an ambiguous hold once from the provider record (ADR-0083). */
+  @Post('projects/:projectId/spend-limit/holds/:reservationId/reconciliation')
+  @RequireAction('policy.manage')
+  @HttpCode(200)
+  reconcileHold(
+    @Req() req: AppRequest,
+    @Param('projectId') id: string,
+    @Param('reservationId') reservationId: string,
+    @Body() raw: unknown,
+  ) {
+    return this.spendRecon.reconcile(
+      { scope: scope(req), correlationId: req.correlationId },
+      uuidParam('projectId', id),
+      uuidParam('reservationId', reservationId),
+      parse(SpendReconciliationRequest, raw),
+    );
+  }
+
+  /** Whether a spend-ledger worker polls, for forms that queue work (ADR-0081, ADR-0083). */
+  @Get('tenants/:tenantId/ledger-workers')
+  @RequireAction('run.read')
+  async ledgerWorkerAvailability() {
+    const state = await this.ledgerWorkers.state();
+    return { state, message: ledgerWorkerMessage(state) };
   }
 
   @Get('tenants/:tenantId/approvals')

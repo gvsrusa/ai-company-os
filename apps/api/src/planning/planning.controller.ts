@@ -74,8 +74,10 @@ export class PlanningController {
       }),
     );
     const draftId = result.body.id as string;
-    await this.planning.dispatch(ctx.scope, draftId);
-    // Answer with the state after hand-off (generating, or failed with the reason).
+    // A replayed create dispatches again: the record decides whether anything is left to do.
+    await this.planning.dispatch({ ...ctx, actorType: 'human' }, draftId, 'now');
+    // Answer with the state after hand-off: generating, failed with the reason, or — when the
+    // hand-off is unconfirmed — generating with `dispatch.state` pending ("confirming dispatch").
     const now = await this.planning.getDraft(ctx.scope, draftId);
     return send(res, { status: result.status, body: now });
   }

@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { TriangleAlert } from 'lucide-react';
-import { ApprovalRequest, PullRequest } from '@aicos/contracts';
+import { ApprovalRequest, DeploymentLiveRelease, PullRequest } from '@aicos/contracts';
 import { when } from '@/components/chrome';
 import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
 import { ActionForm } from '@/components/action-form';
@@ -13,6 +13,7 @@ import {
 import { FormOverlay } from '@/components/overlay';
 import { MergeEvidence } from '@/components/contract-evidence';
 import { MergeRequiredChecks } from '@/components/required-checks';
+import { MergeCompletionPanel } from '@/components/merge-mode';
 import { ChecksSummary } from '@/components/ci-checks';
 import { api } from '@/server/api';
 import { canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
@@ -75,6 +76,26 @@ function Technical({ value }: { value: Record<string, unknown> }) {
   );
 }
 
+type ReplacedRelease = { deploymentId: string; revision: string };
+const short = (sha: string) => sha.slice(0, 12);
+
+/** A release in a promotion's transition: its revision, linked to the deployment. */
+function ReleaseRef({
+  tenantId,
+  release,
+}: {
+  tenantId: string;
+  release: { deploymentId: string; revision: string } | null;
+}) {
+  return release ? (
+    <Link href={`/t/${tenantId}/d/${release.deploymentId}`}>
+      <Mono>{short(release.revision)}</Mono>
+    </Link>
+  ) : (
+    <span className="text-muted-foreground">nothing live</span>
+  );
+}
+
 /** One gated high-risk action (ADR-0033): its exact target, the decisions, and execution. */
 export default async function ApprovalRequestPage({
   params,
@@ -119,7 +140,35 @@ export default async function ApprovalRequestPage({
           tenantId,
         })
       : null;
+  // ADR-0084: the release a promotion replaces, as bound at request time and as live now.
+  const liveRelease = promote
+    ? await api(
+        DeploymentLiveRelease,
+        `/v1/deployments/${encodeURIComponent(String(t.deploymentId))}/live-release`,
+        { tenantId },
+      )
+    : null;
+  const replaces = promote && 'replaces' in t ? (t.replaces as ReplacedRelease | null) : undefined;
+  const liveNow = liveRelease?.ok ? liveRelease.data.live : undefined;
+  const open = r.status === 'pending' || r.status === 'approved';
+  const legacy = promote && replaces === undefined && t.environment === 'production';
+  const drifted =
+    open &&
+    liveNow !== undefined &&
+    (legacy ||
+      (replaces !== undefined &&
+        (replaces?.deploymentId ?? null) !== (liveNow?.deploymentId ?? null)));
   const result = r.execution?.result ?? null;
+  // ADR-0082: a merge approved for completion on GitHub is recorded, never merged, here.
+  const external =
+    r.action === 'pull_request.merge' &&
+    typeof t.mergeMode === 'object' &&
+    t.mergeMode !== null &&
+    (t.mergeMode as Record<string, unknown>).mode === 'external';
+  const reported =
+    result && result.completedOn === 'github' && typeof result.github === 'object'
+      ? (result.github as Record<string, unknown>)
+      : null;
   return (
     <>
       <nav aria-label="Breadcrumb" className="crumbs">
@@ -202,6 +251,35 @@ export default async function ApprovalRequestPage({
                 <Link href={`/t/${tenantId}#people-h`}>invite {invitee}</Link>.
               </>
             )}
+          </p>
+        </section>
+      )}
+
+      {drifted && (
+        <section
+          aria-labelledby="drift-h"
+          className="mb-5 grid gap-1 rounded-lg border bg-warning/5 p-4"
+        >
+          <h2 id="drift-h" className="m-0 flex items-start gap-1.5 text-sm font-semibold">
+            <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
+            {legacy
+              ? 'This approval does not name the release it replaces'
+              : `What is live in ${show(t.environment)} changed after this was requested`}
+          </h2>
+          <p className="m-0 max-w-[68ch] text-muted-foreground">
+            {legacy ? (
+              <>It was requested before production approvals named the release they replace. </>
+            ) : (
+              <>
+                It reviewed <ReleaseRef tenantId={tenantId} release={replaces ?? null} /> →{' '}
+                <Mono>{short(show(t.revision))}</Mono>; now{' '}
+                <ReleaseRef tenantId={tenantId} release={liveNow ?? null} /> is live.{' '}
+              </>
+            )}
+            Approving or executing it is refused and nothing changes. Request a new approval from
+            the <Link href={`/t/${tenantId}/d/${show(t.deploymentId)}`}>deployment</Link> to review{' '}
+            <ReleaseRef tenantId={tenantId} release={liveNow ?? null} /> →{' '}
+            <Mono>{short(show(t.revision))}</Mono>.
           </p>
         </section>
       )}
@@ -303,6 +381,30 @@ export default async function ApprovalRequestPage({
                 </>
               )}
             </dd>
+            {promote && replaces !== undefined && (
+              <>
+                <dt>Release change</dt>
+                <dd>
+                  <ReleaseRef tenantId={tenantId} release={replaces} /> →{' '}
+                  <Mono>{short(show(t.revision))}</Mono>
+                  {replaces === null && (
+                    <span className="text-muted-foreground"> (first launch)</span>
+                  )}
+                  <span className="block text-muted-foreground">
+                    Bound when requested: if another release goes live in {show(t.environment)}{' '}
+                    first, this approval no longer applies.
+                  </span>
+                </dd>
+              </>
+            )}
+            {promote && open && liveRelease && !liveRelease.ok && (
+              <>
+                <dt>Live now</dt>
+                <dd className="text-muted-foreground">
+                  What is live could not be loaded; execution checks it again.
+                </dd>
+              </>
+            )}
             {mergePr && (
               <>
                 <dt>CI checks</dt>
@@ -357,6 +459,11 @@ export default async function ApprovalRequestPage({
               <MergeRequiredChecks tenantId={tenantId} requestId={r.id} />
             </div>
           )}
+          {r.action === 'pull_request.merge' && (
+            <div className="border-t px-4 py-3">
+              <MergeCompletionPanel tenantId={tenantId} requestId={r.id} />
+            </div>
+          )}
         </Section>
 
         <Section id="decisions-h" title="Decisions" count={r.decisions.length}>
@@ -406,6 +513,50 @@ export default async function ApprovalRequestPage({
                   <dd>
                     {!result ? (
                       'Done.'
+                    ) : reported ? (
+                      <dl className="kv">
+                        <dt>Approved by</dt>
+                        <dd>
+                          {Array.isArray(result.approvedBy) && result.approvedBy.length
+                            ? result.approvedBy
+                                .map((id) => personLabel(String(id), people))
+                                .join(', ')
+                            : '—'}
+                        </dd>
+                        <dt>GitHub reported</dt>
+                        <dd className="break-words">
+                          Merged{reported.mergedBy ? ` by ${show(reported.mergedBy)}` : ''}
+                          {typeof reported.mergedAt === 'string' && (
+                            <>, {when(reported.mergedAt)}</>
+                          )}{' '}
+                          at <Mono>{show(reported.headSha).slice(0, 12)}</Mono> into{' '}
+                          <code>{show(reported.baseBranch)}</code>
+                          {typeof reported.mergeCommitSha === 'string' && (
+                            <>
+                              {' '}
+                              (merge commit <Mono>{reported.mergeCommitSha.slice(0, 12)}</Mono>)
+                            </>
+                          )}
+                          . Observed {when(show(reported.observedAt))}.
+                        </dd>
+                        <dt>Checks when observed</dt>
+                        <dd>
+                          {{
+                            met: 'The approved runs were still the newest passing runs.',
+                            unmet: 'Not every named check had passed.',
+                            stale: 'A newer run of a named check existed.',
+                            not_read: 'Not read.',
+                            not_required: 'None required.',
+                          }[show(result.requiredChecksAtObservation)] ?? '—'}
+                          {typeof result.requiredChecksDetail === 'string' && (
+                            <span className="block text-muted-foreground">
+                              {result.requiredChecksDetail}
+                            </span>
+                          )}
+                        </dd>
+                        <dt>Provider CI enforcement</dt>
+                        <dd>Unknown</dd>
+                      </dl>
                     ) : promote && typeof result.deploymentId === 'string' ? (
                       <>
                         <Link href={`/t/${tenantId}/d/${result.deploymentId}`}>Deployment</Link>{' '}
@@ -423,15 +574,24 @@ export default async function ApprovalRequestPage({
             <div className="px-4 py-3">
               <ActionForm
                 id="execute"
-                confirm={{
-                  title: 'Execute this approved action now?',
-                  description:
-                    'The target is checked again and the action runs once. It cannot be undone from here.',
-                  action: 'Execute now',
-                }}
+                confirm={
+                  external
+                    ? {
+                        title: 'Record the merge from GitHub?',
+                        description:
+                          'GitHub is read; nothing is merged by the platform. The merge is recorded only if GitHub reports it merged at the approved head into the approved branch. If it is still open, the request stays approved.',
+                        action: 'Record merge',
+                      }
+                    : {
+                        title: 'Execute this approved action now?',
+                        description:
+                          'The target is checked again and the action runs once. It cannot be undone from here.',
+                        action: 'Execute now',
+                      }
+                }
                 action={executeApprovalAction.bind(null, tenantId, r.companyId, r.id, r.version)}
-                submit="Execute now"
-                pending="Re-checking the target and executing…"
+                submit={external ? 'Record GitHub merge' : 'Execute now'}
+                pending={external ? 'Reading GitHub…' : 'Re-checking the target and executing…'}
                 fields={[]}
               />
             </div>

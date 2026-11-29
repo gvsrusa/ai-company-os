@@ -55,6 +55,7 @@ const TEXT: Record<QueueKind, string> = {
   blocked_task: 'A blocked task is waiting for you in',
   failed_handoff: 'An authorized run did not start in',
   verification_due: 'A production release needs a post-release check in',
+  migration_ready: 'A consumer migration is ready to complete in',
 };
 /** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
 const FAILED_CHECK_TEXT = 'A production release failed its post-release check in';

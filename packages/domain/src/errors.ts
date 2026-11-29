@@ -22,6 +22,12 @@ export const ERROR_CODES = {
   required_checks_unmet: 409,
   /** The required-check policy or the qualifying runs a merge is bound to changed (ADR-0079). */
   required_checks_stale: 409,
+  /** The repository's merge mode changed after a merge request was raised (ADR-0082). */
+  merge_mode_changed: 409,
+  /** An externally completed merge has not been observed on GitHub yet (ADR-0082). */
+  external_merge_pending: 409,
+  /** The pull request was closed on GitHub without being merged (ADR-0082). */
+  pull_request_closed_unmerged: 409,
   /** The approved change proposal no longer describes what a gated publication would change:
    * versions, pins, consumers or outcomes moved, or it predates per-version evidence (ADR-0070). */
   publication_evidence_stale: 409,
@@ -34,6 +40,18 @@ export const ERROR_CODES = {
   spend_limit_below_obligations: 409,
   /** The pull request head or CI read a reviewer accepted is no longer current (ADR-0080). */
   review_observation_stale: 409,
+  /** No provider usage record matches an ambiguous hold's attempt; it stays held (ADR-0083). */
+  spend_reconciliation_unmatched: 409,
+  /** Provider evidence that belongs to another attempt, endpoint or usage (ADR-0083). */
+  spend_reconciliation_conflict: 409,
+  /** A promotion approval reviewed one live release, and another is live now, or it predates
+   * that binding (ADR-0084). */
+  release_predecessor_stale: 409,
+  /** The application promotes to production only an artifact verified in staging (ADR-0085). */
+  staging_evidence_required: 409,
+  /** The staging evidence a production deployment is bound to no longer holds, or its deciding
+   * check changed (ADR-0085). */
+  staging_evidence_stale: 409,
   conflict: 409,
   precondition_failed: 412,
   payload_too_large: 413,

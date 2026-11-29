@@ -371,6 +371,7 @@ export async function VersionLifecycle({
                   {d.migrations.map((m) => (
                     <li
                       key={m.id}
+                      id={`migration-${m.id}`}
                       className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3"
                     >
                       <div className="min-w-0 flex-1">

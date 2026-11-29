@@ -251,6 +251,11 @@ export const WorkQueueKind = z.enum([
    * with no recovery action in hand (ADR-0076; link anchor `recovery`).
    */
   'verification_due',
+  /**
+   * A consumer migration whose task was accepted (or cancelled, where removal is possible) but
+   * which is still open (ADR-0086): its completion form waits, and it blocks retirement.
+   */
+  'migration_ready',
 ]);
 /** Who may act on an item: the caller in person, or anyone holding at least this role. */
 export const WorkQueueActor = z.discriminatedUnion('type', [
@@ -269,13 +274,15 @@ export const WorkQueueLink = z
       'deployment',
     ]),
     id: Uuid,
-    tab: z.enum(['proposals', 'access']).nullable(),
+    tab: z.enum(['proposals', 'access', 'lifecycle']).nullable(),
     /**
      * A section of the record's page to land on (`handoff`: the task's start/authorize action;
      * `verification`: the deployment's post-release checks, where a check is recorded or corrected;
-     * `recovery`: the recovery of a deployment whose deciding check failed, ADR-0076).
+     * `recovery`: the recovery of a deployment whose deciding check failed, ADR-0076;
+     * `migration`: the item's consumer migration, with its completion form, on the interface's
+     * lifecycle tab, ADR-0086).
      */
-    anchor: z.enum(['handoff', 'verification', 'recovery']).nullable(),
+    anchor: z.enum(['handoff', 'verification', 'recovery', 'migration']).nullable(),
   })
   .strict();
 /** One thing the caller can act on now, across every company of the tenant. */
@@ -293,6 +300,7 @@ export const WorkQueueItem = z
           'capability_request',
           'approval_request',
           'deployment',
+          'consumer_migration',
         ]),
         id: Uuid,
         title: z.string(),
@@ -429,6 +437,11 @@ export const SpendHold = z
     createdAt: Timestamp,
     /** Why an ambiguous hold is kept in full (the call may have been sent and billed). */
     note: z.string().nullable(),
+    /**
+     * The provider's id of the answer to this call, when one arrived (ADR-0083). Without it no
+     * provider usage record can be matched to the call, and an ambiguous hold stays in full.
+     */
+    providerResponseId: z.string().nullable(),
     /** The work behind the hold: a task run or a plan draft's planning run. */
     source: z.discriminatedUnion('kind', [
       z
@@ -544,6 +557,132 @@ export const ProjectSpendLimit = z
   })
   .strict()
   .meta({ id: 'ProjectSpendLimit' });
+
+// ------------------------------------------------------------------ reconciliation (ADR-0083)
+/** Why an ambiguous hold cannot be settled from provider evidence; it then stays in full. */
+export const SPEND_RECONCILIATION_UNMATCHED = [
+  /** The hold is in flight (held), settled or released: only an ambiguous hold reconciles. */
+  'not_ambiguous',
+  /** The call's route has no adapter whose usage records can be read back. */
+  'unsupported_route',
+  /** No answer arrived (e.g. a timeout before any response), so no provider id was captured. */
+  'no_provider_response',
+  /** The model endpoint was removed or changed since the call was authorized. */
+  'endpoint_changed',
+  /** The endpoint's credential cannot be used or the endpoint may not be reached from here. */
+  'endpoint_unavailable',
+  /** The provider could not be asked (unreachable, error answer). */
+  'provider_unavailable',
+  /** The provider holds no record for the captured response id (it did not retain it). */
+  'provider_record_not_found',
+  /** The provider's record is not usable evidence (no per-answer usage, other id). */
+  'provider_record_unusable',
+  /** The record is for another model than the call's route. */
+  'model_mismatch',
+] as const;
+export const SpendReconciliationPreview = z
+  .object({
+    reservationId: Uuid,
+    projectId: Uuid,
+    /** The UTC month the call was authorized in; the settlement counts there. */
+    month: UsageMonthParam,
+    state: z.enum(['held', 'settled', 'released', 'ambiguous']),
+    route: z.string(),
+    reservedMicros: Micros,
+    providerResponseId: z.string().nullable(),
+    /** True when the provider's record matches this attempt and can settle it now. */
+    matched: z.boolean(),
+    unmatched: z
+      .object({ code: z.enum(SPEND_RECONCILIATION_UNMATCHED), message: z.string() })
+      .strict()
+      .nullable(),
+    /** The endpoint the call was authorized on (frozen version) and the record was read from. */
+    endpoint: z
+      .object({ alias: z.string(), baseUrl: z.string(), version: z.number().int() })
+      .strict()
+      .nullable(),
+    /** The tariff and bounds frozen when the call was authorized. */
+    tariff: z
+      .object({
+        promptPer1kMicros: Micros,
+        completionPer1kMicros: Micros,
+        promptTokenBound: z.number().int().min(0).nullable(),
+        outputTokenBound: z.number().int().min(0).nullable(),
+      })
+      .strict(),
+    /** The provider's own usage record of the answer. */
+    usage: z
+      .object({
+        providerResponseId: z.string(),
+        providerModel: z.string(),
+        createdAt: Timestamp.nullable(),
+        promptTokens: z.number().int().min(0),
+        completionTokens: z.number().int().min(0),
+      })
+      .strict()
+      .nullable(),
+    /** The settlement at the frozen tariff: what is charged and what goes back to available. */
+    settlement: z
+      .object({
+        settledMicros: Micros,
+        /** reserved − settled; negative when usage exceeded the authorized bound. */
+        availableChangeMicros: z.number().int(),
+        exceededBound: z.boolean(),
+      })
+      .strict()
+      .nullable(),
+    /** Available spend of that month before and after, when a limit is enforced in it. */
+    available: z
+      .object({ limitMicros: Micros, beforeMicros: Micros, afterMicros: Micros })
+      .strict()
+      .nullable(),
+  })
+  .strict()
+  .meta({ id: 'SpendReconciliationPreview' });
+/**
+ * Confirms the settlement of an ambiguous hold from the provider record previewed for it. The
+ * usage is read from the provider again; it is never taken from the request.
+ */
+export const SpendReconciliationRequest = z
+  .object({ providerResponseId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/) })
+  .strict()
+  .meta({ id: 'SpendReconciliationRequest' });
+export const SpendReconciliation = z
+  .object({
+    reconciliationId: Uuid,
+    reservationId: Uuid,
+    projectId: Uuid,
+    /** `settled` now, or `already_reconciled` (a replay: nothing changed). */
+    outcome: z.enum(['settled', 'already_reconciled']),
+    month: UsageMonthParam,
+    route: z.string(),
+    endpointVersion: z.number().int().nullable(),
+    providerResponseId: z.string(),
+    providerModel: z.string(),
+    promptTokens: z.number().int().min(0),
+    completionTokens: z.number().int().min(0),
+    reservedMicros: Micros,
+    settledMicros: Micros,
+    exceededBound: z.boolean(),
+    reconciledBy: Uuid,
+    createdAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'SpendReconciliation' });
+
+/**
+ * Whether a worker that executes ledger-route work is polling (ADR-0081, ADR-0083), for forms
+ * that queue work: `offline` (work can still be queued; it waits), `unknown` (the execution
+ * service could not be asked).
+ */
+export const LedgerWorkerAvailability = z
+  .object({
+    state: z.enum(['online', 'offline', 'unknown']),
+    /** Plain words for `offline` and `unknown`; null while online. */
+    message: z.string().nullable(),
+  })
+  .strict()
+  .meta({ id: 'LedgerWorkerAvailability' });
 
 // ------------------------------------------------------------------ cost per accepted task (OPS-002)
 export const DeliveryCostQuery = z

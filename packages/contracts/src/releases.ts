@@ -122,6 +122,11 @@ export const Build = z
     revision: z.string(),
     source: z.enum(['github_actions', 'manual', 'api']),
     externalId: z.string().nullable(),
+    /**
+     * The GitHub Actions run attempt (1, then one per rerun; ADR-0085). Null for other sources and
+     * for runs recorded before attempts were kept, until GitHub identifies the attempt.
+     */
+    runAttempt: z.number().int().positive().nullable(),
     name: z.string().nullable(),
     status: BuildStatus,
     /** The provider's own conclusion (GitHub Actions), kept beside the mapped status. */
@@ -136,8 +141,53 @@ export const Build = z
   })
   .strict()
   .meta({ id: 'Build' });
+/**
+ * One revision a build sync inspected (ADR-0085): how many run attempts GitHub listed and whether
+ * that listing was read to its end (`complete`), only in part (`partial`: a later page failed or
+ * repeated, a page was malformed, or the page budget ran out) or not at all (`unavailable`).
+ */
+export const BuildSyncRevision = z
+  .object({
+    revision: z.string(),
+    pullRequestIds: z.array(Uuid),
+    runs: z.number().int().nonnegative(),
+    coverage: z.enum(['complete', 'partial', 'unavailable']),
+    pages: z.number().int().nonnegative(),
+    reason: z.string().nullable(),
+  })
+  .strict()
+  .meta({ id: 'BuildSyncRevision' });
+/**
+ * `none`: every inspected revision was read completely and GitHub listed no run for any of them;
+ * `incomplete`: no run was found, but at least one revision was not read completely, so absence
+ * is not established.
+ */
+export const BuildSyncOutcome = z.enum(['runs_found', 'none', 'incomplete']);
+/** What revisions are inspected: discovery is limited to recent tracked pull requests. */
+export const BUILD_SYNC_SCOPE =
+  'Inspected revisions are the head and merge commits of the 20 most recently tracked pull requests of the repository; runs of other commits are not read.';
+/** A recorded build sync of one repository: what it inspected and how completely. */
+export const BuildSync = z
+  .object({
+    id: Uuid,
+    repositoryId: Uuid,
+    result: BuildSyncOutcome,
+    revisions: z.array(BuildSyncRevision),
+    recorded: z.number().int().nonnegative(),
+    updated: z.number().int().nonnegative(),
+    syncedBy: Uuid,
+    observedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'BuildSync' });
 export const BuildList = z
-  .object({ items: z.array(Build) })
+  .object({
+    items: z.array(Build),
+    /** The latest build sync of each repository of the application, newest first. */
+    syncs: z.array(BuildSync),
+    /** Which revisions a sync inspects. */
+    syncScope: z.string(),
+  })
   .strict()
   .meta({ id: 'BuildList' });
 
@@ -145,17 +195,11 @@ export const BuildList = z
 export const BuildSyncResult = z
   .object({
     repositoryId: Uuid,
-    /** `none`: GitHub reported no workflow run for any revision checked. */
-    result: z.enum(['runs_found', 'none']),
-    revisions: z.array(
-      z
-        .object({
-          revision: z.string(),
-          pullRequestIds: z.array(Uuid),
-          runs: z.number().int().nonnegative(),
-        })
-        .strict(),
-    ),
+    syncId: Uuid,
+    result: BuildSyncOutcome,
+    revisions: z.array(BuildSyncRevision),
+    /** Which revisions were inspected, and why only those. */
+    scope: z.string(),
     recorded: z.number().int().nonnegative(),
     updated: z.number().int().nonnegative(),
     builds: z.array(Build),
@@ -274,6 +318,12 @@ export const Deployment = z
      * (PATCH with restoresDeploymentId) before it can be promoted.
      */
     restoresDeploymentId: Uuid.nullable(),
+    /**
+     * The verified staging deployment this forward production deployment promotes (ADR-0085), and
+     * that deployment's deciding post-release check when it was bound. Null otherwise.
+     */
+    stagingDeploymentId: Uuid.nullable(),
+    stagingCheckId: Uuid.nullable(),
     requestedBy: Uuid,
     promotedBy: Uuid.nullable(),
     startedAt: Timestamp.nullable(),
@@ -642,6 +692,67 @@ export const DeploymentVerification = z
   .strict()
   .meta({ id: 'DeploymentVerification' });
 
+/**
+ * Staging evidence for production (ADR-0085). On a staging deployment: whether it is verified
+ * evidence now (it succeeded and its deciding post-release check is `verified`, not relying on a
+ * withdrawn link), that check, and the production deployments requested from it. On a production
+ * deployment: whether its application requires the evidence, which staging deployment and check
+ * it is bound to, and whether that evidence still holds (`holds` null when there is none).
+ */
+export const StagingEvidence = z
+  .discriminatedUnion('kind', [
+    z
+      .object({
+        kind: z.literal('staging'),
+        eligible: z.boolean(),
+        reason: z.string(),
+        checkId: Uuid.nullable(),
+        productionDeployments: z.array(
+          z
+            .object({
+              deploymentId: Uuid,
+              status: DeploymentStatus,
+              checkId: Uuid,
+              createdAt: Timestamp,
+            })
+            .strict(),
+        ),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal('production'),
+        required: z.boolean(),
+        stagingDeploymentId: Uuid.nullable(),
+        checkId: Uuid.nullable(),
+        holds: z.boolean().nullable(),
+        reason: z.string(),
+      })
+      .strict(),
+  ])
+  .nullable()
+  .meta({ id: 'StagingEvidence' });
+
+/** Promotes a verified staging deployment's exact artifact: no fields, all derived from it. */
+export const StagingPromotionCreate = z.object({}).strict().meta({ id: 'StagingPromotionCreate' });
+
+/** The application's release policy (ADR-0085); version 0 while none is stored (off). */
+export const ApplicationReleasePolicy = z
+  .object({
+    applicationId: Uuid,
+    /** Forward production releases need a verified staging deployment of the exact artifact. */
+    requireVerifiedStaging: z.boolean(),
+    version: z.number().int().nonnegative(),
+    updatedBy: Uuid.nullable(),
+    updatedAt: Timestamp.nullable(),
+  })
+  .strict()
+  .meta({ id: 'ApplicationReleasePolicy' });
+export const ApplicationReleasePolicyUpdate = z
+  .object({ requireVerifiedStaging: z.boolean() })
+  .strict()
+  .meta({ id: 'ApplicationReleasePolicyUpdate' });
+
 export const DeploymentTrace = z
   .object({
     deployment: Deployment,
@@ -684,6 +795,8 @@ export const DeploymentTrace = z
     coverage: z.string(),
     /** Post-release verification: linked signals and changes, checks, nearby signals. */
     verification: DeploymentVerification,
+    /** Staging evidence for production (ADR-0085); null for other environments. */
+    stagingEvidence: StagingEvidence,
   })
   .strict()
   .meta({ id: 'DeploymentTrace' });

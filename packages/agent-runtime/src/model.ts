@@ -43,6 +43,11 @@ export interface ModelResponse {
   durationMs: number;
   /** False when the provider reported no token usage (allowed only on a free route). */
   usageReported?: boolean;
+  /**
+   * The provider's identifier of this answer (an OpenAI-compatible `chat.completion` id), when
+   * it sent a well-formed one. Recorded with the call's reservation (ADR-0083).
+   */
+  providerResponseId?: string;
 }
 
 /** Integer micro-dollars per 1000 tokens (RUN-003, OPS-002). */
@@ -96,6 +101,11 @@ export class ModelError extends Error {
      * dropped connection, 5xx, malformed or unmetered answer).
      */
     readonly delivery: 'not_sent' | 'refused' | 'unknown' = 'unknown',
+    /**
+     * The provider's identifier of the answer that arrived but could not be used (no usage, no
+     * choice), so its usage record can be matched to this attempt later (ADR-0083).
+     */
+    readonly providerResponseId?: string,
   ) {
     super(message);
   }

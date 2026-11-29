@@ -1,9 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import type { Kysely, Selectable, Transaction } from 'kysely';
+import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type { Logger } from 'pino';
-import { WorkflowExecutionAlreadyStartedError, type Client } from '@temporalio/client';
+import {
+  WorkflowExecutionAlreadyStartedError,
+  WorkflowIdReusePolicy,
+  WorkflowNotFoundError,
+  type Client,
+} from '@temporalio/client';
 import {
   planCycle,
   type PlanDraft,
@@ -25,7 +30,8 @@ import { DB, ENV, LOGGER, TEMPORAL } from '../tokens.js';
 import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
 import { cycle } from '../common/members.js';
-import { DEFAULT_POLICY } from '../runtime/runtime.service.js';
+import { DEFAULT_POLICY, startFailure } from '../runtime/runtime.service.js';
+import { assertPlanAffordable } from '../runtime/spend-assessment.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -33,7 +39,13 @@ export interface Ctx {
   scope: TenantScope;
   correlationId: string;
 }
+/** Who dispatches: the person after their create, or the service principal recovering it. */
+export interface DispatchCtx extends Ctx {
+  actorType: 'human' | 'service';
+}
+export type PlanDispatchResult = { state: 'started' | 'refused' | 'pending' | 'settled' };
 type DraftRow = Selectable<PlanDraftsTable>;
+type Dispatch = { state: 'pending' | 'started' | 'refused'; attempts: number } | null;
 type TaskRow = Selectable<PlanDraftTasksTable>;
 
 /**
@@ -45,11 +57,15 @@ export const dispatchDeadline = (maxDurationSeconds: number, now = Date.now()) =
 /** The deterministic planning workflow id of a draft (ADR-0059). */
 export const planWorkflowId = (planningRunId: string) => `plan-draft-${planningRunId}`;
 
+const NEVER_STARTED =
+  'The planning run was never started by the execution service, so nothing was generated and no model was called. Draft again.';
+const REFUSED =
+  'The planning run could not be handed to the execution service. Nothing was generated; draft a new plan when it is available.';
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 const iso = (d: Date) => d.toISOString();
 const isoOrNull = (d: Date | null) => (d ? d.toISOString() : null);
 
-function base(d: DraftRow) {
+function base(d: DraftRow, dispatch: Dispatch) {
   return {
     id: d.id,
     companyId: d.company_id,
@@ -77,6 +93,7 @@ function base(d: DraftRow) {
     usageMeasured: d.usage_measured,
     failureReason: d.failure_reason,
     dispatchDeadline: isoOrNull(d.dispatch_deadline),
+    dispatch,
     createdBy: d.created_by,
     version: d.version,
     createdAt: iso(d.created_at),
@@ -150,9 +167,21 @@ export class PlanningService {
       .execute();
   }
 
+  private async dispatchOf(trx: Trx, id: string): Promise<Dispatch> {
+    const r = await trx
+      .selectFrom('plan_dispatches')
+      .select(['state', 'attempts'])
+      .where('draft_id', '=', id)
+      .executeTakeFirst();
+    return r ? { state: r.state, attempts: r.attempts } : null;
+  }
+
   private async full(trx: Trx, id: string): Promise<In<typeof PlanDraft>> {
     const d = await this.draft(trx, id);
-    return { ...base(d), tasks: (await this.tasks(trx, id)).map(toTask) };
+    return {
+      ...base(d, await this.dispatchOf(trx, id)),
+      tasks: (await this.tasks(trx, id)).map(toTask),
+    };
   }
 
   // ------------------------------------------------------------------ create
@@ -222,6 +251,8 @@ export class PlanningService {
         'conflict',
         `${agent.name}'s model ${policy.routing === 'ordered' ? `route ${agent.model_routes[0] ?? ''} is` : 'routes are'} not allowed by the company execution policy.`,
       );
+    // ADR-0083: a provably unaffordable paid-only plan is refused before its draft exists.
+    await assertPlanAffordable(trx, o.company_id, project.id, allowed);
     const row = await trx
       .insertInto('plan_drafts')
       .values({
@@ -251,6 +282,20 @@ export class PlanningService {
       })
       .returningAll()
       .executeTakeFirstOrThrow();
+    // ADR-0086: the dispatch intent commits with the draft, so a crash before the hand-off is
+    // recovered on the draft's own planning run id and route instead of stranding a `draft`.
+    await trx
+      .insertInto('plan_dispatches')
+      .values({
+        tenant_id: ctx.scope.tenantId,
+        company_id: row.company_id,
+        draft_id: row.id,
+        planning_run_id: row.planning_run_id,
+        workflow_id: planWorkflowId(row.planning_run_id),
+        execution_route: row.execution_route,
+        created_by: ctx.scope.userId,
+      })
+      .execute();
     await this.audit(
       trx,
       ctx,
@@ -268,67 +313,226 @@ export class PlanningService {
       'PlanDraftCreated',
       { draftId: row.id, objectiveId, projectId: project.id },
     );
-    return { ...base(row), tasks: [] };
+    return { ...base(row, { state: 'pending', attempts: 0 }), tasks: [] };
   }
 
+  // ------------------------------------------------------------------ dispatch (ADR-0086)
   /**
-   * After commit: draft → generating, then start the planning workflow. A failed hand-off is
-   * recorded on the draft (failed, with the reason), never hidden. A replayed create finds the
-   * draft already past `draft` and does nothing.
+   * Hands a draft to its planning workflow and settles its dispatch record, exactly once. Run by
+   * the API after the create commits (`now`; also on a replayed create) and by the reconciler for
+   * stragglers (`recover`, as the tenant's service principal, under its lease):
+   *
+   * 1. Under the record's row lock: a settled record ends here. A draft still `draft` is moved
+   *    to generating (its dispatch deadline set) — or, past the retry window, failed (it never
+   *    started). A draft that already produced a result settles the record as started.
+   * 2. A draft that was already generating may have been started by an earlier attempt whose
+   *    answer was lost: the same workflow id is described first. Found (running or ended) →
+   *    started; the outcome reconciler owns an ended one. Confirmed missing → started again
+   *    within the window, or failed after it. No answer → the record stays pending.
+   * 3. The start uses the draft's persisted route, its own planning run id and the snapshot
+   *    taken at creation (routes, limits, creator), with duplicate workflow ids rejected, so a
+   *    finished run is never repeated: "already started" is success. Only a definitive refusal
+   *    fails the draft; an ambiguous or unreachable Temporal leaves the record pending (the
+   *    founder sees "confirming dispatch") and the reconciler retries with backoff.
    */
-  async dispatch(scope: TenantScope, draftId: string): Promise<void> {
-    const d = await withTenantTx(this.db, scope, async (trx) => {
-      const cur = await this.draft(trx, draftId, true);
-      if (cur.status !== 'draft') return null;
-      await trx
-        .updateTable('plan_drafts')
-        .set({
-          status: 'generating',
-          // After it, a draft still generating is stranded and reconciled (ADR-0062).
-          dispatch_deadline: dispatchDeadline(cur.limits.maxDurationSeconds),
-          updated_by: scope.userId,
-        })
-        .where('id', '=', draftId)
-        .execute();
-      return cur;
+  async dispatch(
+    ctx: DispatchCtx,
+    draftId: string,
+    mode: 'now' | 'recover',
+  ): Promise<PlanDispatchResult> {
+    const prep = await withTenantTx(this.db, ctx.scope, async (trx) => {
+      const rec = await trx
+        .selectFrom('plan_dispatches')
+        .select(['state', 'attempts', sql<boolean>`expires_at < now()`.as('expired')])
+        .where('draft_id', '=', draftId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (rec?.state !== 'pending') return { done: 'settled' as const };
+      const d = await this.draft(trx, draftId, true);
+      if (d.status === 'ready' || d.status === 'applied') {
+        await this.settleRow(trx, ctx, d, mode, { state: 'started' });
+        return { done: 'started' as const };
+      }
+      if (d.status === 'failed') {
+        // A result was recorded (by the worker or the outcome reconciler): the run was handed over.
+        await this.settleRow(trx, ctx, d, mode, { state: 'started' });
+        return { done: 'started' as const };
+      }
+      if (d.status === 'draft') {
+        if (rec.expired) {
+          await this.settleRow(trx, ctx, d, mode, { state: 'refused', reason: NEVER_STARTED });
+          return { done: 'refused' as const };
+        }
+        await trx
+          .updateTable('plan_drafts')
+          .set({
+            status: 'generating',
+            // After it, a draft still generating is stranded and reconciled (ADR-0062).
+            dispatch_deadline: dispatchDeadline(d.limits.maxDurationSeconds),
+            updated_by: ctx.scope.userId,
+          })
+          .where('id', '=', draftId)
+          .execute();
+        return { draft: d, attempts: rec.attempts, expired: false, fresh: true };
+      }
+      return { draft: d, attempts: rec.attempts, expired: rec.expired, fresh: false };
     });
-    if (!d) return;
+    if ('done' in prep) return { state: prep.done };
+    const d = prep.draft;
+    const handle = this.temporal.workflow.getHandle(planWorkflowId(d.planning_run_id));
+    if (!prep.fresh) {
+      try {
+        await handle.describe();
+        return this.settle(ctx, draftId, mode, { state: 'started' });
+      } catch (e) {
+        if (!(e instanceof WorkflowNotFoundError))
+          return this.defer(ctx, draftId, prep.attempts, e);
+      }
+      if (prep.expired) {
+        // Only the leased reconciler gives up; a replay past the window just looks.
+        if (mode === 'now') return { state: 'pending' };
+        return this.settle(ctx, draftId, mode, { state: 'refused', reason: NEVER_STARTED });
+      }
+    }
     const token = signEnvelope(
       {
         runId: d.planning_run_id,
-        tenantId: scope.tenantId,
+        tenantId: ctx.scope.tenantId,
         exp: Math.floor(Date.now() / 1000) + d.limits.maxDurationSeconds + 3600,
       },
       this.env.WORKER_ENVELOPE_KEY,
     );
     try {
-      // The draft's persisted route decides the queue; the planner's activities follow it.
+      // The draft's persisted route decides the queue (ADR-0081): a recovered ledger draft never
+      // reaches a worker without the spend ledger.
       await this.temporal.workflow.start('planDraft', {
         taskQueue: taskQueueFor(d.execution_route, {
           base: this.env.TEMPORAL_TASK_QUEUE,
           ledger: this.env.SPEND_LEDGER_TASK_QUEUE,
         }),
         workflowId: planWorkflowId(d.planning_run_id),
+        workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
         args: [token, d.limits.maxDurationSeconds],
         workflowExecutionTimeout: `${d.limits.maxDurationSeconds + 600} seconds`,
       });
     } catch (e) {
-      if (e instanceof WorkflowExecutionAlreadyStartedError) return;
-      this.log.error({ err: e, draftId }, 'planning workflow dispatch failed');
-      await withTenantTx(this.db, scope, (trx) =>
-        trx
-          .updateTable('plan_drafts')
-          .set({
-            status: 'failed',
-            failure_reason:
-              'The planning run could not be handed to the execution service. Nothing was generated; draft a new plan when it is available.',
-            updated_by: scope.userId,
-          })
-          .where('id', '=', draftId)
-          .where('status', '=', 'generating')
-          .execute(),
-      );
+      if (!(e instanceof WorkflowExecutionAlreadyStartedError)) {
+        if (startFailure(e) !== 'refused') return this.defer(ctx, draftId, prep.attempts, e);
+        this.log.error({ err: e, draftId }, 'planning workflow dispatch refused');
+        return this.settle(ctx, draftId, mode, { state: 'refused', reason: REFUSED });
+      }
     }
+    return this.settle(ctx, draftId, mode, { state: 'started' });
+  }
+
+  /** Settles a still-pending record once (re-locked), failing the draft on a refusal. */
+  private async settle(
+    ctx: DispatchCtx,
+    draftId: string,
+    mode: 'now' | 'recover',
+    v: { state: 'started' } | { state: 'refused'; reason: string },
+  ): Promise<PlanDispatchResult> {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const rec = await trx
+        .selectFrom('plan_dispatches')
+        .select('state')
+        .where('draft_id', '=', draftId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (rec?.state !== 'pending') return { state: 'settled' as const };
+      const d = await this.draft(trx, draftId, true);
+      await this.settleRow(trx, ctx, d, mode, v);
+      return { state: v.state };
+    });
+  }
+
+  private async settleRow(
+    trx: Trx,
+    ctx: DispatchCtx,
+    d: DraftRow,
+    mode: 'now' | 'recover',
+    v: { state: 'started' } | { state: 'refused'; reason: string },
+  ) {
+    await trx
+      .updateTable('plan_dispatches')
+      .set({
+        state: v.state,
+        settled_at: new Date(),
+        ...(v.state === 'refused' ? { last_error: v.reason } : {}),
+      })
+      .where('draft_id', '=', d.id)
+      .where('state', '=', 'pending')
+      .execute();
+    const actor = {
+      tenantId: ctx.scope.tenantId,
+      actorId: ctx.scope.userId,
+      actorType: ctx.actorType,
+      correlationId: ctx.correlationId,
+      resourceType: 'plan_draft',
+      resourceId: d.id,
+    };
+    if (v.state === 'started') {
+      if (mode === 'recover')
+        await recordChange(trx, {
+          ...actor,
+          action: 'plan_draft.dispatch_recovered',
+          metadata: { planningRunId: d.planning_run_id, executionRoute: d.execution_route },
+          event: {
+            type: 'PlanDraftDispatchRecovered',
+            version: 1,
+            payload: { draftId: d.id, objectiveId: d.objective_id },
+          },
+        });
+      return;
+    }
+    // Nothing was started, so nothing was generated or billed: usage is a measured zero.
+    const failed = await trx
+      .updateTable('plan_drafts')
+      .set({
+        status: 'failed',
+        failure_reason: v.reason,
+        usage_measured: true,
+        updated_by: ctx.scope.userId,
+      })
+      .where('id', '=', d.id)
+      .where('status', 'in', ['draft', 'generating'])
+      .executeTakeFirst();
+    if (Number(failed.numUpdatedRows) === 0) return;
+    await recordChange(trx, {
+      ...actor,
+      action: 'plan_draft.failed',
+      metadata: { dispatch: 'refused', usageMeasured: true },
+      event: {
+        type: 'PlanDraftFailed',
+        version: 1,
+        payload: { draftId: d.id, objectiveId: d.objective_id },
+      },
+    });
+  }
+
+  /** Inconclusive: the record stays pending and is looked at again after a backoff. */
+  private async defer(
+    ctx: DispatchCtx,
+    draftId: string,
+    attempts: number,
+    e: unknown,
+  ): Promise<PlanDispatchResult> {
+    this.log.warn({ err: e, draftId }, 'planning dispatch inconclusive; retried later');
+    const backoff = Math.min(30 * 2 ** attempts, 600);
+    const message = (e instanceof Error ? e.message : String(e)).slice(0, 2000) || 'unknown error';
+    await withTenantTx(this.db, ctx.scope, (trx) =>
+      trx
+        .updateTable('plan_dispatches')
+        .set({
+          attempts: sql<number>`attempts + 1`,
+          last_error: message,
+          due_at: sql<Date>`now() + make_interval(secs => ${backoff})`,
+        })
+        .where('draft_id', '=', draftId)
+        .where('state', '=', 'pending')
+        .execute(),
+    );
+    return { state: 'pending' };
   }
 
   // ------------------------------------------------------------------ read
@@ -350,6 +554,8 @@ export class PlanningService {
       const rows = await trx
         .selectFrom('plan_drafts as d')
         .selectAll('d')
+        .leftJoin('plan_dispatches as p', 'p.draft_id', 'd.id')
+        .select(['p.state as dispatch_state', 'p.attempts as dispatch_attempts'])
         .select((eb) =>
           eb
             .selectFrom('plan_draft_tasks as t')
@@ -363,7 +569,12 @@ export class PlanningService {
         .limit(50)
         .execute();
       const items: In<typeof PlanDraftSummary>[] = rows.map((r) => ({
-        ...base(r),
+        ...base(
+          r,
+          r.dispatch_state
+            ? { state: r.dispatch_state, attempts: Number(r.dispatch_attempts ?? 0) }
+            : null,
+        ),
         taskCount: Number(r.task_count ?? 0),
       }));
       return { items };

@@ -2,7 +2,13 @@
 
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
-import { ApprovalRequest, Deployment, DeploymentVerification } from '@aicos/contracts';
+import {
+  ApplicationReleasePolicy,
+  ApprovalRequest,
+  BuildSyncResult,
+  Deployment,
+  DeploymentVerification,
+} from '@aicos/contracts';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
 
@@ -304,4 +310,83 @@ export async function restoreDeploymentAction(
   revalidatePath(`/t/${tenantId}/d/${deploymentId}`);
   if (!r.ok) return fromProblem(r.problem, { restoresDeploymentId });
   return { done: `This rollback now restores ${r.data.revision.slice(0, 12)}.` };
+}
+
+/**
+ * "Promote this verified staging deployment" (ADR-0085): requests the production deployment of
+ * exactly its artifact, bound to its deciding check, and opens it.
+ */
+export async function promoteVerifiedStagingAction(
+  tenantId: string,
+  stagingDeploymentId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const r = await api(
+    Deployment,
+    `/v1/deployments/${encodeURIComponent(stagingDeploymentId)}/promote-verified-staging`,
+    {
+      method: 'POST',
+      body: {},
+      tenantId,
+      idempotencyKey: text(fd, 'idempotencyKey'),
+      canWriteCookies: true,
+    },
+  );
+  revalidatePath(`/t/${tenantId}/d/${stagingDeploymentId}`);
+  if (!r.ok) return fromProblem(r.problem, {});
+  redirect(`/t/${tenantId}/d/${r.data.id}`);
+}
+
+/** Reads GitHub Actions runs for the recent pull request heads of one repository (ADR-0085). */
+export async function syncBuildsAction(
+  tenantId: string,
+  applicationId: string,
+  repositoryId: string,
+  _p: FormState,
+): Promise<FormState> {
+  const r = await api(
+    BuildSyncResult,
+    `/v1/repositories/${encodeURIComponent(repositoryId)}/sync-builds`,
+    { method: 'POST', body: {}, tenantId, canWriteCookies: true },
+  );
+  revalidatePath(`/t/${tenantId}/a/${applicationId}`);
+  if (!r.ok) return fromProblem(r.problem, {});
+  const partial = r.data.revisions.filter((x) => x.coverage !== 'complete').length;
+  const n = r.data.revisions.length;
+  return {
+    done:
+      `Read ${n} revision${n === 1 ? '' : 's'}: ${r.data.recorded} new, ${r.data.updated} updated.` +
+      (partial ? ` ${partial} not read completely.` : ''),
+  };
+}
+
+/** Sets whether forward production releases need a verified staging deployment (ADR-0085). */
+export async function setReleasePolicyAction(
+  tenantId: string,
+  applicationId: string,
+  version: number,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const requireVerifiedStaging = text(fd, 'requireVerifiedStaging') === 'required';
+  const r = await api(
+    ApplicationReleasePolicy,
+    `/v1/applications/${encodeURIComponent(applicationId)}/release-policy`,
+    {
+      method: 'PUT',
+      body: { requireVerifiedStaging },
+      tenantId,
+      ifMatch: version,
+      canWriteCookies: true,
+    },
+  );
+  revalidatePath(`/t/${tenantId}/a/${applicationId}`);
+  if (!r.ok)
+    return fromProblem(r.problem, { requireVerifiedStaging: text(fd, 'requireVerifiedStaging') });
+  return {
+    done: r.data.requireVerifiedStaging
+      ? 'Production now takes only artifacts verified in staging.'
+      : 'Production no longer requires staging verification.',
+  };
 }

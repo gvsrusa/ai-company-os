@@ -1534,15 +1534,18 @@ export interface DB {
   project_spend_limits: ProjectSpendLimitsTable;
   project_spend_months: ProjectSpendMonthsTable;
   model_spend_reservations: ModelSpendReservationsTable;
+  model_spend_reconciliations: ModelSpendReconciliationsTable;
   task_transition_evidence: TaskTransitionEvidenceTable;
   task_run_intents: TaskRunIntentsTable;
   plan_drafts: PlanDraftsTable;
   plan_draft_tasks: PlanDraftTasksTable;
   plan_draft_launches: PlanDraftLaunchesTable;
   run_dispatches: RunDispatchesTable;
+  plan_dispatches: PlanDispatchesTable;
   pull_request_impact_checks: PullRequestImpactChecksTable;
   repository_merge_policies: RepositoryMergePoliciesTable;
   repository_check_policies: RepositoryCheckPoliciesTable;
+  repository_merge_modes: RepositoryMergeModesTable;
   repository_test_profiles: RepositoryTestProfilesTable;
   rework_continuations: ReworkContinuationsTable;
   contract_evidence_exceptions: ContractEvidenceExceptionsTable;
@@ -1554,6 +1557,8 @@ export interface DB {
   reconciliation_runs: ReconciliationRunsTable;
   drift_findings: DriftFindingsTable;
   builds: BuildsTable;
+  build_syncs: BuildSyncsTable;
+  application_release_policies: ApplicationReleasePoliciesTable;
   artifacts_built: ArtifactsBuiltTable;
   deployments: DeploymentsTable;
   operations_settings: OperationsSettingsTable;
@@ -1586,6 +1591,8 @@ export interface BuildsTable {
   started_at: Date | null;
   finished_at: Date | null;
   recorded_by: string;
+  /** GitHub Actions run attempt (migration 0072); null: unknown (recorded before attempts). */
+  run_attempt: ColumnType<number | null, number | null | undefined, number | null>;
   version: ColumnType<number, never, never>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
@@ -1631,6 +1638,10 @@ export interface DeploymentsTable {
   rolls_back_deployment_id: ColumnType<string | null, string | null | undefined, never>;
   /** The earlier deployment a rollback restores (migration 0065); fixed once promoted. */
   restores_deployment_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /** The verified staging deployment a production deployment promotes (migration 0072). */
+  staging_deployment_id: ColumnType<string | null, string | null | undefined, string | null>;
+  /** That staging deployment's deciding post-release check when it was bound. */
+  staging_check_id: ColumnType<string | null, string | null | undefined, string | null>;
   requested_by: string;
   promoted_by: string | null;
   started_at: Date | null;
@@ -2216,6 +2227,27 @@ export interface RunDispatchesTable {
   settled_at: Date | null;
 }
 
+/** Durable hand-off of one plan draft to its planning workflow (0073, ADR-0086). */
+export interface PlanDispatchesTable {
+  tenant_id: string;
+  company_id: string;
+  draft_id: string;
+  planning_run_id: string;
+  workflow_id: string;
+  execution_route: ColumnType<ExecutionRoute, ExecutionRoute, never>;
+  state: Generated<'pending' | 'started' | 'refused'>;
+  attempts: Generated<number>;
+  last_error: string | null;
+  due_at: Generated<Date>;
+  /** No workflow is started after it (the bounded retry window). */
+  expires_at: ColumnType<Date, Date | undefined, never>;
+  claim_token: ColumnType<string | null, never, never>;
+  claimed_until: ColumnType<Date | null, never, never>;
+  created_by: string;
+  created_at: CreatedAt;
+  settled_at: Date | null;
+}
+
 /** Opt-in hard monthly model-spend limit of one project (ADR-0069); NULL = no limit. */
 export interface ProjectSpendLimitsTable {
   id: Generated<string>;
@@ -2276,6 +2308,29 @@ export interface ModelSpendReservationsTable {
   note: string | null;
   created_at: ColumnType<Date, never, never>;
   resolved_at: ColumnType<Date | null, never, never>;
+  /** The provider's id of the answer to this attempt, when one arrived (ADR-0083). */
+  provider_response_id: ColumnType<string | null, never, never>;
+}
+
+/** Evidence of one operator settlement of an ambiguous hold (ADR-0083); definer-written. */
+export interface ModelSpendReconciliationsTable {
+  id: ColumnType<string, never, never>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  reservation_id: string;
+  month: ColumnType<string, never, never>;
+  provider_response_id: string;
+  route: string;
+  endpoint_version: number | null;
+  provider_model: string;
+  prompt_tokens: ColumnType<string, never, never>;
+  completion_tokens: ColumnType<string, never, never>;
+  reserved_micros: ColumnType<string, never, never>;
+  settled_micros: ColumnType<string, never, never>;
+  exceeded_bound: boolean;
+  reconciled_by: string;
+  created_at: ColumnType<Date, never, never>;
 }
 
 /** One required CI check of a repository's merge policy (ADR-0079). */
@@ -2292,6 +2347,54 @@ export interface RepositoryCheckPoliciesTable {
   company_id: string;
   repository_id: string;
   required_checks: ColumnType<RequiredCheckRow[], string, string>;
+  version: Generated<number>;
+  updated_by: string;
+  updated_at: ColumnType<Date, Date | undefined, Date>;
+}
+
+/** Who completes an approved merge of a repository (ADR-0082); no row: `direct`, version 0. */
+export interface RepositoryMergeModesTable {
+  tenant_id: string;
+  company_id: string;
+  repository_id: string;
+  mode: 'direct' | 'external';
+  version: Generated<number>;
+  updated_by: string;
+  updated_at: ColumnType<Date, Date | undefined, Date>;
+}
+
+/** One inspected revision of a build sync (migration 0072). */
+export interface BuildSyncRevisionRow {
+  revision: string;
+  pullRequestIds: string[];
+  runs: number;
+  coverage: 'complete' | 'partial' | 'unavailable';
+  pages: number;
+  reason: string | null;
+}
+
+/** One GitHub Actions build sync and what it inspected (migration 0072); immutable. */
+export interface BuildSyncsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  application_id: string;
+  repository_id: string;
+  result: 'runs_found' | 'none' | 'incomplete';
+  revisions: ColumnType<BuildSyncRevisionRow[], string, never>;
+  recorded: number;
+  updated: number;
+  synced_by: string;
+  observed_at: Date;
+  created_at: CreatedAt;
+}
+
+/** Opt-in release policy of an application (ADR-0085); no row: off, version 0. */
+export interface ApplicationReleasePoliciesTable {
+  tenant_id: string;
+  company_id: string;
+  application_id: string;
+  require_verified_staging: boolean;
   version: Generated<number>;
   updated_by: string;
   updated_at: ColumnType<Date, Date | undefined, Date>;

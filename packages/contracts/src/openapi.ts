@@ -144,6 +144,7 @@ import {
   ApprovalRequestCreate,
   ApprovalRequestList,
   ApprovalRequestQuery,
+  DeploymentLiveRelease,
 } from './approvals.js';
 import {
   ApprovalList,
@@ -164,6 +165,10 @@ import {
   SpendTargetUpdate,
   ProjectSpendLimit,
   SpendLimitUpdate,
+  SpendReconciliation,
+  SpendReconciliationPreview,
+  SpendReconciliationRequest,
+  LedgerWorkerAvailability,
   UsageQuery,
   WorkQueuePage,
   WorkQueueQuery,
@@ -242,6 +247,7 @@ import {
   RepositoryCheckPolicyUpdate,
   RequiredChecksState,
 } from './required-checks.js';
+import { MergeCompletion, RepositoryMergeMode, RepositoryMergeModeUpdate } from './merge-mode.js';
 import {
   RepositoryTestProfile,
   RepositoryTestProfileUpdate,
@@ -323,6 +329,9 @@ import {
   BuildCreate,
   BuildList,
   BuildSyncResult,
+  StagingPromotionCreate,
+  ApplicationReleasePolicy,
+  ApplicationReleasePolicyUpdate,
   Deployment,
   DeploymentAbandon,
   DeploymentCreate,
@@ -458,6 +467,10 @@ export const API_ROUTES = [
   ['get', '/v1/repositories/:repositoryId/required-checks'],
   ['put', '/v1/repositories/:repositoryId/required-checks'],
   ['get', '/v1/approval-requests/:requestId/required-checks'],
+  // ADR-0082: destination-safe merge mode.
+  ['get', '/v1/repositories/:repositoryId/merge-mode'],
+  ['put', '/v1/repositories/:repositoryId/merge-mode'],
+  ['get', '/v1/approval-requests/:requestId/merge-completion'],
   ['get', '/v1/tasks/:taskId/evidence'],
   ['get', '/v1/artifacts/:artifactId'],
   ['post', '/v1/projects/:projectId/design-briefs'],
@@ -525,6 +538,9 @@ export const API_ROUTES = [
   ['put', '/v1/projects/:projectId/spend-target'],
   ['get', '/v1/projects/:projectId/spend-limit'],
   ['put', '/v1/projects/:projectId/spend-limit'],
+  ['get', '/v1/projects/:projectId/spend-limit/holds/:reservationId/reconciliation'],
+  ['post', '/v1/projects/:projectId/spend-limit/holds/:reservationId/reconciliation'],
+  ['get', '/v1/tenants/:tenantId/ledger-workers'],
   ['post', '/v1/companies/:companyId/reconciliation'],
   ['patch', '/v1/departments/:departmentId'],
   ['patch', '/v1/agents/:agentId'],
@@ -579,11 +595,15 @@ export const API_ROUTES = [
   ['get', '/v1/deployments/:deploymentId'],
   ['patch', '/v1/deployments/:deploymentId'],
   ['get', '/v1/deployments/:deploymentId/restore-candidates'],
+  ['get', '/v1/deployments/:deploymentId/live-release'],
   ['post', '/v1/deployments/:deploymentId/promote'],
   ['post', '/v1/deployments/:deploymentId/report'],
   ['post', '/v1/deployments/:deploymentId/refresh'],
   ['post', '/v1/deployments/:deploymentId/abandon'],
   ['get', '/v1/deployments/:deploymentId/trace'],
+  ['post', '/v1/deployments/:deploymentId/promote-verified-staging'],
+  ['get', '/v1/applications/:applicationId/release-policy'],
+  ['put', '/v1/applications/:applicationId/release-policy'],
   ['get', '/v1/deployments/:deploymentId/compare'],
   ['get', '/v1/deployments/:deploymentId/verification'],
   ['post', '/v1/deployments/:deploymentId/verification-links'],
@@ -1405,6 +1425,27 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/approval-requests/{requestId}/required-checks': {
         get: tenantGet({ requestId: Uuid }, RequiredChecksState),
       },
+      // ADR-0082: destination-safe merge mode.
+      '/v1/repositories/{repositoryId}/merge-mode': {
+        get: tenantGet({ repositoryId: Uuid }, RepositoryMergeMode),
+        // policy.manage. If-Match "0" while none is stored; revokes open merge requests.
+        put: op({
+          requestParams: {
+            path: z.object({ repositoryId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(RepositoryMergeModeUpdate),
+          responses: {
+            '200': { description: 'Stored mode', headers: etag, ...json(RepositoryMergeMode) },
+            ...errors,
+            '412': problem('Stale version ("0" while none is stored)'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/approval-requests/{requestId}/merge-completion': {
+        get: tenantGet({ requestId: Uuid }, MergeCompletion),
+      },
       '/v1/tasks/{taskId}/evidence': { get: tenantGet({ taskId: Uuid }, TaskEvidence) },
       '/v1/artifacts/{artifactId}': {
         get: op({
@@ -1775,6 +1816,43 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
       },
+      // ADR-0083: settle an ambiguous hold from the provider's usage record of its answer.
+      '/v1/projects/{projectId}/spend-limit/holds/{reservationId}/reconciliation': {
+        get: op({
+          requestParams: {
+            path: z.object({ projectId: Uuid, reservationId: Uuid }),
+            header: tenantHeader,
+          },
+          responses: {
+            '200': {
+              description:
+                'The provider record matched to the attempt, the frozen tariff and the change in available spend; or why it cannot be matched',
+              ...json(SpendReconciliationPreview),
+            },
+            ...errors,
+          },
+        }),
+        post: op({
+          requestParams: {
+            path: z.object({ projectId: Uuid, reservationId: Uuid }),
+            header: tenantHeader,
+          },
+          requestBody: json(SpendReconciliationRequest),
+          responses: {
+            '200': {
+              description: 'Settled from the provider record (or the earlier reconciliation)',
+              ...json(SpendReconciliation),
+            },
+            ...errors,
+            '409': problem(
+              'spend_reconciliation_unmatched: no matching provider record, the hold stays; spend_reconciliation_conflict: reused receipt, conflicting usage or another endpoint; conflict: not ambiguous',
+            ),
+          },
+        }),
+      },
+      '/v1/tenants/{tenantId}/ledger-workers': {
+        get: tenantGet({ tenantId: Uuid }, LedgerWorkerAvailability),
+      },
       '/v1/tenants/{tenantId}/operations': {
         get: op({
           requestParams: { path: z.object({ tenantId: Uuid }) },
@@ -1936,6 +2014,9 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/deployments/{deploymentId}/restore-candidates': {
         get: tenantGet({ deploymentId: Uuid }, DeploymentRestoreCandidates),
       },
+      '/v1/deployments/{deploymentId}/live-release': {
+        get: tenantGet({ deploymentId: Uuid }, DeploymentLiveRelease),
+      },
       '/v1/deployments/{deploymentId}/promote': {
         post: op({
           requestParams: {
@@ -1974,6 +2055,54 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/deployments/{deploymentId}/trace': {
         get: tenantGet({ deploymentId: Uuid }, DeploymentTrace),
+      },
+      // ADR-0085: promote the exact artifact verified in staging; the opt-in policy requiring it.
+      '/v1/deployments/{deploymentId}/promote-verified-staging': {
+        post: op({
+          requestParams: {
+            path: z.object({ deploymentId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape),
+          },
+          requestBody: json(StagingPromotionCreate),
+          responses: {
+            '201': { description: 'Production deployment requested', ...json(Deployment) },
+            '200': {
+              description:
+                'The production deployment already requested from it (re-bound if its deciding check changed)',
+              ...json(Deployment),
+            },
+            ...errors,
+            '409': problem(
+              'staging_evidence_stale: not a staging deployment, or not verified evidence now',
+            ),
+          },
+        }),
+      },
+      '/v1/applications/{applicationId}/release-policy': {
+        get: op({
+          requestParams: { path: z.object({ applicationId: Uuid }), header: tenantHeader },
+          responses: {
+            '200': { description: 'OK', headers: etag, ...json(ApplicationReleasePolicy) },
+            ...errors,
+          },
+        }),
+        put: op({
+          requestParams: {
+            path: z.object({ applicationId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(ApplicationReleasePolicyUpdate),
+          responses: {
+            '200': {
+              description: 'Stored policy',
+              headers: etag,
+              ...json(ApplicationReleasePolicy),
+            },
+            ...errors,
+            '412': problem('Stale version ("0" while no policy is stored)'),
+            '428': problem('If-Match required'),
+          },
+        }),
       },
       '/v1/deployments/{deploymentId}/compare': {
         // 422 not_comparable when the base belongs to another application.

@@ -22,6 +22,7 @@ import {
   type RepositoryInfo,
   type RepositoryService,
   type WorkflowRunInfo,
+  type WorkflowRunRead,
 } from './repository-service.js';
 import type {
   TrackerContainer,
@@ -88,11 +89,20 @@ export const DEFAULT_DEPLOYMENT_LOOKUP_BUDGET: DeploymentLookupBudget = {
   maxPages: 10,
   maxMillis: 20_000,
 };
+/** Bounds of a workflow-run read of one commit (ADR-0085). */
+export interface WorkflowRunBudget {
+  maxPages: number;
+  maxMillis: number;
+}
+export const DEFAULT_WORKFLOW_RUN_BUDGET: WorkflowRunBudget = { maxPages: 5, maxMillis: 15_000 };
 /** The result of `findPlatformDeployment`: only `absent` permits creating a deployment. */
 export type DeploymentLookup =
   | { outcome: 'found'; pages: number; deployment: ProviderDeployment }
   | { outcome: 'absent'; pages: number }
   | { outcome: 'inconclusive'; pages: number; reason: string }
+  /** One exact match was read, but the listing is incomplete: an unread page may hold another
+   * (ADR-0084). Nothing is attached or created. */
+  | { outcome: 'candidate'; pages: number; reason: string; candidateId: string }
   | { outcome: 'conflict'; pages: number; ids: string[]; reason: string };
 
 function check(kind: string, value: string, re: RegExp) {
@@ -346,6 +356,7 @@ export class GitHubRepositoryService implements RepositoryService {
     state: string;
     merged_at: string | null;
     merge_commit_sha?: string | null;
+    merged_by?: { login?: unknown } | null;
     head: { ref: string; sha: string };
     base: { ref: string };
   }): PullRequestInfo {
@@ -363,6 +374,12 @@ export class GitHubRepositoryService implements RepositoryService {
       baseBranch: p.base.ref,
       mergedAt: p.merged_at,
       mergeCommitSha: mergeCommit,
+      // ADR-0082: who GitHub says merged it, as reported (a login, never interpreted).
+      ...(p.merged_at &&
+      typeof p.merged_by?.login === 'string' &&
+      /^[A-Za-z0-9-]{1,39}(\[bot\])?$/.test(p.merged_by.login)
+        ? { mergedBy: p.merged_by.login }
+        : {}),
     };
   }
 
@@ -625,37 +642,93 @@ export class GitHubRepositoryService implements RepositoryService {
 
   /**
    * GitHub Actions workflow runs for one commit (`GET /repos/{o}/{r}/actions/runs?head_sha=`),
-   * newest first, at most 50. An empty list is GitHub's real answer (for example, Actions
-   * disabled or blocked by billing), never an assumption.
+   * newest first, paged (100 per page) within `budget` (ADR-0085). Each entry is the run's
+   * latest attempt (`run_attempt`). The first page failing throws (the caller decides between
+   * unavailable and an error); a later page failing, a repeated entry (the listing shifted), a
+   * malformed page or entry, or the budget make the read partial with the reason. Only a complete
+   * read says what the commit's runs are; an empty complete read is GitHub's real answer (for
+   * example, Actions disabled or blocked by billing), never an assumption.
    */
-  async listWorkflowRuns(owner: string, name: string, headSha: string): Promise<WorkflowRunInfo[]> {
+  async listWorkflowRuns(
+    owner: string,
+    name: string,
+    headSha: string,
+    budget: WorkflowRunBudget = DEFAULT_WORKFLOW_RUN_BUDGET,
+  ): Promise<WorkflowRunRead> {
     check('owner', owner, NAME);
     check('repository', name, NAME);
     check('sha', headSha, SHA);
-    const r = await this.call<{
-      workflow_runs?: {
-        id: number;
-        name?: string | null;
-        head_sha: string;
-        status: string | null;
-        conclusion: string | null;
-        html_url?: string | null;
-        run_started_at?: string | null;
-        updated_at?: string | null;
-      }[];
-    }>('GET', `/repos/${enc(owner)}/${enc(name)}/actions/runs?head_sha=${headSha}&per_page=50`);
-    return (r.workflow_runs ?? [])
-      .filter((w) => w.head_sha === headSha)
-      .map((w) => ({
-        id: String(w.id),
-        name: w.name ?? null,
-        headSha: w.head_sha,
-        status: w.status ?? 'queued',
-        conclusion: w.conclusion ?? null,
-        url: w.html_url ?? null,
-        startedAt: w.run_started_at ?? null,
-        updatedAt: w.updated_at ?? null,
-      }));
+    const PER_PAGE = 100;
+    const path = `/repos/${enc(owner)}/${enc(name)}/actions/runs?head_sha=${headSha}&per_page=${PER_PAGE}`;
+    const text = (v: unknown) => (typeof v === 'string' ? v : null);
+    const started = Date.now();
+    const seen = new Set<string>();
+    const runs: WorkflowRunInfo[] = [];
+    let pages = 0;
+    let total: number | null = null;
+    let incomplete: string | null = null;
+    read: for (let page = 1; ; page += 1) {
+      if (page > budget.maxPages || (page > 1 && Date.now() - started >= budget.maxMillis)) {
+        incomplete = `stopped after ${pages} page${pages === 1 ? '' : 's'} without reaching the end of the listing`;
+        break;
+      }
+      let body: unknown;
+      try {
+        body = await this.call<unknown>('GET', `${path}&page=${page}`);
+      } catch (e) {
+        if (page === 1 || !(e instanceof ProviderError) || e.status === 401) throw e;
+        incomplete = `page ${page} could not be read: ${e.message}`;
+        break;
+      }
+      const list =
+        body && typeof body === 'object'
+          ? (body as { workflow_runs?: unknown }).workflow_runs
+          : null;
+      if (!Array.isArray(list)) {
+        incomplete = `page ${page} had no workflow_runs list`;
+        break;
+      }
+      const count = (body as { total_count?: unknown }).total_count;
+      if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) total = count;
+      pages = page;
+      for (const raw of list as unknown[]) {
+        const w = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+        const attempt = w.run_attempt;
+        if (
+          typeof w.id !== 'number' ||
+          !Number.isSafeInteger(w.id) ||
+          w.id <= 0 ||
+          typeof w.head_sha !== 'string' ||
+          typeof attempt !== 'number' ||
+          !Number.isSafeInteger(attempt) ||
+          attempt < 1 ||
+          attempt > 1_000_000
+        ) {
+          incomplete = `page ${page} held a malformed run`;
+          break read;
+        }
+        const key = `${w.id}:${attempt}`;
+        if (seen.has(key)) {
+          incomplete = `run ${w.id} appeared on two pages (the listing shifted while it was read)`;
+          break read;
+        }
+        seen.add(key);
+        if (w.head_sha !== headSha) continue;
+        runs.push({
+          id: String(w.id),
+          attempt,
+          name: text(w.name),
+          headSha: w.head_sha,
+          status: text(w.status) ?? 'queued',
+          conclusion: text(w.conclusion),
+          url: text(w.html_url),
+          startedAt: isoOrNull(w.run_started_at),
+          updatedAt: isoOrNull(w.updated_at),
+        });
+      }
+      if (list.length < PER_PAGE || (total !== null && seen.size >= total)) break;
+    }
+    return { runs, pages, complete: incomplete === null, incomplete };
   }
 
   /**
@@ -788,16 +861,17 @@ export class GitHubRepositoryService implements RepositoryService {
    * deployment (for example when its create response was lost), so a retry never creates a
    * second one (ADR-0078). Reads `GET /repos/{o}/{r}/deployments?sha=&environment=` page by page
    * (100 each, newest first) within `budget`, as ADR-0071 reads check runs:
-   * - `found`: exactly one deployment read carries the platform id, at this repository,
-   *   environment, revision and artifact digest (also when a later page could not be read: the
-   *   record exists, so nothing is created either way);
+   * - `found`: every page was read and exactly one deployment carries the platform id, at this
+   *   repository, environment, revision and artifact digest; only this may be adopted;
+   * - `candidate`: one such deployment was read but a later page was not (ADR-0084): another
+   *   may carry the id, so it is neither adopted nor is anything created;
    * - `absent`: every page was read (the last one was short) and none carries the id; only this
    *   permits a create;
    * - `inconclusive`: a page failed or was malformed, the budget ran out, or a deployment
    *   appeared on two pages (the list shifted, so another may have been skipped);
    * - `conflict`: a deployment read carries the id but does not match exactly (another
-   *   repository, environment, revision or digest), or more than one does; someone has to
-   *   reconcile them.
+   *   repository, environment, revision or digest), or more than one does (decided by the pages
+   *   read, complete or not: those records exist); someone has to reconcile them.
    * Bad credentials (401) still throw.
    */
   async findPlatformDeployment(
@@ -897,8 +971,8 @@ export class GitHubRepositoryService implements RepositoryService {
       }
       if (list.length < PER_PAGE) break;
     }
-    // A record already seen decides even when the rest could not be read; only absence needs
-    // the complete listing.
+    // A conflict already seen decides even when the rest could not be read; absence and a
+    // unique match both need the complete listing (ADR-0084).
     if (matches.length === 0)
       return incomplete
         ? { outcome: 'inconclusive', pages, reason: incomplete }
@@ -919,6 +993,7 @@ export class GitHubRepositoryService implements RepositoryService {
         reason: `GitHub holds ${matches.length} deployments for this platform deployment (${matches.map((m) => m.id).join(', ')})`,
       };
     const m = matches[0] as ProviderDeployment;
+    if (incomplete) return { outcome: 'candidate', pages, reason: incomplete, candidateId: m.id };
     const deployment = {
       id: m.id,
       sha: m.sha,

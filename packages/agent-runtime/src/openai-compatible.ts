@@ -10,6 +10,7 @@ import {
 import { stripReasoning } from './ollama.js';
 
 interface ChatCompletionResponse {
+  id?: unknown;
   choices?: {
     message?: {
       content?: string | null;
@@ -79,6 +80,11 @@ function notSent(e: unknown): boolean {
 }
 
 const isCount = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
+
+/** A provider response id the ledger can record (ADR-0083); anything else is not captured. */
+export const PROVIDER_RESPONSE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
+export const providerResponseId = (v: unknown): string | undefined =>
+  typeof v === 'string' && PROVIDER_RESPONSE_ID.test(v) ? v : undefined;
 
 /**
  * Chat completions against any OpenAI-compatible endpoint (RUN-007): open-weight servers (Ollama,
@@ -165,8 +171,10 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
     } catch {
       throw new ModelError('model endpoint returned a malformed response', false);
     }
-    const message = body.choices?.[0]?.message;
-    if (!message) throw new ModelError('model endpoint returned no choice', false);
+    const responseId = providerResponseId(body?.id);
+    const message = body?.choices?.[0]?.message;
+    if (!message)
+      throw new ModelError('model endpoint returned no choice', false, 'unknown', responseId);
     const calls: ToolCall[] = (message.tool_calls ?? []).map((c, i) => {
       const parsed = parseArguments(c.function?.arguments);
       return {
@@ -185,6 +193,8 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
       throw new ModelError(
         'model endpoint reported no token usage, so a priced route cannot be metered',
         false,
+        'unknown',
+        responseId,
       );
     return {
       content: stripReasoning(message.content ?? ''),
@@ -193,6 +203,7 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
       completionTokens: reported ? completion : 0,
       durationMs: Date.now() - started,
       usageReported: reported,
+      ...(responseId ? { providerResponseId: responseId } : {}),
     };
   }
 }

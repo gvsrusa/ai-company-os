@@ -27,3 +27,4 @@ export * from './notifications.js';
 export * from './contract-evidence.js';
 export * from './test-profiles.js';
 export * from './required-checks.js';
+export * from './merge-mode.js';

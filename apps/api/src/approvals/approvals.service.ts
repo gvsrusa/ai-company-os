@@ -786,7 +786,8 @@ export class ApprovalsService {
           ),
         );
       }
-      if ((await this.approvals(trx, r)) < r.required_approvals)
+      const counted = await this.approvers(trx, r);
+      if (counted.length < r.required_approvals)
         throw new DomainError(
           'conflict',
           'This request does not have the approvals its policy requires.',
@@ -806,6 +807,7 @@ export class ApprovalsService {
                   ctx,
                   companyId: r.company_id,
                   requestId: r.id,
+                  approvers: counted,
                   github: this.githubClient,
                   secrets: this.secrets,
                   loopbackIntegrations: this.env.LOOPBACK_INTEGRATIONS,

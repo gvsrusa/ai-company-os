@@ -58,7 +58,6 @@ import {
   effectiveTools,
   IMPLEMENTED_TOOLS,
   orderRoutes,
-  parseOpenAICompatibleRoute,
   PULL_REQUEST_TOOLS,
   STATS_WINDOW,
   signEnvelope,
@@ -80,6 +79,8 @@ import {
 } from '@aicos/database';
 import { DB, ENV, LOGGER, SECRET_STORE, TEMPORAL } from '../tokens.js';
 import type { SecretStore } from '../secrets/secret-store.js';
+import { SpendLedgerWorkers, type LedgerWorkerState } from './ledger-workers.js';
+import { ledgerWorkerMessage, paidRoutes, spendLimitNow } from './spend-assessment.js';
 import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
 import type { CursorCodec } from '../common/cursor.js';
@@ -384,6 +385,22 @@ async function assertUsablePool(
     );
 }
 
+/**
+ * Not blocking (ADR-0083): a run is queued on the spend-ledger queue whatever the workers do;
+ * without a polling capable worker it waits there.
+ */
+function ledgerWorkerReasons(state: LedgerWorkerState): In<typeof RunReadinessReason>[] {
+  const message = ledgerWorkerMessage(state);
+  if (!message) return [];
+  return [
+    {
+      code: state === 'offline' ? 'ledger_worker_offline' : 'ledger_worker_unknown',
+      blocking: false,
+      message,
+    },
+  ];
+}
+
 @Injectable()
 export class RuntimeService {
   constructor(
@@ -393,6 +410,7 @@ export class RuntimeService {
     @Inject(LOGGER) private readonly log: Logger,
     @Inject(KnowledgeIngestService) private readonly ingest: KnowledgeIngestService,
     @Inject(SECRET_STORE) private readonly secrets: SecretStore,
+    @Inject(SpendLedgerWorkers) private readonly ledgerWorkers: SpendLedgerWorkers,
   ) {}
 
   private poolsEnabled(): boolean {
@@ -1883,55 +1901,19 @@ export class RuntimeService {
   }
 
   /** The hard limit binding the project this UTC month, with the ledger (ADR-0069). */
-  private async spendLimitNow(trx: Trx, projectId: string) {
-    const r = await sql<{ month: string; limit: string; settled: string; held: string }>`
-      SELECT to_char(date_trunc('month', now() AT TIME ZONE 'UTC'), 'YYYY-MM') AS month,
-             l.limit_micros::text AS limit,
-             coalesce(m.settled_micros, 0)::text AS settled,
-             coalesce(m.held_micros, 0)::text AS held
-        FROM project_spend_limits l
-        LEFT JOIN project_spend_months m
-          ON m.project_id = l.project_id
-         AND m.month = date_trunc('month', now() AT TIME ZONE 'UTC')::date
-       WHERE l.project_id = ${projectId}
-         AND l.effective_month <= date_trunc('month', now() AT TIME ZONE 'UTC')::date`.execute(trx);
-    const row = r.rows[0];
-    if (!row) return null;
-    const limit = Number(row.limit);
-    const settled = Number(row.settled);
-    const held = Number(row.held);
-    return { month: row.month, limit, settled, held, available: limit - settled - held };
+  private spendLimitNow(trx: Trx, projectId: string) {
+    return spendLimitNow(trx, projectId);
   }
 
   /** Routes priced above zero: an `openai-compatible` route at its endpoint's price. */
-  private async paidRoutes(trx: Trx, companyId: string, routes: string[]): Promise<string[]> {
-    const aliases = routes.flatMap((r) => {
-      const c = parseOpenAICompatibleRoute(r);
-      return c ? [{ route: r, alias: c.alias }] : [];
-    });
-    if (!aliases.length) return [];
-    const priced = await trx
-      .selectFrom('model_endpoints')
-      .select('alias')
-      .where('company_id', '=', companyId)
-      .where(
-        'alias',
-        'in',
-        aliases.map((a) => a.alias),
-      )
-      .where((eb) =>
-        eb.or([
-          eb('price_per_1k_prompt_micros', '>', 0),
-          eb('price_per_1k_completion_micros', '>', 0),
-        ]),
-      )
-      .execute();
-    const paid = new Set(priced.map((p) => p.alias));
-    return aliases.filter((a) => paid.has(a.alias)).map((a) => a.route);
+  private paidRoutes(trx: Trx, companyId: string, routes: string[]): Promise<string[]> {
+    return paidRoutes(trx, companyId, routes);
   }
 
   /** What a run of `agentId` on the task would get, and what would stop it (RUN-013). */
   async previewRun(scope: TenantScope, taskId: string, agentId: string) {
+    // ADR-0083: the poller observation, read before (never inside) the transaction.
+    const workers = await this.ledgerWorkers.state();
     return withTenantTx(this.db, scope, async (trx): Promise<In<typeof RunPreview>> => {
       const task = await trx
         .selectFrom('tasks')
@@ -1965,7 +1947,7 @@ export class RuntimeService {
           maxCostMicros: a.policy.maxCostMicros,
         },
         policyVersion: a.policy.version,
-        reasons: a.reasons,
+        reasons: [...a.reasons, ...ledgerWorkerReasons(workers)],
       };
     });
   }

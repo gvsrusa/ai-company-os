@@ -1,19 +1,21 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
-import type {
-  Build,
-  BuildCreate,
-  BuildSyncResult,
-  BuiltArtifact,
-  Deployment,
-  DeploymentCreate,
-  DeploymentQuery,
-  DeploymentReport,
-  DeploymentRestoreCandidates,
-  DeploymentTrace,
-  DeploymentUpdate,
-  ReleaseOverviewPage,
+import {
+  BUILD_SYNC_SCOPE,
+  type Build,
+  type BuildCreate,
+  type BuildSync,
+  type BuildSyncResult,
+  type BuiltArtifact,
+  type Deployment,
+  type DeploymentCreate,
+  type DeploymentQuery,
+  type DeploymentReport,
+  type DeploymentRestoreCandidates,
+  type DeploymentTrace,
+  type DeploymentUpdate,
+  type ReleaseOverviewPage,
 } from '@aicos/contracts';
 import {
   DomainError,
@@ -30,6 +32,8 @@ import {
   withServiceTx,
   withTenantTx,
   type ArtifactsBuiltTable,
+  type BuildSyncRevisionRow,
+  type BuildSyncsTable,
   type BuildsTable,
   type DB as Schema,
   type TenantScope,
@@ -51,11 +55,17 @@ import {
   type ReleaseCtx,
 } from './promotion.js';
 import { DeploymentVerificationService } from './verification.service.js';
+import {
+  StagingPromotionService,
+  requiresVerifiedStaging,
+  stagingEvidenceProblem,
+} from './staging-evidence.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
 type BuildRow = Selectable<BuildsTable>;
 type ArtifactRow = Selectable<ArtifactsBuiltTable>;
+type SyncRow = Selectable<BuildSyncsTable>;
 export interface Ctx extends ReleaseCtx {
   role: Role;
 }
@@ -68,6 +78,11 @@ const stale = () =>
 const TEST_EVIDENCE = new Set(['ci_check', 'contract_test', 'consumer_test', 'provider_test']);
 /** Recent pull requests whose heads (and merge commits) a build sync reads. */
 const SYNC_PULL_REQUESTS = 20;
+/** Pages of workflow runs one sync reads across all revisions, at most 5 per revision (ADR-0085). */
+const SYNC_PAGE_BUDGET = 40;
+const SYNC_REVISION_PAGES = 5;
+/** No new page is read after this long. */
+const SYNC_MILLIS = 45_000;
 
 const toArtifact = (a: ArtifactRow): In<typeof BuiltArtifact> => ({
   id: a.id,
@@ -86,6 +101,7 @@ const toBuild = (b: BuildRow, artifacts: ArtifactRow[]): In<typeof Build> => ({
   revision: b.revision,
   source: b.source,
   externalId: b.external_id,
+  runAttempt: b.run_attempt,
   name: b.name,
   status: b.status,
   conclusion: b.conclusion,
@@ -96,6 +112,16 @@ const toBuild = (b: BuildRow, artifacts: ArtifactRow[]): In<typeof Build> => ({
   artifacts: artifacts.filter((a) => a.build_id === b.id).map(toArtifact),
   createdAt: b.created_at.toISOString(),
   updatedAt: b.updated_at.toISOString(),
+});
+const toSync = (r: SyncRow): In<typeof BuildSync> => ({
+  id: r.id,
+  repositoryId: r.repository_id,
+  result: r.result,
+  revisions: r.revisions,
+  recorded: r.recorded,
+  updated: r.updated,
+  syncedBy: r.synced_by,
+  observedAt: r.observed_at.toISOString(),
 });
 
 /**
@@ -113,6 +139,7 @@ export class ReleasesService {
     @Inject(SECRET_STORE) private readonly secrets: SecretStore,
     @Inject(DeploymentVerificationService)
     private readonly verification: DeploymentVerificationService,
+    @Inject(StagingPromotionService) private readonly staging: StagingPromotionService,
   ) {}
 
   private audit(
@@ -300,7 +327,22 @@ export class ReleasesService {
         trx,
         builds.map((b) => b.id),
       );
-      return { items: builds.map((b) => toBuild(b, artifacts)) };
+      // The latest sync of each repository of the application: what it inspected (ADR-0085).
+      const syncs = await trx
+        .selectFrom('build_syncs')
+        .selectAll()
+        .where('application_id', '=', applicationId)
+        .distinctOn('repository_id')
+        .orderBy('repository_id')
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .execute();
+      syncs.sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
+      return {
+        items: builds.map((b) => toBuild(b, artifacts)),
+        syncs: syncs.map(toSync),
+        syncScope: BUILD_SYNC_SCOPE,
+      };
     });
   }
 
@@ -358,13 +400,58 @@ export class ReleasesService {
       { tenantId: ctx.scope.tenantId, companyId: repo.company_id, at: { scope: ctx.scope } },
       this.githubClient,
     );
-    const runs = new Map<string, WorkflowRunInfo[]>();
+    // Read every revision within one page budget (ADR-0085). Each read says how complete it is;
+    // only a complete empty read counts as "no runs". GitHub being unavailable, or refusing the
+    // credential, is an error for the whole sync; any other refusal of one revision is recorded
+    // as that revision being unavailable.
+    type Read = {
+      runs: WorkflowRunInfo[];
+      coverage: BuildSyncRevisionRow['coverage'];
+      pages: number;
+      reason: string | null;
+    };
+    const reads = new Map<string, Read>();
+    const began = Date.now();
+    let pagesLeft = SYNC_PAGE_BUDGET;
+    const clean = (m: string) => redact(m, [token]).slice(0, 300);
     for (const sha of revisions.keys()) {
+      const elapsed = Date.now() - began;
+      if (pagesLeft <= 0 || elapsed >= SYNC_MILLIS) {
+        reads.set(sha, {
+          runs: [],
+          coverage: 'unavailable',
+          pages: 0,
+          reason: 'Not read: this sync’s page budget was spent on the revisions before it.',
+        });
+        continue;
+      }
       try {
-        runs.set(sha, await gh.listWorkflowRuns(repo.owner_name, repo.repo_name, sha));
+        const r = await gh.listWorkflowRuns(repo.owner_name, repo.repo_name, sha, {
+          maxPages: Math.min(SYNC_REVISION_PAGES, pagesLeft),
+          maxMillis: SYNC_MILLIS - elapsed,
+        });
+        pagesLeft -= Math.max(1, r.pages);
+        reads.set(sha, {
+          runs: r.runs,
+          coverage: r.complete ? 'complete' : r.pages > 0 ? 'partial' : 'unavailable',
+          pages: r.pages,
+          reason: r.incomplete
+            ? clean(`GitHub’s listing was not read completely: ${r.incomplete}.`)
+            : null,
+        });
       } catch (e) {
         if (e instanceof ProviderError && e.transient)
           throw new DomainError('not_ready', 'GitHub is unavailable right now. Try again shortly.');
+        if (e instanceof ProviderError && e.status !== 401) {
+          pagesLeft -= 1;
+          reads.set(sha, {
+            runs: [],
+            coverage: 'unavailable',
+            pages: 0,
+            reason: clean(`GitHub refused to list workflow runs: ${e.message}.`),
+          });
+          continue;
+        }
         if (e instanceof ProviderError)
           throw new DomainError(
             'conflict',
@@ -374,100 +461,173 @@ export class ReleasesService {
       }
     }
     const observedAt = new Date();
+    // One build per repository, run and attempt. Attempts are written in one order (run id, then
+    // attempt) under a per-run lock, so concurrent syncs never interleave on a run nor deadlock.
+    const attempts = new Map<string, { sha: string; run: WorkflowRunInfo }>();
+    for (const [sha, r] of reads)
+      for (const run of r.runs) attempts.set(`${run.id}:${run.attempt}`, { sha, run });
+    const ordered = [...attempts.values()].sort(
+      (a, b) =>
+        a.run.id.length - b.run.id.length ||
+        a.run.id.localeCompare(b.run.id) ||
+        a.run.attempt - b.run.attempt,
+    );
     return withTenantTx(this.db, ctx.scope, async (trx) => {
       let recorded = 0;
       let updated = 0;
       const ids: string[] = [];
-      for (const [sha, list] of runs)
-        for (const run of list) {
-          const status: BuildStatus = workflowRunStatus(run.status, run.conclusion);
-          const terminal = TERMINAL_BUILD_STATUSES.includes(status);
-          const started = run.startedAt ? new Date(run.startedAt) : null;
-          let finished = terminal ? new Date(run.updatedAt ?? observedAt.toISOString()) : null;
-          if (finished && started && finished < started) finished = started;
-          const url = run.url && /^https?:\/\/\S+$/.test(run.url) ? run.url.slice(0, 500) : null;
-          const existing = await trx
-            .selectFrom('builds')
-            .selectAll()
-            .where('repository_id', '=', repositoryId)
-            .where('source', '=', 'github_actions')
-            .where('external_id', '=', run.id)
-            .executeTakeFirst();
-          if (existing) {
-            ids.push(existing.id);
-            const order = ['queued', 'in_progress'];
-            const regress =
-              order.includes(status) && order.indexOf(status) < order.indexOf(existing.status);
-            if (TERMINAL_BUILD_STATUSES.includes(existing.status) || regress) continue;
-            if (existing.status === status && existing.conclusion === run.conclusion) continue;
-            await trx
+      for (const { sha, run } of ordered) {
+        const status: BuildStatus = workflowRunStatus(run.status, run.conclusion);
+        const terminal = TERMINAL_BUILD_STATUSES.includes(status);
+        const started = run.startedAt ? new Date(run.startedAt) : null;
+        let finished = terminal ? new Date(run.updatedAt ?? observedAt.toISOString()) : null;
+        if (finished && started && finished < started) finished = started;
+        const url = run.url && /^https?:\/\/\S+$/.test(run.url) ? run.url.slice(0, 500) : null;
+        await sql`SELECT build_run_lock(${repositoryId}::uuid, ${run.id})`.execute(trx);
+        const rows = await trx
+          .selectFrom('builds')
+          .selectAll()
+          .where('repository_id', '=', repositoryId)
+          .where('source', '=', 'github_actions')
+          .where('external_id', '=', run.id)
+          .orderBy('created_at')
+          .execute();
+        let existing = rows.find((r) => r.run_attempt === run.attempt);
+        if (!existing) {
+          // A build recorded before attempts were kept stays historical until GitHub's evidence
+          // identifies its attempt: the same start time, or this being the first attempt when no
+          // start time contradicts it.
+          const legacy = rows.find(
+            (r) =>
+              r.run_attempt === null &&
+              ((started && r.started_at && r.started_at.getTime() === started.getTime()) ||
+                (run.attempt === 1 && (!started || !r.started_at))),
+          );
+          if (legacy)
+            existing = await trx
               .updateTable('builds')
-              .set({
-                status,
-                conclusion: run.conclusion?.slice(0, 50) ?? null,
-                url,
-                name: run.name?.slice(0, 200) ?? null,
-                started_at: started,
-                finished_at: finished,
-              })
-              .where('id', '=', existing.id)
-              .execute();
-            updated += 1;
-            continue;
-          }
-          const row = await trx
-            .insertInto('builds')
-            .values({
-              tenant_id: ctx.scope.tenantId,
-              company_id: repo.company_id,
-              application_id: repo.application_id,
-              repository_id: repositoryId,
-              revision: sha,
-              source: 'github_actions',
-              external_id: run.id,
-              name: run.name?.slice(0, 200) || null,
+              .set({ run_attempt: run.attempt })
+              .where('id', '=', legacy.id)
+              .returningAll()
+              .executeTakeFirstOrThrow();
+        }
+        if (existing) {
+          ids.push(existing.id);
+          const order = ['queued', 'in_progress'];
+          const regress =
+            order.includes(status) && order.indexOf(status) < order.indexOf(existing.status);
+          // Terminal history is never rewritten; an older observation never moves a build back.
+          if (TERMINAL_BUILD_STATUSES.includes(existing.status) || regress) continue;
+          if (existing.status === status && existing.conclusion === run.conclusion) continue;
+          await trx
+            .updateTable('builds')
+            .set({
               status,
               conclusion: run.conclusion?.slice(0, 50) || null,
               url,
+              name: run.name?.slice(0, 200) || null,
               started_at: started,
               finished_at: finished,
-              recorded_by: ctx.scope.userId,
             })
-            .returning('id')
-            .executeTakeFirstOrThrow();
-          ids.push(row.id);
-          recorded += 1;
+            .where('id', '=', existing.id)
+            .execute();
+          updated += 1;
+          continue;
         }
-      const total = [...runs.values()].reduce((n, l) => n + l.length, 0);
-      const result = total === 0 ? ('none' as const) : ('runs_found' as const);
+        const row = await trx
+          .insertInto('builds')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: repo.company_id,
+            application_id: repo.application_id,
+            repository_id: repositoryId,
+            revision: sha,
+            source: 'github_actions',
+            external_id: run.id,
+            run_attempt: run.attempt,
+            name: run.name?.slice(0, 200) || null,
+            status,
+            conclusion: run.conclusion?.slice(0, 50) || null,
+            url,
+            started_at: started,
+            finished_at: finished,
+            recorded_by: ctx.scope.userId,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        ids.push(row.id);
+        recorded += 1;
+      }
+      const total = attempts.size;
+      const complete = [...reads.values()].every((r) => r.coverage === 'complete');
+      const result: In<typeof BuildSyncResult>['result'] =
+        total > 0 ? 'runs_found' : complete ? 'none' : 'incomplete';
+      const inspected: BuildSyncRevisionRow[] = [...revisions].map(([revision, pullRequestIds]) => {
+        const r = reads.get(revision);
+        return {
+          revision,
+          pullRequestIds,
+          runs: r?.runs.length ?? 0,
+          coverage: r?.coverage ?? 'unavailable',
+          pages: r?.pages ?? 0,
+          reason: r?.reason ?? null,
+        };
+      });
+      const sync = await trx
+        .insertInto('build_syncs')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: repo.company_id,
+          application_id: repo.application_id,
+          repository_id: repositoryId,
+          result,
+          revisions: JSON.stringify(inspected),
+          recorded,
+          updated,
+          synced_by: ctx.scope.userId,
+          observed_at: observedAt,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
       await this.audit(
         trx,
         ctx,
         'repository.builds_synced',
         'repository',
         repositoryId,
-        { revisions: revisions.size, runs: total, recorded, updated, result },
+        {
+          syncId: sync.id,
+          revisions: revisions.size,
+          incompleteRevisions: inspected.filter((r) => r.coverage !== 'complete').length,
+          runs: total,
+          recorded,
+          updated,
+          result,
+        },
         'RepositoryBuildsSynced',
       );
       const builds = ids.length
         ? await trx
             .selectFrom('builds')
             .selectAll()
-            .where('id', 'in', ids)
+            .where('id', 'in', [...new Set(ids)])
             .orderBy('created_at', 'desc')
             .execute()
         : [];
+      // Each build with exactly the artifacts recorded for it (a CI run records none itself).
+      const artifacts = await this.artifactsOf(
+        trx,
+        builds.map((b) => b.id),
+      );
       return {
         repositoryId,
+        syncId: sync.id,
         result,
-        revisions: [...revisions].map(([revision, pullRequestIds]) => ({
-          revision,
-          pullRequestIds,
-          runs: runs.get(revision)?.length ?? 0,
-        })),
+        revisions: inspected,
+        scope: BUILD_SYNC_SCOPE,
         recorded,
         updated,
-        builds: builds.map((b) => toBuild(b, [])),
+        builds: builds.map((b) => toBuild(b, artifacts)),
         observedAt: observedAt.toISOString(),
       };
     });
@@ -561,6 +721,17 @@ export class ReleasesService {
     input: In<typeof DeploymentCreate>,
   ) {
     const app = await this.application(trx, applicationId);
+    // ADR-0085: with the opt-in policy, a forward production release starts from a verified
+    // staging deployment (its trace), never from a revision and digest typed in.
+    if (
+      input.environment === 'production' &&
+      !input.rollsBackDeploymentId &&
+      (await requiresVerifiedStaging(trx, app.id))
+    )
+      throw new DomainError(
+        'staging_evidence_required',
+        'This application promotes to production only an artifact verified in staging. Open the verified staging deployment’s trace and use “Promote this verified staging deployment” (POST /v1/deployments/{stagingDeploymentId}/promote-verified-staging).',
+      );
     let restored: DeploymentRow | null = null;
     if (input.rollsBackDeploymentId) {
       const prior = await trx
@@ -733,6 +904,12 @@ export class ReleasesService {
           'conflict',
           `This deployment is ${d.status}; only a requested deployment can change its artifact.`,
         );
+      // ADR-0085: it carries exactly the artifact verified in staging.
+      if (d.staging_deployment_id)
+        throw new DomainError(
+          'conflict',
+          'This deployment promotes the exact artifact verified in staging, so its artifact cannot change. Promote another verified staging deployment instead.',
+        );
       // A rollback is re-pointed only at another earlier deployment it restores exactly
       // (ADR-0078); any other deployment at another succeeded build's artifact.
       let restored: DeploymentRow | null = null;
@@ -835,7 +1012,13 @@ export class ReleasesService {
         .execute();
       const exact = approved.find((r) => {
         const t = r.target as Record<string, unknown>;
-        return t.revision === d.revision && t.artifactDigest === d.artifact_digest;
+        const se = t.stagingEvidence as { deploymentId?: string; checkId?: string } | undefined;
+        return (
+          t.revision === d.revision &&
+          t.artifactDigest === d.artifact_digest &&
+          (se?.deploymentId ?? null) === d.staging_deployment_id &&
+          (se?.checkId ?? null) === d.staging_check_id
+        );
       });
       // An approval of an earlier artifact no longer covers this one: execute it so it is
       // closed as failed (the executor re-checks the live deployment), and answer 409.
@@ -861,6 +1044,9 @@ export class ReleasesService {
           'approval_required',
           `Promotion to ${d.environment} needs an approved deployment.promote request.`,
         );
+      // ADR-0085: re-evaluated under the staging verification lock, before any provider call.
+      const staging = await stagingEvidenceProblem(trx, d);
+      if (staging) throw new DomainError(staging.code, staging.detail);
       return promoteDeployment(trx, ctx, this.githubClient, this.secrets, d, null);
     });
     // A provider refusal is committed (the deployment is failed) and answered 409, as on the
@@ -1432,6 +1618,7 @@ export class ReleasesService {
         coverage:
           'Pull requests are matched when the deployed revision is their head commit or the merge commit the platform observed. Whether a revision contains a pull request through later commits is not computed, so an unknown link means "not established", not "absent".',
         verification: await this.verification.view(trx, d),
+        stagingEvidence: await this.staging.view(trx, d),
       };
     });
   }

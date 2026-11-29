@@ -312,7 +312,11 @@ describe('run readiness before dispatch (RUN-013)', () => {
     });
     // workspace_read is granted but neither allowed by the default policy nor usable without a
     // repository: non-blocking notes only.
-    expect(r.reasons.map((x) => [x.code, x.blocking])).toEqual([['policy_denies_tool', false]]);
+    // No spend-ledger worker polls this test's queue: that note (ADR-0083) is non-blocking too.
+    expect(r.reasons.map((x) => [x.code, x.blocking])).toEqual([
+      ['policy_denies_tool', false],
+      ['ledger_worker_offline', false],
+    ]);
     // The auditor may read the preview too; it does not start anything.
     await preview(t.id, a.id, carol).expect(200);
   });
@@ -348,12 +352,14 @@ describe('run readiness before dispatch (RUN-013)', () => {
     const pooled = await agent('quiet-pool', { workerPoolId: pool.id });
     const offline = RunPreview.parse((await preview(ready.id, pooled.id).expect(200)).body);
     expect(offline.workerPool).toMatchObject({ id: pool.id, online: false, lastSeenAt: null });
-    expect(offline.reasons).toEqual([
+    expect(offline.reasons.filter((x) => !x.code.startsWith('ledger_worker_'))).toEqual([
       expect.objectContaining({ code: 'pool_offline', blocking: true }),
     ]);
     await alice.post(`/v1/worker-pools/${pool.id}/revoke`, {}, h).expect(200);
     const revoked = RunPreview.parse((await preview(ready.id, pooled.id).expect(200)).body);
-    expect(revoked.reasons.map((x) => x.code)).toEqual(['pool_revoked']);
+    expect(
+      revoked.reasons.map((x) => x.code).filter((c) => !c.startsWith('ledger_worker_')),
+    ).toEqual(['pool_revoked']);
   });
 
   it('is 404 for another tenant, an agent of another company, and validates the query', async () => {

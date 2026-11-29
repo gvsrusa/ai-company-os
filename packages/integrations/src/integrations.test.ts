@@ -308,6 +308,26 @@ describe('GitHub adapter', () => {
     );
     expect((await open.getPullRequest('acme', 'shop', 8)).mergeCommitSha).toBeNull();
   });
+  it('reports who merged a pull request only when GitHub says so, as a plain login (ADR-0082)', async () => {
+    const pr = (merged_by: unknown, merged_at: string | null = '2026-01-01T00:00:00Z') =>
+      new GitHubRepositoryService('t', async () =>
+        Response.json({
+          number: 9,
+          html_url: 'https://github.com/acme/shop/pull/9',
+          state: 'closed',
+          merged_at,
+          merged_by,
+          head: { ref: 'c', sha: 'b'.repeat(40) },
+          base: { ref: 'main' },
+        }),
+      ).getPullRequest('acme', 'shop', 9);
+    expect((await pr({ login: 'octo-dev' })).mergedBy).toBe('octo-dev');
+    expect((await pr({ login: 'release-bot[bot]' })).mergedBy).toBe('release-bot[bot]');
+    expect(await pr({ login: '<script>' })).not.toHaveProperty('mergedBy');
+    expect(await pr({ login: 7 })).not.toHaveProperty('mergedBy');
+    expect(await pr(null)).not.toHaveProperty('mergedBy');
+    expect(await pr({ login: 'octo-dev' }, null)).not.toHaveProperty('mergedBy');
+  });
   it('merges with the expected head SHA and maps 405/409 to a conflict', async () => {
     const sent: { method: string; url: string; body: unknown }[] = [];
     let status = 200;
@@ -356,13 +376,19 @@ describe('GitHub adapter', () => {
       urls.push(String(url));
       return Response.json({ total_count: runs.length, workflow_runs: runs });
     });
-    expect(await gh.listWorkflowRuns('acme', 'shop', 'a'.repeat(40))).toEqual([]);
+    expect(await gh.listWorkflowRuns('acme', 'shop', 'a'.repeat(40))).toEqual({
+      runs: [],
+      pages: 1,
+      complete: true,
+      incomplete: null,
+    });
     expect(urls[0]).toBe(
-      `https://api.github.com/repos/acme/shop/actions/runs?head_sha=${'a'.repeat(40)}&per_page=50`,
+      `https://api.github.com/repos/acme/shop/actions/runs?head_sha=${'a'.repeat(40)}&per_page=100&page=1`,
     );
     runs = [
       {
         id: 11,
+        run_attempt: 2,
         name: 'ci',
         head_sha: 'a'.repeat(40),
         status: 'completed',
@@ -371,18 +397,19 @@ describe('GitHub adapter', () => {
         run_started_at: '2026-01-01T00:00:00Z',
         updated_at: '2026-01-01T00:01:00Z',
       },
-      { id: 12, head_sha: 'b'.repeat(40), status: 'queued', conclusion: null },
+      { id: 12, run_attempt: 1, head_sha: 'b'.repeat(40), status: 'queued', conclusion: null },
     ];
-    expect(await gh.listWorkflowRuns('acme', 'shop', 'a'.repeat(40))).toEqual([
+    expect((await gh.listWorkflowRuns('acme', 'shop', 'a'.repeat(40))).runs).toEqual([
       {
         id: '11',
+        attempt: 2,
         name: 'ci',
         headSha: 'a'.repeat(40),
         status: 'completed',
         conclusion: 'startup_failure',
         url: 'https://github.com/acme/shop/actions/runs/11',
-        startedAt: '2026-01-01T00:00:00Z',
-        updatedAt: '2026-01-01T00:01:00Z',
+        startedAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:01:00.000Z',
       },
     ]);
     await expect(gh.listWorkflowRuns('acme', 'shop', 'main')).rejects.toBeInstanceOf(ProviderError);
@@ -614,6 +641,41 @@ describe('GitHub deployment lookup for a retried promotion (ADR-0078)', () => {
     ).rejects.toMatchObject({ status: 401 });
   });
 
+  it('reports a match seen before an unread page as a candidate, not a verified match (ADR-0084)', async () => {
+    const fail = () => Response.json({ message: 'boom' }, { status: 500 });
+    const page1 = [mine, ...other(100, 99)];
+    expect(await serve([page1, fail]).gh.findPlatformDeployment('acme', 'shop', want)).toEqual({
+      outcome: 'candidate',
+      pages: 1,
+      reason: expect.stringMatching(/page 2 failed/),
+      candidateId: '7',
+    });
+    // The budget running out with a match read is a candidate too.
+    const r = await serve([page1, other(200, 100), []]).gh.findPlatformDeployment(
+      'acme',
+      'shop',
+      want,
+      { maxPages: 2, maxMillis: 20_000 },
+    );
+    expect(r).toMatchObject({ outcome: 'candidate', pages: 2, candidateId: '7' });
+    // A conflict already read decides even when a later page fails: those records exist.
+    const dup = rec(8, { aicosDeploymentId: 'p-1', artifactDigest: DIGEST });
+    const both = await serve([[mine, dup, ...other(100, 98)], fail]).gh.findPlatformDeployment(
+      'acme',
+      'shop',
+      want,
+    );
+    expect(both).toMatchObject({ outcome: 'conflict', ids: ['7', '8'] });
+    // Read completely, the duplicate on page two is a conflict naming both, and a unique match
+    // is found.
+    expect(
+      await serve([page1, [dup]]).gh.findPlatformDeployment('acme', 'shop', want),
+    ).toMatchObject({ outcome: 'conflict', ids: ['7', '8'] });
+    expect((await serve([page1, []]).gh.findPlatformDeployment('acme', 'shop', want)).outcome).toBe(
+      'found',
+    );
+  });
+
   it('asks for reconciliation when the matching record differs or more than one matches', async () => {
     const cases: [unknown, RegExp][] = [
       [
@@ -637,5 +699,90 @@ describe('GitHub deployment lookup for a retried promotion (ADR-0078)', () => {
       expect(r.outcome).toBe('conflict');
       expect(r.outcome === 'conflict' && r.reason).toMatch(reason);
     }
+  });
+});
+
+describe('GitHub Actions run reads within a budget (ADR-0085)', () => {
+  const SHA = 'a'.repeat(40);
+  const run = (id: number, attempt = 1) => ({
+    id,
+    run_attempt: attempt,
+    head_sha: SHA,
+    status: 'completed',
+    conclusion: 'success',
+  });
+  const many = (from: number, n: number) => Array.from({ length: n }, (_, i) => run(from + i));
+  /** Serves `pages` (index 0 = page 1); a function entry answers that page itself. */
+  const serve = (pages: (unknown | (() => Response))[], total?: number) => {
+    const urls: string[] = [];
+    const gh = new GitHubRepositoryService('t', async (url) => {
+      urls.push(String(url));
+      const page = Number(new URL(String(url)).searchParams.get('page'));
+      const p = pages[page - 1] ?? [];
+      if (typeof p === 'function') return (p as () => Response)();
+      return Response.json(
+        Array.isArray(p) ? { total_count: total ?? p.length, workflow_runs: p } : p,
+      );
+    });
+    return { gh, urls };
+  };
+
+  it('reads a run on page two and stops at the end of the listing', async () => {
+    const { gh, urls } = serve([many(1, 100), [run(500, 2)]], 101);
+    const r = await gh.listWorkflowRuns('acme', 'shop', SHA);
+    expect(r).toMatchObject({ complete: true, pages: 2, incomplete: null });
+    expect(r.runs).toHaveLength(101);
+    expect(r.runs.at(-1)).toMatchObject({ id: '500', attempt: 2 });
+    expect(urls).toHaveLength(2);
+  });
+
+  it('a repeated page, a malformed page or entry, or a later failure is partial, never empty', async () => {
+    const repeated = await serve([many(1, 100), many(1, 100)], 300).gh.listWorkflowRuns(
+      'acme',
+      'shop',
+      SHA,
+    );
+    expect(repeated).toMatchObject({ complete: false, pages: 2 });
+    expect(repeated.incomplete).toMatch(/appeared on two pages/);
+    expect(repeated.runs).toHaveLength(100);
+
+    const missing = await serve([{ total_count: 3 }]).gh.listWorkflowRuns('acme', 'shop', SHA);
+    expect(missing).toEqual({
+      runs: [],
+      pages: 0,
+      complete: false,
+      incomplete: 'page 1 had no workflow_runs list',
+    });
+    const noAttempt = await serve([
+      [{ id: 9, head_sha: SHA, status: 'queued' }],
+    ]).gh.listWorkflowRuns('acme', 'shop', SHA);
+    expect(noAttempt).toMatchObject({ complete: false, incomplete: 'page 1 held a malformed run' });
+
+    const forbidden = await serve(
+      [many(1, 100), () => Response.json({ message: 'Forbidden' }, { status: 403 })],
+      200,
+    ).gh.listWorkflowRuns('acme', 'shop', SHA);
+    expect(forbidden).toMatchObject({ complete: false, pages: 1 });
+    expect(forbidden.incomplete).toMatch(/page 2 could not be read: GitHub returned 403/);
+    expect(forbidden.runs).toHaveLength(100);
+  });
+
+  it("the first page failing is the caller's to classify; the page cap is partial", async () => {
+    await expect(
+      serve([() => Response.json({ message: 'Not Found' }, { status: 404 })]).gh.listWorkflowRuns(
+        'acme',
+        'shop',
+        SHA,
+      ),
+    ).rejects.toMatchObject({ status: 404, transient: false });
+    const capped = await serve(
+      [many(1, 100), many(101, 100), many(201, 100)],
+      1000,
+    ).gh.listWorkflowRuns('acme', 'shop', SHA, { maxPages: 2, maxMillis: 60_000 });
+    expect(capped).toMatchObject({
+      complete: false,
+      pages: 2,
+      incomplete: 'stopped after 2 pages without reaching the end of the listing',
+    });
   });
 });

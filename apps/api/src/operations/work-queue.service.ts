@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { sql, type Kysely } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type {
   ApprovalItem,
@@ -47,6 +47,10 @@ const role = (r: 'owner' | 'admin' | 'member'): Actor => ({ type: 'role', role: 
  *   member who may record checks (`signal.write`); otherwise to admins and owners. A deciding
  *   check that failed is an item too (ADR-0076), with the same routing, until a remediation task
  *   or a rollback under way answers it; it links to the deployment's recovery section.
+ * - Migrations ready to close (ADR-0086): an open consumer migration whose task was accepted, or
+ *   cancelled where removal is possible, on a deprecated version. Accepting the task does not
+ *   retire the dependency (ADR-0077); the item names what completion still needs and links to
+ *   the migration's completion form. Anyone with `catalog.write` may act; one item per migration.
  *
  * Nothing is stored: every item is read from the authoritative records on each call.
  */
@@ -232,6 +236,29 @@ export class WorkQueueService {
           );
         }
       }
+
+      // ---- consumer migrations whose task closed but which are still open (ADR-0086)
+      if ((!q.kind || q.kind === 'migration_ready') && can(callerRole, 'catalog.write'))
+        for (const m of await migrationsReady(trx))
+          add(
+            {
+              kind: 'migration_ready',
+              approvalKind: null,
+              record: { type: 'consumer_migration', id: m.id, title: m.title },
+              detail: m.detail,
+              actor: role('member'),
+              runId: null,
+              waitingSince: iso(m.since),
+              link: {
+                resource: 'interface',
+                id: m.interfaceId,
+                tab: 'lifecycle',
+                anchor: 'migration',
+              },
+            },
+            m.companyId,
+            m.projectId,
+          );
 
       if (!can(callerRole, 'task.review')) return [...out.values()];
 
@@ -470,6 +497,126 @@ export class WorkQueueService {
           : null,
     };
   }
+}
+
+/**
+ * Open consumer migrations (ADR-0077) whose migration task was accepted, or cancelled where the
+ * consumer may record that it stopped using the interface (no other live pin of it there), on
+ * a version that is deprecated and not yet retired. Each says what completing still needs:
+ * the replacement pin in the migration's environment (naming a pin that exists only elsewhere)
+ * and the consumer evidence from that environment. Completion, removal or an executed retirement
+ * exception closes the migration, which drops it from the next read.
+ */
+async function migrationsReady(trx: Transaction<Schema>) {
+  const open = await trx
+    .selectFrom('consumer_migrations as m')
+    .innerJoin('tasks as t', 't.id', 'm.migration_task_id')
+    .innerJoin('interface_versions as v', 'v.id', 'm.interface_version_id')
+    .innerJoin('interfaces as i', 'i.id', 'v.interface_id')
+    .innerJoin('dependency_edges as e', 'e.id', 'm.edge_id')
+    .innerJoin('applications as a', 'a.id', 'm.consumer_application_id')
+    .select([
+      'm.id',
+      'm.company_id',
+      'm.edge_id',
+      'm.consumer_application_id',
+      'a.name as consumer_name',
+      'a.owning_project_id',
+      'e.environment',
+      'v.semantic_version',
+      'v.interface_id',
+      'i.name as interface_name',
+      't.state as task_state',
+      't.updated_at as task_closed_at',
+    ])
+    .where('m.status', 'in', ['pending', 'in_progress'])
+    .where('v.lifecycle', '=', 'deprecated')
+    .where('t.state', 'in', ['accepted', 'cancelled'])
+    .execute();
+  if (!open.length) return [];
+  // Live, declared or verified pins of these consumers on these interfaces, in any environment.
+  const pins = await trx
+    .selectFrom('dependency_edges as d')
+    .innerJoin('interface_versions as v', 'v.id', 'd.interface_version_id')
+    .select([
+      'd.id',
+      'd.consumer_application_id',
+      'd.environment',
+      'v.interface_id',
+      'v.semantic_version',
+      'v.lifecycle',
+    ])
+    .where('d.consumer_application_id', 'in', [
+      ...new Set(open.map((m) => m.consumer_application_id)),
+    ])
+    .where('v.interface_id', 'in', [...new Set(open.map((m) => m.interface_id))])
+    .where('d.retired_at', 'is', null)
+    .where('d.provenance', '<>', 'inferred_candidate')
+    .orderBy('v.semantic_version')
+    .execute();
+  const active = await trx
+    .selectFrom('interface_versions')
+    .select(['interface_id', 'semantic_version'])
+    .where('interface_id', 'in', [...new Set(open.map((m) => m.interface_id))])
+    .where('lifecycle', '=', 'active')
+    .orderBy('semantic_version')
+    .execute();
+  const out: {
+    id: string;
+    companyId: string;
+    projectId: string;
+    interfaceId: string;
+    title: string;
+    detail: string;
+    since: Date;
+  }[] = [];
+  for (const m of open) {
+    const env = m.environment;
+    const mine = pins.filter(
+      (p) =>
+        p.consumer_application_id === m.consumer_application_id &&
+        p.interface_id === m.interface_id,
+    );
+    // Removal is possible only while no other pin of the interface remains in that environment.
+    const others = mine.filter((p) => p.environment === m.environment && p.id !== m.edge_id);
+    const replacements = others.filter((p) => p.lifecycle === 'active');
+    const iface = m.interface_name;
+    const consumer = m.consumer_name;
+    let detail: string;
+    if (m.task_state === 'cancelled') {
+      if (others.length) continue;
+      detail = `The migration task was cancelled. If ${consumer} no longer uses ${iface} in ${env}, record it as no longer used, citing evidence from ${env}; this retires the old dependency.`;
+    } else if (replacements[0]) {
+      detail = `Migration task accepted. ${consumer} depends on ${iface} ${replacements[0].semantic_version} in ${env}. Complete the migration with passing consumer tests from ${env}; this retires the dependency on ${m.semantic_version}.`;
+    } else {
+      const elsewhere = mine.filter(
+        (p) => p.environment !== m.environment && p.lifecycle === 'active',
+      );
+      const candidates = active
+        .filter((v) => v.interface_id === m.interface_id)
+        .map((v) => v.semantic_version);
+      const pinNeeded = candidates.length
+        ? `Record ${consumer}'s dependency on an active version of ${iface} (${candidates.join(', ')}) in ${env}`
+        : `${iface} has no active version to migrate onto; publish one and record ${consumer}'s dependency on it in ${env}`;
+      const found = elsewhere.length
+        ? ` ${consumer} depends on ${[...new Set(elsewhere.map((p) => `${iface} ${p.semantic_version}`))].join(', ')} only in ${[...new Set(elsewhere.map((p) => p.environment))].join(', ')}, not in ${env}.`
+        : ` No replacement dependency is recorded for ${consumer} in ${env}.`;
+      const orRemove = others.length
+        ? ''
+        : ` If it no longer uses ${iface}, record it as no longer used instead.`;
+      detail = `Migration task accepted.${found} ${pinNeeded}, then complete it with passing consumer tests from ${env}.${orRemove}`;
+    }
+    out.push({
+      id: m.id,
+      companyId: m.company_id,
+      projectId: m.owning_project_id,
+      interfaceId: m.interface_id,
+      title: `${consumer} off ${iface} ${m.semantic_version} (${env})`,
+      detail,
+      since: m.task_closed_at,
+    });
+  }
+  return out;
 }
 
 /** The approval center's item as a queue item; who may act follows the record's own rule. */

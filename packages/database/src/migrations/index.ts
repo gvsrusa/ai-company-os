@@ -67,6 +67,11 @@ import * as m0065 from './0065_rollback_restores_deployment.js';
 import * as m0066 from './0066_required_checks_for_merge.js';
 import * as m0067 from './0067_acceptance_pr_selection.js';
 import * as m0068 from './0068_spend_ledger_worker_fence.js';
+import * as m0069 from './0069_repository_merge_modes.js';
+import * as m0070 from './0070_model_spend_reconciliation.js';
+import * as m0071 from './0071_promotion_replaces_live.js';
+import * as m0072 from './0072_staging_provenance_and_run_attempts.js';
+import * as m0073 from './0073_plan_dispatches.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -138,4 +143,9 @@ export const migrations: Record<string, Migration> = {
   '0066_required_checks_for_merge': m0066,
   '0067_acceptance_pr_selection': m0067,
   '0068_spend_ledger_worker_fence': m0068,
+  '0069_repository_merge_modes': m0069,
+  '0070_model_spend_reconciliation': m0070,
+  '0071_promotion_replaces_live': m0071,
+  '0072_staging_provenance_and_run_attempts': m0072,
+  '0073_plan_dispatches': m0073,
 };

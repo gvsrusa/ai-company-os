@@ -6,7 +6,13 @@ import {
   PullRequestMergeRequest,
   PullRequestMergeTarget,
 } from '@aicos/contracts';
-import { ProviderConflict, ProviderError, redact } from '@aicos/integrations';
+import {
+  ProviderConflict,
+  ProviderError,
+  redact,
+  type ChecksSummary,
+  type PullRequestInfo,
+} from '@aicos/integrations';
 import {
   DEFAULT_APPROVAL_POLICY,
   DomainError,
@@ -16,7 +22,9 @@ import {
 } from '@aicos/domain';
 import {
   buildMergeTarget,
+  lockMergeMode,
   storedCheckRead,
+  verifyMergeMode,
   verifyRequiredChecks,
   type DB as Schema,
   type TenantScope,
@@ -27,8 +35,15 @@ import { dataExport, httpWrite, mcpCall } from '../integrations/actions.js';
 import { github, type GitHubClientFactory } from '../engineering/engineering.service.js';
 import type { SecretStore } from '../secrets/secret-store.js';
 import { changeImplement } from '../incidents/change-actions.js';
-import { gatedEnvironments, lockDeployment, promoteDeployment } from '../releases/promotion.js';
+import {
+  gatedEnvironments,
+  lockDeployment,
+  promoteDeployment,
+  replacedRelease,
+  replacedReleaseStale,
+} from '../releases/promotion.js';
 import { verifyMergeEvidence } from '../engineering/contract-evidence.js';
+import { stagingBinding, stagingEvidenceProblem } from '../releases/staging-evidence.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -59,6 +74,8 @@ export interface ExecutionDeps {
   companyId: string;
   /** The approval request being executed (locked by the caller). */
   requestId: string;
+  /** Who approved it: distinct counting approvers under the request's policy version. */
+  approvers: string[];
   github: GitHubClientFactory;
   /** Resolves env:/vault: credentials in the executing transaction (ADR-0047). */
   secrets: SecretStore;
@@ -129,6 +146,9 @@ const pullRequestMerge: ApprovalActionDef = {
     // ADR-0079: the bound policy and runs, against the pull request's last stored read.
     const c = await verifyRequiredChecks(trx, t, await storedCheckRead(trx, t.pullRequestId));
     if (!c.ok) throw new DomainError(c.code, c.error);
+    // ADR-0082: who completes the merge is approved too; a changed mode cannot be approved.
+    const m = await verifyMergeMode(trx, t);
+    if (!m.ok) throw new DomainError(m.code, m.error);
   },
 
   title(raw) {
@@ -136,7 +156,7 @@ const pullRequestMerge: ApprovalActionDef = {
     return `Merge ${t.owner}/${t.repo}#${t.number} at ${t.headSha.slice(0, 12)} into ${t.baseBranch}`;
   },
 
-  async execute({ trx, ctx, companyId, github: client, secrets }, raw) {
+  async execute({ trx, ctx, companyId, approvers, github: client, secrets }, raw) {
     const t = PullRequestMergeTarget.parse(raw);
     const row = await trx
       .selectFrom('pull_requests as p')
@@ -166,6 +186,12 @@ const pullRequestMerge: ApprovalActionDef = {
         kind: 'failed',
         error: 'The approved target no longer matches the tracked pull request.',
       };
+    // ADR-0082: the mode the request was approved under must still be the repository's. The
+    // shared lock holds a concurrent mode change until this execution ends; a changed mode
+    // fails the request before anything reaches GitHub.
+    await lockMergeMode(trx, t.repositoryId, false);
+    const mode = await verifyMergeMode(trx, t);
+    if (!mode.ok) return { kind: 'failed', error: mode.error, code: mode.code };
     // ADR-0063: stale or unbound evidence closes the request; a missing exception leaves it
     // approved (record the exception, then execute again).
     const evidence = await verifyMergeEvidence(trx, t);
@@ -205,6 +231,10 @@ const pullRequestMerge: ApprovalActionDef = {
     } catch (e) {
       return permanent(e);
     }
+    if (mode.mode === 'external')
+      return observeExternalMerge(trx, row, t, live, approvers, async () =>
+        gh.getChecks(t.owner, t.repo, t.headSha),
+      );
     if (live.headSha !== t.headSha)
       return {
         kind: 'failed',
@@ -296,6 +326,118 @@ const pullRequestMerge: ApprovalActionDef = {
   },
 };
 
+/**
+ * ADR-0082: completion of an approved merge that a person performs on GitHub. The platform
+ * makes no merge call; it records the merge only once GitHub reports it merged at exactly the
+ * approved head into exactly the approved destination. An open pull request at the approved
+ * head and destination leaves the request approved (complete it on GitHub, then record it
+ * again); a closed, unmerged one, or one merged at another head or into another branch, fails
+ * the request. What GitHub reported is recorded separately from who approved.
+ */
+async function observeExternalMerge(
+  trx: Trx,
+  row: { id: string; url: string },
+  t: MergeTarget,
+  live: PullRequestInfo,
+  approvers: string[],
+  readChecks: () => Promise<ChecksSummary>,
+): Promise<ExecutionOutcome> {
+  const observed = new Date();
+  const short = (s: string) => s.slice(0, 12);
+  const stale = (set: { base_branch?: string } = {}) =>
+    trx
+      .updateTable('pull_requests')
+      .set({ ...set, observed_at: observed, needs_refresh: true })
+      .where('id', '=', row.id)
+      .execute();
+  if (live.state === 'closed') {
+    await stale();
+    return {
+      kind: 'failed',
+      code: 'pull_request_closed_unmerged',
+      error: `Pull request #${t.number} was closed on GitHub without being merged. Nothing is recorded as merged; raise a new request if it is reopened.`,
+    };
+  }
+  if (live.headSha !== t.headSha) {
+    await stale();
+    return {
+      kind: 'failed',
+      error:
+        live.state === 'merged'
+          ? `Pull request #${t.number} was merged on GitHub at ${short(live.headSha)}, not the approved head ${short(t.headSha)}. The approval is not completed.`
+          : `The pull request head changed from ${short(t.headSha)} to ${short(live.headSha)} after approval. Request a new approval for the new head.`,
+    };
+  }
+  if (live.baseBranch !== t.baseBranch) {
+    await stale({ base_branch: live.baseBranch });
+    return {
+      kind: 'failed',
+      error:
+        live.state === 'merged'
+          ? `Pull request #${t.number} was merged on GitHub into ${live.baseBranch}, not the approved ${t.baseBranch}. The approval is not completed.`
+          : `The pull request now targets ${live.baseBranch}, not the approved ${t.baseBranch}. Request a new approval for the new destination.`,
+    };
+  }
+  if (live.state !== 'merged')
+    throw new DomainError(
+      'external_merge_pending',
+      `Pull request #${t.number} is still open on GitHub. Merge it there at ${short(t.headSha)} into ${t.baseBranch}, then record the merge here.`,
+    );
+  // The named checks at the time of observation, as a fact for the record: the merge already
+  // happened on GitHub, so this does not decide the outcome. A failed read is recorded as such.
+  let checksAtObservation: 'met' | 'unmet' | 'stale' | 'not_read' | 'not_required' = 'not_required';
+  let checksDetail: string | null = null;
+  if (t.requiredChecks) {
+    try {
+      const v = await verifyRequiredChecks(trx, t, await readChecks());
+      checksAtObservation = v.ok ? 'met' : v.code === 'required_checks_stale' ? 'stale' : 'unmet';
+      checksDetail = v.ok ? null : v.error.slice(0, 1000);
+    } catch (e) {
+      if (!(e instanceof ProviderError)) throw e;
+      checksAtObservation = 'not_read';
+      checksDetail = 'GitHub did not return the check runs of the approved head.';
+    }
+  }
+  await trx
+    .updateTable('pull_requests')
+    .set({
+      state: 'merged',
+      observed_at: observed,
+      needs_refresh: true,
+      ...(live.mergeCommitSha ? { merge_commit_sha: live.mergeCommitSha } : {}),
+    })
+    .where('id', '=', row.id)
+    .execute();
+  const result = {
+    merged: true,
+    completedOn: 'github',
+    alreadyMerged: true,
+    mergeCommitSha: live.mergeCommitSha,
+    pullRequestNumber: t.number,
+    headSha: t.headSha,
+    baseBranch: t.baseBranch,
+    // Who approved, in this platform; what GitHub reported, separately.
+    approvedBy: approvers,
+    github: {
+      state: live.state,
+      headSha: live.headSha,
+      baseBranch: live.baseBranch,
+      mergedAt: live.mergedAt,
+      mergedBy: live.mergedBy ?? null,
+      mergeCommitSha: live.mergeCommitSha,
+      observedAt: observed.toISOString(),
+    },
+    requiredChecksAtObservation: checksAtObservation,
+    ...(checksDetail ? { requiredChecksDetail: checksDetail } : {}),
+    providerCiEnforcement: 'unknown',
+  };
+  return {
+    kind: 'executed',
+    result,
+    evidence: { origin: 'github:pulls/observed-merge', artifactUri: row.url, summary: result },
+  };
+}
+
 // ------------------------------------------------------------------ deployment.promote
 type PromoteTarget = In<typeof DeploymentPromoteTarget>;
 
@@ -333,13 +475,40 @@ const deploymentPromote: ApprovalActionDef = {
       environment: d.environment,
       revision: d.revision,
       artifactDigest: d.artifact_digest,
+      // ADR-0084: the release this promotion replaces (null: a first launch).
+      replaces: await replacedRelease(trx, d.application_id, d.environment),
+      // ADR-0085: the verified staging deployment and deciding check it promotes, if any.
+      ...stagingBinding(d),
     };
+    const staging = await stagingEvidenceProblem(trx, d);
+    if (staging) throw new DomainError(staging.code, staging.detail);
     return target;
   },
 
   title(raw) {
     const t = raw as PromoteTarget;
-    return `Promote ${t.revision.slice(0, 12)} (${t.artifactDigest.slice(7, 19)}) to ${t.environment}`;
+    const from =
+      t.replaces === undefined
+        ? ''
+        : t.replaces
+          ? `, replacing ${t.replaces.revision.slice(0, 12)}`
+          : ', first launch';
+    return `Promote ${t.revision.slice(0, 12)} (${t.artifactDigest.slice(7, 19)}) to ${t.environment}${from}`;
+  },
+
+  // ADR-0084: an approval is decided against the release live now; another one means a new review.
+  async beforeApprove(trx, raw) {
+    const t = DeploymentPromoteTarget.parse(raw);
+    const stale = await replacedReleaseStale(trx, t);
+    if (stale) throw new DomainError('release_predecessor_stale', stale);
+    // ADR-0085: decided against the staging evidence as it stands now.
+    const d = await trx
+      .selectFrom('deployments')
+      .selectAll()
+      .where('id', '=', t.deploymentId)
+      .executeTakeFirst();
+    const staging = d ? await stagingEvidenceProblem(trx, d, t.stagingEvidence ?? null) : null;
+    if (staging) throw new DomainError(staging.code, staging.detail);
   },
 
   async execute({ trx, ctx, companyId, requestId, github: client, secrets }, raw) {
@@ -362,8 +531,15 @@ const deploymentPromote: ApprovalActionDef = {
         kind: 'failed',
         error: `The deployment is ${d.status}; only a requested deployment can be promoted.`,
       };
-    const out = await promoteDeployment(trx, ctx, client, secrets, d, requestId);
-    if (out.kind === 'failed') return { kind: 'failed', error: out.error };
+    // ADR-0085: re-evaluated under the staging deployment's verification lock; a refusal sends
+    // nothing to a provider.
+    const staging = await stagingEvidenceProblem(trx, d, t.stagingEvidence ?? null);
+    if (staging) return { kind: 'failed', error: staging.detail, code: staging.code };
+    const out = await promoteDeployment(trx, ctx, client, secrets, d, requestId, {
+      replaces: t.replaces,
+    });
+    if (out.kind === 'failed')
+      return { kind: 'failed', error: out.error, ...(out.code ? { code: out.code } : {}) };
     const r = out.deployment;
     const result = {
       deploymentId: r.id,

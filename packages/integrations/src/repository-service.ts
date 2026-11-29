@@ -48,11 +48,15 @@ export interface PullRequestInfo {
   mergedAt: string | null;
   /** The commit the merge produced on the base branch; null unless merged. */
   mergeCommitSha: string | null;
+  /** Who GitHub reports merged it (login, provider text; ADR-0082). Absent unless reported. */
+  mergedBy?: string;
 }
 
-/** One CI workflow run for a commit (GitHub Actions). */
+/** One CI workflow run attempt for a commit (GitHub Actions). */
 export interface WorkflowRunInfo {
   id: string;
+  /** The run attempt (`run_attempt`, 1 for the first run, higher for each rerun). */
+  attempt: number;
   name: string | null;
   headSha: string;
   /** Provider status: queued, in_progress, completed, waiting, requested, pending. */
@@ -63,6 +67,19 @@ export interface WorkflowRunInfo {
   startedAt: string | null;
   /** The run's last update; its finish time once completed. */
   updatedAt: string | null;
+}
+
+/**
+ * A paged read of the workflow runs of one commit (ADR-0085). `complete` only when the listing
+ * was read to its end within the budget; otherwise `incomplete` says why (page cap, time budget,
+ * a failed or inaccessible later page, a repeated page, a malformed page). An empty, complete read
+ * is the only way to say the commit has no runs.
+ */
+export interface WorkflowRunRead {
+  runs: WorkflowRunInfo[];
+  pages: number;
+  complete: boolean;
+  incomplete: string | null;
 }
 
 /** An open Dependabot alert as GitHub reports it (provider text is untrusted). */

@@ -10,9 +10,11 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { FormOverlay } from '@/components/overlay';
 import { api } from '@/server/api';
 import { must } from '@/server/data';
 import { monthLabel } from '../../operations/spend';
+import { ReconcileHoldForm } from './reconcile-hold';
 
 /**
  * The project's hard monthly model-spend limit (ADR-0069): what this UTC month settled and
@@ -22,9 +24,12 @@ import { monthLabel } from '../../operations/spend';
 export async function SpendLimitSection({
   tenantId,
   projectId,
+  manage = false,
 }: {
   tenantId: string;
   projectId: string;
+  /** Owners and admins may reconcile an ambiguous hold from provider usage (ADR-0083). */
+  manage?: boolean;
 }) {
   const l = await api(
     ProjectSpendLimit,
@@ -147,7 +152,12 @@ export async function SpendLimitSection({
               <TableHead className="pl-4">Held for</TableHead>
               <TableHead className="max-sm:hidden">Model</TableHead>
               <TableHead className="max-sm:hidden">Since</TableHead>
-              <TableHead className={`${num} pr-4`}>Held</TableHead>
+              <TableHead className={`${num} ${manage ? '' : 'pr-4'}`}>Held</TableHead>
+              {manage && (
+                <TableHead className="pr-4">
+                  <span className="sr-only">Action</span>
+                </TableHead>
+              )}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -178,7 +188,27 @@ export async function SpendLimitSection({
                 <TableCell className="max-sm:hidden">
                   <span className="tabular-nums">{when(x.createdAt)}</span>
                 </TableCell>
-                <TableCell className={`${num} pr-4`}>{usd(x.reservedMicros)}</TableCell>
+                <TableCell className={`${num} ${manage ? '' : 'pr-4'}`}>
+                  {usd(x.reservedMicros)}
+                </TableCell>
+                {manage && (
+                  <TableCell className="pr-4 text-right">
+                    {x.state === 'ambiguous' && (
+                      <FormOverlay
+                        trigger="Reconcile"
+                        size="sm"
+                        title="Reconcile a held call"
+                        description="Settle this hold from the provider’s own usage record of the call’s answer. A total, an invoice or an estimate is not used; without a matching record the hold stays in full."
+                      >
+                        <ReconcileHoldForm
+                          tenantId={tenantId}
+                          projectId={projectId}
+                          reservationId={x.reservationId}
+                        />
+                      </FormOverlay>
+                    )}
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </TableBody>

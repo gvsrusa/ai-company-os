@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
 import { Pencil } from 'lucide-react';
-import { AgentList, PlanDraft, PlanDraftList } from '@aicos/contracts';
+import { AgentList, LedgerWorkerAvailability, PlanDraft, PlanDraftList } from '@aicos/contracts';
 import type { z } from 'zod';
 import { usd, when } from '@/components/chrome';
 import { Mono, Section, StatusBadge } from '@/components/bits';
@@ -28,16 +28,22 @@ import { LaunchSection } from './launch-section';
 type Draft = z.infer<typeof PlanDraft>;
 
 /** Draft status as a badge: generating reads as work in progress, applied as an outcome. */
-function DraftBadge({ status }: { status: Draft['status'] }) {
+function DraftBadge({ status, confirming }: { status: Draft['status']; confirming: boolean }) {
+  // ADR-0086: the hand-off is not confirmed yet; it is looked up again, never started twice.
+  if (confirming) return <StatusBadge status="running" text="Confirming dispatch" />;
   if (status === 'generating') return <StatusBadge status="running" text="Generating" />;
   if (status === 'applied') return <StatusBadge status="done" text="Applied" />;
   if (status === 'draft') return <StatusBadge status="draft" text="Not started" />;
   return <StatusBadge status={status} />;
 }
 
+/** An unsettled hand-off (ADR-0086): the draft waits for its workflow to be confirmed. */
+const confirmingDispatch = (d: Pick<Draft, 'dispatch' | 'status'>) =>
+  d.dispatch?.state === 'pending' && (d.status === 'draft' || d.status === 'generating');
+
 /** A planning run past its dispatch deadline is stranded; the reconciler gives it an outcome. */
 function overdueRun(d: Draft): boolean {
-  if (d.status !== 'generating') return false;
+  if (d.status !== 'generating' || confirmingDispatch(d)) return false;
   const deadline = d.dispatchDeadline
     ? Date.parse(d.dispatchDeadline)
     : Date.parse(d.updatedAt) + (d.limits.maxDurationSeconds + 900) * 1000;
@@ -87,11 +93,20 @@ export async function PlanSection({
     ? must(await api(PlanDraft, `/v1/plan-drafts/${encodeURIComponent(chosen.id)}`, t))
     : null;
   const canDraft = write && !closedObjective && projects.length > 0 && planners.length > 0;
+  // ADR-0083: the planning run is queued on the spend-ledger queue; say when it would wait.
+  const workers = canDraft
+    ? await api(
+        LedgerWorkerAvailability,
+        `/v1/tenants/${encodeURIComponent(tenantId)}/ledger-workers`,
+        t,
+      ).then((r) => (r.ok ? r.data : null))
+    : null;
   const editable = write && draft?.status === 'ready';
   const staleObjective = draft !== null && draft.objectiveVersion !== objectiveVersion;
   const included = draft?.tasks.filter((x) => x.selected) ?? [];
   const self = `/t/${tenantId}/o/${objectiveId}`;
   const overdue = draft !== null && overdueRun(draft);
+  const confirming = draft !== null && confirmingDispatch(draft);
   // The same planner and project, when both can still be used.
   const redraft =
     canDraft &&
@@ -121,6 +136,11 @@ export async function PlanSection({
             title="Draft a task plan"
             description="An AI employee proposes tasks for one linked project. It has no tools and changes nothing; you review every task before any is created. The run is metered against the company execution policy."
           >
+            {workers?.message && (
+              <p className="notice m-0 mb-3" id="draft-plan-workers">
+                {workers.message}
+              </p>
+            )}
             <ActionForm
               id="draft-plan"
               action={draftPlanAction.bind(null, tenantId, objectiveId)}
@@ -155,7 +175,7 @@ export async function PlanSection({
         <>
           <div className="grid gap-2 border-b px-4 py-3">
             <p className="m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] leading-5 text-muted-foreground">
-              <DraftBadge status={draft.status} />
+              <DraftBadge status={draft.status} confirming={confirming} />
               <span className="text-foreground">
                 {draft.plannerName} for{' '}
                 <Link href={`/t/${tenantId}/p/${draft.projectId}`}>{draft.projectName}</Link>
@@ -175,12 +195,20 @@ export async function PlanSection({
                 <Mono>v{draft.version}</Mono>
               </span>
             </p>
-            {draft.status === 'draft' && (
+            {confirming && (
+              <p className="m-0" role="status">
+                Confirming dispatch: the execution service did not confirm that it accepted this
+                planning run. It is checked again automatically and started only if it is confirmed
+                missing, so the plan is never drafted or billed twice. Do not draft again;{' '}
+                <Link href={`${self}?draft=${draft.id}`}>reload</Link> to see the result.
+              </p>
+            )}
+            {draft.status === 'draft' && !confirming && (
               <p className="m-0">
                 This plan was never handed to the planning worker. Draft a new plan to try again.
               </p>
             )}
-            {draft.status === 'generating' && !overdue && (
+            {draft.status === 'generating' && !overdue && !confirming && (
               <p className="m-0" role="status">
                 {draft.plannerName} is drafting the plan.{' '}
                 <Link href={`${self}?draft=${draft.id}`}>Reload</Link> to see the result.
@@ -485,7 +513,7 @@ export async function PlanSection({
                     {d.projectName}, {when(d.createdAt)}
                   </Link>
                 )}
-                <DraftBadge status={d.status} />
+                <DraftBadge status={d.status} confirming={confirmingDispatch(d)} />
                 <span className="text-muted-foreground">
                   {d.plannerName} · {d.taskCount} {d.taskCount === 1 ? 'task' : 'tasks'}
                 </span>

@@ -10,8 +10,10 @@ import {
   storedCheckRead,
   type RequiredChecksBinding,
 } from './required-checks.js';
+import { bindMergeMode, mergeModeOf, type MergeModeBinding } from './merge-mode.js';
 
 export * from './required-checks.js';
+export * from './merge-mode.js';
 
 /**
  * The one builder of a `pull_request.merge` approval target (ADR-0075), shared by the API (a
@@ -309,6 +311,8 @@ export interface MergeTarget {
   baseBranch: string;
   contractEvidence?: { checkId: string; evidenceDigest: string };
   requiredChecks?: RequiredChecksBinding;
+  /** ADR-0082: the repository's stored merge mode and its version (absent: direct, v0). */
+  mergeMode?: MergeModeBinding;
 }
 
 /** The tracked pull request a target is built from (with its repository's coordinates). */
@@ -376,6 +380,8 @@ export async function buildMergeTarget(
       };
     requiredChecks = bindRequiredChecks(policy, ev.outcomes);
   }
+  // ADR-0082: who completes the merge is part of what is approved.
+  const mergeMode = bindMergeMode(await mergeModeOf(trx, pr.repository_id));
   return {
     ok: true,
     target: {
@@ -388,6 +394,7 @@ export async function buildMergeTarget(
       baseBranch: pr.base_branch,
       ...(contractEvidence ? { contractEvidence } : {}),
       ...(requiredChecks ? { requiredChecks } : {}),
+      ...(mergeMode ? { mergeMode } : {}),
     },
   };
 }

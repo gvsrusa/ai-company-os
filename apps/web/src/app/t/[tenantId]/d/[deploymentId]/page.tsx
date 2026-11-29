@@ -15,7 +15,8 @@ import { ReleaseContents, sourceText } from '@/components/releases';
 import { VerificationBadge, VerificationSection } from '@/components/deployment-verification';
 import { ActionForm } from '@/components/action-form';
 import { FormOverlay } from '@/components/overlay';
-import { restoreDeploymentAction } from '@/app/release-actions';
+import { promoteVerifiedStagingAction, restoreDeploymentAction } from '@/app/release-actions';
+import { randomUUID } from 'node:crypto';
 import { api } from '@/server/api';
 import { canCreateProjects, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -255,6 +256,95 @@ export default async function DeploymentTracePage({
             )}
           </div>
         </Section>
+
+        {t.stagingEvidence?.kind === 'staging' && (
+          <Section
+            id="staging-evidence-h"
+            title="Production from staging"
+            count={t.stagingEvidence.productionDeployments.length}
+          >
+            <div className="grid gap-2 border-b px-4 py-3">
+              <p className="m-0">
+                {t.stagingEvidence.eligible ? (
+                  t.stagingEvidence.reason
+                ) : (
+                  <span className="text-muted-foreground">
+                    <strong>Not verified evidence.</strong> {t.stagingEvidence.reason}
+                  </span>
+                )}
+              </p>
+              {t.stagingEvidence.eligible && canCreateProjects(tenant.role) && (
+                <div>
+                  <ActionForm
+                    id="promote-verified-staging"
+                    action={promoteVerifiedStagingAction.bind(null, tenantId, d.id)}
+                    idempotencyKey={randomUUID()}
+                    fields={[]}
+                    confirm={{
+                      title: 'Promote this verified staging deployment?',
+                      description: `A production deployment of exactly this artifact (${d.revision.slice(0, 12)}, ${shortDigest(d.artifactDigest)}) is requested and bound to the check that verified it. Production still needs its approval.`,
+                      action: 'Request production deployment',
+                    }}
+                    submit="Promote this verified staging deployment"
+                    pending="Requesting…"
+                  />
+                </div>
+              )}
+            </div>
+            {t.stagingEvidence.productionDeployments.length === 0 ? (
+              <p className="m-0 px-4 py-3 text-muted-foreground">
+                No production deployment has been requested from this staging deployment.
+              </p>
+            ) : (
+              <ul className="m-0 grid list-none gap-1 px-4 py-3">
+                {t.stagingEvidence.productionDeployments.map((p) => (
+                  <li key={p.deploymentId}>
+                    <Link href={`/t/${tenantId}/d/${p.deploymentId}`}>
+                      Production deployment requested{' '}
+                      <span className="tabular-nums">{when(p.createdAt)}</span>
+                    </Link>{' '}
+                    <span className="text-muted-foreground">
+                      ({label(p.status.replace('_', ' '))}
+                      {t.stagingEvidence?.kind === 'staging' &&
+                      t.stagingEvidence.checkId &&
+                      p.checkId !== t.stagingEvidence.checkId
+                        ? ', bound to an earlier check'
+                        : ''}
+                      )
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Section>
+        )}
+        {t.stagingEvidence?.kind === 'production' && (
+          <Section id="staging-evidence-h" title="Staging evidence">
+            <div className="grid gap-2 px-4 py-3">
+              {t.stagingEvidence.stagingDeploymentId ? (
+                <p className="m-0">
+                  Promotes{' '}
+                  <Link href={`/t/${tenantId}/d/${t.stagingEvidence.stagingDeploymentId}`}>
+                    the verified staging deployment of this exact artifact
+                  </Link>
+                  .
+                </p>
+              ) : null}
+              <p
+                className={
+                  t.stagingEvidence.holds === false ||
+                  (t.stagingEvidence.required &&
+                    !t.stagingEvidence.stagingDeploymentId &&
+                    d.status === 'requested')
+                    ? 'notice m-0'
+                    : 'm-0 text-muted-foreground'
+                }
+              >
+                {t.stagingEvidence.reason}
+              </p>
+            </div>
+          </Section>
+        )}
 
         <VerificationSection
           tenantId={tenantId}

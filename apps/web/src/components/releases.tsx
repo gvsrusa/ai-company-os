@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import {
+  ApplicationReleasePolicy,
   ApprovalRequestList,
   BuildList,
   DeploymentComparison,
@@ -25,11 +26,22 @@ import {
   promoteDeploymentAction,
   reportDeploymentAction,
   requestPromotionAction,
+  setReleasePolicyAction,
+  syncBuildsAction,
 } from '@/app/release-actions';
 import { api } from '@/server/api';
 import { must } from '@/server/data';
 
 const statusText = (s: string) => label(s.replace('_', ' '));
+/** How completely a sync read one revision's runs (ADR-0085). */
+const coverageText = (c: string) =>
+  ({ complete: 'read completely', partial: 'read in part', unavailable: 'not read' })[c] ?? c;
+const syncResultText = (r: string) =>
+  ({
+    runs_found: 'runs found',
+    none: 'no runs for any inspected revision',
+    incomplete: 'no runs found, but not every revision was read completely',
+  })[r] ?? r;
 /** Where a build came from, as people say it. */
 export const sourceText = (s: string) =>
   ({ github_actions: 'GitHub Actions', api: 'API', manual: 'Manual' })[s] ?? s;
@@ -45,14 +57,17 @@ export async function Releases({
   write,
   promote,
   manage,
+  repositories = [],
 }: {
   tenantId: string;
   applicationId: string;
   companyId: string;
   write: boolean;
   promote: boolean;
-  /** Owners and admins: abandon a stuck promotion. */
+  /** Owners and admins: abandon a stuck promotion, set the release policy, read CI runs. */
   manage: boolean;
+  /** The application's GitHub repositories, whose Actions runs can be read. */
+  repositories?: { id: string; name: string }[];
 }) {
   // Promotion requests for gated deployments: which are waiting for a decision, which approved.
   const promotions = (status: 'pending' | 'approved') =>
@@ -72,7 +87,7 @@ export async function Releases({
           )
         : null,
     );
-  const [builds, deployments, pendingFor, approvedFor] = await Promise.all([
+  const [builds, deployments, pendingFor, approvedFor, policy] = await Promise.all([
     api(BuildList, `/v1/applications/${encodeURIComponent(applicationId)}/builds`, {
       tenantId,
     }).then(must),
@@ -81,10 +96,58 @@ export async function Releases({
     }).then(must),
     promotions('pending'),
     promotions('approved'),
+    api(
+      ApplicationReleasePolicy,
+      `/v1/applications/${encodeURIComponent(applicationId)}/release-policy`,
+      { tenantId },
+    ),
   ]);
+  const syncOf = new Map(builds.syncs.map((x) => [x.repositoryId, x]));
   return (
     <div role="region" aria-label="Releases" className="grid gap-5">
       <Section id="deployments-h" title="Deployments" count={deployments.items.length}>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b px-4 py-3">
+          <p className="m-0">
+            {!policy.ok
+              ? 'The release policy could not be loaded.'
+              : policy.data.requireVerifiedStaging
+                ? 'Production takes only an artifact verified in staging: promote it from the verified staging deployment’s trace. Rollbacks restore an earlier production deployment as before.'
+                : 'Production takes any succeeded build’s artifact. A verified staging deployment can still be promoted from its trace.'}
+          </p>
+          {policy.ok && manage && (
+            <FormOverlay
+              trigger="Release policy"
+              variant="outline"
+              size="sm"
+              title="Release policy"
+              description="Whether forward production releases must be an artifact verified in staging."
+            >
+              <ActionForm
+                id="release-policy"
+                action={setReleasePolicyAction.bind(
+                  null,
+                  tenantId,
+                  applicationId,
+                  policy.data.version,
+                )}
+                fields={[
+                  {
+                    kind: 'select',
+                    name: 'requireVerifiedStaging',
+                    label: 'Production releases',
+                    options: [
+                      { value: 'required', label: 'Only artifacts verified in staging' },
+                      { value: 'optional', label: 'Any succeeded build' },
+                    ],
+                    defaultValue: policy.data.requireVerifiedStaging ? 'required' : 'optional',
+                  },
+                ]}
+                submit="Save policy"
+                pending="Saving…"
+              />
+            </FormOverlay>
+          )}
+        </div>
         {deployments.items.length === 0 ? (
           <p className="m-0 px-4 py-5 text-muted-foreground">
             No deployments recorded. A deployment names a built artifact of a recorded build.
@@ -349,6 +412,71 @@ export async function Releases({
         )}
       </Section>
       <Section id="builds-h" title="Builds" count={builds.items.length}>
+        {repositories.length > 0 && (
+          <div className="grid gap-3 border-b px-4 py-3">
+            {repositories.map((repo) => {
+              const sync = syncOf.get(repo.id);
+              const partial = sync ? sync.revisions.filter((r) => r.coverage !== 'complete') : [];
+              return (
+                <div key={repo.id} className="grid gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                    <p className="m-0">
+                      <span className="font-semibold">{repo.name}</span>{' '}
+                      {sync ? (
+                        <>
+                          GitHub Actions read{' '}
+                          <span className="tabular-nums">{when(sync.observedAt)}</span>:{' '}
+                          {syncResultText(sync.result)}.
+                        </>
+                      ) : (
+                        <span className="text-muted-foreground">
+                          GitHub Actions runs have not been read.
+                        </span>
+                      )}
+                    </p>
+                    {manage && (
+                      <ActionForm
+                        id={`sync-${repo.id}`}
+                        action={syncBuildsAction.bind(null, tenantId, applicationId, repo.id)}
+                        fields={[]}
+                        submit={
+                          <>
+                            Read GitHub Actions runs<span className="sr-only"> of {repo.name}</span>
+                          </>
+                        }
+                        secondary
+                        compact
+                        pending="Reading…"
+                      />
+                    )}
+                  </div>
+                  {sync && (
+                    <details>
+                      <summary className="cursor-pointer">
+                        {sync.revisions.length} revision{sync.revisions.length === 1 ? '' : 's'}{' '}
+                        inspected
+                        {partial.length > 0 ? `, ${partial.length} not read completely` : ''}
+                      </summary>
+                      <ul className="m-0 mt-2 grid list-none gap-1 p-0">
+                        {sync.revisions.map((r) => (
+                          <li key={r.revision}>
+                            <Mono>{r.revision.slice(0, 12)}</Mono>{' '}
+                            <span className="text-muted-foreground">
+                              {r.runs} run attempt{r.runs === 1 ? '' : 's'},{' '}
+                              {coverageText(r.coverage)}
+                              {r.reason ? ` (${r.reason})` : ''}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </div>
+              );
+            })}
+            <p className="m-0 text-muted-foreground">{builds.syncScope}</p>
+          </div>
+        )}
         {builds.items.length === 0 ? (
           <p className="m-0 px-4 py-5 text-muted-foreground">
             No builds recorded. Pipelines post builds to the API; GitHub Actions runs are read for
@@ -370,6 +498,11 @@ export async function Releases({
                 <TableRow key={b.id}>
                   <TableCell className="pl-4 font-semibold">
                     <Mono>{b.revision.slice(0, 12)}</Mono>
+                    {/* Narrow screens: which run (and attempt) rides under the revision. */}
+                    <span className="block font-normal text-muted-foreground sm:hidden">
+                      {b.name ?? sourceText(b.source)}
+                      {b.runAttempt ? `, attempt ${b.runAttempt}` : ''}
+                    </span>
                   </TableCell>
                   <TableCell className="hidden sm:table-cell">
                     {b.url ? (
@@ -379,6 +512,11 @@ export async function Releases({
                     ) : (
                       (b.name ?? sourceText(b.source))
                     )}
+                    {b.runAttempt ? (
+                      <span className="text-muted-foreground">, attempt {b.runAttempt}</span>
+                    ) : b.source === 'github_actions' ? (
+                      <span className="text-muted-foreground">, attempt not recorded</span>
+                    ) : null}
                   </TableCell>
                   <TableCell>
                     <StatusBadge status={b.status} text={statusText(b.status)} />
@@ -398,6 +536,11 @@ export async function Releases({
                       <span className="tabular-nums">{when(b.finishedAt)}</span>
                     ) : (
                       'Not finished'
+                    )}
+                    {b.startedAt && (
+                      <span className="block text-muted-foreground">
+                        started <span className="tabular-nums">{when(b.startedAt)}</span>
+                      </span>
                     )}
                   </TableCell>
                 </TableRow>

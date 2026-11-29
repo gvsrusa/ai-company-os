@@ -123,6 +123,17 @@ beforeAll(async () => {
 });
 afterAll(async () => db?.drop());
 
+/** The production deployment live now (ADR-0084), as a promotion approval binds it. */
+const liveProduction = async () => {
+  const r = await db.su.query<{ id: string; revision: string }>(
+    `SELECT id, revision FROM deployments WHERE application_id = $1 AND environment = 'production'
+       AND status = 'succeeded' ORDER BY finished_at DESC NULLS LAST, created_at DESC, id DESC LIMIT 1`,
+    [app],
+  );
+  const live = r.rows[0];
+  return live ? { deploymentId: live.id, revision: live.revision } : null;
+};
+
 describe('builds and artifacts', () => {
   it('bind a repository of the same application; reported builds are finished', async () => {
     expect(
@@ -238,7 +249,7 @@ describe('deployments', () => {
   it('never leave requested in production without a matching approved deployment.promote', async () => {
     const d = await addDeployment('production', sha('1'), build, artifact, dg('a'));
     expect(await sqlState(promote(d))).toBe('23514');
-    const req = async (target: Record<string, string>, st = 'approved') =>
+    const req = async (target: Record<string, unknown>, st = 'approved') =>
       (
         await db.su.query<{ id: string }>(
           `INSERT INTO approval_requests (tenant_id, company_id, action, target, target_digest, requested_by_type, requested_by_id, reason, policy_version, required_approvals, approver_role, expires_at, status)
@@ -253,13 +264,21 @@ describe('deployments', () => {
           ],
         )
       ).rows[0]!.id;
-    const exact = {
+    const legacy = {
       deploymentId: d,
       applicationId: app,
       environment: 'production',
       revision: sha('1'),
       artifactDigest: dg('a'),
     };
+    const exact = { ...legacy, replaces: await liveProduction() };
+    // ADR-0084: a production approval names the release it replaces, and it must be live.
+    expect(await sqlState(promote(d, await req(legacy)))).toBe('23514');
+    expect(
+      await sqlState(
+        promote(d, await req({ ...exact, replaces: { deploymentId: d, revision: sha('1') } })),
+      ),
+    ).toBe('23514');
     expect(await sqlState(promote(d, await req({ ...exact, artifactDigest: dg('e') })))).toBe(
       '23514',
     );
@@ -373,6 +392,7 @@ describe('deployments', () => {
             environment: 'production',
             revision: sha('1'),
             artifactDigest: dg('a'),
+            replaces: await liveProduction(),
           }),
           `sha256:${'7'.repeat(64)}`,
           a.userId,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attentionItems, queueHref, queueKindLabel } from './attention';
+import { attentionItems, queueActorLabel, queueHref, queueKindLabel } from './attention';
 
 const ME = '00000000-0000-4000-8000-000000000001';
 const OTHER = '00000000-0000-4000-8000-000000000002';
@@ -153,5 +153,24 @@ describe('work-queue rows (ADR-0051)', () => {
     };
     expect(queueKindLabel(failed)).toBe('Production check failed');
     expect(queueHref(TENANT, failed)).toBe(`/t/${TENANT}/d/${DEP}#recovery-h`);
+  });
+  it('labels a migration to close and links to its row on the interface lifecycle tab', () => {
+    const IFACE = '00000000-0000-4000-8000-0000000000e4';
+    const MIG = '00000000-0000-4000-8000-0000000000e5';
+    const ready = {
+      ...handoff,
+      kind: 'migration_ready' as const,
+      record: { type: 'consumer_migration' as const, id: MIG, title: 'Web off Orders 1.0.0' },
+      actor: { type: 'role' as const, role: 'member' as const },
+      link: {
+        resource: 'interface' as const,
+        id: IFACE,
+        tab: 'lifecycle' as const,
+        anchor: 'migration' as const,
+      },
+    };
+    expect(queueKindLabel(ready)).toBe('Migration to close');
+    expect(queueActorLabel(ready)).toBe('Any member');
+    expect(queueHref(TENANT, ready)).toBe(`/t/${TENANT}/i/${IFACE}?tab=lifecycle#migration-${MIG}`);
   });
 });

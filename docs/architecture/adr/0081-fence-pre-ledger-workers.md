@@ -127,3 +127,9 @@ state; phone folds the time into the second line). The deferral message names th
   not active (`spend_work_unfenced`) when the month arrives, and it becomes active when the run
   ends; an open paid pool job defers activation until it completes.
 - `packages/domain/src/execution-routes.test.ts`: queue derivation and routing.
+
+## Amendment — 2026-11-28 (ADR-0083)
+
+The deferred "no API-side worker offline readiness note" is resolved: run preview carries the
+non-blocking `ledger_worker_offline` / `ledger_worker_unknown` reasons and the plan form reads
+`GET /v1/tenants/:tenantId/ledger-workers`; queuing stays allowed.

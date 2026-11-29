@@ -6,3 +6,4 @@ export * from './openai-compatible.js';
 export * from './routing.js';
 export * from './spend.js';
 export * from './tools.js';
+export * from './usage-record.js';

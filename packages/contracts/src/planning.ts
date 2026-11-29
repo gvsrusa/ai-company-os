@@ -75,6 +75,18 @@ const PlanDraftBase = z.object({
   failureReason: z.string().nullable(),
   /** Set at hand-off; a draft still generating after it is failed by the reconciler (ADR-0062). */
   dispatchDeadline: Timestamp.nullable(),
+  /**
+   * The durable hand-off to the planning workflow (ADR-0086); null for drafts from before it.
+   * `pending`: not yet confirmed (shown as "confirming dispatch"): the same workflow is looked
+   * up and, only when it is confirmed missing, started again within a bounded window.
+   */
+  dispatch: z
+    .object({
+      state: z.enum(['pending', 'started', 'refused']),
+      attempts: z.number().int().min(0),
+    })
+    .strict()
+    .nullable(),
   createdBy: Uuid,
   version: Version,
   createdAt: Timestamp,

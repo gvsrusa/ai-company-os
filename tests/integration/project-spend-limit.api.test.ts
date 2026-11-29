@@ -520,26 +520,18 @@ describe('admission before any network I/O', () => {
     expect((calls.paid ?? 0) - before.paid).toBe(0);
     expect((calls.free ?? 0) - before.free).toBe(1);
 
-    // The planner is refused by the worker's reservation too (no API pre-check for drafts).
+    // A paid-only planner is refused before its draft exists (ADR-0083); nothing is sent.
     const objective = Objective.parse(
       (await alice.post(`/v1/companies/${p.company}/objectives`, { title: 'Zero' }, h)).body,
     );
     const proj = Project.parse((await alice.get(`/v1/projects/${pr}`, h)).body);
     await alice.patch(`/v1/projects/${pr}`, { objectiveId: objective.id }, ifm(proj.version));
-    const created = PlanDraft.parse(
-      (
-        await alice
-          .post(`/v1/objectives/${objective.id}/plan-drafts`, { projectId: pr, agentId: paid }, h)
-          .expect(201)
-      ).body,
-    );
-    let d = created;
-    await until(async () => {
-      d = PlanDraft.parse((await alice.get(`/v1/plan-drafts/${created.id}`, h)).body);
-      return d.status === 'failed' || d.status === 'ready';
-    }, 'the zero-cap draft');
-    expect(d.failureReason).toMatch(/project_spend_limit_exceeded/);
-    expect(d.usageMeasured).toBe(true); // nothing was sent, so nothing unknown was spent
+    const plan = await alice
+      .post(`/v1/objectives/${objective.id}/plan-drafts`, { projectId: pr, agentId: paid }, h)
+      .expect(409);
+    expect(plan.body.code).toBe('project_spend_limit_exceeded');
+    const drafts = await db.su.query(`SELECT 1 FROM plan_drafts WHERE project_id = $1`, [pr]);
+    expect(drafts.rowCount).toBe(0);
     expect((calls.paid ?? 0) - before.paid).toBe(0);
     expect((await reservations(pr)).map((x) => [x.route, x.state, x.reserved_micros])).toEqual([
       [R.free, 'settled', '0'],

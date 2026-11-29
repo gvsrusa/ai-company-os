@@ -599,6 +599,7 @@ export class UsageService {
       route: string;
       created_at: Date;
       note: string | null;
+      provider_response_id: string | null;
       run_kind: 'task_run' | 'planning_run';
       agent_run_id: string | null;
       task_id: string | null;
@@ -608,7 +609,7 @@ export class UsageService {
       objective_title: string | null;
     }>`
       SELECT x.id, x.state, x.reserved_micros::text AS reserved, x.route, x.created_at, x.note,
-             x.run_kind, x.agent_run_id, r.task_id, t.title AS task_title, x.plan_draft_id,
+             x.provider_response_id, x.run_kind, x.agent_run_id, r.task_id, t.title AS task_title, x.plan_draft_id,
              d.objective_id, d.objective_title
         FROM model_spend_reservations x
         LEFT JOIN agent_runs r ON r.id = x.agent_run_id
@@ -686,6 +687,7 @@ export class UsageService {
                 route: h.route,
                 createdAt: iso(new Date(h.created_at)),
                 note: h.note,
+                providerResponseId: h.provider_response_id,
                 source,
               },
             ]

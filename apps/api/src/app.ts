@@ -66,6 +66,7 @@ import { OperationsController } from './operations/operations.controller.js';
 import { OperationsService } from './operations/operations.service.js';
 import { ReconciliationService } from './operations/reconciliation.service.js';
 import { UsageService } from './operations/usage.service.js';
+import { SpendReconciliationService } from './operations/spend-reconciliation.service.js';
 import { WorkQueueService } from './operations/work-queue.service.js';
 import { ReconciliationScheduler } from './operations/reconciliation.scheduler.js';
 import { WorkController } from './work/work.controller.js';
@@ -74,6 +75,7 @@ import { PlanningController } from './planning/planning.controller.js';
 import { PlanningService } from './planning/planning.service.js';
 import { PlanLaunchService } from './planning/plan-launch.service.js';
 import { PlanDraftReconciler } from './planning/plan-draft.reconciler.js';
+import { PlanDispatchReconciler } from './planning/plan-dispatch.reconciler.js';
 import { RunDispatchReconciler } from './runtime/run-dispatch.reconciler.js';
 import { SpendLedgerWorkers } from './runtime/ledger-workers.js';
 import { InsightsController } from './work/insights.controller.js';
@@ -96,6 +98,9 @@ import { DeploymentVerificationService } from './releases/verification.service.j
 import { DeploymentVerificationController } from './releases/verification.controller.js';
 import { DeploymentRecoveryService } from './releases/recovery.service.js';
 import { DeploymentRecoveryController } from './releases/recovery.controller.js';
+import { StagingPromotionService } from './releases/staging-evidence.js';
+import { StagingPromotionController } from './releases/staging-promotion.controller.js';
+import { DeploymentLiveReleaseController } from './releases/live-release.controller.js';
 import { ImpactCheckService } from './engineering/impact-check.service.js';
 import { ContractEvidenceService } from './engineering/contract-evidence.js';
 import { ContractEvidenceController } from './engineering/contract-evidence.controller.js';
@@ -103,6 +108,8 @@ import { TestProfileService } from './engineering/test-profile.service.js';
 import { TestProfileController } from './engineering/test-profile.controller.js';
 import { RequiredChecksService } from './engineering/required-checks.service.js';
 import { RequiredChecksController } from './engineering/required-checks.controller.js';
+import { MergeModeService } from './approvals/merge-mode.service.js';
+import { MergeModeController } from './approvals/merge-mode.controller.js';
 import { IntegrationsController } from './integrations/integrations.controller.js';
 import { IntegrationsService } from './integrations/integrations.service.js';
 import { IncidentsController, SignalWebhookController } from './incidents/incidents.controller.js';
@@ -207,6 +214,8 @@ function appModule(deps: AppDeps) {
       ReleasesController,
       DeploymentVerificationController,
       DeploymentRecoveryController,
+      StagingPromotionController,
+      DeploymentLiveReleaseController,
       PortfolioController,
       IntegrationsController,
       IncidentsController,
@@ -220,6 +229,7 @@ function appModule(deps: AppDeps) {
       ContractEvidenceController,
       TestProfileController,
       RequiredChecksController,
+      MergeModeController,
     ],
     providers: [
       { provide: ENV, useValue: deps.env },
@@ -268,9 +278,11 @@ function appModule(deps: AppDeps) {
       ReconciliationService,
       WorkQueueService,
       UsageService,
+      SpendReconciliationService,
       ReconciliationScheduler,
       ApprovalsService,
       ReleasesService,
+      StagingPromotionService,
       ReleaseCompareService,
       DeploymentVerificationService,
       DeploymentRecoveryService,
@@ -278,6 +290,7 @@ function appModule(deps: AppDeps) {
       ContractEvidenceService,
       TestProfileService,
       RequiredChecksService,
+      MergeModeService,
       IntegrationsService,
       SignalsService,
       ChangeRecordsService,
@@ -291,6 +304,7 @@ function appModule(deps: AppDeps) {
       PlanningService,
       PlanLaunchService,
       PlanDraftReconciler,
+      PlanDispatchReconciler,
       RunDispatchReconciler,
       SpendLedgerWorkers,
       {

@@ -197,7 +197,11 @@ beforeAll(async () => {
       if (req.method === 'GET' && path === `${base}/actions/runs`) {
         if (github.runsStatus) return reply(github.runsStatus, { message: 'Server Error' });
         const head = new URLSearchParams(query).get('head_sha') ?? '';
-        const runs = github.runs.get(head) ?? [];
+        // Every run GitHub lists names its attempt (ADR-0085); these are first attempts.
+        const runs = (github.runs.get(head) ?? []).map((r) => ({
+          run_attempt: 1,
+          ...(r as Record<string, unknown>),
+        }));
         return reply(200, { total_count: runs.length, workflow_runs: runs });
       }
       if (req.method === 'POST' && path === `${base}/deployments`) {
@@ -586,8 +590,11 @@ describe('production promotion (OPS-003)', () => {
       environment: 'production',
       revision: MERGE,
       artifactDigest: dg('a'),
+      replaces: null, // ADR-0084: a first launch
     });
-    expect(req.title).toBe(`Promote ${MERGE.slice(0, 12)} (${'a'.repeat(12)}) to production`);
+    expect(req.title).toBe(
+      `Promote ${MERGE.slice(0, 12)} (${'a'.repeat(12)}) to production, first launch`,
+    );
     await approve(req.id, dave, 403); // the requester never approves their own request
     await approve(req.id);
     const promoted = Deployment.parse((await promote(ids.prod!, dave)).body);
