@@ -27,6 +27,8 @@ const KIND_LABEL: Record<SearchKind, string> = {
   interface: 'Interfaces',
   approval: 'Approvals',
   deployment: 'Deployments',
+  run: 'Runs',
+  build: 'Builds',
 };
 
 interface Group {
@@ -201,7 +203,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
               <Combobox.Input
                 data-slot="palette-input"
                 aria-label="Search or jump to…"
-                placeholder="Find a task, project, application, approval… or paste an id"
+                placeholder="Find a task, project, application, approval… or paste an id, commit or digest"
                 className="h-12 w-full bg-transparent outline-none placeholder:text-muted-foreground"
               />
             </div>
@@ -230,10 +232,12 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                             <Combobox.Item
                               key={i.href}
                               value={i}
-                              className="flex min-h-10 cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2 data-highlighted:bg-muted"
+                              className="flex min-h-10 cursor-pointer flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 rounded-md px-3 py-2 data-highlighted:bg-muted"
                             >
-                              <span className="truncate">{i.label}</span>
-                              <span className="max-w-[45%] shrink-0 truncate text-xs text-muted-foreground">
+                              {/* Labels are never cut: a long one wraps and its hint moves under
+                                  it, so two builds of one commit stay distinguishable (ADR-0095). */}
+                              <span className="min-w-0 [overflow-wrap:anywhere]">{i.label}</span>
+                              <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
                                 {i.hint}
                               </span>
                             </Combobox.Item>

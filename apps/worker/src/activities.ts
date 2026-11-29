@@ -34,6 +34,7 @@ import {
   PULL_REQUEST_TOOLS,
 } from '@aicos/agent-runtime';
 import {
+  endRunOnce,
   knowledgeProvenance,
   searchCatalog,
   searchKnowledge,
@@ -101,6 +102,15 @@ import {
   settleCall,
 } from './spend.js';
 import { integrationCatalog, runIntegrationTool } from './integration-tools.js';
+import {
+  authorizeEffect,
+  boundedTimeout,
+  cancelRequested,
+  deadlinePassed,
+  fenced,
+  remainingMs,
+  RUN_DEADLINE_PASSED,
+} from './run-fence.js';
 
 export type Outcome = 'completed_unverified' | 'failed' | 'cancelled' | 'budget_exhausted';
 
@@ -122,6 +132,11 @@ export interface RunContext {
    * platform runs (and on runs started before pools existed).
    */
   pool?: { taskQueue: string; workspaceTools: string[] } | null;
+  /**
+   * The run's absolute deadline (epoch ms; started_at + maxDurationSeconds, ADR-0092), fixed by
+   * the database when the run started. Absent on runs whose start was recorded before 0079.
+   */
+  deadlineAt?: number | null;
 }
 
 /** Endpoint coordinates sent to a pool: the credential by reference name only. */
@@ -488,6 +503,8 @@ export function createActivities(deps: Deps) {
             coding: false,
             taskTitle: '',
           };
+        // ADR-0092: cancellation requested before the workflow took the run; nothing starts.
+        if (run.cancel_requested_at) throw cancelRequested();
         const agent = await trx
           .selectFrom('agents')
           .selectAll()
@@ -519,8 +536,10 @@ export function createActivities(deps: Deps) {
           ? 'private-pool'
           : (await adapterFor(trx, deps, env, run.company_id, base.modelRoutes[0] ?? '')).adapter
               .id;
+        let deadline = run.deadline_at;
         if (run.state === 'queued') {
-          await trx
+          // The database fixes the deadline from started_at (0079); it never moves afterwards.
+          const started = await trx
             .updateTable('agent_runs')
             .set({
               state: 'running',
@@ -529,7 +548,9 @@ export function createActivities(deps: Deps) {
               adapter_version: AGENT_RUNTIME_VERSION,
             })
             .where('id', '=', run.id)
-            .execute();
+            .returning('deadline_at')
+            .executeTakeFirstOrThrow();
+          deadline = started.deadline_at;
         }
         await emit(trx, env, run.company_id, 1, 'RUN_STARTED', {
           agentVersion: run.agent_version,
@@ -578,6 +599,7 @@ export function createActivities(deps: Deps) {
           coding,
           taskTitle: task.title,
           pool: pool ? { taskQueue: pool.task_queue, workspaceTools: [...WORKSPACE_TOOLS] } : null,
+          deadlineAt: deadline ? deadline.getTime() : null,
         };
       });
     },
@@ -604,6 +626,10 @@ export function createActivities(deps: Deps) {
       const seqs = modelStepSeqs(input.seq, activity.info.attempt);
       const first = await withRunTx(db, env, async (trx) => {
         const run = await runRow(trx, env);
+        // ADR-0092: a retried or late step after cancellation or the deadline asks nothing.
+        if (run.cancel_requested_at) throw cancelRequested();
+        if (run.deadline_at && remainingMs(run.deadline_at) <= 0)
+          throw deadlinePassed(run.deadline_at);
         const routes = routesOf(run);
         const route = routes[input.routeIndex] ?? routes[0] ?? '';
         const { adapter, pricing, endpointVersion } = await adapterFor(
@@ -628,14 +654,17 @@ export function createActivities(deps: Deps) {
           pricing,
           endpointVersion,
           maxTotalTokens: run.limits.maxTotalTokens,
+          deadline: run.deadline_at,
         };
       });
-      const { companyId, routes } = first;
+      const { companyId, routes, deadline } = first;
       // ADR-0069: every physical call is authorized against the project's monthly ledger first.
+      // Each call's timeout is bounded by the time left before the run's deadline (ADR-0092).
+      const timeoutMs = deps.modelTimeoutMs ?? 150_000;
       const request = {
         messages: input.messages,
         tools: input.tools,
-        timeoutMs: deps.modelTimeoutMs ?? 150_000,
+        timeoutMs,
         signal: activity.cancellationSignal,
         maxOutputTokens: outputCeiling(
           first.maxTotalTokens,
@@ -659,6 +688,7 @@ export function createActivities(deps: Deps) {
         routeAttempt: 1 | 2,
       ) => {
         const started = Date.now();
+        if (remainingMs(deadline, started) <= 0 && deadline) throw deadlinePassed(deadline);
         // Heartbeats let Temporal detect a dead worker quickly and deliver cancellation, which
         // aborts the in-flight model request.
         const beat = setInterval(() => activity.heartbeat(), 5000);
@@ -671,7 +701,7 @@ export function createActivities(deps: Deps) {
             endpointVersion: a.endpointVersion,
             pricing: a.pricing,
             adapter: a.adapter,
-            request,
+            request: { ...request, timeoutMs: boundedTimeout(timeoutMs, deadline, started) },
           });
           await recordCall(env, companyId, a.route, {
             ok: true,
@@ -710,7 +740,16 @@ export function createActivities(deps: Deps) {
           await failed(seqs.first, { route: first.route, error: reasonOf(e) });
           throw permanent(e);
         }
-        // The provider is unavailable: at most one fallback per step, within the policy.
+        // The provider is unavailable: at most one fallback per step, within the policy, and
+        // never at or after the run's deadline (ADR-0092).
+        if (deadline && remainingMs(deadline) <= 0) {
+          await failed(seqs.first, {
+            route: first.route,
+            error: e.message,
+            fallback: "the run's time limit ended",
+          });
+          throw deadlinePassed(deadline);
+        }
         const next = await withRunTx(db, env, async (trx) => {
           const policy = await trx
             .selectFrom('execution_policies')
@@ -811,6 +850,9 @@ export function createActivities(deps: Deps) {
       };
     }> {
       const env = envelope(input.token, envelopeKey);
+      // ADR-0092: the tool's effect is authorized (and committed) before anything runs; after
+      // cancellation or the deadline it is refused and never starts.
+      await authorizeEffect(db, env, { kind: 'tool', seq: input.seq, name: input.call.name });
       return withRunTx(db, env, async (trx) => {
         const run = await runRow(trx, env);
         // Integration tools reach the model as model-safe names; map back against the grants.
@@ -975,31 +1017,36 @@ export function createActivities(deps: Deps) {
           .where('run_id', '=', env.runId)
           .where('status', 'in', ['queued', 'leased'])
           .execute();
-      const jobId = await withRunTx(db, env, async (trx) => {
-        const run = await runRow(trx, env);
-        const pool = await poolOf(trx, deps, run);
-        if (!pool || !run.worker_pool_id)
-          throw ApplicationFailure.nonRetryable(
-            'the run has no private worker pool',
-            'PoolUnavailable',
-          );
-        // A dispatch retried after a platform worker restart replaces the run's open job.
-        await cancelOpen(trx);
-        const row = await trx
-          .insertInto('pool_jobs')
-          .values({
-            tenant_id: env.tenantId,
-            company_id: run.company_id,
-            pool_id: run.worker_pool_id,
-            run_id: env.runId,
-            seq: input.seq,
-            kind: input.kind,
-            input: body,
-          })
-          .returning('id')
-          .executeTakeFirstOrThrow();
-        return row.id;
-      });
+      // The job is created through the run's effect fence (0079); the lock is taken first so
+      // replacing an open job cannot deadlock with a cancellation.
+      const jobId = await fenced(() =>
+        withRunTx(db, env, async (trx) => {
+          await sql`SELECT run_effect_lock(${env.runId}::uuid)`.execute(trx);
+          const run = await runRow(trx, env);
+          const pool = await poolOf(trx, deps, run);
+          if (!pool || !run.worker_pool_id)
+            throw ApplicationFailure.nonRetryable(
+              'the run has no private worker pool',
+              'PoolUnavailable',
+            );
+          // A dispatch retried after a platform worker restart replaces the run's open job.
+          await cancelOpen(trx);
+          const row = await trx
+            .insertInto('pool_jobs')
+            .values({
+              tenant_id: env.tenantId,
+              company_id: run.company_id,
+              pool_id: run.worker_pool_id,
+              run_id: env.runId,
+              seq: input.seq,
+              kind: input.kind,
+              input: body,
+            })
+            .returning('id')
+            .executeTakeFirstOrThrow();
+          return row.id;
+        }),
+      );
       let open = true;
       let queuedSince = Date.now();
       let cancelledAt: number | null = null;
@@ -1013,6 +1060,15 @@ export function createActivities(deps: Deps) {
                         error_message = 'the private worker pool leased the job 3 times without returning a result'
                       WHERE id = ${jobId} AND status = 'leased' AND lease_expires_at <= now()
                         AND attempts >= 3`.execute(trx);
+            // ADR-0092: past the run's deadline an open job whose lease ran out is not offered
+            // again (a lease never runs past the deadline).
+            await sql`UPDATE pool_jobs SET status = 'expired', lease_expires_at = NULL,
+                        finished_at = now(), error_type = 'RunDeadlinePassed',
+                        error_message = 'the run''s time limit ended before the private worker pool finished this work'
+                      WHERE id = ${jobId} AND deadline_at <= clock_timestamp()
+                        AND (status = 'queued' OR (status = 'leased' AND lease_expires_at <= now()))`.execute(
+              trx,
+            );
             await sql`UPDATE pool_jobs SET status = 'queued', lease_expires_at = NULL
                       WHERE id = ${jobId} AND status = 'leased' AND lease_expires_at <= now()
                         AND attempts < 3`.execute(trx);
@@ -1021,6 +1077,10 @@ export function createActivities(deps: Deps) {
               .select(['status', 'result', 'error_type', 'error_message', 'retryable'])
               .where('id', '=', jobId)
               .executeTakeFirstOrThrow();
+            if (row.status === 'cancelled') {
+              const r = await runRow(trx, env);
+              return { ...row, cancelRequested: r.cancel_requested_at !== null };
+            }
             // Revocation takes effect while waiting, too. An answer that already arrived is
             // returned: the record activity re-checks the pool and refuses it visibly.
             if (row.status === 'queued' || row.status === 'leased')
@@ -1034,6 +1094,11 @@ export function createActivities(deps: Deps) {
           if (job.status === 'failed' || job.status === 'expired') {
             open = false;
             const reported = job.error_type ?? '';
+            if (job.status === 'expired' && reported === RUN_DEADLINE_PASSED)
+              throw ApplicationFailure.nonRetryable(
+                `run_deadline_passed: ${job.error_message ?? "the run's time limit ended"}`,
+                RUN_DEADLINE_PASSED,
+              );
             const type =
               job.status === 'expired'
                 ? 'PoolJobExpired'
@@ -1049,6 +1114,9 @@ export function createActivities(deps: Deps) {
           }
           if (job.status === 'cancelled') {
             open = false;
+            // ADR-0092: the run's cancellation is committed; the outcome does not depend on
+            // Temporal delivering it.
+            if ('cancelRequested' in job && job.cancelRequested) throw cancelRequested();
             // Cancelled with its run: Temporal's cancellation follows; wait for it (bounded).
             cancelledAt ??= Date.now();
             if (Date.now() - cancelledAt > 30_000)
@@ -1506,12 +1574,20 @@ export function createActivities(deps: Deps) {
     async poolPublishPlan(input: {
       token: string;
       taskTitle: string;
+      /** The publication's sequence number (absent from workflows started before 0079). */
+      seq?: number;
     }): Promise<
       | { existing: { url: string; number: number } }
       | { nothing: true }
       | { publish: PoolPublishInput }
     > {
       const env = envelope(input.token, envelopeKey);
+      // ADR-0092: publication is authorized (committed) before the pool is asked to publish.
+      await authorizeEffect(db, env, {
+        kind: 'publication',
+        seq: input.seq ?? 0,
+        name: 'pull_request',
+      });
       return withRunTx(db, env, async (trx) => {
         const run = await runRow(trx, env);
         const existing = await trx
@@ -1746,44 +1822,59 @@ export function createActivities(deps: Deps) {
       const env = envelope(input.token, envelopeKey);
       // ADR-0069: a hold still open at the end may have been sent (a crash after authorization).
       await closeRunHolds(db, env, 'the run ended with this call unsettled; it may have been sent');
+      let recorded: Outcome = input.outcome;
       await withRunTx(db, env, async (trx) => {
-        const run = await runRow(trx, env);
+        // Locked: a cancellation committing meanwhile is seen here, never after (ADR-0092).
+        const run = await trx
+          .selectFrom('agent_runs')
+          .selectAll()
+          .where('id', '=', env.runId)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
+        if (!run)
+          throw ApplicationFailure.nonRetryable('run not found for this envelope', 'RunNotFound');
         if (run.state !== 'queued' && run.state !== 'running') return; // already finished (retry)
+        // ADR-0092: once cancellation was requested the run ends cancelled, whatever a late
+        // worker reports; work already authorized keeps its evidence (events, output, charge).
+        const outcome: Outcome = run.cancel_requested_at ? 'cancelled' : input.outcome;
+        recorded = outcome;
+        const reason =
+          outcome !== input.outcome
+            ? `cancelled by a person; the run had reached ${input.outcome.replace('_', ' ')}${input.reason ? ` (${input.reason})` : ''}`
+            : input.reason;
         const state =
-          input.outcome === 'completed_unverified'
+          outcome === 'completed_unverified'
             ? 'succeeded'
-            : input.outcome === 'cancelled'
+            : outcome === 'cancelled'
               ? 'cancelled'
               : 'failed';
         const nextTask =
-          input.outcome === 'completed_unverified'
+          outcome === 'completed_unverified'
             ? 'in_review'
-            : input.outcome === 'cancelled'
+            : outcome === 'cancelled'
               ? 'ready'
               : 'failed';
-        await trx
-          .updateTable('agent_runs')
-          .set({
-            state,
-            outcome: input.outcome,
-            usage: JSON.stringify(input.usage),
-            output: input.output ? input.output.slice(0, 20_000) : null,
-            failure_reason: input.reason ? input.reason.slice(0, 2000) : null,
-            ended_at: new Date(),
-          })
-          .where('id', '=', run.id)
-          .execute();
+        // ADR-0093: the conditional terminal write shared with outcome recovery; losing it means
+        // the outcome was already recorded, so nothing else is written.
+        const ended = await endRunOnce(trx, run.id, {
+          state,
+          outcome,
+          usage: JSON.stringify(input.usage),
+          output: input.output ? input.output.slice(0, 20_000) : null,
+          failureReason: reason ?? null,
+        });
+        if (!ended) return;
         const eventType: RunEventType =
-          input.outcome === 'completed_unverified'
+          outcome === 'completed_unverified'
             ? 'RUN_COMPLETED'
-            : input.outcome === 'cancelled'
+            : outcome === 'cancelled'
               ? 'RUN_CANCELLED'
-              : input.outcome === 'budget_exhausted'
+              : outcome === 'budget_exhausted'
                 ? 'BUDGET_EXHAUSTED'
                 : 'RUN_FAILED';
         await emit(trx, env, run.company_id, input.seq, eventType, {
-          outcome: input.outcome,
-          ...(input.reason ? { reason: input.reason.slice(0, 500) } : {}),
+          outcome,
+          ...(reason ? { reason: reason.slice(0, 500) } : {}),
           ...(input.output ? { outputPreview: preview(input.output) } : {}),
           usage: input.usage,
         });
@@ -1792,7 +1883,12 @@ export function createActivities(deps: Deps) {
           .select(['state'])
           .where('id', '=', run.task_id)
           .executeTakeFirstOrThrow();
-        if (task.state === 'running') {
+        // ADR-0092: the task moves only while this run still owns it: its latest move into
+        // running was made for this run.
+        const owns = await sql<{
+          owns: boolean;
+        }>`SELECT auth.current_run_owns_task() AS owns`.execute(trx);
+        if (task.state === 'running' && owns.rows[0]?.owns === true) {
           await trx
             .updateTable('tasks')
             .set({ state: nextTask })
@@ -1808,7 +1904,7 @@ export function createActivities(deps: Deps) {
               to_state: nextTask,
               actor_type: 'agent',
               actor_id: run.agent_id,
-              reason: `run ${input.outcome.replace('_', ' ')}`,
+              reason: `run ${outcome.replace('_', ' ')}`,
               run_id: run.id,
               correlation_id: correlationOf(run),
             })
@@ -1826,7 +1922,7 @@ export function createActivities(deps: Deps) {
             resource_id: run.id,
             correlation_id: correlation,
             event_metadata: JSON.stringify({
-              outcome: input.outcome,
+              outcome,
               usage: input.usage,
               taskId: run.task_id,
             }),
@@ -1843,13 +1939,13 @@ export function createActivities(deps: Deps) {
             payload: JSON.stringify({
               runId: run.id,
               taskId: run.task_id,
-              outcome: input.outcome,
+              outcome,
               correlationId: correlation,
             }),
           })
           .execute();
       });
-      deps.log.info({ runId: env.runId, outcome: input.outcome }, 'run finished');
+      deps.log.info({ runId: env.runId, outcome: recorded }, 'run finished');
     },
 
     /** Coding runs: downloads the repository at its default-branch head into the run workspace. */
@@ -1892,6 +1988,8 @@ export function createActivities(deps: Deps) {
       taskTitle: string;
     }): Promise<{ url: string; number: number; testsPassed: boolean | null } | null> {
       const env = envelope(input.token, envelopeKey);
+      // ADR-0092: publication is authorized (committed) before any repository write.
+      await authorizeEffect(db, env, { kind: 'publication', seq: input.seq, name: 'pull_request' });
       return withRunTx(db, env, async (trx) => {
         const run = await runRow(trx, env);
         const task = await trx

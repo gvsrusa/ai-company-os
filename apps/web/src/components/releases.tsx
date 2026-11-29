@@ -4,6 +4,7 @@ import type { z } from 'zod';
 import {
   ApplicationReleasePolicy,
   ApprovalRequestList,
+  Build,
   BuildList,
   CiHistoryLoadList,
   DeploymentComparison,
@@ -64,6 +65,8 @@ const attemptText = (o: string) =>
     mismatch: 'gap: GitHub answered for something else',
     not_read: 'not read yet',
   })[o] ?? o;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Where a build came from, as people say it. */
 export const sourceText = (s: string) =>
   ({ github_actions: 'GitHub Actions', api: 'API', manual: 'Manual' })[s] ?? s;
@@ -80,6 +83,7 @@ export async function Releases({
   promote,
   manage,
   repositories = [],
+  selectedBuild,
 }: {
   tenantId: string;
   applicationId: string;
@@ -90,6 +94,8 @@ export async function Releases({
   manage: boolean;
   /** The application's GitHub repositories, whose Actions runs can be read. */
   repositories?: { id: string; name: string }[];
+  /** ADR-0095: a build opened by id (from search); shown and marked even past the newest 100. */
+  selectedBuild?: string | undefined;
 }) {
   // Promotion requests for gated deployments: which are waiting for a decision, which approved.
   const promotions = (status: 'pending' | 'approved') =>
@@ -109,24 +115,44 @@ export async function Releases({
           )
         : null,
     );
-  const [builds, deployments, pendingFor, approvedFor, policy, history] = await Promise.all([
-    api(BuildList, `/v1/applications/${encodeURIComponent(applicationId)}/builds`, {
-      tenantId,
-    }).then(must),
-    api(DeploymentList, `/v1/applications/${encodeURIComponent(applicationId)}/deployments`, {
-      tenantId,
-    }).then(must),
-    promotions('pending'),
-    promotions('approved'),
-    api(
-      ApplicationReleasePolicy,
-      `/v1/applications/${encodeURIComponent(applicationId)}/release-policy`,
-      { tenantId },
-    ),
-    api(CiHistoryLoadList, `/v1/applications/${encodeURIComponent(applicationId)}/ci-history`, {
-      tenantId,
-    }).then((r) => (r.ok ? r.data.items : [])),
-  ]);
+  const selectedId = selectedBuild && UUID.test(selectedBuild) ? selectedBuild : null;
+  const [builds, deployments, pendingFor, approvedFor, policy, history, picked] = await Promise.all(
+    [
+      api(BuildList, `/v1/applications/${encodeURIComponent(applicationId)}/builds`, {
+        tenantId,
+      }).then(must),
+      api(DeploymentList, `/v1/applications/${encodeURIComponent(applicationId)}/deployments`, {
+        tenantId,
+      }).then(must),
+      promotions('pending'),
+      promotions('approved'),
+      api(
+        ApplicationReleasePolicy,
+        `/v1/applications/${encodeURIComponent(applicationId)}/release-policy`,
+        { tenantId },
+      ),
+      api(CiHistoryLoadList, `/v1/applications/${encodeURIComponent(applicationId)}/ci-history`, {
+        tenantId,
+      }).then((r) => (r.ok ? r.data.items : [])),
+      selectedId
+        ? api(Build, `/v1/builds/${encodeURIComponent(selectedId)}`, { tenantId }).then(
+            (r): BuildItem | null =>
+              r.ok
+                ? r.data.applicationId === applicationId
+                  ? r.data
+                  : null
+                : r.status === 404
+                  ? null
+                  : must(r),
+          )
+        : Promise.resolve(null),
+    ],
+  );
+  // The selected build is always listed, first when it is older than the newest 100 shown.
+  const buildRows =
+    picked && !builds.items.some((b) => b.id === picked.id)
+      ? [picked, ...builds.items]
+      : builds.items;
   // ADR-0091: the newest GitHub Actions build of each revision offers "Load CI history".
   const seenRevisions = new Set<string>();
   const historyFor = new Set<string>();
@@ -445,7 +471,19 @@ export async function Releases({
           </Table>
         )}
       </Section>
-      <Section id="builds-h" title="Builds" count={builds.items.length}>
+      <Section id="builds-h" title="Builds" count={buildRows.length}>
+        {selectedBuild !== undefined && (
+          <p className="m-0 border-b px-4 py-3" role={picked ? 'status' : 'alert'}>
+            {picked ? (
+              <>
+                Showing build <Mono>{picked.id.slice(0, 8)}</Mono> of{' '}
+                <Mono>{picked.revision.slice(0, 12)}</Mono>, marked in the list below.
+              </>
+            ) : (
+              'The build in this link is not a build of this application, or you cannot open it. No other build is selected in its place.'
+            )}
+          </p>
+        )}
         {repositories.length > 0 && (
           <div className="grid gap-3 border-b px-4 py-3">
             {repositories.map((repo) => {
@@ -565,7 +603,7 @@ export async function Releases({
             </ul>
           </div>
         )}
-        {builds.items.length === 0 ? (
+        {buildRows.length === 0 ? (
           <p className="m-0 px-4 py-5 text-muted-foreground">
             No builds recorded. Pipelines post builds to the API; GitHub Actions runs are read for
             recent pull request heads.
@@ -583,8 +621,14 @@ export async function Releases({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {builds.items.map((b) => (
-                <TableRow key={b.id}>
+              {buildRows.map((b) => (
+                <TableRow
+                  key={b.id}
+                  id={`build-${b.id}`}
+                  {...(b.id === picked?.id
+                    ? { 'data-state': 'selected', 'aria-current': 'true' as const }
+                    : {})}
+                >
                   <TableCell className="pl-4 font-semibold">
                     <Mono>{b.revision.slice(0, 12)}</Mono>
                     {/* Narrow screens: which run (and attempt) rides under the revision. */}

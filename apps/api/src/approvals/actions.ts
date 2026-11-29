@@ -609,3 +609,33 @@ export function actionDef(action: string): ApprovalActionDef | undefined {
     ? APPROVAL_REGISTRY[action as ApprovalActionName]
     : undefined;
 }
+
+/** What each action does, for a stored target its own title cannot render (ADR-0095). */
+const FALLBACK_TITLE: Readonly<Record<ApprovalActionName, string>> = {
+  'pull_request.merge': 'Merge a pull request',
+  'http.write': 'Write to an HTTP integration',
+  'mcp.call': 'Call an MCP tool',
+  'data.export': 'Export data',
+  'deployment.promote': 'Promote a deployment',
+  'architecture.reuse': 'Reuse an architecture decision',
+  'contract.retire_exception': 'Retire a contract version by exception',
+  'change.implement': 'Implement a change',
+};
+
+/**
+ * The one title of an approval request, in the approval center and in search (ADR-0095). A target
+ * recorded before its action's current shape (a legacy target missing fields the title reads)
+ * gets the action's plain description with "(earlier request format)", never an error; an
+ * unknown action shows its name.
+ */
+export function approvalTitle(action: string, target: unknown): string {
+  const def = actionDef(action);
+  if (!def) return action;
+  try {
+    const title = def.title(target);
+    if (typeof title === 'string' && title.length > 0 && !title.includes('undefined')) return title;
+  } catch {
+    // Fall through: the stored target predates the fields this title reads.
+  }
+  return `${FALLBACK_TITLE[action as ApprovalActionName]} (earlier request format)`;
+}

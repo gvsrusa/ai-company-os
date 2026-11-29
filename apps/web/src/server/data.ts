@@ -1,5 +1,5 @@
 import { notFound } from 'next/navigation';
-import { Me, MemberList, Tenant, type Problem } from '@aicos/contracts';
+import { Me, MemberList, ReviewerCandidates, Tenant, type Problem } from '@aicos/contracts';
 import { api, requireSession, type ApiResult } from './api';
 
 /** Unwraps a read: 404 (including resources outside the caller's tenants) → Next notFound(). */
@@ -60,3 +60,14 @@ export async function sessionName(): Promise<string> {
  */
 export const canManageCompanies = (role: string) => role === 'owner' || role === 'admin';
 export const canCreateProjects = (role: string) => role !== 'auditor';
+
+/** Who a review may be assigned to (ADR-0094): the API's own eligible set, by user id. */
+export async function loadReviewerIds(tenantId: string): Promise<string[]> {
+  const r = must(
+    await api(
+      ReviewerCandidates,
+      `/v1/tenants/${encodeURIComponent(tenantId)}/reviewer-candidates`,
+    ),
+  );
+  return r.items.map((x) => x.userId);
+}

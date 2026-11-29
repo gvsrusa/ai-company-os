@@ -26,6 +26,14 @@ describe('byRelevance', () => {
     ];
     expect(rows.sort(byRelevance).map((r) => r.id)).toEqual(['d', 'e', 'c', 'b', 'a']);
   });
+
+  it('puts identifier matches before every title match, even an older one', () => {
+    const rows = [
+      at('title', 'exact', '2026-11-28T00:00:00Z'),
+      { ...at('sha', 'exact', '2020-01-01T00:00:00Z'), identified: true },
+    ];
+    expect(rows.sort(byRelevance).map((r) => r.id)).toEqual(['sha', 'title']);
+  });
 });
 
 describe('likeEscape', () => {

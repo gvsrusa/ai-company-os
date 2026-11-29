@@ -439,7 +439,8 @@ describe('verification follow-up (ADR-0072)', () => {
     expect(msg).toEqual({
       title: 'AI Company OS',
       body: 'A production release needs a post-release check in Acme.',
-      url: `/t/${p.tenant}/d/${ids.d1}`,
+      // The queue link with its anchor (ADR-0096): the click lands on the check form.
+      url: `/t/${p.tenant}/d/${ids.d1}#verification-h`,
       tag: `verification_due:${ids.d1}`,
     });
     // The same episode again (a replayed event, another link) is never planned twice.

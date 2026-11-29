@@ -3,6 +3,8 @@ import { createDocument, type ZodOpenApiOperationObject } from 'zod-openapi';
 
 export type OpenApiDocument = ReturnType<typeof createDocument>;
 import { ListQuery, Problem, Uuid } from './common.js';
+import { RunOutcomeCheck } from './run-outcome.js';
+import { ReviewerAssignment, ReviewerCandidates } from './review-assignment.js';
 import {
   ChangeRecord,
   ChangeRecordCreate,
@@ -61,6 +63,8 @@ import {
   Me,
   Member,
   MemberList,
+  MemberSuspend,
+  MemberSuspensionImpact,
 } from './identity.js';
 import { Tenant, TenantCreate } from './tenants.js';
 import { TenantSecret, TenantSecretList, TenantSecretName, TenantSecretPut } from './secrets.js';
@@ -208,6 +212,8 @@ import {
   PlanDraftList,
   PlanDraftUpdate,
   PlanDraftCancel,
+  PlanDraftQueueDismiss,
+  PlanDraftQueueDismissal,
 } from './planning.js';
 import {
   Connection,
@@ -465,6 +471,8 @@ export const API_ROUTES = [
   ['get', '/v1/repositories/:repositoryId/test-profile'],
   ['put', '/v1/repositories/:repositoryId/test-profile'],
   ['get', '/v1/agent-runs/:runId/continuation'],
+  // ADR-0093: the outcome reconciler's last look at a dispatched run.
+  ['get', '/v1/agent-runs/:runId/outcome-check'],
   ['get', '/v1/pull-requests/:pullRequestId/contract-evidence'],
   ['post', '/v1/pull-requests/:pullRequestId/impact-checks/:checkId/exception'],
   ['get', '/v1/approval-requests/:requestId/contract-evidence'],
@@ -560,6 +568,8 @@ export const API_ROUTES = [
   ['delete', '/v1/tasks/:taskId/dependencies/:dependsOnTaskId'],
   ['get', '/v1/projects/:projectId/dashboard'],
   ['get', '/v1/projects/:projectId/coding-setup'],
+  ['get', '/v1/tenants/:tenantId/reviewer-candidates'],
+  ['get', '/v1/tasks/:taskId/reviewer-assignment'],
   ['get', '/v1/companies/:companyId/blocker-impact'],
   ['get', '/v1/projects/:projectId/timeline'],
   ['post', '/v1/projects/:projectId/requirements'],
@@ -570,6 +580,8 @@ export const API_ROUTES = [
   ['get', '/v1/requirements/:requirementId/trace'],
   ['get', '/v1/requirements/:requirementId/link-candidates'],
   ['get', '/v1/tenants/:tenantId/members'],
+  ['get', '/v1/tenants/:tenantId/members/:userId/suspension'],
+  ['post', '/v1/tenants/:tenantId/members/:userId/suspension'],
   ['post', '/v1/companies/:companyId/knowledge'],
   ['get', '/v1/companies/:companyId/knowledge/search'],
   ['get', '/v1/knowledge/:knowledgeId'],
@@ -596,6 +608,7 @@ export const API_ROUTES = [
   ['post', '/v1/applications/:applicationId/builds'],
   ['get', '/v1/applications/:applicationId/builds'],
   ['post', '/v1/repositories/:repositoryId/sync-builds'],
+  ['get', '/v1/builds/:buildId'],
   ['post', '/v1/builds/:buildId/ci-history'],
   ['post', '/v1/deployments/:deploymentId/ci-history'],
   ['get', '/v1/applications/:applicationId/ci-history'],
@@ -665,6 +678,7 @@ export const API_ROUTES = [
   ['patch', '/v1/plan-drafts/:draftId'],
   ['post', '/v1/plan-drafts/:draftId/apply'],
   ['post', '/v1/plan-drafts/:draftId/cancel'],
+  ['post', '/v1/plan-drafts/:draftId/queue-dismissal'],
   ['get', '/v1/plan-drafts/:draftId/launch'],
   ['post', '/v1/plan-drafts/:draftId/launch'],
 ] as const;
@@ -902,6 +916,9 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/plan-drafts/{draftId}/cancel': {
         post: tenantIfMatch({ draftId: Uuid }, PlanDraftCancel, PlanDraft),
       },
+      '/v1/plan-drafts/{draftId}/queue-dismissal': {
+        post: tenantIfMatch({ draftId: Uuid }, PlanDraftQueueDismiss, PlanDraftQueueDismissal),
+      },
       '/v1/plan-drafts/{draftId}/apply': {
         post: tenantIfMatch({ draftId: Uuid }, null, PlanDraft),
       },
@@ -927,6 +944,18 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/projects/{projectId}/coding-setup': {
         get: tenantGet({ projectId: Uuid }, CodingSetup),
+      },
+      '/v1/tenants/{tenantId}/reviewer-candidates': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }) },
+          responses: {
+            '200': { description: 'Who a review may be assigned to', ...json(ReviewerCandidates) },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tasks/{taskId}/reviewer-assignment': {
+        get: tenantGet({ taskId: Uuid }, ReviewerAssignment),
       },
       '/v1/companies/{companyId}/blocker-impact': {
         get: tenantGet({ companyId: Uuid }, BlockerImpact),
@@ -1402,6 +1431,10 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/agent-runs/{runId}/continuation': {
         get: tenantGet({ runId: Uuid }, RunContinuation),
       },
+      // ADR-0093: what the outcome reconciler last saw (404 before the first check).
+      '/v1/agent-runs/{runId}/outcome-check': {
+        get: tenantGet({ runId: Uuid }, RunOutcomeCheck),
+      },
       '/v1/pull-requests/{pullRequestId}/contract-evidence': {
         get: tenantGet({ pullRequestId: Uuid }, ContractEvidence),
       },
@@ -1577,6 +1610,33 @@ export function buildOpenApi(): OpenApiDocument {
         get: op({
           requestParams: { path: z.object({ tenantId: Uuid }) },
           responses: { '200': { description: 'Members', ...json(MemberList) }, ...errors },
+        }),
+      },
+      '/v1/tenants/{tenantId}/members/{userId}/suspension': {
+        get: op({
+          description:
+            'Owners only (ADR-0096): what suspending this member leaves behind (open tasks naming them reviewer) and whether it is possible.',
+          requestParams: { path: z.object({ tenantId: Uuid, userId: Uuid }) },
+          responses: {
+            '200': { description: 'Suspension preview', ...json(MemberSuspensionImpact) },
+            ...errors,
+          },
+        }),
+        post: op({
+          description:
+            'Owners only (ADR-0096): suspends an active teammate. Their work history stays attributable; their next tenant request is refused.',
+          requestParams: {
+            path: z.object({ tenantId: Uuid, userId: Uuid }),
+            header: z.object({ 'if-match': z.string() }),
+          },
+          requestBody: json(MemberSuspend),
+          responses: {
+            '200': { description: 'The suspended member', headers: etag, ...json(Member) },
+            ...errors,
+            '409': problem('Not an active member, or yourself'),
+            '412': problem('Stale member version'),
+            '428': problem('If-Match required'),
+          },
         }),
       },
       '/v1/tenants/{tenantId}/invitations': {
@@ -2027,6 +2087,9 @@ export function buildOpenApi(): OpenApiDocument {
             '503': problem('GitHub unavailable'),
           },
         }),
+      },
+      '/v1/builds/{buildId}': {
+        get: tenantGet({ buildId: Uuid }, Build),
       },
       '/v1/builds/{buildId}/ci-history': {
         post: op({

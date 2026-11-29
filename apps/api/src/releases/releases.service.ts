@@ -342,6 +342,19 @@ export class ReleasesService {
     return toBuild(build, artifacts);
   }
 
+  /** One build with its artifacts (ADR-0095: a search result opens this exact build). */
+  async getBuild(scope: TenantScope, buildId: string): Promise<In<typeof Build>> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      const build = await trx
+        .selectFrom('builds')
+        .selectAll()
+        .where('id', '=', buildId)
+        .executeTakeFirst();
+      if (!build) throw notFound();
+      return toBuild(build, await this.artifactsOf(trx, [build.id]));
+    });
+  }
+
   async listBuilds(scope: TenantScope, applicationId: string) {
     return withTenantTx(this.db, scope, async (trx) => {
       await this.application(trx, applicationId);

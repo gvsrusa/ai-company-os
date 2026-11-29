@@ -1,14 +1,29 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type RawBuilder, type Transaction } from 'kysely';
 import { can, type Action } from '@aicos/authz';
-import type { SearchKind, SearchPage, SearchQuery, SearchResult } from '@aicos/contracts';
+import type {
+  SearchIdentifier,
+  SearchKind,
+  SearchPage,
+  SearchQuery,
+  SearchResult,
+} from '@aicos/contracts';
 import { SEARCH_KINDS } from '@aicos/contracts';
-import { DomainError, isUuid, type Role } from '@aicos/domain';
+import { DomainError, type Role } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { CURSORS, DB } from '../tokens.js';
 import type { CursorCodec } from '../common/cursor.js';
-import { actionDef } from '../approvals/actions.js';
-import { byRelevance, likeEscape, MATCH_TIERS, matchTier, type MatchTier } from './ranking.js';
+import { approvalTitle } from '../approvals/actions.js';
+import {
+  byRelevance,
+  likeEscape,
+  MATCH_TIERS,
+  matchTier,
+  identifierOf,
+  type Identifier,
+  type MatchTier,
+  type Ranked,
+} from './ranking.js';
 
 type Trx = Transaction<Schema>;
 
@@ -16,8 +31,6 @@ type Trx = Transaction<Schema>;
 export const PER_KIND_CAP = 5;
 /** Deepest offset a `kind` cursor may reach; past it, refine the query instead. */
 export const MAX_OFFSET = 100;
-/** Approval titles exist only in code; only this many newest requests are scanned. */
-export const APPROVAL_SCAN = 200;
 
 /** The read each kind's own page requires (the same actions its routes declare). */
 const KIND_ACTION: Record<SearchKind, Action> = {
@@ -29,7 +42,48 @@ const KIND_ACTION: Record<SearchKind, Action> = {
   interface: 'catalog.read',
   approval: 'approval.read',
   deployment: 'catalog.read',
+  run: 'run.read',
+  build: 'catalog.read',
 };
+
+/** Kinds found only by an exact identifier, never by title text (ADR-0095). */
+const IDENTIFIER_ONLY: ReadonlySet<SearchKind> = new Set(['run', 'build']);
+
+/** Approval titles exist only in code: requests are read in pages of this size (ADR-0095). */
+export const APPROVAL_BATCH = 500;
+
+/** The alias each kind's SELECT gives its own table (constant SQL, never user input). */
+const ALIAS: Record<Exclude<SearchKind, 'approval'>, string> = {
+  company: 'c',
+  project: 'p',
+  objective: 'o',
+  task: 'k',
+  application: 'a',
+  interface: 'i',
+  deployment: 'd',
+  run: 'r',
+  build: 'b',
+};
+
+/**
+ * The condition an identifier puts on one kind's own row, or null when that kind cannot carry
+ * it. Revisions and digests are stored lowercase (CommitSha, ArtifactDigest), so equality uses
+ * the indexes. A digest finds the builds that recorded an artifact with it, and deployments of it.
+ */
+function identifierWhere(
+  kind: Exclude<SearchKind, 'approval'>,
+  ident: Identifier,
+): RawBuilder<unknown> | null {
+  const a = sql.raw(ALIAS[kind]);
+  if (ident.type === 'id') return sql`${a}.id = ${ident.value}::uuid`;
+  if (ident.type === 'revision')
+    return kind === 'deployment' || kind === 'build' ? sql`${a}.revision = ${ident.value}` : null;
+  if (kind === 'deployment') return sql`d.artifact_digest = ${ident.value}`;
+  if (kind === 'build')
+    return sql`EXISTS (SELECT 1 FROM artifacts_built x
+      WHERE x.tenant_id = b.tenant_id AND x.build_id = b.id AND x.digest = ${ident.value})`;
+  return null;
+}
 
 interface Row {
   id: string;
@@ -40,6 +94,8 @@ interface Row {
   project_name: string | null;
   application_id: string | null;
   application_name: string | null;
+  repository_id: string | null;
+  repository_name: string | null;
   ts: Date;
 }
 
@@ -52,24 +108,28 @@ function base(kind: Exclude<SearchKind, 'approval'>, t: string): RawBuilder<Row>
     case 'company':
       return sql`SELECT c.id, c.name AS title, c.id AS company_id, c.name AS company_name,
           NULL::uuid AS project_id, NULL::text AS project_name,
-          NULL::uuid AS application_id, NULL::text AS application_name, c.updated_at AS ts
+          NULL::uuid AS application_id, NULL::text AS application_name,
+          NULL::uuid AS repository_id, NULL::text AS repository_name, c.updated_at AS ts
         FROM companies c WHERE c.tenant_id = ${t}`;
     case 'project':
       return sql`SELECT p.id, p.name AS title, c.id AS company_id, c.name AS company_name,
           p.id AS project_id, p.name AS project_name,
-          NULL::uuid AS application_id, NULL::text AS application_name, p.updated_at AS ts
+          NULL::uuid AS application_id, NULL::text AS application_name,
+          NULL::uuid AS repository_id, NULL::text AS repository_name, p.updated_at AS ts
         FROM projects p JOIN companies c ON c.tenant_id = p.tenant_id AND c.id = p.company_id
         WHERE p.tenant_id = ${t}`;
     case 'objective':
       return sql`SELECT o.id, o.title, c.id AS company_id, c.name AS company_name,
           NULL::uuid AS project_id, NULL::text AS project_name,
-          NULL::uuid AS application_id, NULL::text AS application_name, o.updated_at AS ts
+          NULL::uuid AS application_id, NULL::text AS application_name,
+          NULL::uuid AS repository_id, NULL::text AS repository_name, o.updated_at AS ts
         FROM objectives o JOIN companies c ON c.tenant_id = o.tenant_id AND c.id = o.company_id
         WHERE o.tenant_id = ${t}`;
     case 'task':
       return sql`SELECT k.id, k.title, c.id AS company_id, c.name AS company_name,
           p.id AS project_id, p.name AS project_name,
-          NULL::uuid AS application_id, NULL::text AS application_name, k.updated_at AS ts
+          NULL::uuid AS application_id, NULL::text AS application_name,
+          NULL::uuid AS repository_id, NULL::text AS repository_name, k.updated_at AS ts
         FROM tasks k
         JOIN projects p ON p.tenant_id = k.tenant_id AND p.id = k.project_id
         JOIN companies c ON c.tenant_id = k.tenant_id AND c.id = k.company_id
@@ -77,7 +137,8 @@ function base(kind: Exclude<SearchKind, 'approval'>, t: string): RawBuilder<Row>
     case 'application':
       return sql`SELECT a.id, a.name AS title, c.id AS company_id, c.name AS company_name,
           p.id AS project_id, p.name AS project_name,
-          a.id AS application_id, a.name AS application_name, a.updated_at AS ts
+          a.id AS application_id, a.name AS application_name,
+          NULL::uuid AS repository_id, NULL::text AS repository_name, a.updated_at AS ts
         FROM applications a
         JOIN companies c ON c.tenant_id = a.tenant_id AND c.id = a.company_id
         LEFT JOIN projects p ON p.tenant_id = a.tenant_id AND p.id = a.owning_project_id
@@ -85,30 +146,75 @@ function base(kind: Exclude<SearchKind, 'approval'>, t: string): RawBuilder<Row>
     case 'interface':
       return sql`SELECT i.id, i.name AS title, c.id AS company_id, c.name AS company_name,
           NULL::uuid AS project_id, NULL::text AS project_name,
-          a.id AS application_id, a.name AS application_name, i.created_at AS ts
+          a.id AS application_id, a.name AS application_name,
+          NULL::uuid AS repository_id, NULL::text AS repository_name, i.created_at AS ts
         FROM interfaces i
         JOIN applications a ON a.tenant_id = i.tenant_id AND a.id = i.application_id
         JOIN companies c ON c.tenant_id = i.tenant_id AND c.id = i.company_id
         WHERE i.tenant_id = ${t}`;
     case 'deployment':
       return sql`SELECT d.id,
-          a.name || ' · ' || d.environment || ' · ' || left(d.revision, 7) AS title,
+          a.name || ' · ' || d.environment || ' · ' || left(d.revision, 12) AS title,
           c.id AS company_id, c.name AS company_name,
           NULL::uuid AS project_id, NULL::text AS project_name,
-          a.id AS application_id, a.name AS application_name, d.updated_at AS ts
+          a.id AS application_id, a.name AS application_name,
+          d.repository_id, g.owner_name || '/' || g.repo_name AS repository_name, d.updated_at AS ts
         FROM deployments d
         JOIN applications a ON a.tenant_id = d.tenant_id AND a.id = d.application_id
         JOIN companies c ON c.tenant_id = d.tenant_id AND c.id = d.company_id
+        JOIN repositories g ON g.tenant_id = d.tenant_id AND g.id = d.repository_id
         WHERE d.tenant_id = ${t}`;
+    case 'run':
+      return sql`SELECT r.id, 'Run of ' || k.title AS title, c.id AS company_id, c.name AS company_name,
+          p.id AS project_id, p.name AS project_name,
+          NULL::uuid AS application_id, NULL::text AS application_name,
+          NULL::uuid AS repository_id, NULL::text AS repository_name,
+          coalesce(r.ended_at, r.started_at, r.created_at) AS ts
+        FROM agent_runs r
+        JOIN tasks k ON k.tenant_id = r.tenant_id AND k.id = r.task_id
+        JOIN projects p ON p.tenant_id = r.tenant_id AND p.id = r.project_id
+        JOIN companies c ON c.tenant_id = r.tenant_id AND c.id = r.company_id
+        WHERE r.tenant_id = ${t}`;
+    case 'build':
+      // The build's own id, its run and attempt tell two builds of one commit apart.
+      return sql`SELECT b.id,
+          a.name || ' · ' || left(b.revision, 12) || ' · '
+            || coalesce(b.name, CASE b.source WHEN 'github_actions' THEN 'GitHub Actions'
+                                              WHEN 'manual' THEN 'Manual' ELSE 'API' END)
+            || coalesce(', attempt ' || b.run_attempt, '')
+            || ' · build ' || left(b.id::text, 8) AS title,
+          c.id AS company_id, c.name AS company_name,
+          p.id AS project_id, p.name AS project_name,
+          a.id AS application_id, a.name AS application_name,
+          b.repository_id, g.owner_name || '/' || g.repo_name AS repository_name, b.updated_at AS ts
+        FROM builds b
+        JOIN applications a ON a.tenant_id = b.tenant_id AND a.id = b.application_id
+        JOIN companies c ON c.tenant_id = b.tenant_id AND c.id = b.company_id
+        JOIN repositories g ON g.tenant_id = b.tenant_id AND g.id = b.repository_id
+        LEFT JOIN projects p ON p.tenant_id = a.tenant_id AND p.id = a.owning_project_id
+        WHERE b.tenant_id = ${t}`;
   }
 }
 
-function result(kind: SearchKind, r: Row, match: MatchTier): SearchResult {
+const ranked = (r: SearchResult): Ranked => ({
+  id: r.id,
+  match: r.match,
+  identified: r.identifier !== null,
+  updatedAt: new Date(r.updatedAt),
+});
+
+function result(
+  kind: SearchKind,
+  r: Row,
+  match: MatchTier,
+  identifier: SearchIdentifier | null = null,
+): SearchResult {
   return {
     kind,
     id: r.id,
     title: r.title,
     match,
+    identifier,
     context: {
       companyId: r.company_id,
       companyName: r.company_name,
@@ -116,14 +222,17 @@ function result(kind: SearchKind, r: Row, match: MatchTier): SearchResult {
       projectName: r.project_name,
       applicationId: r.application_id,
       applicationName: r.application_name,
+      repositoryId: r.repository_id,
+      repositoryName: r.repository_name,
     },
     updatedAt: r.ts.toISOString(),
   };
 }
 
 /**
- * Tenant-wide lookup of work records for the command palette (ADR-0052): exact id, or name/title
- * text ranked exact → prefix → contains, then most recent. Runs as the caller under RLS.
+ * Tenant-wide lookup of work records for the command palette (ADR-0052, ADR-0095): an exact
+ * identifier (record id, full commit SHA, artifact digest), or name/title text ranked exact →
+ * prefix → contains, then most recent. Runs as the caller under RLS.
  */
 @Injectable()
 export class SearchService {
@@ -140,10 +249,10 @@ export class SearchService {
       });
     const cursorScope = `search:${scope.tenantId}:${input.kind}:${q.toLowerCase()}`;
     const offset = input.cursor ? this.offsetOf(cursorScope, input.cursor) : 0;
-    const kinds = (input.kind ? [input.kind] : SEARCH_KINDS).filter((k) =>
-      can(role, KIND_ACTION[k]),
+    const ident = identifierOf(q);
+    const kinds = (input.kind ? [input.kind] : SEARCH_KINDS).filter(
+      (k) => can(role, KIND_ACTION[k]) && (ident !== null || !IDENTIFIER_ONLY.has(k)),
     );
-    const id = isUuid(q) ? q.toLowerCase() : null;
     // One more than the page so we know whether another page exists.
     const take = input.kind ? input.limit + 1 : Math.min(input.limit, PER_KIND_CAP);
 
@@ -154,14 +263,14 @@ export class SearchService {
       for (const kind of kinds)
         all.push(
           ...(kind === 'approval'
-            ? await this.approvals(trx, scope.tenantId, q, id, take, offset)
-            : await this.records(trx, kind, scope.tenantId, q, id, take, offset)),
+            ? await this.approvals(trx, scope.tenantId, q, ident, take, offset)
+            : await this.records(trx, kind, scope.tenantId, q, ident, take, offset)),
         );
       return all;
     });
 
     const ordered = found
-      .map((r) => ({ r, k: { id: r.id, match: r.match, updatedAt: new Date(r.updatedAt) } }))
+      .map((r) => ({ r, k: ranked(r) }))
       .sort((a, b) => byRelevance(a.k, b.k))
       .map((x) => x.r);
     const items = ordered.slice(0, input.limit);
@@ -178,15 +287,21 @@ export class SearchService {
     kind: Exclude<SearchKind, 'approval'>,
     tenantId: string,
     q: string,
-    id: string | null,
+    ident: Identifier | null,
     take: number,
     offset: number,
   ): Promise<SearchResult[]> {
     const from = base(kind, tenantId);
-    if (id) {
-      if (offset > 0) return [];
-      const { rows } = await sql<Row>`SELECT * FROM (${from}) b WHERE b.id = ${id}`.execute(trx);
-      return rows.map((r) => result(kind, r, 'exact'));
+    if (ident) {
+      // An identifier is matched exactly, on the kind's own row inside its tenant-filtered
+      // SELECT; it is never also matched as title text.
+      const where = identifierWhere(kind, ident);
+      if (!where) return [];
+      const { rows } = await sql<Row>`
+        SELECT * FROM (${from} AND ${where}) b
+        ORDER BY b.ts DESC, b.id DESC
+        LIMIT ${take} OFFSET ${offset}`.execute(trx);
+      return rows.map((r) => result(kind, r, 'exact', ident.type));
     }
     const lit = likeEscape(q);
     const { rows } = await sql<Row & { tier: number }>`
@@ -199,62 +314,80 @@ export class SearchService {
     return rows.map((r) => result(kind, r, MATCH_TIERS[r.tier] ?? 'contains'));
   }
 
-  /** Approval titles are derived in code from the stored target, so match them here. */
+  /**
+   * Approval titles are rendered in code from the stored target (the approval center's own
+   * `approvalTitle`, with its fallback for targets it cannot render), so every request of the
+   * tenant is read in keyset pages of only the columns the title needs and matched here
+   * (ADR-0095). An identifier matches only an approval's id.
+   */
   private async approvals(
     trx: Trx,
     tenantId: string,
     q: string,
-    id: string | null,
+    ident: Identifier | null,
     take: number,
     offset: number,
   ): Promise<SearchResult[]> {
-    let query = trx
-      .selectFrom('approval_requests as r')
-      .innerJoin('companies as c', (j) =>
-        j.onRef('c.tenant_id', '=', 'r.tenant_id').onRef('c.id', '=', 'r.company_id'),
-      )
-      .select(['r.id', 'r.action', 'r.target', 'r.updated_at', 'c.id as cid', 'c.name as cname'])
-      .where('r.tenant_id', '=', tenantId);
-    if (id) {
-      if (offset > 0) return [];
-      query = query.where('r.id', '=', id);
-    }
-    const rows = await query
-      .orderBy('r.created_at', 'desc')
-      .orderBy('r.id', 'desc')
-      .limit(APPROVAL_SCAN)
-      .execute();
+    if (ident && ident.type !== 'id') return [];
+    const page = (after: { at: Date; id: string } | null) => {
+      let query = trx
+        .selectFrom('approval_requests as r')
+        .innerJoin('companies as c', (j) =>
+          j.onRef('c.tenant_id', '=', 'r.tenant_id').onRef('c.id', '=', 'r.company_id'),
+        )
+        .select([
+          'r.id',
+          'r.action',
+          'r.target',
+          'r.created_at',
+          'r.updated_at',
+          'c.id as cid',
+          'c.name as cname',
+        ])
+        .where('r.tenant_id', '=', tenantId);
+      if (ident) query = query.where('r.id', '=', ident.value);
+      if (after)
+        query = query.where(sql<boolean>`(r.created_at, r.id) < (${after.at}, ${after.id}::uuid)`);
+      return query
+        .orderBy('r.created_at', 'desc')
+        .orderBy('r.id', 'desc')
+        .limit(APPROVAL_BATCH)
+        .execute();
+    };
     const out: SearchResult[] = [];
-    for (const r of rows) {
-      const title = actionDef(r.action)?.title(r.target) ?? r.action;
-      const match = id ? 'exact' : matchTier(title, q);
-      if (!match) continue;
-      out.push(
-        result(
-          'approval',
-          {
-            id: r.id,
-            title,
-            company_id: r.cid,
-            company_name: r.cname,
-            project_id: null,
-            project_name: null,
-            application_id: null,
-            application_name: null,
-            ts: r.updated_at,
-          },
-          match,
-        ),
-      );
+    let after: { at: Date; id: string } | null = null;
+    for (;;) {
+      const rows = await page(after);
+      for (const r of rows) {
+        const title = approvalTitle(r.action, r.target);
+        const match = ident ? 'exact' : matchTier(title, q);
+        if (!match) continue;
+        out.push(
+          result(
+            'approval',
+            {
+              id: r.id,
+              title,
+              company_id: r.cid,
+              company_name: r.cname,
+              project_id: null,
+              project_name: null,
+              application_id: null,
+              application_name: null,
+              repository_id: null,
+              repository_name: null,
+              ts: r.updated_at,
+            },
+            match,
+            ident ? 'id' : null,
+          ),
+        );
+      }
+      const last = rows.at(-1);
+      if (rows.length < APPROVAL_BATCH || !last) break;
+      after = { at: last.created_at, id: last.id };
     }
-    return out
-      .sort((a, b) =>
-        byRelevance(
-          { id: a.id, match: a.match, updatedAt: new Date(a.updatedAt) },
-          { id: b.id, match: b.match, updatedAt: new Date(b.updatedAt) },
-        ),
-      )
-      .slice(offset, offset + take);
+    return out.sort((a, b) => byRelevance(ranked(a), ranked(b))).slice(offset, offset + take);
   }
 
   // The cursor is an HMAC-bound offset into one kind's ranked list, tied to the tenant, kind and

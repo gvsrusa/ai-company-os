@@ -390,7 +390,8 @@ describe('recovery from a failed production check (ADR-0076)', () => {
     expect(PushPayload.parse(daveBrowser.decrypt(push.seen[0]!.body))).toEqual({
       title: 'AI Company OS',
       body: 'A production release failed its post-release check in Acme.',
-      url: `/t/${p.tenant}/d/${ids.d1}`,
+      // The queue link with its anchor (ADR-0096): the click lands on the recovery section.
+      url: `/t/${p.tenant}/d/${ids.d1}#recovery-h`,
       tag: `verification_due:${ids.d1}`,
     });
     // Duplicate delivery: a replayed event (or a second relay pass) plans nothing new.

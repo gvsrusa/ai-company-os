@@ -37,7 +37,7 @@ import type {
   TaskUpdate,
 } from '@aicos/contracts';
 import { can } from '@aicos/authz';
-import { RUN_INTENT_MAX_DAYS } from '@aicos/contracts';
+import { RUN_INTENT_MAX_DAYS, type RUN_CANCEL_DELIVERY } from '@aicos/contracts';
 import {
   canTransition,
   DEFAULT_ALLOWED_MODEL_ROUTES,
@@ -84,7 +84,7 @@ import { ledgerWorkerMessage, paidRoutes, spendLimitNow } from './spend-assessme
 import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
 import type { CursorCodec } from '../common/cursor.js';
-import { assertActiveMember, cycle } from '../common/members.js';
+import { cycle } from '../common/members.js';
 import { KnowledgeIngestService } from '../knowledge/knowledge-ingest.service.js';
 import { assertDesignAcceptance } from '../design/impl-review.service.js';
 import {
@@ -92,7 +92,11 @@ import {
   NON_BLOCKING_STATES,
   openDependencies,
 } from '../common/dependencies.js';
-import { assertMayReview, taskReviewBasis } from '../common/review-authority.js';
+import {
+  assertEligibleReviewer,
+  assertMayReview,
+  taskReviewBasis,
+} from '../common/review-authority.js';
 import {
   lockReviewedPullRequest,
   recordAcceptanceReceipt,
@@ -214,7 +218,11 @@ function outcomeOf(
   };
 }
 
-type RunRow = Selectable<AgentRunsTable> & { agent_name: string; task_title: string };
+type RunRow = Selectable<AgentRunsTable> & {
+  agent_name: string;
+  task_title: string;
+  cancel_delivery: (typeof RUN_CANCEL_DELIVERY)[number] | null;
+};
 const toRun = (r: RunRow): In<typeof AgentRun> => ({
   id: r.id,
   taskId: r.task_id,
@@ -249,6 +257,9 @@ const toRun = (r: RunRow): In<typeof AgentRun> => ({
   initiatedBy: r.initiated_by,
   correlationId: r.correlation_id,
   cancelRequestedAt: isoOrNull(r.cancel_requested_at),
+  cancelRequestedBy: r.cancel_requested_by,
+  cancelDelivery: r.cancel_delivery,
+  deadlineAt: isoOrNull(r.deadline_at),
   feedbackTransitionId: r.feedback_transition_id,
   createdAt: iso(r.created_at),
   startedAt: isoOrNull(r.started_at),
@@ -794,7 +805,9 @@ export class RuntimeService {
           'This repository belongs to another team’s application. Raise a capability request instead.',
         );
     }
-    if (input.reviewerUserId) await assertActiveMember(trx, input.reviewerUserId, 'reviewerUserId');
+    // ADR-0094: only someone who can decide the review may be named.
+    if (input.reviewerUserId)
+      await assertEligibleReviewer(trx, input.reviewerUserId, 'reviewerUserId');
     assertNotSelfReviewer(ctx, role, input.reviewerUserId);
     const row = await trx
       .insertInto('tasks')
@@ -882,8 +895,9 @@ export class RuntimeService {
       .selectFrom('agent_runs as r')
       .innerJoin('agents as a', 'a.id', 'r.agent_id')
       .innerJoin('tasks as t', 't.id', 'r.task_id')
+      .leftJoin('run_cancellations as rc', 'rc.run_id', 'r.id')
       .selectAll('r')
-      .select(['a.name as agent_name', 't.title as task_title']);
+      .select(['a.name as agent_name', 't.title as task_title', 'rc.state as cancel_delivery']);
   }
 
   /** Evidence cited by each of `transitionIds` (ADR-0056), in citation order. */
@@ -1144,8 +1158,10 @@ export class RuntimeService {
       if (TERMINAL_TASK_STATES.includes(cur.state))
         throw new DomainError('conflict', `The task is ${cur.state}; it can no longer be edited.`);
       await this.assertAttachable(trx, cur, input);
-      if (input.reviewerUserId)
-        await assertActiveMember(trx, input.reviewerUserId, 'reviewerUserId');
+      // ADR-0094: a newly named reviewer must be able to decide the review. An unchanged one stays
+      // named (and visible) even after losing eligibility, until a person changes it.
+      if (input.reviewerUserId && input.reviewerUserId !== cur.reviewer_user_id)
+        await assertEligibleReviewer(trx, input.reviewerUserId, 'reviewerUserId');
       if (input.reviewerUserId !== cur.reviewer_user_id)
         assertNotSelfReviewer(ctx, role, input.reviewerUserId);
       // Once named, a reviewer is replaced only by themselves or an owner/admin; otherwise anyone
@@ -2140,7 +2156,7 @@ export class RuntimeService {
       'AgentRunQueued',
       { runId, taskId, agentId },
     );
-    return toRun({ ...run, agent_name: agent.name, task_title: task.title });
+    return toRun({ ...run, agent_name: agent.name, task_title: task.title, cancel_delivery: null });
   }
 
   // ------------------------------------------------------------------ run intents (ADR-0056)
@@ -2981,21 +2997,60 @@ export class RuntimeService {
     });
   }
 
-  /** Requests cancellation; the workflow records RUN_CANCELLED and returns the task to ready. */
+  /**
+   * Requests cancellation (ADR-0092): the request commits first, then it is delivered to the
+   * run's own workflow. Delivery never fails the request: a Temporal outage or an API that stops
+   * right after the commit leaves the delivery pending for the cancellation reconciler, and the
+   * effect fence already refuses the run's next model call, pool job, tool effect and
+   * publication. The workflow records RUN_CANCELLED and returns the task to ready.
+   */
   async cancelRun(ctx: Ctx, id: string) {
-    const run = await withTenantTx(this.db, ctx.scope, async (trx) => {
+    await this.requestCancellation(ctx, id);
+    await this.deliverCancellation(ctx, id, 'now').catch((e: unknown) =>
+      this.log.warn({ err: e, runId: id }, 'run cancellation not delivered; retried later'),
+    );
+    return this.getRun(ctx.scope, id);
+  }
+
+  /**
+   * The committed half of a cancellation. Takes `run_effect_lock` before the run row, the same
+   * lock every effect authorization takes, so whichever commits first decides (ADR-0092). A
+   * repeated request on a live run changes nothing: the original actor and time stay.
+   */
+  async requestCancellation(ctx: Ctx, id: string): Promise<{ repeated: boolean }> {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const seen = await trx
+        .selectFrom('agent_runs')
+        .select('id')
+        .where('id', '=', id)
+        .executeTakeFirst();
+      if (!seen) throw notFound();
+      await sql`SELECT run_effect_lock(${id}::uuid)`.execute(trx);
       const r = await trx
         .selectFrom('agent_runs')
         .selectAll()
         .where('id', '=', id)
-        .executeTakeFirst();
-      if (!r) throw notFound();
+        .forNoKeyUpdate()
+        .executeTakeFirstOrThrow();
       if (r.state !== 'queued' && r.state !== 'running')
         throw new DomainError('conflict', `The run already ended (${r.state}).`);
+      if (r.cancel_requested_at) return { repeated: true };
+      const at = new Date();
       await trx
         .updateTable('agent_runs')
-        .set({ cancel_requested_at: new Date() })
+        .set({ cancel_requested_at: at, cancel_requested_by: ctx.scope.userId })
         .where('id', '=', id)
+        .execute();
+      await trx
+        .insertInto('run_cancellations')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: r.company_id,
+          run_id: id,
+          workflow_id: r.workflow_id,
+          requested_by: ctx.scope.userId,
+          requested_at: at,
+        })
         .execute();
       // A pool run's open job is cancelled with it: no pool leases it any more and a late
       // result is refused (409). ADR-0046.
@@ -3016,14 +3071,114 @@ export class RuntimeService {
         'AgentRunCancelRequested',
         { runId: id },
       );
-      return r;
+      return { repeated: false };
     });
+  }
+
+  /**
+   * Delivers a pending cancellation to the run's workflow `agent-run-<id>` and settles it
+   * (ADR-0092). Shared by the after-commit path (`now`) and the reconciler (`recover`):
+   * - the record is no longer pending: settled before; nothing to do;
+   * - the run already ended: `run_ended`;
+   * - the run's own dispatch is still pending: the dispatch delivers it (a missing workflow ends
+   *   the run cancelled, ADR-0065), so this record waits and is retried;
+   * - Temporal accepted the cancel request: `delivered` (Temporal keeps it in the history);
+   * - the workflow no longer exists: `workflow_closed` (an ended workflow without an outcome is
+   *   the outcome reconciler's, ADR-0093);
+   * - anything else (an outage, a timeout): pending, retried after a backoff.
+   */
+  async deliverCancellation(
+    ctx: Ctx,
+    runId: string,
+    mode: 'now' | 'recover',
+  ): Promise<'delivered' | 'run_ended' | 'workflow_closed' | 'pending' | 'settled'> {
+    const found = await withTenantTx(this.db, ctx.scope, async (trx) => ({
+      rec: await trx
+        .selectFrom('run_cancellations')
+        .selectAll()
+        .where('run_id', '=', runId)
+        .executeTakeFirst(),
+      run: await trx
+        .selectFrom('agent_runs')
+        .select(['state'])
+        .where('id', '=', runId)
+        .executeTakeFirst(),
+      dispatch: await trx
+        .selectFrom('run_dispatches')
+        .select(['state'])
+        .where('run_id', '=', runId)
+        .executeTakeFirst(),
+    }));
+    const { rec, run } = found;
+    if (!rec || !run || rec.state !== 'pending') return 'settled';
+    if (run.state !== 'queued' && run.state !== 'running')
+      return this.settleCancellation(ctx, rec, 'run_ended', mode);
+    if (found.dispatch?.state === 'pending')
+      return this.deferCancellation(ctx, rec, 'the run is still being handed to its workflow');
     try {
-      await this.temporal.workflow.getHandle(run.workflow_id).cancel();
+      await this.temporal.workflow.getHandle(rec.workflow_id).cancel();
     } catch (e) {
-      if (!(e instanceof WorkflowNotFoundError)) throw e;
+      if (e instanceof WorkflowNotFoundError)
+        return this.settleCancellation(ctx, rec, 'workflow_closed', mode);
+      return this.deferCancellation(ctx, rec, e);
     }
-    return this.getRun(ctx.scope, id);
+    return this.settleCancellation(ctx, rec, 'delivered', mode);
+  }
+
+  private async settleCancellation(
+    ctx: Ctx,
+    rec: { run_id: string },
+    state: 'delivered' | 'run_ended' | 'workflow_closed',
+    mode: 'now' | 'recover',
+  ) {
+    const settled = await withTenantTx(this.db, ctx.scope, async (trx) => {
+      const row = await trx
+        .updateTable('run_cancellations')
+        .set({ state, settled_at: new Date() })
+        .where('run_id', '=', rec.run_id)
+        .where('state', '=', 'pending')
+        .returning('run_id')
+        .executeTakeFirst();
+      if (row && mode === 'recover')
+        await this.audit(
+          trx,
+          ctx,
+          'agent_run.cancel_recovered',
+          'agent_run',
+          rec.run_id,
+          { state },
+          'AgentRunCancelRecovered',
+          { runId: rec.run_id, state },
+        );
+      return Boolean(row);
+    });
+    return settled ? state : 'settled';
+  }
+
+  private async deferCancellation(
+    ctx: Ctx,
+    rec: { run_id: string; attempts: number },
+    e: unknown,
+  ): Promise<'pending'> {
+    const message =
+      (typeof e === 'string' ? e : e instanceof Error ? e.message : String(e)).slice(0, 2000) ||
+      'unknown error';
+    if (typeof e !== 'string')
+      this.log.warn({ err: e, runId: rec.run_id }, 'run cancellation not delivered; retried later');
+    const backoff = Math.min(15 * 2 ** rec.attempts, 300);
+    await withTenantTx(this.db, ctx.scope, (trx) =>
+      trx
+        .updateTable('run_cancellations')
+        .set({
+          attempts: sql<number>`attempts + 1`,
+          last_error: message,
+          due_at: sql<Date>`now() + make_interval(secs => ${backoff})`,
+        })
+        .where('run_id', '=', rec.run_id)
+        .where('state', '=', 'pending')
+        .execute(),
+    );
+    return 'pending';
   }
   // ------------------------------------------------------------------ model endpoints (RUN-007)
   /** ALLOW_LOOPBACK_MODEL_ENDPOINTS (ADR-0034): off in production unless enabled. */

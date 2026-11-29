@@ -29,6 +29,7 @@ import { PushOptIn, type PushState } from '@/components/push-optin';
 import { CreateCompanyForm } from '@/components/forms';
 import { ActionForm } from '@/components/action-form';
 import { inviteAction } from '@/app/people-actions';
+import { dismissPlanAction } from '@/app/queue-actions';
 import { setDesignRolesAction } from '@/app/design-actions';
 import { api } from '@/server/api';
 import { canManageCompanies, loadPeople, loadTenant, must } from '@/server/data';
@@ -173,6 +174,35 @@ function NeedsAttention({
                         <span className="sr-only"> for {i.record.title}</span>
                       </Link>
                     )}
+                    {i.kind === 'plan_ready' && i.dismissVersion !== undefined && (
+                      <div className="mt-1.5">
+                        <ActionForm
+                          id={`dismiss-${i.record.id}`}
+                          action={dismissPlanAction.bind(
+                            null,
+                            tenantId,
+                            i.record.id,
+                            i.dismissVersion,
+                          )}
+                          fields={[]}
+                          submit={
+                            <>
+                              Dismiss
+                              <span className="sr-only"> {i.record.title}</span>
+                            </>
+                          }
+                          pending="Dismissing…"
+                          secondary
+                          compact
+                          confirm={{
+                            title: 'Dismiss this plan from your list?',
+                            description:
+                              'It leaves only your Needs attention list, for this version of the plan. The plan stays ready on its objective and nothing is applied or started. Others it waits for still see it, and it returns if the plan is edited.',
+                            action: 'Dismiss',
+                          }}
+                        />
+                      </div>
+                    )}
                     <span className="block text-[13px] text-muted-foreground sm:hidden">
                       {where} · {queueActorLabel(i)} · waiting {elapsed(i.waitingSince)}
                     </span>
@@ -216,10 +246,18 @@ export default async function TenantPage({
     company?: string;
     kind?: string;
     next?: string;
+    suspended?: string;
   }>;
 }) {
   const { tenantId } = await params;
-  const { cursor, joined, company: askedCompany, kind: askedKind, next } = await searchParams;
+  const {
+    cursor,
+    joined,
+    company: askedCompany,
+    kind: askedKind,
+    next,
+    suspended,
+  } = await searchParams;
   const t = encodeURIComponent(tenantId);
   const q = new URLSearchParams({ limit: '25' });
   if (cursor) q.set('cursor', cursor);
@@ -243,6 +281,14 @@ export default async function TenantPage({
     }),
   ]);
   const manage = canManageCompanies(tenant.role);
+  // Only an owner suspends a membership (ADR-0096).
+  const owner = tenant.role === 'owner';
+  const nameOf = (id: string) =>
+    people.members.find((m) => m.userId === id)?.displayName ?? 'an owner';
+  const suspendedName =
+    suspended && UUID.test(suspended)
+      ? people.members.find((m) => m.userId === suspended && m.state === 'suspended')?.displayName
+      : undefined;
   const paged = Boolean(cursor || page.nextCursor);
   const empty = page.items.length === 0 && !cursor;
   const yours = approvals.items.filter((a) => a.canDecide);
@@ -290,6 +336,11 @@ export default async function TenantPage({
       {joined !== undefined && (
         <p className="notice" role="status">
           You joined {tenant.name} as {label(tenant.role)}.
+        </p>
+      )}
+      {suspendedName && (
+        <p className="notice ok" role="status">
+          {suspendedName} is suspended. Their access ended; their work history is kept.
         </p>
       )}
 
@@ -489,7 +540,14 @@ export default async function TenantPage({
                 <TableHead className="pl-4">Name</TableHead>
                 <TableHead>Role</TableHead>
                 <TableHead className="max-sm:hidden">Membership</TableHead>
-                <TableHead className="pr-4 max-sm:hidden">Design roles</TableHead>
+                <TableHead className={`max-sm:hidden ${owner ? '' : 'pr-4'}`}>
+                  Design roles
+                </TableHead>
+                {owner && (
+                  <TableHead className="pr-4">
+                    <span className="sr-only">Access</span>
+                  </TableHead>
+                )}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -500,14 +558,34 @@ export default async function TenantPage({
                     <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground sm:hidden">
                       {label(m.state)} · {designRoles(m.designRoles)}
                     </span>
+                    {m.suspension && (
+                      <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground">
+                        Suspended by {nameOf(m.suspension.by)} {ago(m.suspension.at)}:{' '}
+                        <span className="[overflow-wrap:anywhere]">{m.suspension.reason}</span>
+                      </span>
+                    )}
                   </TableCell>
                   <TableCell>{label(m.role)}</TableCell>
                   <TableCell className="max-sm:hidden">
                     <StatusBadge status={m.state} />
                   </TableCell>
-                  <TableCell className="pr-4 text-muted-foreground max-sm:hidden">
+                  <TableCell
+                    className={`text-muted-foreground max-sm:hidden ${owner ? '' : 'pr-4'}`}
+                  >
                     {designRoles(m.designRoles)}
                   </TableCell>
+                  {owner && (
+                    <TableCell className="pr-4 text-right">
+                      {m.state === 'active' && m.userId !== people.me.id && (
+                        <Link
+                          href={`/t/${tenantId}/people/${m.userId}/suspend`}
+                          aria-label={`Suspend ${m.displayName}`}
+                        >
+                          Suspend
+                        </Link>
+                      )}
+                    </TableCell>
+                  )}
                 </TableRow>
               ))}
             </TableBody>

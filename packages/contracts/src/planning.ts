@@ -138,6 +138,20 @@ export const PlanDraftList = z
 /** Cancels a draft or generating plan (If-Match); the creator or an owner/admin (ADR-0091). */
 export const PlanDraftCancel = z.object({}).strict().meta({ id: 'PlanDraftCancel' });
 
+/**
+ * ADR-0095: the caller removes a ready plan from their own work queue for the version in If-Match.
+ * Nothing else changes: the draft stays ready and other recipients still see it.
+ */
+export const PlanDraftQueueDismiss = z.object({}).strict().meta({ id: 'PlanDraftQueueDismiss' });
+export const PlanDraftQueueDismissal = z
+  .object({
+    draftId: Uuid,
+    draftVersion: z.number().int().positive(),
+    dismissedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'PlanDraftQueueDismissal' });
+
 /** Edits proposed tasks by key while the draft is ready (If-Match). Keys never change. */
 export const PlanDraftTaskEdit = z
   .object({

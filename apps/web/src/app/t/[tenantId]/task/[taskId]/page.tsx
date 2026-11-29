@@ -9,6 +9,7 @@ import {
   ObjectiveDetail,
   ApplicationPage,
   Project,
+  ReviewerAssignment,
   TaskDetail,
   TaskEvidence,
   TaskPage,
@@ -52,6 +53,7 @@ import {
   canManageCompanies,
   canSelfReview,
   loadPeople,
+  loadReviewerIds,
   loadTenant,
   must,
 } from '@/server/data';
@@ -125,11 +127,17 @@ export default async function TaskRecord({
   const asked = (await searchParams).tab;
   const tab = TABS.find((x) => x === asked) ?? 'overview';
   const t = { tenantId };
-  const [tenant, d, people] = await Promise.all([
+  const [tenant, d, people, assignment, reviewerIds] = await Promise.all([
     loadTenant(tenantId),
     api(TaskDetail, `/v1/tasks/${encodeURIComponent(taskId)}`, t).then(must),
     loadPeople(tenantId),
+    // ADR-0094: whether the named reviewer can still decide the review, and who may be named.
+    api(ReviewerAssignment, `/v1/tasks/${encodeURIComponent(taskId)}/reviewer-assignment`, t).then(
+      must,
+    ),
+    loadReviewerIds(tenantId),
   ]);
+  const stranded = assignment.status === 'ineligible';
   const siblings = must(
     await api(TaskPage, `/v1/projects/${encodeURIComponent(d.task.projectId)}/tasks?limit=100`, t),
   ).items.filter((x) => x.id !== taskId && !d.dependsOn.some((dep) => dep.taskId === x.id));
@@ -138,11 +146,13 @@ export default async function TaskRecord({
   const waitingOn = d.dependsOn.filter((x) => d.blockingTaskIds.includes(x.taskId));
   // Review authority as the API decides it (ADR-0061); the decision re-checks it.
   const mayReview = d.reviewBasis !== null;
-  const whoReviews = d.task.reviewerUserId
-    ? `Only ${personLabel(d.task.reviewerUserId, people)}, the named reviewer, can accept or send back this work.`
-    : d.task.createdBy === people.me.id
-      ? 'You created this task, so another member who may review work accepts or sends it back.'
-      : 'A member who may review work and did not create this task accepts or sends it back.';
+  const whoReviews = stranded
+    ? `${personLabel(d.task.reviewerUserId ?? '', people)} is the named reviewer but can no longer decide it: ${assignment.detail?.replace(/^The named reviewer /, '')} Nobody can accept or send back this work until an owner or admin reassigns the review.`
+    : d.task.reviewerUserId
+      ? `Only ${personLabel(d.task.reviewerUserId, people)}, the named reviewer, can accept or send back this work.`
+      : d.task.createdBy === people.me.id
+        ? 'You created this task, so another member who may review work accepts or sends it back.'
+        : 'A member who may review work and did not create this task accepts or sends it back.';
   const project = must(
     await api(Project, `/v1/projects/${encodeURIComponent(d.task.projectId)}`, t),
   );
@@ -830,13 +840,15 @@ export default async function TaskRecord({
               write &&
               !closed && (
                 <FormOverlay
-                  trigger="Change reviewer"
+                  trigger={
+                    stranded && assignment.mayReassign ? 'Reassign review' : 'Change reviewer'
+                  }
                   size="sm"
                   title="Reviewer"
                   description="When a reviewer is named, only that person can accept the task. Once named, only the reviewer or an owner/admin can hand the review to someone else. Members cannot name themselves."
                 >
                   <ActionForm
-                    id="reviewer"
+                    id="reviewer-form"
                     action={setReviewerAction.bind(null, tenantId, taskId, d.task.version)}
                     submit="Save reviewer"
                     pending="Saving…"
@@ -848,6 +860,7 @@ export default async function TaskRecord({
                       {
                         noneLabel: 'No named reviewer',
                         excludeSelf: !canSelfReview(tenant.role),
+                        only: reviewerIds,
                       },
                     )}
                   />
@@ -875,10 +888,22 @@ export default async function TaskRecord({
                   : `${d.outcome.evidenceCount} evidence record${d.outcome.evidenceCount === 1 ? '' : 's'} recorded.`}
               </dd>
               <dt>Reviewer</dt>
-              <dd>
+              <dd id="reviewer">
                 {d.task.reviewerUserId
                   ? personLabel(d.task.reviewerUserId, people)
                   : 'Anyone who may review'}
+                {stranded && (
+                  <span className="mt-1 flex items-start gap-1.5">
+                    <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                    <span>
+                      <strong className="font-semibold">Cannot decide this review.</strong>{' '}
+                      {assignment.detail}{' '}
+                      {assignment.mayReassign
+                        ? 'Reassign it to someone who may accept work.'
+                        : 'An owner or admin must reassign the review.'}
+                    </span>
+                  </span>
+                )}
               </dd>
               <dt>Source</dt>
               <dd>
@@ -1109,7 +1134,7 @@ export default async function TaskRecord({
                 </dd>
               </dl>
               {evidence.pullRequests.map((pr) => (
-                <div key={pr.id} className="conn">
+                <div key={pr.id} id={`pr-${pr.id}`} className="conn">
                   <h3>
                     <a href={pr.url} rel="noreferrer noopener">
                       Pull request #{pr.number}

@@ -25,10 +25,18 @@ export function personFields(
   label: string,
   people: People,
   current: string | null,
-  opts: { noneLabel?: string; excludeSelf?: boolean } = {},
+  opts: {
+    noneLabel?: string;
+    excludeSelf?: boolean;
+    /** Only these people (e.g. who may review work, as the API lists them, ADR-0094). */
+    only?: readonly string[];
+  } = {},
 ): FieldSpec[] {
   const active = people.members.filter(
-    (m) => m.state === 'active' && !(opts.excludeSelf && m.userId === people.me.id),
+    (m) =>
+      m.state === 'active' &&
+      !(opts.excludeSelf && m.userId === people.me.id) &&
+      (!opts.only || opts.only.includes(m.userId)),
   );
   const options = [
     ...(opts.noneLabel ? [{ value: '', label: opts.noneLabel }] : []),

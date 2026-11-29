@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import type { ProjectDashboard, WorkQueueItem } from '@aicos/contracts';
+import { queueLinkPath, type ProjectDashboard, type WorkQueueItem } from '@aicos/contracts';
 import { ago, elapsed } from './time';
 
 type Dashboard = z.infer<typeof ProjectDashboard>;
@@ -139,6 +139,8 @@ export const QUEUE_KINDS = [
   { value: 'verification_due', label: 'Production checks' },
   { value: 'migration_ready', label: 'Migrations to close' },
   { value: 'staging_invalidated', label: 'Staging evidence changed' },
+  { value: 'plan_ready', label: 'Plans ready' },
+  { value: 'reviewer_unavailable', label: 'Reviews to reassign' },
 ] as const;
 
 const APPROVAL_KIND: Record<string, string> = {
@@ -157,6 +159,8 @@ const TASK_KIND: Record<Exclude<QueueItem['kind'], 'approval'>, string> = {
   verification_due: 'Production check due',
   migration_ready: 'Migration to close',
   staging_invalidated: 'Staging evidence no longer holds',
+  plan_ready: 'Plan ready',
+  reviewer_unavailable: 'Reviewer unavailable',
 };
 
 /** "Review", "Failed run", or the approval's own kind ("Access request"…). */
@@ -174,36 +178,10 @@ export function queueActorLabel(i: QueueItem): string {
   return { member: 'Any member', admin: 'Admins and owners', owner: 'Owners' }[i.actor.role];
 }
 
-/** The element id each link anchor lands on (a migration's row is named by its id). */
-const ANCHOR: Record<Exclude<NonNullable<QueueItem['link']['anchor']>, 'migration'>, string> = {
-  handoff: 'handoff',
-  verification: 'verification-h',
-  recovery: 'recovery-h',
-};
-const anchorId = (i: QueueItem) =>
-  i.link.anchor === 'migration'
-    ? `migration-${i.record.id}`
-    : i.link.anchor
-      ? ANCHOR[i.link.anchor]
-      : null;
-
-/** The page where the decision is taken (or, with `evidence`, the evidence it is about). */
+/**
+ * The page where the decision is taken (or, with `evidence`, the evidence it is about), with the
+ * action's anchor. The same path a push notification for the item opens (ADR-0096).
+ */
 export function queueHref(tenantId: string, i: QueueItem, evidence = false): string {
-  const base = `/t/${tenantId}`;
-  const link = evidence && i.evidenceLink ? i.evidenceLink : i.link;
-  const { resource, id, tab, anchor } = link;
-  const path =
-    resource === 'task'
-      ? `${base}/task/${id}`
-      : resource === 'interface'
-        ? `${base}/i/${id}`
-        : resource === 'application'
-          ? `${base}/a/${id}`
-          : resource === 'approval_request'
-            ? `${base}/approvals/${id}`
-            : resource === 'deployment'
-              ? `${base}/d/${id}`
-              : `${base}/cr/${id}`;
-  const at = anchor ? anchorId({ ...i, link }) : null;
-  return `${tab ? `${path}?tab=${tab}` : path}${at ? `#${at}` : ''}`;
+  return queueLinkPath(tenantId, evidence && i.evidenceLink ? i.evidenceLink : i.link, i.record.id);
 }

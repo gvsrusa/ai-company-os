@@ -262,6 +262,17 @@ export const WorkQueueKind = z.enum([
    * production check addresses that exact invalidation.
    */
   'staging_invalidated',
+  /**
+   * An open task whose named reviewer can no longer decide its review (ADR-0094): suspended,
+   * gone, or in a role without `task.review`. Owners and admins; link anchor `reviewer`.
+   */
+  'reviewer_unavailable',
+  /**
+   * A generated plan draft that is ready for a decision (ADR-0095): to its creator while they may
+   * apply it, otherwise to owners and admins; until it is applied, or the recipient dismisses
+   * that draft version. Links to the exact draft on its objective (`link.draftId`).
+   */
+  'plan_ready',
 ]);
 /** Who may act on an item: the caller in person, or anyone holding at least this role. */
 export const WorkQueueActor = z.discriminatedUnion('type', [
@@ -278,6 +289,7 @@ export const WorkQueueLink = z
       'capability_request',
       'approval_request',
       'deployment',
+      'objective',
     ]),
     id: Uuid,
     tab: z.enum(['proposals', 'access', 'lifecycle']).nullable(),
@@ -286,9 +298,14 @@ export const WorkQueueLink = z
      * `verification`: the deployment's post-release checks, where a check is recorded or corrected;
      * `recovery`: the recovery of a deployment whose deciding check failed, ADR-0076;
      * `migration`: the item's consumer migration, with its completion form, on the interface's
-     * lifecycle tab, ADR-0086).
+     * lifecycle tab, ADR-0086; `reviewer`: the task's reviewer assignment, ADR-0094; `plan`:
+     * the objective's task plan showing `draftId`, ADR-0095).
      */
-    anchor: z.enum(['handoff', 'verification', 'recovery', 'migration']).nullable(),
+    anchor: z
+      .enum(['handoff', 'verification', 'recovery', 'migration', 'reviewer', 'plan'])
+      .nullable(),
+    /** ADR-0095: the plan draft to open on an `objective` (anchor `plan`). */
+    draftId: Uuid.optional(),
   })
   .strict();
 /** One thing the caller can act on now, across every company of the tenant. */
@@ -307,6 +324,7 @@ export const WorkQueueItem = z
           'approval_request',
           'deployment',
           'consumer_migration',
+          'plan_draft',
         ]),
         id: Uuid,
         title: z.string(),
@@ -322,6 +340,8 @@ export const WorkQueueItem = z
     link: WorkQueueLink,
     /** The evidence the item is about, when it is another record (ADR-0089: the staging check). */
     evidenceLink: WorkQueueLink.optional(),
+    /** ADR-0095: a `plan_ready` item's draft version, sent as If-Match to dismiss it. */
+    dismissVersion: z.number().int().positive().optional(),
   })
   .strict()
   .meta({ id: 'WorkQueueItem' });

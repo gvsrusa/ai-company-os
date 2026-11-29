@@ -26,6 +26,18 @@ export interface MembershipsTable {
   role: PrincipalRole;
   state: Generated<MembershipState>;
   joined_at: CreatedAt;
+  /** Optimistic-concurrency version of a suspension request (ADR-0096, migration 0083). */
+  version: ColumnType<number, never, never>;
+}
+
+/** One owner's suspension of a membership: immutable (ADR-0096, migration 0083). */
+export interface MembershipSuspensionsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  user_id: string;
+  suspended_by: string;
+  reason: string;
+  created_at: CreatedAt;
 }
 
 export interface CompaniesTable {
@@ -508,6 +520,10 @@ export interface AgentRunsTable {
   /** 0068: `ledger` = only spend-ledger workers may execute it (ADR-0081); never updated. */
   execution_route: ColumnType<ExecutionRoute, ExecutionRoute | undefined, never>;
   cancel_requested_at: Date | null;
+  /** 0079: who asked first; written once with cancel_requested_at (ADR-0092). */
+  cancel_requested_by: ColumnType<string | null, never, string>;
+  /** 0079: started_at + limits.maxDurationSeconds, set by the database when the run starts. */
+  deadline_at: ColumnType<Date | null, never, never>;
   created_at: CreatedAt;
   started_at: Date | null;
   ended_at: Date | null;
@@ -720,6 +736,8 @@ export interface PoolJobsTable {
   retryable: ColumnType<boolean | null, never, boolean>;
   created_at: CreatedAt;
   finished_at: ColumnType<Date | null, never, Date>;
+  /** 0079: the run's deadline, copied when the job is created; no lease runs past it. */
+  deadline_at: ColumnType<Date | null, never, never>;
 }
 
 export interface ModelCallStatsTable {
@@ -1464,6 +1482,7 @@ export interface DB {
   push_subscriptions: PushSubscriptionsTable;
   push_deliveries: PushDeliveriesTable;
   memberships: MembershipsTable;
+  membership_suspensions: MembershipSuspensionsTable;
   companies: CompaniesTable;
   projects: ProjectsTable;
   audit_events: AuditEventsTable;
@@ -1543,6 +1562,9 @@ export interface DB {
   plan_draft_tasks: PlanDraftTasksTable;
   plan_draft_launches: PlanDraftLaunchesTable;
   run_dispatches: RunDispatchesTable;
+  run_cancellations: RunCancellationsTable;
+  run_effect_authorizations: RunEffectAuthorizationsTable;
+  run_outcome_checks: RunOutcomeChecksTable;
   plan_dispatches: PlanDispatchesTable;
   pull_request_impact_checks: PullRequestImpactChecksTable;
   repository_merge_policies: RepositoryMergePoliciesTable;
@@ -1576,6 +1598,7 @@ export interface DB {
   blueprint_applications: BlueprintApplicationsTable;
   tracker_links: TrackerLinksTable;
   tracker_conflicts: TrackerConflictsTable;
+  plan_draft_queue_dismissals: PlanDraftQueueDismissalsTable;
 }
 
 /** A CI or reported build of an application's repository at an exact revision (ADR-0038). */
@@ -2124,7 +2147,14 @@ export interface PushSubscriptionsTable {
 }
 /** `verification_due` is its own opt-in (ADR-0072, migration 0058). */
 export type PushKind =
-  'approval' | 'task_review' | 'failed_run' | 'blocked_task' | 'verification_due';
+  | 'approval'
+  | 'task_review'
+  | 'failed_run'
+  | 'blocked_task'
+  | 'verification_due'
+  /** ADR-0096, migration 0083. */
+  | 'staging_invalidated'
+  | 'migration_ready';
 
 /** One push per (subscription, queue-item episode), planned by the relay (ADR-0058). */
 export interface PushDeliveriesTable {
@@ -2139,7 +2169,8 @@ export interface PushDeliveriesTable {
     | 'access_grant'
     | 'capability_request'
     | 'approval_request'
-    | 'deployment';
+    | 'deployment'
+    | 'consumer_migration';
   record_id: string;
   episode: string;
   event_id: string;
@@ -2477,4 +2508,70 @@ export interface DeploymentStatusReadsTable {
   last_detail: string | null;
   failures: ColumnType<number, never, number>;
   created_at: CreatedAt;
+}
+
+/** 0082: a person removed a ready plan from their own work queue for one draft version. */
+export interface PlanDraftQueueDismissalsTable {
+  tenant_id: string;
+  company_id: string;
+  draft_id: string;
+  draft_version: number;
+  user_id: string;
+  /** Set by the database. */
+  dismissed_at: ColumnType<Date, never, never>;
+}
+
+/**
+ * The outcome reconciler's view of one dispatched run (0080, ADR-0093): the last observation of
+ * its workflow, the next check and the reconciler's lease.
+ */
+export interface RunOutcomeChecksTable {
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  run_id: string;
+  state: ColumnType<
+    'watching' | 'unknown' | 'recovered' | 'closed',
+    'watching' | 'unknown' | 'recovered' | 'closed' | undefined
+  >;
+  /** Temporal's status name, or NOT_FOUND / UNREACHABLE. */
+  workflow_status: string | null;
+  detail: string | null;
+  checks: ColumnType<number, number | undefined, number>;
+  first_checked_at: Date | null;
+  last_checked_at: Date | null;
+  next_check_at: ColumnType<Date, Date | undefined, Date>;
+  recovered_at: Date | null;
+  claim_token: string | null;
+  claimed_until: Date | null;
+  created_at: CreatedAt;
+}
+
+/** Durable delivery of a task run's cancellation to its workflow (0079, ADR-0092). */
+export interface RunCancellationsTable {
+  tenant_id: string;
+  company_id: string;
+  run_id: string;
+  workflow_id: string;
+  requested_by: string;
+  requested_at: Date;
+  state: Generated<'pending' | 'delivered' | 'run_ended' | 'workflow_closed'>;
+  attempts: Generated<number>;
+  last_error: string | null;
+  due_at: Generated<Date>;
+  claim_token: ColumnType<string | null, never, never>;
+  claimed_until: ColumnType<Date | null, never, never>;
+  settled_at: Date | null;
+}
+
+/** One committed authorization of a run's tool effect or publication (0079, ADR-0092). */
+export interface RunEffectAuthorizationsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  run_id: string;
+  seq: number;
+  kind: 'tool' | 'publication';
+  name: string;
+  authorized_at: ColumnType<Date, never, never>;
 }

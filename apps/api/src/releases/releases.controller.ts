@@ -124,6 +124,13 @@ export class ReleasesController {
     return this.releases.listBuilds(scope(req), uuidParam('applicationId', id));
   }
 
+  /** ADR-0095: one build, so a search result for a build of any age opens that exact build. */
+  @Get('builds/:buildId')
+  @RequireAction('catalog.read')
+  getBuild(@Req() req: AppRequest, @Param('buildId') id: string) {
+    return this.releases.getBuild(scope(req), uuidParam('buildId', id));
+  }
+
   @Post('repositories/:repositoryId/sync-builds')
   @HttpCode(200)
   @RequireAction('integration.manage')

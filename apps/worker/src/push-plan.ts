@@ -1,5 +1,10 @@
 import { sql, type Transaction } from 'kysely';
-import type { DB, PushKind } from '@aicos/database';
+import {
+  migrationReadiness,
+  stagingInvalidationEpisode,
+  type DB,
+  type PushKind,
+} from '@aicos/database';
 
 type Trx = Transaction<DB>;
 
@@ -22,7 +27,8 @@ interface Candidate {
     | 'access_grant'
     | 'capability_request'
     | 'approval_request'
-    | 'deployment';
+    | 'deployment'
+    | 'consumer_migration';
   recordId: string;
   companyId: string;
   /** The queue item's episode: the same item becoming actionable again is a new episode. */
@@ -45,10 +51,21 @@ export const PUSH_EVENT_TYPES = new Set([
   'DeploymentVerificationLinkWithdrawn',
   // A post-release check recorded as failed needs a recovery action (ADR-0076).
   'DeploymentVerificationRecorded',
+  // A staging deployment stopped being live evidence for the live release (ADR-0096).
+  'DeploymentFailed',
+  'DeploymentRolledBack',
 ]);
 const DEPLOYMENT_EVENTS = new Set([
   'DeploymentSucceeded',
   'DeploymentVerificationLinked',
+  'DeploymentVerificationLinkWithdrawn',
+  'DeploymentVerificationRecorded',
+]);
+/** Events after which a live release's bound staging evidence may have stopped holding. */
+const STAGING_EVENTS = new Set([
+  'DeploymentSucceeded',
+  'DeploymentFailed',
+  'DeploymentRolledBack',
   'DeploymentVerificationLinkWithdrawn',
   'DeploymentVerificationRecorded',
 ]);
@@ -209,6 +226,96 @@ async function verificationCandidate(trx: Trx, ev: PlannedEvent): Promise<Candid
   };
 }
 
+/**
+ * `staging_invalidated` items (ADR-0089, ADR-0096) an event on a deployment may have opened: the
+ * live production release of an application (its latest succeeded production deployment) that
+ * is the event's deployment or is bound to it as staging evidence, while its current staging
+ * invalidation is unaddressed. The invalidation key is the episode (the same decision the work
+ * queue shows), so a replayed event or another event about the same invalidation plans nothing
+ * new, and a later invalidation is a new episode. Routing (on call, else admins and owners) and
+ * whether the release is still live are decided by the API at send time.
+ */
+async function stagingCandidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
+  if (ev.aggregate_type !== 'deployment' || !UUID.test(ev.aggregate_id)) return [];
+  const bound = await trx
+    .selectFrom('deployments')
+    .selectAll()
+    .where('environment', '=', 'production')
+    .where('status', '=', 'succeeded')
+    .where((w) =>
+      w.or([w('id', '=', ev.aggregate_id), w('staging_deployment_id', '=', ev.aggregate_id)]),
+    )
+    .execute();
+  const out: Candidate[] = [];
+  for (const d of bound) {
+    const live = await trx
+      .selectFrom('deployments')
+      .select('id')
+      .where('application_id', '=', d.application_id)
+      .where('environment', '=', 'production')
+      .where('status', '=', 'succeeded')
+      .orderBy(sql`finished_at DESC NULLS LAST`)
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    if (live?.id !== d.id) continue;
+    const episode = await stagingInvalidationEpisode(trx, d);
+    if (episode)
+      out.push({
+        kind: 'staging_invalidated',
+        recordType: 'deployment',
+        recordId: d.id,
+        companyId: d.company_id,
+        episode,
+      });
+  }
+  return out;
+}
+
+/**
+ * `migration_ready` items (ADR-0086, ADR-0096) a task transition may have opened: the open
+ * consumer migrations whose migration task this is, once it was accepted or cancelled. The
+ * task's transition into that state is the readiness episode. Whether the item is in the
+ * subscriber's queue (catalog.write; a cancelled one only while removal is possible) is the
+ * API's call at send time.
+ */
+async function migrationCandidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
+  if (ev.event_type !== 'TaskTransitioned') return [];
+  const taskId = ev.aggregate_type === 'task' ? ev.aggregate_id : taskIdOf(ev.payload);
+  if (!taskId || !UUID.test(taskId)) return [];
+  const open = await trx
+    .selectFrom('consumer_migrations')
+    .select('id')
+    .where('migration_task_id', '=', taskId)
+    .where('status', 'in', ['pending', 'in_progress'])
+    .execute();
+  const out: Candidate[] = [];
+  for (const m of open) {
+    const r = await migrationReadiness(trx, m.id);
+    if (r)
+      out.push({
+        kind: 'migration_ready',
+        recordType: 'consumer_migration',
+        recordId: m.id,
+        companyId: r.companyId,
+        episode: r.episode,
+      });
+  }
+  return out;
+}
+
+/** Every queue item the event points at, as it stands now. */
+async function candidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
+  if (!PUSH_EVENT_TYPES.has(ev.event_type)) return [];
+  const one = await candidate(trx, ev);
+  return [
+    ...(one ? [one] : []),
+    ...(STAGING_EVENTS.has(ev.event_type) ? await stagingCandidates(trx, ev) : []),
+    ...(await migrationCandidates(trx, ev)),
+  ];
+}
+
 /** The queue item the event points at, as it stands now; null when nothing is actionable. */
 async function candidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> {
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return null;
@@ -292,21 +399,24 @@ async function candidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> 
 /**
  * Plans browser pushes for one outbox event (ADR-0058), inside the relay's service-principal
  * transaction: one pending push_deliveries row per subscription in the tenant that asked for the
- * item's kind, at most one per (subscription, episode). Nothing is sent here and nobody is judged
+ * item's kind, at most one per (subscription, episode). One event may open several items (a task
+ * accepted that readies a consumer migration, a staging check that invalidates a live release). Nothing is sent here and nobody is judged
  * eligible here: the API's push sender re-checks, at send time, that the subscriber is an active
  * member who has the item in their own work queue. Returns the number of rows planned.
  */
 export async function planPush(trx: Trx, tenantId: string, ev: PlannedEvent): Promise<number> {
-  const c = await candidate(trx, ev);
-  if (!c) return 0;
-  const r = await sql<{ id: string }>`
-    INSERT INTO push_deliveries
-      (tenant_id, subscription_id, company_id, kind, record_type, record_id, episode, event_id)
-    SELECT s.tenant_id, s.id, ${c.companyId}::uuid, ${c.kind}, ${c.recordType}, ${c.recordId}::uuid,
-           ${c.episode}, ${ev.id}::uuid
-      FROM push_subscriptions s
-     WHERE s.tenant_id = ${tenantId}::uuid AND ${c.kind} = ANY(s.kinds)
-    ON CONFLICT (subscription_id, episode) DO NOTHING
-    RETURNING id`.execute(trx);
-  return r.rows.length;
+  let planned = 0;
+  for (const c of await candidates(trx, ev)) {
+    const r = await sql<{ id: string }>`
+      INSERT INTO push_deliveries
+        (tenant_id, subscription_id, company_id, kind, record_type, record_id, episode, event_id)
+      SELECT s.tenant_id, s.id, ${c.companyId}::uuid, ${c.kind}, ${c.recordType}, ${c.recordId}::uuid,
+             ${c.episode}, ${ev.id}::uuid
+        FROM push_subscriptions s
+       WHERE s.tenant_id = ${tenantId}::uuid AND ${c.kind} = ANY(s.kinds)
+      ON CONFLICT (subscription_id, episode) DO NOTHING
+      RETURNING id`.execute(trx);
+    planned += r.rows.length;
+  }
+  return planned;
 }

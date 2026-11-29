@@ -2,7 +2,12 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
 import type { Logger } from 'pino';
 import type { z } from 'zod';
-import { PushPayload, type WorkQueueItem, type WorkQueueKind } from '@aicos/contracts';
+import {
+  PushPayload,
+  queueLinkPath,
+  type WorkQueueItem,
+  type WorkQueueKind,
+} from '@aicos/contracts';
 import { can } from '@aicos/authz';
 import { isRole, type Role } from '@aicos/domain';
 import {
@@ -13,6 +18,8 @@ import {
 } from '@aicos/integrations';
 import {
   membershipRole,
+  migrationReadiness,
+  stagingInvalidationEpisode,
   withServiceTx,
   withTenantTx,
   withUserTx,
@@ -56,8 +63,11 @@ const TEXT: Record<QueueKind, string> = {
   failed_handoff: 'An authorized run did not start in',
   verification_due: 'A production release needs a post-release check in',
   migration_ready: 'A consumer migration is ready to complete in',
-  // Not pushed (no push kind delivers it, ADR-0089); listed so the text table stays complete.
   staging_invalidated: 'A live release’s staging evidence no longer holds in',
+  // Not pushed either (ADR-0094); listed so the text table stays complete.
+  reviewer_unavailable: 'A review needs a new reviewer in',
+  // Not pushed (ADR-0095); listed so the text table stays complete.
+  plan_ready: 'A task plan is ready for your decision in',
 };
 /** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
 const FAILED_CHECK_TEXT = 'A production release failed its post-release check in';
@@ -71,22 +81,12 @@ export function queueKindOf(kind: PushKind, episode: string): QueueKind {
 }
 const company = (name: string) => (name.length > 60 ? `${name.slice(0, 59)}…` : name);
 
-/** The same app path the web queue links to (apps/web/src/components/attention.ts queueHref). */
-export function itemPath(tenantId: string, link: Item['link']): string {
-  const base = `/t/${tenantId}`;
-  const path =
-    link.resource === 'task'
-      ? `${base}/task/${link.id}`
-      : link.resource === 'interface'
-        ? `${base}/i/${link.id}`
-        : link.resource === 'application'
-          ? `${base}/a/${link.id}`
-          : link.resource === 'approval_request'
-            ? `${base}/approvals/${link.id}`
-            : link.resource === 'deployment'
-              ? `${base}/d/${link.id}`
-              : `${base}/cr/${link.id}`;
-  return link.tab ? `${path}?tab=${link.tab}` : path;
+/**
+ * The same app path the web queue links to (queueLinkPath, shared with apps/web queueHref):
+ * page, tab and the action's anchor (ADR-0096).
+ */
+export function itemPath(tenantId: string, item: Pick<Item, 'link' | 'record'>): string {
+  return queueLinkPath(tenantId, item.link, item.record.id);
 }
 
 /** The encrypted payload for one queue item; validated, so its URL is always an app path. */
@@ -94,7 +94,7 @@ export function payloadFor(tenantId: string, item: Item): z.infer<typeof PushPay
   return PushPayload.parse({
     title: 'AI Company OS',
     body: `${item.link.anchor === 'recovery' ? FAILED_CHECK_TEXT : TEXT[item.kind]} ${company(item.company.name)}.`,
-    url: itemPath(tenantId, item.link),
+    url: itemPath(tenantId, item),
     tag: `${item.kind}:${item.record.id}`,
   });
 }
@@ -133,8 +133,11 @@ type Outcome =
  *    handoff's author while they may still start runs). A `failed_run` delivery whose episode
  *    names a run intent is looked up as a `failed_handoff` item (`queueKindOf`). A
  *    `verification_due` delivery is sent only while its episode is still the deployment's
- *    current one (ADR-0072).
- * 3. The message is generic text plus a same-origin app path, encrypted to the browser; the
+ *    current one (ADR-0072); a `staging_invalidated` one only while its invalidation is still
+ *    the deployment's current unaddressed one, and a `migration_ready` one only while the
+ *    migration is still in that readiness episode (ADR-0096).
+ * 3. The message is generic text plus the queue link's same-origin app path (page, tab and
+ *    anchor, so the click lands on the action), encrypted to the browser; the
  *    request goes through the guarded HTTP client (public addresses only). A 404/410 from the
  *    push service removes the subscription. Failures are recorded, not retried: the item stays
  *    in the queue, which is the source of truth.
@@ -188,6 +191,31 @@ export class PushSender {
       if (!d) return false;
       return (await this.verification.followUps(trx, [d])).get(d.id)?.episode === episode;
     });
+  }
+
+  /**
+   * Whether a delivery's episode is still current (ADR-0072, ADR-0096): the queue may show the
+   * same record for a later episode (a newer invalidation, a correction due again), which has
+   * its own delivery; this one is then not sent.
+   */
+  private async episodeCurrent(scope: TenantScope, d: Claimed): Promise<boolean> {
+    if (d.kind === 'verification_due') return this.currentEpisode(scope, d.record_id, d.episode);
+    if (d.kind === 'staging_invalidated')
+      return withTenantTx(this.db, scope, async (trx) => {
+        const dep = await trx
+          .selectFrom('deployments')
+          .selectAll()
+          .where('id', '=', d.record_id)
+          .executeTakeFirst();
+        return !!dep && (await stagingInvalidationEpisode(trx, dep)) === d.episode;
+      });
+    if (d.kind === 'migration_ready')
+      return withTenantTx(
+        this.db,
+        scope,
+        async (trx) => (await migrationReadiness(trx, d.record_id))?.episode === d.episode,
+      );
+    return true;
   }
 
   private async send(d: Claimed, payload: string): Promise<Outcome> {
@@ -256,15 +284,14 @@ export class PushSender {
           : null;
       if (!role || !isRole(role)) outcome = { status: 'skipped', reason: 'not an active member' };
       else if (!item) outcome = { status: 'skipped', reason: 'not actionable by the subscriber' };
-      else if (
-        d.kind === 'verification_due' &&
-        !(await this.currentEpisode(
-          { tenantId: c.tenant_id, userId: d.user_id },
-          d.record_id,
-          d.episode,
-        ))
-      )
-        outcome = { status: 'skipped', reason: 'a later verification episode replaced it' };
+      else if (!(await this.episodeCurrent({ tenantId: c.tenant_id, userId: d.user_id }, d)))
+        outcome = {
+          status: 'skipped',
+          reason:
+            d.kind === 'verification_due'
+              ? 'a later verification episode replaced it'
+              : 'its episode is no longer current',
+        };
       else outcome = await this.send(d, JSON.stringify(payloadFor(c.tenant_id, item)));
     }
     await withServiceTx(this.db, c.tenant_id, async (trx) => {

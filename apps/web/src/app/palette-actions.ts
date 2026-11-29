@@ -80,6 +80,23 @@ const RECORD_PATH: Record<SearchKind, string> = {
   interface: 'i',
   approval: 'approvals',
   deployment: 'd',
+  run: 'run',
+  // A build opens on its application's page, selected by id (ADR-0095).
+  build: 'a',
+};
+
+/** Where one result opens: its own page, or for a build, that exact build on its application. */
+function recordHref(tenantId: string, r: SearchResult): string {
+  if (r.kind === 'build' && r.context.applicationId)
+    return `/t/${tenantId}/a/${r.context.applicationId}?build=${r.id}#build-${r.id}`;
+  return `/t/${tenantId}/${RECORD_PATH[r.kind]}/${r.id}`;
+}
+
+/** Why an identifier result matched, so two records found by one SHA read apart. */
+const MATCHED: Record<NonNullable<SearchResult['identifier']>, string> = {
+  id: 'Matches the id',
+  revision: 'Matches the commit',
+  digest: 'Matches the artifact digest',
 };
 
 export interface PaletteRecord extends PaletteItem {
@@ -91,15 +108,18 @@ export type RecordSearch = { ok: true; items: PaletteRecord[] } | { ok: false; m
 
 function contextOf(r: SearchResult): string {
   const c = r.context;
-  // Deployment titles already name their application.
+  // Deployment and build titles already name their application; their repository tells two
+  // builds of one commit apart (ADR-0095).
   const parts =
     r.kind === 'company'
       ? []
       : [
           c.companyName,
-          r.kind === 'project' || r.kind === 'deployment'
+          r.kind === 'project' || r.kind === 'deployment' || r.kind === 'build'
             ? null
             : (c.applicationName ?? c.projectName),
+          r.kind === 'build' || r.kind === 'deployment' ? c.repositoryName : null,
+          r.identifier && r.identifier !== 'id' ? MATCHED[r.identifier] : null,
         ];
   return parts.filter((x) => x && x !== r.title).join(' · ');
 }
@@ -121,7 +141,7 @@ export async function searchRecords(tenantId: string, q: string): Promise<Record
       id: i.id,
       label: i.title,
       hint: contextOf(i),
-      href: `/t/${tenantId}/${RECORD_PATH[i.kind]}/${i.id}`,
+      href: recordHref(tenantId, i),
     })),
   };
 }

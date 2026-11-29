@@ -68,6 +68,7 @@ export default async function ApplicationRecord({
     depth?: string;
     direction?: string;
     environment?: string;
+    build?: string;
   }>;
 }) {
   const { tenantId, applicationId } = await params;
@@ -75,7 +76,10 @@ export default async function ApplicationRecord({
   // The asset graph sits on the Dependencies tab; a link that carries only its filters opens it.
   const filtered =
     sp.depth !== undefined || sp.direction !== undefined || sp.environment !== undefined;
-  const tab = TABS.find((x) => x === sp.tab) ?? (filtered ? 'dependencies' : 'interfaces');
+  // ADR-0095: a link to one build (from search) opens Releases with that build selected.
+  const tab =
+    TABS.find((x) => x === sp.tab) ??
+    (filtered ? 'dependencies' : sp.build !== undefined ? 'releases' : 'interfaces');
   const depth = ['1', '2', '3', '4'].includes(sp.depth ?? '') ? Number(sp.depth) : 2;
   const direction = sp.direction === 'up' ? 'up' : 'down';
   const environment =
@@ -478,6 +482,7 @@ export default async function ApplicationRecord({
           repositories={d.repositories
             .filter((r) => r.provider === 'github')
             .map((r) => ({ id: r.id, name: `${r.ownerName}/${r.repoName}` }))}
+          selectedBuild={typeof sp.build === 'string' ? sp.build : undefined}
         />
       )}
 

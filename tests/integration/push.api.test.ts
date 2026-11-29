@@ -439,10 +439,14 @@ describe('push delivery', () => {
     const t = await newTask('Renew certificates', dave);
     await intoReview(t.id);
     await drain();
+    // Alice is the only owner, which the database otherwise keeps active (ADR-0096,
+    // memberships_last_owner): arranged out of band with triggers off for this one update.
+    await db.su.query(`SET session_replication_role = replica`);
     await db.su.query(
       `UPDATE memberships SET state = 'suspended' WHERE user_id = $1 AND tenant_id = $2`,
       [ids.alice, tenant],
     );
+    await db.su.query(`SET session_replication_role = DEFAULT`);
     try {
       // With alice suspended, dave is the only person left who may review, so his own task is
       // his to review (ADR-0061 sole reviewer) and is pushed to him instead.

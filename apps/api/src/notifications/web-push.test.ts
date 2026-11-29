@@ -103,6 +103,9 @@ describe('push contracts', () => {
     expect(isSafeAppPath(`/t/${t}`)).toBe(true);
     expect(isSafeAppPath(`/t/${t}/task/${id}`)).toBe(true);
     expect(isSafeAppPath(`/t/${t}/i/${id}?tab=proposals`)).toBe(true);
+    // The queue link's anchor (ADR-0096): a plain element id.
+    expect(isSafeAppPath(`/t/${t}/d/${id}#verification-h`)).toBe(true);
+    expect(isSafeAppPath(`/t/${t}/i/${id}?tab=lifecycle#migration-${id}`)).toBe(true);
     for (const bad of [
       'https://evil.example/t/x',
       `//evil.example/t/${t}`,
@@ -110,7 +113,13 @@ describe('push contracts', () => {
       'javascript:alert(1)',
       `/t/${t}/../../logout`,
       `/t/${t}/task/${id}?next=https://evil.example`,
-      `/t/${t}/task/${id}#x`,
+      `/t/${t}/task/${id}#X`,
+      `/t/${t}/task/${id}#1x`,
+      `/t/${t}/task/${id}#x/../y`,
+      `/t/${t}/task/${id}#x?tab=y`,
+      `/t/${t}/task/${id}##x`,
+      `/t/${t}/task/${id}#${'x'.repeat(81)}`,
+      `/t/${t}/task/${id}#javascript:alert(1)`,
       `/auth/logout`,
       `/t/not-a-uuid/task`,
     ])
@@ -128,6 +137,8 @@ describe('push contracts', () => {
     for (const v of [
       `/t/${t}/task/${id}`,
       `/t/${t}/a/${id}?tab=access`,
+      `/t/${t}/i/${id}?tab=lifecycle#migration-${id}`,
+      `/t/${t}/d/${id}#X`,
       'https://evil.example/t/x',
       `//evil.example/t/${t}`,
       'javascript:alert(1)',
@@ -136,23 +147,36 @@ describe('push contracts', () => {
     ])
       expect(safePath(v), String(v)).toBe(isSafeAppPath(v) ? v : '/');
   });
-  it('builds the same paths the web queue links to', () => {
-    expect(itemPath(t, { resource: 'task', id, tab: null, anchor: null })).toBe(
-      `/t/${t}/task/${id}`,
-    );
-    expect(itemPath(t, { resource: 'application', id, tab: 'access', anchor: null })).toBe(
+  it('builds the same paths the web queue links to, anchor included (ADR-0096)', () => {
+    const rec = { type: 'task' as const, id, title: 'x' };
+    const at = (link: Parameters<typeof itemPath>[1]['link'], recordId = id) =>
+      itemPath(t, { link, record: { ...rec, id: recordId } });
+    expect(at({ resource: 'task', id, tab: null, anchor: null })).toBe(`/t/${t}/task/${id}`);
+    expect(at({ resource: 'application', id, tab: 'access', anchor: null })).toBe(
       `/t/${t}/a/${id}?tab=access`,
     );
-    expect(itemPath(t, { resource: 'approval_request', id, tab: null, anchor: null })).toBe(
+    expect(at({ resource: 'approval_request', id, tab: null, anchor: null })).toBe(
       `/t/${t}/approvals/${id}`,
     );
-    // A notification never carries a fragment (the service worker refuses one).
-    expect(itemPath(t, { resource: 'task', id, tab: null, anchor: 'handoff' })).toBe(
-      `/t/${t}/task/${id}`,
+    expect(at({ resource: 'task', id, tab: null, anchor: 'handoff' })).toBe(
+      `/t/${t}/task/${id}#handoff`,
     );
-    expect(itemPath(t, { resource: 'deployment', id, tab: null, anchor: 'verification' })).toBe(
-      `/t/${t}/d/${id}`,
+    expect(at({ resource: 'deployment', id, tab: null, anchor: 'verification' })).toBe(
+      `/t/${t}/d/${id}#verification-h`,
     );
+    expect(at({ resource: 'deployment', id, tab: null, anchor: 'recovery' })).toBe(
+      `/t/${t}/d/${id}#recovery-h`,
+    );
+    // A migration's row is named by the migration (the record), not the interface.
+    const mig = 'b1b2c3d4-0000-4000-8000-000000000001';
+    expect(at({ resource: 'interface', id, tab: 'lifecycle', anchor: 'migration' }, mig)).toBe(
+      `/t/${t}/i/${id}?tab=lifecycle#migration-${mig}`,
+    );
+    for (const p of [
+      at({ resource: 'task', id, tab: null, anchor: 'handoff' }),
+      at({ resource: 'interface', id, tab: 'lifecycle', anchor: 'migration' }, mig),
+    ])
+      expect(isSafeAppPath(p), p).toBe(true);
   });
   it('delivers a failed handoff under the failed-run opt-in', () => {
     expect(queueKindOf('failed_run', `run_intent:${id}`)).toBe('failed_handoff');
@@ -161,6 +185,8 @@ describe('push contracts', () => {
     expect(queueKindOf('verification_due', `verification:${id}:unchecked`)).toBe(
       'verification_due',
     );
+    expect(queueKindOf('staging_invalidated', `staging:${id}:x`)).toBe('staging_invalidated');
+    expect(queueKindOf('migration_ready', `migration:${id}:x`)).toBe('migration_ready');
   });
   it('accepts only https endpoints and well-formed keys', () => {
     const ok = {

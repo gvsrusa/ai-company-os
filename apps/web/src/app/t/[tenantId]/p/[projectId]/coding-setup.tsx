@@ -39,6 +39,12 @@ function actionHref(base: string, companyId: string, a: NonNullable<Step['nextAc
       return `${base}/task/${a.target.id}`;
     case 'create_task':
       return `${base}/p/${a.target.id}`;
+    case 'inspect_run':
+      return `${base}/run/${a.target.id}`;
+    case 'review_task':
+      return `${base}/task/${a.target.id}#decide-h`;
+    case 'reassign_reviewer':
+      return `${base}/task/${a.target.id}#reviewer`;
   }
 }
 
@@ -57,15 +63,23 @@ function subjectHref(base: string, companyId: string, s: Subject): string | null
       return `${base}/c/${companyId}/agents#policy-h`;
     case 'task':
       return `${base}/task/${s.id}`;
+    case 'run':
+      return `${base}/run/${s.id}`;
+    case 'task_evidence':
+      return `${base}/task/${s.id}?tab=evidence#evidence-h`;
+    case 'pull_request':
+      return s.taskId ? `${base}/task/${s.taskId}?tab=evidence#pr-${s.id}` : null;
     case 'project':
       return null;
   }
 }
 
 /**
- * "Set up coding" (RUN-013): the prerequisites of the project's first coding run, each as the
- * records show it now, so the checklist picks up wherever the project is. Open until a coding run
- * has succeeded; after that it folds away under a one-line summary.
+ * "Set up coding" (RUN-013) and the first deliverable (ADR-0094): the prerequisites of the
+ * project's first coding run, then its result, its review and the first accepted deliverable,
+ * each as the records show it now, so the checklist picks up wherever the project is. Open until
+ * a person has accepted a deliverable of the project (activation); after that it folds away under
+ * a one-line summary. A succeeded run alone never folds it.
  */
 export function CodingSetupPanel({
   base,
@@ -113,6 +127,15 @@ export function CodingSetupPanel({
                     </Link>
                   </>
                 )}
+                {s.links.map((l) => {
+                  const to = subjectHref(base, setup.companyId, l.subject);
+                  return to ? (
+                    <span key={`${l.subject.type}:${l.subject.id}`}>
+                      {' · '}
+                      <Link href={to}>{l.label}</Link>
+                    </span>
+                  ) : null;
+                })}
               </span>
             </span>
             <StatusBadge
@@ -146,43 +169,53 @@ export function CodingSetupPanel({
     </ol>
   );
 
-  if (setup.firstSuccessfulRun) {
-    const r = setup.firstSuccessfulRun;
+  if (setup.activation) {
+    const a = setup.activation;
     return (
       <details className="group mb-5 rounded-lg border">
         <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-x-2 px-4 py-2 [&::-webkit-details-marker]:hidden">
           <ChevronRight aria-hidden="true" className="size-4 shrink-0 group-open:rotate-90" />
-          <span className="text-sm font-semibold">Coding is set up</span>
+          <span className="text-sm font-semibold">First deliverable accepted</span>
           <span className="text-muted-foreground">
-            First coding run succeeded{' '}
-            <time dateTime={r.endedAt} title={when(r.endedAt)}>
-              {ago(r.endedAt)}
+            <time dateTime={a.acceptedAt} title={when(a.acceptedAt)}>
+              {ago(a.acceptedAt)}
             </time>
           </span>
         </summary>
         <p className="m-0 border-t px-4 py-2">
-          <Link href={`${base}/run/${r.id}`}>Open the first coding run</Link>
+          <Link href={`${base}/task/${a.taskId}`}>Open “{a.taskTitle}”</Link>
+          {a.runId && (
+            <>
+              {' · '}
+              <Link href={`${base}/run/${a.runId}`}>Open the accepted run</Link>
+            </>
+          )}
         </p>
         <div className="border-t">{list}</div>
       </details>
     );
   }
+  // After the first coding run, what is left is its result and its review.
+  const delivering =
+    setup.firstSuccessfulRun !== null ||
+    setup.steps.some((s) => s.key === 'run_preview' && s.subject?.type === 'run');
   return (
     <Section
       id="setup-h"
-      title="Set up coding"
+      title={delivering ? 'First deliverable' : 'Set up coding'}
       className="mb-5"
       action={
         <p className="m-0 text-[13px] text-muted-foreground tabular-nums">
-          {setup.ready
+          {setup.ready && !delivering
             ? 'Ready for the first coding run'
             : `${done.length} of ${setup.steps.length} done`}
         </p>
       }
     >
       <p className="m-0 border-b px-4 py-3 text-muted-foreground">
-        What this project needs before an AI employee can change its code. Each step is read from
-        the records as they are now.
+        {delivering
+          ? 'From the first coding run to a deliverable a person accepts. A run that succeeded or a pull request that opened is not accepted work until someone reviews it.'
+          : 'What this project needs before an AI employee can change its code, and then until its first deliverable is accepted. Each step is read from the records as they are now.'}
       </p>
       {list}
     </Section>

@@ -16,6 +16,7 @@ import {
   PlanDraftCancel,
   PlanDraftCreate,
   PlanDraftLaunch,
+  PlanDraftQueueDismiss,
   PlanDraftUpdate,
   type AgentRun,
 } from '@aicos/contracts';
@@ -146,6 +147,25 @@ export class PlanningController {
       requireTenant(req).role,
     );
     return send(res, { status: 200, body: d });
+  }
+
+  /**
+   * ADR-0095: remove a ready plan from the caller's own work queue for one draft version
+   * (If-Match). Changes nothing but that person's queue.
+   */
+  @Post('plan-drafts/:draftId/queue-dismissal')
+  @HttpCode(200)
+  @RequireAction('task.write')
+  async dismiss(@Req() req: AppRequest, @Param('draftId') id: string, @Body() raw: unknown) {
+    const draftId = uuidParam('draftId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    parse(PlanDraftQueueDismiss, raw ?? {});
+    return this.planning.dismissFromQueue(
+      this.ctx(req),
+      draftId,
+      expected,
+      requireTenant(req).role,
+    );
   }
 
   @Post('plan-drafts/:draftId/apply')

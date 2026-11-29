@@ -5,13 +5,23 @@ import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { subscribePushAction, unsubscribePushAction } from '@/app/notification-actions';
 
-type Kind = 'approval' | 'task_review' | 'failed_run' | 'blocked_task' | 'verification_due';
+type Kind =
+  | 'approval'
+  | 'task_review'
+  | 'failed_run'
+  | 'blocked_task'
+  | 'verification_due'
+  | 'staging_invalidated'
+  | 'migration_ready';
 const KINDS: { value: Kind; label: string }[] = [
   { value: 'approval', label: 'Approvals' },
   { value: 'task_review', label: 'Reviews' },
   { value: 'failed_run', label: 'Failed runs and handoffs' },
   { value: 'blocked_task', label: 'Blocked tasks' },
   { value: 'verification_due', label: 'Production checks' },
+  // ADR-0096: each its own opt-in; an existing subscription does not gain them.
+  { value: 'staging_invalidated', label: 'Staging evidence changes' },
+  { value: 'migration_ready', label: 'Migrations to close' },
 ];
 
 export interface PushState {

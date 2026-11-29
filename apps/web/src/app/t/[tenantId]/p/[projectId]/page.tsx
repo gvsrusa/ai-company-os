@@ -53,6 +53,7 @@ import {
   canManageCompanies,
   canSelfReview,
   loadPeople,
+  loadReviewerIds,
   loadTenant,
   must,
 } from '@/server/data';
@@ -110,29 +111,39 @@ export default async function ProjectRecord({
   if (cursor) taskQuery.set('cursor', cursor);
   const t = { tenantId };
   const p = encodeURIComponent(projectId);
-  const [tenant, project, tasks, briefs, dash, requirements, timeline, people, codingSetup] =
-    await Promise.all([
-      loadTenant(tenantId),
-      api(Project, `/v1/projects/${encodeURIComponent(projectId)}`, t).then(must),
-      api(TaskPage, `/v1/projects/${encodeURIComponent(projectId)}/tasks?${taskQuery}`, t).then(
-        must,
-      ),
-      api(DesignBriefList, `/v1/projects/${encodeURIComponent(projectId)}/design-briefs`, t).then(
-        must,
-      ),
-      api(ProjectDashboard, `/v1/projects/${p}/dashboard`, t).then(must),
-      api(RequirementList, `/v1/projects/${p}/requirements`, t).then(must),
-      tab === 'activity'
-        ? api(
-            TimelinePage,
-            `/v1/projects/${p}/timeline?limit=20${olderThan ? `&cursor=${encodeURIComponent(olderThan)}` : ''}`,
-            t,
-          ).then(must)
-        : { items: [], nextCursor: null },
-      loadPeople(tenantId),
-      // The coding checklist sits on the Tasks tab; other tabs do not read it.
-      tab === 'tasks' ? api(CodingSetup, `/v1/projects/${p}/coding-setup`, t).then(must) : null,
-    ]);
+  const [
+    tenant,
+    project,
+    tasks,
+    briefs,
+    dash,
+    requirements,
+    timeline,
+    people,
+    codingSetup,
+    reviewerIds,
+  ] = await Promise.all([
+    loadTenant(tenantId),
+    api(Project, `/v1/projects/${encodeURIComponent(projectId)}`, t).then(must),
+    api(TaskPage, `/v1/projects/${encodeURIComponent(projectId)}/tasks?${taskQuery}`, t).then(must),
+    api(DesignBriefList, `/v1/projects/${encodeURIComponent(projectId)}/design-briefs`, t).then(
+      must,
+    ),
+    api(ProjectDashboard, `/v1/projects/${p}/dashboard`, t).then(must),
+    api(RequirementList, `/v1/projects/${p}/requirements`, t).then(must),
+    tab === 'activity'
+      ? api(
+          TimelinePage,
+          `/v1/projects/${p}/timeline?limit=20${olderThan ? `&cursor=${encodeURIComponent(olderThan)}` : ''}`,
+          t,
+        ).then(must)
+      : { items: [], nextCursor: null },
+    loadPeople(tenantId),
+    // The coding checklist sits on the Tasks tab; other tabs do not read it.
+    tab === 'tasks' ? api(CodingSetup, `/v1/projects/${p}/coding-setup`, t).then(must) : null,
+    // ADR-0094: the reviewer picker offers only who may decide a review.
+    loadReviewerIds(tenantId),
+  ]);
   const write = canCreateProjects(tenant.role);
   const [company, apps, objectives, adoption, systems] = await Promise.all([
     api(Company, `/v1/companies/${encodeURIComponent(project.companyId)}`, t).then(must),
@@ -329,6 +340,7 @@ export default async function ProjectRecord({
           ...personFields('reviewerUserId', 'Reviewer', people, null, {
             noneLabel: 'No named reviewer',
             excludeSelf: !canSelfReview(tenant.role),
+            only: reviewerIds,
           }),
         ]}
       />

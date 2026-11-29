@@ -1,10 +1,13 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { sql, type Kysely, type Transaction } from 'kysely';
+import type { Kysely, Transaction } from 'kysely';
 import type { z } from 'zod';
 import type { ApplicationReleasePolicy, Deployment, StagingEvidence } from '@aicos/contracts';
 import { DomainError, roleMeets, type ErrorCode, type Role } from '@aicos/domain';
 import {
   isCheckViolation,
+  stagingCheck,
+  stagingInvalidation,
+  addressedBy,
   withTenantTx,
   type DB as Schema,
   type TenantScope,
@@ -21,34 +24,19 @@ import {
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
+// Shared with the worker's push planner (ADR-0096); re-exported for the API's existing callers.
+export {
+  stagingCheck,
+  stagingInvalidation,
+  addressedBy,
+  type StagingInvalidation,
+} from '@aicos/database';
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
 
 /** The staging evidence an approval binds (ADR-0085). */
 export interface StagingBinding {
   deploymentId: string;
   checkId: string;
-}
-
-/**
- * Whether a staging deployment is verified evidence now (ADR-0085), decided by the database
- * function shared with the promotion guard (migration 0072): its deciding check, or the problem.
- * With `lock`, the deployment's verification lock is held until the transaction ends, so a check
- * or withdrawal recorded concurrently is ordered before or after this transaction, never inside.
- */
-export async function stagingCheck(
-  trx: Trx,
-  stagingId: string,
-  lock: boolean,
-): Promise<{ checkId: string | null; problem: string | null }> {
-  const r = await sql<{
-    check_id: string | null;
-    problem: string | null;
-  }>`SELECT check_id, problem FROM staging_verified_check(${stagingId}::uuid, ${lock})`.execute(
-    trx,
-  );
-  const row = r.rows[0];
-  if (!row) return { checkId: null, problem: 'The staging deployment is not visible.' };
-  return { checkId: row.check_id, problem: row.problem };
 }
 
 /** Whether the application promotes to production only artifacts verified in staging. */
@@ -104,124 +92,6 @@ export async function stagingEvidenceProblem(
         'The deciding staging check changed after this deployment was bound to it. Review the new check, promote the staging deployment again to bind it, and request a new approval.',
     };
   return null;
-}
-
-/**
- * One identifiable invalidation of a promoted production deployment's bound staging evidence
- * (ADR-0089), or null while it holds (or there is none, or the deployment was never promoted).
- * The key names the staging deployment and what invalidated it: the later deciding check, the
- * withdrawn link the bound check relied on, or the staging deployment's status. A later change
- * of the same kind is a new key, so a production check addressing one never covers the next.
- * With `lock` the staging deployment's verification lock is held (see stagingCheck).
- */
-export interface StagingInvalidation {
-  key: string;
-  cause: 'check_superseded' | 'link_withdrawn' | 'staging_not_live';
-  reason: string;
-  since: Date;
-  stagingDeploymentId: string;
-  boundCheckId: string;
-  decidingCheckId: string | null;
-}
-export async function stagingInvalidation(
-  trx: Trx,
-  d: DeploymentRow,
-  lock = false,
-): Promise<StagingInvalidation | null> {
-  if (d.environment !== 'production' || d.status === 'requested') return null;
-  const stagingId = d.staging_deployment_id;
-  const bound = d.staging_check_id;
-  if (!stagingId || !bound) return null;
-  const now = await stagingCheck(trx, stagingId, lock);
-  if (!now.problem && now.checkId === bound) return null;
-  const base = { stagingDeploymentId: stagingId, boundCheckId: bound };
-  const staging = await trx
-    .selectFrom('deployments')
-    .select(['status', 'updated_at'])
-    .where('id', '=', stagingId)
-    .executeTakeFirst();
-  if (!staging) return null;
-  if (staging.status !== 'succeeded')
-    return {
-      ...base,
-      key: `${stagingId}:status:${staging.status}`,
-      cause: 'staging_not_live',
-      reason: now.problem ?? `The staging deployment is ${staging.status.replace('_', ' ')}.`,
-      since: staging.updated_at,
-      decidingCheckId: null,
-    };
-  if (now.checkId && now.checkId !== bound) {
-    const c = await trx
-      .selectFrom('deployment_verifications')
-      .select(['outcome', 'created_at', 'corrects_id'])
-      .where('id', '=', now.checkId)
-      .executeTakeFirstOrThrow();
-    const what =
-      c.corrects_id === bound
-        ? `The staging check it was promoted on was corrected; the correction is ${c.outcome}.`
-        : `A later staging check (${c.outcome}) now decides instead of the one it was promoted on.`;
-    return {
-      ...base,
-      key: `${stagingId}:check:${now.checkId}`,
-      cause: 'check_superseded',
-      reason: now.problem && c.outcome === 'verified' ? `${what} ${now.problem}` : what,
-      since: c.created_at,
-      decidingCheckId: now.checkId,
-    };
-  }
-  // The bound check still decides but relied on a link that was withdrawn (ADR-0068).
-  const w = await trx
-    .selectFrom('deployment_verification_evidence as ev')
-    .innerJoin('evidence_records as r', (j) =>
-      j.onRef('r.tenant_id', '=', 'ev.tenant_id').onRef('r.id', '=', 'ev.evidence_id'),
-    )
-    .innerJoin('deployment_verification_links as l', (j) =>
-      j.onRef('l.tenant_id', '=', 'ev.tenant_id').onRef('l.change_record_id', '=', 'r.subject_id'),
-    )
-    .innerJoin('deployment_verification_link_withdrawals as wd', (j) =>
-      j.onRef('wd.tenant_id', '=', 'l.tenant_id').onRef('wd.link_id', '=', 'l.id'),
-    )
-    .select(['wd.link_id', 'wd.reason', 'wd.created_at'])
-    .where('ev.verification_id', '=', bound)
-    .where('r.subject_type', '=', 'change_record')
-    .where('l.deployment_id', '=', stagingId)
-    .orderBy('wd.created_at', 'desc')
-    .orderBy('wd.link_id', 'desc')
-    .executeTakeFirst();
-  if (w)
-    return {
-      ...base,
-      key: `${stagingId}:withdrawal:${w.link_id}`,
-      cause: 'link_withdrawn',
-      reason: `A link the staging check relied on was withdrawn: ${w.reason}`,
-      since: w.created_at,
-      decidingCheckId: null,
-    };
-  return {
-    ...base,
-    key: `${stagingId}:check:${now.checkId ?? bound}`,
-    cause: 'check_superseded',
-    reason: now.problem ?? 'The staging evidence no longer holds.',
-    since: staging.updated_at,
-    decidingCheckId: now.checkId,
-  };
-}
-
-/** The production check recorded to address exactly this invalidation, if any (ADR-0089). */
-export async function addressedBy(
-  trx: Trx,
-  deploymentId: string,
-  key: string,
-): Promise<string | null> {
-  const r = await trx
-    .selectFrom('deployment_verifications')
-    .select('id')
-    .where('deployment_id', '=', deploymentId)
-    .where('addresses_staging_invalidation', '=', key)
-    .orderBy('created_at')
-    .orderBy('id')
-    .executeTakeFirst();
-  return r?.id ?? null;
 }
 
 /** What a `deployment.promote` approval binds of a deployment's staging evidence. */

@@ -3,6 +3,7 @@ import {
   ApplicationFailure,
   CancellationScope,
   isCancellation,
+  patched,
   proxyActivities,
   sleep,
 } from '@temporalio/workflow';
@@ -104,6 +105,19 @@ const poolPrepare = (token: string, seq: number, input: PoolPrepareInput) =>
 const poolPublish = (token: string, seq: number, input: PoolPublishInput) =>
   poolWork.poolJob({ token, seq, kind: 'publish', input });
 
+/**
+ * ADR-0092: one absolute deadline and the effect fence. Gated by a patch marker so workflows
+ * started before it replay exactly as recorded; every new workflow takes the new branch.
+ */
+const RUN_FENCE_PATCH = 'run-deadline-and-cancel-fence-v1';
+const RUN_CANCEL_REQUESTED = 'RunCancelRequested';
+const RUN_DEADLINE_PASSED = 'RunDeadlinePassed';
+const failureType = (e: unknown): string | undefined => {
+  const cause = e instanceof ActivityFailure ? e.cause : e;
+  return cause instanceof ApplicationFailure ? (cause.type ?? undefined) : undefined;
+};
+const durationReason = (seconds: number) => `duration limit of ${seconds}s reached`;
+
 const failureMessage = (e: unknown): string => {
   const cause = e instanceof ActivityFailure ? e.cause : e;
   if (cause instanceof ApplicationFailure) return `${cause.type ?? 'error'}: ${cause.message}`;
@@ -122,6 +136,8 @@ async function poolModelStep(input: {
   messages: ChatMessage[];
   tools: ToolSpec[];
   usage: RunUsage;
+  /** Absolute run deadline (workflow time, epoch ms); null on workflows started before it. */
+  deadline: number | null;
 }): Promise<StepResult> {
   for (let attempt = 1; ; attempt += 1) {
     const plan = await store.poolStepPlan({
@@ -162,7 +178,14 @@ async function poolModelStep(input: {
         `the model stayed unavailable after ${attempt} attempts: ${reason}`,
         'ModelUnavailable',
       );
-    await sleep(2000 * 2 ** (attempt - 1));
+    const backoff = 2000 * 2 ** (attempt - 1);
+    // A backoff that would end at or after the deadline is not waited out (ADR-0092).
+    if (input.deadline !== null && Date.now() + backoff >= input.deadline)
+      throw ApplicationFailure.nonRetryable(
+        `run_deadline_passed: the next attempt would start after the run's time limit (${reason})`,
+        RUN_DEADLINE_PASSED,
+      );
+    await sleep(backoff);
   }
 }
 
@@ -177,17 +200,19 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
     ctx = await store.startRun(token);
   } catch (e) {
     if (isCancellation(e)) throw e;
+    // ADR-0092: cancellation committed before the workflow took the run: it ends cancelled.
+    const cancelled = failureType(e) === RUN_CANCEL_REQUESTED && patched(RUN_FENCE_PATCH);
     // Could not even start (e.g. model route unavailable): record it rather than leave it queued.
     await CancellationScope.nonCancellable(() =>
       store.finishRun({
         token,
         seq: 2,
-        outcome: 'failed',
+        outcome: cancelled ? 'cancelled' : 'failed',
         usage: { steps: 0, toolCalls: 0, promptTokens: 0, completionTokens: 0, costMicros: 0 },
-        reason: failureMessage(e),
+        reason: cancelled ? 'cancelled by a person' : failureMessage(e),
       }),
     );
-    return 'failed';
+    return cancelled ? 'cancelled' : 'failed';
   }
   if (ctx.terminal) return 'already-finished';
 
@@ -203,6 +228,17 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
   let routeIndex = 0;
   const messages: ChatMessage[] = [...ctx.messages];
   const startedAt = Date.now(); // workflow time: deterministic on replay
+  // ADR-0092: one absolute deadline from the run's execution start, the database's (recorded in
+  // startRun's result, so replay, retries and backoff all see the same one).
+  const fence = patched(RUN_FENCE_PATCH);
+  const deadline = fence
+    ? (ctx.deadlineAt ?? startedAt + ctx.limits.maxDurationSeconds * 1000)
+    : null;
+  const elapsed = () =>
+    deadline === null
+      ? Date.now() - startedAt
+      : ctx.limits.maxDurationSeconds * 1000 - (deadline - Date.now());
+  const expired = () => deadline !== null && Date.now() >= deadline;
 
   const finish = (outcome: Outcome, extra: { output?: string; reason?: string } = {}) =>
     CancellationScope.nonCancellable(() =>
@@ -236,7 +272,7 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       }
     }
     for (;;) {
-      const exhausted = exhaustedBudget(usage, ctx.limits, Date.now() - startedAt);
+      const exhausted = exhaustedBudget(usage, ctx.limits, elapsed());
       if (exhausted) {
         await finish('budget_exhausted', { reason: exhausted });
         return 'budget_exhausted';
@@ -253,13 +289,21 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
         tools: ctx.tools,
         usage: { ...usage },
       };
-      const res = pool ? await poolModelStep(stepInput) : await model.modelStep(stepInput);
+      const res = pool
+        ? await poolModelStep({ ...stepInput, deadline })
+        : await model.modelStep(stepInput);
       routeIndex = res.routeIndex;
       usage.steps += 1;
       usage.promptTokens += res.promptTokens;
       usage.completionTokens += res.completionTokens;
       usage.costMicros += res.costMicros;
       messages.push({ role: 'assistant', content: res.content, toolCalls: res.toolCalls });
+      // ADR-0092: an answer that arrives after the deadline starts nothing more: no publication,
+      // no tool. Its usage is already recorded with the step.
+      if (expired()) {
+        await finish('budget_exhausted', { reason: durationReason(ctx.limits.maxDurationSeconds) });
+        return 'budget_exhausted';
+      }
 
       if (res.toolCalls.length === 0) {
         let output = res.content || '(the agent returned no text)';
@@ -268,7 +312,11 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
           seq += 2;
           let pr: { url: string; testsPassed: boolean | null } | null;
           if (pool) {
-            const plan = await store.poolPublishPlan({ token, taskTitle: ctx.taskTitle });
+            const plan = await store.poolPublishPlan({
+              token,
+              taskTitle: ctx.taskTitle,
+              ...(fence ? { seq: publishSeq } : {}),
+            });
             if ('existing' in plan) pr = { url: plan.existing.url, testsPassed: null };
             else if ('nothing' in plan) pr = null;
             else {
@@ -293,6 +341,13 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
         return 'completed_unverified';
       }
       for (const call of res.toolCalls) {
+        // ADR-0092: a tool never starts at or after the deadline, even mid-batch.
+        if (expired()) {
+          await finish('budget_exhausted', {
+            reason: durationReason(ctx.limits.maxDurationSeconds),
+          });
+          return 'budget_exhausted';
+        }
         const callBudget = toolCallBudgetExhausted(usage, ctx.limits);
         if (callBudget) {
           await finish('budget_exhausted', { reason: callBudget });
@@ -336,6 +391,20 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
     if (isCancellation(e)) {
       await finish('cancelled', { reason: 'cancelled by a person' });
       throw e;
+    }
+    if (fence) {
+      const type = failureType(e);
+      // The effect fence refused the next effect: the committed cancellation decides, whether
+      // or not Temporal delivered it.
+      if (type === RUN_CANCEL_REQUESTED) {
+        await finish('cancelled', { reason: 'cancelled by a person' });
+        return 'cancelled';
+      }
+      // Out of time (refused at the fence, or anything failing once the deadline passed).
+      if (type === RUN_DEADLINE_PASSED || expired()) {
+        await finish('budget_exhausted', { reason: durationReason(ctx.limits.maxDurationSeconds) });
+        return 'budget_exhausted';
+      }
     }
     // ADR-0069: the project's monthly limit (or this run's budget) refused the next call before
     // anything was sent: the run stopped at a budget, it did not fail.

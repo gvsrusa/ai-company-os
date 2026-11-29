@@ -31,6 +31,8 @@ export const ACTIONS = [
   'member.invite',
   /** Assign or remove people's design roles (DES-002). Owners and admins only. */
   'member.roles',
+  /** End a teammate's access by suspending their membership (ADR-0096). Owners only. */
+  'member.suspend',
   /** Provider/approver side of reuse: grants, change approvals, credentials, capability delivery. */
   'reuse.decide',
   /** Read the tenant audit trail (owners, admins, auditors). */
@@ -83,10 +85,16 @@ export const SERVICE_ACTIONS = [
   'tracker.sync',
 ] as const;
 const PEOPLE_ACTIONS = ACTIONS.filter((a) => !(SERVICE_ACTIONS as readonly string[]).includes(a));
+/** Actions only an owner performs (ADR-0096). */
+export const OWNER_ACTIONS = ['member.suspend'] as const;
+const ADMIN_ACTIONS = PEOPLE_ACTIONS.filter(
+  (a) => !(OWNER_ACTIONS as readonly string[]).includes(a),
+);
 
 /**
  * Role matrix. Deny by default: anything not listed is refused.
- * owner/admin: everything, including agent identities and the execution policy.
+ * owner/admin: everything, including agent identities and the execution policy; only an owner
+ * suspends a membership (OWNER_ACTIONS).
  * member: read, register catalog entries, plan objectives/projects, create/review tasks, start runs.
  * auditor: read-only.
  * service: the per-tenant service principal (ADR-0036), only SERVICE_ACTIONS.
@@ -94,7 +102,7 @@ const PEOPLE_ACTIONS = ACTIONS.filter((a) => !(SERVICE_ACTIONS as readonly strin
  */
 const MATRIX: Readonly<Record<PrincipalRole, ReadonlySet<Action>>> = {
   owner: new Set(PEOPLE_ACTIONS),
-  admin: new Set(PEOPLE_ACTIONS),
+  admin: new Set(ADMIN_ACTIONS),
   member: new Set<Action>([
     'tenant.read',
     'company.read',

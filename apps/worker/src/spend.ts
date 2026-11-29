@@ -16,6 +16,7 @@ import {
 } from '@aicos/agent-runtime';
 import { withRunTx, type DB } from '@aicos/database';
 import { usdFromMicros } from '@aicos/domain';
+import { fenced, FENCE_FAILURES } from './run-fence.js';
 
 /**
  * Model-spend ledger calls of the run-bound worker (ADR-0069). Every provider call is authorized
@@ -97,9 +98,15 @@ export function refusal(r: ReserveResult, route: string): { code: string; messag
   }
 }
 
+/** A refusal before any network I/O: the ledger's, or the run's effect fence (ADR-0092). */
 export const isSpendRefusal = (e: unknown) =>
   e instanceof ApplicationFailure &&
-  [SPEND_LIMIT_FAILURE, COST_UNBOUNDED_FAILURE, 'SpendAuthorizationRefused'].includes(e.type ?? '');
+  [
+    SPEND_LIMIT_FAILURE,
+    COST_UNBOUNDED_FAILURE,
+    'SpendAuthorizationRefused',
+    ...FENCE_FAILURES,
+  ].includes(e.type ?? '');
 
 export function refusalFailure(r: ReserveResult, route: string): ApplicationFailure {
   const { code, message } = refusal(r, route);
@@ -141,16 +148,19 @@ export async function reserveCall(
   const bound = a.adapter && a.request ? callBound(a.adapter, a.request) : null;
   const priced = isPriced(a.pricing);
   const digest = bound ? createHash('sha256').update(bound.body).digest('hex') : null;
-  const raw = await withRunTx(db, env, async (trx) => {
-    const r = await sql<{ r: Record<string, unknown> }>`
+  // The insert passes the run's effect fence (0079): a cancelled or expired run is refused here.
+  const raw = await fenced(() =>
+    withRunTx(db, env, async (trx) => {
+      const r = await sql<{ r: Record<string, unknown> }>`
       SELECT auth.model_spend_reserve(${a.key}, ${a.step}, ${a.attempt}, ${a.route},
         ${a.endpointVersion}::integer, ${a.pricing.promptPer1kMicros}::bigint,
         ${a.pricing.completionPer1kMicros}::bigint,
         ${priced && bound ? bound.promptTokens : null}::bigint,
         ${priced && bound ? bound.outputTokens : null}::bigint,
         ${digest}, ${a.pool ?? false}) AS r`.execute(trx);
-    return r.rows[0]?.r ?? { outcome: 'no_run' };
-  });
+      return r.rows[0]?.r ?? { outcome: 'no_run' };
+    }),
+  );
   return {
     key: a.key,
     bound,

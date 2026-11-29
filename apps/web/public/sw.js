@@ -1,11 +1,11 @@
 /*
  * Service worker for browser push (ADR-0058). It only shows notifications and opens the app:
- * no caching, no fetch handling. The payload is generic text and a same-origin app path; any
- * other URL is ignored and the home page opens instead.
+ * no caching, no fetch handling. The payload is generic text and a same-origin app path (with the
+ * queue link's anchor, ADR-0096); any other URL is ignored and the home page opens instead.
  */
 /* global self */
 const APP_PATH =
-  /^\/t\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/[A-Za-z0-9_-]+)*(\?tab=[a-z_]{1,30})?$/;
+  /^\/t\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/[A-Za-z0-9_-]+)*(\?tab=[a-z_]{1,30})?(#[a-z][a-z0-9-]{0,79})?$/;
 const safePath = (v) => (typeof v === 'string' && v.length <= 300 && APP_PATH.test(v) ? v : '/');
 const text = (v, max, fallback) => (typeof v === 'string' && v ? v.slice(0, max) : fallback);
 

@@ -484,6 +484,9 @@ describe('coding setup (RUN-013)', () => {
       'execution_policy',
       'ready_task',
       'run_preview',
+      'inspect_result',
+      'review_decision',
+      'first_deliverable_accepted',
     ]);
     expect(states(s)).toEqual({
       application: 'todo',
@@ -494,8 +497,16 @@ describe('coding setup (RUN-013)', () => {
       execution_policy: 'waiting',
       ready_task: 'waiting',
       run_preview: 'waiting',
+      inspect_result: 'waiting',
+      review_decision: 'waiting',
+      first_deliverable_accepted: 'waiting',
     });
-    expect(s).toMatchObject({ ready: false, firstSuccessfulRun: null, companyId: p.company });
+    expect(s).toMatchObject({
+      ready: false,
+      firstSuccessfulRun: null,
+      activation: null,
+      companyId: p.company,
+    });
     expect(stepOf(s, 'application').nextAction).toEqual({
       kind: 'register_application',
       label: 'Register an application',
@@ -672,11 +683,14 @@ describe('coding setup (RUN-013)', () => {
       taskId: work.id,
       endedAt: '2026-11-22T10:00:00.000Z',
     });
+    // A succeeded coding run alone is not the first deliverable (ADR-0094).
+    expect(s.activation).toBeNull();
+    expect(stepOf(s, 'first_deliverable_accepted').state).not.toBe('done');
   });
 
   it('members and auditors read it; another tenant gets 404', async () => {
     const forCarol = await setup(carol);
-    expect(forCarol.steps).toHaveLength(8);
+    expect(forCarol.steps).toHaveLength(11);
     expect(forCarol.steps.every((x) => !x.nextAction || !x.nextAction.permitted)).toBe(true);
     await setup(dave);
     await bob.get(`/v1/projects/${project}/coding-setup`, bh).expect(404);

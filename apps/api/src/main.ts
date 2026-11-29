@@ -7,6 +7,8 @@ import { PushSender } from './notifications/push.sender.js';
 import { PlanDraftReconciler } from './planning/plan-draft.reconciler.js';
 import { PlanDispatchReconciler } from './planning/plan-dispatch.reconciler.js';
 import { RunDispatchReconciler } from './runtime/run-dispatch.reconciler.js';
+import { RunCancelReconciler } from './runtime/run-cancel.reconciler.js';
+import { RunOutcomeReconciler } from './runtime/run-outcome.reconciler.js';
 import { DeploymentStatusReconciler } from './releases/deployment-status.reconciler.js';
 
 const env = loadEnv();
@@ -38,6 +40,10 @@ const pushSender = env.PUSH_SENDER === 'true' ? app.get(PushSender).start(env.PU
 const planReconciler = app.get(PlanDraftReconciler).start(60_000);
 // Committed runs whose hand-off never finished (ADR-0065): leased claims, safe in every process.
 const dispatchReconciler = app.get(RunDispatchReconciler).start(30_000);
+// Cancellations not yet delivered to their workflow (ADR-0092): leased claims, every process.
+const cancelReconciler = app.get(RunCancelReconciler).start(15_000);
+// Dispatched runs whose workflow ended without an outcome (ADR-0093): leased claims.
+const outcomeReconciler = app.get(RunOutcomeReconciler).start(60_000);
 // Plan drafts whose hand-off never finished (ADR-0086): leased claims, safe in every process.
 const planDispatchReconciler = app.get(PlanDispatchReconciler).start(30_000);
 // GitHub deployments finished from deliveries and catch-up reads (ADR-0089): leased claims.
@@ -55,6 +61,8 @@ async function shutdown(signal: string): Promise<void> {
   await pushSender?.stop();
   await planReconciler.stop();
   await dispatchReconciler.stop();
+  await cancelReconciler.stop();
+  await outcomeReconciler.stop();
   await planDispatchReconciler.stop();
   await deploymentStatus.stop();
   await app.close();

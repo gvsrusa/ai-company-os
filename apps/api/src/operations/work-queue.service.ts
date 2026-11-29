@@ -13,9 +13,10 @@ import { isRole, type Role } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB } from '../tokens.js';
 import type { CursorCodec } from '../common/cursor.js';
-import { reviewBasis } from '../common/review-authority.js';
+import { reviewBasis, unavailableReviewers } from '../common/review-authority.js';
 import { OperationsService } from './operations.service.js';
 import { DeploymentVerificationService } from '../releases/verification.service.js';
+import { plansReady } from './plan-ready.js';
 import {
   addressedBy,
   stagingInvalidation,
@@ -56,6 +57,12 @@ const role = (r: 'owner' | 'admin' | 'member'): Actor => ({ type: 'role', role: 
  *   cancelled where removal is possible, on a deprecated version. Accepting the task does not
  *   retire the dependency (ADR-0077); the item names what completion still needs and links to
  *   the migration's completion form. Anyone with `catalog.write` may act; one item per migration.
+ * - Reviewer unavailable (ADR-0094): an open task whose named reviewer is no longer an active
+ *   member whose role holds `task.review`. Owners and admins, who may reassign it; the reviewer
+ *   stays named until they do.
+ * - Plans ready (ADR-0095): a generated plan draft not yet applied; to its creator while they
+ *   may apply it (`task.write`), otherwise to owners and admins. Dismissed per person and draft
+ *   version; applying it closes it for everyone.
  *
  * Nothing is stored: every item is read from the authoritative records on each call.
  */
@@ -108,7 +115,14 @@ export class WorkQueueService {
         const name = companies.get(companyId);
         if (name === undefined) return;
         // A staging invalidation (ADR-0089) is its own item beside the deployment's check item.
-        const key = `${it.kind === 'staging_invalidated' ? 'staging:' : ''}${it.record.type}:${it.record.id}`;
+        // So is an unavailable reviewer (ADR-0094) beside the same task's other items.
+        const prefix =
+          it.kind === 'staging_invalidated'
+            ? 'staging:'
+            : it.kind === 'reviewer_unavailable'
+              ? 'reviewer:'
+              : '';
+        const key = `${prefix}${it.record.type}:${it.record.id}`;
         if (!out.has(key))
           out.set(key, { ...it, company: { id: companyId, name }, project: project(projectId) });
       };
@@ -289,6 +303,31 @@ export class WorkQueueService {
             },
             m.companyId,
             m.projectId,
+          );
+
+      // ---- generated plans waiting for a decision (ADR-0095)
+      if (!q.kind || q.kind === 'plan_ready')
+        for (const p of await plansReady(trx, scope.userId, callerRole))
+          add(
+            {
+              kind: 'plan_ready',
+              approvalKind: null,
+              record: { type: 'plan_draft', id: p.draftId, title: p.title },
+              detail: p.detail,
+              actor: p.creator ? you : role('admin'),
+              runId: null,
+              waitingSince: iso(p.since),
+              link: {
+                resource: 'objective',
+                id: p.objectiveId,
+                tab: null,
+                anchor: 'plan',
+                draftId: p.draftId,
+              },
+              dismissVersion: p.draftVersion,
+            },
+            p.companyId,
+            p.projectId,
           );
 
       if (!can(callerRole, 'task.review')) return [...out.values()];
@@ -499,6 +538,31 @@ export class WorkQueueService {
             f.project_id,
           );
         }
+      }
+
+      // ---- open tasks whose named reviewer can no longer decide the review (ADR-0094)
+      if (
+        (callerRole === 'owner' || callerRole === 'admin') &&
+        (!q.kind || q.kind === 'reviewer_unavailable')
+      ) {
+        for (const r of await unavailableReviewers(trx))
+          add(
+            {
+              kind: 'reviewer_unavailable',
+              approvalKind: null,
+              record: { type: 'task', id: r.id, title: r.title },
+              detail:
+                r.state === 'in_review'
+                  ? `Agent work waits for a review nobody can decide: the named reviewer ${r.detail}. Reassign the review.`
+                  : `The named reviewer ${r.detail}, so this task's review could not be decided. Reassign the review.`,
+              actor: role('admin'),
+              runId: null,
+              waitingSince: iso(r.updated_at),
+              link: { resource: 'task', id: r.id, tab: null, anchor: 'reviewer' },
+            },
+            r.company_id,
+            r.project_id,
+          );
       }
       return [...out.values()];
     });

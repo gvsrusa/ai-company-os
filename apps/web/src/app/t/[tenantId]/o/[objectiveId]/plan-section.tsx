@@ -27,6 +27,7 @@ import {
 import { LaunchSection } from './launch-section';
 
 type Draft = z.infer<typeof PlanDraft>;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Draft status as a badge: generating reads as work in progress, applied as an outcome. */
 function DraftBadge({ status, confirming }: { status: Draft['status']; confirming: boolean }) {
@@ -95,10 +96,24 @@ export async function PlanSection({
   ]);
   const planners = agents.items.filter((a) => a.status === 'active' && !a.workerPoolId);
   const projects = linked.filter((p) => p.status !== 'archived');
-  const chosen = list.items.find((d) => d.id === draftId) ?? list.items[0];
-  const draft = chosen
-    ? must(await api(PlanDraft, `/v1/plan-drafts/${encodeURIComponent(chosen.id)}`, t))
-    : null;
+  // ADR-0095: a requested draft is read by its id, whatever its age, and shown only when it
+  // belongs to this objective. Otherwise nothing is shown in its place: never another draft.
+  let draft: Draft | null = null;
+  let missing = false;
+  if (draftId !== undefined) {
+    const r = UUID.test(draftId)
+      ? await api(PlanDraft, `/v1/plan-drafts/${encodeURIComponent(draftId)}`, t)
+      : null;
+    if (r?.ok && r.data.objectiveId === objectiveId) draft = r.data;
+    else if (r && !r.ok && r.status !== 404) must(r);
+    else missing = true;
+  } else if (list.items[0]) {
+    draft = must(
+      await api(PlanDraft, `/v1/plan-drafts/${encodeURIComponent(list.items[0].id)}`, t),
+    );
+  }
+  const shownId = draft?.id;
+  const unlisted = shownId !== undefined && !list.items.some((d) => d.id === shownId);
   const canDraft = write && !closedObjective && projects.length > 0 && planners.length > 0;
   // ADR-0083: the planning run is queued on the spend-ledger queue; say when it would wait.
   const workers = canDraft
@@ -181,7 +196,19 @@ export async function PlanSection({
         )
       }
     >
-      {!draft ? (
+      {missing ? (
+        <div className="grid gap-1.5 px-4 py-5" role="alert">
+          <p className="m-0">
+            The plan draft in this link is not part of this objective, or you cannot open it. No
+            other draft is shown in its place.
+          </p>
+          {list.items.length > 0 && (
+            <p className="m-0">
+              <Link href={self}>Show this objective’s latest draft</Link>
+            </p>
+          )}
+        </div>
+      ) : !draft ? (
         <p className="m-0 px-4 py-5 text-muted-foreground">No plan has been drafted yet.{why}</p>
       ) : (
         <>
@@ -273,8 +300,9 @@ export async function PlanSection({
             )}
             {draft.status === 'generating' && !overdue && !confirming && (
               <p className="m-0" role="status">
-                {draft.plannerName} is drafting the plan.{' '}
-                <Link href={`${self}?draft=${draft.id}`}>Reload</Link> to see the result.
+                {draft.plannerName} is drafting the plan. When it is ready it waits for you under
+                Needs attention on the organization home, or{' '}
+                <Link href={`${self}?draft=${draft.id}`}>reload</Link> to see the result.
               </p>
             )}
             {overdue && (
@@ -561,9 +589,14 @@ export async function PlanSection({
         </>
       )}
 
-      {list.items.length > 1 && (
+      {(list.items.length > 1 || (unlisted && list.items.length > 0)) && (
         <div className="border-t px-4 py-3">
           <h3 className="m-0 mb-1.5 text-sm font-semibold">All drafts</h3>
+          {unlisted && (
+            <p className="m-0 mb-1.5 text-muted-foreground">
+              The draft shown above is older than the {list.items.length} most recent listed here.
+            </p>
+          )}
           <ul className="m-0 grid list-none gap-1 p-0">
             {list.items.map((d) => (
               <li key={d.id} className="flex flex-wrap items-center gap-x-2.5 gap-y-1">

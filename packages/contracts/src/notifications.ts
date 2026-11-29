@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Timestamp, Uuid } from './common.js';
+import type { WorkQueueLink } from './operations.js';
 
 /**
  * Browser push for actionable work (ADR-0058). A person opts one browser in, per tenant, for some
@@ -9,7 +10,8 @@ import { Timestamp, Uuid } from './common.js';
 /**
  * The kinds a browser can opt in to. Narrower than the work-queue kinds: a failed handoff
  * (`failed_handoff`, ADR-0056) is delivered to those who opted in to `failed_run`. A production
- * verification follow-up (`verification_due`, ADR-0072) is its own opt-in.
+ * verification follow-up (`verification_due`, ADR-0072), a staging invalidation and a migration
+ * ready to complete (ADR-0096) are each their own opt-in, off until a person turns them on.
  */
 export const PushKind = z.enum([
   'approval',
@@ -17,6 +19,10 @@ export const PushKind = z.enum([
   'failed_run',
   'blocked_task',
   'verification_due',
+  /** A live release's staging evidence stopped holding (ADR-0089); its own opt-in (ADR-0096). */
+  'staging_invalidated',
+  /** A consumer migration ready to complete (ADR-0086); its own opt-in (ADR-0096). */
+  'migration_ready',
 ]);
 
 const B64URL = /^[A-Za-z0-9_-]+={0,2}$/;
@@ -63,7 +69,7 @@ export const PushSubscriptionCreate = z
     kinds: z
       .array(PushKind)
       .min(1)
-      .max(5)
+      .max(7)
       .refine((k) => new Set(k).size === k.length, 'kinds must not repeat'),
   })
   .strict()
@@ -95,11 +101,12 @@ export const PushSubscriptionList = z
 
 /**
  * A same-origin app path a notification may open: `/t/<tenant uuid>` followed by plain path
- * segments, optionally `?tab=<name>`. No scheme, host, `//`, backslash, dot segments, other
- * query or fragment.
+ * segments, optionally `?tab=<name>`, optionally `#<element id>` (lower-case letters, digits and
+ * hyphens: the queue link's anchor, ADR-0096). No scheme, host, `//`, backslash, dot segments or
+ * other query.
  */
 const APP_PATH =
-  /^\/t\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/[A-Za-z0-9_-]+)*(\?tab=[a-z_]{1,30})?$/;
+  /^\/t\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/[A-Za-z0-9_-]+)*(\?tab=[a-z_]{1,30})?(#[a-z][a-z0-9-]{0,79})?$/;
 export function isSafeAppPath(v: unknown): v is string {
   return typeof v === 'string' && v.length <= 300 && APP_PATH.test(v);
 }
@@ -114,3 +121,47 @@ export const PushPayload = z
   })
   .strict()
   .meta({ id: 'PushPayload' });
+
+/** A work-queue link (WorkQueueLink, operations.ts). */
+type QueueLink = z.infer<typeof WorkQueueLink>;
+/** The element id each link anchor lands on (a migration's row is named by its id). */
+const ANCHOR_ID: Partial<Record<NonNullable<QueueLink['anchor']>, string>> = {
+  handoff: 'handoff',
+  verification: 'verification-h',
+  recovery: 'recovery-h',
+  plan: 'plan-h',
+};
+
+/**
+ * The one app path of a work-queue link (ADR-0096): the page, its tab and the anchor of the
+ * action. The web queue links to it and a push notification opens it, so both land on the same
+ * control. `recordId` names a migration's row for the `migration` anchor.
+ */
+export function queueLinkPath(tenantId: string, link: QueueLink, recordId: string): string {
+  const base = `/t/${tenantId}`;
+  const { resource, id, tab, anchor } = link;
+  const path =
+    resource === 'task'
+      ? `${base}/task/${id}`
+      : resource === 'interface'
+        ? `${base}/i/${id}`
+        : resource === 'application'
+          ? `${base}/a/${id}`
+          : resource === 'approval_request'
+            ? `${base}/approvals/${id}`
+            : resource === 'deployment'
+              ? `${base}/d/${id}`
+              : resource === 'objective'
+                ? `${base}/o/${id}`
+                : `${base}/cr/${id}`;
+  // An anchor without its own entry lands on the element of the same id.
+  const at =
+    anchor === 'migration'
+      ? `migration-${recordId}`
+      : anchor
+        ? (ANCHOR_ID[anchor] ?? anchor)
+        : null;
+  // ADR-0095: an objective link opens one exact plan draft (never pushed: no push kind carries it).
+  const query = tab ? `?tab=${tab}` : link.draftId ? `?draft=${link.draftId}` : '';
+  return `${path}${query}${at ? `#${at}` : ''}`;
+}

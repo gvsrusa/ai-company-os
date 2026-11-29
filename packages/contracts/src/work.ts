@@ -519,6 +519,12 @@ export const CodingSetupStepKey = z.enum([
   'execution_policy',
   'ready_task',
   'run_preview',
+  /** After the first coding run (ADR-0094): its outcome, linked to the run and its evidence. */
+  'inspect_result',
+  /** A person accepts the result or requests changes; who may is the one review rule. */
+  'review_decision',
+  /** Project activation (PRD): the first human acceptance of a deliverable of this project. */
+  'first_deliverable_accepted',
 ]);
 /**
  * `done`: observed in the records. `todo`: missing; `nextAction` says what to do. `waiting`: an
@@ -536,6 +542,9 @@ export const CodingSetupActionKind = z.enum([
   'create_task',
   'prepare_task',
   'start_run',
+  'inspect_run',
+  'review_task',
+  'reassign_reviewer',
 ]);
 /** The records a step was judged on; the web links each to its page. */
 export const CodingSetupSubject = z
@@ -548,11 +557,22 @@ export const CodingSetupSubject = z
       'connection',
       'agent',
       'task',
+      'run',
+      /** The task's evidence tab (`id` is the task). */
+      'task_evidence',
+      /** A pull request; `taskId` is the task whose page lists it. */
+      'pull_request',
     ]),
     id: Uuid,
     /** For a repository: the application it belongs to (its page lists the repository). */
     applicationId: Uuid.optional(),
+    /** For a pull request: the task whose page shows it. */
+    taskId: Uuid.optional(),
   })
+  .strict();
+/** A record a step's evidence refers to, by name ("Run of Cody", "Pull request #12"). */
+export const CodingSetupLink = z
+  .object({ label: z.string(), subject: CodingSetupSubject })
   .strict();
 export const CodingSetupStep = z
   .object({
@@ -564,6 +584,8 @@ export const CodingSetupStep = z
     /** When the evidence was observed, where the record says (a repository verification). */
     observedAt: Timestamp.nullable(),
     subject: CodingSetupSubject.nullable(),
+    /** Further records the evidence names: the run, its pull request, the evidence (ADR-0094). */
+    links: z.array(CodingSetupLink),
     nextAction: z
       .object({
         kind: CodingSetupActionKind,
@@ -581,12 +603,36 @@ export const CodingSetup = z
   .object({
     projectId: Uuid,
     companyId: Uuid,
-    /** Steps in order; every one done means a coding run can start now. */
+    /** Steps in order, from the prerequisites through the first accepted deliverable. */
     steps: z.array(CodingSetupStep),
+    /** Every prerequisite (through `run_preview`) is done: a coding run can start now. */
     ready: z.boolean(),
     /** The project's first coding run (workspace_write) that succeeded; null before it. */
     firstSuccessfulRun: z
       .object({ id: Uuid, taskId: Uuid, endedAt: Timestamp })
+      .strict()
+      .nullable(),
+    /**
+     * Project activation (PRD, ADR-0094): the first transition of one of this project's tasks to
+     * accepted by a person. A succeeded run, passing checks or an opened pull request never set it.
+     * `run` and `pullRequest` are named only when the acceptance receipt records that the
+     * reviewer reviewed them (`attribution: receipt`); an acceptance without a receipt (made
+     * before receipts were kept) still activates the project, with `attribution: unspecified`.
+     */
+    activation: z
+      .object({
+        taskId: Uuid,
+        taskTitle: z.string(),
+        transitionId: Uuid,
+        acceptedAt: Timestamp,
+        acceptedBy: Uuid,
+        attribution: z.enum(['receipt', 'unspecified']),
+        runId: Uuid.nullable(),
+        pullRequest: z
+          .object({ id: Uuid, number: z.number().int(), headSha: z.string() })
+          .strict()
+          .nullable(),
+      })
       .strict()
       .nullable(),
     generatedAt: Timestamp,

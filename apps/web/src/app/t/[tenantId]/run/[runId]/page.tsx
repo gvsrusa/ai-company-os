@@ -7,6 +7,7 @@ import {
   Project,
   RunEventList,
   RunContinuation,
+  RunOutcomeCheck,
   RunReviewFeedback,
   type ReviewFeedback,
 } from '@aicos/contracts';
@@ -26,6 +27,7 @@ import {
 import { ActionForm } from '@/components/action-form';
 import { LiveRefresh } from '@/components/live-refresh';
 import { RailPlace } from '@/components/rail';
+import { RunOutcomeCheckNote } from '@/components/run-outcome-check';
 import { cancelRunAction } from '@/app/runtime-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
@@ -172,6 +174,15 @@ export default async function RunInspector({
     : null;
   if (contRes && !contRes.ok && contRes.status !== 404) must(contRes);
   const continuation = contRes?.ok ? contRes.data : null;
+  // ADR-0093: what the platform last saw of the workflow (404: not looked at yet).
+  const outcomeRes = await api(
+    RunOutcomeCheck,
+    `/v1/agent-runs/${encodeURIComponent(runId)}/outcome-check`,
+    t,
+  );
+  const outcomeCheck = outcomeRes.ok ? outcomeRes.data : null;
+  // A failed side read must not hide the run; it is said, not swallowed.
+  const outcomeUnread = !outcomeRes.ok && outcomeRes.status !== 404;
   // ADR-0056: reviewer text is shown as plain text (React escapes it), never as markup.
   const whatToFix = (f: z.infer<typeof ReviewFeedback>, intro: string) => (
     <div className="grid gap-2 px-4 py-3">
@@ -270,6 +281,12 @@ export default async function RunInspector({
                 </>
               )}
               .
+              {live && run.deadlineAt && (
+                <>
+                  {' '}
+                  Time limit ends <span className="tabular-nums">{when(run.deadlineAt)}</span>.
+                </>
+              )}
             </span>
           </>
         }
@@ -284,7 +301,8 @@ export default async function RunInspector({
               id="cancel"
               confirm={{
                 title: 'Cancel this run?',
-                description: 'The run is asked to stop and cannot be resumed.',
+                description:
+                  'Nothing new starts: no further model call, tool or pull request. Work already under way may finish and keeps its cost. A cancelled run cannot be resumed.',
                 action: 'Cancel run',
               }}
               destructive
@@ -298,7 +316,20 @@ export default async function RunInspector({
       />
 
       {run.cancelRequestedAt && live && (
-        <p className="notice ok">Cancellation requested {when(run.cancelRequestedAt)}.</p>
+        <p className="notice ok" role="status">
+          Cancellation requested <span className="tabular-nums">{when(run.cancelRequestedAt)}</span>
+          . Nothing new starts: no further model call, tool or pull request.{' '}
+          {run.cancelDelivery === 'pending'
+            ? 'The execution service has not confirmed it yet; it is retried until the run stops.'
+            : 'Work already under way may finish; its result and cost are kept.'}
+        </p>
+      )}
+
+      {outcomeCheck && <RunOutcomeCheckNote check={outcomeCheck} />}
+      {outcomeUnread && live && (
+        <p className="m-0 mb-5 text-muted-foreground">
+          The platform&apos;s last check of this run&apos;s workflow could not be loaded.
+        </p>
       )}
 
       {(feedback.given || feedback.rejectedWith) && (

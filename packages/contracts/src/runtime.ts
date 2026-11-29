@@ -345,6 +345,12 @@ export const RunAuthzCtx = z
     grantIds: z.array(Uuid),
   })
   .strict();
+export const RUN_CANCEL_DELIVERY = [
+  'pending',
+  'delivered',
+  'run_ended',
+  'workflow_closed',
+] as const;
 export const AgentRun = z
   .object({
     id: Uuid,
@@ -378,6 +384,16 @@ export const AgentRun = z
     /** X-Request-Id of the request that queued the run (NFR-011); null on earlier runs. */
     correlationId: Uuid.nullable(),
     cancelRequestedAt: Timestamp.nullable(),
+    /** Who asked first (ADR-0092); a repeated request keeps the original actor and time. */
+    cancelRequestedBy: Uuid.nullable(),
+    /**
+     * Delivery of the request to the run's workflow (ADR-0092): `pending` until the execution
+     * service accepted it (retried), `delivered`, `run_ended` (the run stopped first) or
+     * `workflow_closed`. Null when no cancellation was requested (or before 0079).
+     */
+    cancelDelivery: z.enum(RUN_CANCEL_DELIVERY).nullable(),
+    /** started_at + limits.maxDurationSeconds; no effect is authorized at or after it. */
+    deadlineAt: Timestamp.nullable(),
     /** The rework transition whose feedback this run was given (ADR-0056); null = none. */
     feedbackTransitionId: Uuid.nullable(),
     createdAt: Timestamp,

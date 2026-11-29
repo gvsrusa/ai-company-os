@@ -32,7 +32,12 @@ import type { SecretStore } from '../secrets/secret-store.js';
 import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
 import type { GitHubClientFactory } from '../engineering/engineering.service.js';
-import { actionDef, type ApprovalActionDef, type ExecutionOutcome } from './actions.js';
+import {
+  actionDef,
+  approvalTitle,
+  type ApprovalActionDef,
+  type ExecutionOutcome,
+} from './actions.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -313,7 +318,7 @@ export class ApprovalsService {
         id: r.id,
         companyId: r.company_id,
         action: r.action,
-        title: actionDef(r.action)?.title(r.target) ?? r.action,
+        title: approvalTitle(r.action, r.target),
         target: r.target as Record<string, unknown>,
         targetDigest: r.target_digest,
         requestedBy: { type: r.requested_by_type, id: r.requested_by_id },

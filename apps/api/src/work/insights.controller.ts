@@ -33,6 +33,7 @@ import { RequireAction } from '../tenancy/tenant.guard.js';
 import { InsightsService } from './insights.service.js';
 import { BlockerImpactService } from './blocker-impact.service.js';
 import { CodingSetupService } from './coding-setup.service.js';
+import { ReviewerAssignmentService } from './reviewer-assignment.service.js';
 import { RequirementsService, type Ctx } from './requirements.service.js';
 
 /** Project dashboard, timeline and requirements traceability (WORK-001, WORK-004). */
@@ -45,6 +46,7 @@ export class InsightsController {
     @Inject(RequirementsService) private readonly requirements: RequirementsService,
     @Inject(BlockerImpactService) private readonly impact: BlockerImpactService,
     @Inject(CodingSetupService) private readonly codingSetup: CodingSetupService,
+    @Inject(ReviewerAssignmentService) private readonly reviewers: ReviewerAssignmentService,
   ) {}
 
   private ctx(req: AppRequest): Ctx {
@@ -104,6 +106,24 @@ export class InsightsController {
       this.ctx(req).scope,
       requireTenant(req).role,
       uuidParam('projectId', id),
+    );
+  }
+
+  /** Who a review may be assigned to: the role set assignment writes enforce (ADR-0094). */
+  @Get('tenants/:tenantId/reviewer-candidates')
+  @RequireAction('tenant.read')
+  reviewerCandidates(@Req() req: AppRequest, @Param('tenantId') _id: string) {
+    return this.reviewers.candidates(this.ctx(req).scope);
+  }
+
+  /** Whether the task's named reviewer can still decide its review (ADR-0094). */
+  @Get('tasks/:taskId/reviewer-assignment')
+  @RequireAction('project.read')
+  reviewerAssignment(@Req() req: AppRequest, @Param('taskId') id: string) {
+    return this.reviewers.assignment(
+      this.ctx(req).scope,
+      requireTenant(req).role,
+      uuidParam('taskId', id),
     );
   }
 

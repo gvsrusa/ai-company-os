@@ -32,6 +32,7 @@ import { recordChange } from '../audit/record.js';
 import { cycle } from '../common/members.js';
 import { DEFAULT_POLICY, startFailure } from '../runtime/runtime.service.js';
 import { assertPlanAffordable } from '../runtime/spend-assessment.js';
+import { receivesPlan } from '../operations/plan-ready.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -716,6 +717,69 @@ export class PlanningService {
         { draftId: id, objectiveId: d.objective_id },
       );
       return this.full(trx, id);
+    });
+  }
+
+  // ------------------------------------------------------------------ queue dismissal (ADR-0095)
+  /**
+   * Removes a ready plan from the caller's own work queue for the draft version in If-Match.
+   * Only a recipient of the item may (its creator while they can apply it, otherwise owners and
+   * admins; anyone else 403). A stale version is 412, a draft that is no longer ready 409.
+   * Dismissing again returns the same dismissal. The draft, its tasks and everyone else's queue
+   * are unchanged, and nothing starts.
+   */
+  async dismissFromQueue(ctx: Ctx, id: string, expected: number, role: Role) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const d = await this.draft(trx, id);
+      if (!(await receivesPlan(trx, d, ctx.scope.userId, role)))
+        throw new DomainError(
+          'forbidden',
+          'Only the person this plan waits for can dismiss it from their queue: its creator, or owners and admins when the creator can no longer apply plans.',
+        );
+      const mine = () =>
+        trx
+          .selectFrom('plan_draft_queue_dismissals')
+          .select(['draft_id', 'draft_version', 'dismissed_at'])
+          .where('draft_id', '=', id)
+          .where('draft_version', '=', expected)
+          .where('user_id', '=', ctx.scope.userId)
+          .executeTakeFirst();
+      const view = (r: { draft_id: string; draft_version: number; dismissed_at: Date }) => ({
+        draftId: r.draft_id,
+        draftVersion: r.draft_version,
+        dismissedAt: iso(r.dismissed_at),
+      });
+      const prior = await mine();
+      if (prior) return view(prior);
+      this.stale(d, expected);
+      if (d.status !== 'ready')
+        throw new DomainError(
+          'conflict',
+          `Only a ready plan waits in the queue; this one is ${d.status}.`,
+        );
+      await trx
+        .insertInto('plan_draft_queue_dismissals')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: d.company_id,
+          draft_id: id,
+          draft_version: d.version,
+          user_id: ctx.scope.userId,
+        })
+        .execute();
+      await this.audit(
+        trx,
+        ctx,
+        'plan_draft.queue_dismissed',
+        'plan_draft',
+        id,
+        { draftVersion: d.version, objectiveId: d.objective_id },
+        'PlanDraftQueueDismissed',
+        { draftId: id, objectiveId: d.objective_id, draftVersion: d.version },
+      );
+      const row = await mine();
+      if (!row) throw new Error('queue dismissal was not recorded');
+      return view(row);
     });
   }
 

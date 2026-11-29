@@ -333,7 +333,8 @@ describe('failed handoffs in the work queue', () => {
     expect(PushPayload.parse(daveB.decrypt(got[0]!.body))).toEqual({
       title: 'AI Company OS',
       body: 'An authorized run did not start in Acme.',
-      url: `/t/${tenant}/task/${x.w}`,
+      // The queue link's anchor travels with the push (ADR-0096).
+      url: `/t/${tenant}/task/${x.w}#handoff`,
       tag: `failed_handoff:${x.w}`,
     });
 
