@@ -749,7 +749,12 @@ export default async function RunInspector({
         {filesRes.ok ? (
           (filesRes.data.files.length > 0 ||
             run.authzCtx.tools.some((x) => x === 'workspace_write' || x === 'workspace_edit')) && (
-            <FilesWrittenSection tenantId={tenantId} files={filesRes.data} eventLink={eventLink} />
+            <FilesWrittenSection
+              tenantId={tenantId}
+              runId={runId}
+              files={filesRes.data}
+              eventLink={eventLink}
+            />
           )
         ) : (
           <p className="m-0 text-muted-foreground md:col-span-2">

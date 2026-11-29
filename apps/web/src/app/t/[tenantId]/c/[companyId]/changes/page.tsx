@@ -105,7 +105,20 @@ function href(base: string, i: Item) {
       return `${base}/cr/${i.subject.id}`;
     case 'requirement':
       return `${base}/r/${i.subject.id}`;
+    case 'plan_draft':
+      return planHref(base, i);
   }
+}
+
+/**
+ * ADR-0158: a plan-review entry opens its exchange on the draft (the objective's page shows the
+ * question and answer to those who may read them); the group heading opens the draft itself.
+ */
+function planHref(base: string, i: Item, exchange = true): string | null {
+  const d = i.detail;
+  if (d.kind !== 'plan_review_requested' && d.kind !== 'plan_review_returned') return null;
+  const q = new URLSearchParams({ draft: d.draftId });
+  return `${base}/o/${d.objective.id}?${q}#${exchange ? `exchange-${d.assignmentId}` : 'plan-h'}`;
 }
 
 /** ADR-0126: a requirement's key as its entries name it (the group heading leads with it). */
@@ -130,6 +143,7 @@ const versions = (from: number | null, to: number) =>
 function describe(
   base: string,
   i: Item,
+  people: People,
 ): {
   text: string;
   note: string | null;
@@ -244,6 +258,17 @@ function describe(
           { href: `${base}/task/${d.follows.id}`, text: 'Open original task' },
           { href: `${base}/r/${d.successor.id}`, text: `Open ${d.successor.key}` },
         ],
+      };
+    // ADR-0158: who and which version only; the question and answer stay on the draft page.
+    case 'plan_review_requested':
+      return {
+        text: `Review requested of ${personLabel(d.askedOf, people)}`,
+        note: `Asked by ${personLabel(d.askedBy, people)} on plan v${d.draftVersion}`,
+      };
+    case 'plan_review_returned':
+      return {
+        text: 'Answered and returned',
+        note: `${personLabel(d.answeredBy, people)} reviewed plan v${d.reviewedVersion} (asked on v${d.askedAtVersion}) and returned it to ${personLabel(d.returnedTo, people)}`,
       };
   }
 }
@@ -499,7 +524,8 @@ export default async function Changes({
                   h.task?.title ?? (key ? `${key}: ${h.subject.title}` : h.subject.title);
                 const link = h.task
                   ? `${base}/task/${h.task.id}`
-                  : (href(base, h) ?? `${base}/p/${h.project.id}`);
+                  : ((h.subject.type === 'plan_draft' ? planHref(base, h, false) : href(base, h)) ??
+                    `${base}/p/${h.project.id}`);
                 const where = h.counterpartProject
                   ? `${h.project.name} ↔ ${h.counterpartProject.name}`
                   : h.project.name;
@@ -525,7 +551,9 @@ export default async function Changes({
                                 ? 'Design brief · '
                                 : h.subject.type === 'requirement'
                                   ? 'Requirement · '
-                                  : 'Cross-team request · '}
+                                  : h.subject.type === 'plan_draft'
+                                    ? 'Task plan · '
+                                    : 'Cross-team request · '}
                             {where}
                           </span>
                           {h.task && <StatusBadge status={h.task.state} />}
@@ -533,7 +561,7 @@ export default async function Changes({
                       </TableHead>
                     </TableRow>
                     {g.items.map((i) => {
-                      const d = describe(base, i);
+                      const d = describe(base, i, people);
                       const to = href(base, i);
                       const by = who(i, people, agentNames);
                       return (

@@ -395,8 +395,10 @@ export class CatalogService {
     cursors: CursorCodec,
     limit: number,
     cursor?: string,
+    /** ADR-0158: only the applications this project owns. */
+    projectId?: string,
   ) {
-    const listScope = `applications:${scope.tenantId}:${companyId}`;
+    const listScope = `applications:${scope.tenantId}:${companyId}${projectId ? `:${projectId}` : ''}`;
     const after = cursor ? cursors.decode(listScope, cursor) : undefined;
     const rows = await withTenantTx(this.db, scope, async (trx) => {
       await this.company(trx, companyId);
@@ -405,6 +407,7 @@ export class CatalogService {
         .selectAll()
         .select(sql<string>`created_at::text`.as('cursor_ts'))
         .where('company_id', '=', companyId);
+      if (projectId) q = q.where('owning_project_id', '=', projectId);
       if (after)
         q = q.where(sql<boolean>`(created_at, id) > (${after.ts}::timestamptz, ${after.id}::uuid)`);
       return q

@@ -146,6 +146,7 @@ export const QUEUE_KINDS = [
   { value: 'plan_failed', label: 'Plans that failed' },
   { value: 'reviewer_unavailable', label: 'Reviews to reassign' },
   { value: 'run_outcome_unknown', label: 'Run outcomes unknown' },
+  { value: 'tracker_conflict', label: 'Issue sync conflicts' },
 ] as const;
 
 const APPROVAL_KIND: Record<string, string> = {
@@ -171,6 +172,7 @@ const TASK_KIND: Record<Exclude<QueueItem['kind'], 'approval'>, string> = {
   plan_failed: 'Plan failed',
   reviewer_unavailable: 'Reviewer unavailable',
   run_outcome_unknown: 'Run outcome unknown',
+  tracker_conflict: 'Issue sync conflict',
 };
 
 /** "Review", "Failed run", or the approval's own kind ("Access request"…). */
@@ -224,6 +226,14 @@ export function queueOutcomeNote(i: QueueItem, at: (iso: string) => string): str
     : `${o.checks} ${o.checks === 1 ? 'check' : 'checks'}`;
   const fence = o.fenced ? 'cancellation committed' : 'not cancelled';
   return `${since} · ${last} · ${fence}`;
+}
+
+/**
+ * ADR-0158: a `tracker_conflict` item's issue reference ("acme/orders#12"), or null otherwise.
+ * Read from local records; the issue's text stays on the task page, marked untrusted.
+ */
+export function queueTrackerRef(i: QueueItem): string | null {
+  return i.tracker ? `${i.tracker.repository}#${i.tracker.issueNumber}` : null;
 }
 
 /**

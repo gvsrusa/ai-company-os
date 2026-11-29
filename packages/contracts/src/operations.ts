@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ReliabilitySummary } from './signals.js';
-import { pageOf, Timestamp, Uuid } from './common.js';
+import { pageOf, Timestamp, Uuid, Version } from './common.js';
 
 // ------------------------------------------------------------------ approval center (OPS-003)
 export const ApprovalKind = z.enum([
@@ -312,6 +312,14 @@ export const WorkQueueKind = z.enum([
    * anchor `question`: the request's provider-question panel.
    */
   'capability_question_stranded',
+  /**
+   * ADR-0158: an open GitHub Issues sync conflict, which stops further sync of its link until a
+   * person keeps one side. Owners and admins (`tracker.resolve`); one item per stored conflict
+   * (its id is the item's identity, so a later conflict on the same link is a new item with its
+   * own waiting time). Resolving it removes the item. Link anchor `tracker_conflict`: that
+   * conflict's side-by-side versions on the task's evidence tab.
+   */
+  'tracker_conflict',
 ]);
 /** Who may act on an item: the caller in person, or anyone holding at least this role. */
 export const WorkQueueActor = z.discriminatedUnion('type', [
@@ -333,7 +341,8 @@ export const WorkQueueLink = z
       'run',
     ]),
     id: Uuid,
-    tab: z.enum(['proposals', 'access', 'lifecycle']).nullable(),
+    /** ADR-0158: `evidence` is a task's evidence tab (its issue tracker section). */
+    tab: z.enum(['proposals', 'access', 'lifecycle', 'evidence']).nullable(),
     /**
      * A section of the record's page to land on (`handoff`: the task's start/authorize action;
      * `verification`: the deployment's post-release checks, where a check is recorded or corrected;
@@ -358,6 +367,8 @@ export const WorkQueueLink = z
         'answer',
         /** ADR-0130: a capability request's provider-question panel, with its recovery. */
         'question',
+        /** ADR-0158: one tracker conflict's versions and resolution on the task's evidence tab. */
+        'tracker_conflict',
       ])
       .nullable(),
     /** ADR-0095: the plan draft to open on an `objective` (anchor `plan`). */
@@ -382,6 +393,8 @@ export const WorkQueueItem = z
           'consumer_migration',
           'plan_draft',
           'agent_run',
+          /** ADR-0158: a stored GitHub Issues sync conflict (its title is the task's). */
+          'tracker_conflict',
         ]),
         id: Uuid,
         title: z.string(),
@@ -528,6 +541,29 @@ export const WorkQueueItem = z
         checkRevision: z.number().int().positive(),
         fenced: z.boolean(),
         cancelRequestedAt: Timestamp.nullable(),
+      })
+      .strict()
+      .optional(),
+    /**
+     * ADR-0158: a `tracker_conflict` item's conflict, read from local records only: the task it
+     * stops syncing, the linked issue (number, URL, repository), why it was recorded and the
+     * conflict's version (the resolution form sends it as If-Match and rechecks the issue).
+     */
+    tracker: z
+      .object({
+        conflictId: Uuid,
+        conflictVersion: Version,
+        linkId: Uuid,
+        taskId: Uuid,
+        issueNumber: z.number().int().positive(),
+        issueUrl: z.string(),
+        repository: z.string(),
+        reason: z.enum([
+          'both_changed',
+          'closed_in_review',
+          'closed_not_cancellable',
+          'task_closed',
+        ]),
       })
       .strict()
       .optional(),

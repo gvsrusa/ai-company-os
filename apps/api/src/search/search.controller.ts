@@ -1,5 +1,6 @@
 import { Controller, Get, Inject, Param, Query, Req } from '@nestjs/common';
 import {
+  FileWriteSearchQuery,
   ProjectRequirementSearchQuery,
   RunSearchQuery,
   SearchQuery,
@@ -51,6 +52,20 @@ export class SearchController {
     return this.search.findSignals(
       { userId: requireActor(req).userId, tenantId: tenant.tenantId },
       parse(SignalSearchQuery, raw),
+    );
+  }
+
+  /**
+   * ADR-0157: the Files written finder: runs by a path they wrote, one row per run and path,
+   * optionally kept to one project or repository. Under the run pages' own read.
+   */
+  @Get('tenants/:tenantId/file-search')
+  @RequireAction('run.read')
+  fileWrites(@Req() req: AppRequest, @Query() raw: unknown) {
+    const tenant = requireTenant(req);
+    return this.search.findFileWrites(
+      { userId: requireActor(req).userId, tenantId: tenant.tenantId },
+      parse(FileWriteSearchQuery, raw),
     );
   }
 

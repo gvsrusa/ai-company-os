@@ -6,6 +6,7 @@ import {
   queueKindLabel,
   queueReworkLines,
   queueRoutedFrom,
+  queueTrackerRef,
 } from './attention';
 
 const ME = '00000000-0000-4000-8000-000000000001';
@@ -284,5 +285,47 @@ describe('requested rework rows (ADR-0112)', () => {
       queueReworkLines({ ...item, rework: { ...item.rework, evidence: [], continueFrom: null } }),
     ).toEqual([]);
     expect(queueReworkLines({ ...item, rework: undefined })).toEqual([]);
+  });
+});
+
+describe('issue sync conflict rows (ADR-0158)', () => {
+  const TENANT = '00000000-0000-4000-8000-0000000000ee';
+  const TASK = '00000000-0000-4000-8000-0000000000e1';
+  const CONFLICT = '00000000-0000-4000-8000-0000000000c9';
+  const item = {
+    kind: 'tracker_conflict' as const,
+    approvalKind: null,
+    record: { type: 'tracker_conflict' as const, id: CONFLICT, title: 'Add refunds' },
+    detail: 'Both the task and the linked issue changed since the last sync.',
+    company: { id: PROJECT, name: 'Acme' },
+    project: { id: PROJECT, name: 'Commerce' },
+    actor: { type: 'role' as const, role: 'admin' as const },
+    runId: null,
+    waitingSince: SINCE,
+    link: {
+      resource: 'task' as const,
+      id: TASK,
+      tab: 'evidence' as const,
+      anchor: 'tracker_conflict' as const,
+    },
+    tracker: {
+      conflictId: CONFLICT,
+      conflictVersion: 1,
+      linkId: OTHER,
+      taskId: TASK,
+      issueNumber: 12,
+      issueUrl: 'https://github.com/acme/orders/issues/12',
+      repository: 'acme/orders',
+      reason: 'both_changed' as const,
+    },
+  };
+  it('labels it, names the issue and opens that conflict on the task’s evidence tab', () => {
+    expect(queueKindLabel(item)).toBe('Issue sync conflict');
+    expect(queueActorLabel(item)).toBe('Admins and owners');
+    expect(queueTrackerRef(item)).toBe('acme/orders#12');
+    expect(queueTrackerRef({ ...item, tracker: undefined })).toBeNull();
+    expect(queueHref(TENANT, item)).toBe(
+      `/t/${TENANT}/task/${TASK}?tab=evidence#conflict-${CONFLICT}`,
+    );
   });
 });

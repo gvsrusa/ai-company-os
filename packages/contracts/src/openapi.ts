@@ -4,7 +4,14 @@ import { createDocument, type ZodOpenApiOperationObject } from 'zod-openapi';
 export type OpenApiDocument = ReturnType<typeof createDocument>;
 import { ListQuery, Problem, Uuid } from './common.js';
 import { RunnableWork, RunnableWorkQuery } from './runnable-work.js';
-import { RunFilesQuery, RunFilesWritten } from './run-files.js';
+import {
+  FileWriteSearchPage,
+  FileWriteSearchQuery,
+  RunFileCompareQuery,
+  RunFileComparison,
+  RunFilesQuery,
+  RunFilesWritten,
+} from './run-files.js';
 import { ChangeReviewCreate, ChangeReviewResult, ChangesPage, ChangesQuery } from './changes.js';
 import {
   RunAbandonmentReview,
@@ -350,6 +357,7 @@ import {
 import {
   ApplicationCreate,
   ApplicationDetail,
+  ApplicationListQuery,
   ApplicationPage,
   ApplicationUpdate,
   CatalogSearchResult,
@@ -508,6 +516,8 @@ export const API_ROUTES = [
   ['get', '/v1/agent-runs/:runId/events'],
   ['get', '/v1/agent-runs/:runId/evidence'],
   ['get', '/v1/agent-runs/:runId/files'],
+  // ADR-0157: one recorded write compared with the path's previous write.
+  ['get', '/v1/agent-runs/:runId/files/compare'],
   ['get', '/v1/agent-runs/:runId/review-feedback'],
   ['get', '/v1/agent-runs/:runId/brief'],
   ['post', '/v1/agent-runs/:runId/cancel'],
@@ -619,6 +629,8 @@ export const API_ROUTES = [
   ['get', '/v1/tenants/:tenantId/search'],
   ['get', '/v1/tenants/:tenantId/run-search'],
   ['get', '/v1/tenants/:tenantId/signal-search'],
+  // ADR-0157: runs by a path they wrote.
+  ['get', '/v1/tenants/:tenantId/file-search'],
   ['get', '/v1/projects/:projectId/requirement-search'],
   ['get', '/v1/tenants/:tenantId/audit-events'],
   ['get', '/v1/tenants/:tenantId/operations'],
@@ -1289,7 +1301,7 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/products/{productId}': { get: tenantGet({ productId: Uuid }, Product) },
       '/v1/companies/{companyId}/applications': {
         post: tenantCreate({ companyId: Uuid }, ApplicationCreate, Application),
-        get: tenantGet({ companyId: Uuid }, ApplicationPage, ListQuery),
+        get: tenantGet({ companyId: Uuid }, ApplicationPage, ApplicationListQuery),
       },
       '/v1/applications/{applicationId}': {
         get: tenantGet({ applicationId: Uuid }, ApplicationDetail),
@@ -1544,6 +1556,9 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/agent-runs/{runId}/evidence': { get: tenantGet({ runId: Uuid }, RunEvidence) },
       '/v1/agent-runs/{runId}/files': {
         get: tenantGet({ runId: Uuid }, RunFilesWritten, RunFilesQuery),
+      },
+      '/v1/agent-runs/{runId}/files/compare': {
+        get: tenantGet({ runId: Uuid }, RunFileComparison, RunFileCompareQuery),
       },
       '/v1/agent-runs/{runId}/review-feedback': {
         get: tenantGet({ runId: Uuid }, RunReviewFeedback),
@@ -2165,6 +2180,18 @@ export function buildOpenApi(): OpenApiDocument {
             '200': {
               description: 'Agent runs across the tenant by task title and/or state (ADR-0146)',
               ...json(SearchPage),
+            },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tenants/{tenantId}/file-search': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }), query: FileWriteSearchQuery },
+          responses: {
+            '200': {
+              description: 'Runs by a path they wrote, one row per run and path (ADR-0157)',
+              ...json(FileWriteSearchPage),
             },
             ...errors,
           },

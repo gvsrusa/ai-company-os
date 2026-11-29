@@ -15,6 +15,8 @@ export const REFUSABLE_TOOLS = [
   'workspace_edit',
   // ADR-0151: nor does a refused literal search.
   'workspace_search',
+  // ADR-0156: nor does a refused listing of a directory's immediate entries.
+  'workspace_children',
 ];
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');

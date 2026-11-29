@@ -89,6 +89,38 @@ export async function createApplicationAction(
   redirect(`/t/${tenantId}/a/${r.data.id}`);
 }
 
+/**
+ * ADR-0158: register an application owned by the project a first-deliverable checklist named.
+ * The owning project is the one bound here, never a form field; the API rechecks that it is one
+ * of this company's projects and that the caller may write the catalog. On success the founder
+ * returns to that project's checklist, which shows what the project owns now.
+ */
+export async function registerProjectApplicationAction(
+  tenantId: string,
+  companyId: string,
+  projectId: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const body = {
+    slug: text(fd, 'slug').trim(),
+    name: text(fd, 'name'),
+    description: text(fd, 'description'),
+    productId: text(fd, 'productId'),
+    owningProjectId: projectId,
+    lifecycleState: text(fd, 'lifecycleState') || 'development',
+  };
+  const r = await post(
+    Application,
+    `/v1/companies/${encodeURIComponent(companyId)}/applications`,
+    tenantId,
+    body,
+    fd,
+  );
+  if (!r.ok) return fromProblem(r.problem, values(fd));
+  redirect(`/t/${tenantId}/p/${encodeURIComponent(projectId)}?tab=tasks#setup-h`);
+}
+
 export async function registerRepositoryAction(
   tenantId: string,
   applicationId: string,

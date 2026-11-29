@@ -342,9 +342,11 @@ export function queueLinkPath(tenantId: string, link: QueueLink, recordId: strin
   const at =
     anchor === 'migration'
       ? `migration-${recordId}`
-      : anchor
-        ? (ANCHOR_ID[anchor] ?? anchor)
-        : null;
+      : anchor === 'tracker_conflict'
+        ? `conflict-${recordId}`
+        : anchor
+          ? (ANCHOR_ID[anchor] ?? anchor)
+          : null;
   // ADR-0095: an objective link opens one exact plan draft (pushed as `plan_ready`, ADR-0101).
   const query = tab ? `?tab=${tab}` : link.draftId ? `?draft=${link.draftId}` : '';
   return `${path}${query}${at ? `#${at}` : ''}`;

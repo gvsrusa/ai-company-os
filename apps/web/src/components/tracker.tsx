@@ -195,7 +195,7 @@ export function TrackerSection({
           ) : (
             <ul className="m-0 list-none divide-y p-0">
               {conflicts.map((c) => (
-                <li key={c.id} className="grid gap-3 px-4 py-3">
+                <li key={c.id} id={`conflict-${c.id}`} className="grid gap-3 px-4 py-3">
                   <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1">
                     <StatusBadge
                       status={c.status === 'open' ? 'pending' : 'done'}

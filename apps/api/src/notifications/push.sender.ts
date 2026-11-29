@@ -130,6 +130,8 @@ const TEXT: Record<QueueKind, string> = {
   capability_question: 'A provider question is waiting for your answer in',
   // ADR-0130: delivered under the `capability_question` opt-in; nothing about the question.
   capability_question_stranded: 'A provider question needs an owner to reassign it in',
+  // ADR-0158: not pushed; listed so the text table stays complete.
+  tracker_conflict: 'A GitHub issue sync conflict waits for a decision in',
 };
 /** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
 const FAILED_CHECK_TEXT = 'A production release failed its post-release check in';
@@ -372,9 +374,13 @@ export class PushSender {
       });
     // ADR-0098: a failed or blocked task's episode is its transition into that state; a retry
     // that failed again, or an unblock that was blocked again, has its own delivery.
+    // ADR-0156: so is an ordinary review's: a task that went through rework and entered review
+    // again is a new review with its own delivery, even for the same reviewer. A title edit
+    // records no transition, so it leaves the review (and its alert) current.
     if (
       (d.kind === 'failed_run' && !d.episode.startsWith('run_intent:')) ||
-      d.kind === 'blocked_task'
+      d.kind === 'blocked_task' ||
+      d.kind === 'task_review'
     )
       return withTenantTx(
         this.db,

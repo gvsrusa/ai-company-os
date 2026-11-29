@@ -20,6 +20,7 @@ import { plansFailed, plansReady } from './plan-ready.js';
 import { blockedTasks, failedTasks, receivesFollowUp } from './stranded-work.js';
 import { unknownOutcomes } from './unknown-outcomes.js';
 import { capabilityQuestions, strandedQuestions } from './capability-questions.js';
+import { openTrackerConflicts, TRACKER_CONFLICT_TEXT } from './tracker-conflicts.js';
 import {
   failedHandoffs,
   receivesRework,
@@ -140,6 +141,10 @@ const STRANDED_TEXT = {
  * - Requested rework (ADR-0112): a Ready task sent back from review whose replacement run has not
  *   started (rework-requests.ts). To the reviewed run's initiator, else the task's creator, while
  *   they hold `run.start`; otherwise owners and admins. Identified by the rework transition.
+ *
+ * - Issue sync conflicts (ADR-0158): an open GitHub Issues sync conflict, which stops its link's
+ *   sync, to owners and admins (`tracker.resolve`). One item per stored conflict, linking to its
+ *   side-by-side versions on the task; resolving it removes the item.
  *
  * Nothing is stored: every item is read from the authoritative records on each call. `item`
  * answers for one record and kind with the same predicates, narrowed to that record (ADR-0112):
@@ -647,6 +652,41 @@ export class WorkQueueService {
             },
             c.companyId,
             c.requesterProjectId,
+          );
+        }
+
+      // ---- GitHub Issues sync conflicts, to owners and admins who may resolve them (ADR-0158):
+      // one item per stored conflict; sync of its link waits until a person keeps one side.
+      if (want('tracker_conflict') && can(callerRole, 'tracker.resolve'))
+        for (const c of await openTrackerConflicts(trx, rid, where)) {
+          add(
+            {
+              kind: 'tracker_conflict',
+              approvalKind: null,
+              record: { type: 'tracker_conflict', id: c.id, title: c.title },
+              detail: `${TRACKER_CONFLICT_TEXT[c.reason]} Sync with the linked issue is stopped until an owner or admin keeps one version.`,
+              actor: role('admin'),
+              runId: null,
+              waitingSince: iso(c.detected_at),
+              link: {
+                resource: 'task',
+                id: c.task_id,
+                tab: 'evidence',
+                anchor: 'tracker_conflict',
+              },
+              tracker: {
+                conflictId: c.id,
+                conflictVersion: c.version,
+                linkId: c.link_id,
+                taskId: c.task_id,
+                issueNumber: c.issue_number,
+                issueUrl: c.issue_url,
+                repository: `${c.owner_name}/${c.repo_name}`,
+                reason: c.reason,
+              },
+            },
+            c.company_id,
+            c.project_id,
           );
         }
 

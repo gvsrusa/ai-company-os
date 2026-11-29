@@ -102,6 +102,8 @@ export const POOL_JOB_FEATURES = [
   'read_revision',
   /** workspace_tool naming workspace_search: a bounded literal search (ADR-0151). */
   'workspace_search',
+  /** workspace_tool naming workspace_children: one directory's immediate entries (ADR-0156). */
+  'workspace_children',
 ] as const;
 export type PoolJobFeature = (typeof POOL_JOB_FEATURES)[number];
 /** The first private worker release that understands each feature. */
@@ -115,6 +117,7 @@ export const POOL_JOB_FEATURE_RELEASES: Record<PoolJobFeature, string> = {
   workspace_edit: '0.7.0',
   read_revision: '0.8.0',
   workspace_search: '0.8.0',
+  workspace_children: '0.9.0',
 };
 /** Why a worker without the feature leaves the job for another one (completes "it …"). */
 export const POOL_JOB_FEATURE_TEXT: Record<PoolJobFeature, string> = {
@@ -127,6 +130,7 @@ export const POOL_JOB_FEATURE_TEXT: Record<PoolJobFeature, string> = {
   workspace_edit: 'cannot make a targeted text replacement in a file',
   read_revision: "cannot give a file's revision with a bounded page",
   workspace_search: 'cannot search the working copy for a literal',
+  workspace_children: "cannot list a directory's immediate entries",
 };
 
 /**
@@ -172,6 +176,7 @@ export const POOL_JOB_OPERATIONS = [
   'workspace_write',
   'workspace_edit',
   'workspace_search',
+  'workspace_children',
   'workspace_tool',
   'run_tests',
   'publish',
@@ -187,6 +192,7 @@ export const POOL_JOB_OPERATION_TEXT: Record<PoolJobOperation, string> = {
   workspace_write: 'workspace write',
   workspace_edit: 'workspace edit',
   workspace_search: 'workspace search',
+  workspace_children: 'directory entries listing',
   workspace_tool: 'workspace operation',
   run_tests: 'test run',
   publish: 'publication',

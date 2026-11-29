@@ -23,6 +23,7 @@ import {
   DependencyDeclare,
   InterfaceCreate,
   InterfaceVersionPublish,
+  ApplicationListQuery,
   ListQuery,
   ProductCreate,
   RepositoryRegister,
@@ -179,13 +180,14 @@ export class CatalogController {
   @Get('companies/:companyId/applications')
   @RequireAction('catalog.read')
   listApplications(@Req() req: AppRequest, @Param('companyId') id: string, @Query() raw: unknown) {
-    const q = parse(ListQuery, raw);
+    const q = parse(ApplicationListQuery, raw);
     return this.catalog.listApplications(
       this.scope(req),
       uuidParam('companyId', id),
       this.cursors,
       q.limit,
       q.cursor,
+      q.project,
     );
   }
 

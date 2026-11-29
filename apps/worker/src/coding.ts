@@ -27,6 +27,7 @@ import { baselineFailure, baselinePayload, runBaselinePin } from './baseline-pin
 import { countFiles, readText, workspaceDir, writeText, WorkspacePathError } from './workspace.js';
 import { isBoundedRead, readRequest, readWindow, windowEvent } from './read-window.js';
 import { searchEvent, searchRequest, searchWorkspace } from './workspace-search.js';
+import { childrenEvent, childrenPage, childrenRequest } from './workspace-children.js';
 import { editFile, editRequest, fileRevision } from './workspace-edit.js';
 import {
   beginWrite,
@@ -532,6 +533,12 @@ export async function workspaceTool(
         const req = searchRequest(args);
         const page = await searchWorkspace(dir, req, { runId: env.runId, state });
         return { data: page, event: searchEvent(page, req.literal) };
+      }
+      case 'workspace_children': {
+        // ADR-0156: one page of a directory's immediate entries, bound to this run, directory
+        // and committed state.
+        const page = await childrenPage(dir, childrenRequest(args), { runId: env.runId, state });
+        return { data: page, event: childrenEvent(page) };
       }
       case 'workspace_edit': {
         // ADR-0147: checked against the file's revision and text before anything is written;

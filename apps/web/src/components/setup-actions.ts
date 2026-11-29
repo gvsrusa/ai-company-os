@@ -10,7 +10,11 @@ export function actionHref(base: string, companyId: string, a: Action) {
   const c = `${base}/c/${companyId}`;
   switch (a.kind) {
     case 'register_application':
-      return `${c}/portfolio`;
+      // ADR-0158: the registration form for the project the checklist judged, which returns
+      // there; a target that names no project opens the general Portfolio form.
+      return a.target.type === 'project'
+        ? `${c}/portfolio/register?${new URLSearchParams({ project: a.target.id })}`
+        : `${c}/portfolio`;
     case 'register_repository':
       return `${base}/a/${a.target.id}?tab=repositories#repos-h`;
     case 'verify_repository':

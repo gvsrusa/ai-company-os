@@ -704,10 +704,12 @@ describe.skipIf(!dockerUp)('bounded hosted conversation and targeted edits (ADR-
     expect(seen[1]!.slice(0, 2)).toEqual(seen[0]);
     expect(seen[0]![0]!.content).toContain('workspace_edit');
     const ev = await eventsOf(r.id);
-    // ADR-0151: the hosted worker also offers the literal search (the agent may read).
+    // ADR-0151: the hosted worker also offers the literal search (the agent may read);
+    // ADR-0156: and a directory's immediate entries.
     expect(ev.find((e) => e.type === 'RUN_STARTED')!.payload.offeredTools).toEqual([
       'workspace_edit',
       'workspace_search',
+      'workspace_children',
     ]);
     for (const e of ev.filter((x) => x.type === 'MODEL_REQUESTED'))
       expect(e.payload.window).toMatchObject({

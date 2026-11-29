@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { RUN_OUTCOMES, RUN_STATES } from '@aicos/domain';
 import { Timestamp, Uuid } from './common.js';
 import { RunEventPlace } from './runtime.js';
 
@@ -78,3 +79,164 @@ export const RunFilesWritten = z
   })
   .strict()
   .meta({ id: 'RunFilesWritten' });
+
+// ------------------------------------------------------------ compare two writes (ADR-0157)
+const Seq = z.coerce.number().int().min(0).max(2_147_483_647);
+
+/**
+ * ADR-0157: compare the committed write of `path` recorded at `seq` with the path's previous
+ * committed write, both resolved within the run as of `upTo` (default: the run's last event).
+ */
+export const RunFileCompareQuery = z
+  .object({ path: z.string().min(1).max(4096), seq: Seq, upTo: Seq.optional() })
+  .strict()
+  .meta({ id: 'RunFileCompareQuery' });
+
+/** Most bytes of each side that are diffed; a larger side is not compared. */
+export const RUN_FILE_DIFF_SIDE_BYTES_MAX = 262_144;
+/** Most diff lines returned (context included), and most characters shown of one line. */
+export const RUN_FILE_DIFF_LINES_MAX = 400;
+export const RUN_FILE_DIFF_LINE_CHARS_MAX = 500;
+
+/**
+ * One diff line: unchanged context, or removed from / added in the newer write. Line numbers are
+ * 1-based in the older and newer content. `clipped`: the text was cut at
+ * RUN_FILE_DIFF_LINE_CHARS_MAX characters. `noNewline`: the content ends on this line without a
+ * line break. Text is untrusted file content, shown as text only.
+ */
+export const RunFileDiffLine = z
+  .object({
+    op: z.enum(['context', 'add', 'remove']),
+    oldLine: z.number().int().positive().nullable(),
+    newLine: z.number().int().positive().nullable(),
+    text: z.string(),
+    clipped: z.boolean(),
+    noNewline: z.boolean(),
+  })
+  .strict()
+  .meta({ id: 'RunFileDiffLine' });
+
+export const RunFileDiffHunk = z
+  .object({
+    oldStart: z.number().int().nonnegative(),
+    oldLines: z.number().int().nonnegative(),
+    newStart: z.number().int().nonnegative(),
+    newLines: z.number().int().nonnegative(),
+    lines: z.array(RunFileDiffLine),
+  })
+  .strict()
+  .meta({ id: 'RunFileDiffHunk' });
+
+/**
+ * A bounded line diff. `added` and `removed` count every changed line; `truncated`: more diff
+ * lines exist than RUN_FILE_DIFF_LINES_MAX (the hunks stop there). `minimal`: false when the
+ * change was too large to align within the work bound, so the changed region is shown as removed
+ * then added in full.
+ */
+export const RunFileDiff = z
+  .object({
+    added: z.number().int().nonnegative(),
+    removed: z.number().int().nonnegative(),
+    hunks: z.array(RunFileDiffHunk),
+    truncated: z.boolean(),
+    minimal: z.boolean(),
+  })
+  .strict()
+  .meta({ id: 'RunFileDiff' });
+
+/**
+ * ADR-0157: two recorded versions of one file. `current` is the write asked for; `previous` the
+ * path's committed write before it (null: `first_write`). Each carries its event place and the
+ * verification and publication it held, as in Files written. `compared` only when both sides are
+ * this run's own artifacts whose bytes hash to the recorded digests and are text within
+ * RUN_FILE_DIFF_SIDE_BYTES_MAX; otherwise `unavailable` with the reason (`missing` or `mismatch`
+ * for either side, `not_text`, `too_large`). `identical`: the two recorded digests are equal.
+ * Reading it calls no worker, provider or GitHub.
+ */
+export const RunFileComparison = z
+  .object({
+    path: z.string(),
+    upTo: z.number().int().min(0),
+    pageSize: z.number().int().positive(),
+    state: z.enum(['compared', 'first_write', 'unavailable']),
+    unavailable: z.enum(['missing', 'mismatch', 'not_text', 'too_large']).nullable(),
+    current: RunFileVersion,
+    previous: RunFileVersion.nullable(),
+    /** Position of `current` among the path's writes (1 = first), and how many there are. */
+    version: z.number().int().positive(),
+    versionCount: z.number().int().positive(),
+    identical: z.boolean().nullable(),
+    diff: RunFileDiff.nullable(),
+  })
+  .strict()
+  .meta({ id: 'RunFileComparison' });
+
+// ---------------------------------------------------------- find a written path (ADR-0157)
+export const FILE_WRITE_SEARCH_LIMIT_MAX = 25;
+
+/**
+ * ADR-0157: the Files written finder: runs that committed a write of a path matching `q`
+ * literally (exact path → exact basename → path suffix; case-sensitive, LIKE metacharacters
+ * literal), across the tenant or kept to one project or one repository (404 when not visible).
+ * Only recorded write paths are searched. The keyset cursor is bound to tenant, reader, text and
+ * scope.
+ */
+export const FileWriteSearchQuery = z
+  .object({
+    q: z.string().trim().min(2).max(1024),
+    projectId: Uuid.optional(),
+    repositoryId: Uuid.optional(),
+    cursor: z.string().min(1).max(1024).optional(),
+    limit: z.coerce.number().int().min(1).max(FILE_WRITE_SEARCH_LIMIT_MAX).default(20),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.projectId !== undefined && v.repositoryId !== undefined)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['repositoryId'],
+        message: 'give a project or a repository, not both',
+      });
+  })
+  .meta({ id: 'FileWriteSearchQuery' });
+export type FileWriteSearchQuery = z.infer<typeof FileWriteSearchQuery>;
+
+/**
+ * One run and one path it wrote: how the path matched, the run's task, project, company and
+ * repository (the one the run was queued on, else its task's), its recorded state and outcome,
+ * and the latest committed write of the path with its inspector place. `writes` counts the run's
+ * committed writes of the path.
+ */
+export const FileWriteSearchResult = z
+  .object({
+    runId: Uuid,
+    path: z.string(),
+    match: z.enum(['path', 'basename', 'suffix']),
+    taskId: Uuid,
+    taskTitle: z.string(),
+    projectId: Uuid,
+    projectName: z.string(),
+    companyId: Uuid,
+    companyName: z.string(),
+    repository: z.object({ id: Uuid, name: z.string() }).strict().nullable(),
+    state: z.enum(RUN_STATES),
+    outcome: z.enum(RUN_OUTCOMES).nullable(),
+    writes: z.number().int().positive(),
+    latest: z
+      .object({
+        seq: z.number().int().min(0),
+        tool: z.enum(['workspace_write', 'workspace_edit']),
+        recordedAt: Timestamp,
+        place: RunEventPlace,
+      })
+      .strict(),
+  })
+  .strict()
+  .meta({ id: 'FileWriteSearchResult' });
+export type FileWriteSearchResult = z.infer<typeof FileWriteSearchResult>;
+
+export const FileWriteSearchPage = z
+  .object({ items: z.array(FileWriteSearchResult), nextCursor: z.string().nullable() })
+  .strict()
+  .meta({ id: 'FileWriteSearchPage' });
+export type FileWriteSearchPage = z.infer<typeof FileWriteSearchPage>;

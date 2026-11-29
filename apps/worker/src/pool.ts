@@ -20,12 +20,13 @@ import {
   type RepositoryService,
 } from '@aicos/integrations';
 import type { ModelRegistry } from './models.js';
-import { runTestRunner } from './sandbox.js';
+import { runTestRunner, SandboxAborted } from './sandbox.js';
 import { publishVerified, workspaceRevision } from './publication.js';
 import { poolBaselineTests } from './pool-baseline.js';
 import { poolPlanCall } from './pool-planning.js';
 import { readWindow } from './read-window.js';
 import { searchRequest, searchWorkspace } from './workspace-search.js';
+import { childrenPage, childrenRequest } from './workspace-children.js';
 import { editFile, editRequest } from './workspace-edit.js';
 import {
   countFiles,
@@ -134,6 +135,51 @@ const exists = (p: string) =>
     () => false,
   );
 
+/**
+ * ADR-0155: the repository adapter of one leased job. Every provider call starts only while the
+ * job still holds its lease; after the signal aborts, none starts (a call already sent is not
+ * cut off: its outcome is left for verified recovery). Mutations sent are recorded so a lost
+ * claim can name what a replacement worker must verify.
+ */
+const PROVIDER_MUTATIONS = new Set([
+  'commitToNewBranch',
+  'openPullRequest',
+  'treeWithChanges',
+  'mergePullRequest',
+]);
+export interface SentMutation {
+  method: string;
+  acknowledged: boolean;
+}
+export function leaseBound(
+  gh: RepositoryService,
+  signal: AbortSignal,
+  sent: SentMutation[] = [],
+): RepositoryService {
+  return new Proxy(gh, {
+    get(target, prop, receiver) {
+      const v: unknown = Reflect.get(target, prop, receiver);
+      if (typeof v !== 'function' || prop === 'capabilities') return v;
+      const fn = v as (...a: unknown[]) => unknown;
+      return (...args: unknown[]) => {
+        if (signal.aborted) {
+          const reason: unknown = signal.reason;
+          return Promise.reject(
+            reason instanceof Error ? reason : new Error('the job lost its lease'),
+          );
+        }
+        if (!PROVIDER_MUTATIONS.has(String(prop))) return fn.apply(target, args);
+        const m: SentMutation = { method: String(prop), acknowledged: false };
+        sent.push(m);
+        return Promise.resolve(fn.apply(target, args)).then((r) => {
+          m.acknowledged = true;
+          return r;
+        });
+      };
+    },
+  });
+}
+
 /** Provider errors: transient ones may be retried by the platform, permanent ones fail the step. */
 function providerFailure(e: unknown): never {
   if (e instanceof ProviderError) throw new PoolJobError('ProviderError', e.message, e.transient);
@@ -154,15 +200,17 @@ export function createPoolActivities(deps: PoolDeps) {
       );
   };
 
-  const repo = (r: PoolRepo): { gh: RepositoryService; token: string } => {
+  const repo = (
+    r: PoolRepo,
+    signal?: AbortSignal,
+    sent?: SentMutation[],
+  ): { gh: RepositoryService; token: string } => {
     ownTenant(r.tenantId);
     try {
       // The repository token is the customer's own, held in this pool's environment.
       const token = resolveTenantEnvSecret(r.credentialRef, r.tenantId);
-      return {
-        gh: deps.repoFor ? deps.repoFor(token) : new GitHubRepositoryService(token),
-        token,
-      };
+      const gh = deps.repoFor ? deps.repoFor(token) : new GitHubRepositoryService(token);
+      return { gh: signal ? leaseBound(gh, signal, sent) : gh, token };
     } catch (e) {
       if (e instanceof SecretUnavailable)
         throw new PoolJobError(
@@ -175,18 +223,26 @@ export function createPoolActivities(deps: PoolDeps) {
 
   const runners = new Set<TestRunner>(deps.testRunners ?? ['node_test']);
   /** The profile's runner in the sandbox; null when this pool does not offer it (nothing runs). */
-  const sandbox = (dir: string, p: TestProfileSnapshot): Promise<PoolSandboxResult | null> => {
+  const sandbox = (
+    dir: string,
+    p: TestProfileSnapshot,
+    signal?: AbortSignal,
+  ): Promise<PoolSandboxResult | null> => {
     if (!runners.has(p.runner)) return Promise.resolve(null);
-    return runTestRunner(dir, p);
+    return runTestRunner(dir, p, signal).catch((e: unknown) => {
+      if (e instanceof SandboxAborted)
+        deps.log.warn({ container: e.container }, 'sandbox stopped and removed: the lease ended');
+      throw e;
+    });
   };
 
   return {
     /** ADR-0118: a baseline check of a repository's test profile (no model call, no publish). */
-    poolBaselineTests: (raw: unknown) =>
+    poolBaselineTests: (raw: unknown, signal?: AbortSignal) =>
       poolBaselineTests(raw, {
-        repo,
+        repo: (r) => repo(r, signal),
         offers: (r) => runners.has(r),
-        sandbox,
+        sandbox: (dir, p) => sandbox(dir, p, signal),
         invalid: (m) => new PoolJobError('PoolInputInvalid', m),
         provider: providerFailure,
         notReady: (m) => new PoolJobError('RepositoryNotReady', m),
@@ -265,9 +321,9 @@ export function createPoolActivities(deps: PoolDeps) {
      * Downloads the repository with the pool's own token (the default-branch head, or a recorded
      * base commit plus the recorded writes when the working copy was lost).
      */
-    async poolPrepareWorkspace(raw: unknown): Promise<PoolPrepared> {
+    async poolPrepareWorkspace(raw: unknown, signal?: AbortSignal): Promise<PoolPrepared> {
       const input = parsed(PoolPrepareInput, raw);
-      const { gh } = repo(input.repo);
+      const { gh } = repo(input.repo, signal);
       const info = await gh.getRepository(input.repo.owner, input.repo.name).catch(providerFailure);
       // ADR-0074: a continuing rework starts at the reviewed head, only while the pull request
       // is still open there (checked with the pool's own token).
@@ -311,7 +367,7 @@ export function createPoolActivities(deps: PoolDeps) {
     },
 
     /** Workspace tools and sandboxed tests in the pool's working copy. */
-    async poolWorkspaceTool(raw: unknown): Promise<PoolWorkspaceToolResult> {
+    async poolWorkspaceTool(raw: unknown, signal?: AbortSignal): Promise<PoolWorkspaceToolResult> {
       const input = parsed(PoolWorkspaceToolInput, raw);
       ownTenant(input.repo.tenantId);
       const dir = dirOf(input.repo.runId);
@@ -327,7 +383,7 @@ export function createPoolActivities(deps: PoolDeps) {
             'invalid pool job input: recovery: needs the committed workspace state',
           );
         if (!(await workingCopyCurrent(dir, state))) {
-          const { gh } = repo(input.repo);
+          const { gh } = repo(input.repo, signal);
           let tar = await cachedTarball(dir, rec.baseSha, rec.tarballSha256);
           if (!tar) {
             tar = await gh
@@ -453,9 +509,24 @@ export function createPoolActivities(deps: PoolDeps) {
               next: page.nextCursor,
             };
           }
+          case 'workspace_children': {
+            // ADR-0156: one page of a directory's immediate entries, bound to the committed state.
+            if (!state)
+              return { status: 'error', message: "a directory's entries need the committed state" };
+            const page = await childrenPage(dir, childrenRequest(args), {
+              runId: input.repo.runId,
+              state,
+            });
+            return {
+              status: 'children',
+              path: page.path,
+              entries: page.entries,
+              next: page.nextCursor,
+            };
+          }
           case 'run_tests': {
             const p = input.testProfile ?? DEFAULT_TEST_PROFILE;
-            const r = await sandbox(dir, p);
+            const r = await sandbox(dir, p, signal);
             return r
               ? { status: 'tested', sandbox: r }
               : { status: 'unsupported', runner: p.runner };
@@ -476,11 +547,26 @@ export function createPoolActivities(deps: PoolDeps) {
      * mismatch is returned as a conflict, nothing is overwritten or opened), and with `repair` a
      * repairable test failure is returned without publishing.
      */
-    async poolPublish(raw: unknown): Promise<PoolPublished> {
+    async poolPublish(raw: unknown, signal?: AbortSignal): Promise<PoolPublished> {
       const input = parsed(PoolPublishInput, raw);
       const dir = dirOf(input.repo.runId);
       ownTenant(input.repo.tenantId);
-      const { gh, token } = repo(input.repo);
+      // ADR-0155: no provider call starts after the lease ends; a mutation sent without an
+      // acknowledgement stays uncertain and is reconciled by the next attempt's verified
+      // recovery (ADR-0122) against the exact tested revision, never assumed either way.
+      const sent: SentMutation[] = [];
+      const { gh, token } = repo(input.repo, signal, sent);
+      signal?.addEventListener(
+        'abort',
+        () => {
+          if (sent.length > 0)
+            deps.log.warn(
+              { runId: input.repo.runId, branch: input.branch, sent },
+              'the lease ended after provider mutations were sent; the next attempt verifies them',
+            );
+        },
+        { once: true },
+      );
       let files: { path: string; content: string }[] = [];
       let tests: PoolSandboxResult | null;
       if (input.files) {
@@ -511,7 +597,7 @@ export function createPoolActivities(deps: PoolDeps) {
           throw e;
         }
         try {
-          tests = await sandbox(clean.dir, input.testProfile);
+          tests = await sandbox(clean.dir, input.testProfile, signal);
         } finally {
           await clean.remove();
         }
@@ -519,8 +605,10 @@ export function createPoolActivities(deps: PoolDeps) {
         // A platform from before ADR-0127: the paths, read from the working copy.
         if (!(await exists(dir))) return { status: 'lost' };
         for (const path of input.paths) files.push({ path, content: await readText(dir, path) });
-        tests = await sandbox(dir, input.testProfile);
+        tests = await sandbox(dir, input.testProfile, signal);
       }
+      // Tests ran under the lease; publication starts only if it still holds.
+      signal?.throwIfAborted();
       const revision = workspaceRevision(input.baseSha, files);
       const log = tests
         ? testLog(tests, input.testProfile.runner)
@@ -590,14 +678,14 @@ export function poolJobHandler(
     case 'model_step':
       return (i, s) => activities.poolModelCall(i, s);
     case 'prepare_workspace':
-      return (i) => activities.poolPrepareWorkspace(i);
+      return (i, s) => activities.poolPrepareWorkspace(i, s);
     case 'workspace_tool':
     case 'run_tests':
-      return (i) => activities.poolWorkspaceTool(i);
+      return (i, s) => activities.poolWorkspaceTool(i, s);
     case 'publish':
-      return (i) => activities.poolPublish(i);
+      return (i, s) => activities.poolPublish(i, s);
     case 'baseline_tests':
-      return (i) => activities.poolBaselineTests(i);
+      return (i, s) => activities.poolBaselineTests(i, s);
     case 'plan_step':
       return (i, s) => activities.poolPlanCall(i, s);
   }

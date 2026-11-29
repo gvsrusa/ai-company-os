@@ -118,6 +118,8 @@ import * as m0133 from './0133_outstanding_invitations_and_delivery_history.js';
 import * as m0134 from './0134_workspace_search_and_page_revision_jobs.js';
 import * as m0136 from './0136_plan_review_answers.js';
 import * as m0137 from './0137_invitation_redeem_requires_active_or_new_member.js';
+import * as m0139 from './0139_workspace_children_jobs.js';
+import * as m0140 from './0140_run_write_path_search_index.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -240,4 +242,6 @@ export const migrations: Record<string, Migration> = {
   '0134_workspace_search_and_page_revision_jobs': m0134,
   '0136_plan_review_answers': m0136,
   '0137_invitation_redeem_requires_active_or_new_member': m0137,
+  '0139_workspace_children_jobs': m0139,
+  '0140_run_write_path_search_index': m0140,
 };

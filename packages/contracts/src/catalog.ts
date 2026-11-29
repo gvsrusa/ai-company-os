@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { DisplayName, pageOf, Slug, Timestamp, Uuid, Version } from './common.js';
+import { DisplayName, ListQuery, pageOf, Slug, Timestamp, Uuid, Version } from './common.js';
 
 const Description = z.string().trim().max(2000).default('');
 export const Classification = z.enum(['public', 'internal', 'confidential', 'restricted']);
@@ -126,6 +126,13 @@ export const Application = z
   .strict()
   .meta({ id: 'Application' });
 export const ApplicationPage = pageOf(Application).meta({ id: 'ApplicationPage' });
+/**
+ * ADR-0158: a company's applications, optionally only those one project owns (`project`), so a
+ * form opened for that project can name what it already owns however many applications exist.
+ */
+export const ApplicationListQuery = ListQuery.extend({ project: Uuid.optional() })
+  .strict()
+  .meta({ id: 'ApplicationListQuery' });
 /**
  * Lifecycle change of an application (If-Match). Forward only: planned → development → live →
  * deprecated → retired; retired is terminal. Reconciliation reports consumers of a retired

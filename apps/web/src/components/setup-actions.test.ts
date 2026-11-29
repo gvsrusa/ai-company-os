@@ -142,4 +142,41 @@ describe('Home setup link (ADR-0144)', () => {
     ).toEqual({ kind: 'checklist', href: CHECKLIST });
     expect(setupLink(BASE, CO, PROJECT, null)).toEqual({ kind: 'checklist', href: CHECKLIST });
   });
+
+  it('opens registration for the project the checklist named (ADR-0158)', () => {
+    expect(
+      setupLink(
+        BASE,
+        CO,
+        PROJECT,
+        step(act('register_application', { type: 'project', id: PROJECT }), {
+          key: 'application',
+        }),
+      ),
+    ).toEqual({
+      kind: 'act',
+      href: `${BASE}/c/${CO}/portfolio/register?project=${PROJECT}`,
+      label: 'Do it',
+    });
+    // A target naming no project (an older answer) opens the general Portfolio form.
+    expect(
+      setupLink(
+        BASE,
+        CO,
+        PROJECT,
+        step(act('register_application', { type: 'company', id: CO }), { key: 'application' }),
+      ).href,
+    ).toBe(`${BASE}/c/${CO}/portfolio`);
+    // Someone who may not register is told who may; the link is the checklist.
+    expect(
+      setupLink(
+        BASE,
+        CO,
+        PROJECT,
+        step(act('register_application', { type: 'project', id: PROJECT }, false), {
+          key: 'application',
+        }),
+      ),
+    ).toMatchObject({ kind: 'other', href: CHECKLIST, evidence: null });
+  });
 });

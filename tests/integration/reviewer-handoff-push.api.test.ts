@@ -4,6 +4,7 @@ import type { Kysely } from 'kysely';
 import {
   InvitationCreated,
   MemberList,
+  PushDeliveryAction,
   PushPayload,
   PushSubscription,
   Task,
@@ -185,11 +186,14 @@ async function suspend(userId: string) {
     .expect(200);
 }
 async function reinstate(userId: string) {
-  const v = (await member(userId)).version;
+  const m = await member(userId);
+  const v = m.version;
+  // Restoring an elevated role is confirmed explicitly (ADR-0101).
+  const confirmRole = m.role === 'owner' || m.role === 'admin' ? { confirmRole: m.role } : {};
   await alice
     .post(
       `/v1/tenants/${tenant}/members/${userId}/reinstatement`,
-      { reason: 'Back on the team' },
+      { reason: 'Back on the team', ...confirmRole },
       { 'If-Match': `"${v}"` },
     )
     .expect(200);
@@ -469,5 +473,210 @@ describe('reassignment away from a suspended reviewer', () => {
     expect(await handoffs(subs.dave!, id)).toEqual([expect.objectContaining({ status: 'sent' })]);
     expect(about('dave', id)).toHaveLength(1);
     await onlyFor('dave', id);
+  });
+});
+
+/**
+ * ADR-0156: an ordinary review alert names the transition that opened that review. After rework
+ * the task enters review again under a new transition, even for the same reviewer: the earlier
+ * alert has ended (it is not sent, a retry of it included, and "Open current action" says ended),
+ * and only the current review's alert is sent. A title edit leaves the review and its alert
+ * current; the recorded transport result of an ended delivery is kept.
+ */
+describe('a task that enters review again after rework', () => {
+  /** Ordinary (`task:`) review deliveries of a subscription for one task, oldest first. */
+  const reviews = async (sub: string, taskId: string) =>
+    (
+      await db.su.query<{
+        id: string;
+        status: string;
+        reason: string | null;
+        episode: string;
+        attempts: number;
+        response_status: number | null;
+      }>(
+        `SELECT id, status, reason, episode, attempts, response_status FROM push_deliveries
+          WHERE subscription_id = $1 AND record_id = $2 AND episode LIKE 'task:%'
+          ORDER BY created_at, id`,
+        [sub, taskId],
+      )
+    ).rows;
+  const action = (c: ApiClient, sub: string, delivery: string, t: string = tenant) =>
+    c.get(`/v1/me/push-subscriptions/${sub}/deliveries/${delivery}/action`, { 'X-Tenant-Id': t });
+  const resolve = async (c: ApiClient, sub: string, delivery: string) =>
+    PushDeliveryAction.parse((await action(c, sub, delivery).expect(200)).body);
+  const due = () =>
+    db.su.query(
+      `UPDATE push_deliveries SET not_before = now() - interval '1 second' WHERE tenant_id = $1`,
+      [tenant],
+    );
+  async function rework(who: ApiClient, taskId: string) {
+    await who
+      .post(
+        `/v1/tasks/${taskId}/transitions`,
+        { to: 'ready', reason: 'The totals are wrong for partial refunds' },
+        await ifm(taskId),
+      )
+      .expect(200);
+  }
+  const reviewEpisode = async (taskId: string) =>
+    `task:${taskId}:${
+      (
+        await db.su.query<{ id: string }>(
+          `SELECT id FROM task_transitions WHERE task_id = $1 AND to_state = 'in_review'
+            ORDER BY created_at DESC, id DESC LIMIT 1`,
+          [taskId],
+        )
+      ).rows[0]!.id
+    }`;
+
+  it('review A → rework → review B, same reviewer: A ends, B is sent once and open', async () => {
+    const id = await newTask('Refund the partial orders', ids.carol);
+    await intoReview(id);
+    await settle();
+    const [a] = await reviews(subs.carol!, id);
+    expect(a).toMatchObject({ status: 'sent', episode: await reviewEpisode(id) });
+    expect(await resolve(carol, subs.carol!, a!.id)).toEqual({
+      deliveryId: a!.id,
+      kind: 'task_review',
+      state: 'open',
+      path: `/t/${tenant}/task/${id}`,
+    });
+    await rework(carol, id);
+    await settle();
+    expect(await resolve(carol, subs.carol!, a!.id)).toMatchObject({ state: 'ended', path: null });
+    push.seen.length = 0;
+    await intoReview(id);
+    await settle();
+    const rows = await reviews(subs.carol!, id);
+    expect(rows).toHaveLength(2);
+    const b = rows[1]!;
+    expect(b).toMatchObject({ status: 'sent', episode: await reviewEpisode(id) });
+    expect(b.episode).not.toBe(a!.episode);
+    expect(about('carol', id)).toHaveLength(1);
+    // A stays ended though the same person reviews the same task again; its sent result is kept.
+    expect(await resolve(carol, subs.carol!, a!.id)).toMatchObject({ state: 'ended', path: null });
+    expect((await reviews(subs.carol!, id))[0]).toMatchObject({ status: 'sent', reason: null });
+    expect(await resolve(carol, subs.carol!, b.id)).toMatchObject({
+      state: 'open',
+      path: `/t/${tenant}/task/${id}`,
+    });
+    // Replaying the entry event plans nothing new and sends nothing.
+    await db.su.query(
+      `INSERT INTO outbox_events (tenant_id, event_type, aggregate_type, aggregate_id, aggregate_version, payload)
+       VALUES ($1, 'TaskTransitioned', 'task', $2, 1, $3)`,
+      [tenant, id, JSON.stringify({ taskId: id, to: 'in_review' })],
+    );
+    push.seen.length = 0;
+    await settle();
+    expect(await reviews(subs.carol!, id)).toHaveLength(2);
+    expect(about('carol', id)).toEqual([]);
+  });
+
+  it('a pending retry of review A sends nothing once review B began; B is sent once', async () => {
+    const id = await newTask('Rebuild the search index', ids.carol);
+    await intoReview(id);
+    await drain();
+    push.respond('carol', { status: 503 });
+    await sender().runOnce();
+    const [a] = await reviews(subs.carol!, id);
+    expect(a).toMatchObject({ status: 'pending', attempts: 1, response_status: 503 });
+    await rework(carol, id);
+    await intoReview(id);
+    await drain();
+    await due();
+    push.seen.length = 0;
+    await sender().runOnce();
+    const rows = await reviews(subs.carol!, id);
+    expect(rows[0]).toMatchObject({
+      id: a!.id,
+      status: 'skipped',
+      reason: 'its episode is no longer current',
+      attempts: 1, // the earlier attempt still counts
+    });
+    expect(rows[1]).toMatchObject({ status: 'sent', episode: await reviewEpisode(id) });
+    expect(about('carol', id)).toHaveLength(1);
+    expect(await resolve(carol, subs.carol!, a!.id)).toMatchObject({ state: 'ended' });
+    expect(await resolve(carol, subs.carol!, rows[1]!.id)).toMatchObject({ state: 'open' });
+    // Nothing else to send: B is not sent twice.
+    push.seen.length = 0;
+    await due();
+    await settle();
+    expect(about('carol', id)).toEqual([]);
+  });
+
+  it('a title edit during the same review leaves the alert valid, a retry included', async () => {
+    const id = await newTask('Prune the old branches', ids.carol);
+    await intoReview(id);
+    await drain();
+    push.respond('carol', { status: 503 });
+    await sender().runOnce();
+    await alice
+      .patch(`/v1/tasks/${id}`, { title: 'Prune the stale branches' }, await ifm(id))
+      .expect(200);
+    await due();
+    push.seen.length = 0;
+    await settle();
+    const [a] = await reviews(subs.carol!, id);
+    expect(a).toMatchObject({ status: 'sent', attempts: 2 });
+    expect(about('carol', id)).toHaveLength(1);
+    expect(await resolve(carol, subs.carol!, a!.id)).toMatchObject({ state: 'open' });
+  });
+
+  it('review B reassigned to someone else: B ends for the earlier reviewer, A stays ended', async () => {
+    const id = await newTask('Rotate the signing keys', ids.carol);
+    await intoReview(id);
+    await settle();
+    await rework(carol, id);
+    await intoReview(id);
+    await settle();
+    const [a, b] = await reviews(subs.carol!, id);
+    expect(b).toMatchObject({ status: 'sent' });
+    await reassign(alice, id, ids.dave!);
+    await settle();
+    expect(await resolve(carol, subs.carol!, a!.id)).toMatchObject({ state: 'ended' });
+    expect(await resolve(carol, subs.carol!, b!.id)).toMatchObject({ state: 'ended' });
+    // Dave's handoff alert names review B and is the one open alert.
+    const [handoff] = await handoffs(subs.dave!, id);
+    expect(handoff).toMatchObject({ status: 'sent' });
+  });
+
+  it('the reviewer suspended: both alerts are ended; reinstated, only B is open again', async () => {
+    const id = await newTask('Renew the domain', ids.carol);
+    await intoReview(id);
+    await settle();
+    await rework(carol, id);
+    await intoReview(id);
+    await settle();
+    const [a, b] = await reviews(subs.carol!, id);
+    await suspend(ids.carol!);
+    // Suspended, Carol cannot read the tenant at all; the sender's resolver (the same one the
+    // endpoint uses) says neither alert stands for work she can do.
+    const row = (x: { id: string; episode: string }) => ({
+      id: x.id,
+      subscription_id: subs.carol!,
+      kind: 'task_review' as const,
+      episode: x.episode,
+      record_id: id,
+      user_id: ids.carol!,
+    });
+    await action(carol, subs.carol!, b!.id).expect(404);
+    expect(await sender().currentAction(tenant, row(a!))).toBeNull();
+    expect(await sender().currentAction(tenant, row(b!))).toBeNull();
+    await reinstate(ids.carol!);
+    expect(await resolve(carol, subs.carol!, a!.id)).toMatchObject({ state: 'ended' });
+    expect(await resolve(carol, subs.carol!, b!.id)).toMatchObject({ state: 'open' });
+  });
+
+  it('another member or another tenant cannot open the delivery (404)', async () => {
+    const id = await newTask('Close the quarter', ids.carol);
+    await intoReview(id);
+    await settle();
+    const [a] = await reviews(subs.carol!, id);
+    await action(dave, subs.carol!, a!.id).expect(404);
+    await action(alice, subs.carol!, a!.id).expect(404);
+    await action(bob, subs.carol!, a!.id, bobTenant).expect(404);
+    await action(carol, subs.carol!, a!.id, bobTenant).expect(404);
+    expect(await resolve(carol, subs.carol!, a!.id)).toMatchObject({ state: 'open' });
   });
 });

@@ -317,7 +317,11 @@ export class CodingSetupService {
           : step('application', 'Application owned by this project', {
               state: 'todo',
               evidence: 'No application names this project as its owner.',
-              nextAction: action('register_application', 'Register an application', company),
+              // ADR-0158: the project that needs it, so the form opens with it named.
+              nextAction: action('register_application', 'Register an application', {
+                type: 'project',
+                id: projectId,
+              }),
             }),
       );
       if (!app)

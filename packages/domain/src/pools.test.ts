@@ -72,6 +72,7 @@ describe('worker pools (RUN-012)', () => {
       'workspace_edit',
       'read_revision',
       'workspace_search',
+      'workspace_children',
     ]);
     expect(lacks('aicos-private-worker/0.3.4')).toEqual([
       'workspace_state',
@@ -82,6 +83,7 @@ describe('worker pools (RUN-012)', () => {
       'workspace_edit',
       'read_revision',
       'workspace_search',
+      'workspace_children',
     ]);
     expect(lacks('aicos-private-worker/0.4.0')).toEqual([
       'workspace_recovery',
@@ -90,6 +92,7 @@ describe('worker pools (RUN-012)', () => {
       'workspace_edit',
       'read_revision',
       'workspace_search',
+      'workspace_children',
     ]);
     expect(lacks('aicos-private-worker/0.4.0-rc.1')).toEqual([
       'workspace_recovery',
@@ -98,28 +101,39 @@ describe('worker pools (RUN-012)', () => {
       'workspace_edit',
       'read_revision',
       'workspace_search',
+      'workspace_children',
     ]);
     expect(lacks('aicos-private-worker/0.5.0')).toEqual([
       'plan_call',
       'workspace_edit',
       'read_revision',
       'workspace_search',
+      'workspace_children',
     ]);
     expect(lacks('aicos-private-worker/0.5.0-rc.1')).toEqual([
       'plan_call',
       'workspace_edit',
       'read_revision',
       'workspace_search',
+      'workspace_children',
     ]);
     // ADR-0147: the targeted edit needs 0.7.0.
     expect(lacks('aicos-private-worker/0.6.0')).toEqual([
       'workspace_edit',
       'read_revision',
       'workspace_search',
+      'workspace_children',
     ]);
     // ADR-0151: the literal search and the page revision need 0.8.0.
-    expect(lacks('aicos-private-worker/0.7.0')).toEqual(['read_revision', 'workspace_search']);
-    expect(lacks('aicos-private-worker/0.8.0')).toEqual([]);
+    expect(lacks('aicos-private-worker/0.7.0')).toEqual([
+      'read_revision',
+      'workspace_search',
+      'workspace_children',
+    ]);
+    // ADR-0156: listing a directory's immediate entries needs 0.9.0.
+    expect(lacks('aicos-private-worker/0.8.0')).toEqual(['workspace_children']);
+    expect(poolWorkerHas('aicos-private-worker/0.9.0-rc.1', 'workspace_children')).toBe(false);
+    expect(lacks('aicos-private-worker/0.9.0')).toEqual([]);
     expect(lacks('aicos-private-worker/0.10.2+build.7')).toEqual([]);
     // ADR-0143: only a recognized release with the feature plans; anything else may still work.
     expect(lacks('aicos-private-worker/0.6.0-rc.1')).toEqual([
@@ -127,6 +141,7 @@ describe('worker pools (RUN-012)', () => {
       'workspace_edit',
       'read_revision',
       'workspace_search',
+      'workspace_children',
     ]);
     expect(lacks('test-pool/1')).toEqual(['plan_call']);
     expect(lacks(null)).toEqual(['plan_call']);
@@ -146,5 +161,8 @@ describe('worker pools (RUN-012)', () => {
     expect(poolJobRelease(['workspace_search'])).toBe('aicos-private-worker/0.8.0');
     expect(poolWorkerHas('aicos-private-worker/0.8.0', 'workspace_search')).toBe(true);
     expect(poolWorkerHas('aicos-private-worker/0.7.9', 'read_revision')).toBe(false);
+    expect(poolJobRelease(['workspace_children'])).toBe('aicos-private-worker/0.9.0');
+    expect(poolWorkerHas('aicos-private-worker/0.9.0', 'workspace_children')).toBe(true);
+    expect(poolWorkerHas('aicos-private-worker/0.8.9', 'workspace_children')).toBe(false);
   });
 });

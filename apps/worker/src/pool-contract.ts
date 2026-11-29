@@ -30,6 +30,11 @@ import {
   SEARCH_MAX_MATCHES,
   SEARCH_SCAN_BYTES,
 } from './workspace-search.js';
+import {
+  CHILDREN_CURSOR_PATTERN,
+  CHILDREN_NAME_MAX,
+  CHILDREN_PAGE_SIZE,
+} from './workspace-children.js';
 
 /**
  * Data contract between the platform worker and a private worker pool (RUN-012, ADR-0035).
@@ -256,6 +261,7 @@ export const PoolWorkspaceToolInput = z
     /**
      * ADR-0147: `workspace_edit` (aicos-private-worker/0.7.0; older releases refuse it).
      * ADR-0151: `workspace_search` (aicos-private-worker/0.8.0; older releases refuse it).
+     * ADR-0156: `workspace_children` (aicos-private-worker/0.9.0; older releases refuse it).
      */
     name: z.enum([
       'workspace_list',
@@ -263,6 +269,7 @@ export const PoolWorkspaceToolInput = z
       'workspace_write',
       'workspace_edit',
       'workspace_search',
+      'workspace_children',
       'run_tests',
     ]),
     arguments: z.record(z.string(), z.unknown()),
@@ -396,6 +403,24 @@ export const PoolWorkspaceToolResult = z.discriminatedUnion('status', [
       binaryFiles: z.number().int().min(0).max(SEARCH_MAX_FILES),
       exhaustive: z.boolean(),
       next: z.string().regex(SEARCH_CURSOR_PATTERN).nullable(),
+    })
+    .strict(),
+  /** ADR-0156: one page of a directory's immediate entries and its continuation. */
+  z
+    .object({
+      status: z.literal('children'),
+      path: z.union([z.literal('.'), RelPath]),
+      entries: z
+        .array(
+          z
+            .object({
+              name: z.string().min(1).max(CHILDREN_NAME_MAX),
+              type: z.enum(['directory', 'file']),
+            })
+            .strict(),
+        )
+        .max(CHILDREN_PAGE_SIZE),
+      next: z.string().regex(CHILDREN_CURSOR_PATTERN).nullable(),
     })
     .strict(),
   z.object({ status: z.literal('written'), path: RelPath }).strict(),

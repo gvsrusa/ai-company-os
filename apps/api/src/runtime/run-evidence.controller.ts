@@ -1,5 +1,5 @@
 import { Controller, Get, Inject, Param, Query, Req } from '@nestjs/common';
-import { RunEventsQuery, RunFilesQuery } from '@aicos/contracts';
+import { RunEventsQuery, RunFileCompareQuery, RunFilesQuery } from '@aicos/contracts';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
@@ -38,6 +38,17 @@ export class RunEvidenceController {
       this.scope(req),
       uuidParam('runId', id),
       parse(RunFilesQuery, raw ?? {}),
+    );
+  }
+
+  /** ADR-0157: one recorded write of a path compared with the path's previous write. */
+  @Get('agent-runs/:runId/files/compare')
+  @RequireAction('run.read')
+  compareFile(@Req() req: AppRequest, @Param('runId') id: string, @Query() raw: unknown) {
+    return this.evidence.compare(
+      this.scope(req),
+      uuidParam('runId', id),
+      parse(RunFileCompareQuery, raw ?? {}),
     );
   }
 }

@@ -598,7 +598,10 @@ export async function PlanSection({
                   </span>
                 </p>
                 {review.assignment?.note && (
-                  <figure className="m-0 grid w-full gap-1 border-l-2 pl-3">
+                  <figure
+                    id={`exchange-${review.assignment.id}`}
+                    className="m-0 grid w-full gap-1 border-l-2 pl-3"
+                  >
                     <figcaption className="text-muted-foreground">
                       What needs review, from{' '}
                       {review.assignment.assignedBy.userId === userId
@@ -1170,7 +1173,11 @@ function ReviewExchanges({
       </h3>
       <ol className="m-0 grid list-none gap-3 p-0">
         {exchanges.map((x) => (
-          <li key={x.assignmentId} className="grid gap-2 border-l-2 pl-3">
+          <li
+            key={x.assignmentId}
+            id={`exchange-${x.assignmentId}`}
+            className="grid gap-2 border-l-2 pl-3"
+          >
             <figure className="m-0 grid gap-1">
               <figcaption className="text-muted-foreground">
                 {who(x.askedBy, userId) === 'you' ? 'You' : x.askedBy.displayName} asked{' '}

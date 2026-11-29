@@ -5,6 +5,7 @@ import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createPoolClient, POOL_MAX_RESPONSE_BYTES, readCapped } from './pool-client.js';
 import type { PoolActivities } from './pool.js';
+import { manualClock } from './test-clock.js';
 
 /** A local control-plane stand-in: only the HTTP shape of the job protocol, no platform logic. */
 let server: Server | undefined;
@@ -127,5 +128,234 @@ describe('pool client stop (SIGTERM drain)', () => {
     client.stop(5000);
     expect(await running).toBe('stopped');
     expect(Date.now() - t).toBeLessThan(500);
+  });
+});
+
+describe('pool client lease deadline (ADR-0155, controlled clock)', () => {
+  const SERVER = Date.parse('2026-11-29T10:00:00.000Z');
+  type Mode = 'ok' | 'drop' | 'hold' | 'invalid' | 'refuse';
+
+  /**
+   * A control-plane stand-in whose answers carry its own Date header (server time = SERVER plus
+   * the controlled clock), so every granted span is exact: 10 s per lease or renewal. The step
+   * ignores its signal unless told otherwise, so the client itself must abandon it.
+   */
+  async function harness(opts: { grantMs?: number; honorSignal?: boolean } = {}) {
+    const clock = manualClock(0);
+    const grant = opts.grantMs ?? 10_000;
+    const serverNow = () => SERVER + clock.now();
+    const st = {
+      mode: 'ok' as Mode,
+      renewals: 0,
+      answers: [] as string[],
+      held: [] as ServerResponse[],
+      leased: 0,
+    };
+    const answerRenewal = (res: ServerResponse, body: unknown) => {
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        date: new Date(serverNow()).toUTCString(),
+      });
+      res.end(JSON.stringify(body));
+    };
+    const url = await serve((req, res) => {
+      const path = req.url ?? '';
+      if (path === '/v1/worker-pools/jobs/lease') {
+        st.leased += 1;
+        if (st.leased > 1) {
+          setTimeout(() => res.writeHead(204).end(), 100);
+          return;
+        }
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          date: new Date(serverNow()).toUTCString(),
+        });
+        res.end(
+          JSON.stringify({
+            jobId: randomUUID(),
+            leaseId: randomUUID(),
+            kind: 'model_step',
+            input: {},
+            attempt: 1,
+            leaseExpiresAt: new Date(serverNow() + grant).toISOString(),
+          }),
+        );
+        return;
+      }
+      if (path.endsWith('/renew')) {
+        st.renewals += 1;
+        if (st.mode === 'drop') return void req.socket.destroy();
+        if (st.mode === 'hold') return void st.held.push(res);
+        if (st.mode === 'refuse') return void res.writeHead(409).end();
+        if (st.mode === 'invalid') return answerRenewal(res, { leaseExpiresAt: 'tomorrow' });
+        return answerRenewal(res, {
+          leaseExpiresAt: new Date(serverNow() + grant).toISOString(),
+        });
+      }
+      st.answers.push(path.replace(/^.*\//, ''));
+      res.writeHead(204).end();
+    });
+    let finish!: () => void;
+    const finished = new Promise<void>((r) => (finish = r));
+    let started!: (s: AbortSignal) => void;
+    const step = new Promise<AbortSignal>((r) => (started = r));
+    const activities = {
+      poolModelCall: async (_raw: unknown, signal: AbortSignal) => {
+        started(signal);
+        await (opts.honorSignal
+          ? Promise.race([
+              finished,
+              new Promise((_, rej) => signal.addEventListener('abort', () => rej(signal.reason))),
+            ])
+          : finished);
+        return { ok: true };
+      },
+    } as unknown as PoolActivities;
+    const logs: string[] = [];
+    const client = createPoolClient({
+      apiUrl: url,
+      token: 'pool-token',
+      version: 'test/1',
+      activities,
+      log: pino({ level: 'info' }, { write: (l: string) => void logs.push(l) }),
+      concurrency: 1,
+      waitSeconds: 1,
+      renewEveryMs: 3_000,
+      clock,
+    });
+    const running = client.run();
+    /** Advances the clock, then lets the HTTP exchanges it started settle. */
+    const tick = async (ms: number) => {
+      clock.advance(ms);
+      await settle();
+    };
+    const said = (msg: string) => logs.some((l) => l.includes(msg));
+    const end = async () => {
+      client.stop();
+      return running;
+    };
+    return { clock, st, step, finish, client, running, tick, said, end, logs, answerRenewal };
+  }
+  /** Real time for local HTTP round trips (the lease clock does not move meanwhile). */
+  const settle = () => new Promise((r) => setTimeout(r, 120));
+
+  it('successful renewals keep the job alive past its first deadline; it answers', async () => {
+    const h = await harness();
+    const signal = await h.step;
+    // First deadline: 10 s - 2 s margin = 8 s. Renewals at 3, 6, 9 s each grant 10 s more.
+    await h.tick(3_000);
+    await h.tick(3_000);
+    await h.tick(3_000);
+    expect(h.st.renewals).toBe(3);
+    expect(signal.aborted).toBe(false);
+    h.finish();
+    await settle();
+    expect(h.st.answers).toEqual(['result']);
+    await h.end();
+  });
+
+  it('lost renewal responses: the job stops at the last confirmed deadline and never answers', async () => {
+    const h = await harness();
+    const signal = await h.step;
+    h.st.mode = 'drop';
+    await h.tick(3_000);
+    await h.tick(3_000);
+    expect(signal.aborted).toBe(false);
+    expect(h.said('lease renewal failed; will retry')).toBe(true);
+    await h.tick(1_999); // 7.999 s
+    expect(signal.aborted).toBe(false);
+    await h.tick(1); // 8 s
+    expect(signal.aborted).toBe(true);
+    expect((signal.reason as Error).name).toBe('LeaseExpired');
+    expect(h.said('lease reached its last confirmed deadline')).toBe(true);
+    // The step finishing afterwards changes nothing: no answer under the lost claim, and no
+    // further renewal is attempted.
+    const renewals = h.st.renewals;
+    h.finish();
+    await h.tick(30_000);
+    expect(h.st.answers).toEqual([]);
+    expect(h.st.renewals).toBe(renewals);
+    await h.end();
+  });
+
+  it('a renewal that succeeds on the platform but is answered after expiry never revives the claim', async () => {
+    const h = await harness();
+    const signal = await h.step;
+    h.st.mode = 'hold';
+    await h.tick(3_000); // renewal in flight, held by the network
+    await h.tick(5_000); // 8 s: expired
+    expect(signal.aborted).toBe(true);
+    // The platform's (late) success arrives now, granting another 10 s.
+    for (const res of h.st.held.splice(0))
+      h.answerRenewal(res, { leaseExpiresAt: new Date(SERVER + 3_000 + 10_000).toISOString() });
+    await settle();
+    expect(h.said('answered after the deadline; the claim stays lost')).toBe(true);
+    h.finish();
+    await settle();
+    expect(h.st.answers).toEqual([]);
+    await h.end();
+  });
+
+  it('an invalid renewal answer leaves the deadline unchanged', async () => {
+    const h = await harness();
+    const signal = await h.step;
+    h.st.mode = 'invalid';
+    await h.tick(3_000);
+    await h.tick(3_000);
+    expect(h.said('lease renewal answer is invalid')).toBe(true);
+    await h.tick(2_000);
+    expect(signal.aborted).toBe(true);
+    h.finish();
+    await settle();
+    expect(h.st.answers).toEqual([]);
+    await h.end();
+  });
+
+  it('a refused renewal (409) ends the claim at once', async () => {
+    const h = await harness({ honorSignal: true });
+    const signal = await h.step;
+    h.st.mode = 'refuse';
+    await h.tick(3_000);
+    expect(signal.aborted).toBe(true);
+    expect(h.st.answers).toEqual([]);
+    await h.end();
+  });
+
+  it('a lease granting less than the safety margin starts nothing', async () => {
+    const h = await harness({ grantMs: 1_500 });
+    let started = false;
+    void h.step.then(() => (started = true));
+    await settle();
+    expect(started).toBe(false);
+    expect(h.said('lease reached its last confirmed deadline')).toBe(true);
+    expect(h.st.answers).toEqual([]);
+    expect(h.st.renewals).toBe(0);
+    await h.end();
+  });
+
+  it('process drain: the lease deadline still applies; a drain longer than the lease does not extend it', async () => {
+    const h = await harness();
+    const signal = await h.step;
+    h.st.mode = 'drop';
+    h.client.stop(60_000);
+    await h.tick(8_000);
+    expect(signal.aborted).toBe(true);
+    expect((signal.reason as Error).name).toBe('LeaseExpired');
+    expect(await h.running).toBe('stopped');
+    h.finish();
+    await settle();
+    expect(h.st.answers).toEqual([]);
+  });
+
+  it('process drain with a live lease: the job finishes within the drain and answers', async () => {
+    const h = await harness();
+    const signal = await h.step;
+    h.client.stop(60_000);
+    await h.tick(3_000);
+    await h.tick(6_000); // 9 s, past the first deadline: renewals kept it
+    expect(signal.aborted).toBe(false);
+    h.finish();
+    expect(await h.running).toBe('stopped');
+    expect(h.st.answers).toEqual(['result']);
   });
 });

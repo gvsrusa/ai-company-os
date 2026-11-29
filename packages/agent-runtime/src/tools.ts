@@ -249,6 +249,33 @@ export const WORKSPACE_SEARCH_SPEC: CatalogTool = {
   },
 };
 
+/**
+ * ADR-0156: one page of a directory's immediate entries. It is not a grant of its own: a run
+ * granted `workspace_read` may use it (as for workspace_search), and it is offered only where
+ * the run's executor implements it: the platform worker, or a private pool with a worker at
+ * aicos-private-worker/0.9.0 or later online when the run starts.
+ */
+export const WORKSPACE_CHILDREN_TOOL = 'workspace_children';
+/** The grant that authorizes workspace_children (ADR-0156). */
+export const WORKSPACE_CHILDREN_GRANT = 'workspace_read';
+export const WORKSPACE_CHILDREN_SPEC: CatalogTool = {
+  name: WORKSPACE_CHILDREN_TOOL,
+  risk: 'read',
+  description:
+    "List the immediate entries of one directory of the working copy (default the root): each entry's `name` and `type` (`directory` or `file`), sorted by name, at most 500 per call, without looking inside subdirectories. Use it to find where to look when workspace_list or workspace_search says a directory holds too many files: pick a subdirectory and list or search there (its path is the directory's path, a slash and the entry's name). When `complete` is false, call again with the same path and `cursor` set to `nextCursor`. Links and repository metadata are not listed. A file written in between invalidates the cursor (start again without one).",
+  parameters: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'Relative directory, default the root' },
+      cursor: {
+        type: 'string',
+        description: 'The nextCursor of the previous page of the same directory; omit at first',
+      },
+    },
+    required: [],
+  },
+};
+
 /** Tools that need the task's repository working copy. */
 export const WORKSPACE_TOOLS = ['workspace_list', 'workspace_read', 'workspace_write', 'run_tests'];
 /** Tools that need the task's design brief. */

@@ -16,6 +16,8 @@ export const LIST_PAGE_SIZE = 500;
 /** ADR-0127: a directory with more eligible files than this is refused (list a subdirectory). */
 export const LIST_SCAN_LIMIT = 50_000;
 const BLOCKED = /(^|\/)(\.git|\.github|node_modules)(\/|$)/;
+/** Whether a relative path is inside VCS/CI metadata or dependencies (never listed or read). */
+export const blockedPath = (rel: string): boolean => BLOCKED.test(rel);
 
 export class WorkspacePathError extends Error {}
 
@@ -40,7 +42,8 @@ export function safePath(root: string, rel: unknown): string {
   return abs;
 }
 
-async function assertNoSymlink(root: string, abs: string) {
+/** Refuses a path inside `root` any component of which is a symlink. */
+export async function assertNoSymlink(root: string, abs: string) {
   let p = abs;
   while (p.startsWith(root + path.sep)) {
     const st = await lstat(p).catch(() => null);

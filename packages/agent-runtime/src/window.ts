@@ -223,6 +223,15 @@ export function resultRecord(
       matches: Array.isArray(data.matches) ? data.matches.length : undefined,
       exhaustive: typeof data.exhaustive === 'boolean' ? data.exhaustive : undefined,
     });
+  } else if (name === 'workspace_children') {
+    // ADR-0156: which directory was listed and how far, never the names.
+    facts = pick({
+      operation: name,
+      path: str(data.path) ?? path,
+      outcome: 'listed',
+      entries: Array.isArray(data.entries) ? data.entries.length : undefined,
+      complete: typeof data.complete === 'boolean' ? data.complete : undefined,
+    });
   } else if (name === 'workspace_list') {
     facts = pick({
       operation: name,

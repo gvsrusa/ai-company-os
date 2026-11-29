@@ -1,6 +1,7 @@
 import { POOL_JOB_KINDS } from '@aicos/domain';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import { LeaseDeadline, LeaseExpired, systemClock, type LeaseClock } from './lease-deadline.js';
 import { PoolJobError, poolJobHandler, type PoolActivities } from './pool.js';
 
 /**
@@ -22,6 +23,8 @@ const LeasedJob = z
   })
   .strict();
 type LeasedJob = z.infer<typeof LeasedJob>;
+/** A renewal answer (mirrors WorkerPoolJobRenewed); anything else leaves the deadline as it was. */
+const Renewed = z.object({ leaseExpiresAt: z.iso.datetime({ offset: true }) }).strict();
 
 export class PoolTokenRejected extends Error {}
 
@@ -37,6 +40,10 @@ export interface PoolClientOptions {
   waitSeconds?: number;
   /** Lease renewal interval while a job runs (the lease lasts 60 s). */
   renewEveryMs?: number;
+  /** ADR-0155: the monotonic clock and timers of the lease deadline, renewals and the drain. */
+  clock?: LeaseClock;
+  /** ADR-0155: margin subtracted from every confirmed lease span (default 2 s). */
+  leaseSafetyMs?: number;
 }
 
 const MAX_ERROR = 1000;
@@ -74,6 +81,7 @@ export async function readCapped(res: Response, max = POOL_MAX_RESPONSE_BYTES): 
 
 export function createPoolClient(opts: PoolClientOptions) {
   const base = opts.apiUrl;
+  const clock = opts.clock ?? systemClock;
   /** Aborted first when stopping: no new job is leased (open long-polls end). */
   const leasing = new AbortController();
   /** Aborted when in-flight jobs are abandoned (after the drain, or on revocation). */
@@ -93,8 +101,16 @@ export function createPoolClient(opts: PoolClientOptions) {
     return res;
   }
 
-  async function lease(): Promise<LeasedJob | null> {
+  /** A leased job, with when its request was sent and the control plane's Date header. */
+  interface Leased {
+    job: LeasedJob;
+    sentAt: number;
+    serverDate: string | null;
+  }
+
+  async function lease(): Promise<Leased | null> {
     const wait = opts.waitSeconds ?? 20;
+    const sentAt = clock.now();
     const res = await post(
       '/v1/worker-pools/jobs/lease',
       { version: opts.version, waitSeconds: wait },
@@ -103,7 +119,8 @@ export function createPoolClient(opts: PoolClientOptions) {
     );
     if (res.status === 204) return null;
     if (!res.ok) throw new Error(`lease failed with HTTP ${res.status}`);
-    return LeasedJob.parse(JSON.parse(await readCapped(res)));
+    const job = LeasedJob.parse(JSON.parse(await readCapped(res)));
+    return { job, sentAt, serverDate: res.headers.get('date') };
   }
 
   /** Sends the answer; a 409 means the platform no longer wants it (cancelled, lease lost). */
@@ -127,26 +144,83 @@ export function createPoolClient(opts: PoolClientOptions) {
     throw new Error(`job ${path} failed with HTTP ${res.status}`);
   }
 
-  async function work(job: LeasedJob) {
-    // The job's own signal: the lease was lost (cancelled run, expiry) or the worker stops.
+  async function work({ job, sentAt, serverDate }: Leased) {
+    const ctx = { jobId: job.jobId, kind: job.kind, attempt: job.attempt };
+    // The job's own signal: the lease was lost (refused renewal, local expiry) or the worker stops.
     const lost = new AbortController();
     const signal = AbortSignal.any([lost.signal, stop.signal]);
-    const renew = setInterval(() => {
-      post(`/v1/worker-pools/jobs/${job.jobId}/renew`, { leaseId: job.leaseId }, 15_000)
-        .then((res) => {
-          if (res.status === 409 || res.status === 404) lost.abort();
-        })
-        .catch((e: unknown) => {
-          if (e instanceof PoolTokenRejected) lost.abort();
-          else opts.log.warn({ err: (e as Error).message }, 'lease renewal failed; will retry');
-        });
-    }, opts.renewEveryMs ?? 20_000);
+    // ADR-0155: armed on acquisition; only a validated renewal of this lease moves it.
+    const deadline = new LeaseDeadline(
+      sentAt,
+      job.leaseExpiresAt,
+      serverDate,
+      () => {
+        opts.log.warn(ctx, 'lease reached its last confirmed deadline; the job stops');
+        lost.abort(new LeaseExpired());
+      },
+      { clock, ...(opts.leaseSafetyMs === undefined ? {} : { safetyMs: opts.leaseSafetyMs }) },
+    );
+    const renewal: { cancel?: () => void } = {};
+    const renew = async () => {
+      const sent = clock.now();
+      try {
+        const res = await post(
+          `/v1/worker-pools/jobs/${job.jobId}/renew`,
+          { leaseId: job.leaseId },
+          15_000,
+        );
+        if (res.status === 409 || res.status === 404) {
+          // The platform refused this lease: terminal, whatever a later answer says.
+          deadline.close();
+          lost.abort(new LeaseExpired('the platform refused the lease renewal'));
+          return;
+        }
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => undefined);
+          opts.log.warn({ ...ctx, status: res.status }, 'lease renewal failed; will retry');
+          return;
+        }
+        const body = Renewed.safeParse(JSON.parse(await readCapped(res)));
+        if (!body.success) {
+          opts.log.warn(ctx, 'lease renewal answer is invalid; the deadline is unchanged');
+          return;
+        }
+        if (deadline.expired)
+          opts.log.warn(ctx, 'lease renewal answered after the deadline; the claim stays lost');
+        else deadline.confirm(sent, body.data.leaseExpiresAt, res.headers.get('date'));
+      } catch (e) {
+        if (e instanceof PoolTokenRejected) {
+          deadline.close();
+          lost.abort(e);
+        } else if (!signal.aborted)
+          opts.log.warn({ ...ctx, err: (e as Error).message }, 'lease renewal failed; will retry');
+      }
+    };
+    const schedule = () => {
+      renewal.cancel = clock.setTimer(() => {
+        if (signal.aborted) return;
+        // The next renewal is scheduled when this one is sent: a slow answer delays none.
+        schedule();
+        void renew();
+      }, opts.renewEveryMs ?? 20_000);
+    };
     try {
+      if (signal.aborted) return; // expired on arrival: nothing starts
+      schedule();
       let outcome: { path: 'result' | 'fail'; body: Record<string, unknown> };
       try {
-        const result = await poolJobHandler(opts.activities, job.kind)(job.input, signal);
+        const running = poolJobHandler(opts.activities, job.kind)(job.input, signal);
+        // A step that ignores the signal is abandoned at the deadline, never awaited past it.
+        const ended = new Promise<never>((_, reject) => {
+          if (signal.aborted) reject(signal.reason as Error);
+          signal.addEventListener('abort', () => reject(signal.reason as Error), { once: true });
+        });
+        running.catch(() => undefined);
+        ended.catch(() => undefined);
+        const result = await Promise.race([running, ended]);
         outcome = { path: 'result', body: { result } };
       } catch (e) {
+        if (signal.aborted) return;
         const failure =
           e instanceof PoolJobError
             ? { errorType: e.type, message: e.message, retryable: e.retryable }
@@ -155,19 +229,20 @@ export function createPoolClient(opts: PoolClientOptions) {
                 message: (e instanceof Error && e.message) || 'the job failed',
                 retryable: true,
               };
-        opts.log.warn({ jobId: job.jobId, kind: job.kind, error: failure.errorType }, 'job failed');
+        opts.log.warn({ ...ctx, error: failure.errorType }, 'job failed');
         outcome = {
           path: 'fail',
           body: { ...failure, message: failure.message.slice(0, MAX_ERROR) },
         };
       }
-      // A lost lease (cancelled run, expiry) or a stopping worker: nobody wants the answer.
-      if (signal.aborted) return;
+      // A lost lease (refused, expired) or a stopping worker: nobody may answer under it.
+      if (signal.aborted || deadline.expired) return;
       // A network failure here propagates to the loop; the lease then expires and the job is
       // leased again (at most three times).
       await answer(job, outcome.path, outcome.body);
     } finally {
-      clearInterval(renew);
+      renewal.cancel?.();
+      deadline.close();
     }
   }
 
@@ -175,11 +250,12 @@ export function createPoolClient(opts: PoolClientOptions) {
     let backoff = 1000;
     while (!leasing.signal.aborted) {
       try {
-        const job = await lease();
+        const leased = await lease();
         backoff = 1000;
-        if (!job) continue;
+        if (!leased) continue;
+        const { job } = leased;
         opts.log.info({ jobId: job.jobId, kind: job.kind, attempt: job.attempt }, 'job leased');
-        await work(job);
+        await work(leased);
       } catch (e) {
         if (e instanceof PoolTokenRejected) {
           // Revoked: every loop stops, and in-flight jobs are abandoned.
@@ -190,9 +266,9 @@ export function createPoolClient(opts: PoolClientOptions) {
         opts.log.warn({ err: (e as Error).message }, 'job loop error; retrying');
         // Stopping wakes the back-off at once instead of waiting it out.
         await new Promise<void>((res) => {
-          const t = setTimeout(done, backoff);
+          const cancel = clock.setTimer(done, backoff);
           function done() {
-            clearTimeout(t);
+            cancel();
             leasing.signal.removeEventListener('abort', done);
             res();
           }
@@ -221,7 +297,7 @@ export function createPoolClient(opts: PoolClientOptions) {
     stop(drainMs = 0) {
       leasing.abort();
       if (drainMs <= 0) stop.abort();
-      else setTimeout(() => stop.abort(), drainMs).unref();
+      else clock.setTimer(() => stop.abort(), drainMs, { unref: true });
     },
     get stopped() {
       return leasing.signal.aborted;

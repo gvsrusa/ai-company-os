@@ -31,6 +31,9 @@ import {
   POOL_MODEL_MAX_MESSAGES,
   HOSTED_MODEL_INPUT_MAX_BYTES,
   type WorkEnvelope,
+  WORKSPACE_CHILDREN_GRANT,
+  WORKSPACE_CHILDREN_SPEC,
+  WORKSPACE_CHILDREN_TOOL,
   WORKSPACE_EDIT_GRANT,
   WORKSPACE_EDIT_SPEC,
   WORKSPACE_EDIT_TOOL,
@@ -136,6 +139,12 @@ import {
   searchProblem,
   searchRequest,
 } from './workspace-search.js';
+import {
+  childrenEvent,
+  childrenProblem,
+  childrenRequest,
+  decodeChildrenCursor,
+} from './workspace-children.js';
 import { poolPublication, privateEditBound, privateWriteRefusal } from './publication-limit.js';
 import { argumentsDigest, REFUSABLE_TOOLS, workspaceRefusal } from './tool-refusal.js';
 import { baselinePayload, runBaselinePin } from './baseline-pin.js';
@@ -464,19 +473,26 @@ export async function poolOf(
 
 /**
  * ADR-0147: the workspace operations a run's executor runs (the targeted edit included).
- * ADR-0151: and the literal search.
+ * ADR-0151: and the literal search. ADR-0156: and a directory's immediate entries.
  */
-const WORKSPACE_OPS = [...WORKSPACE_TOOLS, WORKSPACE_EDIT_TOOL, WORKSPACE_SEARCH_TOOL];
+const WORKSPACE_OPS = [
+  ...WORKSPACE_TOOLS,
+  WORKSPACE_EDIT_TOOL,
+  WORKSPACE_SEARCH_TOOL,
+  WORKSPACE_CHILDREN_TOOL,
+];
 /**
  * ADR-0147: the grant a tool call is authorized by (the edit: the write grant).
- * ADR-0151: the search: the read grant.
+ * ADR-0151: the search: the read grant. ADR-0156: a directory's entries: the read grant.
  */
 const grantOf = (name: string) =>
   name === WORKSPACE_EDIT_TOOL
     ? WORKSPACE_EDIT_GRANT
     : name === WORKSPACE_SEARCH_TOOL
       ? WORKSPACE_SEARCH_GRANT
-      : name;
+      : name === WORKSPACE_CHILDREN_TOOL
+        ? WORKSPACE_CHILDREN_GRANT
+        : name;
 /** ADR-0151: RUN_STARTED `offeredFeatures`: a bounded read may ask for the file's revision. */
 const PAGE_REVISION = 'read_revision';
 
@@ -488,7 +504,9 @@ const PAGE_REVISION = 'read_revision';
 async function poolOffers(
   trx: Transaction<DB>,
   poolId: string,
-): Promise<(f: 'workspace_edit' | 'workspace_search' | 'read_revision') => boolean> {
+): Promise<
+  (f: 'workspace_edit' | 'workspace_search' | 'read_revision' | 'workspace_children') => boolean
+> {
   const online = await trx
     .selectFrom('worker_pool_versions')
     .select('version')
@@ -872,9 +890,15 @@ export function createActivities(deps: Deps) {
           coding && run.effective_tools.includes(WORKSPACE_SEARCH_GRANT) && has('workspace_search');
         const pageRevision =
           edit && run.effective_tools.includes('workspace_read') && has('read_revision');
+        // ADR-0156: and a directory's immediate entries (the read grant), likewise.
+        const children =
+          coding &&
+          run.effective_tools.includes(WORKSPACE_CHILDREN_GRANT) &&
+          has('workspace_children');
         const offeredTools = [
           ...(edit ? [WORKSPACE_EDIT_TOOL] : []),
           ...(search ? [WORKSPACE_SEARCH_TOOL] : []),
+          ...(children ? [WORKSPACE_CHILDREN_TOOL] : []),
         ];
         await emit(trx, env, run.company_id, 1, 'RUN_STARTED', {
           agentVersion: run.agent_version,
@@ -890,6 +914,8 @@ export function createActivities(deps: Deps) {
         const offers = await runOffers(trx, env);
         const offered = offers.tools.includes(WORKSPACE_EDIT_TOOL);
         const searchable = offers.tools.includes(WORKSPACE_SEARCH_TOOL);
+        // Runs started before ADR-0156 recorded no such offer and keep the tools they had.
+        const browsable = offers.tools.includes(WORKSPACE_CHILDREN_TOOL);
         const readSpec = offers.features.includes(PAGE_REVISION)
           ? WORKSPACE_READ_REVISION_SPEC
           : null;
@@ -907,6 +933,9 @@ export function createActivities(deps: Deps) {
               return [
                 modelTool(readSpec ?? spec),
                 ...(searchable ? [modelTool(WORKSPACE_SEARCH_SPEC)] : []),
+                ...(browsable && t === WORKSPACE_CHILDREN_GRANT
+                  ? [modelTool(WORKSPACE_CHILDREN_SPEC)]
+                  : []),
               ];
             return offered && t === WORKSPACE_EDIT_GRANT
               ? [modelTool(spec), modelTool(WORKSPACE_EDIT_SPEC)]
@@ -920,8 +949,14 @@ export function createActivities(deps: Deps) {
                 run.effective_tools.flatMap((t) =>
                   offered && t === WORKSPACE_EDIT_GRANT
                     ? [toolModelName(t), WORKSPACE_EDIT_TOOL]
-                    : searchable && t === WORKSPACE_SEARCH_GRANT
-                      ? [toolModelName(t), WORKSPACE_SEARCH_TOOL]
+                    : t === WORKSPACE_SEARCH_GRANT
+                      ? [
+                          toolModelName(t),
+                          ...(searchable ? [WORKSPACE_SEARCH_TOOL] : []),
+                          ...(browsable && t === WORKSPACE_CHILDREN_GRANT
+                            ? [WORKSPACE_CHILDREN_TOOL]
+                            : []),
+                        ]
                       : [toolModelName(t)],
                 ),
               ),
@@ -1263,6 +1298,18 @@ export function createActivities(deps: Deps) {
               ? `tool "${WORKSPACE_SEARCH_TOOL}" is not offered on this run: no worker of its private pool that implements it (${poolJobRelease(['workspace_search'])} or later) was online when the run started; use workspace_list and workspace_read`
               : `tool "${WORKSPACE_SEARCH_TOOL}" is not offered on this run; use workspace_list and workspace_read`,
           };
+        // ADR-0156: workspace_children is authorized by the read grant, and only where offered.
+        if (
+          decision.allowed &&
+          name === WORKSPACE_CHILDREN_TOOL &&
+          !(await runOffers(trx, env)).tools.includes(WORKSPACE_CHILDREN_TOOL)
+        )
+          decision = {
+            allowed: false as const,
+            reason: run.worker_pool_id
+              ? `tool "${WORKSPACE_CHILDREN_TOOL}" is not offered on this run: no worker of its private pool that implements it (${poolJobRelease(['workspace_children'])} or later) was online when the run started; use workspace_list on a subdirectory`
+              : `tool "${WORKSPACE_CHILDREN_TOOL}" is not offered on this run; use workspace_list on a subdirectory`,
+          };
         if (!decision.allowed) {
           await emit(trx, env, run.company_id, input.seq + 1, 'TOOL_REJECTED', {
             tool: name,
@@ -1327,6 +1374,15 @@ export function createActivities(deps: Deps) {
                 const req = searchRequest(args);
                 if (req.cursor !== null)
                   decodeSearchCursor(req.cursor, req, { runId: env.runId, state: workspaceState });
+              }
+              // ADR-0156: a directory listing is checked here (directory, continuation).
+              if (name === WORKSPACE_CHILDREN_TOOL) {
+                const req = childrenRequest(args);
+                if (req.cursor !== null)
+                  decodeChildrenCursor(req.cursor, req.dir, {
+                    runId: env.runId,
+                    state: workspaceState,
+                  });
               }
             } catch (e) {
               if (e instanceof WorkspacePathError) throw new ToolInputError(e.message);
@@ -1620,6 +1676,11 @@ export function createActivities(deps: Deps) {
               !(job.error_message ?? '').includes(`"${POOL_WORKSPACE_RECOVERY_FIELD}"`)
             ) {
               const asked = input.input as { name?: unknown; readRevision?: unknown };
+              if (asked.name === WORKSPACE_CHILDREN_TOOL)
+                return {
+                  status: 'error',
+                  message: `the private worker is older than ${poolJobRelease(['workspace_children'])} and cannot list a directory's immediate entries; nothing was read. Use workspace_list on a subdirectory, or ask the company to upgrade the private worker`,
+                };
               if (asked.name === WORKSPACE_SEARCH_TOOL)
                 return {
                   status: 'error',
@@ -2332,6 +2393,34 @@ export function createActivities(deps: Deps) {
           };
           data = page;
           extra = { ...searchEvent(page, req.literal), workerPool: true };
+        } else if (name === WORKSPACE_CHILDREN_TOOL && r.status === 'children') {
+          // ADR-0156: a page of entries is accepted only as asked: directory, order, bounds, a
+          // continuation bound to this run, directory and state; and every entry the run's
+          // recorded files imply in the range of names it covers.
+          const state = await committedState(trx, env);
+          let req;
+          try {
+            req = childrenRequest(input.arguments);
+          } catch {
+            return invalid('a listing for an invalid request');
+          }
+          const problem = state
+            ? childrenProblem(
+                r,
+                req,
+                { runId: env.runId, state },
+                finalFiles(await recordedWrites(trx, env)).map((f) => f.path),
+              )
+            : 'the working copy is not prepared';
+          if (problem) return invalid(problem);
+          const page = {
+            path: r.path,
+            entries: r.entries,
+            complete: r.next === null,
+            nextCursor: r.next,
+          };
+          data = page;
+          extra = { ...childrenEvent(page), workerPool: true };
         } else if (name === 'workspace_read' && r.status === 'read') {
           if (isBoundedRead(input.arguments))
             return invalid(

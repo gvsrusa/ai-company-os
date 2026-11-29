@@ -646,7 +646,8 @@ describe.skipIf(!dockerUp)('workspace search and page revision (ADR-0151)', () =
     expectFull(seen);
     const ev = await eventsOf(r.id);
     expect(ev.find((e) => e.type === 'RUN_STARTED')!.payload).toMatchObject({
-      offeredTools: ['workspace_edit', 'workspace_search'],
+      // ADR-0156: the hosted worker also lists a directory's immediate entries.
+      offeredTools: ['workspace_edit', 'workspace_search', 'workspace_children'],
       offeredFeatures: ['read_revision'],
     });
     await expectPublished(r.id, s);

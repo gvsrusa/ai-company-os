@@ -39,6 +39,7 @@ import {
   queueOutcomeNote,
   queueReworkLines,
   queueRoutedFrom,
+  queueTrackerRef,
 } from '@/components/attention';
 import { personLabel, type People } from '@/components/person';
 import { elapsed } from '@/components/time';
@@ -309,6 +310,25 @@ function NeedsAttention({
                             </Link>
                           </div>
                         )}
+                      </>
+                    )}
+                    {i.tracker && (
+                      <>
+                        <span className="block text-[13px] text-muted-foreground">
+                          GitHub issue{' '}
+                          <a href={i.tracker.issueUrl} rel="noreferrer noopener" target="_blank">
+                            {queueTrackerRef(i)}
+                          </a>
+                        </span>
+                        <div className="mt-1.5">
+                          <Link
+                            href={queueHref(tenantId, i)}
+                            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                          >
+                            Compare and resolve
+                            <span className="sr-only"> the sync conflict for {i.record.title}</span>
+                          </Link>
+                        </div>
                       </>
                     )}
                     {i.evidenceLink && (

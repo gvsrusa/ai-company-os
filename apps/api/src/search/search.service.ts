@@ -2,6 +2,8 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type RawBuilder, type Transaction } from 'kysely';
 import { can, type Action } from '@aicos/authz';
 import type {
+  FileWriteSearchPage,
+  FileWriteSearchQuery,
   ProjectRequirementSearchPage,
   SearchRun,
   ProjectRequirementSearchQuery,
@@ -44,6 +46,7 @@ import {
   type PullRequestRef,
   type Ranked,
 } from './ranking.js';
+import { fileKeyOf, fileWriteResult, fileWriteRows } from './file-search.js';
 import {
   signalFrom,
   signalResult,
@@ -705,6 +708,54 @@ export class SearchService {
       nextCursor:
         rows.length > input.limit && last
           ? this.cursors.seal(cursorScope, { v: 1, tier: last.tier, ts: last.ts_key, id: last.id })
+          : null,
+    };
+  }
+
+  /**
+   * ADR-0157: the Files written finder: one row per run and recorded write path matching `q`
+   * (exact path → exact basename → literal suffix), across the tenant or kept to one visible
+   * project or repository (404 otherwise) before ranking and the keyset. Only successful write
+   * and edit paths are read. The cursor is sealed to tenant, reader, text and scope.
+   */
+  async findFileWrites(
+    scope: TenantScope,
+    input: FileWriteSearchQuery,
+  ): Promise<FileWriteSearchPage> {
+    const cursorScope = `file-search:${JSON.stringify([
+      scope.tenantId,
+      scope.userId,
+      input.q,
+      input.projectId ?? null,
+      input.repositoryId ?? null,
+    ])}`;
+    const after = input.cursor ? fileKeyOf(this.cursors.open(cursorScope, input.cursor)) : null;
+    const rows = await withTenantTx(this.db, scope, async (trx) => {
+      await sql`SET LOCAL statement_timeout = '2s'`.execute(trx);
+      if (input.projectId !== undefined) await this.visibleProject(trx, input.projectId);
+      if (input.repositoryId !== undefined) {
+        const g = await trx
+          .selectFrom('repositories')
+          .select('id')
+          .where('id', '=', input.repositoryId)
+          .executeTakeFirst();
+        if (!g) throw new DomainError('not_found', 'The requested resource was not found.');
+      }
+      return fileWriteRows(trx, scope.tenantId, input, after);
+    });
+    const page = rows.slice(0, input.limit);
+    const last = page.at(-1);
+    return {
+      items: page.map(fileWriteResult),
+      nextCursor:
+        rows.length > input.limit && last
+          ? this.cursors.seal(cursorScope, {
+              v: 1,
+              tier: last.tier,
+              ts: last.ts_key,
+              run: last.run_id,
+              path: last.path,
+            })
           : null,
     };
   }

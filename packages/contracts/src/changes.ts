@@ -57,6 +57,10 @@ export const ChangeKind = z.enum([
   'requirement_dropped',
   'requirement_tasks_carried',
   'task_followed_up',
+  /** ADR-0158: a plan's review handed to a teammate with a question ("Review requested"). */
+  'plan_review_requested',
+  /** ADR-0158: that teammate's answer and the return it committed ("Answered and returned"). */
+  'plan_review_returned',
 ]);
 
 /** The record an entry was read from; `(type, id)` is unique and never changes. */
@@ -74,6 +78,10 @@ export const ChangeSource = z
       'requirement_decision',
       'requirement_carry_forward',
       'task_follow_up',
+      /** ADR-0158: the immutable handoff that asked the question (its assignment). */
+      'plan_review_question',
+      /** ADR-0158: the immutable answer; its paired return handoff is not a second entry. */
+      'plan_review_answer',
     ]),
     id: Uuid,
   })
@@ -243,6 +251,40 @@ export const ChangeDetail = z.discriminatedUnion('kind', [
       predecessor: RequirementKeyRef,
     })
     .strict(),
+  /**
+   * ADR-0158: a person handed a ready plan's review to a teammate with a question, from the
+   * question's immutable assignment: who asked whom, at which plan version. The question text
+   * stays on the authorized draft page; `assignmentId` names the exchange there.
+   */
+  z
+    .object({
+      kind: z.literal('plan_review_requested'),
+      objective: Ref,
+      draftId: Uuid,
+      assignmentId: Uuid,
+      askedBy: Uuid,
+      askedOf: Uuid,
+      draftVersion: Version,
+    })
+    .strict(),
+  /**
+   * ADR-0158: the teammate answered and returned the plan in one commit, from the immutable
+   * answer: who answered, at which reviewed plan version, and who received the plan back. The
+   * answer text stays on the draft page; `assignmentId` is the question's exchange.
+   */
+  z
+    .object({
+      kind: z.literal('plan_review_returned'),
+      objective: Ref,
+      draftId: Uuid,
+      assignmentId: Uuid,
+      answeredBy: Uuid,
+      returnedTo: Uuid,
+      reviewedVersion: Version,
+      /** The version the question was asked at. */
+      askedAtVersion: Version,
+    })
+    .strict(),
 ]);
 
 export const ChangeItem = z
@@ -271,6 +313,8 @@ export const ChangeItem = z
           'design_brief',
           'capability_request',
           'requirement',
+          /** ADR-0158: a plan draft (its objective's page opens it). */
+          'plan_draft',
         ]),
         id: Uuid,
         title: z.string(),

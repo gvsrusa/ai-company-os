@@ -511,7 +511,7 @@ describe('coding setup (RUN-013)', () => {
       kind: 'register_application',
       label: 'Register an application',
       permitted: true,
-      target: { type: 'company', id: p.company },
+      target: { type: 'project', id: project },
     });
 
     // An application this project owns, then a repository on it.

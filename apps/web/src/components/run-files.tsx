@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import type { ReactNode } from 'react';
 import type { z } from 'zod';
 import type { RunEventPlace, RunFilesWritten, RunFileVersion } from '@aicos/contracts';
@@ -15,16 +16,46 @@ type Files = z.infer<typeof RunFilesWritten>;
 type Version = z.infer<typeof RunFileVersion>;
 type Place = z.infer<typeof RunEventPlace>;
 
-const UNAVAILABLE: Record<Exclude<Version['status'], 'available'>, string> = {
+export const UNAVAILABLE: Record<Exclude<Version['status'], 'available'>, string> = {
   missing: 'content not recorded for this run',
   mismatch: 'stored content does not match its digest',
 };
-const bytesText = (n: number | null) =>
+export const bytesText = (n: number | null) =>
   n === null ? 'size unknown' : `${n.toLocaleString('en')} byte${n === 1 ? '' : 's'}`;
-const TOOL_TEXT: Record<Version['tool'], string> = {
+export const TOOL_TEXT: Record<Version['tool'], string> = {
   workspace_write: 'written',
   workspace_edit: 'edited',
 };
+
+/** The test report or pull request that held a version, with the event that recorded it. */
+export function VersionStatus({
+  v,
+  eventLink,
+}: {
+  v: Version;
+  eventLink: (place: Place, text?: string) => ReactNode;
+}) {
+  return v.published ? (
+    <>
+      <StatusBadge
+        status="done"
+        text={`In pull request${v.published.number !== null ? ` #${v.published.number}` : ''}`}
+      />{' '}
+      <span className="text-[13px] text-muted-foreground">{eventLink(v.published.place)}</span>
+    </>
+  ) : v.tested ? (
+    <>
+      {v.tested.outcome === 'passed' ? (
+        <StatusBadge status="succeeded" text="Tests passed" />
+      ) : (
+        <StatusBadge status="failed" text="Tests not passed" />
+      )}{' '}
+      <span className="text-[13px] text-muted-foreground">{eventLink(v.tested.place)}</span>
+    </>
+  ) : (
+    <span className="text-muted-foreground">None recorded</span>
+  );
+}
 
 /**
  * ADR-0152: "Files written" in the run inspector: one row per path with its latest committed
@@ -35,16 +66,23 @@ const TOOL_TEXT: Record<Version['tool'], string> = {
  */
 export function FilesWrittenSection({
   tenantId,
+  runId,
   files,
   eventLink,
 }: {
   tenantId: string;
+  runId: string;
   files: Files;
   eventLink: (place: Place, text?: string) => ReactNode;
 }) {
   const open = (v: Version, text: string) =>
     v.status === 'available' && v.artifactId ? (
-      <a href={`/artifact/${tenantId}/${v.artifactId}`} target="_blank" rel="noopener">
+      <a
+        href={`/artifact/${tenantId}/${v.artifactId}`}
+        target="_blank"
+        rel="noopener"
+        className="inline-block min-h-6 leading-6"
+      >
         {text}
       </a>
     ) : (
@@ -52,27 +90,25 @@ export function FilesWrittenSection({
         {text} ({UNAVAILABLE[v.status as keyof typeof UNAVAILABLE]})
       </span>
     );
-  const status = (v: Version) =>
-    v.published ? (
-      <>
-        <StatusBadge
-          status="done"
-          text={`In pull request${v.published.number !== null ? ` #${v.published.number}` : ''}`}
-        />{' '}
-        <span className="text-[13px] text-muted-foreground">{eventLink(v.published.place)}</span>
-      </>
-    ) : v.tested ? (
-      <>
-        {v.tested.outcome === 'passed' ? (
-          <StatusBadge status="succeeded" text="Tests passed" />
-        ) : (
-          <StatusBadge status="failed" text="Tests not passed" />
-        )}{' '}
-        <span className="text-[13px] text-muted-foreground">{eventLink(v.tested.place)}</span>
-      </>
+  /**
+   * ADR-0157: "Compare with previous write" for a version that has one (`n` is its 1-based
+   * position among the path's writes), bound to the same sequence the page folded.
+   */
+  const compare = (path: string, v: Version, n: number) =>
+    n === 1 ? (
+      <span className="text-muted-foreground">first recorded write</span>
     ) : (
-      <span className="text-muted-foreground">None recorded</span>
+      <Link
+        href={`/t/${tenantId}/run/${runId}/compare?${new URLSearchParams({
+          path,
+          seq: String(v.seq),
+          ...(files.upTo !== null ? { upTo: String(files.upTo) } : {}),
+        })}`}
+      >
+        Compare with previous write
+      </Link>
     );
+  const status = (v: Version) => <VersionStatus v={v} eventLink={eventLink} />;
   return (
     <Section
       id="files-h"
@@ -109,6 +145,7 @@ export function FilesWrittenSection({
                   <span className="block text-[13px] break-normal text-muted-foreground sm:hidden">
                     {TOOL_TEXT[f.latest.tool]} at {eventLink(f.latest.place)} ·{' '}
                     {bytesText(f.latest.bytes)}
+                    {f.versionCount > 1 && <> · {compare(f.path, f.latest, f.versionCount)}</>}
                   </span>
                   <span className="block sm:hidden">{status(f.latest)}</span>
                   {f.earlier.length > 0 && (
@@ -120,10 +157,10 @@ export function FilesWrittenSection({
                           : ''}
                       </summary>
                       <ol className="m-0 mt-1 list-none p-0 text-[13px]">
-                        {f.earlier.map((v) => (
+                        {f.earlier.map((v, i) => (
                           <li key={v.seq} className="py-0.5">
                             {open(v, `Version ${TOOL_TEXT[v.tool]}`)} at {eventLink(v.place)} ·{' '}
-                            {bytesText(v.bytes)}
+                            {bytesText(v.bytes)} · {compare(f.path, v, f.versionCount - 1 - i)}
                             {v.tested && (
                               <>
                                 {' '}
@@ -141,7 +178,7 @@ export function FilesWrittenSection({
                   {TOOL_TEXT[f.latest.tool]} at {eventLink(f.latest.place)}
                   {f.versionCount > 1 && (
                     <span className="block text-[13px] text-muted-foreground">
-                      {f.versionCount} versions
+                      {f.versionCount} versions · {compare(f.path, f.latest, f.versionCount)}
                     </span>
                   )}
                 </TableCell>

@@ -6,6 +6,7 @@ import { Combobox } from '@base-ui/react/combobox';
 import { PanelLeft, Search } from 'lucide-react';
 import type { SearchKind, SearchRun, SearchSignal } from '@aicos/contracts';
 import {
+  findFileWrites,
   findPullRequests,
   findRuns,
   findSignals,
@@ -45,7 +46,7 @@ const KIND_LABEL: Record<SearchKind, string> = {
  * ADR-0146: what the palette searches: everything (places and the mixed record search), the run
  * finder (every project, by task title and/or recorded state) or plan drafts.
  */
-type Mode = 'all' | 'runs' | 'prs' | 'drafts' | 'signals';
+type Mode = 'all' | 'runs' | 'prs' | 'drafts' | 'signals' | 'files';
 const MODES: { value: Mode; text: string }[] = [
   { value: 'all', text: 'Everything' },
   { value: 'runs', text: 'Runs' },
@@ -54,6 +55,8 @@ const MODES: { value: Mode; text: string }[] = [
   { value: 'drafts', text: 'Plan drafts' },
   // ADR-0149: signal occurrences (incidents, alerts…) by exact id or reported title.
   { value: 'signals', text: 'Signals' },
+  // ADR-0157: runs by a file path they wrote.
+  { value: 'files', text: 'Files written' },
 ];
 
 /** ADR-0149: the signal finder's status and severity choices (recorded words). */
@@ -109,9 +112,12 @@ function groupsOf(items: PaletteItem[], q: string, records: Records, scoped: boo
     : (q ? items.filter((i) => matches(i, q)) : items).filter((i) => !found.has(i.href));
   const groups: Group[] = places.length ? [{ value: 'Go to', items: places }] : [];
   if (records.state !== 'done') return groups;
-  const byKind = new Map<SearchKind, PaletteItem[]>();
-  for (const r of records.items) byKind.set(r.kind, [...(byKind.get(r.kind) ?? []), r]);
-  for (const [kind, list] of byKind) groups.push({ value: KIND_LABEL[kind], items: list });
+  const byGroup = new Map<string, PaletteItem[]>();
+  for (const r of records.items) {
+    const g = r.group ?? KIND_LABEL[r.kind];
+    byGroup.set(g, [...(byGroup.get(g) ?? []), r]);
+  }
+  for (const [value, list] of byGroup) groups.push({ value, items: list });
   return groups;
 }
 
@@ -141,6 +147,34 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   const [sigStatus, setSigStatus] = useState<SearchSignal['status'] | ''>('');
   const [sigSeverity, setSigSeverity] = useState<SearchSignal['severity'] | ''>('');
   const sigFiltered = sigCompany !== '' || sigStatus !== '' || sigSeverity !== '';
+  /**
+   * ADR-0157: the Files written finder's project or repository ('' = any; one at a time), and
+   * the repositories its answers named so far (the repository choices).
+   */
+  const [fileProject, setFileProject] = useState('');
+  const [fileRepo, setFileRepo] = useState('');
+  const [seenRepos, setSeenRepos] = useState<Map<string, string>>(new Map());
+  const fileAsk = useCallback(
+    (q: string, cursor?: string) =>
+      findFileWrites(tenantId, {
+        q,
+        ...(fileRepo ? { repositoryId: fileRepo } : fileProject ? { projectId: fileProject } : {}),
+        ...(cursor ? { cursor } : {}),
+      }).then((r) => {
+        if (r.ok) {
+          const named = r.items.flatMap((i) => (i.repository ? [i.repository] : []));
+          if (named.length)
+            setSeenRepos((m) => {
+              if (named.every((x) => m.has(x.id))) return m;
+              const next = new Map(m);
+              for (const x of named) next.set(x.id, x.name);
+              return next;
+            });
+        }
+        return r;
+      }),
+    [tenantId, fileProject, fileRepo],
+  );
   const signalAsk = useCallback(
     (q: string, cursor?: string) =>
       findSignals(tenantId, {
@@ -160,11 +194,13 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
         ? `prs:${prProject}`
         : mode === 'signals'
           ? `signals:${sigCompany}:${sigStatus}:${sigSeverity}`
-          : mode === 'drafts'
-            ? 'drafts'
-            : scopeId
-              ? `${scopeId}:${stateIn}`
-              : null;
+          : mode === 'files'
+            ? `files:${fileProject}:${fileRepo}`
+            : mode === 'drafts'
+              ? 'drafts'
+              : scopeId
+                ? `${scopeId}:${stateIn}`
+                : null;
   const [railHidden, setRailHidden] = useState(collapsed);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<PaletteItem[] | null>(null);
@@ -237,9 +273,11 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
             ? findPullRequests(tenantId, { q, ...(prProject ? { projectId: prProject } : {}) })
             : mode === 'signals'
               ? signalAsk(q)
-              : mode === 'drafts'
-                ? searchPlanDrafts(tenantId, q)
-                : searchRecords(tenantId, q, scopeId ?? undefined, stateIn || undefined);
+              : mode === 'files'
+                ? fileAsk(q)
+                : mode === 'drafts'
+                  ? searchPlanDrafts(tenantId, q)
+                  : searchRecords(tenantId, q, scopeId ?? undefined, stateIn || undefined);
       ask.then(
         (r) => {
           if (current)
@@ -282,6 +320,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     stateIn,
     scopeKey,
     signalAsk,
+    fileAsk,
   ]);
 
   const groups = items ? groupsOf(items, trimmed, records, scopeId !== null || mode !== 'all') : [];
@@ -293,18 +332,20 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     const r = await (
       mode === 'signals'
         ? signalAsk(asked.q, records.next)
-        : mode === 'prs'
-          ? findPullRequests(tenantId, {
-              q: asked.q,
-              ...(prProject ? { projectId: prProject } : {}),
-              cursor: records.next,
-            })
-          : findRuns(tenantId, {
-              q: asked.q,
-              ...(finderState ? { state: finderState } : {}),
-              ...(finderProject ? { projectId: finderProject } : {}),
-              cursor: records.next,
-            })
+        : mode === 'files'
+          ? fileAsk(asked.q, records.next)
+          : mode === 'prs'
+            ? findPullRequests(tenantId, {
+                q: asked.q,
+                ...(prProject ? { projectId: prProject } : {}),
+                cursor: records.next,
+              })
+            : findRuns(tenantId, {
+                q: asked.q,
+                ...(finderState ? { state: finderState } : {}),
+                ...(finderProject ? { projectId: finderProject } : {}),
+                cursor: records.next,
+              })
     ).catch(() => null);
     setLoadingMore(false);
     setAnswer((now) =>
@@ -348,6 +389,8 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     setSigCompany('');
     setSigStatus('');
     setSigSeverity('');
+    setFileProject('');
+    setFileRepo('');
     setOpen(true);
   };
 
@@ -417,11 +460,13 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                       ? 'Find pull requests by task title or reference'
                       : mode === 'signals'
                         ? 'Find signals by title or id'
-                        : mode === 'drafts'
-                          ? 'Find plan drafts'
-                          : scopeId
-                            ? `Search ${projectName ?? 'this project'}`
-                            : 'Search or jump to…'
+                        : mode === 'files'
+                          ? 'Find runs by a file path they wrote'
+                          : mode === 'drafts'
+                            ? 'Find plan drafts'
+                            : scopeId
+                              ? `Search ${projectName ?? 'this project'}`
+                              : 'Search or jump to…'
                 }
                 placeholder={
                   mode === 'runs'
@@ -430,13 +475,15 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                       ? 'Task title, owner/repo#n, #n or a GitHub pull request URL'
                       : mode === 'signals'
                         ? 'Reported title or signal id, or leave empty and choose a filter'
-                        : mode === 'drafts'
-                          ? 'Objective or proposed task title, or paste a draft id'
-                          : scopeId
-                            ? stateIn
-                              ? 'Find a run in this project by its task’s title'
-                              : 'Find a task, run, requirement, pull request or knowledge in this project'
-                            : 'Find a task, project, application, approval… or paste an id, commit, digest or pull request'
+                        : mode === 'files'
+                          ? 'File path or name, such as src/billing/rounding.ts'
+                          : mode === 'drafts'
+                            ? 'Objective or proposed task title, or paste a draft id'
+                            : scopeId
+                              ? stateIn
+                                ? 'Find a run in this project by its task’s title'
+                                : 'Find a task, run, requirement, pull request or knowledge in this project'
+                              : 'Find a task, project, application, approval… or paste an id, commit, digest or pull request'
                 }
                 className="h-12 w-full bg-transparent outline-none placeholder:text-muted-foreground"
               />
@@ -591,6 +638,55 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                 </label>
               </div>
             ) : null}
+            {mode === 'files' ? (
+              <div
+                role="group"
+                aria-label="File write filters"
+                className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-3 py-1.5 text-xs text-muted-foreground"
+              >
+                <label className="flex min-w-0 items-center gap-1.5">
+                  Project
+                  <select
+                    value={fileProject}
+                    onChange={(e) => {
+                      setFileProject(e.target.value);
+                      if (e.target.value) setFileRepo('');
+                      inputRef.current?.focus();
+                    }}
+                    className="h-6 max-w-[12rem] min-w-0 rounded-md border bg-background px-1.5 text-xs text-foreground"
+                  >
+                    <option value="">Every project</option>
+                    {projectChoices.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.text}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex min-w-0 items-center gap-1.5">
+                  Repository
+                  <select
+                    value={fileRepo}
+                    disabled={seenRepos.size === 0}
+                    onChange={(e) => {
+                      setFileRepo(e.target.value);
+                      if (e.target.value) setFileProject('');
+                      inputRef.current?.focus();
+                    }}
+                    className="h-6 max-w-[12rem] min-w-0 rounded-md border bg-background px-1.5 text-xs text-foreground disabled:opacity-60"
+                  >
+                    <option value="">
+                      {seenRepos.size === 0 ? 'Any (search to choose)' : 'Every repository'}
+                    </option>
+                    {[...seenRepos].map(([id, name]) => (
+                      <option key={id} value={id}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            ) : null}
             {projectId && mode === 'all' ? (
               <div
                 role="group"
@@ -667,17 +763,21 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                             ? !ready
                               ? 'Type at least two characters of a reported title, paste a signal id, or choose a filter, to find signals in every company.'
                               : 'No signals match.'
-                            : mode === 'drafts'
+                            : mode === 'files'
                               ? !ready
-                                ? 'Type at least two characters of an objective or proposed task title, or paste a draft id.'
-                                : 'No plan drafts match.'
-                              : scopeId
-                                ? trimmed.length < 2
-                                  ? 'Type at least two characters to search this project’s tasks, runs, requirements, pull requests and knowledge.'
-                                  : stateIn
-                                    ? `No ${RUN_STATES.find((s) => s.value === stateIn)?.text.toLowerCase() ?? 'runs'} in this project match.`
-                                    : 'No matches in this project.'
-                                : 'No matches.'}
+                                ? 'Type a file path, a file name or the end of a path to find the runs that wrote it.'
+                                : 'No run recorded a write of a matching path.'
+                              : mode === 'drafts'
+                                ? !ready
+                                  ? 'Type at least two characters of an objective or proposed task title, or paste a draft id.'
+                                  : 'No plan drafts match.'
+                                : scopeId
+                                  ? trimmed.length < 2
+                                    ? 'Type at least two characters to search this project’s tasks, runs, requirements, pull requests and knowledge.'
+                                    : stateIn
+                                      ? `No ${RUN_STATES.find((s) => s.value === stateIn)?.text.toLowerCase() ?? 'runs'} in this project match.`
+                                      : 'No matches in this project.'
+                                  : 'No matches.'}
                   </Combobox.Empty>
                   <Combobox.List>
                     {(g: Group) => (
@@ -718,7 +818,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                       Couldn’t search records: {records.message}
                     </p>
                   ) : null}
-                  {(mode === 'runs' || mode === 'signals' || mode === 'prs') &&
+                  {(mode === 'runs' || mode === 'signals' || mode === 'prs' || mode === 'files') &&
                   records.state === 'done' &&
                   records.next ? (
                     <p className="m-0 flex justify-center px-3 py-2">
@@ -733,9 +833,11 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                           ? 'Loading…'
                           : mode === 'signals'
                             ? 'Show more signals'
-                            : mode === 'prs'
-                              ? 'Show more pull requests'
-                              : 'Show more runs'}
+                            : mode === 'files'
+                              ? 'Show more files'
+                              : mode === 'prs'
+                                ? 'Show more pull requests'
+                                : 'Show more runs'}
                       </Button>
                     </p>
                   ) : null}

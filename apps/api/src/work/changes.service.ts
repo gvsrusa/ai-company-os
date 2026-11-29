@@ -35,6 +35,9 @@ const SOURCE_TYPES: readonly SourceType[] = [
   'requirement_decision',
   'requirement_carry_forward',
   'task_follow_up',
+  // ADR-0158: appended, so review tokens sealed before keep their indexes.
+  'plan_review_question',
+  'plan_review_answer',
 ];
 
 /** Where a paging session stands: its fixed upper bound and the last entry it returned. */
@@ -161,7 +164,11 @@ interface Row {
  * - follow-up creations (ADR-0131): a person creating a fresh task on an agreed successor for
  *   started work of the replaced predecessor, from the immutable follow-up record, grouped under
  *   the new task and naming the task it follows. Task creation only: acceptance and cited
- *   evidence stay with the original task.
+ *   evidence stay with the original task;
+ * - plan-review exchanges (ADR-0158): a handoff that asked a question ("Review requested"), from
+ *   its immutable assignment, and the answer with the return it committed ("Answered and
+ *   returned"), from the immutable answer, as one entry. Participants and versions only: the
+ *   question and answer text stay on the draft page.
  *
  * The first page fixes the window's upper bound; every later page of that session reads the
  * same `(since, until]` and continues after the last `(at, source type, id)` it returned, so a
@@ -421,6 +428,46 @@ export class ChangesService {
               JOIN requirements sr ON sr.id = fu.requirement_id
               JOIN requirements pr ON pr.id = fu.predecessor_requirement_id
              WHERE fu.company_id = ${c} AND fu.project_id IN (${ids}) AND ${between('fu.created_at')}
+            UNION ALL
+            -- ADR-0158: a handoff that asked a question, from its immutable assignment. The
+            -- question text stays on the draft page; only who, whom and the version are read.
+            SELECT 'plan_review_question', q.id, q.created_at, 'plan_review_requested',
+                   'human', q.assigned_by,
+                   d.project_id, NULL::uuid,
+                   NULL::uuid, NULL, NULL,
+                   'plan_draft', d.id, o.title,
+                   jsonb_build_object('objectiveId', o.id, 'objectiveTitle', o.title,
+                                      'draftId', d.id, 'assignmentId', q.id,
+                                      'askedBy', q.assigned_by, 'askedOf', q.assignee_id,
+                                      'draftVersion', q.draft_version)
+              FROM plan_review_assignments q
+              JOIN plan_drafts d ON d.id = q.draft_id
+              JOIN objectives o ON o.id = d.objective_id
+             WHERE q.company_id = ${c} AND d.project_id IN (${ids}) AND q.note IS NOT NULL
+               AND ${between('q.created_at')}
+            UNION ALL
+            -- ADR-0158: the answer and the return handoff committed with it, as one entry read
+            -- from the immutable answer (the return assignment is never an entry of its own).
+            SELECT 'plan_review_answer', x.id, x.created_at, 'plan_review_returned',
+                   'human', x.answered_by,
+                   d.project_id, NULL::uuid,
+                   NULL::uuid, NULL, NULL,
+                   'plan_draft', d.id, o.title,
+                   jsonb_build_object('objectiveId', o.id, 'objectiveTitle', o.title,
+                                      'draftId', d.id, 'assignmentId', q.id,
+                                      'answeredBy', x.answered_by, 'returnedTo', r.assignee_id,
+                                      'reviewedVersion', x.draft_version,
+                                      'askedAtVersion', q.draft_version)
+              FROM plan_review_answers x
+              JOIN plan_drafts d ON d.id = x.draft_id
+              JOIN objectives o ON o.id = d.objective_id
+              JOIN plan_review_assignments q
+                ON q.tenant_id = x.tenant_id AND q.draft_id = x.draft_id
+               AND q.revision = x.question_revision
+              JOIN plan_review_assignments r
+                ON r.tenant_id = x.tenant_id AND r.draft_id = x.draft_id
+               AND r.revision = x.return_revision
+             WHERE x.company_id = ${c} AND d.project_id IN (${ids}) AND ${between('x.created_at')}
           ) s
           LEFT JOIN change_reviews rv
             ON rv.tenant_id = ${scope.tenantId}::uuid AND rv.company_id = ${c}
@@ -682,6 +729,27 @@ function detail(r: Row): Item['detail'] {
           version: Number(d.successorVersion),
         },
         predecessor: { id: str(d.predecessorId), key: str(d.predecessorKey) },
+      };
+    case 'plan_review_requested':
+      return {
+        kind: r.kind,
+        objective: { id: str(d.objectiveId), name: str(d.objectiveTitle) },
+        draftId: str(d.draftId),
+        assignmentId: str(d.assignmentId),
+        askedBy: str(d.askedBy),
+        askedOf: str(d.askedOf),
+        draftVersion: Number(d.draftVersion),
+      };
+    case 'plan_review_returned':
+      return {
+        kind: r.kind,
+        objective: { id: str(d.objectiveId), name: str(d.objectiveTitle) },
+        draftId: str(d.draftId),
+        assignmentId: str(d.assignmentId),
+        answeredBy: str(d.answeredBy),
+        returnedTo: str(d.returnedTo),
+        reviewedVersion: Number(d.reviewedVersion),
+        askedAtVersion: Number(d.askedAtVersion),
       };
   }
 }

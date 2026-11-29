@@ -3,6 +3,7 @@
 import {
   ApprovalList,
   CompanyPage,
+  FileWriteSearchPage,
   ProjectPage,
   SearchPage,
   type SearchKind,
@@ -133,6 +134,10 @@ const MATCHED: Record<NonNullable<SearchResult['identifier']>, string> = {
 export interface PaletteRecord extends PaletteItem {
   kind: SearchKind;
   id: string;
+  /** The group it is listed under, when not its kind's (ADR-0157: "Files written"). */
+  group?: string;
+  /** ADR-0157: the repository a file write was made in, to keep the finder to it. */
+  repository?: { id: string; name: string } | null;
 }
 
 export type RecordSearch = { ok: true; items: PaletteRecord[] } | { ok: false; message: string };
@@ -543,6 +548,62 @@ export async function findSignals(
   return {
     ok: true,
     items: r.data.items.map((i) => toRecord(tenantId, i)),
+    nextCursor: r.data.nextCursor,
+  };
+}
+
+const FILE_MATCH: Record<FileWriteSearchPage['items'][number]['match'], string> = {
+  path: 'Exact path',
+  basename: 'File name',
+  suffix: 'Path ends with this',
+};
+
+/**
+ * ADR-0157: the palette's Files written mode: runs that committed a write of a path (exact path,
+ * then file name, then path ending), one row per run and path, optionally kept to one project or
+ * repository. Each row names the run's task, repository, project, recorded state and how many
+ * writes it made, and opens the inspector at the latest matching write. `cursor` continues the
+ * same search. Paths are recorded agent input: shown as text only.
+ */
+export async function findFileWrites(
+  tenantId: string,
+  input: { q: string; projectId?: string; repositoryId?: string; cursor?: string },
+): Promise<RunFinderPage> {
+  const text = input.q.trim();
+  if (text.length < 2 || text.length > 1024) return { ok: true, items: [], nextCursor: null };
+  const params = new URLSearchParams({ q: text, limit: '25' });
+  if (input.repositoryId) params.set('repositoryId', input.repositoryId);
+  else if (input.projectId) params.set('projectId', input.projectId);
+  if (input.cursor) params.set('cursor', input.cursor);
+  const r = await api(
+    FileWriteSearchPage,
+    `/v1/tenants/${encodeURIComponent(tenantId)}/file-search?${params}`,
+  );
+  if (!r.ok) return { ok: false, message: r.problem.detail };
+  return {
+    ok: true,
+    items: r.data.items.map((i) => {
+      const { place } = i.latest;
+      const writes = i.writes === 1 ? '1 write' : `${i.writes} writes`;
+      return {
+        kind: 'run',
+        id: `${i.runId}:${i.latest.seq}`,
+        group: 'Files written',
+        label: i.path,
+        hint: [
+          `Run of ${clip(i.taskTitle, 60)}`,
+          i.repository?.name ?? 'No repository recorded',
+          `${i.companyName} · ${i.projectName}`,
+          i.outcome && i.outcome !== i.state
+            ? `${RUN_STATE[i.state]} (${i.outcome.replace(/_/g, ' ')})`
+            : RUN_STATE[i.state],
+          `${writes}, latest event ${place.position} ${when(i.latest.recordedAt)}`,
+          FILE_MATCH[i.match],
+        ].join(' · '),
+        href: `/t/${tenantId}/run/${i.runId}${place.pageAfter < 0 ? '' : `?after=${place.pageAfter}`}#event-${place.seq}`,
+        repository: i.repository,
+      };
+    }),
     nextCursor: r.data.nextCursor,
   };
 }
