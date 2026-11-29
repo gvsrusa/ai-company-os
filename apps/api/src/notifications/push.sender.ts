@@ -9,7 +9,7 @@ import {
   type WorkQueueKind,
 } from '@aicos/contracts';
 import { can } from '@aicos/authz';
-import { isRole, type Role } from '@aicos/domain';
+import { isRole } from '@aicos/domain';
 import {
   guardedRequest,
   NetworkRefused,
@@ -29,9 +29,8 @@ import {
   type PushKind,
   type TenantScope,
 } from '@aicos/database';
-import { CURSORS, DB, ENV, LOGGER } from '../tokens.js';
+import { DB, ENV, LOGGER } from '../tokens.js';
 import type { Env } from '../config/env.js';
-import type { CursorCodec } from '../common/cursor.js';
 import { WorkQueueService } from '../operations/work-queue.service.js';
 import { taskStateEpisode } from '../operations/stranded-work.js';
 import { DeploymentVerificationService } from '../releases/verification.service.js';
@@ -56,8 +55,6 @@ const LEASE_SECONDS = 60;
 const MAX_AGE_MS = 60 * 60 * 1000;
 /** How long the push service may hold the message for an offline browser. */
 const TTL_SECONDS = 4 * 3600;
-/** Pages of the subscriber's own queue searched for the item (100 items each). */
-const MAX_QUEUE_PAGES = 20;
 /** ADR-0109: HTTP attempts per delivery, across explicit transient rejections. */
 export const PUSH_MAX_ATTEMPTS = 5;
 const RETRY_BASE_MS = 30_000;
@@ -117,6 +114,8 @@ const TEXT: Record<QueueKind, string> = {
   plan_failed: 'A task plan could not be generated in',
   // Not pushed (ADR-0104); listed so the text table stays complete.
   run_outcome_unknown: 'A run’s outcome is unknown in',
+  // Not pushed (ADR-0112); listed so the text table stays complete.
+  rework_requested: 'Requested rework is waiting for you to start in',
 };
 /** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
 const FAILED_CHECK_TEXT = 'A production release failed its post-release check in';
@@ -204,8 +203,10 @@ type Outcome =
  *
  * 1. The subscriber must still be an active member — the same check TenantGuard makes for a
  *    request (membershipRole under their own identity).
- * 2. The item must be in the subscriber's own work queue now: WorkQueueService.list, evaluated
- *    exactly as their GET /work-queue would be (their role, RLS as them), so whoever the queue
+ * 2. The item must be in the subscriber's own work queue now: WorkQueueService.item, the queue's
+ *    own predicates and routing read for this one record and kind (ADR-0112: never a walk through
+ *    pages of the queue, so a large backlog cannot hide it), evaluated exactly as their
+ *    GET /work-queue would be (their role, RLS as them), so whoever the queue
  *    would not show the item to is never notified (approval separation of duties, the task
  *    creator never reviewing their own work, the failed run's starter, the blocker, a failed
  *    handoff's author while they may still start runs). A `failed_run` delivery whose episode
@@ -233,34 +234,11 @@ export class PushSender {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(ENV) private readonly env: Env,
-    @Inject(CURSORS) private readonly cursors: CursorCodec,
     @Inject(WorkQueueService) private readonly queue: WorkQueueService,
     @Inject(DeploymentVerificationService)
     private readonly verification: DeploymentVerificationService,
     @Inject(LOGGER) private readonly log: Logger,
   ) {}
-
-  /** The subscriber's own queue item for this record, or null when it is not theirs to act on. */
-  private async queueItem(
-    scope: TenantScope,
-    role: Role,
-    kind: QueueKind,
-    recordId: string,
-  ): Promise<Item | null> {
-    let cursor: string | undefined;
-    for (let i = 0; i < MAX_QUEUE_PAGES; i += 1) {
-      const page = await this.queue.list(scope, role, this.cursors, {
-        kind,
-        limit: 100,
-        ...(cursor ? { cursor } : {}),
-      });
-      const hit = page.items.find((x) => x.record.id === recordId);
-      if (hit) return hit;
-      if (!page.nextCursor) return null;
-      cursor = page.nextCursor;
-    }
-    return null;
-  }
 
   /**
    * Whether a verification follow-up's episode is still the deployment's current one (ADR-0072):
@@ -511,7 +489,7 @@ export class PushSender {
       const role = await withUserTx(this.db, d.user_id, (trx) => membershipRole(trx, c.tenant_id));
       const item =
         role && isRole(role) && can(role, 'tenant.read')
-          ? await this.queueItem(
+          ? await this.queue.item(
               { tenantId: c.tenant_id, userId: d.user_id },
               role,
               queueKindOf(d.kind, d.episode),

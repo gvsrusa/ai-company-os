@@ -1,7 +1,7 @@
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { pino, type Logger } from 'pino';
 import type { Kysely } from 'kysely';
 import { ServiceError, type Client } from '@temporalio/client';
@@ -27,6 +27,7 @@ import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
+import { expectQueueParity } from '../support/queue-parity.js';
 
 /**
  * ADR-0103: a plan whose generation failed waits in its creator's work queue (owners' and admins'
@@ -683,5 +684,17 @@ describe('routing', () => {
     );
     expect(r.rows).toEqual([{ n: 0 }]);
     expect(received('alice', al).filter((m) => m.tag.startsWith('plan_failed'))).toEqual([]);
+  });
+});
+
+// ADR-0112: after every test, the push sender's record lookup agrees with the work queue.
+const parity: Record<string, number> = {};
+afterEach(async () => {
+  for (const [k, n] of Object.entries(await expectQueueParity(api, db, tenant)))
+    parity[k] = (parity[k] ?? 0) + n;
+});
+describe('the push record lookup (ADR-0112)', () => {
+  it('agreed with the queue after every test, for plan_failed items', () => {
+    expect(parity.plan_failed ?? 0).toBeGreaterThan(0);
   });
 });

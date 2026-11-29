@@ -136,6 +136,7 @@ export const QUEUE_KINDS = [
   { value: 'failed_run', label: 'Failed runs' },
   { value: 'blocked_task', label: 'Blocked tasks' },
   { value: 'failed_handoff', label: 'Failed handoffs' },
+  { value: 'rework_requested', label: 'Requested rework' },
   { value: 'verification_due', label: 'Production checks' },
   { value: 'migration_ready', label: 'Migrations to close' },
   { value: 'staging_invalidated', label: 'Staging evidence changed' },
@@ -158,6 +159,7 @@ const TASK_KIND: Record<Exclude<QueueItem['kind'], 'approval'>, string> = {
   failed_run: 'Failed run',
   blocked_task: 'Blocked',
   failed_handoff: 'Failed handoff',
+  rework_requested: 'Requested rework',
   verification_due: 'Production check due',
   migration_ready: 'Migration to close',
   staging_invalidated: 'Staging evidence no longer holds',
@@ -218,4 +220,27 @@ export function queueOutcomeNote(i: QueueItem, at: (iso: string) => string): str
     : `${o.checks} ${o.checks === 1 ? 'check' : 'checks'}`;
   const fence = o.fenced ? 'cancellation committed' : 'not cancelled';
   return `${since} · ${last} · ${fence}`;
+}
+
+/**
+ * ADR-0112: what a `rework_requested` item carries besides the reviewer's note, in one line each:
+ * the evidence the reviewer cited (up to three named, then a count) and the pull request the next
+ * run continues from. Empty for other items.
+ */
+export function queueReworkLines(i: QueueItem): string[] {
+  const r = i.rework;
+  if (!r) return [];
+  const lines: string[] = [];
+  if (r.evidence.length) {
+    const named = r.evidence
+      .slice(0, 3)
+      .map((e) => `${e.evidenceType.replace(/_/g, ' ')} from ${e.origin}`);
+    const more = r.evidence.length - named.length;
+    lines.push(`Cites ${named.join(', ')}${more > 0 ? ` and ${more} more` : ''}`);
+  }
+  if (r.continueFrom)
+    lines.push(
+      `Continues from pull request #${r.continueFrom.number} at ${r.continueFrom.headSha.slice(0, 12)}`,
+    );
+  return lines;
 }

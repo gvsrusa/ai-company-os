@@ -1,7 +1,7 @@
 import { createDecipheriv, createECDH, createHmac, randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
 import type { Kysely } from 'kysely';
 import {
@@ -17,6 +17,7 @@ import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
+import { expectQueueParity } from '../support/queue-parity.js';
 
 /**
  * Browser push for actionable work (ADR-0058). Subscriptions go through the public API with real
@@ -585,5 +586,19 @@ describe('push off (no VAPID keys)', () => {
       )
       .expect(503);
     expect(r.body.code).toBe('push_not_configured');
+  });
+});
+
+// ADR-0112: after every test, the push sender's record lookup agrees with the work queue.
+const parity: Record<string, number> = {};
+afterEach(async () => {
+  for (const [k, n] of Object.entries(await expectQueueParity(api, db, tenant)))
+    parity[k] = (parity[k] ?? 0) + n;
+});
+describe('the push record lookup (ADR-0112)', () => {
+  it('agreed with the queue after every test, for approval, task_review, blocked_task items', () => {
+    expect(parity.approval ?? 0).toBeGreaterThan(0);
+    expect(parity.task_review ?? 0).toBeGreaterThan(0);
+    expect(parity.blocked_task ?? 0).toBeGreaterThan(0);
   });
 });

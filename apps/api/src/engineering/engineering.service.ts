@@ -40,6 +40,7 @@ import { DesignService, toBrief } from '../design/design.service.js';
 import { RuntimeService } from '../runtime/runtime.service.js';
 import { KnowledgeIngestService } from '../knowledge/knowledge-ingest.service.js';
 import { checksObservationSha256 } from '../common/acceptance-receipts.js';
+import { lockPullRequestState, recordPullRequestState } from './pull-request-states.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -561,6 +562,10 @@ export class EngineeringService {
         : null;
     const observedAt = new Date();
     return actorTx(this.db, ctx, async (trx) => {
+      // ADR-0116: the stored row as it stands before this write, held until commit, so a racing
+      // refresh waits and the state change below compares with what was actually replaced.
+      const previous = await lockPullRequestState(trx, id);
+      if (!previous) throw notFound();
       const row = await trx
         .updateTable('pull_requests')
         .set({
@@ -589,6 +594,8 @@ export class EngineeringService {
             .where('id', '=', id)
             .executeTakeFirstOrThrow(),
         );
+      // ADR-0116: a winning read that changed the stored state is an observed state change.
+      await recordPullRequestState(trx, ctx, previous, live, readStartedAt, 'refresh');
       // KNW-010: knowledge read from this repository before the merge, at a revision other than
       // the default branch head, may be outdated. (Webhooks only flag the pull request for
       // refresh; this runs in the refreshing member's context.)

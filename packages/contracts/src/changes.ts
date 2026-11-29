@@ -6,8 +6,8 @@ import { TaskState } from './runtime.js';
 /**
  * Company "Changes since" (ADR-0110): what happened across a company's projects in a time window
  * the reader chose, oldest first, merged from the records that already exist (task transitions,
- * run state events, pull requests and their CI check evidence, design reviews, capability
- * decisions). Nothing is stored for it.
+ * run state events, pull requests, their CI check evidence and observed state changes (ADR-0116),
+ * design reviews, capability decisions). Nothing is stored for it.
  */
 
 /** Longest window one read may span. */
@@ -34,6 +34,7 @@ export const ChangeKind = z.enum([
   'run_outcome',
   'pull_request_opened',
   'pull_request_checks',
+  'pull_request_state',
   'design_review',
   'capability_decision',
 ]);
@@ -46,6 +47,7 @@ export const ChangeSource = z
       'run_event',
       'pull_request',
       'evidence_record',
+      'pull_request_state_change',
       'design_review',
       'capability_decision',
     ]),
@@ -54,6 +56,8 @@ export const ChangeSource = z
   .strict();
 
 const Ref = z.object({ id: Uuid, name: z.string() }).strict();
+const PullRequestState = z.enum(['open', 'closed', 'merged']);
+const Sha = z.string().regex(/^[0-9a-f]{40}$/);
 
 export const ChangeDetail = z.discriminatedUnion('kind', [
   z
@@ -83,6 +87,29 @@ export const ChangeDetail = z.discriminatedUnion('kind', [
       number: z.number().int(),
       /** As observed (`success`, `failure`, `pending`…), or `observed` when none was reported. */
       status: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      /** ADR-0116: GitHub reported a state other than the stored one (closed, reopened, merged). */
+      kind: z.literal('pull_request_state'),
+      number: z.number().int(),
+      from: PullRequestState,
+      to: PullRequestState,
+      /** When the read that observed it started (the entry's `at` is when it was recorded). */
+      observedAt: Timestamp,
+      /** The head GitHub reported with the change. */
+      headSha: Sha,
+      /** For a merge, as GitHub reported it; null otherwise or when not reported. */
+      mergeCommitSha: Sha.nullable(),
+      mergedAt: Timestamp.nullable(),
+      /**
+       * The login GitHub names as the merger (untrusted provider text, not a platform identity;
+       * the entry's actor is whoever caused the read).
+       */
+      mergedBy: z.string().nullable(),
+      /** A refresh of the pull request, or an approved merge request GitHub reported merged. */
+      via: z.enum(['refresh', 'approved_merge']),
     })
     .strict(),
   z

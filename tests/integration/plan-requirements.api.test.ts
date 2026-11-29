@@ -447,6 +447,8 @@ describe('a requirement superseded during review', () => {
       id: next.id,
       key: next.key,
       status: 'draft',
+      statement: next.statement,
+      version: next.version,
     });
     expect(d.requirements.map((r) => r.id)).not.toContain(next.id);
     const refused = await apply(d.id, d.version).expect(409);

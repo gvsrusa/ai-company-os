@@ -362,9 +362,25 @@ export class RuntimeController {
     @Body() raw: unknown,
   ) {
     const taskId = uuidParam('taskId', id);
-    const result = await this.create(req, raw, RunStart, 202, (trx, ctx, input) =>
-      this.runtime.createRun(trx, ctx, taskId, input.agentId),
-    );
+    const result = await this.create(req, raw, RunStart, 202, async (trx, ctx, input) => {
+      // ADR-0114: the repository the person checked the task with must still be the task's.
+      // Locked as createRun locks it, so a concurrent repository edit is ordered with this.
+      if (input.expectedRepositoryId !== undefined) {
+        const cur = await trx
+          .selectFrom('tasks')
+          .select('repository_id')
+          .where('id', '=', taskId)
+          .forUpdate()
+          .executeTakeFirst();
+        if (cur && cur.repository_id !== input.expectedRepositoryId)
+          throw new DomainError(
+            'precondition_failed',
+            'The task’s repository changed since it was checked. Review the task and its repository, then start again.',
+            { repositoryId: cur.repository_id },
+          );
+      }
+      return this.runtime.createRun(trx, ctx, taskId, input.agentId);
+    });
     await this.runtime.dispatch(this.scope(req), result.body as never);
     return send(res, result);
   }

@@ -270,6 +270,15 @@ const decide = async (id: string) =>
     { decision: 'approve', reason: 'ok' },
     ifm((await get(id)).version),
   );
+/** ADR-0116: the state changes recorded for one pull request, oldest first. */
+const stateChanges = async (pr: string) =>
+  (
+    await db.su.query<Record<string, unknown>>(
+      `SELECT from_state, to_state, via, provider_merged_by, provider_merge_commit_sha, actor_id
+         FROM pull_request_state_changes WHERE pull_request_id = $1 ORDER BY created_at, id`,
+      [pr],
+    )
+  ).rows;
 const execute = async (id: string, version?: number) =>
   alice.post(`/v1/approval-requests/${id}/execute`, {}, ifm(version ?? (await get(id)).version));
 const completion = async (id: string, as: ApiClient = alice, headers = h) =>
@@ -461,12 +470,23 @@ describe('external completion: zero platform merge writes (ADR-0082)', () => {
       const ev = await evidenceOf(id);
       expect(ev).toHaveLength(1);
       expect(ev[0]!.origin).toBe('github:pulls/observed-merge');
+      // ADR-0116: one observed change, the merger GitHub named apart from who executed.
+      const merge = {
+        from_state: 'open',
+        to_state: 'merged',
+        via: 'approved_merge',
+        provider_merged_by: 'octo-dev',
+        provider_merge_commit_sha: 'c'.repeat(40),
+        actor_id: ids.alice,
+      };
+      expect(await stateChanges(pr.id)).toEqual([merge]);
       // A replay (the response was lost): the recorded result, no second observation.
       const reads = pullReads(pr.n);
       const again = await execute(id, r.version - 1);
       expect(again.status).toBe(200);
       expect(pullReads(pr.n)).toBe(reads);
       expect(await evidenceOf(id)).toHaveLength(1);
+      expect(await stateChanges(pr.id)).toEqual([merge]);
       expect(github.merges).toEqual([]);
     });
 
@@ -624,5 +644,8 @@ describe('a mode change after approval invalidates the request (ADR-0082)', () =
       merged: true,
       alreadyMerged: false,
     });
+    expect(await stateChanges(pr.id)).toMatchObject([
+      { from_state: 'open', to_state: 'merged', via: 'approved_merge', actor_id: ids.alice },
+    ]);
   });
 });

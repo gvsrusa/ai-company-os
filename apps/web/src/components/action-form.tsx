@@ -1,6 +1,14 @@
 'use client';
 
-import { type ReactNode, useActionState, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Fragment,
+  type ReactNode,
+  useActionState,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import type { FormState } from '@/server/forms';
@@ -77,6 +85,7 @@ export function ActionForm({
   compact,
   cancelLabel,
   children,
+  afterField,
 }: {
   id: string;
   action: (prev: FormState, fd: FormData) => Promise<FormState>;
@@ -99,6 +108,8 @@ export function ActionForm({
   cancelLabel?: string | false;
   /** Controls of the form's own (a searchable picker), rendered after `fields`. */
   children?: ReactNode;
+  /** Content of the form's own shown right after the named field (a preview it drives). */
+  afterField?: { name: string; node: ReactNode } | undefined;
 }) {
   const close = useCloseOverlay();
   const ref = useRef<HTMLFormElement>(null);
@@ -156,6 +167,163 @@ export function ActionForm({
         action: confirmSubmit ?? submit,
       }
     : confirm;
+  const field = (f: FieldSpec) => {
+    const fid = `${id}-${f.name}`;
+    const err = f.kind === 'hidden' ? undefined : state.fieldErrors?.[f.name];
+    switch (f.kind) {
+      case 'hidden':
+        return <input key={f.name} type="hidden" name={f.name} value={f.value} />;
+      case 'text':
+        return (
+          <Field
+            key={f.name}
+            id={fid}
+            name={f.name}
+            label={f.label}
+            help={f.help}
+            required={f.required}
+            pattern={f.pattern}
+            maxLength={f.maxLength}
+            defaultValue={v[f.name] ?? f.defaultValue}
+            error={err}
+          />
+        );
+      case 'textarea':
+        return (
+          <div key={f.name} className={f.code ? 'code-field' : undefined}>
+            <Field
+              id={fid}
+              name={f.name}
+              label={f.label}
+              help={f.help}
+              maxLength={f.maxLength}
+              required={f.required}
+              multiline
+              defaultValue={v[f.name] ?? f.defaultValue}
+              error={err}
+            />
+          </div>
+        );
+      case 'number':
+        return (
+          <div key={f.name} className="field">
+            <label htmlFor={fid}>{f.label}</label>
+            <input
+              id={fid}
+              name={f.name}
+              type="number"
+              inputMode="numeric"
+              min={f.min}
+              max={f.max}
+              defaultValue={v[f.name] ?? String(f.defaultValue)}
+              aria-invalid={err ? true : undefined}
+              aria-describedby={
+                [f.help ? `${fid}-help` : '', err ? `${fid}-error` : '']
+                  .filter(Boolean)
+                  .join(' ') || undefined
+              }
+            />
+            {f.help && (
+              <span className="help" id={`${fid}-help`}>
+                {f.help}
+              </span>
+            )}
+            {err && (
+              <span className="error" id={`${fid}-error`}>
+                {err}
+              </span>
+            )}
+          </div>
+        );
+      case 'select':
+        return (
+          <SelectField
+            key={f.name}
+            id={fid}
+            name={f.name}
+            label={f.label}
+            options={f.options}
+            defaultValue={v[f.name] ?? f.defaultValue}
+            error={err}
+          />
+        );
+      case 'checkbox':
+        return (
+          <div key={f.name} className="field check">
+            <label>
+              <input
+                type="checkbox"
+                name={f.name}
+                value="true"
+                defaultChecked={v[f.name] ? v[f.name] === 'true' : f.defaultChecked}
+                aria-describedby={f.help ? `${fid}-help` : undefined}
+              />{' '}
+              {f.label}
+            </label>
+            {f.help && (
+              <span className="help" id={`${fid}-help`}>
+                {f.help}
+              </span>
+            )}
+          </div>
+        );
+      case 'password':
+        return (
+          <div key={f.name} className="field">
+            <label htmlFor={fid}>{f.label}</label>
+            <input
+              id={fid}
+              name={f.name}
+              type="password"
+              autoComplete="off"
+              maxLength={f.maxLength}
+              aria-invalid={err ? true : undefined}
+              aria-describedby={
+                [f.help ? `${fid}-help` : '', err ? `${fid}-error` : '']
+                  .filter(Boolean)
+                  .join(' ') || undefined
+              }
+            />
+            {f.help && (
+              <span className="help" id={`${fid}-help`}>
+                {f.help}
+              </span>
+            )}
+            {err && (
+              <span className="error" id={`${fid}-error`}>
+                {err}
+              </span>
+            )}
+          </div>
+        );
+      case 'checkboxes':
+        return (
+          <fieldset
+            key={f.name}
+            className="field checks"
+            aria-describedby={err ? `${fid}-error` : undefined}
+          >
+            <legend>{f.label}</legend>
+            {f.options.map((o) => (
+              <label key={o.value}>
+                <input
+                  type="checkbox"
+                  name={f.name}
+                  value={o.value}
+                  defaultChecked={f.defaultValues?.includes(o.value)}
+                />{' '}
+                {o.label}
+              </label>
+            ))}
+            {err && (
+              <span className="error" id={`${fid}-error`}>
+                {err}
+              </span>
+            )}
+          </fieldset>
+        );
+    }
+  };
   return (
     <form
       ref={(el) => {
@@ -263,161 +431,15 @@ export function ActionForm({
       )}
       {!showOnce &&
         fields.map((f) => {
-          const fid = `${id}-${f.name}`;
-          const err = f.kind === 'hidden' ? undefined : state.fieldErrors?.[f.name];
-          switch (f.kind) {
-            case 'hidden':
-              return <input key={f.name} type="hidden" name={f.name} value={f.value} />;
-            case 'text':
-              return (
-                <Field
-                  key={f.name}
-                  id={fid}
-                  name={f.name}
-                  label={f.label}
-                  help={f.help}
-                  required={f.required}
-                  pattern={f.pattern}
-                  maxLength={f.maxLength}
-                  defaultValue={v[f.name] ?? f.defaultValue}
-                  error={err}
-                />
-              );
-            case 'textarea':
-              return (
-                <div key={f.name} className={f.code ? 'code-field' : undefined}>
-                  <Field
-                    id={fid}
-                    name={f.name}
-                    label={f.label}
-                    help={f.help}
-                    maxLength={f.maxLength}
-                    required={f.required}
-                    multiline
-                    defaultValue={v[f.name] ?? f.defaultValue}
-                    error={err}
-                  />
-                </div>
-              );
-            case 'number':
-              return (
-                <div key={f.name} className="field">
-                  <label htmlFor={fid}>{f.label}</label>
-                  <input
-                    id={fid}
-                    name={f.name}
-                    type="number"
-                    inputMode="numeric"
-                    min={f.min}
-                    max={f.max}
-                    defaultValue={v[f.name] ?? String(f.defaultValue)}
-                    aria-invalid={err ? true : undefined}
-                    aria-describedby={
-                      [f.help ? `${fid}-help` : '', err ? `${fid}-error` : '']
-                        .filter(Boolean)
-                        .join(' ') || undefined
-                    }
-                  />
-                  {f.help && (
-                    <span className="help" id={`${fid}-help`}>
-                      {f.help}
-                    </span>
-                  )}
-                  {err && (
-                    <span className="error" id={`${fid}-error`}>
-                      {err}
-                    </span>
-                  )}
-                </div>
-              );
-            case 'select':
-              return (
-                <SelectField
-                  key={f.name}
-                  id={fid}
-                  name={f.name}
-                  label={f.label}
-                  options={f.options}
-                  defaultValue={v[f.name] ?? f.defaultValue}
-                  error={err}
-                />
-              );
-            case 'checkbox':
-              return (
-                <div key={f.name} className="field check">
-                  <label>
-                    <input
-                      type="checkbox"
-                      name={f.name}
-                      value="true"
-                      defaultChecked={v[f.name] ? v[f.name] === 'true' : f.defaultChecked}
-                      aria-describedby={f.help ? `${fid}-help` : undefined}
-                    />{' '}
-                    {f.label}
-                  </label>
-                  {f.help && (
-                    <span className="help" id={`${fid}-help`}>
-                      {f.help}
-                    </span>
-                  )}
-                </div>
-              );
-            case 'password':
-              return (
-                <div key={f.name} className="field">
-                  <label htmlFor={fid}>{f.label}</label>
-                  <input
-                    id={fid}
-                    name={f.name}
-                    type="password"
-                    autoComplete="off"
-                    maxLength={f.maxLength}
-                    aria-invalid={err ? true : undefined}
-                    aria-describedby={
-                      [f.help ? `${fid}-help` : '', err ? `${fid}-error` : '']
-                        .filter(Boolean)
-                        .join(' ') || undefined
-                    }
-                  />
-                  {f.help && (
-                    <span className="help" id={`${fid}-help`}>
-                      {f.help}
-                    </span>
-                  )}
-                  {err && (
-                    <span className="error" id={`${fid}-error`}>
-                      {err}
-                    </span>
-                  )}
-                </div>
-              );
-            case 'checkboxes':
-              return (
-                <fieldset
-                  key={f.name}
-                  className="field checks"
-                  aria-describedby={err ? `${fid}-error` : undefined}
-                >
-                  <legend>{f.label}</legend>
-                  {f.options.map((o) => (
-                    <label key={o.value}>
-                      <input
-                        type="checkbox"
-                        name={f.name}
-                        value={o.value}
-                        defaultChecked={f.defaultValues?.includes(o.value)}
-                      />{' '}
-                      {o.label}
-                    </label>
-                  ))}
-                  {err && (
-                    <span className="error" id={`${fid}-error`}>
-                      {err}
-                    </span>
-                  )}
-                </fieldset>
-              );
-          }
+          const node = field(f);
+          return afterField?.name === f.name ? (
+            <Fragment key={f.name}>
+              {node}
+              {afterField.node}
+            </Fragment>
+          ) : (
+            node
+          );
         })}
       {!showOnce && children}
       {showOnce ? (

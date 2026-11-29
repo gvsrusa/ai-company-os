@@ -43,6 +43,10 @@ import {
   replacedReleaseStale,
 } from '../releases/promotion.js';
 import { verifyMergeEvidence } from '../engineering/contract-evidence.js';
+import {
+  lockPullRequestState,
+  recordPullRequestState,
+} from '../engineering/pull-request-states.js';
 import { stagingBinding, stagingEvidenceProblem } from '../releases/staging-evidence.js';
 
 type Trx = Transaction<Schema>;
@@ -232,7 +236,7 @@ const pullRequestMerge: ApprovalActionDef = {
       return permanent(e);
     }
     if (mode.mode === 'external')
-      return observeExternalMerge(trx, row, t, live, approvers, async () =>
+      return observeExternalMerge(trx, ctx, row, t, live, approvers, async () =>
         gh.getChecks(t.owner, t.repo, t.headSha),
       );
     if (live.headSha !== t.headSha)
@@ -300,6 +304,24 @@ const pullRequestMerge: ApprovalActionDef = {
         return permanent(e);
       }
     }
+    // ADR-0116: GitHub reported the pull request merged; record the change from the stored state.
+    const previous = await lockPullRequestState(trx, row.id);
+    if (previous)
+      await recordPullRequestState(
+        trx,
+        ctx,
+        previous,
+        live.state === 'merged'
+          ? live
+          : {
+              state: 'merged',
+              headSha: t.headSha,
+              mergeCommitSha: merged.mergeCommitSha,
+              mergedAt: null,
+            },
+        observed,
+        'approved_merge',
+      );
     // The next refresh records the merge time and stales outdated knowledge (KNW-010).
     await trx
       .updateTable('pull_requests')
@@ -336,6 +358,7 @@ const pullRequestMerge: ApprovalActionDef = {
  */
 async function observeExternalMerge(
   trx: Trx,
+  ctx: ActionCtx,
   row: { id: string; url: string },
   t: MergeTarget,
   live: PullRequestInfo,
@@ -398,6 +421,9 @@ async function observeExternalMerge(
       checksDetail = 'GitHub did not return the check runs of the approved head.';
     }
   }
+  // ADR-0116: GitHub reported the pull request merged; record the change from the stored state.
+  const previous = await lockPullRequestState(trx, row.id);
+  if (previous) await recordPullRequestState(trx, ctx, previous, live, observed, 'approved_merge');
   await trx
     .updateTable('pull_requests')
     .set({

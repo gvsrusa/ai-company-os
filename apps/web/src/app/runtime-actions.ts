@@ -149,12 +149,21 @@ export async function startRunAction(
 ): Promise<FormState> {
   const r = await api(AgentRun, `/v1/tasks/${encodeURIComponent(taskId)}/runs`, {
     method: 'POST',
-    body: { agentId: text(fd, 'agentId') },
+    body: {
+      agentId: text(fd, 'agentId'),
+      // ADR-0114: the repository the task was shown with; a changed one is refused (412).
+      ...(fd.has('expectedRepositoryId')
+        ? { expectedRepositoryId: text(fd, 'expectedRepositoryId') || null }
+        : {}),
+    },
     tenantId,
     idempotencyKey: text(fd, 'idempotencyKey'),
     canWriteCookies: true,
   });
-  if (!r.ok) return fromProblem(r.problem, values(fd));
+  if (!r.ok) {
+    if (r.status === 412) revalidatePath(`/t/${tenantId}/task/${taskId}`);
+    return fromProblem(r.problem, values(fd));
+  }
   redirect(`/t/${tenantId}/run/${r.data.id}`);
 }
 

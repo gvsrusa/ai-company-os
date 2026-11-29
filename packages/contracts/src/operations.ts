@@ -286,6 +286,15 @@ export const WorkQueueKind = z.enum([
    * for the same objective and project exists), or the recipient dismisses that draft version.
    */
   'plan_failed',
+  /**
+   * ADR-0112: a successful run sent back for changes (in review → ready) whose replacement run
+   * has not started. Identified by that rework transition (`transitionId`); to the reviewed
+   * run's human initiator, else the task's creator, else owners and admins, while they hold
+   * `run.start`. A run queued on that feedback (not refused at dispatch), the task leaving
+   * Ready, a newer rework or an actionable failed handoff for the task removes it. Link anchor
+   * `rework`: the task's run preview.
+   */
+  'rework_requested',
 ]);
 /** Who may act on an item: the caller in person, or anyone holding at least this role. */
 export const WorkQueueActor = z.discriminatedUnion('type', [
@@ -315,10 +324,20 @@ export const WorkQueueLink = z
      * `migration`: the item's consumer migration, with its completion form, on the interface's
      * lifecycle tab, ADR-0086; `reviewer`: the task's reviewer assignment, ADR-0094; `plan`:
      * the objective's task plan showing `draftId`, ADR-0095; `outcome`: a run's unknown outcome,
-     * with its cancellation and closure controls, ADR-0104).
+     * with its cancellation and closure controls, ADR-0104; `rework`: the task's run preview,
+     * opened on the reviewed run's employee, ADR-0112).
      */
     anchor: z
-      .enum(['handoff', 'verification', 'recovery', 'migration', 'reviewer', 'plan', 'outcome'])
+      .enum([
+        'handoff',
+        'verification',
+        'recovery',
+        'migration',
+        'reviewer',
+        'plan',
+        'outcome',
+        'rework',
+      ])
       .nullable(),
     /** ADR-0095: the plan draft to open on an `objective` (anchor `plan`). */
     draftId: Uuid.optional(),
@@ -371,12 +390,52 @@ export const WorkQueueItem = z
       .object({
         userId: Uuid,
         as: z.enum(['run_initiator', 'task_creator', 'blocker']),
-        reason: z.enum(['not_a_member', 'suspended', 'invited', 'role_cannot_review']),
+        reason: z.enum([
+          'not_a_member',
+          'suspended',
+          'invited',
+          'role_cannot_review',
+          /** ADR-0112: a `rework_requested` item's person whose role cannot start runs. */
+          'role_cannot_start_runs',
+        ]),
       })
       .strict()
       .optional(),
-    /** ADR-0098: the blocking transition a `blocked_task` item stands for. */
+    /**
+     * ADR-0098: the blocking transition a `blocked_task` item stands for; ADR-0112: the rework
+     * transition (in review → ready) a `rework_requested` item stands for.
+     */
     transitionId: Uuid.optional(),
+    /**
+     * ADR-0112: what a `rework_requested` item asks for, from the rework transition itself. The
+     * note is untrusted reviewer text: show it as text, never run it. `dispatchRefused`: the
+     * last replacement run for this feedback was refused at dispatch, with its reason.
+     */
+    rework: z
+      .object({
+        reviewerUserId: Uuid,
+        note: z.string(),
+        reviewedRunId: Uuid.nullable(),
+        /** The reviewed run's employee, preselected in the run preview when still active. */
+        agentId: Uuid.nullable(),
+        evidence: z.array(
+          z
+            .object({
+              id: Uuid,
+              evidenceType: z.string(),
+              origin: z.string(),
+              observedAt: Timestamp.nullable(),
+            })
+            .strict(),
+        ),
+        continueFrom: z
+          .object({ pullRequestId: Uuid, number: z.number().int(), headSha: z.string() })
+          .strict()
+          .nullable(),
+        dispatchRefused: z.string().nullable(),
+      })
+      .strict()
+      .optional(),
     /**
      * ADR-0104: a `run_outcome_unknown` item's current observation. `unknownSince` is when the
      * outcome first became unknown in this episode (null: before this was recorded); rechecks

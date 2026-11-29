@@ -80,10 +80,63 @@ export const PlanDraftRequirement = z
      * ADR-0111: the requirement that replaced it since, if any. Never applied in its place: the
      * plan still maps to the requirement it was drafted against.
      */
-    replacedBy: z.object({ id: Uuid, key: z.string(), status: z.string() }).strict().nullable(),
+    replacedBy: z
+      .object({
+        id: Uuid,
+        key: z.string(),
+        status: z.string(),
+        /** ADR-0114: the successor's statement and version now, shown beside the snapshot's. */
+        statement: z.string(),
+        version: Version,
+      })
+      .strict()
+      .nullable(),
   })
   .strict()
   .meta({ id: 'PlanDraftRequirement' });
+
+/**
+ * ADR-0114: a person's repair of a ready draft: the chosen proposed tasks realize the agreed
+ * successor of a superseded requirement of the snapshot instead. The snapshot itself never
+ * changes; the successor is recorded as it was agreed at that moment.
+ */
+export const PlanDraftAmendment = z
+  .object({
+    id: Uuid,
+    predecessorId: Uuid,
+    predecessorKey: z.string(),
+    successorId: Uuid,
+    successorKey: z.string(),
+    successorVersion: Version,
+    successorStatement: z.string(),
+    /** The successor's lifecycle now; apply refuses one that is no longer agreed. */
+    successorCurrentStatus: z.enum(['draft', 'agreed', 'superseded']),
+    taskKeys: z.array(PlanTaskKey),
+    /** The draft version the person amended (the next version carries the change). */
+    draftVersion: Version,
+    createdBy: Uuid,
+    createdAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'PlanDraftAmendment' });
+
+/**
+ * ADR-0114: "Use agreed successor" (If-Match on the draft): remap the chosen tasks from a
+ * superseded requirement of the snapshot to the successor named, which must still be the agreed
+ * requirement that replaced it in the draft's project.
+ */
+export const PlanDraftSuccessorRemap = z
+  .object({
+    predecessorId: Uuid,
+    successorId: Uuid,
+    taskKeys: z
+      .array(PlanTaskKey)
+      .min(1)
+      .max(PLAN_MAX_TASKS)
+      .refine((v) => new Set(v).size === v.length, { message: 'each task may appear once' }),
+  })
+  .strict()
+  .meta({ id: 'PlanDraftSuccessorRemap' });
 
 export const PlanDraftTask = z
   .object({
@@ -168,6 +221,8 @@ export const PlanDraft = PlanDraftBase.extend({
   tasks: z.array(PlanDraftTask),
   /** ADR-0103: the requirements selected at creation, in the order chosen. */
   requirements: z.array(PlanDraftRequirement),
+  /** ADR-0114: remaps to agreed successors people made while reviewing, oldest first. */
+  amendments: z.array(PlanDraftAmendment),
 })
   .strict()
   .meta({ id: 'PlanDraft' });

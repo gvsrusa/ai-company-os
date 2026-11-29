@@ -81,6 +81,11 @@ export function runFailureText(reason: string): string {
   // ADR-0097: an answer cut off at the output limit, or with neither text nor a tool call.
   const incomplete = /^incomplete_model_answer: (.+)$/.exec(r)?.[1];
   if (incomplete) return `The model’s answer was incomplete: ${incomplete.replace(/\.$/, '')}.`;
+  // ADR-0113: the provider stopped the answer with its content filter.
+  if (/^content_filtered: /.test(r))
+    return /none of its tool calls ran/.test(r)
+      ? 'The model provider’s content filter stopped the answer (finish reason "content_filter"). None of its tool calls ran and nothing was published.'
+      : 'The model provider’s content filter stopped the answer (finish reason "content_filter"). Nothing was published.';
   // ADR-0102: an answer over the token limit, and a queued run whose employee changed.
   const overLimit =
     /^token_limit_exceeded: the model's answer brought the run to (\d+) tokens, over its limit of (\d+)/.exec(

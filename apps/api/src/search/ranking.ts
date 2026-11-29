@@ -61,3 +61,49 @@ export function requirementSeq(q: string): number | null {
   const m = /^req-([1-9][0-9]{0,8})$/i.exec(q);
   return m ? Number(m[1]) : null;
 }
+
+/** Largest pull request number a reference may name (`pull_requests.number` is an integer). */
+const PR_NUMBER_MAX = 2_147_483_647;
+const OWNER = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})';
+const REPO = '[A-Za-z0-9._-]{1,100}';
+const NUMBER = '[1-9][0-9]{0,9}';
+const PR_URL = new RegExp(
+  `^https://(?:www\\.)?github\\.com/(${OWNER})/(${REPO})/pull/(${NUMBER})(?:/(?:files|commits|checks))?/?(?:[?#].*)?$`,
+  'i',
+);
+const PR_REFERENCE = new RegExp(`^(${OWNER})/(${REPO})#(${NUMBER})$`);
+const PR_NUMBER = new RegExp(`^#(${NUMBER})$`);
+
+/**
+ * A pasted pull request reference (ADR-0115): its GitHub URL (a tab of it, a query or a
+ * fragment is ignored), `owner/repo#n`, or a bare `#n` that names no repository. Anything else,
+ * including other URLs and malformed ones, is null and stays title text. Owner and repository are
+ * lowercased: GitHub names are case-insensitive. `value` is the normalized form a cursor binds to.
+ */
+export type PullRequestRef =
+  | { via: 'url' | 'reference'; owner: string; repo: string; number: number; value: string }
+  | { via: 'number'; owner: null; repo: null; number: number; value: string };
+
+export function pullRequestRefOf(q: string): PullRequestRef | null {
+  const url = PR_URL.exec(q);
+  const named = url ?? PR_REFERENCE.exec(q);
+  if (named) {
+    const number = Number(named[3]);
+    if (number > PR_NUMBER_MAX) return null;
+    const owner = (named[1] ?? '').toLowerCase();
+    const repo = (named[2] ?? '').toLowerCase();
+    if (repo === '.' || repo === '..') return null;
+    return {
+      via: url ? 'url' : 'reference',
+      owner,
+      repo,
+      number,
+      value: `${owner}/${repo}#${number}`,
+    };
+  }
+  const bare = PR_NUMBER.exec(q);
+  if (!bare) return null;
+  const number = Number(bare[1]);
+  if (number > PR_NUMBER_MAX) return null;
+  return { via: 'number', owner: null, repo: null, number, value: `#${number}` };
+}

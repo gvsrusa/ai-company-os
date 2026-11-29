@@ -31,9 +31,11 @@ import {
   MATCH_TIERS,
   matchTier,
   identifierOf,
+  pullRequestRefOf,
   requirementSeq,
   type Identifier,
   type MatchTier,
+  type PullRequestRef,
   type Ranked,
 } from './ranking.js';
 
@@ -86,6 +88,8 @@ const KIND_ACTION: Record<SearchKind, Action> = {
   knowledge: 'knowledge.read',
   // The requirement trace page's own read (ADR-0105).
   requirement: 'project.read',
+  // The pull request read and its task page (ADR-0115).
+  pull_request: 'project.read',
 };
 
 /** Kinds found only by an exact identifier, never by title text (ADR-0095). */
@@ -95,7 +99,7 @@ const IDENTIFIER_ONLY: ReadonlySet<SearchKind> = new Set(['run', 'build']);
 export const APPROVAL_BATCH = 500;
 
 /** Kinds read by their own query rather than the shared `base` SELECT. */
-type Own = 'approval' | 'knowledge' | 'requirement';
+type Own = 'approval' | 'knowledge' | 'requirement' | 'pull_request';
 
 /** The alias each kind's SELECT gives its own table (constant SQL, never user input). */
 const ALIAS: Record<Exclude<SearchKind, Own>, string> = {
@@ -123,6 +127,7 @@ function identifierWhere(
   if (ident.type === 'id') return sql`${a}.id = ${ident.value}::uuid`;
   if (ident.type === 'revision')
     return kind === 'deployment' || kind === 'build' ? sql`${a}.revision = ${ident.value}` : null;
+  if (ident.type !== 'digest') return null;
   if (kind === 'deployment') return sql`d.artifact_digest = ${ident.value}`;
   if (kind === 'build')
     return sql`EXISTS (SELECT 1 FROM artifacts_built x
@@ -255,6 +260,7 @@ function result(
   identifier: SearchIdentifier | null = null,
   knowledge: SearchResult['knowledge'] = null,
   requirement: SearchResult['requirement'] = null,
+  pullRequest: SearchResult['pullRequest'] = null,
 ): SearchResult {
   return {
     kind,
@@ -274,6 +280,7 @@ function result(
     },
     knowledge,
     requirement,
+    pullRequest,
     updatedAt: r.ts.toISOString(),
   };
 }
@@ -312,13 +319,20 @@ export class SearchService {
         },
       );
     const filter: RequirementFilter = { projectId: input.projectId, status: input.status };
+    const ident = identifierOf(q);
+    // ADR-0115: a pull request reference is looked up among tracked pull requests only; every
+    // other kind keeps reading it as title text, as before.
+    const pr = ident ? null : pullRequestRefOf(q);
     const cursorScope = scoped
       ? `search-requirement:${JSON.stringify([scope.tenantId, q.toLowerCase(), filter.projectId ?? null, filter.status ?? null])}`
-      : `search:${scope.tenantId}:${input.kind}:${q.toLowerCase()}`;
+      : `search:${scope.tenantId}:${input.kind}:${pr ? `pr:${pr.value}` : q.toLowerCase()}`;
     const offset = input.cursor ? this.offsetOf(cursorScope, input.cursor) : 0;
-    const ident = identifierOf(q);
     const kinds = (input.kind ? [input.kind] : SEARCH_KINDS).filter(
-      (k) => can(role, KIND_ACTION[k]) && (ident !== null || !IDENTIFIER_ONLY.has(k)),
+      (k) =>
+        can(role, KIND_ACTION[k]) &&
+        (k === 'pull_request'
+          ? pr !== null || ident?.type === 'id'
+          : ident !== null || !IDENTIFIER_ONLY.has(k)),
     );
     // One more than the page so we know whether another page exists.
     const take = input.kind ? input.limit + 1 : Math.min(input.limit, PER_KIND_CAP);
@@ -335,7 +349,9 @@ export class SearchService {
               ? await this.knowledge(trx, scope.tenantId, role, q, ident, take, offset)
               : kind === 'requirement'
                 ? await this.requirements(trx, scope.tenantId, q, ident, take, offset, filter)
-                : await this.records(trx, kind, scope.tenantId, q, ident, take, offset)),
+                : kind === 'pull_request'
+                  ? await this.pullRequests(trx, scope.tenantId, ident, pr, take, offset)
+                  : await this.records(trx, kind, scope.tenantId, q, ident, take, offset)),
         );
       return all;
     });
@@ -510,6 +526,75 @@ export class SearchService {
         { key: r.key, status: r.status },
       );
     });
+  }
+
+  /**
+   * Tracked pull requests (ADR-0115), opened on their task. Found only by a reference: the record
+   * id, or a repository and number (from a GitHub URL or `owner/repo#n`, matched on the stored
+   * repository identity, case-insensitively), or a bare number in every visible repository, so
+   * the context names repository and project for the caller to choose. Read from stored rows
+   * under tenant RLS; nothing is fetched from GitHub, so an untracked pull request is not found.
+   */
+  private async pullRequests(
+    trx: Trx,
+    tenantId: string,
+    ident: Identifier | null,
+    ref: PullRequestRef | null,
+    take: number,
+    offset: number,
+  ): Promise<SearchResult[]> {
+    const match =
+      ident?.type === 'id'
+        ? sql`pr.id = ${ident.value}::uuid`
+        : ref?.via === 'number'
+          ? sql`pr.number = ${ref.number}`
+          : ref
+            ? sql`pr.number = ${ref.number} AND lower(g.owner_name) = ${ref.owner}
+                AND lower(g.repo_name) = ${ref.repo}`
+            : null;
+    if (!match) return [];
+    const { rows } = await sql<
+      Row & {
+        number: number;
+        url: string;
+        state: 'open' | 'closed' | 'merged';
+        checks_status: NonNullable<SearchResult['pullRequest']>['checksStatus'];
+        needs_refresh: boolean;
+        task_id: string;
+        task_title: string;
+      }
+    >`
+      SELECT pr.id, g.owner_name || '/' || g.repo_name || '#' || pr.number AS title,
+          c.id AS company_id, c.name AS company_name, p.id AS project_id, p.name AS project_name,
+          a.id AS application_id, a.name AS application_name,
+          g.id AS repository_id, g.owner_name || '/' || g.repo_name AS repository_name,
+          pr.observed_at AS ts, pr.number, pr.url, pr.state, pr.checks_status, pr.needs_refresh,
+          k.id AS task_id, k.title AS task_title
+        FROM pull_requests pr
+        JOIN repositories g ON g.tenant_id = pr.tenant_id AND g.company_id = pr.company_id
+          AND g.id = pr.repository_id
+        JOIN tasks k ON k.tenant_id = pr.tenant_id AND k.company_id = pr.company_id
+          AND k.id = pr.task_id
+        JOIN projects p ON p.tenant_id = k.tenant_id AND p.id = k.project_id
+        JOIN companies c ON c.tenant_id = pr.tenant_id AND c.id = pr.company_id
+        LEFT JOIN applications a ON a.tenant_id = g.tenant_id AND a.id = g.application_id
+        WHERE pr.tenant_id = ${tenantId} AND ${match}
+        ORDER BY pr.observed_at DESC, pr.id DESC
+        LIMIT ${take} OFFSET ${offset}`.execute(trx);
+    const via: SearchIdentifier = ident ? 'id' : (ref?.via ?? 'id');
+    return rows.map((r) =>
+      result('pull_request', r, 'exact', via, null, null, {
+        repository: r.repository_name ?? '',
+        number: r.number,
+        url: r.url,
+        state: r.state,
+        checksStatus: r.checks_status,
+        observedAt: r.ts.toISOString(),
+        needsRefresh: r.needs_refresh,
+        taskId: r.task_id,
+        taskTitle: r.task_title,
+      }),
+    );
   }
 
   /**

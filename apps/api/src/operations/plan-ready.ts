@@ -34,6 +34,8 @@ export async function plansReady(
   trx: Transaction<Schema>,
   userId: string,
   callerRole: Role,
+  /** ADR-0112: one draft only (the push sender's record lookup). */
+  opts: { draftId?: string | undefined } = {},
 ): Promise<PlanReady[]> {
   if (!can(callerRole, 'task.write')) return [];
   const rows = await trx
@@ -86,6 +88,7 @@ export async function plansReady(
         ),
       ),
     )
+    .$if(opts.draftId !== undefined, (q) => q.where('d.id', '=', opts.draftId ?? ''))
     .orderBy('d.created_at')
     .orderBy('d.id')
     .execute();
@@ -169,6 +172,8 @@ export async function plansFailed(
   trx: Transaction<Schema>,
   userId: string,
   callerRole: Role,
+  /** ADR-0112: one draft only (the push sender's record lookup). */
+  opts: { draftId?: string | undefined } = {},
 ): Promise<PlanFailed[]> {
   if (!can(callerRole, 'task.write')) return [];
   const rows = await trx
@@ -226,6 +231,7 @@ export async function plansFailed(
         ),
       ),
     )
+    .$if(opts.draftId !== undefined, (q) => q.where('d.id', '=', opts.draftId ?? ''))
     .orderBy('d.created_at')
     .orderBy('d.id')
     .execute();

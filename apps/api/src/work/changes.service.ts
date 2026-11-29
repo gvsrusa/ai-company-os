@@ -24,6 +24,7 @@ const SOURCE_TYPES: readonly SourceType[] = [
   'run_event',
   'pull_request',
   'evidence_record',
+  'pull_request_state_change',
   'design_review',
   'capability_decision',
 ];
@@ -78,7 +79,8 @@ interface Row {
  * - task transitions (who moved a task, from what to what, why);
  * - run state events: a person queueing a run, and the run's one terminal event with its
  *   recorded outcome — distinct from a person's acceptance of the task, which is a transition;
- * - pull requests opened and their observed CI check evidence;
+ * - pull requests opened, their observed CI check evidence, and the state changes GitHub
+ *   reported (closed, reopened, merged; ADR-0116), by whoever caused the read;
  * - design reviews of the projects' briefs;
  * - capability decisions on requests one of the projects makes or serves (once, even when both
  *   projects are in view).
@@ -213,6 +215,20 @@ export class ChangesService {
              WHERE ev.subject_type = 'pull_request' AND ev.evidence_type = 'ci_check'
                AND pr.company_id = ${c} AND t.project_id IN (${ids}) AND ${between('ev.observed_at')}
             UNION ALL
+            SELECT 'pull_request_state_change', sc.id, sc.created_at, 'pull_request_state',
+                   sc.actor_type, sc.actor_id,
+                   t.project_id, NULL::uuid,
+                   t.id, t.title, t.state,
+                   'pull_request', pr.id, '#' || pr.number,
+                   jsonb_build_object('number', pr.number, 'from', sc.from_state, 'to', sc.to_state,
+                                      'observedAt', sc.observed_at, 'headSha', sc.provider_head_sha,
+                                      'mergeCommitSha', sc.provider_merge_commit_sha,
+                                      'mergedAt', sc.provider_merged_at,
+                                      'mergedBy', sc.provider_merged_by, 'via', sc.via)
+              FROM pull_request_state_changes sc JOIN pull_requests pr ON pr.id = sc.pull_request_id
+              JOIN tasks t ON t.id = pr.task_id
+             WHERE sc.company_id = ${c} AND t.project_id IN (${ids}) AND ${between('sc.created_at')}
+            UNION ALL
             SELECT 'design_review', dr.id, dr.created_at, 'design_review', 'human', dr.reviewer_id,
                    b.project_id, NULL::uuid,
                    NULL::uuid, NULL, NULL,
@@ -288,6 +304,10 @@ export class ChangesService {
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : String(v ?? ''));
+/** A jsonb timestamp (PostgreSQL text form) as ISO 8601, or null. */
+const iso = (v: unknown) =>
+  typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null;
+type PrState = 'open' | 'closed' | 'merged';
 
 function detail(r: Row): Item['detail'] {
   const d = r.d;
@@ -313,6 +333,19 @@ function detail(r: Row): Item['detail'] {
       return { kind: r.kind, number: Number(d.number) };
     case 'pull_request_checks':
       return { kind: r.kind, number: Number(d.number), status: str(d.status) };
+    case 'pull_request_state':
+      return {
+        kind: r.kind,
+        number: Number(d.number),
+        from: d.from as PrState,
+        to: d.to as PrState,
+        observedAt: iso(d.observedAt) ?? new Date(r.at).toISOString(),
+        headSha: str(d.headSha),
+        mergeCommitSha: typeof d.mergeCommitSha === 'string' ? d.mergeCommitSha : null,
+        mergedAt: iso(d.mergedAt),
+        mergedBy: typeof d.mergedBy === 'string' ? d.mergedBy : null,
+        via: d.via === 'approved_merge' ? 'approved_merge' : 'refresh',
+      };
     case 'design_review':
       return { kind: r.kind, decision: str(d.decision), conceptTitle: str(d.conceptTitle) };
     case 'capability_decision':

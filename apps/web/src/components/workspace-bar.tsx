@@ -31,6 +31,7 @@ const KIND_LABEL: Record<SearchKind, string> = {
   build: 'Builds',
   knowledge: 'Knowledge',
   requirement: 'Requirements',
+  pull_request: 'Pull requests',
 };
 
 interface Group {
@@ -205,7 +206,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
               <Combobox.Input
                 data-slot="palette-input"
                 aria-label="Search or jump to…"
-                placeholder="Find a task, project, application, approval… or paste an id, commit or digest"
+                placeholder="Find a task, project, application, approval… or paste an id, commit, digest or pull request"
                 className="h-12 w-full bg-transparent outline-none placeholder:text-muted-foreground"
               />
             </div>

@@ -158,7 +158,9 @@ export default async function KnowledgeEntry({
               <div>
                 <dt className="text-xs font-medium text-muted-foreground">Recorded from</dt>
                 <dd className="m-0">
-                  <Link href={`/t/${tenantId}/task/${item.origin.id}`}>The accepted task</Link>
+                  <Link href={`/t/${tenantId}/task/${item.origin.id}#receipt-h`}>
+                    The accepted task and its acceptance receipt
+                  </Link>
                 </dd>
               </div>
             )}

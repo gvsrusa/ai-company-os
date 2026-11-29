@@ -29,11 +29,14 @@ export function StartRunForm({
   taskId,
   agents,
   idempotencyKey,
+  expectedRepositoryId,
 }: {
   tenantId: string;
   taskId: string;
   agents: { id: string; label: string }[];
   idempotencyKey: string;
+  /** ADR-0114: the repository the task was checked with (null: none); the start refuses another. */
+  expectedRepositoryId?: string | null;
 }) {
   const close = useCloseOverlay();
   const [state, formAction] = useActionState(
@@ -65,6 +68,9 @@ export function StartRunForm({
     <form ref={focusRef} action={formAction} className="stack" noValidate>
       <FormError message={state.error} />
       <input type="hidden" name="idempotencyKey" value={state.nextKey ?? idempotencyKey} />
+      {expectedRepositoryId !== undefined && (
+        <input type="hidden" name="expectedRepositoryId" value={expectedRepositoryId ?? ''} />
+      )}
       <div className="field">
         <label htmlFor="run-agentId">AI employee</label>
         <select

@@ -1,7 +1,7 @@
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
 import type { Kysely } from 'kysely';
 import {
@@ -16,6 +16,7 @@ import { createOutboxRelay } from '../../apps/worker/src/relay.js';
 import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { expectQueueParity } from '../support/queue-parity.js';
 
 /**
  * ADR-0098: a failed run or a blocked task waits for the person who started the latest run (or
@@ -573,5 +574,18 @@ describe('browser push makes the same decision at send time (ADR-0098)', () => {
       expect.objectContaining({ status: 'skipped' }),
     ]);
     expect(received('bob', bb)).toEqual([]);
+  });
+});
+
+// ADR-0112: after every test, the push sender's record lookup agrees with the work queue.
+const parity: Record<string, number> = {};
+afterEach(async () => {
+  for (const [k, n] of Object.entries(await expectQueueParity(api, db, tenant)))
+    parity[k] = (parity[k] ?? 0) + n;
+});
+describe('the push record lookup (ADR-0112)', () => {
+  it('agreed with the queue after every test, for failed_run, blocked_task items', () => {
+    expect(parity.failed_run ?? 0).toBeGreaterThan(0);
+    expect(parity.blocked_task ?? 0).toBeGreaterThan(0);
   });
 });

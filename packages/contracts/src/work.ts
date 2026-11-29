@@ -702,6 +702,11 @@ export const CodingSetupSubject = z
     taskId: Uuid.optional(),
     /** ADR-0098: for a task to start: the AI employee the run preview passed for. */
     agentId: Uuid.optional(),
+    /**
+     * ADR-0114: for a task to start: the repository the checklist judged it on. The start sends it
+     * back, so a repository changed on the task since is refused rather than run unseen.
+     */
+    repositoryId: Uuid.optional(),
   })
   .strict();
 /** A record a step's evidence refers to, by name ("Run of Cody", "Pull request #12"). */
@@ -850,6 +855,23 @@ export const CodingSetup = z
     focusTaskId: Uuid.nullable().optional(),
     /** ADR-0108: before activation, every coding run's task was cancelled; steps 7–8 re-scan. */
     rescanning: z.boolean().optional(),
+    /**
+     * ADR-0114: what steps 1–4 (application, repository, verification, connection) were judged
+     * on. Once a task is chosen (`requested`), found by the pair scan (`pair`), offered as the
+     * ready task (`ready_task`) or has the coding run the checklist follows (`run`), they describe
+     * that task's own repository; before any task (`project`) they describe the project's best
+     * repository (verified on an active connection first). Optional so a client reads a server
+     * from before ADR-0114.
+     */
+    repositoryBasis: z
+      .object({
+        source: z.enum(['requested', 'pair', 'ready_task', 'run', 'project']),
+        taskId: Uuid.nullable(),
+        taskTitle: z.string().nullable(),
+        repositoryId: Uuid.nullable(),
+      })
+      .strict()
+      .optional(),
     generatedAt: Timestamp,
   })
   .strict()

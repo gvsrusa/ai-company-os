@@ -494,7 +494,17 @@ export const AgentRun = z
   })
   .strict()
   .meta({ id: 'AgentRun' });
-export const RunStart = z.object({ agentId: Uuid }).strict().meta({ id: 'RunStart' });
+export const RunStart = z
+  .object({
+    agentId: Uuid,
+    /**
+     * ADR-0114: the repository the person saw the task with (null: none). When given, a start of
+     * a task whose repository is now another is refused (412) instead of running on it unseen.
+     */
+    expectedRepositoryId: Uuid.nullable().optional(),
+  })
+  .strict()
+  .meta({ id: 'RunStart' });
 export const RunEvent = z
   .object({
     seq: z.number().int(),

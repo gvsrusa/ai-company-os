@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   completionReason,
+  filteredAnswer,
   incompleteAnswer,
   OllamaAdapter,
   OpenAICompatibleAdapter,
@@ -111,5 +112,63 @@ describe('incompleteAnswer', () => {
       }),
     ).toBe(null);
     expect(incompleteAnswer({ content: 'Done.', toolCalls: [] })).toBe(null);
+  });
+});
+
+describe('filteredAnswer (ADR-0113)', () => {
+  const tool = { id: 'c1', name: 'workspace_write', arguments: { path: 'a', content: 'b' } };
+  it('an explicit content_filter outcome fails whatever survived the filter', () => {
+    const text = filteredAnswer({
+      content: 'Here is the change',
+      toolCalls: [],
+      finishReason: 'content_filter',
+    });
+    expect(text).toMatchObject({ kind: 'filtered', finishReason: 'content_filter' });
+    expect(text?.reason).toMatch(/^content_filtered: .*nothing was published$/);
+    const withTool = filteredAnswer({
+      content: '',
+      toolCalls: [tool],
+      finishReason: 'content_filter',
+    });
+    expect(withTool?.reason).toMatch(/none of its tool calls ran/);
+    expect(
+      filteredAnswer({ content: '', toolCalls: [], finishReason: 'content_filter' }),
+    ).toMatchObject({ kind: 'filtered' });
+  });
+  it('stop, tool_calls, length and an omitted reason are not filtered', () => {
+    expect(filteredAnswer({ content: 'Done.', toolCalls: [], finishReason: 'stop' })).toBe(null);
+    expect(filteredAnswer({ content: '', toolCalls: [tool], finishReason: 'tool_calls' })).toBe(
+      null,
+    );
+    expect(filteredAnswer({ content: 'Half', toolCalls: [], finishReason: 'length' })).toBe(null);
+    expect(filteredAnswer({ content: 'Done.', toolCalls: [] })).toBe(null);
+  });
+  it('the adapter preserves content_filter alongside a valid tool call', async () => {
+    const a = new OpenAICompatibleAdapter(
+      'm',
+      'http://127.0.0.1:1/v1',
+      { promptPer1kMicros: 0, completionPer1kMicros: 0 },
+      undefined,
+      (async () =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: 'content_filter',
+                message: {
+                  content: 'partial',
+                  tool_calls: [{ id: 't', function: { name: 'task_details', arguments: '{}' } }],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 2 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )) as unknown as typeof fetch,
+    );
+    const r = await a.chat(req);
+    expect(r.finishReason).toBe('content_filter');
+    expect(r.toolCalls).toHaveLength(1);
+    expect(filteredAnswer(r)?.kind).toBe('filtered');
   });
 });

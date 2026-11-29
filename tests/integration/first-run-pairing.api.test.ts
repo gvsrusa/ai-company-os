@@ -277,6 +277,8 @@ describe('finding a runnable pair (ADR-0098)', () => {
       type: 'task',
       id: ids.runnable,
       agentId: ids.cody,
+      // ADR-0114: the repository the start is checked against.
+      repositoryId: ids.shopRepo,
     });
   });
 

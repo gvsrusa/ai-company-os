@@ -1,7 +1,7 @@
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
 import type { Kysely } from 'kysely';
 import {
@@ -22,6 +22,7 @@ import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
+import { expectQueueParity } from '../support/queue-parity.js';
 
 /**
  * Production verification follow-up in the work queue (ADR-0072): a live production deployment
@@ -542,5 +543,17 @@ describe('verification follow-up (ADR-0072)', () => {
     expect(other).toEqual([]);
     // A strict contract: a kind outside the queue's is refused.
     await dave.get(`/v1/tenants/${p.tenant}/work-queue?kind=verification`).expect(400);
+  });
+});
+
+// ADR-0112: after every test, the push sender's record lookup agrees with the work queue.
+const parity: Record<string, number> = {};
+afterEach(async () => {
+  for (const [k, n] of Object.entries(await expectQueueParity(api, db, p.tenant)))
+    parity[k] = (parity[k] ?? 0) + n;
+});
+describe('the push record lookup (ADR-0112)', () => {
+  it('agreed with the queue after every test, for verification_due items', () => {
+    expect(parity.verification_due ?? 0).toBeGreaterThan(0);
   });
 });

@@ -297,6 +297,25 @@ export interface CiCheckObservationsTable {
   created_at: CreatedAt;
 }
 
+/** ADR-0116: one observed pull request state change (immutable). */
+export interface PullRequestStateChangesTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  pull_request_id: string;
+  from_state: 'open' | 'closed' | 'merged';
+  to_state: 'open' | 'closed' | 'merged';
+  observed_at: Date;
+  provider_head_sha: string;
+  provider_merge_commit_sha: string | null;
+  provider_merged_at: Date | null;
+  provider_merged_by: string | null;
+  via: 'refresh' | 'approved_merge';
+  actor_type: 'human' | 'service';
+  actor_id: string;
+  created_at: CreatedAt;
+}
+
 export interface DependencyEdgesTable {
   id: Generated<string>;
   tenant_id: string;
@@ -1588,6 +1607,7 @@ export interface DB {
   design_impl_renders: DesignImplRendersTable;
   pull_requests: PullRequestsTable;
   ci_check_observations: CiCheckObservationsTable;
+  pull_request_state_changes: PullRequestStateChangesTable;
   webhook_deliveries: WebhookDeliveriesTable;
   invitations: InvitationsTable;
   access_grants: AccessGrantsTable;
@@ -1630,6 +1650,7 @@ export interface DB {
   plan_drafts: PlanDraftsTable;
   plan_draft_tasks: PlanDraftTasksTable;
   plan_draft_requirements: PlanDraftRequirementsTable;
+  plan_draft_requirement_amendments: PlanDraftRequirementAmendmentsTable;
   plan_draft_launches: PlanDraftLaunchesTable;
   run_dispatches: RunDispatchesTable;
   run_cancellations: RunCancellationsTable;
@@ -2217,6 +2238,26 @@ export interface PlanDraftRequirementsTable {
   requirement_version: number;
   key: string;
   statement: string;
+  created_at: CreatedAt;
+}
+
+/**
+ * 0101: a person's repair of a ready draft: the chosen proposed tasks realize the agreed successor
+ * of a superseded requirement of the snapshot (ADR-0114). Immutable.
+ */
+export interface PlanDraftRequirementAmendmentsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  draft_id: string;
+  draft_version: number;
+  predecessor_id: string;
+  successor_id: string;
+  successor_key: string;
+  successor_version: number;
+  successor_statement: string;
+  task_keys: string[];
+  created_by: string;
   created_at: CreatedAt;
 }
 

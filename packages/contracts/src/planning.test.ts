@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { parsePlanOutput, planCycle, PlanDraftCreate, PlanDraftUpdate } from './planning.js';
+import {
+  parsePlanOutput,
+  planCycle,
+  PlanDraftCreate,
+  PlanDraftSuccessorRemap,
+  PlanDraftUpdate,
+} from './planning.js';
 
 const plan = (tasks: unknown) => JSON.stringify({ tasks });
 
@@ -169,5 +175,19 @@ describe('requirement keys in a plan (ADR-0103)', () => {
     expect(PlanDraftUpdate.safeParse({ tasks: [{ key: 'a', requirementIds: [] }] }).success).toBe(
       true,
     );
+  });
+});
+
+describe('PlanDraftSuccessorRemap (ADR-0114)', () => {
+  const id = '00000000-0000-4000-8000-000000000001';
+  const other = '00000000-0000-4000-8000-000000000002';
+  it('names a predecessor, its successor and at least one task, each once', () => {
+    const ok = { predecessorId: id, successorId: other, taskKeys: ['a', 'b'] };
+    expect(PlanDraftSuccessorRemap.safeParse(ok).success).toBe(true);
+    expect(PlanDraftSuccessorRemap.safeParse({ ...ok, taskKeys: [] }).success).toBe(false);
+    expect(PlanDraftSuccessorRemap.safeParse({ ...ok, taskKeys: ['a', 'a'] }).success).toBe(false);
+    expect(PlanDraftSuccessorRemap.safeParse({ ...ok, taskKeys: ['A!'] }).success).toBe(false);
+    expect(PlanDraftSuccessorRemap.safeParse({ ...ok, successorId: 'x' }).success).toBe(false);
+    expect(PlanDraftSuccessorRemap.safeParse({ ...ok, extra: 1 }).success).toBe(false);
   });
 });

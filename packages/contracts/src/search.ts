@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { Timestamp, Uuid } from './common.js';
 import { KnowledgeFreshness, KnowledgeKind, KnowledgeProvenance } from './knowledge.js';
+import { ChecksStatus } from './engineering.js';
 
 /**
  * Work-record kinds the tenant search covers (ADR-0052). `run` and `build` are found only by an
@@ -8,7 +9,9 @@ import { KnowledgeFreshness, KnowledgeKind, KnowledgeProvenance } from './knowle
  * (ADR-0095). `knowledge` finds current and stale company knowledge by title or full text, under
  * the knowledge store's classification rules (ADR-0100). `requirement` finds a project requirement
  * by its exact key (`REQ-n`, in every project of the tenant), its id, or its statement text; only
- * an exact key or id finds a superseded one (ADR-0105).
+ * an exact key or id finds a superseded one (ADR-0105). `pull_request` finds a tracked pull
+ * request only by a reference to it: its GitHub URL, `owner/repo#n`, a bare `#n` (every visible
+ * match) or its record id, from stored records only (ADR-0115).
  */
 export const SEARCH_KINDS = [
   'company',
@@ -23,6 +26,7 @@ export const SEARCH_KINDS = [
   'build',
   'knowledge',
   'requirement',
+  'pull_request',
 ] as const;
 export const SearchKind = z.enum(SEARCH_KINDS).meta({ id: 'SearchKind' });
 export type SearchKind = z.infer<typeof SearchKind>;
@@ -34,7 +38,9 @@ export const SearchQuery = z
   .object({
     /**
      * Text to find in names and titles, or one exact identifier: a record id, a full 40-character
-     * commit SHA or an artifact digest (`sha256:<64 hex>`), case-insensitive (ADR-0095).
+     * commit SHA or an artifact digest (`sha256:<64 hex>`), case-insensitive (ADR-0095). A pull
+     * request reference (`https://github.com/o/r/pull/n`, `o/r#n`, `#n`) is looked up among
+     * tracked pull requests, never fetched (ADR-0115).
      */
     q: z.string().trim().min(2).max(200),
     /** Restrict to one kind; required for paging with `cursor`. */
@@ -71,10 +77,11 @@ export const SearchContext = z
 
 /**
  * Which exact identifier a result was found by (ADR-0095); null for a title match. `key`: a
- * requirement's project-local key (`REQ-n`, ADR-0105).
+ * requirement's project-local key (`REQ-n`, ADR-0105). ADR-0115, pull requests: `url` (its GitHub
+ * URL), `reference` (`owner/repo#n`), `number` (a bare `#n`, which several repositories can share).
  */
 export const SearchIdentifier = z
-  .enum(['id', 'revision', 'digest', 'key'])
+  .enum(['id', 'revision', 'digest', 'key', 'url', 'reference', 'number'])
   .meta({ id: 'SearchIdentifier' });
 export type SearchIdentifier = z.infer<typeof SearchIdentifier>;
 
@@ -105,6 +112,27 @@ export const SearchRequirement = z
   .meta({ id: 'SearchRequirement' });
 export type SearchRequirement = z.infer<typeof SearchRequirement>;
 
+/**
+ * What a pull request result is (ADR-0115): the repository and number that name it, its task (the
+ * work record it opens on) and its state as last read from GitHub. Search never reads GitHub, so
+ * `observedAt` says how old the state is and `needsRefresh` that GitHub reported a change since.
+ */
+export const SearchPullRequest = z
+  .object({
+    repository: z.string(),
+    number: z.number().int().positive(),
+    url: z.string(),
+    state: z.enum(['open', 'closed', 'merged']),
+    checksStatus: ChecksStatus,
+    observedAt: Timestamp,
+    needsRefresh: z.boolean(),
+    taskId: Uuid,
+    taskTitle: z.string(),
+  })
+  .strict()
+  .meta({ id: 'SearchPullRequest' });
+export type SearchPullRequest = z.infer<typeof SearchPullRequest>;
+
 export const SearchResult = z
   .object({
     kind: SearchKind,
@@ -120,6 +148,8 @@ export const SearchResult = z
     knowledge: SearchKnowledge.nullable(),
     /** Set for a `requirement` result only (its title is the statement); null otherwise. */
     requirement: SearchRequirement.nullable(),
+    /** Set for a `pull_request` result only (ADR-0115); null otherwise. */
+    pullRequest: SearchPullRequest.nullable(),
     updatedAt: Timestamp,
   })
   .strict()

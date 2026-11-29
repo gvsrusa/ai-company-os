@@ -18,6 +18,7 @@ import {
   PlanDraftLaunch,
   PlanDraftQueueDismiss,
   PlanDraftRetry,
+  PlanDraftSuccessorRemap,
   PlanDraftUpdate,
   type AgentRun,
 } from '@aicos/contracts';
@@ -122,6 +123,28 @@ export class PlanningController {
     return send(res, {
       status: 200,
       body: await this.planning.updateDraft(this.ctx(req), draftId, expected, input),
+    });
+  }
+
+  /**
+   * ADR-0114: "Use agreed successor" (If-Match): the chosen tasks map to the agreed requirement
+   * that replaced a superseded one of the plan's snapshot. Planning permission (`task.write`).
+   */
+  @Post('plan-drafts/:draftId/successor-remaps')
+  @HttpCode(200)
+  @RequireAction('task.write')
+  async remap(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('draftId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const draftId = uuidParam('draftId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(PlanDraftSuccessorRemap, raw);
+    return send(res, {
+      status: 200,
+      body: await this.planning.remapToSuccessor(this.ctx(req), draftId, expected, input),
     });
   }
 

@@ -4,6 +4,7 @@ import {
   queueActorLabel,
   queueHref,
   queueKindLabel,
+  queueReworkLines,
   queueRoutedFrom,
 } from './attention';
 
@@ -233,5 +234,55 @@ describe('work-queue rows (ADR-0051)', () => {
       ),
     ).toBe('Blocked by Dave (suspended)');
     expect(queueActorLabel(failed)).toBe('Admins and owners');
+  });
+});
+
+describe('requested rework rows (ADR-0112)', () => {
+  const TENANT = '00000000-0000-4000-8000-0000000000ee';
+  const TASK = '00000000-0000-4000-8000-0000000000e1';
+  const ev = (n: number) => ({
+    id: `00000000-0000-4000-8000-00000000010${n}`,
+    evidenceType: 'ci_check',
+    origin: `github ${n}`,
+    observedAt: null,
+  });
+  const item = {
+    kind: 'rework_requested' as const,
+    approvalKind: null,
+    record: { type: 'task' as const, id: TASK, title: 'Partial refunds' },
+    detail: 'A reviewer sent the run you started back for changes.',
+    company: { id: PROJECT, name: 'Acme' },
+    project: null,
+    actor: { type: 'you' as const },
+    runId: null,
+    waitingSince: SINCE,
+    link: { resource: 'task' as const, id: TASK, tab: null, anchor: 'rework' as const },
+    rework: {
+      reviewerUserId: OTHER,
+      note: 'Totals are wrong',
+      reviewedRunId: null,
+      agentId: null,
+      evidence: [ev(1), ev(2), ev(3), ev(4), ev(5)],
+      continueFrom: {
+        pullRequestId: THIRD,
+        number: 17,
+        headSha: '0123456789abcdef0123456789abcdef01234567',
+      },
+      dispatchRefused: null,
+    },
+  };
+  it('labels it and opens the task’s run preview', () => {
+    expect(queueKindLabel(item)).toBe('Requested rework');
+    expect(queueHref(TENANT, item)).toBe(`/t/${TENANT}/task/${TASK}#start-run`);
+  });
+  it('names up to three cited records, then a count, and the continuation', () => {
+    expect(queueReworkLines(item)).toEqual([
+      'Cites ci check from github 1, ci check from github 2, ci check from github 3 and 2 more',
+      'Continues from pull request #17 at 0123456789ab',
+    ]);
+    expect(
+      queueReworkLines({ ...item, rework: { ...item.rework, evidence: [], continueFrom: null } }),
+    ).toEqual([]);
+    expect(queueReworkLines({ ...item, rework: undefined })).toEqual([]);
   });
 });

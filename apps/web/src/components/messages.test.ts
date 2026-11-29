@@ -66,6 +66,22 @@ describe('runFailureText', () => {
       'The model’s answer was incomplete: the model stopped at its output limit (finish reason "length") before finishing its answer; nothing was published.',
     );
   });
+  it('explains a provider content-filter stop (ADR-0113)', () => {
+    expect(
+      runFailureText(
+        'content_filtered: the model provider stopped the answer with its content filter (finish reason "content_filter"); none of its tool calls ran and nothing was published',
+      ),
+    ).toBe(
+      'The model provider’s content filter stopped the answer (finish reason "content_filter"). None of its tool calls ran and nothing was published.',
+    );
+    expect(
+      runFailureText(
+        'content_filtered: the model provider stopped the answer with its content filter (finish reason "content_filter"); nothing was published',
+      ),
+    ).toBe(
+      'The model provider’s content filter stopped the answer (finish reason "content_filter"). Nothing was published.',
+    );
+  });
   it('explains a token limit crossed by an answer and a stale queued employee (ADR-0102)', () => {
     expect(
       runFailureText(

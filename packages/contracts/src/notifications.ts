@@ -136,6 +136,8 @@ const ANCHOR_ID: Partial<Record<NonNullable<QueueLink['anchor']>, string>> = {
   recovery: 'recovery-h',
   plan: 'plan-h',
   outcome: 'outcome-unknown-h',
+  // ADR-0112: the task page opens its run preview at this anchor.
+  rework: 'start-run',
 };
 
 /**

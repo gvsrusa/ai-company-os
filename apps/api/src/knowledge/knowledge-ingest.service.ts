@@ -9,6 +9,7 @@ import {
   type DB as Schema,
   type InterfacesTable,
   type KnowledgeIngestSubjectType,
+  type TaskAcceptanceReceiptsTable,
   type TasksTable,
   type TenantScope,
 } from '@aicos/database';
@@ -38,6 +39,68 @@ const sqlState = (e: unknown): string | null =>
     : null;
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+interface EvidenceLine {
+  id: string;
+  evidence_type: string;
+  origin: string;
+  artifact_uri: string | null;
+  content_sha256: string | null;
+  observed_at: Date;
+}
+const describeEvidence = (e: EvidenceLine) =>
+  `${e.evidence_type} from ${e.origin}${e.artifact_uri ? ` (${e.artifact_uri})` : ''}${e.content_sha256 ? ` ${e.content_sha256}` : ''}, observed ${e.observed_at.toISOString()} [evidence ${e.id}]`;
+
+/** One recorded criterion assessment (ADR-0105) with the evidence it names. */
+interface Assessed {
+  assessment: 'supported' | 'unassessed';
+  evidenceIds: string[];
+}
+
+/**
+ * ADR-0115: the accepted criteria, each beside what its reviewer recorded for it. `assessed` is
+ * null when the acceptance recorded no per-criterion assessment, which is said, so a task-level
+ * citation is never read as support for a particular criterion. Otherwise each criterion shows
+ * `supported` with the cited evidence it names, `unassessed` (the reviewer said so), or, for a
+ * position with no row, that nothing was recorded.
+ */
+export function criteriaLines(
+  criteria: readonly string[],
+  version: number,
+  assessed: ReadonlyMap<number, Assessed> | null,
+  evidence: ReadonlyMap<string, EvidenceLine>,
+): string[] {
+  if (criteria.length === 0) return [];
+  if (!assessed)
+    return [
+      '',
+      `Acceptance criteria (version ${version}; no per-criterion assessment was recorded, so the cited evidence below supports the acceptance as a whole, not a named criterion):`,
+      ...criteria.map((c) => `- ${c}`),
+    ];
+  const all = criteria.map((_, i) => assessed.get(i));
+  const supported = all.filter((a) => a?.assessment === 'supported').length;
+  const unassessed = all.filter((a) => a?.assessment === 'unassessed').length;
+  const missing = all.filter((a) => !a).length;
+  return [
+    '',
+    `Acceptance criteria (version ${version}; ${supported} supported by cited evidence, ${unassessed} explicitly unassessed${missing ? `, ${missing} with no assessment recorded` : ''}):`,
+    ...criteria.flatMap((c, i) => {
+      const a = assessed.get(i);
+      const head = `${i + 1}. ${c}`;
+      if (!a) return [head, '   No assessment recorded for this criterion.'];
+      if (a.assessment === 'unassessed')
+        return [head, '   Unassessed: the reviewer recorded that they did not assess it.'];
+      return [
+        head,
+        '   Supported by cited evidence:',
+        ...a.evidenceIds.map((id) => {
+          const e = evidence.get(id);
+          return `   - ${e ? describeEvidence(e) : `[evidence ${id}]`}`;
+        }),
+      ];
+    }),
+  ];
+}
 
 /**
  * Automatic knowledge ingestion and invalidation (KNW-005, KNW-010). Ingestion runs inside the
@@ -156,15 +219,21 @@ export class KnowledgeIngestService {
   /**
    * A task accepted with evidence becomes a summary of what was done and what proves it, scoped
    * to the task's project. Without evidence nothing is recorded. The evidence the reviewer cited
-   * on acceptance (ADR-0073) is listed first and marked as such; the rest is marked as linked
-   * evidence that was not cited, so the summary never claims it informed the decision.
+   * on acceptance (ADR-0073) is listed first and marked as such; the rest is listed apart as
+   * linked evidence that was not cited, so the summary never claims it informed the decision.
+   * ADR-0115: built from the receipt written in the same acceptance transaction, when there is
+   * one: its frozen criteria, each beside its recorded assessment (ADR-0105) and the cited
+   * evidence that assessment names, and a link back to the decision.
    */
   async taskAccepted(
     trx: Trx,
     ctx: Ctx,
     task: Selectable<TasksTable>,
     reason: string,
-    review: { citedEvidenceIds: string[] } = { citedEvidenceIds: [] },
+    review: {
+      citedEvidenceIds: string[];
+      receipt?: Selectable<TaskAcceptanceReceiptsTable> | null;
+    } = { citedEvidenceIds: [] },
   ) {
     return this.guarded(
       trx,
@@ -208,30 +277,47 @@ export class KnowledgeIngestService {
           .orderBy('id')
           .execute();
         if (evidence.length === 0) return;
-        const criteria = task.acceptance_criteria;
+        const receipt = review.receipt ?? null;
+        const criteria = receipt ? receipt.acceptance_criteria : task.acceptance_criteria;
+        const version = receipt ? receipt.task_version : task.version;
+        const assessed = receipt ? await this.assessments(trx, receipt.transition_id) : null;
         const cited = new Set(review.citedEvidenceIds);
-        const ordered = [
-          ...evidence.filter((e) => cited.has(e.id)),
-          ...evidence.filter((e) => !cited.has(e.id)),
-        ];
-        const listed = ordered.slice(0, MAX_LISTED_EVIDENCE);
+        const citedRows = evidence.filter((e) => cited.has(e.id));
+        const uncited = evidence.filter((e) => !cited.has(e.id));
+        const listedCited = citedRows.slice(0, MAX_LISTED_EVIDENCE);
+        const listedUncited = uncited.slice(
+          0,
+          Math.max(0, MAX_LISTED_EVIDENCE - listedCited.length),
+        );
+        const listed = listedCited.length + listedUncited.length;
+        const decision = `/t/${ctx.scope.tenantId}/task/${task.id}#receipt-h`;
         const body = [
           `Task "${task.title}" was accepted on ${new Date().toISOString()}.`,
           `Acceptance reason: ${reason}`,
+          receipt
+            ? `Decision: acceptance ${receipt.transition_id} of version ${receipt.task_version}, receipt at ${decision}`
+            : `Decision: ${decision}`,
           ...(task.description ? ['', 'Description:', task.description] : []),
-          ...(criteria.length
-            ? ['', 'Acceptance criteria:', ...criteria.map((c) => `- ${c}`)]
-            : []),
+          ...criteriaLines(criteria, version, assessed, new Map(evidence.map((e) => [e.id, e]))),
           '',
           cited.size
             ? `Evidence (${evidence.length}; the reviewer cited ${cited.size}):`
             : `Evidence (${evidence.length}; the reviewer cited none):`,
-          ...listed.map(
-            (e) =>
-              `- ${cited.has(e.id) ? '[cited] ' : ''}${e.evidence_type} from ${e.origin}${e.artifact_uri ? ` (${e.artifact_uri})` : ''}${e.content_sha256 ? ` ${e.content_sha256}` : ''}, observed ${e.observed_at.toISOString()}`,
-          ),
-          ...(evidence.length > listed.length
-            ? [`- …and ${evidence.length - listed.length} more linked evidence records`]
+          ...(listedCited.length
+            ? [
+                'Cited by the reviewer:',
+                ...listedCited.map((e) => `- [cited] ${describeEvidence(e)}`),
+              ]
+            : []),
+          ...(listedUncited.length
+            ? [
+                ...(listedCited.length ? [''] : []),
+                'Linked to the task, not cited by the reviewer:',
+                ...listedUncited.map((e) => `- ${describeEvidence(e)}`),
+              ]
+            : []),
+          ...(evidence.length > listed
+            ? [`- …and ${evidence.length - listed} more linked evidence records`]
             : []),
         ].join('\n');
         const item = await trx
@@ -266,6 +352,34 @@ export class KnowledgeIngestService {
           evidenceCount: evidence.length,
         });
       },
+    );
+  }
+
+  /**
+   * The per-criterion assessments the acceptance recorded (ADR-0105), by position; null when it
+   * recorded none, which is not the same as criteria marked unassessed.
+   */
+  private async assessments(trx: Trx, transitionId: string) {
+    const rows = await trx
+      .selectFrom('task_acceptance_criterion_assessments')
+      .select(['position', 'assessment'])
+      .where('transition_id', '=', transitionId)
+      .execute();
+    if (rows.length === 0) return null;
+    const links = await trx
+      .selectFrom('task_acceptance_criterion_evidence')
+      .select(['position', 'evidence_id'])
+      .where('transition_id', '=', transitionId)
+      .orderBy('evidence_id')
+      .execute();
+    return new Map<number, Assessed>(
+      rows.map((r) => [
+        r.position,
+        {
+          assessment: r.assessment,
+          evidenceIds: links.filter((l) => l.position === r.position).map((l) => l.evidence_id),
+        },
+      ]),
     );
   }
 

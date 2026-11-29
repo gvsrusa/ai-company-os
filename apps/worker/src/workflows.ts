@@ -9,6 +9,7 @@ import {
 } from '@temporalio/workflow';
 import {
   exhaustedBudget,
+  filteredAnswer,
   incompleteAnswer,
   MODEL_STEP_ATTEMPTS,
   MODEL_STEP_SEQS,
@@ -123,6 +124,13 @@ const INCOMPLETE_ANSWER_PATCH = 'incomplete-model-answer-v1';
  * tool calls, no publication. Gated so that histories recorded before it replay as recorded.
  */
 const TOKEN_LIMIT_PATCH = 'post-response-token-limit-v1';
+/**
+ * ADR-0113: an answer the provider explicitly marked `content_filter` ends the run failed before
+ * any of its tool calls runs or anything is published, even when text or a valid tool call
+ * survived the filter. Gated so that histories recorded before it (where such an answer was acted
+ * on) replay as recorded.
+ */
+const CONTENT_FILTER_PATCH = 'provider-content-filter-v1';
 const RUN_CANCEL_REQUESTED = 'RunCancelRequested';
 const RUN_DEADLINE_PASSED = 'RunDeadlinePassed';
 const failureType = (e: unknown): string | undefined => {
@@ -258,7 +266,7 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
     extra: {
       output?: string;
       reason?: string;
-      incomplete?: { kind: 'truncated' | 'empty'; finishReason: string | null };
+      incomplete?: { kind: 'truncated' | 'empty' | 'filtered'; finishReason: string | null };
       tokenLimit?: { limit: number; used: number };
     } = {},
   ) =>
@@ -336,6 +344,17 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
           tokenLimit: { limit: overLimit.limit, used: overLimit.used },
         });
         return 'budget_exhausted';
+      }
+      // ADR-0113: an explicit provider content-filter outcome, after the deadline and token
+      // limit (their precedence is unchanged) and before the ADR-0097 check, so a filtered empty
+      // answer is reported as filtered. Usage and earlier evidence stay as recorded.
+      const filtered = filteredAnswer(res);
+      if (filtered && patched(CONTENT_FILTER_PATCH)) {
+        await finish('failed', {
+          reason: filtered.reason,
+          incomplete: { kind: filtered.kind, finishReason: filtered.finishReason },
+        });
+        return 'failed';
       }
       // ADR-0097: checked before the first tool of the batch and before any publication. The
       // step's usage is already recorded; earlier tool results and workspace writes stay as

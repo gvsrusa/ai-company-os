@@ -23,13 +23,14 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import {
   QUEUE_KINDS,
   queueActorLabel,
   queueHref,
   queueKindLabel,
   queueOutcomeNote,
+  queueReworkLines,
   queueRoutedFrom,
 } from '@/components/attention';
 import { personLabel, type People } from '@/components/person';
@@ -206,6 +207,30 @@ function NeedsAttention({
                       <span className="block text-[13px] text-muted-foreground tabular-nums">
                         {queueOutcomeNote(i, when)}
                       </span>
+                    )}
+                    {i.rework && (
+                      <>
+                        <span className="block text-[13px] break-words line-clamp-3">
+                          <span className="text-muted-foreground">
+                            {personLabel(i.rework.reviewerUserId, people)} asked:
+                          </span>{' '}
+                          “{i.rework.note}”
+                        </span>
+                        {queueReworkLines(i).map((line) => (
+                          <span key={line} className="block text-[13px] text-muted-foreground">
+                            {line}
+                          </span>
+                        ))}
+                        <div className="mt-1.5">
+                          <Link
+                            href={queueHref(tenantId, i)}
+                            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                          >
+                            Start requested rework
+                            <span className="sr-only"> for {i.record.title}</span>
+                          </Link>
+                        </div>
+                      </>
                     )}
                     {i.evidenceLink && (
                       <Link className="block text-[13px]" href={queueHref(tenantId, i, true)}>

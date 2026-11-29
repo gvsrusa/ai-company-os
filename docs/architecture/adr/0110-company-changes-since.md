@@ -68,8 +68,8 @@ while someone pages shifts what they read.
 - A founder sees a failed run, its recovery and the acceptance in sequence after My Work has
   emptied, across projects, from the records themselves.
 - The timeline endpoint is unchanged; the two read the same sources.
-- Pull-request observations are as recorded (opened, CI check evidence); merges and closes
-  observed later are not separate entries yet.
+- Pull-request observations are as recorded (opened, CI check evidence); merges, closes and
+  reopens observed later are separate entries since ADR-0116.
 
 ## Verification
 

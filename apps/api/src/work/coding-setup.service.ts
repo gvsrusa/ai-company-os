@@ -264,23 +264,10 @@ export class CodingSetupService {
       step(key, title, { state: 'waiting', evidence });
     const steps: Step[] = [];
 
-    // 1. an application this project owns
-    const app = apps[0];
-    steps.push(
-      app
-        ? step('application', 'Application owned by this project', {
-            state: 'done',
-            evidence: `This project owns ${apps.map((a) => a.name).join(', ')}.`,
-            subject: { type: 'application', id: app.id },
-          })
-        : step('application', 'Application owned by this project', {
-            state: 'todo',
-            evidence: 'No application names this project as its owner.',
-            nextAction: action('register_application', 'Register an application', company),
-          }),
-    );
-
-    // 2.–4. repository, its verification, its connection
+    // 1.–4. application, repository, its verification, its connection. ADR-0114: once a task is
+    // chosen, found by the pair scan, offered as the ready task or has the coding run followed,
+    // they describe that task's own repository (`repositorySteps` below); before any task, the
+    // project's best repository (verified on an active connection first).
     const repoName = (x: (typeof repos)[number]) => `${x.owner_name}/${x.repo_name}`;
     const repoSubject = (x: (typeof repos)[number]): Subject => ({
       type: 'repository',
@@ -293,93 +280,137 @@ export class CodingSetupService {
       return x.provider === 'local_git' || (c?.provider === 'github' && c.status === 'active');
     };
     const verified = repos.filter((x) => x.verification_status === 'verified');
-    const repo = verified.find(usable) ?? verified[0] ?? repos[0];
-    if (!app)
-      steps.push(
-        waiting('repository_registered', 'Repository registered', 'Needs an application first.'),
-      );
-    else if (!repo)
-      steps.push(
-        step('repository_registered', 'Repository registered', {
-          state: 'todo',
-          evidence: `No repository is registered on ${apps.map((a) => a.name).join(', ')}.`,
-          nextAction: action('register_repository', 'Register a repository', {
-            type: 'application',
-            id: app.id,
-          }),
-        }),
-      );
-    else
-      steps.push(
-        step('repository_registered', 'Repository registered', {
-          state: 'done',
-          evidence: `${repos.map(repoName).join(', ')} ${repos.length === 1 ? 'is' : 'are'} registered.`,
-          subject: repoSubject(repo),
-        }),
-      );
-    if (!repo)
-      steps.push(
-        waiting('repository_verified', 'Repository verified', 'Needs a registered repository.'),
-      );
-    else if (repo.verification_status === 'verified')
-      steps.push(
-        step('repository_verified', 'Repository verified', {
-          state: 'done',
-          evidence: `${repoName(repo)} was verified with its provider.`,
-          observedAt: iso(repo.observed_at),
-          subject: repoSubject(repo),
-        }),
-      );
-    else
-      steps.push(
-        step('repository_verified', 'Repository verified', {
-          state: 'todo',
-          evidence:
-            repo.verification_status === 'unverified'
-              ? `${repoName(repo)} has never been verified.`
-              : `${repoName(repo)} is ${repo.verification_status} at its provider.`,
-          observedAt: iso(repo.observed_at),
-          subject: repoSubject(repo),
-          nextAction: action('verify_repository', 'Verify the repository', repoSubject(repo)),
-        }),
-      );
-    if (!repo)
-      steps.push(
-        waiting('github_connection', 'GitHub connection active', 'Needs a registered repository.'),
-      );
-    else if (repo.provider === 'local_git')
-      steps.push(
-        step('github_connection', 'GitHub connection active', {
-          state: 'not_applicable',
-          evidence: `${repoName(repo)} is a local git repository; it needs no GitHub connection.`,
-          subject: repoSubject(repo),
-        }),
-      );
-    else {
-      const c = connOf(repo);
-      steps.push(
-        c && c.provider === 'github' && c.status === 'active'
-          ? step('github_connection', 'GitHub connection active', {
+    const discovered = verified.find(usable) ?? verified[0] ?? repos[0];
+    const repositorySteps = (
+      repo: (typeof repos)[number] | undefined,
+      basisTask: { id: string; title: string } | null,
+    ): Step[] => {
+      const out: Step[] = [];
+      const app = (repo && apps.find((a) => a.id === repo.application_id)) ?? apps[0];
+      const forTask = basisTask ? `"${basisTask.title}" changes ` : '';
+      const taskLink = basisTask
+        ? [
+            {
+              label: `Task: ${basisTask.title}`,
+              subject: { type: 'task' as const, id: basisTask.id },
+            },
+          ]
+        : [];
+      out.push(
+        app
+          ? step('application', 'Application owned by this project', {
               state: 'done',
-              evidence: `${repoName(repo)} is read through ${c.display_name}${
-                c.account_login ? ` (${c.account_login})` : ''
-              }, which is active.`,
-              observedAt: iso(c.last_verified_at),
-              subject: { type: 'connection', id: c.id },
+              evidence:
+                `This project owns ${apps.map((a) => a.name).join(', ')}.` +
+                (basisTask && repo ? ` ${forTask}${repoName(repo)} of ${app.name}.` : ''),
+              subject: { type: 'application', id: app.id },
             })
-          : step('github_connection', 'GitHub connection active', {
+          : step('application', 'Application owned by this project', {
               state: 'todo',
-              evidence: c
-                ? `${repoName(repo)} uses ${c.display_name}, which is ${c.status}${
-                    c.last_error ? `: ${c.last_error}` : '.'
-                  }`
-                : `${repoName(repo)} has no GitHub connection yet; verifying it through one sets it.`,
-              observedAt: iso(c?.last_verified_at ?? null),
-              subject: c ? { type: 'connection', id: c.id } : null,
-              nextAction: action('connect_github', 'Connect GitHub', company),
+              evidence: 'No application names this project as its owner.',
+              nextAction: action('register_application', 'Register an application', company),
             }),
       );
-    }
+      if (!app)
+        out.push(
+          waiting('repository_registered', 'Repository registered', 'Needs an application first.'),
+        );
+      else if (!repo)
+        out.push(
+          step('repository_registered', 'Repository registered', {
+            state: 'todo',
+            evidence: `No repository is registered on ${apps.map((a) => a.name).join(', ')}.`,
+            nextAction: action('register_repository', 'Register a repository', {
+              type: 'application',
+              id: app.id,
+            }),
+          }),
+        );
+      else
+        out.push(
+          step('repository_registered', 'Repository registered', {
+            state: 'done',
+            evidence: basisTask
+              ? `${forTask}${repoName(repo)}, registered on ${app.name}.${
+                  repos.length > 1
+                    ? ` The project has ${repos.length} repositories; these steps follow this task's.`
+                    : ''
+                }`
+              : `${repos.map(repoName).join(', ')} ${repos.length === 1 ? 'is' : 'are'} registered.`,
+            subject: repoSubject(repo),
+          }),
+        );
+      if (!repo)
+        out.push(
+          waiting('repository_verified', 'Repository verified', 'Needs a registered repository.'),
+        );
+      else if (repo.verification_status === 'verified')
+        out.push(
+          step('repository_verified', 'Repository verified', {
+            state: 'done',
+            evidence: `${repoName(repo)} was verified with its provider.`,
+            observedAt: iso(repo.observed_at),
+            subject: repoSubject(repo),
+          }),
+        );
+      else
+        out.push(
+          step('repository_verified', 'Repository verified', {
+            state: 'todo',
+            evidence:
+              repo.verification_status === 'unverified'
+                ? `${repoName(repo)} has never been verified.`
+                : `${repoName(repo)} is ${repo.verification_status} at its provider.`,
+            observedAt: iso(repo.observed_at),
+            subject: repoSubject(repo),
+            links: taskLink,
+            nextAction: action('verify_repository', 'Verify the repository', repoSubject(repo)),
+          }),
+        );
+      if (!repo)
+        out.push(
+          waiting(
+            'github_connection',
+            'GitHub connection active',
+            'Needs a registered repository.',
+          ),
+        );
+      else if (repo.provider === 'local_git')
+        out.push(
+          step('github_connection', 'GitHub connection active', {
+            state: 'not_applicable',
+            evidence: `${repoName(repo)} is a local git repository; it needs no GitHub connection.`,
+            subject: repoSubject(repo),
+          }),
+        );
+      else {
+        const c = connOf(repo);
+        out.push(
+          c && c.provider === 'github' && c.status === 'active'
+            ? step('github_connection', 'GitHub connection active', {
+                state: 'done',
+                evidence: `${repoName(repo)} is read through ${c.display_name}${
+                  c.account_login ? ` (${c.account_login})` : ''
+                }, which is active.`,
+                observedAt: iso(c.last_verified_at),
+                subject: { type: 'connection', id: c.id },
+              })
+            : step('github_connection', 'GitHub connection active', {
+                state: 'todo',
+                evidence: c
+                  ? `${repoName(repo)} uses ${c.display_name}, which is ${c.status}${
+                      c.last_error ? `: ${c.last_error}` : '.'
+                    }`
+                  : `${repoName(repo)} has no GitHub connection yet; verifying it through one sets it.`,
+                observedAt: iso(c?.last_verified_at ?? null),
+                subject: c ? { type: 'connection', id: c.id } : null,
+                links: [{ label: `Repository ${repoName(repo)}`, subject: repoSubject(repo) }],
+                nextAction: action('connect_github', 'Connect GitHub', company),
+              }),
+        );
+      }
+      return out;
+    };
 
     // 5.–8. an AI employee that can change code, a policy that lets them, a ready task with the
     // repository, and the run preview — judged on one concrete pair (ADR-0098). The pair is found
@@ -421,7 +452,7 @@ export class CodingSetupService {
       );
 
     const search =
-      !started && repo && activeCoders.length
+      !started && repos.length > 0 && activeCoders.length
         ? await this.findPair(
             scope,
             requested
@@ -446,6 +477,33 @@ export class CodingSetupService {
       activeCoders.find((a) => policyAllows(a) && assigned.has(a.id)) ??
       activeCoders.find(policyAllows) ??
       activeCoders[0];
+    const task =
+      pair?.task ??
+      ready.find((t) => goodRepo.has(t.repository_id ?? '') && t.assignee_agent_id === agent?.id) ??
+      ready.find((t) => goodRepo.has(t.repository_id ?? '')) ??
+      ready[0];
+    // ADR-0114: the task steps 1–4 follow: the run followed, the task asked for, the pair found
+    // (after "Check more pairs" or a cancelled attempt too) or the ready task offered.
+    const repoById = (id: string | null | undefined) => repos.find((x) => x.id === id);
+    const basis: {
+      source: 'requested' | 'pair' | 'ready_task' | 'run' | 'project';
+      task: { id: string; title: string } | null;
+      repo: (typeof repos)[number] | undefined;
+    } =
+      started && repoById(started.taskRepositoryId)
+        ? {
+            source: 'run',
+            task: { id: started.taskId, title: started.taskTitle },
+            repo: repoById(started.taskRepositoryId),
+          }
+        : !started && requested
+          ? { source: 'requested', task: requested, repo: repoById(requested.repository_id) }
+          : !started && pair
+            ? { source: 'pair', task: pair.task, repo: repoById(pair.task.repository_id) }
+            : !started && task
+              ? { source: 'ready_task', task, repo: repoById(task.repository_id) }
+              : { source: 'project', task: null, repo: discovered };
+    steps.push(...repositorySteps(basis.repo, basis.task));
     steps.push(
       agent
         ? step('coding_employee', 'AI employee who can change code', {
@@ -501,11 +559,6 @@ export class CodingSetupService {
       );
 
     // 7. a ready task with a repository
-    const task =
-      pair?.task ??
-      ready.find((t) => goodRepo.has(t.repository_id ?? '') && t.assignee_agent_id === agent?.id) ??
-      ready.find((t) => goodRepo.has(t.repository_id ?? '')) ??
-      ready[0];
     const taskSubject = (id: string): Subject => ({ type: 'task', id });
     const repoOfTask = (t: (typeof tasks)[number]) => {
       const x = repos.find((y) => y.id === t.repository_id);
@@ -523,7 +576,7 @@ export class CodingSetupService {
           subject: taskSubject(started.taskId),
         }),
       );
-    else if (!repo)
+    else if (repos.length === 0)
       steps.push(
         waiting('ready_task', 'A ready task with the repository', 'Needs a registered repository.'),
       );
@@ -606,6 +659,7 @@ export class CodingSetupService {
                 type: 'task',
                 id: t.id,
                 agentId: a.id,
+                ...(t.repository_id ? { repositoryId: t.repository_id } : {}),
               }),
             })
           : step('run_preview', 'Run preview is clean', {
@@ -632,7 +686,12 @@ export class CodingSetupService {
     // tasks to choose from.
     const nextTask: Subject =
       search?.runnable && pair
-        ? { type: 'task', id: pair.task.id, agentId: pair.agent.id }
+        ? {
+            type: 'task',
+            id: pair.task.id,
+            agentId: pair.agent.id,
+            ...(pair.task.repository_id ? { repositoryId: pair.task.repository_id } : {}),
+          }
         : { type: 'project', id: projectId };
     steps.push(...this.deliverySteps(role, delivery, action, step, nextTask));
 
@@ -695,6 +754,12 @@ export class CodingSetupService {
         : null,
       focusTaskId: delivery.focus?.task.id ?? null,
       rescanning,
+      repositoryBasis: {
+        source: basis.source,
+        taskId: basis.task?.id ?? null,
+        taskTitle: basis.task?.title ?? null,
+        repositoryId: basis.repo?.id ?? null,
+      },
       generatedAt: new Date().toISOString(),
     };
   }
@@ -925,6 +990,7 @@ export class CodingSetupService {
           'r.task_id as taskId',
           't.title as taskTitle',
           't.state as taskState',
+          't.repository_id as taskRepositoryId',
           'a.name as agentName',
           'r.state',
           'r.failure_reason',

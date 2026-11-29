@@ -1,7 +1,7 @@
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
 import type { Kysely } from 'kysely';
 import {
@@ -25,6 +25,7 @@ import { PushSender } from '../../apps/api/src/notifications/push.sender.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
+import { expectQueueParity } from '../support/queue-parity.js';
 
 /**
  * Browser push for `staging_invalidated` (ADR-0096): one planned delivery per opted-in
@@ -658,5 +659,17 @@ describe('browser push for a live release whose staging evidence was invalidated
         ])
       ).rows,
     ).toEqual([{ n: 0 }]);
+  });
+});
+
+// ADR-0112: after every test, the push sender's record lookup agrees with the work queue.
+const parity: Record<string, number> = {};
+afterEach(async () => {
+  for (const [k, n] of Object.entries(await expectQueueParity(api, db, p.tenant)))
+    parity[k] = (parity[k] ?? 0) + n;
+});
+describe('the push record lookup (ADR-0112)', () => {
+  it('agreed with the queue after every test, for staging_invalidated items', () => {
+    expect(parity.staging_invalidated ?? 0).toBeGreaterThan(0);
   });
 });

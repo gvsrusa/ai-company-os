@@ -1541,6 +1541,7 @@ export class RuntimeService {
       if (to === 'accepted')
         await this.ingest.taskAccepted(trx, ctx, row, reason, {
           citedEvidenceIds: evidence.map((e) => e.id),
+          receipt,
         });
       // Dependents whose dependencies are now all accepted. Listed, never moved: a person decides.
       // A delivered capability request's provider task no longer holds the consumer tasks it

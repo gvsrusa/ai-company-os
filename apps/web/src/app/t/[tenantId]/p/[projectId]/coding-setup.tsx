@@ -38,7 +38,8 @@ function actionHref(base: string, companyId: string, a: NonNullable<Step['nextAc
       return `${base}/task/${a.target.id}`;
     case 'start_run':
       // ADR-0098: the start form opens on the employee the preview passed for; it rechecks.
-      return `${base}/task/${a.target.id}${a.target.agentId ? `?agent=${a.target.agentId}` : ''}`;
+      // ADR-0114: and on the repository the checklist judged; a changed one is refused.
+      return taskHref(base, a.target);
     case 'raise_spend_limit':
       return `${base}/p/${a.target.id}?tab=activity#spend-limit-h`;
     case 'create_task':
@@ -52,10 +53,27 @@ function actionHref(base: string, companyId: string, a: NonNullable<Step['nextAc
     case 'choose_task':
       // ADR-0108: the next task the resumed scan can start, or the project's tasks to choose from.
       return a.target.type === 'task'
-        ? `${base}/task/${a.target.id}${a.target.agentId ? `?agent=${a.target.agentId}` : ''}`
+        ? taskHref(base, a.target)
         : `${base}/p/${a.target.id}?tab=tasks#tasks-h`;
   }
 }
+
+/** A task to start, with the employee and repository the checklist judged it on. */
+function taskHref(base: string, t: Subject) {
+  const q = new URLSearchParams({
+    ...(t.agentId ? { agent: t.agentId } : {}),
+    ...(t.repositoryId ? { repo: t.repositoryId } : {}),
+  }).toString();
+  return `${base}/task/${t.id}${q ? `?${q}` : ''}`;
+}
+
+const BASIS_TEXT: Record<NonNullable<Setup['repositoryBasis']>['source'], string> = {
+  requested: 'the task you chose to check',
+  pair: 'the task the checklist found to run',
+  ready_task: 'the ready task offered',
+  run: 'the task of the coding run followed here',
+  project: '',
+};
 
 /** The record a done step was judged on. */
 function subjectHref(base: string, companyId: string, s: Subject): string | null {
@@ -181,6 +199,8 @@ export function CodingSetupPanel({
   // ADR-0098: when no pair could start, or the search stopped at its bound, the founder may
   // check another ready task; the checklist then judges that task with each employee.
   const pairing = setup.pairing;
+  // ADR-0114: which task (and so which repository) steps 1–4 were judged on.
+  const basis = setup.repositoryBasis;
   // ADR-0106: an incomplete scan continues from where it stopped, never from the first pair.
   const more =
     pairing?.cursor &&
@@ -299,6 +319,13 @@ export function CodingSetupPanel({
             ? 'Every task with a coding run so far was cancelled, and nothing has been accepted yet. Those runs stay in the history; the checklist looks again for a task and AI employee that can start.'
             : 'What this project needs before an AI employee can change its code, and then until its first deliverable is accepted. Each step is read from the records as they are now.'}
       </p>
+      {basis?.taskId && basis.source !== 'project' && (
+        <p className="m-0 border-b px-4 py-2 text-[13px] text-muted-foreground">
+          The repository steps follow{' '}
+          <Link href={`${base}/task/${basis.taskId}`}>“{basis.taskTitle}”</Link>,{' '}
+          {BASIS_TEXT[basis.source]}, and its own repository.
+        </p>
+      )}
       {list}
       {chooser}
     </Section>

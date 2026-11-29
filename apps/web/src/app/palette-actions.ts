@@ -87,6 +87,8 @@ const RECORD_PATH: Record<SearchKind, string> = {
   knowledge: 'c',
   // A requirement opens on its trace page (ADR-0105).
   requirement: 'r',
+  // A pull request opens on its task, at that pull request (ADR-0115); see recordHref.
+  pull_request: 'task',
 };
 
 /** Where one result opens: its own page, or for a build, that exact build on its application. */
@@ -95,6 +97,8 @@ function recordHref(tenantId: string, r: SearchResult): string {
     return `/t/${tenantId}/a/${r.context.applicationId}?build=${r.id}#build-${r.id}`;
   if (r.kind === 'knowledge' && r.context.companyId)
     return `/t/${tenantId}/c/${r.context.companyId}/knowledge/${r.id}`;
+  if (r.kind === 'pull_request' && r.pullRequest)
+    return `/t/${tenantId}/task/${r.pullRequest.taskId}#pr-${r.id}`;
   return `/t/${tenantId}/${RECORD_PATH[r.kind]}/${r.id}`;
 }
 
@@ -104,6 +108,9 @@ const MATCHED: Record<NonNullable<SearchResult['identifier']>, string> = {
   revision: 'Matches the commit',
   digest: 'Matches the artifact digest',
   key: 'Matches the key',
+  url: 'Matches the pull request URL',
+  reference: 'Matches the repository and number',
+  number: 'Matches the number',
 };
 
 export interface PaletteRecord extends PaletteItem {
@@ -168,6 +175,38 @@ function requirementContext(r: SearchResult, q: NonNullable<SearchResult['requir
     .join(' · ');
 }
 
+const PR_STATE: Record<NonNullable<SearchResult['pullRequest']>['state'], string> = {
+  open: 'Open',
+  closed: 'Closed',
+  merged: 'Merged',
+};
+
+/** How long ago GitHub was last read, in words. */
+function readAgo(at: string): string {
+  const minutes = Math.max(0, Math.floor((Date.now() - new Date(at).getTime()) / 60_000));
+  if (minutes < 1) return 'read just now';
+  if (minutes < 60) return `read ${minutes} min ago`;
+  if (minutes < 48 * 60) return `read ${Math.floor(minutes / 60)} h ago`;
+  return `read ${Math.floor(minutes / (24 * 60))}d ago`;
+}
+
+/**
+ * A pull request's company, project and last observed state (ADR-0115): search never reads
+ * GitHub, so the state carries its age, and a change GitHub reported since is said in words.
+ * Two repositories' `#42` read apart by the repository in the label and the project here.
+ */
+function pullRequestContext(r: SearchResult, pr: NonNullable<SearchResult['pullRequest']>): string {
+  return [
+    r.context.companyName,
+    r.context.projectName,
+    `${PR_STATE[pr.state]}, ${readAgo(pr.observedAt)}`,
+    pr.needsRefresh ? 'GitHub reported a change since' : null,
+    r.identifier && r.identifier !== 'id' ? MATCHED[r.identifier] : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 /** Long statements are cut at a word so the palette row stays one line of reading. */
 function clip(text: string, max = 120): string {
   if (text.length <= max) return text;
@@ -178,6 +217,7 @@ function clip(text: string, max = 120): string {
 function contextOf(r: SearchResult): string {
   if (r.knowledge) return knowledgeContext(r, r.knowledge);
   if (r.requirement) return requirementContext(r, r.requirement);
+  if (r.pullRequest) return pullRequestContext(r, r.pullRequest);
   const c = r.context;
   // Deployment and build titles already name their application; their repository tells two
   // builds of one commit apart (ADR-0095).
@@ -210,7 +250,11 @@ export async function searchRecords(tenantId: string, q: string): Promise<Record
     items: r.data.items.map((i) => ({
       kind: i.kind,
       id: i.id,
-      label: i.requirement ? `${i.requirement.key}: ${clip(i.title)}` : i.title,
+      label: i.requirement
+        ? `${i.requirement.key}: ${clip(i.title)}`
+        : i.pullRequest
+          ? `${i.title}: ${clip(i.pullRequest.taskTitle)}`
+          : i.title,
       hint: contextOf(i),
       href: recordHref(tenantId, i),
     })),

@@ -2,6 +2,7 @@ import { ApplicationFailure } from '@temporalio/common';
 import type { Transaction } from 'kysely';
 import {
   EnvelopeRejected,
+  filteredAnswer,
   incompleteAnswer,
   outputCeiling,
   ModelError,
@@ -210,9 +211,12 @@ const short = (s: string, n = 300) => (s.length > n ? `${s.slice(0, n)}…` : s)
 
 /** ADR-0107: why an incomplete planner answer proposed nothing, in the founder's words. */
 export function plannerIncomplete(cut: {
-  kind: 'truncated' | 'empty';
+  kind: 'truncated' | 'empty' | 'filtered';
   finishReason: string | null;
 }) {
+  // ADR-0113: text that survived a provider's content filter is not a plan, even when it parses.
+  if (cut.kind === 'filtered')
+    return 'The model provider stopped the planner’s answer with its content filter (finish reason "content_filter"), so whatever text survived is not a plan; no task was proposed. Generate again, or change the objective or requirements.';
   return cut.kind === 'truncated'
     ? 'The planner stopped at its output limit (finish reason "length") before finishing its answer, so the plan may be cut short; no task was proposed. Generate again, or raise the token limit of the execution policy.'
     : `The planner returned an empty answer${cut.finishReason ? ` (finish reason "${cut.finishReason}")` : ''}; no task was proposed. Generate again.`;
@@ -408,7 +412,9 @@ export function createPlanningActivities(deps: Deps) {
           // ADR-0107: the same completion check a task run makes. An answer the provider cut off
           // at its output limit is not a plan, even when the text so far parses; an empty one is
           // not either. The call's usage and route stay recorded; Generate again starts afresh.
-          const cut = incompleteAnswer(r);
+          // ADR-0113: an explicit content-filter outcome is checked first, so surviving JSON is
+          // never offered for approval.
+          const cut = filteredAnswer(r) ?? incompleteAnswer(r);
           if (cut)
             return finish(
               env,

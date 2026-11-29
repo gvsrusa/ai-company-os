@@ -109,6 +109,23 @@ function describe(i: Item): { text: string; note: string | null; status?: [strin
         note: null,
         status: [CHECK[d.status] ?? d.status, label(words(d.status))],
       };
+    case 'pull_request_state': {
+      // ADR-0116: what GitHub reported, apart from who caused the read (the Who column).
+      const said = d.from === 'closed' && d.to === 'open' ? 'reopened' : d.to;
+      const facts =
+        d.to === 'merged'
+          ? [
+              d.mergedBy ? `Merged by ${d.mergedBy} on GitHub` : 'GitHub did not name who merged',
+              d.mergeCommitSha ? `merge commit ${d.mergeCommitSha.slice(0, 12)}` : null,
+            ]
+          : [`At head ${d.headSha.slice(0, 12)}`];
+      const how = d.via === 'approved_merge' ? 'by an approved merge request' : 'by a refresh';
+      return {
+        text: `Pull request #${d.number}: GitHub reported ${said}`,
+        note: [...facts, `read ${how} at ${when(d.observedAt)}`].filter(Boolean).join(' · '),
+        ...(d.to === 'merged' ? { status: ['succeeded', 'Merged'] as [string, string] } : {}),
+      };
+    }
     case 'design_review':
       return {
         text: `Concept “${d.conceptTitle}” ${words(d.decision)}`,

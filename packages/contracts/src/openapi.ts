@@ -226,6 +226,7 @@ import {
   PlanDraftQueueDismiss,
   PlanDraftQueueDismissal,
   PlanDraftRetry,
+  PlanDraftSuccessorRemap,
 } from './planning.js';
 import {
   Connection,
@@ -709,6 +710,7 @@ export const API_ROUTES = [
   ['post', '/v1/plan-drafts/:draftId/cancel'],
   ['post', '/v1/plan-drafts/:draftId/queue-dismissal'],
   ['post', '/v1/plan-drafts/:draftId/retry'],
+  ['post', '/v1/plan-drafts/:draftId/successor-remaps'],
   ['get', '/v1/plan-drafts/:draftId/launch'],
   ['post', '/v1/plan-drafts/:draftId/launch'],
 ] as const;
@@ -945,6 +947,10 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/plan-drafts/{draftId}/cancel': {
         post: tenantIfMatch({ draftId: Uuid }, PlanDraftCancel, PlanDraft),
+      },
+      // ADR-0114: remap chosen tasks from a superseded requirement to its agreed successor.
+      '/v1/plan-drafts/{draftId}/successor-remaps': {
+        post: tenantIfMatch({ draftId: Uuid }, PlanDraftSuccessorRemap, PlanDraft),
       },
       '/v1/plan-drafts/{draftId}/queue-dismissal': {
         post: tenantIfMatch({ draftId: Uuid }, PlanDraftQueueDismiss, PlanDraftQueueDismissal),

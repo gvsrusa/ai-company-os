@@ -39,6 +39,8 @@ import { StartRunForm } from './start-run';
 import { DependencyPicker } from '@/components/dependency-picker';
 import { AcceptanceReceiptSection } from '@/components/acceptance-receipt';
 import { briefChangeText } from '@/components/run-brief-text';
+import { ReviewRunBrief } from '@/components/review-run-brief';
+import { loadReviewRunBriefAction } from '@/app/run-brief-actions';
 import {
   removeDependencyAction,
   setReviewerAction,
@@ -122,11 +124,12 @@ export default async function TaskRecord({
   searchParams,
 }: {
   params: Promise<{ tenantId: string; taskId: string }>;
-  searchParams: Promise<{ tab?: string; agent?: string }>;
+  searchParams: Promise<{ tab?: string; agent?: string; repo?: string }>;
 }) {
   const { tenantId, taskId } = await params;
   // ADR-0098: `agent` preselects the employee the first-run checklist's preview passed for.
-  const { tab: asked, agent: preferredAgent } = await searchParams;
+  // ADR-0114: `repo` is the repository the checklist judged the task on; the start rechecks it.
+  const { tab: asked, agent: preferredAgent, repo: checkedRepo } = await searchParams;
   const tab = TABS.find((x) => x === asked) ?? 'overview';
   const t = { tenantId };
   const [tenant, d, people, assignment, reviewerIds] = await Promise.all([
@@ -239,6 +242,31 @@ export default async function TaskRecord({
       ? await api(RunBrief, `/v1/agent-runs/${encodeURIComponent(lastRun.id)}/brief`, t)
       : null;
   const reviewBrief = reviewBriefRes?.ok ? reviewBriefRes.data : null;
+  // ADR-0113: each decision form shows the brief of the run selected in it, starting with the
+  // default (latest) run's, read above with the page.
+  const initialBrief =
+    reviewBriefRes === null
+      ? null
+      : reviewBriefRes.ok && reviewBriefRes.data.taskId === taskId
+        ? { kind: 'brief' as const, brief: reviewBriefRes.data }
+        : { kind: 'unavailable' as const };
+  const selectedRunBrief = (currentLabel: string) =>
+    lastRun
+      ? {
+          name: 'reviewedRunId',
+          node: (
+            <ReviewRunBrief
+              tenantId={tenantId}
+              field="reviewedRunId"
+              initialRunId={lastRun.id}
+              initial={initialBrief}
+              load={loadReviewRunBriefAction.bind(null, tenantId, taskId)}
+              currentCriteria={d.task.acceptanceCriteria}
+              currentLabel={currentLabel}
+            />
+          ),
+        }
+      : undefined;
   // Rework (ADR-0056): the reviewer names the run being sent back (latest by default) and may
   // cite evidence of the task, its runs or its pull requests; the next run gets both.
   const runsNewestFirst = [...d.runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -263,6 +291,9 @@ export default async function TaskRecord({
         action={reworkTaskAction.bind(null, tenantId, taskId, d.task.version)}
         submit="Request rework"
         pending="Saving…"
+        afterField={selectedRunBrief(
+          `The task’s acceptance criteria now (version ${d.task.version}), which the next run is given`,
+        )}
         fields={[
           ...(runsNewestFirst[0]
             ? ([
@@ -346,6 +377,9 @@ export default async function TaskRecord({
         action={transitionTaskAction.bind(null, tenantId, taskId, d.task.version)}
         submit="Accept work"
         pending="Saving…"
+        afterField={selectedRunBrief(
+          `Criteria being accepted: the task’s acceptance criteria now (version ${d.task.version})`,
+        )}
         fields={[
           { kind: 'hidden', name: 'to', value: 'accepted' },
           ...(runsNewestFirst[0]
@@ -485,8 +519,27 @@ export default async function TaskRecord({
       />
     </FormOverlay>
   );
+  // ADR-0112: requested rework whose replacement run has not started (a run refused at dispatch
+  // never started). The run preview opens from the work queue (#start-run) on the employee of the
+  // run that was sent back, unless the link names one.
+  const rework =
+    d.task.state === 'ready'
+      ? d.transitions
+          .filter((x) => x.fromState === 'in_review' && x.toState === 'ready')
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
+      : undefined;
+  const reworkPending =
+    rework &&
+    !d.runs.some((r) => r.feedbackTransitionId === rework.id && r.outcome !== 'dispatch_failed')
+      ? rework
+      : undefined;
+  const reworkAgent = reworkPending
+    ? d.runs.find((r) => r.id === reworkPending.reviewedRunId)?.agentId
+    : undefined;
+  const firstAgent = preferredAgent ?? reworkAgent;
   const startRun = (
     <FormOverlay
+      openOnHash="start-run"
       trigger={
         <>
           <Play aria-hidden="true" />
@@ -501,9 +554,12 @@ export default async function TaskRecord({
         tenantId={tenantId}
         taskId={taskId}
         idempotencyKey={randomUUID()}
+        expectedRepositoryId={
+          checkedRepo && /^[0-9a-f-]{36}$/i.test(checkedRepo) ? checkedRepo : d.task.repositoryId
+        }
         agents={[
-          ...agents.filter((a) => a.id === preferredAgent),
-          ...agents.filter((a) => a.id !== preferredAgent),
+          ...agents.filter((a) => a.id === firstAgent),
+          ...agents.filter((a) => a.id !== firstAgent),
         ].map((a) => ({ id: a.id, label: `${a.name} (${a.roleTitle})` }))}
       />
     </FormOverlay>
@@ -706,6 +762,7 @@ export default async function TaskRecord({
 
       {write && moves.length > 0 && (
         <section
+          id="start-run"
           aria-labelledby="decide-h"
           className={`mb-5 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-lg border p-4 ${failed ? 'bg-destructive/5' : blocked ? 'bg-warning/5' : ''}`}
         >
@@ -736,11 +793,13 @@ export default async function TaskRecord({
                     ? 'A run is working on this task now.'
                     : d.task.state === 'ready' && agents.length === 0
                       ? `This task is ready, but nobody in ${company.name} can run it yet.`
-                      : d.task.state === 'ready'
-                        ? 'Start a run to have an AI employee work on it, or choose what happens next.'
-                        : d.task.state === 'failed'
-                          ? null
-                          : 'Choose what happens next. The decision and its reason go into the history.'}
+                      : d.task.state === 'ready' && reworkPending
+                        ? 'Changes were requested. The next run is given the reviewer’s note and cited evidence; start it when you are ready.'
+                        : d.task.state === 'ready'
+                          ? 'Start a run to have an AI employee work on it, or choose what happens next.'
+                          : d.task.state === 'failed'
+                            ? null
+                            : 'Choose what happens next. The decision and its reason go into the history.'}
               {d.task.state === 'failed' && (
                 <>
                   {lastRun && (
@@ -755,6 +814,14 @@ export default async function TaskRecord({
             </p>
             {d.task.state === 'in_review' && !mayReview && (
               <p className="mt-1 mb-0 text-muted-foreground">{whoReviews}</p>
+            )}
+            {reworkPending && (
+              <p className="mt-1 mb-0 break-words">
+                <span className="text-muted-foreground">
+                  {personLabel(reworkPending.actorId, people)} asked:
+                </span>{' '}
+                “{reworkPending.reason}”
+              </p>
             )}
             {lastRun && reviewBrief && !reviewBrief.captured && (
               <p className="mt-1 mb-0 text-muted-foreground">

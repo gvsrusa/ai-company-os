@@ -267,3 +267,46 @@ export async function cancelPlanAction(
       : 'Generation cancelled before any model call. Nothing was spent.',
   };
 }
+
+/**
+ * ADR-0114: "Use agreed successor": the chosen tasks of a ready plan map to the agreed
+ * requirement that replaced a superseded one they were drafted against. The API rechecks that
+ * the successor is still the agreed replacement in the plan's project.
+ */
+export async function remapToSuccessorAction(
+  tenantId: string,
+  objectiveId: string,
+  draftId: string,
+  version: number,
+  predecessorId: string,
+  successorId: string,
+  successorKey: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const taskKeys = fd.getAll('taskKeys').filter((x): x is string => typeof x === 'string');
+  if (taskKeys.length === 0)
+    return {
+      error: 'Choose at least one task to move to the successor.',
+      fieldErrors: { taskKeys: 'Choose at least one task.' },
+    };
+  const r = await api(
+    PlanDraft,
+    `/v1/plan-drafts/${encodeURIComponent(draftId)}/successor-remaps`,
+    {
+      method: 'POST',
+      body: { predecessorId, successorId, taskKeys },
+      tenantId,
+      ifMatch: version,
+      canWriteCookies: true,
+    },
+  );
+  revalidatePath(page(tenantId, objectiveId));
+  if (!r.ok)
+    return r.status === 412
+      ? { error: STALE, values: values(fd) }
+      : fromProblem(r.problem, values(fd));
+  return {
+    done: `${taskKeys.length === 1 ? 'The task now maps' : `${taskKeys.length} tasks now map`} to ${successorKey}.`,
+  };
+}

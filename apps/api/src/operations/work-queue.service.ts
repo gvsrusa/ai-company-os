@@ -20,6 +20,12 @@ import { plansFailed, plansReady } from './plan-ready.js';
 import { blockedTasks, failedTasks, receivesFollowUp } from './stranded-work.js';
 import { unknownOutcomes } from './unknown-outcomes.js';
 import {
+  failedHandoffs,
+  receivesRework,
+  reworkRequests,
+  reworkReasonText,
+} from './rework-requests.js';
+import {
   addressedBy,
   stagingInvalidation,
   type StagingInvalidation,
@@ -74,7 +80,13 @@ const role = (r: 'owner' | 'admin' | 'member'): Actor => ({ type: 'role', role: 
  *   routed as a ready plan, until it is generated again (or a newer plan for the same objective
  *   and project exists) or the recipient dismisses that draft version.
  *
- * Nothing is stored: every item is read from the authoritative records on each call.
+ * - Requested rework (ADR-0112): a Ready task sent back from review whose replacement run has not
+ *   started (rework-requests.ts). To the reviewed run's initiator, else the task's creator, while
+ *   they hold `run.start`; otherwise owners and admins. Identified by the rework transition.
+ *
+ * Nothing is stored: every item is read from the authoritative records on each call. `item`
+ * answers for one record and kind with the same predicates, narrowed to that record (ADR-0112):
+ * the push sender's send-time check.
  */
 @Injectable()
 export class WorkQueueService {
@@ -93,13 +105,64 @@ export class WorkQueueService {
   ): Promise<z.infer<typeof WorkQueuePage>> {
     const listScope = `work-queue:${scope.tenantId}:${scope.userId}:${q.company ?? ''}:${q.project ?? ''}:${q.kind ?? ''}`;
     const after = q.cursor ? cursors.decode(listScope, q.cursor) : undefined;
+    const items = await this.collect(scope, callerRole, q.kind);
+
+    // Oldest waiting first; keyset on (waitingSince, record id).
+    const filtered = items
+      .filter((i) => !q.company || i.company.id === q.company)
+      .filter((i) => !q.project || i.project?.id === q.project)
+      .filter((i) => !q.kind || i.kind === q.kind)
+      .sort(
+        (a, b) =>
+          a.waitingSince.localeCompare(b.waitingSince) || a.record.id.localeCompare(b.record.id),
+      );
+    const rest = after
+      ? filtered.filter(
+          (i) =>
+            i.waitingSince > after.ts || (i.waitingSince === after.ts && i.record.id > after.id),
+        )
+      : filtered;
+    const page = rest.slice(0, q.limit);
+    const last = page.at(-1);
+    return {
+      items: page,
+      nextCursor:
+        rest.length > q.limit && last
+          ? cursors.encode(listScope, { ts: last.waitingSince, id: last.record.id })
+          : null,
+    };
+  }
+
+  /**
+   * ADR-0112: the caller's own queue item of `kind` for one record, or null when it is not theirs
+   * to act on now. The same predicates and routing as `list` (one code path, `collect`), read for
+   * that record only, so its answer never depends on how many other items the caller has.
+   */
+  async item(
+    scope: TenantScope,
+    callerRole: Role,
+    kind: NonNullable<Query['kind']>,
+    recordId: string,
+  ): Promise<Item | null> {
+    const items = await this.collect(scope, callerRole, kind, recordId);
+    return items.find((i) => i.kind === kind && i.record.id === recordId) ?? null;
+  }
+
+  /** Every item of the caller (of `kind` when given), or only those about record `rid`. */
+  private async collect(
+    scope: TenantScope,
+    callerRole: Role,
+    kind: Query['kind'],
+    rid?: string,
+  ): Promise<Item[]> {
+    const q = { kind };
     const wantApprovals = !q.kind || q.kind === 'approval';
     const approvals = wantApprovals
       ? (await this.ops.approvals(scope, callerRole)).filter(
-          (a) => a.canDecide && a.kind !== 'task_review',
+          (a) => a.canDecide && a.kind !== 'task_review' && (!rid || a.id === rid),
         )
       : [];
-    const items = await withTenantTx(this.db, scope, async (trx) => {
+    return withTenantTx(this.db, scope, async (trx) => {
       const out = new Map<string, Item>();
       const companies = new Map(
         (await trx.selectFrom('companies').select(['id', 'name']).execute()).map((c) => [
@@ -183,7 +246,7 @@ export class WorkQueueService {
       const wantLive =
         can(callerRole, 'signal.write') &&
         (!q.kind || q.kind === 'verification_due' || q.kind === 'staging_invalidated');
-      const live = wantLive ? await liveProduction(trx) : [];
+      const live = wantLive ? await liveProduction(trx, rid) : [];
 
       // ---- production deployments whose post-release check is due (ADR-0072)
       if ((!q.kind || q.kind === 'verification_due') && can(callerRole, 'signal.write')) {
@@ -294,7 +357,7 @@ export class WorkQueueService {
 
       // ---- consumer migrations whose task closed but which are still open (ADR-0086)
       if ((!q.kind || q.kind === 'migration_ready') && can(callerRole, 'catalog.write'))
-        for (const m of await migrationsReady(trx))
+        for (const m of await migrationsReady(trx, rid))
           add(
             {
               kind: 'migration_ready',
@@ -317,7 +380,7 @@ export class WorkQueueService {
 
       // ---- generated plans waiting for a decision (ADR-0095)
       if (!q.kind || q.kind === 'plan_ready')
-        for (const p of await plansReady(trx, scope.userId, callerRole))
+        for (const p of await plansReady(trx, scope.userId, callerRole, { draftId: rid }))
           add(
             {
               kind: 'plan_ready',
@@ -342,7 +405,7 @@ export class WorkQueueService {
 
       // ---- plans whose generation failed, to generate again or dismiss (ADR-0103)
       if (!q.kind || q.kind === 'plan_failed')
-        for (const p of await plansFailed(trx, scope.userId, callerRole))
+        for (const p of await plansFailed(trx, scope.userId, callerRole, { draftId: rid }))
           add(
             {
               kind: 'plan_failed',
@@ -367,7 +430,7 @@ export class WorkQueueService {
 
       // ---- live runs whose outcome is unknown: owners decide whether to close them (ADR-0104)
       if (callerRole === 'owner' && (!q.kind || q.kind === 'run_outcome_unknown'))
-        for (const r of await unknownOutcomes(trx)) {
+        for (const r of (await unknownOutcomes(trx)).filter((x) => !rid || x.id === rid)) {
           const why =
             r.workflow_status === 'NOT_FOUND'
               ? 'the execution service has no history of its workflow'
@@ -403,7 +466,7 @@ export class WorkQueueService {
 
       // ---- task reviews: whoever the one review rule lets accept them (ADR-0061)
       if (!q.kind || q.kind === 'task_review') {
-        const reviews = await trx
+        let reviewQuery = trx
           .selectFrom('tasks as t')
           .select([
             't.id',
@@ -414,8 +477,9 @@ export class WorkQueueService {
             reviewBasis('t', scope.userId).as('basis'),
           ])
           .where('t.state', '=', 'in_review')
-          .where(sql<boolean>`${reviewBasis('t', scope.userId)} IS NOT NULL`)
-          .execute();
+          .where(sql<boolean>`${reviewBasis('t', scope.userId)} IS NOT NULL`);
+        if (rid) reviewQuery = reviewQuery.where('t.id', '=', rid);
+        const reviews = await reviewQuery.execute();
         for (const t of reviews)
           add(
             {
@@ -441,7 +505,7 @@ export class WorkQueueService {
       // ---- failed tasks: the latest run's initiator (or, without a run, the creator) while
       // they may act, otherwise owners and admins (ADR-0098)
       if (!q.kind || q.kind === 'failed_run') {
-        for (const f of await failedTasks(trx)) {
+        for (const f of await failedTasks(trx, rid ? { taskId: rid } : {})) {
           if (!receivesFollowUp(f.followUp, scope.userId, callerRole)) continue;
           const stranded = f.followUp.stranded;
           const reason = f.failure_reason?.replace(/\.$/, '');
@@ -473,7 +537,7 @@ export class WorkQueueService {
       // ---- blocked tasks: whoever blocked it (or, when an agent or the system did, its
       // creator) while they may act, otherwise owners and admins (ADR-0098)
       if (!q.kind || q.kind === 'blocked_task') {
-        for (const b of await blockedTasks(trx)) {
+        for (const b of await blockedTasks(trx, rid ? { taskId: rid } : {})) {
           if (!receivesFollowUp(b.followUp, scope.userId, callerRole)) continue;
           const stranded = b.followUp.stranded;
           const who =
@@ -505,60 +569,7 @@ export class WorkQueueService {
 
       // ---- failed handoffs: the latest run intent of an open task failed and nothing replaced it
       if ((!q.kind || q.kind === 'failed_handoff') && can(callerRole, 'run.start')) {
-        const handoffs = await trx
-          .selectFrom('tasks as t')
-          .innerJoin(
-            (eb) =>
-              eb
-                .selectFrom('task_run_intents')
-                .distinctOn('task_id')
-                .select([
-                  'task_id',
-                  'id',
-                  'agent_id',
-                  'created_by',
-                  'created_at',
-                  'state',
-                  'run_id',
-                  'failed_at',
-                  'failure_reason',
-                ])
-                .orderBy('task_id')
-                .orderBy('created_at', 'desc')
-                .orderBy('id', 'desc')
-                .as('i'),
-            (join) => join.onRef('i.task_id', '=', 't.id'),
-          )
-          .innerJoin('agents as a', 'a.id', 'i.agent_id')
-          .leftJoin('memberships as m', 'm.user_id', 'i.created_by')
-          .select([
-            't.id',
-            't.company_id',
-            't.project_id',
-            't.title',
-            'i.created_by',
-            'i.failed_at',
-            'i.failure_reason',
-            'a.name as agent_name',
-            'm.role as author_role',
-            'm.state as author_state',
-          ])
-          .where('i.state', '=', 'failed')
-          .where('t.state', 'not in', ['accepted', 'cancelled'])
-          // Any run since the authorization other than the intent's own (a dispatch refusal
-          // leaves that one behind) means someone already acted on the handoff.
-          .where(({ not, exists, selectFrom }) =>
-            not(
-              exists(
-                selectFrom('agent_runs as r')
-                  .select('r.id')
-                  .whereRef('r.task_id', '=', 't.id')
-                  .whereRef('r.created_at', '>', 'i.created_at')
-                  .where(sql<boolean>`r.id IS DISTINCT FROM i.run_id`),
-              ),
-            ),
-          )
-          .execute();
+        const handoffs = await failedHandoffs(trx, rid ? { taskId: rid } : {});
         for (const f of handoffs) {
           const authorMay =
             f.author_state === 'active' && isRole(f.author_role) && can(f.author_role, 'run.start');
@@ -588,7 +599,7 @@ export class WorkQueueService {
         (callerRole === 'owner' || callerRole === 'admin') &&
         (!q.kind || q.kind === 'reviewer_unavailable')
       ) {
-        for (const r of await unavailableReviewers(trx))
+        for (const r of await unavailableReviewers(trx, rid ? { taskId: rid } : {}))
           add(
             {
               kind: 'reviewer_unavailable',
@@ -607,33 +618,56 @@ export class WorkQueueService {
             r.project_id,
           );
       }
+
+      // ---- requested rework whose replacement run has not started (ADR-0112)
+      if ((!q.kind || q.kind === 'rework_requested') && can(callerRole, 'run.start'))
+        for (const r of await reworkRequests(trx, rid ? { taskId: rid } : {})) {
+          if (!receivesRework(r, scope.userId, callerRole)) continue;
+          const refused = r.dispatchRefused
+            ? `The replacement run did not start: ${r.dispatchRefused.replace(/\.$/, '')}. `
+            : '';
+          const who = r.stranded
+            ? ` The person who ${r.as === 'run_initiator' ? 'started the reviewed run' : 'created the task'} ${r.strandedText}, so it falls to admins and owners.`
+            : r.passedOver
+              ? ` The person who started the reviewed run ${reworkReasonText(r.passedOver.reason)}, so it falls to you as the task's creator.`
+              : r.as === 'task_creator'
+                ? ' No reviewed run was named, so it falls to you as the task’s creator.'
+                : '';
+          add(
+            {
+              kind: 'rework_requested',
+              approvalKind: null,
+              record: { type: 'task', id: r.taskId, title: r.title },
+              detail: `${refused}A reviewer sent ${r.as === 'run_initiator' && !r.stranded ? 'the run you started' : 'this work'} back for changes. Start the replacement run when you are ready; it is given the note and cited evidence.${who}`,
+              actor: r.stranded ? role('admin') : you,
+              runId: r.reviewedRunId,
+              waitingSince: iso(r.createdAt),
+              link: { resource: 'task', id: r.taskId, tab: null, anchor: 'rework' },
+              transitionId: r.transitionId,
+              rework: {
+                reviewerUserId: r.reviewerUserId,
+                note: r.note,
+                reviewedRunId: r.reviewedRunId,
+                agentId: r.agentId,
+                evidence: r.evidence.map((e) => ({
+                  id: e.id,
+                  evidenceType: e.evidenceType,
+                  origin: e.origin,
+                  observedAt: e.observedAt ? iso(e.observedAt) : null,
+                })),
+                continueFrom: r.continueFrom,
+                dispatchRefused: r.dispatchRefused,
+              },
+              ...(r.stranded
+                ? { routedFrom: { userId: r.responsible, as: r.as, reason: r.stranded } }
+                : {}),
+            },
+            r.companyId,
+            r.projectId,
+          );
+        }
       return [...out.values()];
     });
-
-    // Oldest waiting first; keyset on (waitingSince, record id).
-    const filtered = items
-      .filter((i) => !q.company || i.company.id === q.company)
-      .filter((i) => !q.project || i.project?.id === q.project)
-      .filter((i) => !q.kind || i.kind === q.kind)
-      .sort(
-        (a, b) =>
-          a.waitingSince.localeCompare(b.waitingSince) || a.record.id.localeCompare(b.record.id),
-      );
-    const rest = after
-      ? filtered.filter(
-          (i) =>
-            i.waitingSince > after.ts || (i.waitingSince === after.ts && i.record.id > after.id),
-        )
-      : filtered;
-    const page = rest.slice(0, q.limit);
-    const last = page.at(-1);
-    return {
-      items: page,
-      nextCursor:
-        rest.length > q.limit && last
-          ? cursors.encode(listScope, { ts: last.waitingSince, id: last.record.id })
-          : null,
-    };
   }
 }
 
@@ -646,12 +680,23 @@ export class WorkQueueService {
  * exception closes the migration, which drops it from the next read.
  */
 /** The live production deployment of each application: its latest succeeded one. */
-function liveProduction(trx: Transaction<Schema>) {
-  return trx
+function liveProduction(trx: Transaction<Schema>, deploymentId?: string) {
+  let q = trx
     .selectFrom('deployments')
     .selectAll()
     .where('environment', '=', 'production')
-    .where('status', '=', 'succeeded')
+    .where('status', '=', 'succeeded');
+  // One deployment's application only (ADR-0112): whether that deployment is still its live one.
+  if (deploymentId)
+    q = q.where(
+      'application_id',
+      '=',
+      trx
+        .selectFrom('deployments as x')
+        .select('x.application_id')
+        .where('x.id', '=', deploymentId),
+    );
+  return q
     .distinctOn('application_id')
     .orderBy('application_id')
     .orderBy(sql`finished_at DESC NULLS LAST`)
@@ -707,8 +752,8 @@ const routingNote = (a: { on_call_user_id: string | null }, onCall: boolean) =>
       ? ' Its on-call person can no longer record checks, so it falls to admins and owners.'
       : ' No on-call person is set for this application, so it falls to admins and owners.';
 
-async function migrationsReady(trx: Transaction<Schema>) {
-  const open = await trx
+async function migrationsReady(trx: Transaction<Schema>, migrationId?: string) {
+  let openQuery = trx
     .selectFrom('consumer_migrations as m')
     .innerJoin('tasks as t', 't.id', 'm.migration_task_id')
     .innerJoin('interface_versions as v', 'v.id', 'm.interface_version_id')
@@ -731,8 +776,9 @@ async function migrationsReady(trx: Transaction<Schema>) {
     ])
     .where('m.status', 'in', ['pending', 'in_progress'])
     .where('v.lifecycle', '=', 'deprecated')
-    .where('t.state', 'in', ['accepted', 'cancelled'])
-    .execute();
+    .where('t.state', 'in', ['accepted', 'cancelled']);
+  if (migrationId) openQuery = openQuery.where('m.id', '=', migrationId);
+  const open = await openQuery.execute();
   if (!open.length) return [];
   // Live, declared or verified pins of these consumers on these interfaces, in any environment.
   const pins = await trx

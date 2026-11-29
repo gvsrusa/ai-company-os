@@ -139,7 +139,7 @@ export function modelStepSeqs(
 
 /** Why a model answer cannot be acted on (ADR-0097). */
 export type IncompleteAnswer = {
-  kind: 'truncated' | 'empty';
+  kind: 'truncated' | 'empty' | 'filtered';
   /** The provider's completion reason, when it gave one. */
   finishReason: string | null;
   reason: string;
@@ -174,4 +174,28 @@ export function incompleteAnswer(res: {
       reason: `incomplete_model_answer: the model returned neither an answer nor a tool call${finishReason ? ` (finish reason "${finishReason}")` : ''}; nothing was published`,
     };
   return null;
+}
+
+/**
+ * ADR-0113: a model answer the provider explicitly marked as stopped by its content filter
+ * (`finish_reason: "content_filter"`). Whatever text or tool calls survived the filter are not
+ * acted on: the run ends failed before any of its tool calls runs or anything is published, and
+ * a planner answer is never offered as a plan. Only the explicit reason counts; a provider that
+ * omits it, or reports `stop` / `tool_calls`, is unaffected. Deterministic (workflow code); the
+ * task workflow gates it behind its own patch marker.
+ */
+export function filteredAnswer(res: {
+  content: string;
+  toolCalls: readonly unknown[];
+  finishReason?: string;
+}): IncompleteAnswer | null {
+  if (res.finishReason !== 'content_filter') return null;
+  return {
+    kind: 'filtered',
+    finishReason: 'content_filter',
+    reason:
+      res.toolCalls.length > 0
+        ? 'content_filtered: the model provider stopped the answer with its content filter (finish reason "content_filter"); none of its tool calls ran and nothing was published'
+        : 'content_filtered: the model provider stopped the answer with its content filter (finish reason "content_filter"); nothing was published',
+  };
 }

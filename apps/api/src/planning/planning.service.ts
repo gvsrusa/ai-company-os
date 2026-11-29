@@ -14,6 +14,7 @@ import {
   type PlanDraft,
   type PlanDraftCreate,
   type PlanDraftSummary,
+  type PlanDraftSuccessorRemap,
   type PlanDraftUpdate,
 } from '@aicos/contracts';
 import { DomainError, taskQueueFor, type Role } from '@aicos/domain';
@@ -259,6 +260,8 @@ export class PlanningService {
         'n.id as successor_id',
         'n.key as successor_key',
         'n.status as successor_status',
+        'n.statement as successor_statement',
+        'n.version as successor_version',
       ])
       .where('s.draft_id', '=', draftId)
       .orderBy('s.position')
@@ -271,15 +274,73 @@ export class PlanningService {
       currentStatus: r.status,
       currentVersion: r.version,
       replacedBy:
-        r.successor_id && r.successor_key && r.successor_status
-          ? { id: r.successor_id, key: r.successor_key, status: r.successor_status }
+        r.successor_id &&
+        r.successor_key &&
+        r.successor_status &&
+        r.successor_statement !== null &&
+        r.successor_version !== null
+          ? {
+              id: r.successor_id,
+              key: r.successor_key,
+              status: r.successor_status,
+              statement: r.successor_statement,
+              version: r.successor_version,
+            }
           : null,
+    }));
+  }
+
+  /** ADR-0114: the remaps to agreed successors recorded on a draft, oldest first. */
+  private async amendments(trx: Trx, draftId: string) {
+    const rows = await trx
+      .selectFrom('plan_draft_requirement_amendments as a')
+      .innerJoin('plan_draft_requirements as s', (j) =>
+        j
+          .onRef('s.tenant_id', '=', 'a.tenant_id')
+          .onRef('s.draft_id', '=', 'a.draft_id')
+          .onRef('s.requirement_id', '=', 'a.predecessor_id'),
+      )
+      .innerJoin('requirements as r', (j) =>
+        j.onRef('r.tenant_id', '=', 'a.tenant_id').onRef('r.id', '=', 'a.successor_id'),
+      )
+      .select([
+        'a.id',
+        'a.predecessor_id',
+        's.key as predecessor_key',
+        'a.successor_id',
+        'a.successor_key',
+        'a.successor_version',
+        'a.successor_statement',
+        'r.status as successor_status',
+        'a.task_keys',
+        'a.draft_version',
+        'a.created_by',
+        'a.created_at',
+      ])
+      .where('a.draft_id', '=', draftId)
+      .orderBy('a.created_at')
+      .orderBy('a.id')
+      .execute();
+    return rows.map((a) => ({
+      id: a.id,
+      predecessorId: a.predecessor_id,
+      predecessorKey: a.predecessor_key,
+      successorId: a.successor_id,
+      successorKey: a.successor_key,
+      successorVersion: a.successor_version,
+      successorStatement: a.successor_statement,
+      successorCurrentStatus: a.successor_status,
+      taskKeys: a.task_keys,
+      draftVersion: a.draft_version,
+      createdBy: a.created_by,
+      createdAt: iso(a.created_at),
     }));
   }
 
   private async full(trx: Trx, id: string): Promise<In<typeof PlanDraft>> {
     const d = await this.draft(trx, id);
     const charges = d.status === 'cancelled' ? (await this.charges(trx, [id])).get(id) : undefined;
+    const requirements = await this.requirements(trx, id);
     return {
       ...base(
         d,
@@ -288,7 +349,9 @@ export class PlanningService {
         d.status === 'failed' ? await this.successor(trx, id) : null,
       ),
       tasks: (await this.tasks(trx, id)).map(toTask),
-      requirements: await this.requirements(trx, id),
+      requirements,
+      // An amendment names a requirement of the snapshot, so a draft without one has none.
+      amendments: requirements.length ? await this.amendments(trx, id) : [],
     };
   }
 
@@ -488,6 +551,7 @@ export class PlanningService {
         currentVersion: r.version,
         replacedBy: null,
       })),
+      amendments: [],
     };
   }
 
@@ -969,14 +1033,21 @@ export class PlanningService {
         );
       // ADR-0103: a task maps only to requirements selected for this draft; a requirement newly
       // mapped must still be agreed (an existing mapping may stay, to be corrected later).
+      // ADR-0114: or to a successor a person remapped that very task to.
       if (input.tasks.some((e) => e.requirementIds !== undefined)) {
         const snapshot = await this.requirements(trx, id);
         const byId = new Map(snapshot.map((r) => [r.id, r]));
+        const amended = snapshot.length ? await this.amendments(trx, id) : [];
         for (const e of input.tasks) {
           if (!e.requirementIds) continue;
           const had = new Set(byKey.get(e.key)?.requirement_ids ?? []);
           for (const rid of e.requirementIds) {
-            const r = byId.get(rid);
+            const a = amended.find((x) => x.successorId === rid && x.taskKeys.includes(e.key));
+            const r =
+              byId.get(rid) ??
+              (a
+                ? { id: rid, key: a.successorKey, currentStatus: a.successorCurrentStatus }
+                : null);
             if (!r)
               throw new DomainError(
                 'validation_failed',
@@ -1032,6 +1103,124 @@ export class PlanningService {
         },
         'PlanDraftUpdated',
         { draftId: id, objectiveId: d.objective_id },
+      );
+      return this.full(trx, id);
+    });
+  }
+
+  // ------------------------------------------------------------------ successor remap (ADR-0114)
+  /**
+   * "Use agreed successor": the chosen proposed tasks of a ready draft stop mapping to a
+   * superseded requirement of its snapshot and map to the requirement that replaced it. The
+   * person names both; the successor must still be the agreed requirement that replaces that
+   * predecessor in the draft's project (read FOR SHARE, so a concurrent supersession or edit of
+   * it is ordered with this). Each chosen task must map to the predecessor now. The decision is
+   * recorded (predecessor, successor as agreed now, tasks, person, draft version); the planner's
+   * snapshot is untouched. If-Match on the draft (412); not ready 409; `task.write` (controller).
+   */
+  async remapToSuccessor(
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    input: In<typeof PlanDraftSuccessorRemap>,
+  ) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const d = await this.draft(trx, id, true);
+      this.stale(d, expected);
+      if (d.status !== 'ready')
+        throw new DomainError(
+          'conflict',
+          `Only a ready plan draft can be edited; this one is ${d.status}.`,
+        );
+      const pred = (await this.requirements(trx, id)).find((r) => r.id === input.predecessorId);
+      if (!pred)
+        throw new DomainError(
+          'validation_failed',
+          'Only a requirement this plan was drafted against can be replaced in it.',
+          { errors: [{ path: 'predecessorId', message: 'not a requirement of this plan' }] },
+        );
+      const succ = await trx
+        .selectFrom('requirements')
+        .select(['id', 'project_id', 'key', 'statement', 'status', 'version', 'replaces_id'])
+        .where('id', '=', input.successorId)
+        .forShare()
+        .executeTakeFirst();
+      // Another project's requirement (even with the expected key), another tenant's id and an
+      // unrelated one read alike.
+      if (!succ || succ.replaces_id !== pred.id || succ.project_id !== d.project_id)
+        throw new DomainError(
+          'plan_requirement_unavailable',
+          `The requirement named is not the one that replaced ${pred.key} in ${d.project_name}.`,
+          { requirementId: pred.id, key: pred.key, status: pred.currentStatus },
+        );
+      if (succ.status !== 'agreed')
+        throw new DomainError(
+          'plan_requirement_unavailable',
+          `${succ.key}, which replaced ${pred.key}, is ${succ.status}; it must be agreed before tasks are mapped to it.`,
+          { requirementId: succ.id, key: succ.key, status: succ.status },
+        );
+      const byKey = new Map((await this.tasks(trx, id)).map((t) => [t.key, t]));
+      for (const key of input.taskKeys) {
+        const t = byKey.get(key);
+        if (!t)
+          throw new DomainError('validation_failed', `The draft has no task ${key}.`, {
+            errors: [{ path: 'taskKeys', message: `unknown key ${key}` }],
+          });
+        if (!t.requirement_ids.includes(pred.id))
+          throw new DomainError(
+            'validation_failed',
+            `Task ${key} does not map to ${pred.key}; only tasks that do can move to ${succ.key}.`,
+            { errors: [{ path: 'taskKeys', message: `${key} does not map to ${pred.key}` }] },
+          );
+      }
+      const amendment = await trx
+        .insertInto('plan_draft_requirement_amendments')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: d.company_id,
+          draft_id: id,
+          draft_version: d.version,
+          predecessor_id: pred.id,
+          successor_id: succ.id,
+          successor_key: succ.key,
+          successor_version: succ.version,
+          successor_statement: succ.statement,
+          task_keys: input.taskKeys,
+          created_by: ctx.scope.userId,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      for (const key of input.taskKeys) {
+        const cur = byKey.get(key)?.requirement_ids ?? [];
+        const next = [...new Set(cur.map((r) => (r === pred.id ? succ.id : r)))];
+        await trx
+          .updateTable('plan_draft_tasks')
+          .set({ requirement_ids: next })
+          .where('draft_id', '=', id)
+          .where('key', '=', key)
+          .execute();
+      }
+      await trx
+        .updateTable('plan_drafts')
+        .set({ updated_by: ctx.scope.userId })
+        .where('id', '=', id)
+        .execute();
+      await this.audit(
+        trx,
+        ctx,
+        'plan_draft.requirement_remapped',
+        'plan_draft',
+        id,
+        {
+          amendmentId: amendment.id,
+          predecessorId: pred.id,
+          successorId: succ.id,
+          successorVersion: succ.version,
+          taskKeys: input.taskKeys,
+          fromVersion: expected,
+        },
+        'PlanDraftRequirementRemapped',
+        { draftId: id, objectiveId: d.objective_id, predecessorId: pred.id, successorId: succ.id },
       );
       return this.full(trx, id);
     });
@@ -1101,6 +1290,29 @@ export class PlanningService {
           .execute()
       : [];
     const reqById = new Map(reqs.map((r) => [r.id, r]));
+    // ADR-0114: a mapping outside the snapshot is a successor a person remapped that task to.
+    const snapshotIds = new Set(
+      (
+        await trx
+          .selectFrom('plan_draft_requirements')
+          .select('requirement_id')
+          .where('draft_id', '=', id)
+          .execute()
+      ).map((r) => r.requirement_id),
+    );
+    const outside = chosen.some((t) => t.requirement_ids.some((r) => !snapshotIds.has(r)));
+    const amended = outside ? await this.amendments(trx, id) : [];
+    for (const t of chosen)
+      for (const rid of t.requirement_ids)
+        if (
+          !snapshotIds.has(rid) &&
+          !amended.some((a) => a.successorId === rid && a.taskKeys.includes(t.key))
+        )
+          throw new DomainError(
+            'plan_requirement_unavailable',
+            `"${t.title}" is mapped to a requirement this plan was neither drafted against nor amended to. Change the task's requirements, then apply.`,
+            { taskKey: t.key, requirementId: rid, key: null, status: null },
+          );
     for (const t of chosen)
       for (const rid of t.requirement_ids) {
         const r = reqById.get(rid);

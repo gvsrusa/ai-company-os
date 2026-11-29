@@ -22,6 +22,7 @@ import {
   cancelPlanAction,
   draftPlanAction,
   editPlanTaskAction,
+  remapToSuccessorAction,
   selectPlanTaskAction,
 } from './plan-actions';
 import { retryPlanAction } from '@/app/queue-actions';
@@ -144,7 +145,18 @@ export async function PlanSection({
     draft?.status === 'failed' &&
     draft.replacedBy === null &&
     (draft.createdBy === userId || role === 'owner' || role === 'admin');
-  const reqKey = new Map((draft?.requirements ?? []).map((r) => [r.id, r]));
+  const reqKey = new Map<string, { key: string }>([
+    ...(draft?.requirements ?? []).map((r) => [r.id, r] as const),
+    // ADR-0114: successors people remapped tasks to.
+    ...(draft?.amendments ?? []).map((a) => [a.successorId, { key: a.successorKey }] as const),
+  ]);
+  // ADR-0114: superseded requirements of the snapshot whose successor is agreed: the tasks that
+  // still map to them can be moved to it.
+  const replaceable = (draft?.requirements ?? []).flatMap((r) =>
+    r.currentStatus === 'superseded' && r.replacedBy?.status === 'agreed'
+      ? [{ ...r, next: r.replacedBy }]
+      : [],
+  );
   // Included tasks mapped to a requirement that is no longer agreed: apply refuses them.
   const unavailable = (draft?.requirements ?? []).filter(
     (r) => r.currentStatus !== 'agreed' && included.some((x) => x.requirementIds.includes(r.id)),
@@ -267,12 +279,41 @@ export async function PlanSection({
                           <Link href={`/t/${tenantId}/r/${r.replacedBy.id}`}>
                             <Mono>{r.replacedBy.key}</Mono>
                           </Link>{' '}
-                          ({r.replacedBy.status}); this plan still maps to {r.key}.
+                          ({r.replacedBy.status});{' '}
+                          {r.replacedBy.status === 'agreed'
+                            ? `tasks that still map to ${r.key} can use it instead.`
+                            : `this plan still maps to ${r.key}; ${r.replacedBy.key} must be agreed before tasks can use it.`}
                         </>
                       )}
                     </li>
                   ))}
                 </ul>
+                {draft.amendments.length > 0 && (
+                  <ul
+                    className="m-0 grid list-none gap-0.5 p-0 text-muted-foreground"
+                    aria-label="Requirement changes made in review"
+                  >
+                    {draft.amendments.map((a) => (
+                      <li key={a.id} className="[overflow-wrap:anywhere]">
+                        <Mono>{a.taskKeys.join(', ')}</Mono> moved from{' '}
+                        <Mono>{a.predecessorKey}</Mono> to{' '}
+                        <Link href={`/t/${tenantId}/r/${a.successorId}`}>
+                          <Mono>{a.successorKey}</Mono>
+                        </Link>{' '}
+                        (agreed <Mono>v{a.successorVersion}</Mono>) by{' '}
+                        {a.createdBy === userId ? 'you' : 'a member'} on plan{' '}
+                        <Mono>v{a.draftVersion}</Mono>, {when(a.createdAt)}
+                        {a.successorCurrentStatus !== 'agreed' && (
+                          <span className="text-warning">
+                            {' '}
+                            ({a.successorKey} is {a.successorCurrentStatus} now)
+                          </span>
+                        )}
+                        .
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             )}
             {confirming && (
@@ -526,6 +567,81 @@ export async function PlanSection({
                               secondary
                               compact
                             />
+                            {replaceable
+                              .filter((r) => task.requirementIds.includes(r.id))
+                              .map((r) => {
+                                const next = r.next;
+                                const affected = draft.tasks.filter((x) =>
+                                  x.requirementIds.includes(r.id),
+                                );
+                                return (
+                                  <FormOverlay
+                                    key={r.id}
+                                    size="sm"
+                                    variant="outline"
+                                    trigger={
+                                      <>
+                                        Use agreed successor
+                                        <span className="sr-only">
+                                          {' '}
+                                          {next.key} for {task.title}
+                                        </span>
+                                      </>
+                                    }
+                                    title={`Use ${next.key} instead of ${r.key}`}
+                                    description={`${r.key} was replaced by ${next.key}, which is agreed. The chosen tasks map to ${next.key} instead; the plan keeps a record of the change. You are editing version ${draft.version} of this plan draft.`}
+                                  >
+                                    <ActionForm
+                                      id={`successor-${task.key}-${r.key}`}
+                                      action={remapToSuccessorAction.bind(
+                                        null,
+                                        tenantId,
+                                        objectiveId,
+                                        draft.id,
+                                        draft.version,
+                                        r.id,
+                                        next.id,
+                                        next.key,
+                                      )}
+                                      submit={`Use ${next.key}`}
+                                      pending="Saving…"
+                                      afterField={{
+                                        name: 'statements',
+                                        node: (
+                                          <dl className="kv m-0">
+                                            <dt>
+                                              <Mono>{r.key}</Mono> as planned
+                                            </dt>
+                                            <dd className="[overflow-wrap:anywhere]">
+                                              {r.statement}
+                                            </dd>
+                                            <dt>
+                                              <Mono>{next.key}</Mono> agreed{' '}
+                                              <Mono>v{next.version}</Mono>
+                                            </dt>
+                                            <dd className="[overflow-wrap:anywhere]">
+                                              {next.statement}
+                                            </dd>
+                                          </dl>
+                                        ),
+                                      }}
+                                      fields={[
+                                        { kind: 'hidden', name: 'statements', value: '' },
+                                        {
+                                          kind: 'checkboxes',
+                                          name: 'taskKeys',
+                                          label: `Tasks that map to ${next.key} instead`,
+                                          options: affected.map((x) => ({
+                                            value: x.key,
+                                            label: `${x.title}${x.selected ? '' : ' (left out)'}`,
+                                          })),
+                                          defaultValues: [task.key],
+                                        },
+                                      ]}
+                                    />
+                                  </FormOverlay>
+                                );
+                              })}
                             <FormOverlay
                               kind="sheet"
                               size="sm"
@@ -597,10 +713,25 @@ export async function PlanSection({
                                           kind: 'checkboxes' as const,
                                           name: 'requirementIds',
                                           label: 'Realizes requirements',
-                                          options: draft.requirements.map((r) => ({
-                                            value: r.id,
-                                            label: `${r.key}${r.currentStatus === 'agreed' ? '' : ` (${r.currentStatus})`}: ${clip(r.statement, 140)}`,
-                                          })),
+                                          options: [
+                                            ...draft.requirements.map((r) => ({
+                                              value: r.id,
+                                              label: `${r.key}${r.currentStatus === 'agreed' ? '' : ` (${r.currentStatus})`}: ${clip(r.statement, 140)}`,
+                                            })),
+                                            // ADR-0114: a successor this task was moved to.
+                                            ...draft.amendments
+                                              .filter((a) => a.taskKeys.includes(task.key))
+                                              .filter(
+                                                (a, i, all) =>
+                                                  all.findIndex(
+                                                    (b) => b.successorId === a.successorId,
+                                                  ) === i,
+                                              )
+                                              .map((a) => ({
+                                                value: a.successorId,
+                                                label: `${a.successorKey}${a.successorCurrentStatus === 'agreed' ? '' : ` (${a.successorCurrentStatus})`}: ${clip(a.successorStatement, 140)}`,
+                                              })),
+                                          ],
                                           defaultValues: task.requirementIds,
                                         },
                                       ]
@@ -639,7 +770,9 @@ export async function PlanSection({
             <p className="m-0 border-t px-4 py-3 text-warning">
               {unavailable.map((r) => `${r.key} is ${r.currentStatus}`).join('; ')} since this plan
               was drafted. Included tasks still map to {unavailable.length === 1 ? 'it' : 'them'};
-              edit those tasks’ requirements before applying, or the plan is refused.
+              {unavailable.some((r) => replaceable.some((x) => x.id === r.id))
+                ? ' use the agreed successor on each affected task, or edit their requirements, before applying, or the plan is refused.'
+                : ' edit those tasks’ requirements before applying, or the plan is refused.'}
             </p>
           )}
           {editable && !staleObjective && (

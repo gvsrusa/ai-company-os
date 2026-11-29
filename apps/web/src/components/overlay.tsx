@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -27,7 +27,8 @@ export const useCloseOverlay = () => useContext(CloseContext);
  * A button that opens a form in a modal dialog (short, focused) or a right-hand drawer (longer
  * edits that keep the list in view) — docs/design/enterprise-ui.md, "Pattern rules". The form is
  * mounted only while open, so reopening starts clean. Base UI traps focus, closes on Escape and
- * returns focus to the button.
+ * returns focus to the button. With `openOnHash`, it also opens when the page's URL fragment is
+ * that id (a work-queue link landing on the action, ADR-0112).
  */
 export function FormOverlay({
   kind = 'dialog',
@@ -37,6 +38,7 @@ export function FormOverlay({
   title,
   description,
   children,
+  openOnHash,
 }: {
   kind?: 'dialog' | 'sheet';
   trigger: ReactNode;
@@ -45,9 +47,19 @@ export function FormOverlay({
   title: string;
   description?: ReactNode;
   children: ReactNode;
+  openOnHash?: string;
 }) {
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
+  useEffect(() => {
+    if (!openOnHash) return;
+    const check = () => {
+      if (window.location.hash === `#${openOnHash}`) setOpen(true);
+    };
+    check();
+    window.addEventListener('hashchange', check);
+    return () => window.removeEventListener('hashchange', check);
+  }, [openOnHash]);
   const body = <CloseContext.Provider value={close}>{children}</CloseContext.Provider>;
   const button = <Button variant={variant} size={size} />;
   if (kind === 'sheet')

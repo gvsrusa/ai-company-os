@@ -1894,7 +1894,7 @@ export function createActivities(deps: Deps) {
       output?: string;
       reason?: string;
       /** ADR-0097: the answer that ended the run could not be acted on. */
-      incomplete?: { kind: 'truncated' | 'empty'; finishReason: string | null };
+      incomplete?: { kind: 'truncated' | 'empty' | 'filtered'; finishReason: string | null };
       /** ADR-0102: the answer that ended the run took it over its token limit. */
       tokenLimit?: { limit: number; used: number };
     }): Promise<void> {
