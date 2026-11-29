@@ -239,6 +239,20 @@ export function createPlanningActivities(deps: Deps) {
         })
         .where('id', '=', d.id)
         .execute();
+      // ADR-0101: the plan is ready in this same transaction, durably announced, so the relay
+      // plans its `plan_ready` push once per generation (the episode is the planning run).
+      if (result.status === 'ready')
+        await trx
+          .insertInto('outbox_events')
+          .values({
+            tenant_id: env.tenantId,
+            event_type: 'PlanDraftReady',
+            aggregate_type: 'plan_draft',
+            aggregate_id: d.id,
+            aggregate_version: d.version + 1,
+            payload: JSON.stringify({ id: d.id, planningRunId: d.planning_run_id }),
+          })
+          .execute();
       return result.status;
     });
   }

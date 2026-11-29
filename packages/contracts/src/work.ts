@@ -123,12 +123,41 @@ export const Requirement = z
  * of its runs). Anything less is `unverified`.
  */
 export const TraceStatus = z.enum(['verified', 'unverified']);
+/**
+ * ADR-0099: what a linked accepted task's latest acceptance recorded about evidence, from the
+ * acceptance receipt and its immutable citations. `cited`: the reviewer cited at least one
+ * evidence record; `none_cited`: they stated none informed the decision; `not_stated`: they said
+ * neither; `workflow`: the capability-delivery workflow accepted it; `historical`: accepted
+ * without a receipt (before receipts were kept). A citation shows what the reviewer consulted,
+ * not that every acceptance criterion passed.
+ */
+export const AcceptanceCitation = z
+  .enum(['cited', 'none_cited', 'not_stated', 'workflow', 'historical'])
+  .meta({ id: 'AcceptanceCitation' });
+/**
+ * ADR-0099: the linked tasks that are accepted, by what their acceptance recorded. Separate from
+ * the ADR-0030 trace status, which any evidence on an accepted task satisfies.
+ * `acceptedWithCitedEvidence` counts accepted tasks whose recorded human acceptance cited
+ * evidence. The same derivation feeds the project list and the trace.
+ */
+export const AcceptanceCitationSummary = z
+  .object({
+    acceptedTasks: z.number().int().nonnegative(),
+    acceptedWithCitedEvidence: z.number().int().nonnegative(),
+    acceptedNoneCited: z.number().int().nonnegative(),
+    acceptedNotStated: z.number().int().nonnegative(),
+    acceptedByWorkflow: z.number().int().nonnegative(),
+    acceptedHistorical: z.number().int().nonnegative(),
+  })
+  .strict()
+  .meta({ id: 'AcceptanceCitationSummary' });
 export const RequirementList = z
   .object({
     items: z.array(
       Requirement.extend({
         linkCount: z.number().int().nonnegative(),
         trace: TraceStatus,
+        acceptanceCitations: AcceptanceCitationSummary,
       }).strict(),
     ),
   })
@@ -172,6 +201,7 @@ export const RequirementTrace = z
   .object({
     requirement: Requirement,
     status: TraceStatus,
+    acceptanceCitations: AcceptanceCitationSummary,
     tasks: z.array(
       z
         .object({
@@ -193,6 +223,25 @@ export const RequirementTrace = z
               taskVersion: z.number().int().nullable(),
               evidenceBasis: z.enum(['cited', 'none_cited', 'not_stated']).nullable(),
               citedEvidenceIds: z.array(Uuid),
+              /** The acceptance transition; its receipt is on the task page. */
+              transitionId: Uuid,
+              /** ADR-0099: the same classification `acceptanceCitations` counts. */
+              citation: AcceptanceCitation,
+              /**
+               * The cited records as the reviewer saw them (frozen with the acceptance): a later
+               * CI refresh or new evidence never changes the digest or observation time.
+               */
+              citedEvidence: z.array(
+                z
+                  .object({
+                    evidenceId: Uuid,
+                    evidenceType: z.string(),
+                    origin: z.string(),
+                    contentSha256: z.string().nullable(),
+                    observedAt: Timestamp.nullable(),
+                  })
+                  .strict(),
+              ),
               pullRequestNumber: z.number().int().nullable(),
               pullRequestHeadSha: z.string().nullable(),
               /** How the pull request was chosen (ADR-0080); null before it or when historical. */
@@ -545,6 +594,8 @@ export const CodingSetupActionKind = z.enum([
   'inspect_run',
   'review_task',
   'reassign_reviewer',
+  /** ADR-0098: the project's hard spend limit is used up; its spend-limit control. */
+  'raise_spend_limit',
 ]);
 /** The records a step was judged on; the web links each to its page. */
 export const CodingSetupSubject = z
@@ -568,6 +619,8 @@ export const CodingSetupSubject = z
     applicationId: Uuid.optional(),
     /** For a pull request: the task whose page shows it. */
     taskId: Uuid.optional(),
+    /** ADR-0098: for a task to start: the AI employee the run preview passed for. */
+    agentId: Uuid.optional(),
   })
   .strict();
 /** A record a step's evidence refers to, by name ("Run of Cody", "Pull request #12"). */
@@ -599,6 +652,33 @@ export const CodingSetupStep = z
   })
   .strict()
   .meta({ id: 'CodingSetupStep' });
+/**
+ * ADR-0098: how the first-run checklist found its task and employee. `runnable`: the preview
+ * passed for that pair. `blocked`: no evaluated pair passed; the pair shown is the one with the
+ * fewest blocking reasons. `complete` is false when the bound stopped the search before every
+ * candidate pair was judged; the founder can then ask for a specific task (`?task=`).
+ */
+export const CodingSetupPairing = z
+  .object({
+    outcome: z.enum(['runnable', 'blocked']),
+    taskId: Uuid,
+    agentId: Uuid,
+    repositoryId: Uuid.nullable(),
+    /** The task the caller asked to be checked (`?task=`), or null for the search. */
+    requestedTaskId: Uuid.nullable(),
+    /** Previews run for this answer, and task-employee pairs that were candidates. */
+    evaluated: z.number().int().nonnegative(),
+    candidates: z.number().int().nonnegative(),
+    complete: z.boolean(),
+    /** Other ready tasks naming one of the project's repositories, to check instead. */
+    alternatives: z.array(z.object({ id: Uuid, title: z.string() }).strict()),
+  })
+  .strict()
+  .meta({ id: 'CodingSetupPairing' });
+export const CodingSetupQuery = z
+  .object({ task: Uuid.optional() })
+  .strict()
+  .meta({ id: 'CodingSetupQuery' });
 export const CodingSetup = z
   .object({
     projectId: Uuid,
@@ -635,6 +715,14 @@ export const CodingSetup = z
       })
       .strict()
       .nullable(),
+    /**
+     * ADR-0098: the task and AI employee the `run_preview` step was judged on, found by running
+     * the authoritative run preview over a bounded set of ready tasks and same-company employees.
+     * Null once a coding run has started (ADR-0094 judges progress on that run) or when there is
+     * no ready task with a repository and no active employee who can change code. Optional so
+     * a client reads a server from before ADR-0098 (absent: no pairing is offered).
+     */
+    pairing: CodingSetupPairing.nullable().optional(),
     generatedAt: Timestamp,
   })
   .strict()

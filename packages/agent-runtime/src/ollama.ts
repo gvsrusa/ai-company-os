@@ -1,4 +1,5 @@
 import {
+  completionReason,
   ModelError,
   type ChatMessage,
   type ModelAdapter,
@@ -15,6 +16,8 @@ interface OllamaChatResponse {
   prompt_eval_count?: number;
   eval_count?: number;
   total_duration?: number;
+  /** `stop`, `length` (num_predict reached) or `load`. */
+  done_reason?: unknown;
 }
 
 const toOllama = (m: ChatMessage) => {
@@ -96,12 +99,14 @@ export class OllamaAdapter implements ModelAdapter {
           ? (c.function.arguments as Record<string, unknown>)
           : {},
     }));
+    const finish = completionReason(body.done_reason);
     return {
       content: stripReasoning(body.message?.content ?? ''),
       toolCalls: calls,
       promptTokens: body.prompt_eval_count ?? 0,
       completionTokens: body.eval_count ?? 0,
       durationMs: Math.round((body.total_duration ?? 0) / 1e6),
+      ...(finish ? { finishReason: finish } : {}),
     };
   }
 }

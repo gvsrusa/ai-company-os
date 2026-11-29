@@ -8,15 +8,22 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Req,
   Res,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import type { Kysely, Transaction } from 'kysely';
 import type { z } from 'zod';
-import { ObjectiveCreate, ObjectiveUpdate, TaskDependencyCreate } from '@aicos/contracts';
+import {
+  ObjectiveCreate,
+  ObjectiveUpdate,
+  TaskDependencyCandidateQuery,
+  TaskDependencyCreate,
+} from '@aicos/contracts';
 import { withTenantTx, type DB as Schema } from '@aicos/database';
-import { DB } from '../tokens.js';
+import { CURSORS, DB } from '../tokens.js';
+import type { CursorCodec } from '../common/cursor.js';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
 import { runIdempotent } from '../common/idempotency.js';
@@ -30,6 +37,7 @@ export class WorkController {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(WorkService) private readonly work: WorkService,
+    @Inject(CURSORS) private readonly cursors: CursorCodec,
   ) {}
 
   private ctx(req: AppRequest): Ctx {
@@ -130,6 +138,18 @@ export class WorkController {
     const taskId = uuidParam('taskId', id);
     return this.create(req, res, raw, TaskDependencyCreate, (trx, ctx, input) =>
       this.work.addDependency(trx, ctx, taskId, input),
+    );
+  }
+
+  /** Tasks of the same company this task may wait for: the dependency picker (ADR-0100). */
+  @Get('tasks/:taskId/dependency-candidates')
+  @RequireAction('task.write')
+  dependencyCandidates(@Req() req: AppRequest, @Param('taskId') id: string, @Query() raw: unknown) {
+    return this.work.dependencyCandidates(
+      this.ctx(req).scope,
+      this.cursors,
+      uuidParam('taskId', id),
+      parse(TaskDependencyCandidateQuery, raw),
     );
   }
 

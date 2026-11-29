@@ -12,7 +12,6 @@ import {
   ReviewerAssignment,
   TaskDetail,
   TaskEvidence,
-  TaskPage,
   TrackerConflictList,
   TrackerLink,
 } from '@aicos/contracts';
@@ -36,9 +35,9 @@ import { ActionForm, type FieldSpec } from '@/components/action-form';
 import { RailPlace } from '@/components/rail';
 import { personFields, personLabel } from '@/components/person';
 import { StartRunForm } from './start-run';
+import { DependencyPicker } from '@/components/dependency-picker';
 import { AcceptanceReceiptSection } from '@/components/acceptance-receipt';
 import {
-  addDependencyAction,
   removeDependencyAction,
   setReviewerAction,
   transitionTaskAction,
@@ -121,10 +120,11 @@ export default async function TaskRecord({
   searchParams,
 }: {
   params: Promise<{ tenantId: string; taskId: string }>;
-  searchParams: Promise<{ tab?: string }>;
+  searchParams: Promise<{ tab?: string; agent?: string }>;
 }) {
   const { tenantId, taskId } = await params;
-  const asked = (await searchParams).tab;
+  // ADR-0098: `agent` preselects the employee the first-run checklist's preview passed for.
+  const { tab: asked, agent: preferredAgent } = await searchParams;
   const tab = TABS.find((x) => x === asked) ?? 'overview';
   const t = { tenantId };
   const [tenant, d, people, assignment, reviewerIds] = await Promise.all([
@@ -138,9 +138,6 @@ export default async function TaskRecord({
     loadReviewerIds(tenantId),
   ]);
   const stranded = assignment.status === 'ineligible';
-  const siblings = must(
-    await api(TaskPage, `/v1/projects/${encodeURIComponent(d.task.projectId)}/tasks?limit=100`, t),
-  ).items.filter((x) => x.id !== taskId && !d.dependsOn.some((dep) => dep.taskId === x.id));
   // The API's effective blockers (ADR-0061): accepted or cancelled work no longer holds this task,
   // nor does the provider task of a capability request whose delivery released it.
   const waitingOn = d.dependsOn.filter((x) => d.blockingTaskIds.includes(x.taskId));
@@ -470,7 +467,10 @@ export default async function TaskRecord({
         tenantId={tenantId}
         taskId={taskId}
         idempotencyKey={randomUUID()}
-        agents={agents.map((a) => ({ id: a.id, label: `${a.name} (${a.roleTitle})` }))}
+        agents={[
+          ...agents.filter((a) => a.id === preferredAgent),
+          ...agents.filter((a) => a.id !== preferredAgent),
+        ].map((a) => ({ id: a.id, label: `${a.name} (${a.roleTitle})` }))}
       />
     </FormOverlay>
   );
@@ -981,34 +981,14 @@ export default async function TaskRecord({
             count={d.dependsOn.length}
             action={
               write &&
-              siblings.length > 0 &&
               !closed && (
-                <FormOverlay trigger="Add a dependency" size="sm" title="Add a dependency">
-                  <ActionForm
-                    id="dep"
-                    action={addDependencyAction.bind(null, tenantId, taskId)}
-                    idempotencyKey={randomUUID()}
-                    submit="Add dependency"
-                    pending="Adding…"
-                    fields={[
-                      {
-                        kind: 'select',
-                        name: 'dependsOnTaskId',
-                        label: 'Waits for',
-                        options: siblings.map((x) => ({
-                          value: x.id,
-                          label: `${x.title} (${x.state.replace('_', ' ')})`,
-                        })),
-                      },
-                      {
-                        kind: 'text',
-                        name: 'reason',
-                        label: 'Why',
-                        required: true,
-                        maxLength: 500,
-                      },
-                    ]}
-                  />
+                <FormOverlay
+                  trigger="Add a dependency"
+                  size="sm"
+                  title="Add a dependency"
+                  description="This task will wait until the task you choose is accepted. Any project of this company can be searched."
+                >
+                  <DependencyPicker tenantId={tenantId} taskId={taskId} />
                 </FormOverlay>
               )
             }

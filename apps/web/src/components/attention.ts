@@ -185,3 +185,18 @@ export function queueActorLabel(i: QueueItem): string {
 export function queueHref(tenantId: string, i: QueueItem, evidence = false): string {
   return queueLinkPath(tenantId, evidence && i.evidenceLink ? i.evidenceLink : i.link, i.record.id);
 }
+
+/**
+ * ADR-0098: whose work an item that fell to owners and admins is ("Run started by Dave
+ * (suspended)"), or null when the item is the caller's own. Naming them grants nothing.
+ */
+export function queueRoutedFrom(i: QueueItem, name: (userId: string) => string): string | null {
+  const r = i.routedFrom;
+  if (!r) return null;
+  const as = {
+    run_initiator: 'Run started by',
+    task_creator: 'Task created by',
+    blocker: 'Blocked by',
+  };
+  return `${as[r.as]} ${name(r.userId)}`;
+}

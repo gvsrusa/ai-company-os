@@ -77,3 +77,36 @@ export async function suspendMemberAction(
   revalidatePath(`/t/${tenantId}`);
   redirect(`/t/${tenantId}?suspended=${encodeURIComponent(userId)}#people-h`);
 }
+
+/**
+ * Reinstates a suspended teammate (ADR-0101): owners only, against the member version the page
+ * showed. `role` is the retained role the page showed; for an owner or admin the confirmation
+ * checkbox sends it as `confirmRole`, and the API refuses the reinstatement without it. On success
+ * the People list opens; a stale version reloads the page with the current state.
+ */
+export async function reinstateMemberAction(
+  tenantId: string,
+  userId: string,
+  version: number,
+  role: string,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const values = { reason: text(fd, 'reason') };
+  const elevated = role === 'owner' || role === 'admin';
+  const body = {
+    ...values,
+    ...(elevated && text(fd, 'confirmRole') === 'true' ? { confirmRole: role } : {}),
+  };
+  const r = await api(
+    Member,
+    `/v1/tenants/${encodeURIComponent(tenantId)}/members/${encodeURIComponent(userId)}/reinstatement`,
+    { method: 'POST', body, ifMatch: version, canWriteCookies: true },
+  );
+  if (!r.ok) {
+    if (r.status === 412) revalidatePath(`/t/${tenantId}/people/${userId}/reinstate`);
+    return fromProblem(r.problem, values);
+  }
+  revalidatePath(`/t/${tenantId}`);
+  redirect(`/t/${tenantId}?reinstated=${encodeURIComponent(userId)}#people-h`);
+}

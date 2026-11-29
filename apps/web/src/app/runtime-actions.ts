@@ -8,6 +8,7 @@ import {
   AgentRun,
   ModelEndpoint,
   RunIntent,
+  RunAbandonment,
   RunPreview,
   Task,
   TaskTransitionResult,
@@ -171,6 +172,32 @@ export async function cancelRunAction(
   if (!r.ok) return fromProblem(r.problem, {});
   revalidatePath(`/t/${tenantId}/run/${runId}`);
   return { done: 'Cancellation requested. The run stops at its next safe point.' };
+}
+
+/**
+ * Closes a fenced run whose outcome is unknown (ADR-0097). The confirmation carries the run and
+ * the outcome-check revision the owner reviewed; the API refuses it if either moved.
+ */
+export async function abandonRunAction(
+  tenantId: string,
+  runId: string,
+  checkRevision: number,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const v = values(fd);
+  const r = await api(RunAbandonment, `/v1/agent-runs/${encodeURIComponent(runId)}/abandon`, {
+    method: 'POST',
+    body: { runId, checkRevision, reason: text(fd, 'reason').trim() },
+    tenantId,
+    canWriteCookies: true,
+  });
+  if (!r.ok) {
+    revalidatePath(`/t/${tenantId}/run/${runId}`);
+    return fromProblem(r.problem, v);
+  }
+  revalidatePath(`/t/${tenantId}/run/${runId}`);
+  return { done: 'Run closed. Its outcome stays unknown; retry the task to start a new run.' };
 }
 
 /**

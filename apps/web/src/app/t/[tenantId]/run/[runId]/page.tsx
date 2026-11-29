@@ -6,6 +6,7 @@ import {
   ObjectiveDetail,
   Project,
   RunEventList,
+  RunAbandonmentReview,
   RunContinuation,
   RunOutcomeCheck,
   RunReviewFeedback,
@@ -28,6 +29,7 @@ import { ActionForm } from '@/components/action-form';
 import { LiveRefresh } from '@/components/live-refresh';
 import { RailPlace } from '@/components/rail';
 import { RunOutcomeCheckNote } from '@/components/run-outcome-check';
+import { RunAbandonPanel } from '@/components/run-abandon';
 import { cancelRunAction } from '@/app/runtime-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
@@ -183,6 +185,17 @@ export default async function RunInspector({
   const outcomeCheck = outcomeRes.ok ? outcomeRes.data : null;
   // A failed side read must not hide the run; it is said, not swallowed.
   const outcomeUnread = !outcomeRes.ok && outcomeRes.status !== 404;
+  // ADR-0097: an open run with an unknown outcome may be closed by an owner; a closed one shows
+  // the recorded decision.
+  const abandonRes =
+    outcomeCheck?.state === 'unknown' || outcomeCheck?.state === 'abandoned'
+      ? await api(
+          RunAbandonmentReview,
+          `/v1/agent-runs/${encodeURIComponent(runId)}/abandonment`,
+          t,
+        )
+      : null;
+  const abandonReview = abandonRes?.ok ? abandonRes.data : null;
   // ADR-0056: reviewer text is shown as plain text (React escapes it), never as markup.
   const whatToFix = (f: z.infer<typeof ReviewFeedback>, intro: string) => (
     <div className="grid gap-2 px-4 py-3">
@@ -326,6 +339,14 @@ export default async function RunInspector({
       )}
 
       {outcomeCheck && <RunOutcomeCheckNote check={outcomeCheck} />}
+      {abandonReview && (
+        <RunAbandonPanel tenantId={tenantId} review={abandonReview} people={people} />
+      )}
+      {abandonRes && !abandonRes.ok && (
+        <p className="m-0 mb-5 text-muted-foreground">
+          What this run recorded before its outcome became unknown could not be loaded.
+        </p>
+      )}
       {outcomeUnread && live && (
         <p className="m-0 mb-5 text-muted-foreground">
           The platform&apos;s last check of this run&apos;s workflow could not be loaded.

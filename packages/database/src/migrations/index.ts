@@ -81,6 +81,8 @@ import * as m0079 from './0079_run_cancellation_fence_and_deadline.js';
 import * as m0080 from './0080_run_outcome_checks.js';
 import * as m0082 from './0082_identifier_search_and_plan_queue.js';
 import * as m0083 from './0083_member_suspension_and_release_push.js';
+import * as m0084 from './0084_run_abandonment.js';
+import * as m0088 from './0088_plan_ready_push_and_member_reinstatement.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -166,4 +168,6 @@ export const migrations: Record<string, Migration> = {
   '0080_run_outcome_checks': m0080,
   '0082_identifier_search_and_plan_queue': m0082,
   '0083_member_suspension_and_release_push': m0083,
+  '0084_run_abandonment': m0084,
+  '0088_plan_ready_push_and_member_reinstatement': m0088,
 };

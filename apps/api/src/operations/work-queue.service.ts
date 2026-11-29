@@ -17,6 +17,7 @@ import { reviewBasis, unavailableReviewers } from '../common/review-authority.js
 import { OperationsService } from './operations.service.js';
 import { DeploymentVerificationService } from '../releases/verification.service.js';
 import { plansReady } from './plan-ready.js';
+import { blockedTasks, failedTasks, receivesFollowUp } from './stranded-work.js';
 import {
   addressedBy,
   stagingInvalidation,
@@ -40,8 +41,10 @@ const role = (r: 'owner' | 'admin' | 'member'): Actor => ({ type: 'role', role: 
  *   `reviewBasis`): the named reviewer; otherwise any member with `task.review` except the
  *   task's creator, who is offered it only while nobody else could review it (WORK-002). The
  *   approval center's task_review items are replaced by these, so a review appears once.
- * - Failed runs and blocked tasks: the person who started the failed run (or created the task),
- *   or who blocked the task, decides whether to retry or unblock it; they need `task.review`.
+ * - Failed runs and blocked tasks: the person who started the latest run (or created the task),
+ *   or who blocked the task (or created it, when an agent or the system blocked it), decides
+ *   whether to retry or unblock it while they are an active member with `task.review`; otherwise
+ *   it falls to owners and admins, naming that person and why (ADR-0098, `routedFrom`).
  * - Failed handoffs: a run authorized in advance (ADR-0056/0061) that did not start — the task's
  *   latest run intent failed, nothing has started since it was authorized, no newer intent
  *   replaced it and the task is still open. Its author decides while they hold `run.start`;
@@ -369,49 +372,31 @@ export class WorkQueueService {
           );
       }
 
-      // ---- failed tasks whose last run the caller started (or, without a run, created)
+      // ---- failed tasks: the latest run's initiator (or, without a run, the creator) while
+      // they may act, otherwise owners and admins (ADR-0098)
       if (!q.kind || q.kind === 'failed_run') {
-        const failed = await trx
-          .selectFrom('tasks as t')
-          .leftJoin(
-            (eb) =>
-              eb
-                .selectFrom('agent_runs')
-                .distinctOn('task_id')
-                .select(['task_id', 'id', 'failure_reason', 'ended_at', 'initiated_by'])
-                .orderBy('task_id')
-                .orderBy('created_at', 'desc')
-                .as('r'),
-            (join) => join.onRef('r.task_id', '=', 't.id'),
-          )
-          .select([
-            't.id',
-            't.company_id',
-            't.project_id',
-            't.title',
-            't.created_by',
-            't.updated_at',
-            'r.id as run_id',
-            'r.failure_reason',
-            'r.ended_at',
-            'r.initiated_by',
-          ])
-          .where('t.state', '=', 'failed')
-          .execute();
-        for (const f of failed) {
-          if ((f.initiated_by ?? f.created_by) !== scope.userId) continue;
+        for (const f of await failedTasks(trx)) {
+          if (!receivesFollowUp(f.followUp, scope.userId, callerRole)) continue;
+          const stranded = f.followUp.stranded;
+          const reason = f.failure_reason?.replace(/\.$/, '');
+          const who = f.as === 'run_initiator' ? 'started the run' : 'created the task';
           add(
             {
               kind: 'failed_run',
               approvalKind: null,
               record: { type: 'task', id: f.id, title: f.title },
-              detail: f.failure_reason
-                ? `The run you started failed: ${f.failure_reason}. Retry the task or cancel it.`
-                : 'The task failed. Retry it (move it to ready) or cancel it.',
-              actor: you,
+              detail: stranded
+                ? `${reason ? `A run failed: ${reason}.` : 'The task failed.'} The person who ${who} ${f.followUp.strandedText}, so it falls to admins and owners. Retry the task (move it to ready) or cancel it.`
+                : f.failure_reason
+                  ? `The run you started failed: ${f.failure_reason}. Retry the task or cancel it.`
+                  : 'The task failed. Retry it (move it to ready) or cancel it.',
+              actor: stranded ? role('admin') : you,
               runId: f.run_id,
               waitingSince: iso(f.ended_at ?? f.updated_at),
               link: { resource: 'task', id: f.id, tab: null, anchor: null },
+              ...(stranded
+                ? { routedFrom: { userId: f.followUp.responsible, as: f.as, reason: stranded } }
+                : {}),
             },
             f.company_id,
             f.project_id,
@@ -419,40 +404,32 @@ export class WorkQueueService {
         }
       }
 
-      // ---- tasks the caller blocked (or, when an agent blocked it, created)
+      // ---- blocked tasks: whoever blocked it (or, when an agent or the system did, its
+      // creator) while they may act, otherwise owners and admins (ADR-0098)
       if (!q.kind || q.kind === 'blocked_task') {
-        const blocked = await trx
-          .selectFrom('task_transitions as x')
-          .innerJoin('tasks as t', 't.id', 'x.task_id')
-          .distinctOn('x.task_id')
-          .select([
-            't.id',
-            't.company_id',
-            't.project_id',
-            't.title',
-            't.created_by',
-            'x.reason',
-            'x.actor_type',
-            'x.actor_id',
-            'x.created_at',
-          ])
-          .where('t.state', '=', 'blocked')
-          .where('x.to_state', '=', 'blocked')
-          .orderBy('x.task_id')
-          .orderBy('x.created_at', 'desc')
-          .execute();
-        for (const b of blocked) {
-          if ((b.actor_type === 'human' ? b.actor_id : b.created_by) !== scope.userId) continue;
+        for (const b of await blockedTasks(trx)) {
+          if (!receivesFollowUp(b.followUp, scope.userId, callerRole)) continue;
+          const stranded = b.followUp.stranded;
+          const who =
+            b.as === 'blocker'
+              ? 'The person who blocked it'
+              : `It was blocked by ${b.actor_type === 'agent' ? 'an AI employee' : 'the system'}, and the person who created it`;
           add(
             {
               kind: 'blocked_task',
               approvalKind: null,
               record: { type: 'task', id: b.id, title: b.title },
-              detail: `Blocked: ${b.reason}. Resolve the blocker and move the task back to ready.`,
-              actor: you,
+              detail: stranded
+                ? `Blocked: ${b.reason}. ${who} ${b.followUp.strandedText}, so it falls to admins and owners. Resolve the blocker and move the task back to ready.`
+                : `Blocked: ${b.reason}. Resolve the blocker and move the task back to ready.`,
+              actor: stranded ? role('admin') : you,
               runId: null,
               waitingSince: iso(b.created_at),
               link: { resource: 'task', id: b.id, tab: null, anchor: null },
+              transitionId: b.transition_id,
+              ...(stranded
+                ? { routedFrom: { userId: b.followUp.responsible, as: b.as, reason: stranded } }
+                : {}),
             },
             b.company_id,
             b.project_id,

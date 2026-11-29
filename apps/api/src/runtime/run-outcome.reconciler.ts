@@ -12,7 +12,7 @@ import {
   type TenantScope,
 } from '@aicos/database';
 import type { z } from 'zod';
-import type { RunOutcomeCheck } from '@aicos/contracts';
+import type { RunAbandonment, RunOutcomeCheck } from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
 import { DB, LOGGER, TEMPORAL } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
@@ -57,8 +57,69 @@ const ENDED_TEXT: Record<string, string> = {
 const usd = (micros: number) => `$${(micros / 1_000_000).toFixed(6).replace(/0{1,4}$/, '')}`;
 
 type Trx = Transaction<Schema>;
+
+/**
+ * Moves a run's task out of running, only while this run is still the task's latest and the task
+ * still runs it (ADR-0093). Shared by outcome recovery and an owner's closure (ADR-0097). Returns
+ * whether the task moved.
+ */
+export async function moveTaskIfCurrentRun(
+  trx: Trx,
+  ended: { task_id: string; created_at: Date },
+  runId: string,
+  nextTask: 'failed' | 'ready',
+): Promise<boolean> {
+  const moved = await trx
+    .updateTable('tasks')
+    .set({ state: nextTask })
+    .where('id', '=', ended.task_id)
+    .where('state', '=', 'running')
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('agent_runs as n')
+            .select('n.id')
+            .where('n.task_id', '=', ended.task_id)
+            .where('n.id', '<>', runId)
+            .where('n.created_at', '>', ended.created_at),
+        ),
+      ),
+    )
+    .executeTakeFirst();
+  return Number(moved.numUpdatedRows) > 0;
+}
+
+/** Final check states: nothing the reconciler observes later changes them. */
+const FINAL_CHECK_STATES = ['recovered', 'abandoned'] as const;
 type In<T extends z.ZodType> = z.infer<T>;
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
+
+/** The stored decision as the API shows it (ADR-0097). */
+export function abandonmentView(a: {
+  run_id: string;
+  decided_by: string;
+  decided_at: Date;
+  reason: string;
+  check_revision: number;
+  workflow_status: 'NOT_FOUND' | 'UNREACHABLE';
+  last_checked_at: Date | null;
+  cancel_requested_at: Date;
+  unsettled_calls: number;
+  unsettled_micros: string | number;
+}): In<typeof RunAbandonment> {
+  return {
+    runId: a.run_id,
+    decidedBy: a.decided_by,
+    decidedAt: a.decided_at.toISOString(),
+    reason: a.reason,
+    checkRevision: a.check_revision,
+    workflowStatus: a.workflow_status,
+    lastCheckedAt: a.last_checked_at?.toISOString() ?? null,
+    cancelRequestedAt: a.cancel_requested_at.toISOString(),
+    unsettledCalls: a.unsettled_calls,
+    unsettledMicros: Number(a.unsettled_micros),
+  };
+}
 
 /**
  * Runs whose dispatched workflow ended without recording an outcome (ADR-0093). The worker
@@ -155,7 +216,7 @@ export class RunOutcomeReconciler {
         })
         .where('run_id', '=', run.id)
         .where('claim_token', '=', claim)
-        .where('state', '<>', 'recovered')
+        .where('state', 'not in', [...FINAL_CHECK_STATES])
         .execute();
       return;
     }
@@ -182,7 +243,7 @@ export class RunOutcomeReconciler {
             checks: sql<number>`run_outcome_checks.checks + 1`,
             first_checked_at: sql<Date>`coalesce(run_outcome_checks.first_checked_at, now())`,
           })
-          .where('run_outcome_checks.state', '<>', 'recovered'),
+          .where('run_outcome_checks.state', 'not in', [...FINAL_CHECK_STATES]),
       )
       .execute();
   }
@@ -215,7 +276,12 @@ export class RunOutcomeReconciler {
     const { run, check } = found;
     if (claim && check?.claim_token !== claim) return 'skipped' as const;
     if (!(LIVE_RUN_STATES as readonly string[]).includes(run.state)) {
-      if (check && check.state !== 'recovered' && check.state !== 'closed')
+      if (
+        check &&
+        check.state !== 'recovered' &&
+        check.state !== 'closed' &&
+        check.state !== 'abandoned'
+      )
         await withServiceTx(this.db, tenantId, (trx) =>
           this.note(trx, run, claim, {
             state: 'closed',
@@ -345,25 +411,9 @@ export class RunOutcomeReconciler {
         .execute();
       // Only while this run is still the task's latest and the task still runs it.
       const nextTask = cancelled ? 'ready' : 'failed';
-      const moved = await trx
-        .updateTable('tasks')
-        .set({ state: nextTask })
-        .where('id', '=', ended.task_id)
-        .where('state', '=', 'running')
-        .where(({ not, exists, selectFrom }) =>
-          not(
-            exists(
-              selectFrom('agent_runs as n')
-                .select('n.id')
-                .where('n.task_id', '=', ended.task_id)
-                .where('n.id', '<>', run.id)
-                .where('n.created_at', '>', ended.created_at),
-            ),
-          ),
-        )
-        .executeTakeFirst();
+      const taskMoved = await moveTaskIfCurrentRun(trx, ended, run.id, nextTask);
       const correlationId = randomUUID();
-      if (Number(moved.numUpdatedRows) > 0)
+      if (taskMoved)
         await trx
           .insertInto('task_transitions')
           .values({
@@ -397,7 +447,7 @@ export class RunOutcomeReconciler {
           outcome,
           workflowStatus: seen.status,
           taskId: ended.task_id,
-          taskMoved: Number(moved.numUpdatedRows) > 0,
+          taskMoved,
           unsettledCalls: holds.unsettled,
         },
         event: {
@@ -457,10 +507,24 @@ export class RunOutcomeReconciler {
           'c.last_checked_at',
           'c.next_check_at',
           'c.recovered_at',
+          'c.revision',
           'r.state as run_state',
         ])
         .where('c.run_id', '=', runId)
-        .executeTakeFirst(),
+        .executeTakeFirst()
+        .then(async (row) =>
+          row
+            ? {
+                ...row,
+                abandonment:
+                  (await trx
+                    .selectFrom('run_abandonments')
+                    .selectAll()
+                    .where('run_id', '=', runId)
+                    .executeTakeFirst()) ?? null,
+              }
+            : null,
+        ),
     );
     if (!c) throw notFound();
     const live = (LIVE_RUN_STATES as readonly string[]).includes(c.run_state);
@@ -475,6 +539,8 @@ export class RunOutcomeReconciler {
       lastCheckedAt: c.last_checked_at?.toISOString() ?? null,
       nextCheckAt: live ? c.next_check_at.toISOString() : null,
       recoveredAt: c.recovered_at?.toISOString() ?? null,
+      revision: c.revision,
+      abandonment: c.abandonment ? abandonmentView(c.abandonment) : null,
     };
   }
 

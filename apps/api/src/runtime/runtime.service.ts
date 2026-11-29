@@ -1286,29 +1286,39 @@ export class RuntimeService {
   }
 
   /**
-   * RUN-009: a person's verdict on a reviewed task is a quality signal for the route that served
-   * the task's latest completed run's final model step (the route actually used, after any
-   * fallback). Same transaction as the transition; once per run; no run or route, no signal.
+   * RUN-009, ADR-0099: a person's verdict is a quality signal for the route that served the final
+   * model step (`MODEL_COMPLETED`, so a fallback gets the credit) of the run they reviewed. A
+   * named run (already validated as a run of this task) counts only when it succeeded; an
+   * unnamed review counts only when the task has exactly one succeeded run, so attribution is
+   * never guessed. Same transaction as the transition; the first verdict on a run wins; no
+   * eligible run or no completed model step, no signal. Returns the sample written, if any.
    */
   private async recordReviewOutcome(
     trx: Trx,
     ctx: Ctx,
     companyId: string,
     taskId: string,
+    reviewedRunId: string | null,
     accepted: boolean,
-  ): Promise<void> {
-    await sql`
+  ): Promise<{ runId: string; route: string } | null> {
+    const res = await sql<{ run_id: string; route: string }>`
+      WITH eligible AS (
+        SELECT tenant_id, company_id, id FROM agent_runs
+         WHERE task_id = ${taskId} AND company_id = ${companyId} AND state = 'succeeded'
+           ${reviewedRunId ? sql`AND id = ${reviewedRunId}` : sql``}),
+      reviewed AS (SELECT * FROM eligible WHERE (SELECT count(*) FROM eligible) = 1)
       INSERT INTO model_quality_stats (tenant_id, company_id, run_id, route, outcome, reviewed_by)
       SELECT r.tenant_id, r.company_id, r.id, e.payload->>'route',
              ${accepted ? 'accepted' : 'rework'}, ${ctx.scope.userId}
-      FROM (SELECT * FROM agent_runs
-            WHERE task_id = ${taskId} AND company_id = ${companyId} AND state = 'succeeded'
-            ORDER BY ended_at DESC NULLS LAST, id DESC LIMIT 1) r
+      FROM reviewed r
       JOIN LATERAL (SELECT payload FROM run_events
                     WHERE run_id = r.id AND type = 'MODEL_COMPLETED'
                     ORDER BY seq DESC LIMIT 1) e ON true
       WHERE e.payload->>'route' ~ '^[a-z0-9-]+:[A-Za-z0-9._:/-]{1,100}$'
-      ON CONFLICT (tenant_id, company_id, run_id) DO NOTHING`.execute(trx);
+      ON CONFLICT (tenant_id, company_id, run_id) DO NOTHING
+      RETURNING run_id, route`.execute(trx);
+    const row = res.rows[0];
+    return row ? { runId: row.run_id, route: row.route } : null;
   }
 
   /**
@@ -1434,8 +1444,16 @@ export class RuntimeService {
         .returningAll()
         .executeTakeFirst();
       if (!row) throw stale('task');
-      if (t.state === 'in_review' && (to === 'accepted' || to === 'ready'))
-        await this.recordReviewOutcome(trx, ctx, t.company_id, id, to === 'accepted');
+      const qualitySample = decision
+        ? await this.recordReviewOutcome(
+            trx,
+            ctx,
+            t.company_id,
+            id,
+            review.reviewedRunId ?? null,
+            accept,
+          )
+        : null;
       const transition = await trx
         .insertInto('task_transitions')
         .values({
@@ -1542,6 +1560,7 @@ export class RuntimeService {
                 transitionId: transition.id,
                 reviewedRunId: review.reviewedRunId ?? null,
                 evidenceIds: evidence.map((e) => e.id),
+                qualitySample,
               }
             : {}),
           ...(receipt

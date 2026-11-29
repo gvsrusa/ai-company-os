@@ -15,8 +15,10 @@ import { sql, type Kysely, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import {
   MemberDesignRolesUpdate,
+  MemberReinstate,
   MemberSuspend,
   type MemberList,
+  type MemberReinstatementImpact,
   type MemberSuspensionImpact,
 } from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
@@ -27,6 +29,7 @@ import { parse, uuidParam } from '../common/validation.js';
 import { etagFor, expectedVersion } from '../common/http.js';
 import { recordChange } from '../audit/record.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
+import { REVIEW_ROLES } from '../common/review-authority.js';
 
 /** At most this many open named reviews are listed before a suspension. */
 const MAX_REVIEWS = 100;
@@ -45,11 +48,11 @@ export class MembersController {
   constructor(@Inject(DB) private readonly db: Kysely<Schema>) {}
 
   /**
-   * The directory. `suspensions`: include who suspended a member and why, which only owners and
-   * admins see (ADR-0096); everyone sees the membership state.
+   * The directory. `suspensions`: include who suspended (or reinstated) a member and why, which
+   * only owners and admins see (ADR-0096, ADR-0101); everyone sees the membership state.
    */
   private async members(trx: Transaction<Schema>, suspensions = true): Promise<Member[]> {
-    const [rows, roles, versions, latest] = await Promise.all([
+    const [rows, roles, versions, latest, restored] = await Promise.all([
       sql<{
         user_id: string;
         display_name: string;
@@ -69,11 +72,24 @@ export class MembersController {
             .orderBy('id', 'desc')
             .execute()
         : Promise.resolve([]),
+      // The latest reinstatement of each person (ADR-0101).
+      suspensions
+        ? trx
+            .selectFrom('membership_reinstatements')
+            .select(['user_id', 'reinstated_by', 'reason', 'created_at'])
+            .distinctOn('user_id')
+            .orderBy('user_id')
+            .orderBy('created_at', 'desc')
+            .orderBy('id', 'desc')
+            .execute()
+        : Promise.resolve([]),
     ]);
     const version = new Map(versions.map((v) => [v.user_id, v.version]));
     const suspended = new Map(latest.map((x) => [x.user_id, x]));
+    const reinstated = new Map(restored.map((x) => [x.user_id, x]));
     return rows.rows.map((r) => {
       const x = r.state === 'suspended' ? suspended.get(r.user_id) : undefined;
+      const y = r.state === 'active' ? reinstated.get(r.user_id) : undefined;
       return {
         userId: r.user_id,
         displayName: r.display_name,
@@ -83,6 +99,9 @@ export class MembersController {
         version: version.get(r.user_id) ?? 1,
         suspension: x
           ? { by: x.suspended_by, reason: x.reason, at: x.created_at.toISOString() }
+          : null,
+        reinstatement: y
+          ? { by: y.reinstated_by, reason: y.reason, at: y.created_at.toISOString() }
           : null,
       };
     });
@@ -233,6 +252,174 @@ export class MembersController {
       });
       const m = (await this.members(trx)).find((x) => x.userId === userId);
       if (!m) throw notMember();
+      return m;
+    });
+    res.setHeader('ETag', etagFor(member.version));
+    res.setHeader('Cache-Control', 'no-store');
+    return member;
+  }
+
+  /** The suspension a suspended person is in: their latest one no reinstatement ended. */
+  private static async openSuspension(trx: Transaction<Schema>, userId: string) {
+    return trx
+      .selectFrom('membership_suspensions as s')
+      .select(['s.id', 's.suspended_by', 's.created_at'])
+      .where('s.user_id', '=', userId)
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom('membership_reinstatements as r')
+              .select('r.id')
+              .whereRef('r.tenant_id', '=', 's.tenant_id')
+              .whereRef('r.suspension_id', '=', 's.id'),
+          ),
+        ),
+      )
+      .orderBy('s.created_at', 'desc')
+      .orderBy('s.id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+  }
+
+  /**
+   * Before an owner confirms a reinstatement (ADR-0101): the member with the role and design
+   * roles they keep, whether they can be reinstated, whether the role is elevated (owner or
+   * admin: the confirmation must name it) and the open tasks still naming them reviewer, which
+   * become theirs to decide again. A task reassigned during the suspension names someone else
+   * and is not listed. Owners only; the service identity and ids outside the tenant are 404.
+   */
+  @Get('tenants/:tenantId/members/:userId/reinstatement')
+  @RequireAction('member.suspend')
+  async reinstatementImpact(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('tenantId') _id: string,
+    @Param('userId') rawUser: string,
+  ): Promise<z.infer<typeof MemberReinstatementImpact>> {
+    const userId = uuidParam('userId', rawUser);
+    const scope = { userId: requireActor(req).userId, tenantId: requireTenant(req).tenantId };
+    return withTenantTx(this.db, scope, async (trx) => {
+      const member = (await this.members(trx)).find((m) => m.userId === userId);
+      if (!member) throw notMember();
+      const blockedReason =
+        member.state !== 'suspended'
+          ? `This membership is ${member.state}, not suspended.`
+          : !(await MembersController.openSuspension(trx, userId))
+            ? 'This membership has no recorded suspension to end, so it cannot be reinstated here.'
+            : null;
+      res.setHeader('ETag', etagFor(member.version));
+      return {
+        member,
+        canReinstate: blockedReason === null,
+        blockedReason,
+        elevatedRole: member.role === 'owner' || member.role === 'admin',
+        roleCanReview: (REVIEW_ROLES as readonly string[]).includes(member.role),
+        ...(await this.namedReviews(trx, userId)),
+      };
+    });
+  }
+
+  /**
+   * Reinstates a suspended teammate (ADR-0101). Owners only, If-Match on the member's version,
+   * a reason, and for an owner or admin membership `confirmRole` naming that role. The existing
+   * membership is restored in auth.reinstate_member, behind the same per-tenant lock as
+   * suspension: same identity and role, version incremented, and an immutable reinstatement
+   * record tied to the suspension it ends. The audit and outbox events commit with it; the reason
+   * stays in the record (owners and admins see it in the directory). Review eligibility is not
+   * stored anywhere: tasks still naming them become theirs again; reassigned ones stay reassigned.
+   */
+  @Post('tenants/:tenantId/members/:userId/reinstatement')
+  @HttpCode(200)
+  @RequireAction('member.suspend')
+  async reinstate(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('tenantId') _id: string,
+    @Param('userId') rawUser: string,
+    @Body() raw: unknown,
+  ): Promise<Member> {
+    const userId = uuidParam('userId', rawUser);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(MemberReinstate, raw);
+    const scope = { userId: requireActor(req).userId, tenantId: requireTenant(req).tenantId };
+    const member = await withTenantTx(this.db, scope, async (trx) => {
+      const r = await sql<{
+        outcome: string;
+        version: number | null;
+        reinstatement_id: string | null;
+        suspension_id: string | null;
+      }>`SELECT outcome, version, reinstatement_id, suspension_id
+           FROM auth.reinstate_member(${userId}::uuid, ${expected}::integer, ${input.reason},
+                                      ${input.confirmRole ?? null}::text)`.execute(trx);
+      const o = r.rows[0];
+      switch (o?.outcome) {
+        case 'reinstated':
+          break;
+        case 'forbidden':
+          // Another owner suspended the caller first: the caller is no active owner now.
+          throw new DomainError('forbidden', 'Only an active owner can reinstate a member.');
+        case 'not_found':
+          throw notMember();
+        case 'service':
+          throw new DomainError(
+            'forbidden',
+            'The organization’s service identity is not a person and cannot be reinstated.',
+          );
+        case 'stale':
+          throw new DomainError(
+            'precondition_failed',
+            'This membership changed since you opened it. Reload to see its current state.',
+          );
+        case 'not_suspended':
+          throw new DomainError(
+            'conflict',
+            'This membership is not suspended, so there is nothing to reinstate.',
+          );
+        case 'no_record':
+          throw new DomainError(
+            'conflict',
+            'This membership has no recorded suspension to end, so it cannot be reinstated here.',
+          );
+        case 'confirm_role': {
+          const message = 'Confirm that their owner or admin access is restored.';
+          throw new DomainError(
+            'validation_failed',
+            'Reinstating an owner or admin restores that access; confirm the role to restore it.',
+            { errors: [{ path: 'confirmRole', message }] },
+          );
+        }
+        default:
+          throw new Error(`unexpected reinstatement outcome ${String(o?.outcome)}`);
+      }
+      const m = (await this.members(trx)).find((x) => x.userId === userId);
+      if (!m) throw notMember();
+      const reviews = await this.namedReviews(trx, userId);
+      await recordChange(trx, {
+        tenantId: scope.tenantId,
+        actorId: scope.userId,
+        correlationId: req.correlationId,
+        action: 'member.reinstated',
+        resourceType: 'membership',
+        resourceId: userId,
+        metadata: {
+          reinstatementId: o.reinstatement_id,
+          suspensionId: o.suspension_id,
+          version: o.version,
+          role: m.role,
+          designRoles: m.designRoles,
+          openNamedReviews: reviews.namedReviews.length,
+          openNamedReviewsTruncated: reviews.namedReviewsTruncated,
+        },
+        event: {
+          type: 'MemberReinstated',
+          version: o.version ?? 1,
+          payload: {
+            id: userId,
+            reinstatementId: o.reinstatement_id,
+            suspensionId: o.suspension_id,
+          },
+        },
+      });
       return m;
     });
     res.setHeader('ETag', etagFor(member.version));

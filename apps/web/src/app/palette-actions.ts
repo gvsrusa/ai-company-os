@@ -83,12 +83,16 @@ const RECORD_PATH: Record<SearchKind, string> = {
   run: 'run',
   // A build opens on its application's page, selected by id (ADR-0095).
   build: 'a',
+  // Knowledge opens read-only under its company (ADR-0100); see recordHref.
+  knowledge: 'c',
 };
 
 /** Where one result opens: its own page, or for a build, that exact build on its application. */
 function recordHref(tenantId: string, r: SearchResult): string {
   if (r.kind === 'build' && r.context.applicationId)
     return `/t/${tenantId}/a/${r.context.applicationId}?build=${r.id}#build-${r.id}`;
+  if (r.kind === 'knowledge' && r.context.companyId)
+    return `/t/${tenantId}/c/${r.context.companyId}/knowledge/${r.id}`;
   return `/t/${tenantId}/${RECORD_PATH[r.kind]}/${r.id}`;
 }
 
@@ -106,7 +110,42 @@ export interface PaletteRecord extends PaletteItem {
 
 export type RecordSearch = { ok: true; items: PaletteRecord[] } | { ok: false; message: string };
 
+const KNOWLEDGE_KIND: Record<NonNullable<SearchResult['knowledge']>['kind'], string> = {
+  fact: 'Fact',
+  decision: 'Decision',
+  summary: 'Summary',
+  inference: 'Inference',
+};
+const KNOWLEDGE_SOURCE: Record<string, string> = {
+  human: 'a person',
+  document: 'a document',
+  repository: 'a repository',
+  api_spec: 'an API specification',
+  run_output: 'agent run output',
+  task_completion: 'an accepted task',
+};
+
+/**
+ * A knowledge result's kind, company, freshness and source (ADR-0100). Stale and expired items
+ * say so in words, not only by position.
+ */
+function knowledgeContext(r: SearchResult, k: NonNullable<SearchResult['knowledge']>): string {
+  const f = k.freshness;
+  const age = f.ageDays === 0 ? 'captured today' : `captured ${f.ageDays}d ago`;
+  return [
+    KNOWLEDGE_KIND[k.kind],
+    r.context.companyName,
+    r.context.applicationName ?? r.context.projectName,
+    f.status === 'stale' ? 'Stale: re-check its source' : null,
+    f.isExpired ? 'Expired' : null,
+    `from ${KNOWLEDGE_SOURCE[k.provenance.sourceType] ?? k.provenance.sourceType}, ${age}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 function contextOf(r: SearchResult): string {
+  if (r.knowledge) return knowledgeContext(r, r.knowledge);
   const c = r.context;
   // Deployment and build titles already name their application; their repository tells two
   // builds of one commit apart (ADR-0095).

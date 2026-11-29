@@ -43,7 +43,9 @@ const stale = () =>
     'The knowledge item changed since you loaded it. Reload and retry.',
   );
 /** Restricted knowledge is for owners and admins only (also enforced by the row policy). */
-const seesRestricted = (role: Role) => role === 'owner' || role === 'admin';
+export const seesRestricted = (role: Role) => role === 'owner' || role === 'admin';
+/** What a search returns unless a status is asked for: superseded and invalidated items drop out. */
+export const ORDINARY_STATUSES: readonly KnowledgeStatus[] = ['current', 'stale'];
 /** Clock skew tolerated on a client-supplied capture time. */
 const SKEW_MS = 60_000;
 const EXCERPT = 300;
@@ -393,7 +395,7 @@ export class KnowledgeService {
         scopeType: q.scopeType,
         scopeId: q.scopeId,
         kind: q.kind,
-        statuses: q.status ? [q.status] : ['current', 'stale'],
+        statuses: q.status ? [q.status] : ORDINARY_STATUSES,
         includeRestricted: seesRestricted(role),
         limit: q.limit,
       });

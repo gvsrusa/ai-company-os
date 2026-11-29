@@ -6,12 +6,14 @@ import type {
   CodingSetupActionKind,
   CodingSetupStep,
   CodingSetupSubject,
+  RunPreview,
 } from '@aicos/contracts';
 import { can, type Action } from '@aicos/authz';
 import { DomainError, ROLES, type Role } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { RuntimeService } from '../runtime/runtime.service.js';
+import { firstOpenDependency } from '../common/dependencies.js';
 import {
   eligibleReviewers,
   taskReviewBasis,
@@ -21,6 +23,8 @@ import {
 type Step = z.infer<typeof CodingSetupStep>;
 type Subject = z.infer<typeof CodingSetupSubject>;
 type Kind = z.infer<typeof CodingSetupActionKind>;
+type Preview = z.infer<typeof RunPreview>;
+type ReadinessCode = Preview['reasons'][number]['code'];
 
 /** The tool that changes code in the task's repository; a coding run is one that has it. */
 export const CODING_TOOL = 'workspace_write';
@@ -39,7 +43,26 @@ const NEEDS: Record<Kind, Action> = {
   inspect_run: 'project.read',
   review_task: 'task.review',
   reassign_reviewer: 'task.write',
+  raise_spend_limit: 'policy.manage',
 };
+/** ADR-0098: bounds of the pair search: tasks considered, and previews run, per checklist read. */
+const MAX_TASKS = 5;
+const MAX_PREVIEWS = 8;
+const MAX_ALTERNATIVES = 20;
+/** Preview blockers that belong to the task, whichever employee runs it. */
+const TASK_BLOCKERS = new Set<ReadinessCode>(['task_not_ready', 'dependency_open']);
+/** Preview blockers that belong to the employee, whichever of the project's tasks it runs. */
+const AGENT_BLOCKERS = new Set<ReadinessCode>([
+  'agent_paused',
+  'agent_retired',
+  'no_model_route',
+  'pools_disabled',
+  'pool_revoked',
+  'pool_offline',
+  'pool_paid_route_capped',
+  'pool_paid_route_unbounded',
+  'spend_limit_exhausted',
+]);
 const plural: Record<Role, string> = {
   owner: 'owners',
   admin: 'admins',
@@ -60,7 +83,8 @@ const words = (s: string) => s.replace(/_/g, ' ');
  * judged only on the records that exist now (application, repository and its verification,
  * GitHub connection, AI employee, execution policy, a ready task) and finally the run preview
  * itself, which runs the very checks a run start makes. Nothing is assumed or stored, so the
- * checklist resumes wherever the records are.
+ * checklist resumes wherever the records are. The employee, task and preview steps are judged
+ * on one concrete pair found by a bounded preview search (ADR-0098, `findPair`).
  */
 @Injectable()
 export class CodingSetupService {
@@ -73,6 +97,8 @@ export class CodingSetupService {
     scope: TenantScope,
     role: Role,
     projectId: string,
+    /** ADR-0098: check this task (one of the project's open tasks with a repository) instead. */
+    requestedTaskId?: string,
   ): Promise<z.infer<typeof CodingSetup>> {
     const r = await withTenantTx(this.db, scope, async (trx) => {
       const project = await trx
@@ -303,7 +329,10 @@ export class CodingSetupService {
       );
     }
 
-    // 5.–6. an AI employee that can change code, and a policy that lets them
+    // 5.–8. an AI employee that can change code, a policy that lets them, a ready task with the
+    // repository, and the run preview — judged on one concrete pair (ADR-0098). The pair is found
+    // by running the authoritative preview over a bounded set of ready tasks and same-company
+    // employees, so one blocked dependency or one offline pool does not hide a pair that can start.
     const coders = agents.filter(
       (a) => a.allowed_tools.includes(CODING_TOOL) && a.model_routes.length > 0,
     );
@@ -316,7 +345,42 @@ export class CodingSetupService {
     const assigned = new Set(
       tasks.flatMap((t) => (t.assignee_agent_id ? [t.assignee_agent_id] : [])),
     );
+    // Once a coding run has started, steps 7–8 are judged on the run that did (ADR-0094): what
+    // matters next is its result and its review, not whether another task is ready now.
+    const started = delivery.firstCodingRun;
+    const repoIds = new Set(repos.map((x) => x.id));
+    const withRepo = tasks.filter((t) => t.repository_id && repoIds.has(t.repository_id));
+    const goodRepo = new Set(verified.filter(usable).map((x) => x.id));
+    const ready = withRepo.filter((t) => t.state === 'ready');
+    const requested = requestedTaskId ? withRepo.find((t) => t.id === requestedTaskId) : undefined;
+    if (requestedTaskId && !requested)
+      throw new DomainError(
+        'not_found',
+        'The task was not found among this project’s open tasks that name one of its repositories.',
+      );
+
+    const search =
+      !started && repo && activeCoders.length
+        ? await this.findPair(
+            scope,
+            requested
+              ? [requested]
+              : [
+                  ...ready.filter((t) => goodRepo.has(t.repository_id ?? '')),
+                  ...ready.filter((t) => !goodRepo.has(t.repository_id ?? '')),
+                ],
+            (t) => [
+              // The task's assignee first, then employees the policy allows, then the rest.
+              ...activeCoders.filter((a) => a.id === t.assignee_agent_id),
+              ...activeCoders.filter((a) => a.id !== t.assignee_agent_id && policyAllows(a)),
+              ...activeCoders.filter((a) => a.id !== t.assignee_agent_id && !policyAllows(a)),
+            ],
+          )
+        : null;
+    const pair = search?.pair ?? null;
+
     const agent =
+      pair?.agent ??
       activeCoders.find((a) => policyAllows(a) && assigned.has(a.id)) ??
       activeCoders.find(policyAllows) ??
       activeCoders[0];
@@ -374,15 +438,9 @@ export class CodingSetupService {
         }),
       );
 
-    // 7.–8. once a coding run has started, they are judged on the run that did (ADR-0094): what
-    // matters next is its result and its review, not whether another task is ready now.
-    const started = delivery.firstCodingRun;
     // 7. a ready task with a repository
-    const repoIds = new Set(repos.map((x) => x.id));
-    const withRepo = tasks.filter((t) => t.repository_id && repoIds.has(t.repository_id));
-    const goodRepo = new Set(verified.filter(usable).map((x) => x.id));
-    const ready = withRepo.filter((t) => t.state === 'ready');
     const task =
+      pair?.task ??
       ready.find((t) => goodRepo.has(t.repository_id ?? '') && t.assignee_agent_id === agent?.id) ??
       ready.find((t) => goodRepo.has(t.repository_id ?? '')) ??
       ready[0];
@@ -404,7 +462,7 @@ export class CodingSetupService {
       steps.push(
         waiting('ready_task', 'A ready task with the repository', 'Needs a registered repository.'),
       );
-    else if (task)
+    else if (task && task.state === 'ready')
       steps.push(
         step('ready_task', 'A ready task with the repository', {
           state: 'done',
@@ -413,7 +471,7 @@ export class CodingSetupService {
         }),
       );
     else {
-      const notReady = withRepo[0];
+      const notReady = requested ?? withRepo[0];
       const noRepo = tasks.find((t) => t.state === 'ready' && !t.repository_id) ?? tasks[0];
       steps.push(
         step('ready_task', 'A ready task with the repository', {
@@ -446,7 +504,7 @@ export class CodingSetupService {
           subject: { type: 'run', id: started.id },
         }),
       );
-    else if (!task || !agent)
+    else if (!pair || !search)
       steps.push(
         waiting(
           'run_preview',
@@ -455,30 +513,45 @@ export class CodingSetupService {
         ),
       );
     else {
-      const p = await this.runtime.previewRun(scope, task.id, agent.id);
+      const { preview: p, task: t, agent: a } = pair;
       const blocking = p.reasons.filter((x) => x.blocking);
-      const coding = p.effectiveTools.includes(CODING_TOOL);
-      const fix = (code: string | undefined): Step['nextAction'] =>
-        code === 'no_model_route'
-          ? action('edit_policy', 'Edit the execution policy', company)
-          : code === 'task_not_ready' || code === 'dependency_open'
-            ? action('prepare_task', 'Open the task', taskSubject(task.id))
-            : action('configure_employee', 'Open AI employees', company);
+      const searched =
+        search.evaluated > 1
+          ? search.runnable
+            ? ` Checked ${search.evaluated} task and employee pairs to find one that can start.`
+            : search.complete
+              ? ` None of the ${search.candidates} task and employee pairs can start now; this one has the fewest blockers.`
+              : ` Checked ${search.evaluated} of ${search.candidates} task and employee pairs and none can start; choose another task to check it.`
+          : !search.runnable && !search.complete
+            ? ` Checked 1 of ${search.candidates} task and employee pairs; choose another task to check it.`
+            : '';
       steps.push(
-        p.ready && coding
+        search.runnable
           ? step('run_preview', 'Run preview is clean', {
               state: 'done',
-              evidence: `${agent.name} can start on "${task.title}" with ${p.effectiveTools.join(', ')} on ${p.modelRoutes.join(', ')}.`,
-              subject: taskSubject(task.id),
-              nextAction: action('start_run', 'Start the coding run', taskSubject(task.id)),
+              evidence: `${a.name} can start on "${t.title}" in ${repoOfTask(t)} with ${p.effectiveTools.join(', ')} on ${p.modelRoutes.join(', ')}.${searched}`,
+              subject: taskSubject(t.id),
+              nextAction: action('start_run', `Start ${a.name}'s coding run`, {
+                type: 'task',
+                id: t.id,
+                agentId: a.id,
+              }),
             })
           : step('run_preview', 'Run preview is clean', {
               state: 'todo',
-              evidence: blocking.length
-                ? blocking.map((x) => x.message).join(' ')
-                : `A run of ${agent.name} on "${task.title}" would not have ${CODING_TOOL}.`,
-              subject: taskSubject(task.id),
-              nextAction: fix(blocking[0]?.code),
+              evidence:
+                (blocking.length
+                  ? blocking.map((x) => x.message).join(' ')
+                  : `A run of ${a.name} on "${t.title}" would not have ${CODING_TOOL}.`) + searched,
+              subject: taskSubject(t.id),
+              nextAction: await this.remedy(scope, blocking[0]?.code, {
+                action,
+                company,
+                project: { type: 'project', id: projectId },
+                task: taskSubject(t.id),
+                agent: { type: 'agent', id: a.id },
+                policyAllowsCoding: policy.allowedTools.includes(CODING_TOOL),
+              }),
             }),
       );
     }
@@ -510,8 +583,126 @@ export class CodingSetupService {
             pullRequest: delivery.activation.pullRequest,
           }
         : null,
+      pairing: search?.pair
+        ? {
+            outcome: search.runnable ? 'runnable' : 'blocked',
+            taskId: search.pair.task.id,
+            agentId: search.pair.agent.id,
+            repositoryId: search.pair.task.repository_id,
+            requestedTaskId: requested?.id ?? null,
+            evaluated: search.evaluated,
+            candidates: search.candidates,
+            complete: search.complete,
+            alternatives: ready
+              .filter((t) => t.id !== search.pair?.task.id)
+              .slice(0, MAX_ALTERNATIVES)
+              .map((t) => ({ id: t.id, title: t.title })),
+          }
+        : null,
       generatedAt: new Date().toISOString(),
     };
+  }
+
+  /**
+   * ADR-0098: the first task-employee pair the authoritative run preview passes for, in the
+   * order given (tasks in order, each with its employees in order), or else the evaluated pair
+   * with the fewest blocking reasons. Bounded: at most MAX_PREVIEWS previews. A blocker that
+   * belongs to the task (not ready, a dependency) skips that task for every other employee, and
+   * one that belongs to the employee (paused, its pool, its routes, its paid routes under the
+   * project's spend limit) skips that employee for every other task; both are counted as judged.
+   * Read-only: the preview starts, reserves and records nothing.
+   */
+  private async findPair<T extends { id: string }, A extends { id: string }>(
+    scope: TenantScope,
+    taskList: T[],
+    agentsFor: (t: T) => A[],
+  ) {
+    let evaluated = 0;
+    let judged = 0;
+    let candidates = 0;
+    type Pair = { task: T; agent: A; preview: Preview; blockers: number };
+    let best: Pair | null = null;
+    const skipTask = new Set<string>();
+    const skipAgent = new Set<string>();
+    for (const t of taskList) candidates += agentsFor(t).length;
+    for (const t of taskList.slice(0, MAX_TASKS))
+      for (const a of agentsFor(t)) {
+        if (skipTask.has(t.id) || skipAgent.has(a.id)) {
+          judged += 1;
+          continue;
+        }
+        if (evaluated >= MAX_PREVIEWS)
+          return { pair: best, runnable: false, evaluated, candidates, complete: false };
+        const preview = await this.runtime.previewRun(scope, t.id, a.id);
+        evaluated += 1;
+        judged += 1;
+        const blocking = preview.reasons.filter((x) => x.blocking);
+        const coding = preview.effectiveTools.includes(CODING_TOOL);
+        if (preview.ready && coding)
+          return {
+            pair: { task: t, agent: a, preview, blockers: 0 },
+            runnable: true,
+            evaluated,
+            candidates,
+            complete: true,
+          };
+        const blockers = blocking.length + (coding ? 0 : 1);
+        if (!best || blockers < best.blockers) best = { task: t, agent: a, preview, blockers };
+        if (blocking.some((x) => TASK_BLOCKERS.has(x.code))) skipTask.add(t.id);
+        // Every candidate task names a repository, so a run without the coding tool is the
+        // employee's grants or the policy, never the task.
+        if (!coding || blocking.some((x) => AGENT_BLOCKERS.has(x.code))) skipAgent.add(a.id);
+      }
+    return { pair: best, runnable: false, evaluated, candidates, complete: judged === candidates };
+  }
+
+  /** The control that resolves `code`, the first blocking reason of the pair shown (ADR-0098). */
+  private async remedy(
+    scope: TenantScope,
+    code: ReadinessCode | undefined,
+    c: {
+      action: (kind: Kind, label: string, target: Subject) => Step['nextAction'];
+      company: Subject;
+      project: Subject;
+      task: Subject;
+      agent: Subject;
+      policyAllowsCoding: boolean;
+    },
+  ): Promise<Step['nextAction']> {
+    switch (code) {
+      case 'no_model_route':
+        return c.action('edit_policy', 'Edit the execution policy', c.company);
+      case 'task_not_ready':
+        return c.action('prepare_task', 'Move the task to ready', c.task);
+      case 'dependency_open': {
+        const open = await withTenantTx(this.db, scope, (trx) =>
+          firstOpenDependency(trx, c.task.id),
+        );
+        return open
+          ? c.action('prepare_task', `Open "${open.title}", which it waits for`, {
+              type: 'task',
+              id: open.id,
+            })
+          : c.action('prepare_task', 'Open the task', c.task);
+      }
+      case 'spend_limit_exhausted':
+        return c.action('raise_spend_limit', 'Raise the project spend limit', c.project);
+      case 'agent_paused':
+        return c.action('configure_employee', 'Resume the AI employee', c.agent);
+      case 'agent_retired':
+      case 'pools_disabled':
+      case 'pool_revoked':
+      case 'pool_offline':
+      case 'pool_paid_route_capped':
+      case 'pool_paid_route_unbounded':
+        return c.action('configure_employee', 'Open the AI employee', c.agent);
+      case undefined:
+        return c.policyAllowsCoding
+          ? c.action('configure_employee', 'Open the AI employee', c.agent)
+          : c.action('edit_policy', 'Edit the execution policy', c.company);
+      default:
+        return c.action('prepare_task', 'Open the task', c.task);
+    }
   }
 
   /**

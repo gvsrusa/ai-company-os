@@ -31,6 +31,7 @@ import { CURSORS, DB, ENV, LOGGER } from '../tokens.js';
 import type { Env } from '../config/env.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { WorkQueueService } from '../operations/work-queue.service.js';
+import { taskStateEpisode } from '../operations/stranded-work.js';
 import { DeploymentVerificationService } from '../releases/verification.service.js';
 import { pushRequest } from './web-push.js';
 
@@ -66,11 +67,13 @@ const TEXT: Record<QueueKind, string> = {
   staging_invalidated: 'A live release’s staging evidence no longer holds in',
   // Not pushed either (ADR-0094); listed so the text table stays complete.
   reviewer_unavailable: 'A review needs a new reviewer in',
-  // Not pushed (ADR-0095); listed so the text table stays complete.
+  // ADR-0101: its own opt-in; the click opens the exact draft (`?draft=<id>#plan-h`).
   plan_ready: 'A task plan is ready for your decision in',
 };
 /** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
 const FAILED_CHECK_TEXT = 'A production release failed its post-release check in';
+/** ADR-0098: a failed run that fell to owners and admins; the reader did not start it. */
+const STRANDED_FAILED_TEXT = 'A failed run needs someone to act in';
 
 /**
  * The work-queue kind a delivery stands for. A failed handoff (ADR-0056) is delivered under the
@@ -93,7 +96,13 @@ export function itemPath(tenantId: string, item: Pick<Item, 'link' | 'record'>):
 export function payloadFor(tenantId: string, item: Item): z.infer<typeof PushPayload> {
   return PushPayload.parse({
     title: 'AI Company OS',
-    body: `${item.link.anchor === 'recovery' ? FAILED_CHECK_TEXT : TEXT[item.kind]} ${company(item.company.name)}.`,
+    body: `${
+      item.link.anchor === 'recovery'
+        ? FAILED_CHECK_TEXT
+        : item.kind === 'failed_run' && item.routedFrom
+          ? STRANDED_FAILED_TEXT
+          : TEXT[item.kind]
+    } ${company(item.company.name)}.`,
     url: itemPath(tenantId, item),
     tag: `${item.kind}:${item.record.id}`,
   });
@@ -135,7 +144,10 @@ type Outcome =
  *    `verification_due` delivery is sent only while its episode is still the deployment's
  *    current one (ADR-0072); a `staging_invalidated` one only while its invalidation is still
  *    the deployment's current unaddressed one, and a `migration_ready` one only while the
- *    migration is still in that readiness episode (ADR-0096).
+ *    migration is still in that readiness episode (ADR-0096). A `plan_ready` one is sent while its
+ *    draft is still ready from that generation and in the subscriber's queue: the creator's
+ *    (owners' and admins' once the creator can no longer apply plans), not dismissed by them at
+ *    the draft's current version (ADR-0095, ADR-0101).
  * 3. The message is generic text plus the queue link's same-origin app path (page, tab and
  *    anchor, so the click lands on the action), encrypted to the browser; the
  *    request goes through the guarded HTTP client (public addresses only). A 404/410 from the
@@ -214,6 +226,27 @@ export class PushSender {
         this.db,
         scope,
         async (trx) => (await migrationReadiness(trx, d.record_id))?.episode === d.episode,
+      );
+    // ADR-0101: one generation per draft (`plan:<draft>:<planning run>`, apps/worker push-plan).
+    if (d.kind === 'plan_ready')
+      return withTenantTx(this.db, scope, async (trx) => {
+        const p = await trx
+          .selectFrom('plan_drafts')
+          .select(['id', 'status', 'planning_run_id'])
+          .where('id', '=', d.record_id)
+          .executeTakeFirst();
+        return p?.status === 'ready' && `plan:${p.id}:${p.planning_run_id}` === d.episode;
+      });
+    // ADR-0098: a failed or blocked task's episode is its transition into that state; a retry
+    // that failed again, or an unblock that was blocked again, has its own delivery.
+    if (
+      (d.kind === 'failed_run' && !d.episode.startsWith('run_intent:')) ||
+      d.kind === 'blocked_task'
+    )
+      return withTenantTx(
+        this.db,
+        scope,
+        async (trx) => (await taskStateEpisode(trx, d.record_id)) === d.episode,
       );
     return true;
   }

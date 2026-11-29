@@ -116,3 +116,42 @@ export function modelStepSeqs(
     completed: seq + MODEL_STEP_SEQS - 1,
   };
 }
+
+/** Why a model answer cannot be acted on (ADR-0097). */
+export type IncompleteAnswer = {
+  kind: 'truncated' | 'empty';
+  /** The provider's completion reason, when it gave one. */
+  finishReason: string | null;
+  reason: string;
+};
+
+/**
+ * A model answer the run must not act on (ADR-0097): one the provider says it cut off at the
+ * output limit (`length`, whether it carries text or a partial tool call), or one with neither
+ * text nor a tool call (for example only reasoning, which adapters strip). Such an answer ends
+ * the run failed before any of its tool calls runs or anything is published. A tool-only answer
+ * and a final explanation that changed nothing are complete. Deterministic (workflow code).
+ */
+export function incompleteAnswer(res: {
+  content: string;
+  toolCalls: readonly unknown[];
+  finishReason?: string;
+}): IncompleteAnswer | null {
+  const finishReason = res.finishReason ?? null;
+  if (finishReason === 'length')
+    return {
+      kind: 'truncated',
+      finishReason,
+      reason:
+        res.toolCalls.length > 0
+          ? 'incomplete_model_answer: the model stopped at its output limit (finish reason "length") in the middle of a tool call; none of its tool calls ran and nothing was published'
+          : 'incomplete_model_answer: the model stopped at its output limit (finish reason "length") before finishing its answer; nothing was published',
+    };
+  if (res.toolCalls.length === 0 && res.content.trim() === '')
+    return {
+      kind: 'empty',
+      finishReason,
+      reason: `incomplete_model_answer: the model returned neither an answer nor a tool call${finishReason ? ` (finish reason "${finishReason}")` : ''}; nothing was published`,
+    };
+  return null;
+}

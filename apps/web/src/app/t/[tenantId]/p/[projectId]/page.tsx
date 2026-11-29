@@ -46,6 +46,7 @@ import { adoptDesignSystemAction } from '@/app/design-actions';
 import { createRequirementAction, linkObjectiveAction } from '@/app/work-actions';
 import { personFields, personLabel } from '@/components/person';
 import { RailPlace } from '@/components/rail';
+import { citedText } from '@/components/acceptance-receipt';
 import { attentionItems, type AttentionItem } from '@/components/attention';
 import { api } from '@/server/api';
 import {
@@ -86,6 +87,19 @@ const ACTIVE = ['failed', 'blocked', 'in_review', 'running', 'ready', 'proposed'
 const stateWord = (s: string) => s.replace(/_/g, ' ');
 const TABS = ['tasks', 'plan', 'design', 'activity'] as const;
 
+/**
+ * The first-run checklist (ADR-0098), for the task the founder chose to check when they chose
+ * one; a choice that is no longer an open task with a repository falls back to the search.
+ */
+async function loadCodingSetup(p: string, setupTask: string | undefined, t: { tenantId: string }) {
+  const chosen =
+    setupTask && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(setupTask)
+      ? await api(CodingSetup, `/v1/projects/${p}/coding-setup?task=${setupTask}`, t)
+      : null;
+  if (chosen?.ok) return chosen.data;
+  return must(await api(CodingSetup, `/v1/projects/${p}/coding-setup`, t));
+}
+
 export default async function ProjectRecord({
   params,
   searchParams,
@@ -98,6 +112,8 @@ export default async function ProjectRecord({
     holds?: string;
     holdsMonth?: string;
     holdsState?: string;
+    /** ADR-0098: a ready task to check in the first-run checklist instead of the search. */
+    setupTask?: string;
   }>;
 }) {
   const { tenantId, projectId } = await params;
@@ -140,7 +156,7 @@ export default async function ProjectRecord({
       : { items: [], nextCursor: null },
     loadPeople(tenantId),
     // The coding checklist sits on the Tasks tab; other tabs do not read it.
-    tab === 'tasks' ? api(CodingSetup, `/v1/projects/${p}/coding-setup`, t).then(must) : null,
+    tab === 'tasks' ? loadCodingSetup(p, query.setupTask, t) : null,
     // ADR-0094: the reviewer picker offers only who may decide a review.
     loadReviewerIds(tenantId),
   ]);
@@ -569,7 +585,9 @@ export default async function ProjectRecord({
             <p className="m-0 border-b px-4 py-2 text-muted-foreground">
               A requirement is verified once a linked task has been accepted with recorded evidence.
               {requirements.items.length > 0 &&
-                ` ${n(verified)} of ${plural(requirements.items.length, 'requirement')} verified.`}
+                ` ${n(verified)} of ${plural(requirements.items.length, 'requirement')} verified.`}{' '}
+              Reviewer cited counts accepted tasks whose reviewer cited evidence on the acceptance
+              receipt: what they consulted, not proof that every criterion passed.
             </p>
             {requirements.items.length === 0 ? (
               <p className="m-0 px-4 py-5 text-muted-foreground">No requirements yet.</p>
@@ -580,8 +598,9 @@ export default async function ProjectRecord({
                     <TableHead className="pl-4">Key</TableHead>
                     <TableHead>Statement</TableHead>
                     <TableHead>Status</TableHead>
-                    <TableHead>Links</TableHead>
-                    <TableHead className="pr-4">Trace</TableHead>
+                    <TableHead className="max-sm:hidden">Links</TableHead>
+                    <TableHead>Trace</TableHead>
+                    <TableHead className="pr-4 max-sm:hidden">Reviewer cited</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -590,13 +609,28 @@ export default async function ProjectRecord({
                       <TableCell className="pl-4 font-semibold">
                         <Link href={`${base}/r/${r.id}`}>{r.key}</Link>
                       </TableCell>
-                      <TableCell className="min-w-60 whitespace-normal">{r.statement}</TableCell>
+                      <TableCell className="min-w-60 whitespace-normal max-sm:min-w-40">
+                        {r.statement}
+                        <span className="block text-muted-foreground sm:hidden">
+                          {plural(r.linkCount, 'link')}, {citedText(r.acceptanceCitations)}
+                        </span>
+                      </TableCell>
                       <TableCell>
                         <StatusBadge status={r.status} />
                       </TableCell>
-                      <TableCell>{n(r.linkCount)}</TableCell>
-                      <TableCell className="pr-4">
+                      <TableCell className="max-sm:hidden">{n(r.linkCount)}</TableCell>
+                      <TableCell>
                         <StatusBadge status={r.trace} />
+                      </TableCell>
+                      <TableCell className="pr-4 max-sm:hidden">
+                        {r.acceptanceCitations.acceptedTasks === 0 ? (
+                          <span className="text-muted-foreground">No accepted tasks</span>
+                        ) : (
+                          <span className="tabular-nums">
+                            {n(r.acceptanceCitations.acceptedWithCitedEvidence)} of{' '}
+                            {n(r.acceptanceCitations.acceptedTasks)} accepted
+                          </span>
+                        )}
                       </TableCell>
                     </TableRow>
                   ))}

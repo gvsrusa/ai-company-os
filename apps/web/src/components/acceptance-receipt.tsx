@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import type { z } from 'zod';
-import type { AcceptanceReceipt, AgentRun } from '@aicos/contracts';
+import type { AcceptanceCitationSummary, AcceptanceReceipt, AgentRun } from '@aicos/contracts';
 import { Section } from './bits';
 import { label, when } from './chrome';
 import { personLabel, type People } from './person';
@@ -224,4 +224,24 @@ export function traceReceiptText(a: TraceAcceptance, people: People): string {
             ? `; latest ${at} (which one was reviewed was not stated)`
             : `; ${at}`;
   return `Version ${a.taskVersion} accepted on ${when(a.acceptedAt)} by ${personLabel(a.acceptedBy, people)}, who ${cited}${pr}.`;
+}
+
+type CitationSummary = z.infer<typeof AcceptanceCitationSummary>;
+
+/** ADR-0099: one line for a requirement's accepted tasks with reviewer-cited evidence. */
+export const citedText = (s: CitationSummary) =>
+  s.acceptedTasks === 0
+    ? 'no accepted tasks'
+    : `${s.acceptedWithCitedEvidence.toLocaleString('en-US')} of ${s.acceptedTasks.toLocaleString('en-US')} accepted with reviewer-cited evidence`;
+
+/** ADR-0099: how the other accepted tasks were accepted, so none reads as cited. */
+export function citationBreakdown(s: CitationSummary): string {
+  const parts = [
+    [s.acceptedNoneCited, 'stated no evidence informed it'],
+    [s.acceptedNotStated, 'did not say which evidence informed it'],
+    [s.acceptedByWorkflow, 'accepted by the capability delivery workflow'],
+    [s.acceptedHistorical, 'accepted before receipts were kept'],
+  ] as const;
+  const rest = parts.filter(([c]) => c > 0).map(([c, t]) => `${c.toLocaleString('en-US')} ${t}`);
+  return rest.length ? `Of the rest: ${rest.join('; ')}.` : '';
 }

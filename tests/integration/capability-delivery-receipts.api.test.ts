@@ -174,10 +174,14 @@ describe('capability publication writes one workflow receipt (ADR-0073, ADR-0080
       taskVersion: before.task.version,
       evidenceBasis: 'not_stated',
       citedEvidenceIds: [],
+      transitionId: d.acceptance!.transitionId,
+      citation: 'workflow',
+      citedEvidence: [],
       pullRequestNumber: null,
       pullRequestHeadSha: null,
       pullRequestSelection: 'not_stated',
     });
+    expect(tr.acceptanceCitations).toMatchObject({ acceptedTasks: 1, acceptedByWorkflow: 1 });
 
     // Another tenant sees neither the task, its receipt nor the trace.
     await bob.get(`/v1/tasks/${task}`, bh).expect(404);

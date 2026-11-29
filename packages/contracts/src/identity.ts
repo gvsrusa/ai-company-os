@@ -36,6 +36,14 @@ export const Member = z
       .object({ by: Uuid, reason: z.string(), at: z.iso.datetime({ offset: true }) })
       .strict()
       .nullable(),
+    /**
+     * The latest reinstatement while the membership is active again (ADR-0101), else null. Like
+     * `suspension`, only owners and admins see it; everyone else sees null.
+     */
+    reinstatement: z
+      .object({ by: Uuid, reason: z.string(), at: z.iso.datetime({ offset: true }) })
+      .strict()
+      .nullable(),
   })
   .strict()
   .meta({ id: 'Member' });
@@ -78,6 +86,43 @@ export const MemberSuspensionImpact = z
   })
   .strict()
   .meta({ id: 'MemberSuspensionImpact' });
+
+/**
+ * An owner reinstates a suspended teammate (ADR-0101); If-Match carries the member version.
+ * `confirmRole` must name the retained role when it is `owner` or `admin`: restoring elevated
+ * access is confirmed explicitly, never implied.
+ */
+export const MemberReinstate = z
+  .object({
+    reason: z.string().trim().min(1).max(500),
+    confirmRole: z.enum(['owner', 'admin']).optional(),
+  })
+  .strict()
+  .meta({ id: 'MemberReinstate' });
+
+/**
+ * What reinstating a member restores (ADR-0101), shown before an owner confirms: the retained
+ * role and design roles, and the open tasks still naming them reviewer, which become theirs to
+ * decide again. A task reassigned during the suspension stays with its new reviewer and is not
+ * listed.
+ */
+export const MemberReinstatementImpact = z
+  .object({
+    member: Member,
+    /** False unless the membership is suspended with an open suspension record. */
+    canReinstate: z.boolean(),
+    /** Why `canReinstate` is false; null when it is true. */
+    blockedReason: z.string().nullable(),
+    /** True for an owner or admin: the confirmation must name the role (`confirmRole`). */
+    elevatedRole: z.boolean(),
+    /** True when the retained role may decide reviews (named reviews become actionable). */
+    roleCanReview: z.boolean(),
+    namedReviews: MemberSuspensionImpact.shape.namedReviews,
+    /** True when more open named reviews exist than are listed (at most 100 are). */
+    namedReviewsTruncated: z.boolean(),
+  })
+  .strict()
+  .meta({ id: 'MemberReinstatementImpact' });
 
 export const InvitationCreate = z
   .object({

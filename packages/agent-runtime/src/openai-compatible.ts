@@ -1,4 +1,5 @@
 import {
+  completionReason,
   ModelError,
   type ChatMessage,
   type ModelAdapter,
@@ -12,6 +13,7 @@ import { stripReasoning } from './ollama.js';
 interface ChatCompletionResponse {
   id?: unknown;
   choices?: {
+    finish_reason?: unknown;
     message?: {
       content?: string | null;
       tool_calls?: { id?: string; function?: { name?: string; arguments?: unknown } }[];
@@ -184,7 +186,9 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
       throw new ModelError('model endpoint returned a malformed response', false);
     }
     const responseId = providerResponseId(body?.id);
-    const message = body?.choices?.[0]?.message;
+    const choice = body?.choices?.[0];
+    const message = choice?.message;
+    const finishReason = completionReason(choice?.finish_reason);
     if (!message)
       throw new ModelError('model endpoint returned no choice', false, 'unknown', responseId);
     const calls: ToolCall[] = (message.tool_calls ?? []).map((c, i) => {
@@ -216,6 +220,7 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
       durationMs: Date.now() - started,
       usageReported: reported,
       ...(responseId ? { providerResponseId: responseId } : {}),
+      ...(finishReason ? { finishReason } : {}),
     };
   }
 }

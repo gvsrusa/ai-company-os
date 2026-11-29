@@ -1,10 +1,12 @@
 import { z } from 'zod';
 import { Timestamp, Uuid } from './common.js';
+import { KnowledgeFreshness, KnowledgeKind, KnowledgeProvenance } from './knowledge.js';
 
 /**
  * Work-record kinds the tenant search covers (ADR-0052). `run` and `build` are found only by an
  * exact identifier (run id; build id, full commit SHA or artifact digest), never by title text
- * (ADR-0095).
+ * (ADR-0095). `knowledge` finds current and stale company knowledge by title or full text, under
+ * the knowledge store's classification rules (ADR-0100).
  */
 export const SEARCH_KINDS = [
   'company',
@@ -17,6 +19,7 @@ export const SEARCH_KINDS = [
   'deployment',
   'run',
   'build',
+  'knowledge',
 ] as const;
 export const SearchKind = z.enum(SEARCH_KINDS).meta({ id: 'SearchKind' });
 export type SearchKind = z.infer<typeof SearchKind>;
@@ -62,6 +65,20 @@ export const SearchIdentifier = z
   .meta({ id: 'SearchIdentifier' });
 export type SearchIdentifier = z.infer<typeof SearchIdentifier>;
 
+/**
+ * What a knowledge result is and how far to trust it (ADR-0100): its kind, where it came from and
+ * how fresh it is. Only current and stale items are ever returned; a stale one must be labelled.
+ */
+export const SearchKnowledge = z
+  .object({
+    kind: KnowledgeKind,
+    provenance: KnowledgeProvenance,
+    freshness: KnowledgeFreshness,
+  })
+  .strict()
+  .meta({ id: 'SearchKnowledge' });
+export type SearchKnowledge = z.infer<typeof SearchKnowledge>;
+
 export const SearchResult = z
   .object({
     kind: SearchKind,
@@ -73,6 +90,8 @@ export const SearchResult = z
     /** Set when q was this record's id, commit SHA or artifact digest; these rank first. */
     identifier: SearchIdentifier.nullable(),
     context: SearchContext,
+    /** Set for a `knowledge` result only; null for every other kind. */
+    knowledge: SearchKnowledge.nullable(),
     updatedAt: Timestamp,
   })
   .strict()

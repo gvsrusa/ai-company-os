@@ -11,7 +11,7 @@ import { RequirementLinkPicker } from '@/components/link-picker';
 import type { LinkCandidateType } from '@/app/requirement-link-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
-import { traceReceiptText } from '@/components/acceptance-receipt';
+import { citationBreakdown, citedText, traceReceiptText } from '@/components/acceptance-receipt';
 import type { Metadata } from 'next';
 
 /** Page title (WCAG 2.4.2): the requirement's key; the root layout appends the product name. */
@@ -127,6 +127,12 @@ export default async function RequirementRecord({
             <span className="inline-flex items-center gap-1.5">
               Trace <StatusBadge status={tr.status} />
             </span>
+            {tr.acceptanceCitations.acceptedTasks > 0 && (
+              <span className="tabular-nums">
+                Reviewer cited {tr.acceptanceCitations.acceptedWithCitedEvidence} of{' '}
+                {tr.acceptanceCitations.acceptedTasks} accepted
+              </span>
+            )}
             <span>
               Changed <span className="tabular-nums">{when(r.updatedAt)}</span>
             </span>
@@ -219,6 +225,8 @@ export default async function RequirementRecord({
         >
           <p className={NOTE}>
             Verified needs at least one linked task accepted by its reviewer with recorded evidence.
+            {tr.acceptanceCitations.acceptedTasks > 0 &&
+              ` Separately, ${citedText(tr.acceptanceCitations)}, cited on the acceptance receipt. ${citationBreakdown(tr.acceptanceCitations)} A receipt shows what the reviewer consulted, not that every criterion passed.`}
           </p>
           {tr.tasks.length === 0 ? (
             <p className={NONE}>No linked tasks.</p>
@@ -238,9 +246,34 @@ export default async function RequirementRecord({
                   <StatusBadge status={x.state} />
                   {unlink(x.linkId, x.title)}
                   {x.acceptance && (
-                    <p className="m-0 w-full text-muted-foreground">
-                      {traceReceiptText(x.acceptance, people)}
-                    </p>
+                    <div className="w-full text-muted-foreground">
+                      <p className="m-0">
+                        {traceReceiptText(x.acceptance, people)}{' '}
+                        <Link href={`/t/${tenantId}/task/${x.id}#receipt-h`}>
+                          Open receipt<span className="sr-only"> for {x.title}</span>
+                        </Link>
+                      </p>
+                      {x.acceptance.citedEvidence.length > 0 && (
+                        <ul className="m-0 list-disc pl-5">
+                          {x.acceptance.citedEvidence.map((e) => (
+                            <li key={e.evidenceId}>
+                              Cited {e.evidenceType.replace(/_/g, ' ')} from {e.origin}
+                              {e.contentSha256 && (
+                                <>
+                                  , digest <Mono>{e.contentSha256.slice(0, 19)}</Mono>
+                                </>
+                              )}
+                              , observed{' '}
+                              {e.observedAt ? (
+                                <span className="tabular-nums">{when(e.observedAt)}</span>
+                              ) : (
+                                'at a time not kept'
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
                   )}
                 </li>
               ))}

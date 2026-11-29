@@ -58,5 +58,12 @@ describe('runFailureText', () => {
       'The model endpoint answered with HTTP 503.',
     );
     expect(runFailureText('budget exhausted')).toBe('Budget exhausted');
+    expect(
+      runFailureText(
+        'incomplete_model_answer: the model stopped at its output limit (finish reason "length") before finishing its answer; nothing was published',
+      ),
+    ).toBe(
+      'The model’s answer was incomplete: the model stopped at its output limit (finish reason "length") before finishing its answer; nothing was published.',
+    );
   });
 });

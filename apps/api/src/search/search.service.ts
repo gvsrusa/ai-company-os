@@ -10,10 +10,19 @@ import type {
 } from '@aicos/contracts';
 import { SEARCH_KINDS } from '@aicos/contracts';
 import { DomainError, type Role } from '@aicos/domain';
-import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
+import {
+  knowledgeProvenance,
+  withTenantTx,
+  type DB as Schema,
+  type KnowledgeKind,
+  type KnowledgeSourceType,
+  type KnowledgeStatus,
+  type TenantScope,
+} from '@aicos/database';
 import { CURSORS, DB } from '../tokens.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { approvalTitle } from '../approvals/actions.js';
+import { ORDINARY_STATUSES, seesRestricted } from '../knowledge/knowledge.service.js';
 import {
   byRelevance,
   likeEscape,
@@ -44,6 +53,7 @@ const KIND_ACTION: Record<SearchKind, Action> = {
   deployment: 'catalog.read',
   run: 'run.read',
   build: 'catalog.read',
+  knowledge: 'knowledge.read',
 };
 
 /** Kinds found only by an exact identifier, never by title text (ADR-0095). */
@@ -52,8 +62,11 @@ const IDENTIFIER_ONLY: ReadonlySet<SearchKind> = new Set(['run', 'build']);
 /** Approval titles exist only in code: requests are read in pages of this size (ADR-0095). */
 export const APPROVAL_BATCH = 500;
 
+/** Kinds read by their own query rather than the shared `base` SELECT. */
+type Own = 'approval' | 'knowledge';
+
 /** The alias each kind's SELECT gives its own table (constant SQL, never user input). */
-const ALIAS: Record<Exclude<SearchKind, 'approval'>, string> = {
+const ALIAS: Record<Exclude<SearchKind, Own>, string> = {
   company: 'c',
   project: 'p',
   objective: 'o',
@@ -71,7 +84,7 @@ const ALIAS: Record<Exclude<SearchKind, 'approval'>, string> = {
  * the indexes. A digest finds the builds that recorded an artifact with it, and deployments of it.
  */
 function identifierWhere(
-  kind: Exclude<SearchKind, 'approval'>,
+  kind: Exclude<SearchKind, Own>,
   ident: Identifier,
 ): RawBuilder<unknown> | null {
   const a = sql.raw(ALIAS[kind]);
@@ -103,7 +116,7 @@ interface Row {
  * One SELECT per kind yielding the `Row` columns. Each joins its context through the composite
  * `(tenant_id, id)` keys and states the tenant explicitly; RLS applies on top (ADR-0052).
  */
-function base(kind: Exclude<SearchKind, 'approval'>, t: string): RawBuilder<Row> {
+function base(kind: Exclude<SearchKind, Own>, t: string): RawBuilder<Row> {
   switch (kind) {
     case 'company':
       return sql`SELECT c.id, c.name AS title, c.id AS company_id, c.name AS company_name,
@@ -208,6 +221,7 @@ function result(
   r: Row,
   match: MatchTier,
   identifier: SearchIdentifier | null = null,
+  knowledge: SearchResult['knowledge'] = null,
 ): SearchResult {
   return {
     kind,
@@ -225,6 +239,7 @@ function result(
       repositoryId: r.repository_id,
       repositoryName: r.repository_name,
     },
+    knowledge,
     updatedAt: r.ts.toISOString(),
   };
 }
@@ -264,7 +279,9 @@ export class SearchService {
         all.push(
           ...(kind === 'approval'
             ? await this.approvals(trx, scope.tenantId, q, ident, take, offset)
-            : await this.records(trx, kind, scope.tenantId, q, ident, take, offset)),
+            : kind === 'knowledge'
+              ? await this.knowledge(trx, scope.tenantId, role, q, ident, take, offset)
+              : await this.records(trx, kind, scope.tenantId, q, ident, take, offset)),
         );
       return all;
     });
@@ -284,7 +301,7 @@ export class SearchService {
 
   private async records(
     trx: Trx,
-    kind: Exclude<SearchKind, 'approval'>,
+    kind: Exclude<SearchKind, Own>,
     tenantId: string,
     q: string,
     ident: Identifier | null,
@@ -312,6 +329,76 @@ export class SearchService {
       ORDER BY tier, b.ts DESC, b.id DESC
       LIMIT ${take} OFFSET ${offset}`.execute(trx);
     return rows.map((r) => result(kind, r, MATCH_TIERS[r.tier] ?? 'contains'));
+  }
+
+  /**
+   * Company knowledge across the tenant (ADR-0100), under the knowledge store's own rules
+   * (KnowledgeService.search): only current and stale items, restricted ones for owners and
+   * admins only, both applied in the WHERE before ranking, LIMIT and OFFSET, so nothing hidden
+   * shapes a page or its cursor; the row policy enforces the same. Text matches the title
+   * (exact → prefix → contains) or, ranked as `contains`, the full-text index over title and
+   * body. An identifier matches only an item's own id, under the same filters.
+   */
+  private async knowledge(
+    trx: Trx,
+    tenantId: string,
+    role: Role,
+    q: string,
+    ident: Identifier | null,
+    take: number,
+    offset: number,
+  ): Promise<SearchResult[]> {
+    if (ident && ident.type !== 'id') return [];
+    const restricted = seesRestricted(role) ? sql`` : sql`AND k.classification <> 'restricted'`;
+    const lit = likeEscape(q);
+    const match = ident
+      ? sql`AND k.id = ${ident.value}::uuid`
+      : sql`AND (k.title ILIKE ${`%${lit}%`} ESCAPE '\\'
+                 OR k.search @@ websearch_to_tsquery('english', ${q}))`;
+    const tier = ident
+      ? sql`0`
+      : sql`CASE WHEN lower(k.title) = lower(${q}) THEN 0
+                 WHEN k.title ILIKE ${`${lit}%`} ESCAPE '\\' THEN 1 ELSE 2 END`;
+    const { rows } = await sql<
+      Row & {
+        tier: number;
+        kind: KnowledgeKind;
+        status: KnowledgeStatus;
+        source_type: KnowledgeSourceType;
+        source_uri: string | null;
+        source_revision: string | null;
+        captured_at: Date;
+        valid_until: Date | null;
+      }
+    >`
+      SELECT k.id, k.title, c.id AS company_id, c.name AS company_name,
+          p.id AS project_id, p.name AS project_name,
+          a.id AS application_id, a.name AS application_name,
+          NULL::uuid AS repository_id, NULL::text AS repository_name, k.updated_at AS ts,
+          k.kind, k.status, k.source_type, k.source_uri, k.source_revision, k.captured_at,
+          k.valid_until, ${tier} AS tier
+        FROM knowledge_items k
+        JOIN companies c ON c.tenant_id = k.tenant_id AND c.id = k.company_id
+        LEFT JOIN projects p ON k.scope_type = 'project'
+          AND p.tenant_id = k.tenant_id AND p.id = k.scope_id
+        LEFT JOIN applications a ON k.scope_type = 'application'
+          AND a.tenant_id = k.tenant_id AND a.id = k.scope_id
+        WHERE k.tenant_id = ${tenantId}
+          AND k.status IN (${sql.join(ORDINARY_STATUSES.map((x) => sql`${x}`))})
+          ${restricted}
+          ${match}
+        ORDER BY tier, k.updated_at DESC, k.id DESC
+        LIMIT ${take} OFFSET ${offset}`.execute(trx);
+    const now = new Date();
+    return rows.map((r) =>
+      result(
+        'knowledge',
+        r,
+        ident ? 'exact' : (MATCH_TIERS[r.tier] ?? 'contains'),
+        ident ? 'id' : null,
+        { kind: r.kind, ...knowledgeProvenance(r, now) },
+      ),
+    );
   }
 
   /**

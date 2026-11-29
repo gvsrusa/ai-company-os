@@ -5,7 +5,7 @@ import type { z } from 'zod';
 import type { CodingSetup, CodingSetupStep, CodingSetupSubject } from '@aicos/contracts';
 import { ago, when } from '@/components/chrome';
 import { Section, StatusBadge } from '@/components/bits';
-import { buttonVariants } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 
 type Setup = z.infer<typeof CodingSetup>;
 type Step = z.infer<typeof CodingSetupStep>;
@@ -35,8 +35,12 @@ function actionHref(base: string, companyId: string, a: NonNullable<Step['nextAc
     case 'edit_policy':
       return `${c}/agents#policy-h`;
     case 'prepare_task':
-    case 'start_run':
       return `${base}/task/${a.target.id}`;
+    case 'start_run':
+      // ADR-0098: the start form opens on the employee the preview passed for; it rechecks.
+      return `${base}/task/${a.target.id}${a.target.agentId ? `?agent=${a.target.agentId}` : ''}`;
+    case 'raise_spend_limit':
+      return `${base}/p/${a.target.id}?tab=activity#spend-limit-h`;
     case 'create_task':
       return `${base}/p/${a.target.id}`;
     case 'inspect_run':
@@ -169,6 +173,49 @@ export function CodingSetupPanel({
     </ol>
   );
 
+  // ADR-0098: when no pair could start, or the search stopped at its bound, the founder may
+  // check another ready task; the checklist then judges that task with each employee.
+  const pairing = setup.pairing;
+  const chooser = pairing &&
+    (pairing.outcome === 'blocked' || pairing.requestedTaskId) &&
+    (pairing.alternatives.length > 0 || pairing.requestedTaskId) && (
+      <form
+        method="get"
+        action={`${base}/p/${setup.projectId}#setup-h`}
+        aria-label="Check another task"
+        className="flex flex-wrap items-end gap-3 border-t px-4 py-3"
+      >
+        <input type="hidden" name="tab" value="tasks" />
+        {pairing.alternatives.length > 0 && (
+          <>
+            <div className="field min-w-44 flex-1 sm:max-w-80">
+              <label htmlFor="setup-task">
+                {pairing.complete ? 'Check another ready task' : 'Not every task was checked'}
+              </label>
+              <select id="setup-task" name="setupTask" defaultValue="" required>
+                <option value="" disabled>
+                  Choose a ready task
+                </option>
+                {pairing.alternatives.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Button type="submit" variant="outline" size="lg">
+              Check this task
+            </Button>
+          </>
+        )}
+        {pairing.requestedTaskId && (
+          <Link className="self-center" href={`${base}/p/${setup.projectId}?tab=tasks#setup-h`}>
+            Find a pair that can start
+          </Link>
+        )}
+      </form>
+    );
+
   if (setup.activation) {
     const a = setup.activation;
     return (
@@ -218,6 +265,7 @@ export function CodingSetupPanel({
           : 'What this project needs before an AI employee can change its code, and then until its first deliverable is accepted. Each step is read from the records as they are now.'}
       </p>
       {list}
+      {chooser}
     </Section>
   );
 }

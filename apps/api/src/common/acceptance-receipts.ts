@@ -302,11 +302,14 @@ export async function taskAcceptance(
   };
 }
 
-/** Compact acceptance receipts for a requirement trace, keyed by task id. */
+/**
+ * Compact acceptance receipts for a requirement trace, keyed by task id. The citation class
+ * (ADR-0099) is added by the requirement trace from its one derivation.
+ */
 export async function traceAcceptances(
   trx: Trx,
   taskIds: string[],
-): Promise<Map<string, TraceAcceptance>> {
+): Promise<Map<string, Omit<TraceAcceptance, 'citation'>>> {
   const found = await latestAcceptances(trx, taskIds);
   const recorded = found.filter((a) => a.receipt).map((a) => a.t.id);
   const cited = await citedFor(trx, recorded);
@@ -320,6 +323,14 @@ export async function traceAcceptances(
         taskVersion: r?.task_version ?? null,
         evidenceBasis: r?.evidence_basis ?? null,
         citedEvidenceIds: (cited.get(t.id) ?? []).map((e) => e.evidenceId),
+        transitionId: t.id,
+        citedEvidence: (cited.get(t.id) ?? []).map((e) => ({
+          evidenceId: e.evidenceId,
+          evidenceType: e.evidenceType,
+          origin: e.origin,
+          contentSha256: e.contentSha256,
+          observedAt: e.observedAt,
+        })),
         pullRequestNumber: r?.pr_number ?? null,
         pullRequestHeadSha: r?.pr_head_sha ?? null,
         pullRequestSelection: r?.pr_selection ?? null,

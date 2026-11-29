@@ -23,6 +23,8 @@ export const PushKind = z.enum([
   'staging_invalidated',
   /** A consumer migration ready to complete (ADR-0086); its own opt-in (ADR-0096). */
   'migration_ready',
+  /** A generated task plan waiting for a decision (ADR-0095); its own opt-in (ADR-0101). */
+  'plan_ready',
 ]);
 
 const B64URL = /^[A-Za-z0-9_-]+={0,2}$/;
@@ -69,7 +71,7 @@ export const PushSubscriptionCreate = z
     kinds: z
       .array(PushKind)
       .min(1)
-      .max(7)
+      .max(8)
       .refine((k) => new Set(k).size === k.length, 'kinds must not repeat'),
   })
   .strict()
@@ -101,12 +103,13 @@ export const PushSubscriptionList = z
 
 /**
  * A same-origin app path a notification may open: `/t/<tenant uuid>` followed by plain path
- * segments, optionally `?tab=<name>`, optionally `#<element id>` (lower-case letters, digits and
- * hyphens: the queue link's anchor, ADR-0096). No scheme, host, `//`, backslash, dot segments or
- * other query.
+ * segments, optionally one query — `?tab=<name>`, or `?draft=<lower-case uuid>` (one exact plan
+ * draft, ADR-0101) — optionally `#<element id>` (lower-case letters, digits and hyphens: the
+ * queue link's anchor, ADR-0096). No scheme, host, `//`, backslash, dot segments or other query.
+ * apps/web/public/sw.js repeats this pattern.
  */
 const APP_PATH =
-  /^\/t\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/[A-Za-z0-9_-]+)*(\?tab=[a-z_]{1,30})?(#[a-z][a-z0-9-]{0,79})?$/;
+  /^\/t\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/[A-Za-z0-9_-]+)*(\?(tab=[a-z_]{1,30}|draft=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?(#[a-z][a-z0-9-]{0,79})?$/;
 export function isSafeAppPath(v: unknown): v is string {
   return typeof v === 'string' && v.length <= 300 && APP_PATH.test(v);
 }
@@ -161,7 +164,7 @@ export function queueLinkPath(tenantId: string, link: QueueLink, recordId: strin
       : anchor
         ? (ANCHOR_ID[anchor] ?? anchor)
         : null;
-  // ADR-0095: an objective link opens one exact plan draft (never pushed: no push kind carries it).
+  // ADR-0095: an objective link opens one exact plan draft (pushed as `plan_ready`, ADR-0101).
   const query = tab ? `?tab=${tab}` : link.draftId ? `?draft=${link.draftId}` : '';
   return `${path}${query}${at ? `#${at}` : ''}`;
 }

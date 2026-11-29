@@ -178,6 +178,7 @@ export function createPoolActivities(deps: PoolDeps) {
             completionTokens: res.completionTokens,
             durationMs: Math.max(0, Math.round(res.durationMs)),
             ...(res.usageReported === undefined ? {} : { usageReported: res.usageReported }),
+            ...(res.finishReason ? { finishReason: res.finishReason } : {}),
           },
           latencyMs: Date.now() - started,
         };

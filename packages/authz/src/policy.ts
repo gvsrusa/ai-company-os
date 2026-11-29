@@ -33,6 +33,8 @@ export const ACTIONS = [
   'member.roles',
   /** End a teammate's access by suspending their membership (ADR-0096). Owners only. */
   'member.suspend',
+  /** Close a fenced task run whose outcome is unknown (ADR-0097). Owners only. */
+  'run.abandon',
   /** Provider/approver side of reuse: grants, change approvals, credentials, capability delivery. */
   'reuse.decide',
   /** Read the tenant audit trail (owners, admins, auditors). */
@@ -86,7 +88,7 @@ export const SERVICE_ACTIONS = [
 ] as const;
 const PEOPLE_ACTIONS = ACTIONS.filter((a) => !(SERVICE_ACTIONS as readonly string[]).includes(a));
 /** Actions only an owner performs (ADR-0096). */
-export const OWNER_ACTIONS = ['member.suspend'] as const;
+export const OWNER_ACTIONS = ['member.suspend', 'run.abandon'] as const;
 const ADMIN_ACTIONS = PEOPLE_ACTIONS.filter(
   (a) => !(OWNER_ACTIONS as readonly string[]).includes(a),
 );

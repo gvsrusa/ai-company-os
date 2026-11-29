@@ -178,6 +178,41 @@ describe('push contracts', () => {
     ])
       expect(isSafeAppPath(p), p).toBe(true);
   });
+  it('opens one exact plan draft, and nothing else in its query (ADR-0101)', () => {
+    const d = '0b3458fd-f972-435a-b84a-9a83876b2bc1';
+    const ok = `/t/${t}/o/${id}?draft=${d}#plan-h`;
+    expect(isSafeAppPath(ok)).toBe(true);
+    expect(isSafeAppPath(`/t/${t}/o/${id}?draft=${d}`)).toBe(true);
+    expect(
+      itemPath(t, {
+        link: { resource: 'objective', id, tab: null, anchor: 'plan', draftId: d },
+        record: { type: 'plan_draft', id: d, title: 'x' },
+      }),
+    ).toBe(ok);
+    const malformed = [
+      `/t/${t}/o/${id}?draft=latest#plan-h`,
+      `/t/${t}/o/${id}?draft=${d.toUpperCase()}`,
+      `/t/${t}/o/${id}?draft=${d.slice(0, -1)}`,
+      `/t/${t}/o/${id}?draft=${d}x`,
+      `/t/${t}/o/${id}?draft=${d}&next=https://evil.example`,
+      `/t/${t}/o/${id}?tab=plan&draft=${d}`,
+      `/t/${t}/o/${id}?draft=${d}?tab=plan`,
+      `/t/${t}/o/${id}?draft=`,
+      `/t/${t}/o/${id}?draft=${d}/../../logout`,
+      `/t/${t}/o/${id}?Draft=${d}`,
+    ];
+    for (const bad of malformed) expect(isSafeAppPath(bad), bad).toBe(false);
+    expect(
+      PushPayload.safeParse({ title: 'x', body: 'y', url: malformed[0], tag: 'z' }).success,
+    ).toBe(false);
+    // The service worker agrees with the contract on every one of them.
+    const code = readFileSync(new URL('../../../web/public/sw.js', import.meta.url), 'utf8');
+    const safePath = runInNewContext(`${code}\n;safePath`, {
+      self: { addEventListener: () => undefined },
+    }) as (v: unknown) => string;
+    expect(safePath(ok)).toBe(ok);
+    for (const bad of malformed) expect(safePath(bad), bad).toBe('/');
+  });
   it('delivers a failed handoff under the failed-run opt-in', () => {
     expect(queueKindOf('failed_run', `run_intent:${id}`)).toBe('failed_handoff');
     expect(queueKindOf('failed_run', `task:${id}:x`)).toBe('failed_run');

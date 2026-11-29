@@ -2,6 +2,8 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type RawBuilder, type Selectable, type Transaction } from 'kysely';
 import type { z } from 'zod';
 import type {
+  AcceptanceCitation,
+  AcceptanceCitationSummary,
   Requirement,
   RequirementCreate,
   RequirementLink,
@@ -90,6 +92,53 @@ const taskEvidence = (task: ReturnType<typeof sql.ref>) =>
         WHERE e.subject_id = ${task}
            OR e.subject_id IN (SELECT ar.id FROM agent_runs ar WHERE ar.task_id = ${task}))`;
 
+type Citation = In<typeof AcceptanceCitation>;
+type CitationSummary = In<typeof AcceptanceCitationSummary>;
+
+/**
+ * ADR-0099: the one derivation of what each linked, accepted task's latest acceptance recorded
+ * about evidence, from the acceptance receipt and its immutable citations (never from evidence
+ * that merely exists on the task or its runs). Same latest-acceptance order as the receipts.
+ */
+async function linkedAcceptanceCitations(
+  trx: Trx,
+  requirementIds: string[],
+): Promise<{ requirement_id: string; task_id: string; citation: Citation }[]> {
+  if (requirementIds.length === 0) return [];
+  const res = await sql<{ requirement_id: string; task_id: string; citation: Citation }>`
+    SELECT l.requirement_id, t.id AS task_id,
+           CASE WHEN rc.transition_id IS NULL THEN 'historical'
+                WHEN rc.source <> 'review' THEN 'workflow'
+                WHEN rc.evidence_basis = 'cited' AND EXISTS (
+                       SELECT 1 FROM task_transition_evidence te
+                        WHERE te.tenant_id = rc.tenant_id AND te.transition_id = rc.transition_id)
+                  THEN 'cited'
+                WHEN rc.evidence_basis = 'none_cited' THEN 'none_cited'
+                ELSE 'not_stated' END AS citation
+      FROM requirement_links l
+      JOIN tasks t ON t.id = l.subject_id
+      LEFT JOIN LATERAL (
+        SELECT tt.id FROM task_transitions tt
+         WHERE tt.task_id = t.id AND tt.to_state = 'accepted'
+         ORDER BY tt.created_at DESC, tt.id DESC LIMIT 1) a ON true
+      LEFT JOIN task_acceptance_receipts rc ON rc.transition_id = a.id
+     WHERE l.requirement_id = ANY(${requirementIds}::uuid[])
+       AND l.subject_type = 'task' AND t.state = 'accepted'`.execute(trx);
+  return res.rows;
+}
+
+const summarize = (cs: Citation[]): CitationSummary => {
+  const n = (c: Citation) => cs.filter((x) => x === c).length;
+  return {
+    acceptedTasks: cs.length,
+    acceptedWithCitedEvidence: n('cited'),
+    acceptedNoneCited: n('none_cited'),
+    acceptedNotStated: n('not_stated'),
+    acceptedByWorkflow: n('workflow'),
+    acceptedHistorical: n('historical'),
+  };
+};
+
 /** `%`, `_` and `\\` are literal in a search term. */
 const likeEscape = (q: string) => q.replace(/[\\%_]/g, (c) => `\\${c}`);
 
@@ -177,11 +226,18 @@ export class RequirementsService {
         .orderBy('r.seq')
         .limit(500)
         .execute();
+      const citations = await linkedAcceptanceCitations(
+        trx,
+        rows.map((r) => r.id),
+      );
       return {
         items: rows.map((r) => ({
           ...toRequirement(r),
           linkCount: r.link_count,
           trace: r.verified ? ('verified' as const) : ('unverified' as const),
+          acceptanceCitations: summarize(
+            citations.filter((c) => c.requirement_id === r.id).map((c) => c.citation),
+          ),
         })),
       };
     });
@@ -329,7 +385,8 @@ export class RequirementsService {
   /**
    * Everything a requirement is realized or proven by: linked tasks (with state and evidence),
    * design briefs, pull requests (linked, or opened for linked tasks), interface versions, and
-   * the evidence recorded on all of them. `verified` needs an accepted task with evidence.
+   * the evidence recorded on all of them. `verified` needs an accepted task with evidence
+   * (ADR-0030); `acceptanceCitations` separately counts what each acceptance cited (ADR-0099).
    */
   async trace(scope: TenantScope, id: string): Promise<In<typeof RequirementTrace>> {
     return withTenantTx(this.db, scope, async (trx) => {
@@ -451,9 +508,16 @@ export class RequirementsService {
         trx,
         tasks.filter((t) => t.state === 'accepted').map((t) => t.id),
       );
+      const citations = await linkedAcceptanceCitations(trx, [id]);
+      const citationOf = new Map(citations.map((c) => [c.task_id, c.citation]));
+      const acceptanceOf = (taskId: string) => {
+        const a = acceptances.get(taskId);
+        return a ? { ...a, citation: citationOf.get(taskId) ?? ('historical' as const) } : null;
+      };
       return {
         requirement: toRequirement(req),
         status: verified ? 'verified' : 'unverified',
+        acceptanceCitations: summarize(citations.map((c) => c.citation)),
         tasks: byId(tasks, ids('task')).map((t) => ({
           linkId: linkFor('task', t.id) as string,
           id: t.id,
@@ -461,7 +525,7 @@ export class RequirementsService {
           title: t.title,
           state: t.state,
           evidenceCount: t.evidence_count,
-          acceptance: acceptances.get(t.id) ?? null,
+          acceptance: acceptanceOf(t.id),
         })),
         designBriefs: byId(briefs, ids('design_brief')).map((b) => ({
           linkId: linkFor('design_brief', b.id) as string,

@@ -7,9 +7,11 @@ import type {
   ObjectiveDetail,
   ObjectiveUpdate,
   TaskDependency,
+  TaskDependencyCandidatePage,
+  TaskDependencyCandidateQuery,
   TaskDependencyCreate,
 } from '@aicos/contracts';
-import { DomainError, TERMINAL_TASK_STATES } from '@aicos/domain';
+import { DomainError, isUuid, TERMINAL_TASK_STATES } from '@aicos/domain';
 import {
   isCheckViolation,
   isUniqueViolation,
@@ -20,6 +22,8 @@ import {
 } from '@aicos/database';
 import { DB } from '../tokens.js';
 import { recordChange } from '../audit/record.js';
+import type { CursorCodec } from '../common/cursor.js';
+import { likeEscape } from '../search/ranking.js';
 import { assertActiveMember, cycle } from '../common/members.js';
 import { RuntimeService } from '../runtime/runtime.service.js';
 
@@ -31,6 +35,8 @@ export interface Ctx {
 }
 
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
+const closedTask = (state: string) =>
+  new DomainError('conflict', `The task is ${state}; it no longer waits on anything.`);
 const iso = (d: Date) => d.toISOString();
 type ObjectiveRow = Omit<Selectable<ObjectivesTable>, 'target_date'> & {
   target_date: string | null;
@@ -282,11 +288,7 @@ export class WorkService {
       throw new DomainError('not_found', 'The task it depends on was not found in this company.');
     if (taskId === input.dependsOnTaskId)
       throw new DomainError('conflict', 'A task cannot depend on itself.');
-    if (TERMINAL_TASK_STATES.includes(task.state))
-      throw new DomainError(
-        'conflict',
-        `The task is ${task.state}; it no longer waits on anything.`,
-      );
+    if (TERMINAL_TASK_STATES.includes(task.state)) throw closedTask(task.state);
     const loop = await sql<{ found: boolean }>`
       WITH RECURSIVE reach(id) AS (
         SELECT ${input.dependsOnTaskId}::uuid
@@ -328,6 +330,94 @@ export class WorkService {
       dependsOnTaskId: row.depends_on_task_id,
       reason: row.reason,
       createdAt: iso(row.created_at),
+    };
+  }
+
+  /**
+   * Tasks `taskId` may wait for, searched across every project of its company (ADR-0100). The
+   * company comes from the source task, never from the caller. Excluded before paging: the task
+   * itself, tasks it already waits for, and tasks that already wait for it directly or
+   * transitively (adding one would close a cycle). `q` is one exact task id, or words that must
+   * all appear in the title. Newest first on (created_at, id); the cursor is bound to the source
+   * task and the query. The picker only offers; `addDependency` re-checks everything on submit.
+   */
+  async dependencyCandidates(
+    scope: TenantScope,
+    cursors: CursorCodec,
+    taskId: string,
+    input: In<typeof TaskDependencyCandidateQuery>,
+  ): Promise<In<typeof TaskDependencyCandidatePage>> {
+    const q = input.q ?? '';
+    const listScope = `dependency-candidates:${scope.tenantId}:${taskId}:${q.toLowerCase()}`;
+    const after = input.cursor ? cursors.decode(listScope, input.cursor) : undefined;
+    const rows = await withTenantTx(this.db, scope, async (trx) => {
+      const src = await trx
+        .selectFrom('tasks')
+        .select(['company_id', 'project_id', 'state'])
+        .where('id', '=', taskId)
+        .executeTakeFirst();
+      if (!src) throw notFound();
+      if (TERMINAL_TASK_STATES.includes(src.state)) throw closedTask(src.state);
+      const t = sql`${scope.tenantId}::uuid`;
+      const self = sql`${taskId}::uuid`;
+      const words = q.split(/\s+/).filter(Boolean).slice(0, 8);
+      const match = isUuid(q.toLowerCase())
+        ? sql`AND k.id = ${q.toLowerCase()}::uuid`
+        : words.length
+          ? sql`AND ${sql.join(
+              words.map((w) => sql`k.title ILIKE ${`%${likeEscape(w)}%`} ESCAPE '\\'`),
+              sql` AND `,
+            )}`
+          : sql``;
+      const older = after
+        ? sql`AND (k.created_at, k.id) < (${after.ts}::timestamptz, ${after.id}::uuid)`
+        : sql``;
+      const res = await sql<{
+        id: string;
+        title: string;
+        state: In<typeof TaskDependencyCandidatePage>['items'][number]['state'];
+        project_id: string;
+        project_name: string;
+        created_at: Date;
+        cursor_ts: string;
+      }>`
+        WITH RECURSIVE waiting(id) AS (
+          SELECT ${self}
+          UNION
+          SELECT d.task_id FROM task_dependencies d JOIN waiting w ON d.depends_on_task_id = w.id
+           WHERE d.tenant_id = ${t}
+        )
+        SELECT k.id, k.title, k.state, k.created_at, k.created_at::text AS cursor_ts,
+               p.id AS project_id, p.name AS project_name
+          FROM tasks k
+          JOIN projects p ON p.tenant_id = k.tenant_id AND p.id = k.project_id
+         WHERE k.tenant_id = ${t} AND k.company_id = ${src.company_id}::uuid
+           AND k.id NOT IN (SELECT id FROM waiting)
+           AND NOT EXISTS (SELECT 1 FROM task_dependencies e
+                            WHERE e.tenant_id = ${t} AND e.task_id = ${self}
+                              AND e.depends_on_task_id = k.id)
+           ${match}
+           ${older}
+         ORDER BY k.created_at DESC, k.id DESC
+         LIMIT ${input.limit + 1}`.execute(trx);
+      return { rows: res.rows, projectId: src.project_id };
+    });
+    const page = rows.rows.slice(0, input.limit);
+    const last = page.at(-1);
+    return {
+      items: page.map((r) => ({
+        id: r.id,
+        title: r.title,
+        state: r.state,
+        projectId: r.project_id,
+        projectName: r.project_name,
+        sameProject: r.project_id === rows.projectId,
+        createdAt: iso(r.created_at),
+      })),
+      nextCursor:
+        rows.rows.length > input.limit && last
+          ? cursors.encode(listScope, { ts: last.cursor_ts, id: last.id })
+          : null,
     };
   }
 

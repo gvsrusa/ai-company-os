@@ -16,6 +16,7 @@ import type { Response } from 'express';
 import type { Kysely, Transaction } from 'kysely';
 import type { z } from 'zod';
 import {
+  CodingSetupQuery,
   ListQuery,
   RequirementCreate,
   RequirementLinkCandidateQuery,
@@ -101,11 +102,13 @@ export class InsightsController {
   /** The prerequisites of the project's first coding run, each as observed now (RUN-013). */
   @Get('projects/:projectId/coding-setup')
   @RequireAction('project.read')
-  codingSetupFor(@Req() req: AppRequest, @Param('projectId') id: string) {
+  codingSetupFor(@Req() req: AppRequest, @Param('projectId') id: string, @Query() raw: unknown) {
+    const q = parse(CodingSetupQuery, raw);
     return this.codingSetup.project(
       this.ctx(req).scope,
       requireTenant(req).role,
       uuidParam('projectId', id),
+      q.task,
     );
   }
 

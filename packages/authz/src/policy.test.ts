@@ -5,7 +5,7 @@ import { ACTIONS, can, SERVICE_ACTIONS, type Action } from './policy.js';
 const people = ACTIONS.filter((a) => !(SERVICE_ACTIONS as readonly string[]).includes(a));
 const expected: Record<PrincipalRole, Action[]> = {
   owner: people,
-  admin: people.filter((a) => a !== 'member.suspend'),
+  admin: people.filter((a) => a !== 'member.suspend' && a !== 'run.abandon'),
   member: [
     'tenant.read',
     'company.read',

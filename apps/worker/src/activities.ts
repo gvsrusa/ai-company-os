@@ -808,6 +808,7 @@ export function createActivities(deps: Deps) {
           completionTokens: res.completionTokens,
           costMicros,
           ...(res.usageReported === false ? { usageReported: false } : {}),
+          ...(res.finishReason ? { finishReason: res.finishReason } : {}),
           durationMs: res.durationMs,
           toolCalls: res.toolCalls.map((c) => c.name.slice(0, 64)),
           contentPreview: preview(res.content),
@@ -1321,6 +1322,7 @@ export function createActivities(deps: Deps) {
           completionTokens: res.completionTokens,
           costMicros,
           ...(res.usageReported === false ? { usageReported: false } : {}),
+          ...(res.finishReason ? { finishReason: res.finishReason } : {}),
           durationMs: res.durationMs,
           toolCalls: res.toolCalls.map((c) => c.name.slice(0, 64)),
           contentPreview: preview(res.content),
@@ -1345,6 +1347,7 @@ export function createActivities(deps: Deps) {
           completionTokens: res.completionTokens,
           durationMs: res.durationMs,
           ...(res.usageReported === undefined ? {} : { usageReported: res.usageReported }),
+          ...(res.finishReason ? { finishReason: res.finishReason } : {}),
           routeIndex: input.routeIndex,
           costMicros,
         };
@@ -1818,6 +1821,8 @@ export function createActivities(deps: Deps) {
       usage: RunUsage;
       output?: string;
       reason?: string;
+      /** ADR-0097: the answer that ended the run could not be acted on. */
+      incomplete?: { kind: 'truncated' | 'empty'; finishReason: string | null };
     }): Promise<void> {
       const env = envelope(input.token, envelopeKey);
       // ADR-0069: a hold still open at the end may have been sent (a crash after authorization).
@@ -1876,6 +1881,14 @@ export function createActivities(deps: Deps) {
           outcome,
           ...(reason ? { reason: reason.slice(0, 500) } : {}),
           ...(input.output ? { outputPreview: preview(input.output) } : {}),
+          ...(input.incomplete
+            ? {
+                incompleteAnswer: input.incomplete.kind,
+                ...(input.incomplete.finishReason
+                  ? { finishReason: input.incomplete.finishReason }
+                  : {}),
+              }
+            : {}),
           usage: input.usage,
         });
         const task = await trx

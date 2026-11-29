@@ -342,6 +342,21 @@ export const WorkQueueItem = z
     evidenceLink: WorkQueueLink.optional(),
     /** ADR-0095: a `plan_ready` item's draft version, sent as If-Match to dismiss it. */
     dismissVersion: z.number().int().positive().optional(),
+    /**
+     * ADR-0098: the stranded person whose work this is, when a `failed_run` or `blocked_task`
+     * item fell to owners and admins because that person can no longer act on it (`as`: they
+     * started the latest run, created the task, or blocked it). Naming them grants nothing.
+     */
+    routedFrom: z
+      .object({
+        userId: Uuid,
+        as: z.enum(['run_initiator', 'task_creator', 'blocker']),
+        reason: z.enum(['not_a_member', 'suspended', 'invited', 'role_cannot_review']),
+      })
+      .strict()
+      .optional(),
+    /** ADR-0098: the blocking transition a `blocked_task` item stands for. */
+    transitionId: Uuid.optional(),
   })
   .strict()
   .meta({ id: 'WorkQueueItem' });

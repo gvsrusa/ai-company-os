@@ -9,6 +9,7 @@ import {
 } from '@temporalio/workflow';
 import {
   exhaustedBudget,
+  incompleteAnswer,
   MODEL_STEP_ATTEMPTS,
   MODEL_STEP_SEQS,
   toolCallBudgetExhausted,
@@ -110,6 +111,12 @@ const poolPublish = (token: string, seq: number, input: PoolPublishInput) =>
  * started before it replay exactly as recorded; every new workflow takes the new branch.
  */
 const RUN_FENCE_PATCH = 'run-deadline-and-cancel-fence-v1';
+/**
+ * ADR-0097: an answer the provider cut off at its output limit, or one with neither text nor a
+ * tool call, ends the run failed before any of its tools run or anything is published. Gated so
+ * that histories recorded before it replay as recorded.
+ */
+const INCOMPLETE_ANSWER_PATCH = 'incomplete-model-answer-v1';
 const RUN_CANCEL_REQUESTED = 'RunCancelRequested';
 const RUN_DEADLINE_PASSED = 'RunDeadlinePassed';
 const failureType = (e: unknown): string | undefined => {
@@ -240,7 +247,14 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       : ctx.limits.maxDurationSeconds * 1000 - (deadline - Date.now());
   const expired = () => deadline !== null && Date.now() >= deadline;
 
-  const finish = (outcome: Outcome, extra: { output?: string; reason?: string } = {}) =>
+  const finish = (
+    outcome: Outcome,
+    extra: {
+      output?: string;
+      reason?: string;
+      incomplete?: { kind: 'truncated' | 'empty'; finishReason: string | null };
+    } = {},
+  ) =>
     CancellationScope.nonCancellable(() =>
       store.finishRun({ token, seq, outcome, usage: { ...usage }, ...extra }),
     );
@@ -303,6 +317,17 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       if (expired()) {
         await finish('budget_exhausted', { reason: durationReason(ctx.limits.maxDurationSeconds) });
         return 'budget_exhausted';
+      }
+      // ADR-0097: checked before the first tool of the batch and before any publication. The
+      // step's usage is already recorded; earlier tool results and workspace writes stay as
+      // recorded evidence.
+      const incomplete = incompleteAnswer(res);
+      if (incomplete && patched(INCOMPLETE_ANSWER_PATCH)) {
+        await finish('failed', {
+          reason: incomplete.reason,
+          incomplete: { kind: incomplete.kind, finishReason: incomplete.finishReason },
+        });
+        return 'failed';
       }
 
       if (res.toolCalls.length === 0) {

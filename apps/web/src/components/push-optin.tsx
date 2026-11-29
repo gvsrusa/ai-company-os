@@ -12,7 +12,8 @@ type Kind =
   | 'blocked_task'
   | 'verification_due'
   | 'staging_invalidated'
-  | 'migration_ready';
+  | 'migration_ready'
+  | 'plan_ready';
 const KINDS: { value: Kind; label: string }[] = [
   { value: 'approval', label: 'Approvals' },
   { value: 'task_review', label: 'Reviews' },
@@ -22,6 +23,8 @@ const KINDS: { value: Kind; label: string }[] = [
   // ADR-0096: each its own opt-in; an existing subscription does not gain them.
   { value: 'staging_invalidated', label: 'Staging evidence changes' },
   { value: 'migration_ready', label: 'Migrations to close' },
+  // ADR-0101: its own opt-in too; opens the exact draft and its review controls.
+  { value: 'plan_ready', label: 'Plans ready for review' },
 ];
 
 export interface PushState {

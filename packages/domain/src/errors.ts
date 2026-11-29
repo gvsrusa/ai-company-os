@@ -55,6 +55,10 @@ export const ERROR_CODES = {
   /** A revision and digest match several recorded build artifacts; choose one by artifactId
    * (ADR-0087). The problem lists the choices. */
   artifact_ambiguous: 409,
+  /** Closing a run with an unknown outcome needs its cancellation committed first (ADR-0097). */
+  run_cancellation_required: 409,
+  /** The run's outcome is not unknown (not checked yet, running or ended) (ADR-0097). */
+  run_outcome_not_unknown: 409,
   conflict: 409,
   precondition_failed: 412,
   payload_too_large: 413,

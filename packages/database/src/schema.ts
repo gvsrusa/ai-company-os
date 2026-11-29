@@ -40,6 +40,17 @@ export interface MembershipSuspensionsTable {
   created_at: CreatedAt;
 }
 
+/** One owner's reinstatement, ending one suspension: immutable (ADR-0101, migration 0088). */
+export interface MembershipReinstatementsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  user_id: string;
+  suspension_id: string;
+  reinstated_by: string;
+  reason: string;
+  created_at: CreatedAt;
+}
+
 export interface CompaniesTable {
   id: Generated<string>;
   tenant_id: string;
@@ -1483,6 +1494,7 @@ export interface DB {
   push_deliveries: PushDeliveriesTable;
   memberships: MembershipsTable;
   membership_suspensions: MembershipSuspensionsTable;
+  membership_reinstatements: MembershipReinstatementsTable;
   companies: CompaniesTable;
   projects: ProjectsTable;
   audit_events: AuditEventsTable;
@@ -1564,6 +1576,7 @@ export interface DB {
   run_dispatches: RunDispatchesTable;
   run_cancellations: RunCancellationsTable;
   run_effect_authorizations: RunEffectAuthorizationsTable;
+  run_abandonments: RunAbandonmentsTable;
   run_outcome_checks: RunOutcomeChecksTable;
   plan_dispatches: PlanDispatchesTable;
   pull_request_impact_checks: PullRequestImpactChecksTable;
@@ -2154,7 +2167,9 @@ export type PushKind =
   | 'verification_due'
   /** ADR-0096, migration 0083. */
   | 'staging_invalidated'
-  | 'migration_ready';
+  | 'migration_ready'
+  /** ADR-0101, migration 0088. */
+  | 'plan_ready';
 
 /** One push per (subscription, queue-item episode), planned by the relay (ADR-0058). */
 export interface PushDeliveriesTable {
@@ -2170,7 +2185,8 @@ export interface PushDeliveriesTable {
     | 'capability_request'
     | 'approval_request'
     | 'deployment'
-    | 'consumer_migration';
+    | 'consumer_migration'
+    | 'plan_draft';
   record_id: string;
   episode: string;
   event_id: string;
@@ -2531,8 +2547,8 @@ export interface RunOutcomeChecksTable {
   task_id: string;
   run_id: string;
   state: ColumnType<
-    'watching' | 'unknown' | 'recovered' | 'closed',
-    'watching' | 'unknown' | 'recovered' | 'closed' | undefined
+    'watching' | 'unknown' | 'recovered' | 'closed' | 'abandoned',
+    'watching' | 'unknown' | 'recovered' | 'closed' | 'abandoned' | undefined
   >;
   /** Temporal's status name, or NOT_FOUND / UNREACHABLE. */
   workflow_status: string | null;
@@ -2545,6 +2561,8 @@ export interface RunOutcomeChecksTable {
   claim_token: string | null;
   claimed_until: Date | null;
   created_at: CreatedAt;
+  /** Moves with every change of what was observed (0084, ADR-0097); set by the database. */
+  revision: ColumnType<number, never, never>;
 }
 
 /** Durable delivery of a task run's cancellation to its workflow (0079, ADR-0092). */
@@ -2574,4 +2592,21 @@ export interface RunEffectAuthorizationsTable {
   kind: 'tool' | 'publication';
   name: string;
   authorized_at: ColumnType<Date, never, never>;
+}
+
+/** An owner's closure of a fenced run whose outcome is unknown (0084, ADR-0097). Immutable. */
+export interface RunAbandonmentsTable {
+  tenant_id: string;
+  company_id: string;
+  task_id: string;
+  run_id: string;
+  decided_by: string;
+  reason: string;
+  check_revision: number;
+  workflow_status: 'NOT_FOUND' | 'UNREACHABLE';
+  last_checked_at: Date | null;
+  cancel_requested_at: Date;
+  unsettled_calls: number;
+  unsettled_micros: ColumnType<string, number, never>;
+  decided_at: ColumnType<Date, never, never>;
 }

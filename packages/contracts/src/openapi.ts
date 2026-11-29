@@ -3,7 +3,12 @@ import { createDocument, type ZodOpenApiOperationObject } from 'zod-openapi';
 
 export type OpenApiDocument = ReturnType<typeof createDocument>;
 import { ListQuery, Problem, Uuid } from './common.js';
-import { RunOutcomeCheck } from './run-outcome.js';
+import {
+  RunAbandonmentReview,
+  RunAbandonment,
+  RunAbandonRequest,
+  RunOutcomeCheck,
+} from './run-outcome.js';
 import { ReviewerAssignment, ReviewerCandidates } from './review-assignment.js';
 import {
   ChangeRecord,
@@ -65,6 +70,8 @@ import {
   MemberList,
   MemberSuspend,
   MemberSuspensionImpact,
+  MemberReinstate,
+  MemberReinstatementImpact,
 } from './identity.js';
 import { Tenant, TenantCreate } from './tenants.js';
 import { TenantSecret, TenantSecretList, TenantSecretName, TenantSecretPut } from './secrets.js';
@@ -184,6 +191,7 @@ import { Project, ProjectCreate, ProjectPage, ProjectUpdate } from './projects.j
 import {
   BlockerImpact,
   CodingSetup,
+  CodingSetupQuery,
   Objective,
   ObjectiveCreate,
   ObjectiveDetail,
@@ -363,6 +371,7 @@ import {
   DeploymentCheckRollbackCreate,
 } from './releases.js';
 import { SearchPage, SearchQuery } from './search.js';
+import { TaskDependencyCandidatePage, TaskDependencyCandidateQuery } from './dependencies.js';
 import { PushSubscription, PushSubscriptionCreate, PushSubscriptionList } from './notifications.js';
 
 const json = <T extends z.ZodType>(schema: T) => ({ content: { 'application/json': { schema } } });
@@ -473,6 +482,9 @@ export const API_ROUTES = [
   ['get', '/v1/agent-runs/:runId/continuation'],
   // ADR-0093: the outcome reconciler's last look at a dispatched run.
   ['get', '/v1/agent-runs/:runId/outcome-check'],
+  // ADR-0097: an owner closes a fenced run whose outcome is unknown.
+  ['get', '/v1/agent-runs/:runId/abandonment'],
+  ['post', '/v1/agent-runs/:runId/abandon'],
   ['get', '/v1/pull-requests/:pullRequestId/contract-evidence'],
   ['post', '/v1/pull-requests/:pullRequestId/impact-checks/:checkId/exception'],
   ['get', '/v1/approval-requests/:requestId/contract-evidence'],
@@ -565,6 +577,7 @@ export const API_ROUTES = [
   ['patch', '/v1/projects/:projectId'],
   ['patch', '/v1/tasks/:taskId'],
   ['post', '/v1/tasks/:taskId/dependencies'],
+  ['get', '/v1/tasks/:taskId/dependency-candidates'],
   ['delete', '/v1/tasks/:taskId/dependencies/:dependsOnTaskId'],
   ['get', '/v1/projects/:projectId/dashboard'],
   ['get', '/v1/projects/:projectId/coding-setup'],
@@ -582,6 +595,8 @@ export const API_ROUTES = [
   ['get', '/v1/tenants/:tenantId/members'],
   ['get', '/v1/tenants/:tenantId/members/:userId/suspension'],
   ['post', '/v1/tenants/:tenantId/members/:userId/suspension'],
+  ['get', '/v1/tenants/:tenantId/members/:userId/reinstatement'],
+  ['post', '/v1/tenants/:tenantId/members/:userId/reinstatement'],
   ['post', '/v1/companies/:companyId/knowledge'],
   ['get', '/v1/companies/:companyId/knowledge/search'],
   ['get', '/v1/knowledge/:knowledgeId'],
@@ -943,7 +958,7 @@ export function buildOpenApi(): OpenApiDocument {
         get: tenantGet({ projectId: Uuid }, ProjectDashboard),
       },
       '/v1/projects/{projectId}/coding-setup': {
-        get: tenantGet({ projectId: Uuid }, CodingSetup),
+        get: tenantGet({ projectId: Uuid }, CodingSetup, CodingSetupQuery),
       },
       '/v1/tenants/{tenantId}/reviewer-candidates': {
         get: op({
@@ -1247,6 +1262,9 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/tasks/{taskId}/dependencies': {
         post: tenantCreate({ taskId: Uuid }, TaskDependencyCreate, TaskDependency),
       },
+      '/v1/tasks/{taskId}/dependency-candidates': {
+        get: tenantGet({ taskId: Uuid }, TaskDependencyCandidatePage, TaskDependencyCandidateQuery),
+      },
       '/v1/tasks/{taskId}/dependencies/{dependsOnTaskId}': {
         delete: op({
           requestParams: {
@@ -1434,6 +1452,24 @@ export function buildOpenApi(): OpenApiDocument {
       // ADR-0093: what the outcome reconciler last saw (404 before the first check).
       '/v1/agent-runs/{runId}/outcome-check': {
         get: tenantGet({ runId: Uuid }, RunOutcomeCheck),
+      },
+      // ADR-0097: review and close a fenced run whose outcome is unknown (owners close).
+      '/v1/agent-runs/{runId}/abandonment': {
+        get: tenantGet({ runId: Uuid }, RunAbandonmentReview),
+      },
+      '/v1/agent-runs/{runId}/abandon': {
+        post: op({
+          requestParams: { path: z.object({ runId: Uuid }), header: tenantHeader },
+          requestBody: json(RunAbandonRequest),
+          responses: {
+            '200': { description: 'The run was closed', ...json(RunAbandonment) },
+            ...errors,
+            '409': problem(
+              'run_cancellation_required, run_outcome_not_unknown, or the run already ended',
+            ),
+            '412': problem('The run or its outcome check changed since it was reviewed'),
+          },
+        }),
       },
       '/v1/pull-requests/{pullRequestId}/contract-evidence': {
         get: tenantGet({ pullRequestId: Uuid }, ContractEvidence),
@@ -1634,6 +1670,33 @@ export function buildOpenApi(): OpenApiDocument {
             '200': { description: 'The suspended member', headers: etag, ...json(Member) },
             ...errors,
             '409': problem('Not an active member, or yourself'),
+            '412': problem('Stale member version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
+      '/v1/tenants/{tenantId}/members/{userId}/reinstatement': {
+        get: op({
+          description:
+            'Owners only (ADR-0101): what reinstating this suspended member restores (retained role, design roles, open tasks still naming them reviewer) and whether it is possible.',
+          requestParams: { path: z.object({ tenantId: Uuid, userId: Uuid }) },
+          responses: {
+            '200': { description: 'Reinstatement preview', ...json(MemberReinstatementImpact) },
+            ...errors,
+          },
+        }),
+        post: op({
+          description:
+            'Owners only (ADR-0101): restores a suspended membership with its retained role; an owner or admin role must be confirmed in confirmRole. Audited, with a reason.',
+          requestParams: {
+            path: z.object({ tenantId: Uuid, userId: Uuid }),
+            header: z.object({ 'if-match': z.string() }),
+          },
+          requestBody: json(MemberReinstate),
+          responses: {
+            '200': { description: 'The reinstated member', headers: etag, ...json(Member) },
+            ...errors,
+            '409': problem('Not suspended, or no suspension record to end'),
             '412': problem('Stale member version'),
             '428': problem('If-Match required'),
           },

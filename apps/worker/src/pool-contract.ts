@@ -129,6 +129,11 @@ export const PoolModelOutcome = z.discriminatedUnion('ok', [
           completionTokens: Count,
           durationMs: Count,
           usageReported: z.boolean().optional(),
+          /** The provider's completion reason, normalised (ADR-0097). */
+          finishReason: z
+            .string()
+            .regex(/^[a-z][a-z0-9_]{0,39}$/)
+            .optional(),
         })
         .strict(),
       latencyMs: Count,

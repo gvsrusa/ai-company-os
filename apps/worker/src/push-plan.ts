@@ -28,7 +28,8 @@ interface Candidate {
     | 'capability_request'
     | 'approval_request'
     | 'deployment'
-    | 'consumer_migration';
+    | 'consumer_migration'
+    | 'plan_draft';
   recordId: string;
   companyId: string;
   /** The queue item's episode: the same item becoming actionable again is a new episode. */
@@ -54,6 +55,8 @@ export const PUSH_EVENT_TYPES = new Set([
   // A staging deployment stopped being live evidence for the live release (ADR-0096).
   'DeploymentFailed',
   'DeploymentRolledBack',
+  // A delegated plan finished generating and waits for a decision (ADR-0101).
+  'PlanDraftReady',
 ]);
 const DEPLOYMENT_EVENTS = new Set([
   'DeploymentSucceeded',
@@ -305,6 +308,35 @@ async function migrationCandidates(trx: Trx, ev: PlannedEvent): Promise<Candidat
   return out;
 }
 
+/** The episode of a ready plan: its one generation (the API's push sender names it the same). */
+const planEpisode = (d: { id: string; planning_run_id: string }) =>
+  `plan:${d.id}:${d.planning_run_id}`;
+
+/**
+ * The `plan_ready` item (ADR-0095, ADR-0101) a finished generation opened. The planning run is
+ * the episode: one per generation, so a replayed event plans nothing new, and editing the ready
+ * draft (a new version, no new event) never announces it again. Planned only while the draft is
+ * still ready; whose queue it is in (the creator, else owners and admins), a dismissal of the
+ * current version and whether it was applied or cancelled meanwhile are the API's call at send
+ * time.
+ */
+async function planCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> {
+  if (ev.aggregate_type !== 'plan_draft' || !UUID.test(ev.aggregate_id)) return null;
+  const d = await trx
+    .selectFrom('plan_drafts')
+    .select(['id', 'company_id', 'status', 'planning_run_id'])
+    .where('id', '=', ev.aggregate_id)
+    .executeTakeFirst();
+  if (!d || d.status !== 'ready') return null;
+  return {
+    kind: 'plan_ready',
+    recordType: 'plan_draft',
+    recordId: d.id,
+    companyId: d.company_id,
+    episode: planEpisode(d),
+  };
+}
+
 /** Every queue item the event points at, as it stands now. */
 async function candidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return [];
@@ -320,6 +352,7 @@ async function candidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
 async function candidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> {
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return null;
   if (ev.event_type === 'TaskRunIntentFailed') return handoffCandidate(trx, ev);
+  if (ev.event_type === 'PlanDraftReady') return planCandidate(trx, ev);
   if (DEPLOYMENT_EVENTS.has(ev.event_type)) return verificationCandidate(trx, ev);
   if (ev.event_type === 'TaskTransitioned' || ev.event_type === 'AgentRunFinished') {
     const taskId = ev.aggregate_type === 'task' ? ev.aggregate_id : taskIdOf(ev.payload);

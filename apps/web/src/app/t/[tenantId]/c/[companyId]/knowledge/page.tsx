@@ -7,12 +7,10 @@ import {
   KnowledgeItem,
   KnowledgeSearchResult,
   ProjectPage,
-  type KnowledgeHit,
 } from '@aicos/contracts';
-import type { z } from 'zod';
 import { Plus } from 'lucide-react';
 import { label, when } from '@/components/chrome';
-import { Mono, Section, StatusBadge } from '@/components/bits';
+import { Mono, Section } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -28,6 +26,15 @@ import { ActionForm } from '@/components/action-form';
 import { createKnowledgeAction } from '@/app/knowledge-actions';
 import { editKnowledgeAction, invalidateKnowledgeAction } from '@/app/admin-actions';
 import { SectionTitle } from '@/components/catalog-bits';
+import {
+  AUTHOR,
+  Freshness,
+  KIND,
+  KindBadge,
+  Provenance,
+  SOURCE,
+  STATUS,
+} from '@/components/knowledge-bits';
 import { api } from '@/server/api';
 import { canCreateProjects, canManageCompanies, loadTenant, must } from '@/server/data';
 import type { Metadata } from 'next';
@@ -36,79 +43,6 @@ import type { Metadata } from 'next';
 export const metadata: Metadata = { title: 'Knowledge' };
 
 export const dynamic = 'force-dynamic';
-
-type Hit = z.infer<typeof KnowledgeHit>;
-
-/** KNW-008: each kind says what it is, not only how it looks. */
-const KIND: Record<Hit['kind'], { name: string; meaning: string }> = {
-  fact: { name: 'Fact', meaning: 'Authoritative, from a cited source' },
-  decision: { name: 'Decision', meaning: 'Made and recorded by a person' },
-  summary: { name: 'Summary', meaning: 'Derived from other records' },
-  inference: { name: 'Inference', meaning: 'A conclusion, not verified' },
-};
-const SOURCE: Record<string, string> = {
-  human: 'A person',
-  document: 'Document',
-  repository: 'Repository',
-  api_spec: 'API specification',
-  run_output: 'Agent run output',
-  task_completion: 'Accepted task',
-};
-const STATUS: Record<string, string> = {
-  current: 'Current',
-  stale: 'Stale: needs re-checking against its source',
-  invalidated: 'Invalidated',
-  superseded: 'Superseded by a newer version',
-};
-const AUTHOR: Record<string, string> = {
-  human: 'Recorded by a person',
-  agent: 'Written by an AI employee',
-  service: 'Written by a service',
-};
-
-/** Border style tells the kinds apart alongside the word: solid, strong, dashed, dotted. */
-const KIND_BORDER: Record<Hit['kind'], string> = {
-  fact: 'border-border',
-  decision: 'border-foreground',
-  summary: 'border-dashed border-muted-foreground',
-  inference: 'border-dotted border-muted-foreground italic',
-};
-
-function KindBadge({ kind }: { kind: Hit['kind'] }) {
-  return (
-    <Badge
-      variant="outline"
-      data-kind={kind}
-      className={`rounded-md px-1.5 ${KIND_BORDER[kind]}`}
-      title={KIND[kind].meaning}
-    >
-      {KIND[kind].name}
-    </Badge>
-  );
-}
-
-function Freshness({ f }: { f: Hit['freshness'] }) {
-  const age =
-    f.ageDays === 0
-      ? 'captured today'
-      : `captured ${f.ageDays} day${f.ageDays === 1 ? '' : 's'} ago`;
-  return (
-    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
-      <StatusBadge status={f.status} text={STATUS[f.status] ?? f.status} />
-      {f.isExpired && f.validUntil && (
-        <Badge variant="outline">
-          Expired <span className="tabular-nums">{when(f.validUntil)}</span>
-        </Badge>
-      )}
-      {!f.isExpired && f.validUntil && (
-        <Badge variant="outline">
-          Valid until <span className="tabular-nums">{when(f.validUntil)}</span>
-        </Badge>
-      )}
-      <span className="text-muted-foreground">{age}</span>
-    </span>
-  );
-}
 
 export default async function Knowledge({
   params,
@@ -450,7 +384,12 @@ export default async function Knowledge({
                 <li key={h.id} className="px-4 py-4">
                   <div className="flex flex-wrap items-center gap-2">
                     <KindBadge kind={h.kind} />
-                    <strong className="font-semibold">{h.title}</strong>
+                    <Link
+                      className="font-semibold"
+                      href={`/t/${tenantId}/c/${companyId}/knowledge/${h.id}`}
+                    >
+                      {h.title}
+                    </Link>
                     {h.classification !== 'internal' && (
                       <Badge variant="outline">{label(h.classification)}</Badge>
                     )}
@@ -460,37 +399,7 @@ export default async function Knowledge({
                     <div>
                       <dt className="text-xs font-medium text-muted-foreground">Source</dt>
                       <dd className="m-0 break-words">
-                        {SOURCE[h.provenance.sourceType]}
-                        {h.provenance.sourceUri && (
-                          <>
-                            {': '}
-                            {/^https?:\/\//.test(h.provenance.sourceUri) ? (
-                              <a
-                                className="break-all"
-                                href={h.provenance.sourceUri}
-                                rel="noreferrer noopener"
-                                target="_blank"
-                              >
-                                {h.provenance.sourceUri}
-                              </a>
-                            ) : (
-                              // Platform records (an API path such as /v1/interface-versions/…).
-                              <span className="break-all">
-                                <Mono>{h.provenance.sourceUri}</Mono>
-                              </span>
-                            )}
-                          </>
-                        )}
-                        {h.provenance.sourceRevision && (
-                          <>
-                            {' at '}
-                            <span className="break-all">
-                              <Mono>{h.provenance.sourceRevision}</Mono>
-                            </span>
-                          </>
-                        )}
-                        {', captured '}
-                        <span className="tabular-nums">{when(h.provenance.capturedAt)}</span>
+                        <Provenance p={h.provenance} />
                       </dd>
                     </div>
                     <div>

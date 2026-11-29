@@ -15,7 +15,8 @@ const STATUS: Record<string, string> = {
  * reads as a neutral notice; the execution service's diagnostic is untrusted plain text.
  */
 export function RunOutcomeCheckNote({ check }: { check: z.infer<typeof RunOutcomeCheck> }) {
-  if (check.state === 'closed') return null;
+  // An owner's closure (ADR-0097) is shown with its decision by RunAbandonPanel.
+  if (check.state === 'closed' || check.state === 'abandoned') return null;
   if (check.state === 'watching')
     return (
       <p className="m-0 mb-5 text-muted-foreground">

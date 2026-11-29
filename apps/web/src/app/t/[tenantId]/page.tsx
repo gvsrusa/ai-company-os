@@ -23,7 +23,14 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
-import { QUEUE_KINDS, queueActorLabel, queueHref, queueKindLabel } from '@/components/attention';
+import {
+  QUEUE_KINDS,
+  queueActorLabel,
+  queueHref,
+  queueKindLabel,
+  queueRoutedFrom,
+} from '@/components/attention';
+import { personLabel, type People } from '@/components/person';
 import { elapsed } from '@/components/time';
 import { PushOptIn, type PushState } from '@/components/push-optin';
 import { CreateCompanyForm } from '@/components/forms';
@@ -73,6 +80,7 @@ function NeedsAttention({
   kind,
   next,
   push,
+  people,
 }: {
   tenantId: string;
   queue: Queue;
@@ -82,6 +90,8 @@ function NeedsAttention({
   next: string | undefined;
   /** Browser push state (ADR-0058); null when it could not be loaded. */
   push: PushState | null;
+  /** Names for items that fell to admins from a stranded person (ADR-0098). */
+  people: People;
 }) {
   const filtered = Boolean(company || kind);
   const keep = (extra: Record<string, string>) => {
@@ -168,6 +178,11 @@ function NeedsAttention({
                       {i.record.title}
                     </Link>
                     <span className="block text-[13px] text-muted-foreground">{i.detail}</span>
+                    {i.routedFrom && (
+                      <span className="block text-[13px] text-muted-foreground">
+                        {queueRoutedFrom(i, (id) => personLabel(id, people))}
+                      </span>
+                    )}
                     {i.evidenceLink && (
                       <Link className="block text-[13px]" href={queueHref(tenantId, i, true)}>
                         Open the staging evidence
@@ -247,6 +262,7 @@ export default async function TenantPage({
     kind?: string;
     next?: string;
     suspended?: string;
+    reinstated?: string;
   }>;
 }) {
   const { tenantId } = await params;
@@ -257,6 +273,7 @@ export default async function TenantPage({
     kind: askedKind,
     next,
     suspended,
+    reinstated,
   } = await searchParams;
   const t = encodeURIComponent(tenantId);
   const q = new URLSearchParams({ limit: '25' });
@@ -288,6 +305,10 @@ export default async function TenantPage({
   const suspendedName =
     suspended && UUID.test(suspended)
       ? people.members.find((m) => m.userId === suspended && m.state === 'suspended')?.displayName
+      : undefined;
+  const reinstatedName =
+    reinstated && UUID.test(reinstated)
+      ? people.members.find((m) => m.userId === reinstated && m.state === 'active')?.displayName
       : undefined;
   const paged = Boolean(cursor || page.nextCursor);
   const empty = page.items.length === 0 && !cursor;
@@ -343,10 +364,16 @@ export default async function TenantPage({
           {suspendedName} is suspended. Their access ended; their work history is kept.
         </p>
       )}
+      {reinstatedName && (
+        <p className="notice ok" role="status">
+          {reinstatedName} is reinstated. Their access returns at their next request.
+        </p>
+      )}
 
       <NeedsAttention
         tenantId={tenantId}
         queue={queue}
+        people={people}
         companies={companyOptions(page.items, queue.items, company)}
         company={company}
         kind={kind}
@@ -564,6 +591,12 @@ export default async function TenantPage({
                         <span className="[overflow-wrap:anywhere]">{m.suspension.reason}</span>
                       </span>
                     )}
+                    {m.reinstatement && (
+                      <span className="block text-[13px] whitespace-normal font-normal text-muted-foreground">
+                        Reinstated by {nameOf(m.reinstatement.by)} {ago(m.reinstatement.at)}:{' '}
+                        <span className="[overflow-wrap:anywhere]">{m.reinstatement.reason}</span>
+                      </span>
+                    )}
                   </TableCell>
                   <TableCell>{label(m.role)}</TableCell>
                   <TableCell className="max-sm:hidden">
@@ -582,6 +615,14 @@ export default async function TenantPage({
                           aria-label={`Suspend ${m.displayName}`}
                         >
                           Suspend
+                        </Link>
+                      )}
+                      {m.state === 'suspended' && (
+                        <Link
+                          href={`/t/${tenantId}/people/${m.userId}/reinstate`}
+                          aria-label={`Reinstate ${m.displayName}`}
+                        >
+                          Reinstate
                         </Link>
                       )}
                     </TableCell>

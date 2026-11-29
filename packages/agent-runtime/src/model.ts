@@ -48,6 +48,22 @@ export interface ModelResponse {
    * it sent a well-formed one. Recorded with the call's reservation (ADR-0083).
    */
   providerResponseId?: string;
+  /**
+   * Why the provider stopped generating, as it said (`stop`, `length`, `tool_calls`, ...),
+   * normalised by `completionReason`; absent when it did not say (ADR-0097). `length` means the
+   * answer was cut off at its output limit and must not be acted on.
+   */
+  finishReason?: string;
+}
+
+/**
+ * A provider's completion reason in a recordable form: lower-case letters, digits and
+ * underscores, at most 40 characters. Anything else (absent, empty, odd) is not recorded.
+ */
+export function completionReason(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const r = v.trim().toLowerCase();
+  return /^[a-z][a-z0-9_]{0,39}$/.test(r) ? r : undefined;
 }
 
 /** Integer micro-dollars per 1000 tokens (RUN-003, OPS-002). */

@@ -79,6 +79,7 @@ import { PlanDispatchReconciler } from './planning/plan-dispatch.reconciler.js';
 import { RunDispatchReconciler } from './runtime/run-dispatch.reconciler.js';
 import { RunCancelReconciler } from './runtime/run-cancel.reconciler.js';
 import { RunOutcomeReconciler } from './runtime/run-outcome.reconciler.js';
+import { RunAbandonService } from './runtime/run-abandon.service.js';
 import { RunOutcomeController } from './runtime/run-outcome.controller.js';
 import { DeploymentStatusReconciler } from './releases/deployment-status.reconciler.js';
 import { SpendLedgerWorkers } from './runtime/ledger-workers.js';
@@ -315,6 +316,7 @@ function appModule(deps: AppDeps) {
       RunDispatchReconciler,
       RunCancelReconciler,
       RunOutcomeReconciler,
+      RunAbandonService,
       DeploymentStatusReconciler,
       SpendLedgerWorkers,
       {

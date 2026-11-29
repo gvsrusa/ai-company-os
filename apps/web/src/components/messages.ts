@@ -78,5 +78,8 @@ export function runFailureText(reason: string): string {
   if (status) return `The model endpoint answered with HTTP ${status}.`;
   if (/^model endpoint returned (a malformed response|no choice)/.test(r))
     return 'The model endpoint sent a response the run could not use.';
+  // ADR-0097: an answer cut off at the output limit, or with neither text nor a tool call.
+  const incomplete = /^incomplete_model_answer: (.+)$/.exec(r)?.[1];
+  if (incomplete) return `The model’s answer was incomplete: ${incomplete.replace(/\.$/, '')}.`;
   return r ? r.charAt(0).toUpperCase() + r.slice(1) : reason;
 }

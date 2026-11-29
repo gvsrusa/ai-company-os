@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { attentionItems, queueActorLabel, queueHref, queueKindLabel } from './attention';
+import {
+  attentionItems,
+  queueActorLabel,
+  queueHref,
+  queueKindLabel,
+  queueRoutedFrom,
+} from './attention';
 
 const ME = '00000000-0000-4000-8000-000000000001';
 const OTHER = '00000000-0000-4000-8000-000000000002';
@@ -200,5 +206,32 @@ describe('work-queue rows (ADR-0051)', () => {
     expect(queueKindLabel(ready)).toBe('Migration to close');
     expect(queueActorLabel(ready)).toBe('Any member');
     expect(queueHref(TENANT, ready)).toBe(`/t/${TENANT}/i/${IFACE}?tab=lifecycle#migration-${MIG}`);
+  });
+  it('names whose stranded work an item that fell to admins is (ADR-0098)', () => {
+    const failed = {
+      ...handoff,
+      kind: 'failed_run' as const,
+      actor: { type: 'role' as const, role: 'admin' as const },
+      link: { ...handoff.link, anchor: null },
+    };
+    const name = (id: string) => (id === OTHER ? 'Dave (suspended)' : 'someone');
+    expect(queueRoutedFrom(failed, name)).toBeNull();
+    expect(
+      queueRoutedFrom(
+        { ...failed, routedFrom: { userId: OTHER, as: 'run_initiator', reason: 'suspended' } },
+        name,
+      ),
+    ).toBe('Run started by Dave (suspended)');
+    expect(
+      queueRoutedFrom(
+        {
+          ...failed,
+          kind: 'blocked_task',
+          routedFrom: { userId: OTHER, as: 'blocker', reason: 'suspended' },
+        },
+        name,
+      ),
+    ).toBe('Blocked by Dave (suspended)');
+    expect(queueActorLabel(failed)).toBe('Admins and owners');
   });
 });
