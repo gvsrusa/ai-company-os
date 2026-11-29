@@ -175,9 +175,9 @@ describe('finding requirements (ADR-0105)', () => {
   it('finds a superseded requirement only by its exact id or key, and labels it', async () => {
     const old = await requirement(p.analyticsProject, 'Exports run nightly at midnight');
     await alice
-      .patch(
-        `/v1/requirements/${old.id}`,
-        { status: 'superseded' },
+      .post(
+        `/v1/requirements/${old.id}/supersede`,
+        { kind: 'drop', reason: 'No longer needed' },
         { ...h, 'If-Match': `"${old.version}"` },
       )
       .expect(200);

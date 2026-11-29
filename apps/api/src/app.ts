@@ -84,6 +84,8 @@ import { RunOutcomeController } from './runtime/run-outcome.controller.js';
 import { DeploymentStatusReconciler } from './releases/deployment-status.reconciler.js';
 import { SpendLedgerWorkers } from './runtime/ledger-workers.js';
 import { InsightsController } from './work/insights.controller.js';
+import { ChangesController } from './work/changes.controller.js';
+import { ChangesService } from './work/changes.service.js';
 import { InsightsService } from './work/insights.service.js';
 import { BlockerImpactService } from './work/blocker-impact.service.js';
 import { CodingSetupService } from './work/coding-setup.service.js';
@@ -237,6 +239,7 @@ function appModule(deps: AppDeps) {
       RunOutcomeController,
       RequiredChecksController,
       MergeModeController,
+      ChangesController,
     ],
     providers: [
       { provide: ENV, useValue: deps.env },
@@ -319,6 +322,7 @@ function appModule(deps: AppDeps) {
       RunAbandonService,
       DeploymentStatusReconciler,
       SpendLedgerWorkers,
+      ChangesService,
       {
         provide: SECRET_STORE,
         useValue: new SecretStore(deps.db, deps.env.SECRET_STORE_KEYRING, deps.log),

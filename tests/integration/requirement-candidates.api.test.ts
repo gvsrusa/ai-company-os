@@ -301,14 +301,13 @@ describe('requirement link candidates (WORK-004)', () => {
   });
 
   it('a superseded requirement offers nothing to link', async () => {
-    await dave.patch(
-      `/v1/requirements/${ids.req}`,
-      { status: 'superseded' },
-      {
-        ...h,
-        'If-Match': '"1"',
-      },
-    );
+    await dave
+      .post(
+        `/v1/requirements/${ids.req}/supersede`,
+        { kind: 'drop', reason: 'No longer needed' },
+        { ...h, 'If-Match': '"1"' },
+      )
+      .expect(200);
     await dave.get(`/v1/requirements/${ids.req}/link-candidates?type=task`, h).expect(409);
   });
 });

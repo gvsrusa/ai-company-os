@@ -4,6 +4,9 @@ import type { z } from 'zod';
 import type {
   AcceptanceCitation,
   AcceptanceCitationSummary,
+  CriterionCoverage,
+  CriterionCoverageSummary,
+  RequirementRef,
   Requirement,
   RequirementCreate,
   RequirementLink,
@@ -11,6 +14,8 @@ import type {
   RequirementLinkCandidateQuery,
   RequirementLinkCreate,
   RequirementList,
+  RequirementSupersede,
+  RequirementSupersedeResult,
   RequirementTrace,
   RequirementUpdate,
 } from '@aicos/contracts';
@@ -44,10 +49,13 @@ const stale = () =>
     'precondition_failed',
     'The requirement changed since you loaded it. Reload and retry.',
   );
-/** Allowed status moves; mirrored by the requirement_status_guard trigger. */
+/**
+ * Allowed status moves through an update; mirrored by the requirement_status_guard trigger.
+ * Superseding (draft or agreed → superseded) goes through `supersede` only (ADR-0111).
+ */
 const MOVES: Record<string, readonly string[]> = {
-  draft: ['agreed', 'superseded'],
-  agreed: ['superseded'],
+  draft: ['agreed'],
+  agreed: [],
   superseded: [],
 };
 /** Evidence types that are test results. */
@@ -69,6 +77,9 @@ const toRequirement = (r: Selectable<RequirementsTable>): In<typeof Requirement>
   statement: r.statement,
   rationale: r.rationale,
   status: r.status,
+  supersession: r.status === 'superseded' ? (r.supersession ?? 'unspecified') : null,
+  supersessionReason: r.supersession_reason,
+  replacesId: r.replaces_id,
   createdBy: r.created_by,
   version: r.version,
   createdAt: iso(r.created_at),
@@ -141,6 +152,45 @@ const summarize = (cs: Citation[]): CitationSummary => {
 
 /** `%`, `_` and `\\` are literal in a search term. */
 const likeEscape = (q: string) => q.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+type Ref = In<typeof RequirementRef>;
+const toRef = (
+  r: Pick<Selectable<RequirementsTable>, 'id' | 'key' | 'statement' | 'status'>,
+): Ref => ({
+  id: r.id,
+  key: r.key,
+  statement: r.statement,
+  status: r.status,
+});
+const REF_COLUMNS = ['id', 'key', 'statement', 'status', 'replaces_id'] as const;
+
+type Coverage = In<typeof CriterionCoverage>;
+/**
+ * ADR-0111: what one acceptance's recorded assessments amount to. A criterion counts once
+ * however many citations support it, and a citation once for each criterion it supports.
+ */
+const coverageOf = (
+  assessed: readonly { assessment: 'supported' | 'unassessed' }[] | null,
+): Coverage => {
+  if (!assessed || assessed.length === 0)
+    return { state: 'not_recorded', criteria: 0, supported: 0, unassessed: 0 };
+  const supported = assessed.filter((a) => a.assessment === 'supported').length;
+  const unassessed = assessed.length - supported;
+  return {
+    state: unassessed === 0 ? 'assessed' : 'unassessed',
+    criteria: assessed.length,
+    supported,
+    unassessed,
+  };
+};
+const coverageSummary = (cs: Coverage[]): In<typeof CriterionCoverageSummary> => ({
+  acceptances: cs.length,
+  fullyAssessed: cs.filter((c) => c.state === 'assessed').length,
+  withUnassessed: cs.filter((c) => c.state === 'unassessed').length,
+  notRecorded: cs.filter((c) => c.state === 'not_recorded').length,
+  criteriaSupported: cs.reduce((n, c) => n + c.supported, 0),
+  criteriaUnassessed: cs.reduce((n, c) => n + c.unassessed, 0),
+});
 
 /** Project requirements and their trace to work and evidence (WORK-004). */
 @Injectable()
@@ -230,9 +280,23 @@ export class RequirementsService {
         trx,
         rows.map((r) => r.id),
       );
+      const successors = rows.length
+        ? await trx
+            .selectFrom('requirements')
+            .select([...REF_COLUMNS])
+            .where(
+              'replaces_id',
+              'in',
+              rows.map((r) => r.id),
+            )
+            .execute()
+        : [];
       return {
         items: rows.map((r) => ({
           ...toRequirement(r),
+          replacedBy: ((s) => (s ? toRef(s) : null))(
+            successors.find((s) => s.replaces_id === r.id),
+          ),
           linkCount: r.link_count,
           trace: r.verified ? ('verified' as const) : ('unverified' as const),
           acceptanceCitations: summarize(
@@ -254,6 +318,11 @@ export class RequirementsService {
       if (cur.version !== expected) throw stale();
       if (cur.status === 'superseded')
         throw new DomainError('conflict', `${cur.key} is superseded and can no longer change.`);
+      if (input.status === 'superseded')
+        throw new DomainError(
+          'conflict',
+          `Replace or drop ${cur.key} with a reason to supersede it; its status alone cannot change to superseded.`,
+        );
       if (input.status !== undefined && input.status !== cur.status)
         if (!MOVES[cur.status]?.includes(input.status))
           throw new DomainError(
@@ -267,7 +336,7 @@ export class RequirementsService {
       )
         throw new DomainError(
           'conflict',
-          `${cur.key} is agreed; supersede it with a new requirement to change the statement.`,
+          `${cur.key} is agreed; replace it with a new requirement to change the statement.`,
         );
       const changes: Partial<{
         statement: string;
@@ -301,6 +370,110 @@ export class RequirementsService {
       );
       return toRequirement(row);
     });
+  }
+
+  /**
+   * ADR-0111: supersedes a requirement, with the person's reason, in one version-checked
+   * transaction. `replace` creates the successor (a draft of the same project, its own key,
+   * linked to this one) before this one is superseded as replaced; `drop` records none. A stale
+   * version refuses (and rolls back) both. Links, receipts and plan snapshots keep pointing at
+   * this requirement; nothing moves to the successor.
+   */
+  async supersede(
+    trx: Trx,
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    input: In<typeof RequirementSupersede>,
+  ): Promise<In<typeof RequirementSupersedeResult>> {
+    // The row lock orders two supersessions of one requirement: the later one sees the new
+    // version (or the superseded status) and is refused.
+    const cur = await trx
+      .selectFrom('requirements')
+      .selectAll()
+      .where('id', '=', id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!cur) throw notFound();
+    if (cur.version !== expected) throw stale();
+    if (cur.status === 'superseded')
+      throw new DomainError('conflict', `${cur.key} is already superseded.`);
+    const refused = (e: unknown) => {
+      if (isUniqueViolation(e))
+        throw new DomainError('conflict', `${cur.key} already has a successor.`);
+      if (isCheckViolation(e))
+        throw new DomainError('conflict', 'This change breaks the requirement status rules.');
+      throw e;
+    };
+    let successor: Selectable<RequirementsTable> | null = null;
+    if (input.kind === 'replace') {
+      successor = await trx
+        .insertInto('requirements')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: cur.company_id,
+          project_id: cur.project_id,
+          statement: input.statement,
+          rationale: input.rationale,
+          created_by: ctx.scope.userId,
+          replaces_id: id,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow()
+        .catch(refused);
+      await this.audit(
+        trx,
+        ctx,
+        'requirement.created',
+        successor.id,
+        {
+          projectId: cur.project_id,
+          key: successor.key,
+          statement: successor.statement,
+          replacesId: id,
+          replacesKey: cur.key,
+        },
+        'RequirementCreated',
+        { requirementId: successor.id, projectId: cur.project_id, key: successor.key },
+      );
+    }
+    const supersession = input.kind === 'replace' ? ('replaced' as const) : ('dropped' as const);
+    const row = await trx
+      .updateTable('requirements')
+      .set({ status: 'superseded', supersession, supersession_reason: input.reason })
+      .where('id', '=', id)
+      .where('version', '=', expected)
+      .returningAll()
+      .executeTakeFirst()
+      .catch(refused);
+    if (!row) throw stale();
+    await this.audit(
+      trx,
+      ctx,
+      'requirement.superseded',
+      id,
+      {
+        key: row.key,
+        supersession,
+        reason: input.reason,
+        fromStatus: cur.status,
+        successorId: successor?.id ?? null,
+        successorKey: successor?.key ?? null,
+        fromVersion: expected,
+        toVersion: row.version,
+      },
+      'RequirementSuperseded',
+      {
+        requirementId: id,
+        supersession,
+        successorId: successor?.id ?? null,
+        version: row.version,
+      },
+    );
+    return {
+      requirement: toRequirement(row),
+      successor: successor ? toRequirement(successor) : null,
+    };
   }
 
   private async open(trx: Trx, id: string) {
@@ -396,6 +569,19 @@ export class RequirementsService {
         .where('id', '=', id)
         .executeTakeFirst();
       if (!req) throw notFound();
+      // ADR-0111: the requirement this one replaces and the one that replaced it.
+      const lineage = await trx
+        .selectFrom('requirements')
+        .select([...REF_COLUMNS])
+        .where((eb) =>
+          eb.or([
+            eb('replaces_id', '=', id),
+            ...(req.replaces_id ? [eb('id', '=', req.replaces_id)] : []),
+          ]),
+        )
+        .execute();
+      const predecessor = lineage.find((x) => x.id === req.replaces_id);
+      const successor = lineage.find((x) => x.replaces_id === id);
       const links = await trx
         .selectFrom('requirement_links')
         .selectAll()
@@ -512,12 +698,26 @@ export class RequirementsService {
       const citationOf = new Map(citations.map((c) => [c.task_id, c.citation]));
       const acceptanceOf = (taskId: string) => {
         const a = acceptances.get(taskId);
-        return a ? { ...a, citation: citationOf.get(taskId) ?? ('historical' as const) } : null;
+        return a
+          ? {
+              ...a,
+              citation: citationOf.get(taskId) ?? ('historical' as const),
+              criterionCoverage: coverageOf(a.criterionAssessments),
+            }
+          : null;
       };
       return {
         requirement: toRequirement(req),
+        predecessor: predecessor ? toRef(predecessor) : null,
+        successor: successor ? toRef(successor) : null,
         status: verified ? 'verified' : 'unverified',
         acceptanceCitations: summarize(citations.map((c) => c.citation)),
+        // Every linked accepted task counts; one with no recorded acceptance never assessed.
+        criterionCoverage: coverageSummary(
+          tasks
+            .filter((t) => t.state === 'accepted')
+            .map((t) => coverageOf(acceptances.get(t.id)?.criterionAssessments ?? null)),
+        ),
         tasks: byId(tasks, ids('task')).map((t) => ({
           linkId: linkFor('task', t.id) as string,
           id: t.id,

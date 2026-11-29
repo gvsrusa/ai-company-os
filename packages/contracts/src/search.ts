@@ -41,6 +41,13 @@ export const SearchQuery = z
     kind: SearchKind.optional(),
     cursor: z.string().min(1).max(512).optional(),
     limit: z.coerce.number().int().min(1).max(SEARCH_LIMIT_MAX).default(20),
+    /**
+     * ADR-0108: with `kind=requirement` only, keep to one project's requirements. Applied before
+     * ranking and paging and bound to the cursor.
+     */
+    projectId: Uuid.optional(),
+    /** ADR-0108: with `kind=requirement` only, keep to one lifecycle status (bound to the cursor). */
+    status: z.enum(['draft', 'agreed', 'superseded']).optional(),
   })
   .strict()
   .meta({ id: 'SearchQuery' });
@@ -124,3 +131,46 @@ export const SearchPage = z
   .strict()
   .meta({ id: 'SearchPage' });
 export type SearchPage = z.infer<typeof SearchPage>;
+
+// ------------------------------------------------------------------ project requirement picker
+/** Largest page of the project requirement search (ADR-0108). */
+export const REQUIREMENT_SEARCH_LIMIT_MAX = 50;
+
+/**
+ * ADR-0108: one project's requirements by key or statement, for pickers such as the plan form.
+ * `q` empty lists them newest key first; `REQ-n` (or `n`) matches that key exactly and ranks
+ * first, then the statement (exact → prefix → contains). `status` keeps to one lifecycle status;
+ * without it a superseded requirement is found only by its exact key. Project and status filters
+ * apply before ranking and paging; the cursor is bound to tenant, project, status and `q`.
+ */
+export const ProjectRequirementSearchQuery = z
+  .object({
+    q: z.string().trim().max(200).default(''),
+    status: z.enum(['draft', 'agreed', 'superseded']).optional(),
+    cursor: z.string().min(1).max(512).optional(),
+    limit: z.coerce.number().int().min(1).max(REQUIREMENT_SEARCH_LIMIT_MAX).default(20),
+  })
+  .strict()
+  .meta({ id: 'ProjectRequirementSearchQuery' });
+export type ProjectRequirementSearchQuery = z.infer<typeof ProjectRequirementSearchQuery>;
+
+export const ProjectRequirementMatch = z
+  .object({
+    id: Uuid,
+    projectId: Uuid,
+    key: z.string().regex(/^REQ-[1-9][0-9]*$/),
+    statement: z.string(),
+    status: z.enum(['draft', 'agreed', 'superseded']),
+    version: z.number().int().positive(),
+    /** `key`: q was this key; `listed`: q was empty; else how the statement matched. */
+    match: z.enum(['key', 'exact', 'prefix', 'contains', 'listed']),
+    updatedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'ProjectRequirementMatch' });
+
+export const ProjectRequirementSearchPage = z
+  .object({ items: z.array(ProjectRequirementMatch), nextCursor: z.string().nullable() })
+  .strict()
+  .meta({ id: 'ProjectRequirementSearchPage' });
+export type ProjectRequirementSearchPage = z.infer<typeof ProjectRequirementSearchPage>;

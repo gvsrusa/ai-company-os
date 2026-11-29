@@ -627,6 +627,12 @@ export default async function ProjectRecord({
                       </TableCell>
                       <TableCell className="min-w-60 whitespace-normal max-sm:min-w-40">
                         {r.statement}
+                        {r.replacedBy && (
+                          <span className="block text-muted-foreground">
+                            Replaced by{' '}
+                            <Link href={`${base}/r/${r.replacedBy.id}`}>{r.replacedBy.key}</Link>
+                          </span>
+                        )}
                         <span className="block text-muted-foreground sm:hidden">
                           {plural(r.linkCount, 'link')}, {citedText(r.acceptanceCitations)}
                         </span>

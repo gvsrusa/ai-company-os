@@ -245,6 +245,10 @@ export class PlanningService {
       .innerJoin('requirements as r', (j) =>
         j.onRef('r.tenant_id', '=', 's.tenant_id').onRef('r.id', '=', 's.requirement_id'),
       )
+      // ADR-0111: the successor, named so a stale selection points at what replaced it.
+      .leftJoin('requirements as n', (j) =>
+        j.onRef('n.tenant_id', '=', 'r.tenant_id').onRef('n.replaces_id', '=', 'r.id'),
+      )
       .select([
         's.requirement_id',
         's.key',
@@ -252,6 +256,9 @@ export class PlanningService {
         's.requirement_version',
         'r.status',
         'r.version',
+        'n.id as successor_id',
+        'n.key as successor_key',
+        'n.status as successor_status',
       ])
       .where('s.draft_id', '=', draftId)
       .orderBy('s.position')
@@ -263,6 +270,10 @@ export class PlanningService {
       version: r.requirement_version,
       currentStatus: r.status,
       currentVersion: r.version,
+      replacedBy:
+        r.successor_id && r.successor_key && r.successor_status
+          ? { id: r.successor_id, key: r.successor_key, status: r.successor_status }
+          : null,
     }));
   }
 
@@ -475,6 +486,7 @@ export class PlanningService {
         version: r.version,
         currentStatus: r.status,
         currentVersion: r.version,
+        replacedBy: null,
       })),
     };
   }

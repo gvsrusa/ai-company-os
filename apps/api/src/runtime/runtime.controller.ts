@@ -391,6 +391,13 @@ export class RuntimeController {
     return this.runtime.runReviewFeedback(this.scope(req), uuidParam('runId', id));
   }
 
+  /** ADR-0107: the brief the run was queued with, compared with the task now. */
+  @Get('agent-runs/:runId/brief')
+  @RequireAction('run.read')
+  brief(@Req() req: AppRequest, @Param('runId') id: string) {
+    return this.runtime.runBrief(this.scope(req), uuidParam('runId', id));
+  }
+
   @Post('agent-runs/:runId/cancel')
   @HttpCode(202)
   @RequireAction('run.start')

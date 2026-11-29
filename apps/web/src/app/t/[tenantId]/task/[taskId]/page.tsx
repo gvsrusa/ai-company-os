@@ -10,6 +10,7 @@ import {
   ApplicationPage,
   Project,
   ReviewerAssignment,
+  RunBrief,
   TaskDetail,
   TaskEvidence,
   TrackerConflictList,
@@ -37,6 +38,7 @@ import { personFields, personLabel } from '@/components/person';
 import { StartRunForm } from './start-run';
 import { DependencyPicker } from '@/components/dependency-picker';
 import { AcceptanceReceiptSection } from '@/components/acceptance-receipt';
+import { briefChangeText } from '@/components/run-brief-text';
 import {
   removeDependencyAction,
   setReviewerAction,
@@ -231,6 +233,12 @@ export default async function TaskRecord({
     (a, r) => (!a || r.createdAt > a.createdAt ? r : a),
     undefined,
   );
+  // ADR-0107: at review, whether the task changed after the run being reviewed pinned its brief.
+  const reviewBriefRes =
+    d.task.state === 'in_review' && lastRun
+      ? await api(RunBrief, `/v1/agent-runs/${encodeURIComponent(lastRun.id)}/brief`, t)
+      : null;
+  const reviewBrief = reviewBriefRes?.ok ? reviewBriefRes.data : null;
   // Rework (ADR-0056): the reviewer names the run being sent back (latest by default) and may
   // cite evidence of the task, its runs or its pull requests; the next run gets both.
   const runsNewestFirst = [...d.runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -747,6 +755,26 @@ export default async function TaskRecord({
             </p>
             {d.task.state === 'in_review' && !mayReview && (
               <p className="mt-1 mb-0 text-muted-foreground">{whoReviews}</p>
+            )}
+            {lastRun && reviewBrief && !reviewBrief.captured && (
+              <p className="mt-1 mb-0 text-muted-foreground">
+                The latest run was queued before briefs were fixed per run; check its work against
+                the criteria as they are now.
+              </p>
+            )}
+            {lastRun && reviewBrief && reviewBrief.changes.length > 0 && (
+              <p className="mt-1 mb-0 text-warning" role="note">
+                Changed since the latest run was queued: {briefChangeText(reviewBrief.changes)}.{' '}
+                <Link href={`/t/${tenantId}/run/${lastRun.id}#brief-h`}>
+                  See the brief it worked from
+                </Link>
+                .
+              </p>
+            )}
+            {reviewBriefRes && !reviewBriefRes.ok && (
+              <p className="mt-1 mb-0 text-muted-foreground">
+                Whether the task changed since the latest run was queued could not be checked.
+              </p>
             )}
           </div>
           <div className="flex flex-wrap gap-2">

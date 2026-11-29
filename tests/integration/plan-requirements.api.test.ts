@@ -8,6 +8,7 @@ import {
   PlanDraft,
   Project,
   Requirement,
+  RequirementSupersedeResult,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
@@ -74,13 +75,23 @@ async function agree(c: ApiClient, th: Record<string, string>, r: { id: string; 
     ).body,
   );
 }
+/** ADR-0111: replaces the requirement; returns its successor (a new draft). */
 const supersede = async (id: string) => {
   const cur = Requirement.parse(
     (await alice.get(`/v1/requirements/${id}/trace`, h).expect(200)).body.requirement,
   );
-  await alice
-    .patch(`/v1/requirements/${id}`, { status: 'superseded' }, ifm(cur.version))
-    .expect(200);
+  const r = RequirementSupersedeResult.parse(
+    (
+      await alice
+        .post(
+          `/v1/requirements/${id}/supersede`,
+          { kind: 'replace', reason: 'Scope changed', statement: 'Paginate with cursors.' },
+          ifm(cur.version),
+        )
+        .expect(200)
+    ).body,
+  );
+  return r.successor!;
 };
 
 /** Drafts a plan and waits for its generation to end. */
@@ -315,6 +326,7 @@ describe('a plan against two requirements', () => {
         version: req.two!.version,
         currentStatus: 'agreed',
         currentVersion: req.two!.version,
+        replacedBy: null,
       },
       expect.objectContaining({ id: req.one!.id, key: 'REQ-1', currentStatus: 'agreed' }),
     ]);
@@ -427,9 +439,16 @@ describe('a requirement superseded during review', () => {
     });
     let d = await draft([req.one!.id, extra.id]);
     expect(d.status).toBe('ready');
-    await supersede(extra.id);
+    const next = await supersede(extra.id);
     d = await getDraft(d.id);
     expect(d.requirements.find((r) => r.id === extra.id)?.currentStatus).toBe('superseded');
+    // ADR-0111: the stale selection names its successor, which the plan never applies against.
+    expect(d.requirements.find((r) => r.id === extra.id)?.replacedBy).toEqual({
+      id: next.id,
+      key: next.key,
+      status: 'draft',
+    });
+    expect(d.requirements.map((r) => r.id)).not.toContain(next.id);
     const refused = await apply(d.id, d.version).expect(409);
     expect(refused.body.code).toBe('plan_requirement_unavailable');
     expect(refused.body.detail).toContain(extra.key);
@@ -457,6 +476,11 @@ describe('a requirement superseded during review', () => {
     );
     await apply(d.id, d.version).expect(200);
     expect(await links(d.id)).toEqual(['page→REQ-1']);
+    const toNext = await db.su.query(
+      'SELECT count(*)::int AS n FROM requirement_links WHERE requirement_id = $1',
+      [next.id],
+    );
+    expect(toNext.rows).toEqual([{ n: 0 }]);
   });
 
   it('a supersession racing the apply: the refused apply creates no task and no link', async () => {

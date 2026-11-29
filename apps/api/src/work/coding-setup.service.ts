@@ -46,6 +46,7 @@ const NEEDS: Record<Kind, Action> = {
   review_task: 'task.review',
   reassign_reviewer: 'task.write',
   raise_spend_limit: 'policy.manage',
+  choose_task: 'run.start',
 };
 /** ADR-0098: bounds of the pair search: tasks considered, and previews run, per checklist read. */
 const MAX_TASKS = 5;
@@ -397,8 +398,17 @@ export class CodingSetupService {
       tasks.flatMap((t) => (t.assignee_agent_id ? [t.assignee_agent_id] : [])),
     );
     // Once a coding run has started, steps 7–8 are judged on the run that did (ADR-0094): what
-    // matters next is its result and its review, not whether another task is ready now.
-    const started = delivery.firstCodingRun;
+    // matters next is its result and its review, not whether another task is ready now. ADR-0108:
+    // that is the open attempt the delivery steps follow (the focus task's run). Before
+    // activation, when every coding run so far belongs to a cancelled task there is no open
+    // attempt: the pair scan resumes, and the first run stays visible as history.
+    const firstRun = delivery.firstCodingRun;
+    const rescanning = !delivery.activation && firstRun !== undefined && delivery.focus === null;
+    const started = rescanning
+      ? undefined
+      : delivery.activation || !delivery.focus || delivery.focus.task.id === firstRun?.taskId
+        ? firstRun
+        : (delivery.focus.latest ?? firstRun);
     const repoIds = new Set(repos.map((x) => x.id));
     const withRepo = tasks.filter((t) => t.repository_id && repoIds.has(t.repository_id));
     const goodRepo = new Set(verified.filter(usable).map((x) => x.id));
@@ -505,7 +515,10 @@ export class CodingSetupService {
       steps.push(
         step('ready_task', 'A ready task with the repository', {
           state: 'done',
-          evidence: `"${started.taskTitle}" was ready when its first coding run started.`,
+          evidence:
+            started.taskId === firstRun?.taskId
+              ? `"${started.taskTitle}" was ready when its first coding run started.`
+              : `"${started.taskTitle}" was ready when its coding run started. The first attempt, on "${firstRun?.taskTitle ?? 'another task'}", is ${words(firstRun?.taskState ?? 'cancelled')}.`,
           observedAt: iso(started.createdAt),
           subject: taskSubject(started.taskId),
         }),
@@ -615,7 +628,13 @@ export class CodingSetupService {
     }
 
     const setupDone = steps.every((s) => s.state === 'done' || s.state === 'not_applicable');
-    steps.push(...this.deliverySteps(role, delivery, action, step));
+    // ADR-0108: after a cancelled attempt, the next task is the runnable pair's, or the project's
+    // tasks to choose from.
+    const nextTask: Subject =
+      search?.runnable && pair
+        ? { type: 'task', id: pair.task.id, agentId: pair.agent.id }
+        : { type: 'project', id: projectId };
+    steps.push(...this.deliverySteps(role, delivery, action, step, nextTask));
 
     return {
       projectId,
@@ -664,6 +683,18 @@ export class CodingSetupService {
               : null,
           }
         : null,
+      firstCodingRun: firstRun
+        ? {
+            id: firstRun.id,
+            taskId: firstRun.taskId,
+            taskTitle: firstRun.taskTitle,
+            taskState: firstRun.taskState,
+            state: firstRun.state,
+            createdAt: firstRun.createdAt.toISOString(),
+          }
+        : null,
+      focusTaskId: delivery.focus?.task.id ?? null,
+      rescanning,
       generatedAt: new Date().toISOString(),
     };
   }
@@ -893,6 +924,7 @@ export class CodingSetupService {
           'r.id',
           'r.task_id as taskId',
           't.title as taskTitle',
+          't.state as taskState',
           'a.name as agentName',
           'r.state',
           'r.failure_reason',
@@ -1009,6 +1041,8 @@ export class CodingSetupService {
       title: string,
       s: Pick<Step, 'state' | 'evidence'> & Partial<Step>,
     ) => Step,
+    /** ADR-0108: where "Choose the next task" leads after a cancelled attempt. */
+    nextTask: Subject,
   ): Step[] {
     const INSPECT = 'Inspect the result';
     const REVIEW = 'Review or request changes';
@@ -1078,6 +1112,34 @@ export class CodingSetupService {
       evidence:
         'Completed when a person accepts a deliverable of this project. A succeeded run, passing checks or an opened pull request alone does not complete it.',
     });
+    // ADR-0108: every attempt so far was cancelled before activation. The first run stays as
+    // history; what is next is another task (steps 7–8 show the resumed pair scan).
+    const cancelled = d.firstCodingRun;
+    if (!f && cancelled)
+      return [
+        step('inspect_result', INSPECT, {
+          state: 'todo',
+          evidence: `${cancelled.agentName}'s first coding run on "${cancelled.taskTitle}" ${cancelled.state}${
+            cancelled.failure_reason ? `: ${cancelled.failure_reason.replace(/\.$/, '')}` : ''
+          }, and the task was cancelled, so it stays in the history. ${
+            nextTask.type === 'task'
+              ? 'The next task can start now.'
+              : 'Another task needs to be ready to run next.'
+          }`,
+          observedAt: iso(cancelled.endedAt ?? cancelled.createdAt),
+          subject: { type: 'run', id: cancelled.id },
+          links: [
+            runLink(cancelled.id, 'First attempt'),
+            { label: 'Cancelled task', subject: taskOf(cancelled.taskId) },
+          ],
+          nextAction: action('choose_task', 'Choose the next task', nextTask),
+        }),
+        step('review_decision', REVIEW, {
+          state: 'waiting',
+          evidence: 'Needs a finished coding run on the next task to review.',
+        }),
+        notYet,
+      ];
     if (!f || !f.latest)
       return [
         step('inspect_result', INSPECT, {

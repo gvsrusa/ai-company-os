@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { Fragment } from 'react';
 import { unstable_rethrow } from 'next/navigation';
 import { randomUUID } from 'node:crypto';
 import { ApprovalList, CompanyPage, PushSubscriptionList, WorkQueuePage } from '@aicos/contracts';
@@ -155,6 +156,23 @@ function NeedsAttention({
             : filtered
               ? 'Nothing matching these filters needs you right now.'
               : 'Nothing needs you right now.'}
+          {/* ADR-0110: what changed without needing anyone, per company. */}
+          {!next && companies.length > 0 && (
+            <span className="mt-1 block text-[13px]">
+              Catch up on what changed:{' '}
+              {(company ? companies.filter((c) => c.id === company) : companies)
+                .slice(0, 5)
+                .map((c, n) => (
+                  <Fragment key={c.id}>
+                    {n > 0 && ', '}
+                    <Link href={`/t/${tenantId}/c/${c.id}/changes`}>
+                      {c.name}
+                      <span className="sr-only"> changes in the last 24 hours</span>
+                    </Link>
+                  </Fragment>
+                ))}
+            </span>
+          )}
         </p>
       ) : (
         <Table>

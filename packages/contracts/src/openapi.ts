@@ -3,6 +3,7 @@ import { createDocument, type ZodOpenApiOperationObject } from 'zod-openapi';
 
 export type OpenApiDocument = ReturnType<typeof createDocument>;
 import { ListQuery, Problem, Uuid } from './common.js';
+import { ChangesPage, ChangesQuery } from './changes.js';
 import {
   RunAbandonmentReview,
   RunAbandonment,
@@ -207,6 +208,8 @@ import {
   RequirementList,
   RequirementTrace,
   RequirementUpdate,
+  RequirementSupersede,
+  RequirementSupersedeResult,
   TaskDependency,
   TaskDependencyCreate,
   TimelinePage,
@@ -293,6 +296,7 @@ import {
   RunIntent,
   RunIntentPut,
   RunReviewFeedback,
+  RunBrief,
 } from './runtime.js';
 import {
   ModelEndpoint,
@@ -371,7 +375,12 @@ import {
   DeploymentCheckRemediationCreate,
   DeploymentCheckRollbackCreate,
 } from './releases.js';
-import { SearchPage, SearchQuery } from './search.js';
+import {
+  ProjectRequirementSearchPage,
+  ProjectRequirementSearchQuery,
+  SearchPage,
+  SearchQuery,
+} from './search.js';
 import { TaskDependencyCandidatePage, TaskDependencyCandidateQuery } from './dependencies.js';
 import { PushSubscription, PushSubscriptionCreate, PushSubscriptionList } from './notifications.js';
 
@@ -457,6 +466,7 @@ export const API_ROUTES = [
   ['get', '/v1/agent-runs/:runId'],
   ['get', '/v1/agent-runs/:runId/events'],
   ['get', '/v1/agent-runs/:runId/review-feedback'],
+  ['get', '/v1/agent-runs/:runId/brief'],
   ['post', '/v1/agent-runs/:runId/cancel'],
   ['post', '/v1/companies/:companyId/connections'],
   ['get', '/v1/companies/:companyId/connections'],
@@ -556,6 +566,7 @@ export const API_ROUTES = [
   ['get', '/.well-known/aicos-service-jwks.json'],
   ['get', '/v1/tenants/:tenantId/approvals'],
   ['get', '/v1/tenants/:tenantId/search'],
+  ['get', '/v1/projects/:projectId/requirement-search'],
   ['get', '/v1/tenants/:tenantId/audit-events'],
   ['get', '/v1/tenants/:tenantId/operations'],
   ['get', '/v1/tenants/:tenantId/work-queue'],
@@ -586,9 +597,11 @@ export const API_ROUTES = [
   ['get', '/v1/tasks/:taskId/reviewer-assignment'],
   ['get', '/v1/companies/:companyId/blocker-impact'],
   ['get', '/v1/projects/:projectId/timeline'],
+  ['get', '/v1/companies/:companyId/changes'],
   ['post', '/v1/projects/:projectId/requirements'],
   ['get', '/v1/projects/:projectId/requirements'],
   ['patch', '/v1/requirements/:requirementId'],
+  ['post', '/v1/requirements/:requirementId/supersede'],
   ['post', '/v1/requirements/:requirementId/links'],
   ['delete', '/v1/requirements/:requirementId/links/:linkId'],
   ['get', '/v1/requirements/:requirementId/trace'],
@@ -999,12 +1012,34 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/projects/{projectId}/timeline': {
         get: tenantGet({ projectId: Uuid }, TimelinePage, ListQuery),
       },
+      '/v1/companies/{companyId}/changes': {
+        get: tenantGet({ companyId: Uuid }, ChangesPage, ChangesQuery),
+      },
       '/v1/projects/{projectId}/requirements': {
         post: tenantCreate({ projectId: Uuid }, RequirementCreate, Requirement),
         get: tenantGet({ projectId: Uuid }, RequirementList),
       },
       '/v1/requirements/{requirementId}': {
         patch: tenantPatch({ requirementId: Uuid }, RequirementUpdate, Requirement),
+      },
+      '/v1/requirements/{requirementId}/supersede': {
+        post: op({
+          requestParams: {
+            path: z.object({ requirementId: Uuid }),
+            header: tenantHeader.extend(idempotencyHeader.shape).extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(RequirementSupersede),
+          responses: {
+            '200': {
+              description: 'Superseded; the successor when replaced',
+              ...json(RequirementSupersedeResult),
+            },
+            ...errors,
+            '409': problem('Already superseded, or already has a successor'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
       },
       '/v1/requirements/{requirementId}/links': {
         post: tenantCreate({ requirementId: Uuid }, RequirementLinkCreate, RequirementLink),
@@ -1338,6 +1373,9 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/agent-runs/{runId}/review-feedback': {
         get: tenantGet({ runId: Uuid }, RunReviewFeedback),
+      },
+      '/v1/agent-runs/{runId}/brief': {
+        get: tenantGet({ runId: Uuid }, RunBrief),
       },
       '/v1/agent-runs/{runId}/cancel': {
         post: op({
@@ -1868,6 +1906,13 @@ export function buildOpenApi(): OpenApiDocument {
             },
           },
         },
+      },
+      '/v1/projects/{projectId}/requirement-search': {
+        get: tenantGet(
+          { projectId: Uuid },
+          ProjectRequirementSearchPage,
+          ProjectRequirementSearchQuery,
+        ),
       },
       '/v1/tenants/{tenantId}/search': {
         get: op({

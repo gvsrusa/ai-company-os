@@ -49,6 +49,11 @@ function actionHref(base: string, companyId: string, a: NonNullable<Step['nextAc
       return `${base}/task/${a.target.id}#decide-h`;
     case 'reassign_reviewer':
       return `${base}/task/${a.target.id}#reviewer`;
+    case 'choose_task':
+      // ADR-0108: the next task the resumed scan can start, or the project's tasks to choose from.
+      return a.target.type === 'task'
+        ? `${base}/task/${a.target.id}${a.target.agentId ? `?agent=${a.target.agentId}` : ''}`
+        : `${base}/p/${a.target.id}?tab=tasks#tasks-h`;
   }
 }
 
@@ -266,10 +271,12 @@ export function CodingSetupPanel({
       </details>
     );
   }
-  // After the first coding run, what is left is its result and its review.
+  // After the first coding run, what is left is its result and its review. ADR-0108: unless every
+  // attempt was cancelled; the checklist then looks for the next task to run again.
   const delivering =
-    setup.firstSuccessfulRun !== null ||
-    setup.steps.some((s) => s.key === 'run_preview' && s.subject?.type === 'run');
+    !setup.rescanning &&
+    (setup.firstSuccessfulRun !== null ||
+      setup.steps.some((s) => s.key === 'run_preview' && s.subject?.type === 'run'));
   return (
     <Section
       id="setup-h"
@@ -278,7 +285,9 @@ export function CodingSetupPanel({
       action={
         <p className="m-0 text-[13px] text-muted-foreground tabular-nums">
           {setup.ready && !delivering
-            ? 'Ready for the first coding run'
+            ? setup.rescanning
+              ? 'Ready for the next coding run'
+              : 'Ready for the first coding run'
             : `${done.length} of ${setup.steps.length} done`}
         </p>
       }
@@ -286,7 +295,9 @@ export function CodingSetupPanel({
       <p className="m-0 border-b px-4 py-3 text-muted-foreground">
         {delivering
           ? 'From the first coding run to a deliverable a person accepts. A run that succeeded or a pull request that opened is not accepted work until someone reviews it.'
-          : 'What this project needs before an AI employee can change its code, and then until its first deliverable is accepted. Each step is read from the records as they are now.'}
+          : setup.rescanning
+            ? 'Every task with a coding run so far was cancelled, and nothing has been accepted yet. Those runs stay in the history; the checklist looks again for a task and AI employee that can start.'
+            : 'What this project needs before an AI employee can change its code, and then until its first deliverable is accepted. Each step is read from the records as they are now.'}
       </p>
       {list}
       {chooser}

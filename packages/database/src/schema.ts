@@ -384,6 +384,9 @@ export interface TasksTable {
   updated_at: ColumnType<Date, never, never>;
   blueprint_version_id: ColumnType<string | null, string | null | undefined, never>;
   blueprint_key: ColumnType<string | null, string | null | undefined, never>;
+  /** 0095: the version at which the current reviewer was named; the database's (trigger). */
+  reviewer_assigned_version: ColumnType<number | null, never, never>;
+  reviewer_assigned_at: ColumnType<Date | null, never, never>;
 }
 
 export interface TaskTransitionsTable {
@@ -565,9 +568,22 @@ export interface AgentRunsTable {
   agent_name_snapshot: ColumnType<string | null, string | null | undefined, never>;
   role_title_snapshot: ColumnType<string | null, string | null | undefined, never>;
   instructions_snapshot: ColumnType<string | null, string | null | undefined, never>;
+  /** 0093: the task brief pinned at queue time (ADR-0107); null on runs queued before it. */
+  brief_snapshot: ColumnType<RunBriefSnapshot | null, string | null | undefined, never>;
   created_at: CreatedAt;
   started_at: Date | null;
   ended_at: Date | null;
+}
+
+/** 0093 (ADR-0107): what `agent_run_brief(task)` returns and a run pins. */
+export interface RunBriefSnapshot {
+  title: string;
+  description: string;
+  acceptanceCriteria: string[];
+  /** The title and description came from an external tracker issue (untrusted text). */
+  trackerText: boolean;
+  /** Agreed requirements directly linked to the task, in key order. */
+  requirements: { id: string; key: string; version: number; statement: string }[];
 }
 
 export interface RunLimits {
@@ -1349,6 +1365,15 @@ export interface RequirementsTable {
   updated_at: ColumnType<Date, never, never>;
   blueprint_version_id: ColumnType<string | null, string | null | undefined, never>;
   blueprint_key: ColumnType<string | null, string | null | undefined, never>;
+  /** ADR-0111: how it was superseded; null while open, and on supersessions before ADR-0111. */
+  supersession: ColumnType<
+    'replaced' | 'dropped' | null,
+    'replaced' | 'dropped' | null | undefined,
+    'replaced' | 'dropped' | null
+  >;
+  supersession_reason: ColumnType<string | null, string | null | undefined, string | null>;
+  /** ADR-0111: on a successor, the requirement it replaces; never updated. */
+  replaces_id: ColumnType<string | null, string | null | undefined, never>;
 }
 
 export interface RequirementLinksTable {
@@ -2244,7 +2269,7 @@ export interface PushDeliveriesTable {
   status: ColumnType<
     'pending' | 'sent' | 'skipped' | 'failed' | 'gone',
     'pending' | undefined,
-    'sent' | 'skipped' | 'failed' | 'gone'
+    'pending' | 'sent' | 'skipped' | 'failed' | 'gone'
   >;
   reason: ColumnType<string | null, never, string | null>;
   response_status: ColumnType<number | null, never, number | null>;
@@ -2252,6 +2277,9 @@ export interface PushDeliveriesTable {
   claimed_until: ColumnType<Date | null, never, Date | null>;
   created_at: CreatedAt;
   finished_at: ColumnType<Date | null, never, Date | null>;
+  /** 0095: HTTP attempts made; a 429/503 keeps the row pending until `not_before`. */
+  attempts: ColumnType<number, never, number>;
+  not_before: ColumnType<Date | null, never, Date | null>;
 }
 
 /** A signal or change record linked to the deployment meant to fix or carry it (ADR-0064). */

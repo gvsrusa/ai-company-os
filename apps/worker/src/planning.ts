@@ -2,6 +2,7 @@ import { ApplicationFailure } from '@temporalio/common';
 import type { Transaction } from 'kysely';
 import {
   EnvelopeRejected,
+  incompleteAnswer,
   outputCeiling,
   ModelError,
   parseOpenAICompatibleRoute,
@@ -207,6 +208,16 @@ async function adapterFor(
 
 const short = (s: string, n = 300) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
+/** ADR-0107: why an incomplete planner answer proposed nothing, in the founder's words. */
+export function plannerIncomplete(cut: {
+  kind: 'truncated' | 'empty';
+  finishReason: string | null;
+}) {
+  return cut.kind === 'truncated'
+    ? 'The planner stopped at its output limit (finish reason "length") before finishing its answer, so the plan may be cut short; no task was proposed. Generate again, or raise the token limit of the execution policy.'
+    : `The planner returned an empty answer${cut.finishReason ? ` (finish reason "${cut.finishReason}")` : ''}; no task was proposed. Generate again.`;
+}
+
 /**
  * The database fence refused to authorize a call because the draft is no longer generating
  * (cancelled, ADR-0091): nothing was sent.
@@ -390,6 +401,18 @@ export function createPlanningActivities(deps: Deps) {
                 status: 'failed',
                 reason: `The planning run cost ${usage.costMicros} micro-dollars, over the ${d.limits.maxCostMicros} limit of the execution policy.`,
               },
+              usage,
+              route,
+              measured,
+            );
+          // ADR-0107: the same completion check a task run makes. An answer the provider cut off
+          // at its output limit is not a plan, even when the text so far parses; an empty one is
+          // not either. The call's usage and route stay recorded; Generate again starts afresh.
+          const cut = incompleteAnswer(r);
+          if (cut)
+            return finish(
+              env,
+              { status: 'failed', reason: plannerIncomplete(cut) },
               usage,
               route,
               measured,

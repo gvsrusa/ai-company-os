@@ -508,9 +508,18 @@ describe('requirements and traceability (WORK-004)', () => {
     // An agreed statement is frozen; going back to draft is illegal.
     await dave.patch(`/v1/requirements/${r2.id}`, { statement: 'changed' }, ifm(2)).expect(409);
     await dave.patch(`/v1/requirements/${r2.id}`, { status: 'draft' }, ifm(2)).expect(409);
+    // ADR-0111: superseding goes through Replace or Drop, with a reason, never a bare status.
+    await dave.patch(`/v1/requirements/${r2.id}`, { status: 'superseded' }, ifm(2)).expect(409);
     const superseded = Requirement.parse(
-      (await dave.patch(`/v1/requirements/${r2.id}`, { status: 'superseded' }, ifm(2)).expect(200))
-        .body,
+      (
+        await dave
+          .post(
+            `/v1/requirements/${r2.id}/supersede`,
+            { kind: 'drop', reason: 'Out of scope' },
+            ifm(2),
+          )
+          .expect(200)
+      ).body.requirement,
     );
     await dave
       .patch(`/v1/requirements/${r2.id}`, { rationale: 'late' }, ifm(superseded.version))

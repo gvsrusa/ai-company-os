@@ -87,6 +87,11 @@ import * as m0092 from './0092_requirement_search_and_criterion_assessments.js';
 import * as m0089 from './0089_run_prompt_snapshot.js';
 import * as m0090 from './0090_plan_requirements_and_failed_plans.js';
 import * as m0091 from './0091_run_outcome_unknown_since.js';
+import * as m0093 from './0093_run_brief_snapshot.js';
+import * as m0095 from './0095_review_handoff_push_and_push_retries.js';
+import * as m0096 from './0096_company_changes_indexes.js';
+import * as m0097 from './0097_requirement_successors.js';
+import * as m0098 from './0098_capability_decision_order.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -178,4 +183,9 @@ export const migrations: Record<string, Migration> = {
   '0090_plan_requirements_and_failed_plans': m0090,
   '0091_run_outcome_unknown_since': m0091,
   '0092_requirement_search_and_criterion_assessments': m0092,
+  '0093_run_brief_snapshot': m0093,
+  '0095_review_handoff_push_and_push_retries': m0095,
+  '0096_company_changes_indexes': m0096,
+  '0097_requirement_successors': m0097,
+  '0098_capability_decision_order': m0098,
 };

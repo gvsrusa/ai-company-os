@@ -111,6 +111,15 @@ export const Requirement = z
     statement: z.string(),
     rationale: z.string(),
     status: RequirementStatus,
+    /**
+     * ADR-0111: how a superseded requirement was superseded; null while it is open. `replaced`
+     * has a successor, `dropped` has none, `unspecified` was superseded before either was kept.
+     */
+    supersession: z.enum(['replaced', 'dropped', 'unspecified']).nullable(),
+    /** ADR-0111: the reason given when it was replaced or dropped; null otherwise. */
+    supersessionReason: z.string().nullable(),
+    /** ADR-0111: on a successor, the requirement it replaces. */
+    replacesId: Uuid.nullable(),
     createdBy: Uuid,
     version: Version,
     createdAt: Timestamp,
@@ -118,6 +127,34 @@ export const Requirement = z
   })
   .strict()
   .meta({ id: 'Requirement' });
+/** ADR-0111: a requirement named from another record (its predecessor or successor). */
+export const RequirementRef = z
+  .object({ id: Uuid, key: z.string(), statement: z.string(), status: RequirementStatus })
+  .strict()
+  .meta({ id: 'RequirementRef' });
+const SupersessionReason = z.string().trim().min(1).max(2000);
+/**
+ * ADR-0111: supersede a requirement, with a reason. `replace` creates its successor (a new
+ * draft requirement of the same project, with its own key) in the same transaction; `drop`
+ * leaves none. Changing status to superseded any other way is refused.
+ */
+export const RequirementSupersede = z
+  .discriminatedUnion('kind', [
+    z
+      .object({
+        kind: z.literal('replace'),
+        reason: SupersessionReason,
+        statement: z.string().trim().min(1).max(2000),
+        rationale: z.string().trim().max(5000).default(''),
+      })
+      .strict(),
+    z.object({ kind: z.literal('drop'), reason: SupersessionReason }).strict(),
+  ])
+  .meta({ id: 'RequirementSupersede' });
+export const RequirementSupersedeResult = z
+  .object({ requirement: Requirement, successor: Requirement.nullable() })
+  .strict()
+  .meta({ id: 'RequirementSupersedeResult' });
 /**
  * `verified`: at least one linked task is accepted and has recorded evidence (on the task or one
  * of its runs). Anything less is `unverified`.
@@ -158,6 +195,8 @@ export const RequirementList = z
         linkCount: z.number().int().nonnegative(),
         trace: TraceStatus,
         acceptanceCitations: AcceptanceCitationSummary,
+        /** ADR-0111: the requirement that replaced this one, if any. */
+        replacedBy: RequirementRef.nullable(),
       }).strict(),
     ),
   })
@@ -197,11 +236,43 @@ const TraceEvidence = z
     linkId: Uuid.nullable(),
   })
   .strict();
+/**
+ * ADR-0111: how far the reviewer of a linked task's latest acceptance assessed that task's own
+ * acceptance criteria, from the immutable receipt and its criterion-evidence rows. `assessed`:
+ * every criterion recorded as supported; `unassessed`: at least one left unassessed;
+ * `not_recorded`: the acceptance recorded no assessment (earlier receipts, the workflow, or a
+ * reviewer who did not give one). Coverage of the task's criteria, not proof of the requirement.
+ */
+export const CriterionCoverage = z
+  .object({
+    state: z.enum(['assessed', 'unassessed', 'not_recorded']),
+    criteria: z.number().int().nonnegative(),
+    supported: z.number().int().nonnegative(),
+    unassessed: z.number().int().nonnegative(),
+  })
+  .strict()
+  .meta({ id: 'CriterionCoverage' });
+/** ADR-0111: the linked accepted tasks by criterion coverage, and the criteria they total. */
+export const CriterionCoverageSummary = z
+  .object({
+    acceptances: z.number().int().nonnegative(),
+    fullyAssessed: z.number().int().nonnegative(),
+    withUnassessed: z.number().int().nonnegative(),
+    notRecorded: z.number().int().nonnegative(),
+    criteriaSupported: z.number().int().nonnegative(),
+    criteriaUnassessed: z.number().int().nonnegative(),
+  })
+  .strict()
+  .meta({ id: 'CriterionCoverageSummary' });
 export const RequirementTrace = z
   .object({
     requirement: Requirement,
+    /** ADR-0111: the requirement this one replaces, and the one that replaced it. */
+    predecessor: RequirementRef.nullable(),
+    successor: RequirementRef.nullable(),
     status: TraceStatus,
     acceptanceCitations: AcceptanceCitationSummary,
+    criterionCoverage: CriterionCoverageSummary,
     tasks: z.array(
       z
         .object({
@@ -244,6 +315,8 @@ export const RequirementTrace = z
               ),
               /** ADR-0105: which cited evidence supports each criterion; null when not recorded. */
               criterionAssessments: z.array(CriterionAssessment).nullable(),
+              /** ADR-0111: the counts `criterionAssessments` amounts to. */
+              criterionCoverage: CriterionCoverage,
               pullRequestNumber: z.number().int().nullable(),
               pullRequestHeadSha: z.string().nullable(),
               /** How the pull request was chosen (ADR-0080); null before it or when historical. */
@@ -598,6 +671,12 @@ export const CodingSetupActionKind = z.enum([
   'reassign_reviewer',
   /** ADR-0098: the project's hard spend limit is used up; its spend-limit control. */
   'raise_spend_limit',
+  /**
+   * ADR-0108: every coding run so far belongs to a cancelled task and nothing was accepted yet;
+   * the pair scan resumed, and this opens the next task to run (its target), or the project's
+   * tasks when none can start.
+   */
+  'choose_task',
 ]);
 /** The records a step was judged on; the web links each to its page. */
 export const CodingSetupSubject = z
@@ -740,11 +819,37 @@ export const CodingSetup = z
     /**
      * ADR-0098: the task and AI employee the `run_preview` step was judged on, found by running
      * the authoritative run preview over a bounded set of ready tasks and same-company employees.
-     * Null once a coding run has started (ADR-0094 judges progress on that run) or when there is
+     * Null once a coding run has started (ADR-0094 judges progress on that run; ADR-0108: unless
+     * every attempt so far was cancelled before activation, when the scan resumes) or when there is
      * no ready task with a repository and no active employee who can change code. Optional so
      * a client reads a server from before ADR-0098 (absent: no pairing is offered).
      */
     pairing: CodingSetupPairing.nullable().optional(),
+    /**
+     * ADR-0108: the project's first coding run, whatever happened to it since (history; it is
+     * never replaced by a later attempt). Null before any coding run. Optional so a client reads
+     * a server from before ADR-0108.
+     */
+    firstCodingRun: z
+      .object({
+        id: Uuid,
+        taskId: Uuid,
+        taskTitle: z.string(),
+        taskState: TaskState,
+        state: z.enum(RUN_STATES),
+        createdAt: Timestamp,
+      })
+      .strict()
+      .nullable()
+      .optional(),
+    /**
+     * ADR-0108: the task the delivery steps follow now: the accepted task once activated, else the
+     * latest coding run's task unless it was cancelled. Null when there is no open attempt; if a
+     * coding run exists then (every attempt was cancelled) the pair scan resumes (`rescanning`).
+     */
+    focusTaskId: Uuid.nullable().optional(),
+    /** ADR-0108: before activation, every coding run's task was cancelled; steps 7–8 re-scan. */
+    rescanning: z.boolean().optional(),
     generatedAt: Timestamp,
   })
   .strict()

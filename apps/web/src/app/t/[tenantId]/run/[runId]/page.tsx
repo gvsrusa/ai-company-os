@@ -9,6 +9,7 @@ import {
   RunAbandonmentReview,
   RunContinuation,
   RunOutcomeCheck,
+  RunBrief,
   RunReviewFeedback,
   type ReviewFeedback,
 } from '@aicos/contracts';
@@ -30,6 +31,7 @@ import { LiveRefresh } from '@/components/live-refresh';
 import { RailPlace } from '@/components/rail';
 import { RunOutcomeCheckNote } from '@/components/run-outcome-check';
 import { RunAbandonPanel } from '@/components/run-abandon';
+import { RunBriefSection } from '@/components/run-brief';
 import { cancelRunAction } from '@/app/runtime-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
@@ -184,6 +186,8 @@ export default async function RunInspector({
     t,
   );
   const outcomeCheck = outcomeRes.ok ? outcomeRes.data : null;
+  // ADR-0107: the brief the run was queued with; a failed read is said, never hidden.
+  const briefRes = await api(RunBrief, `/v1/agent-runs/${encodeURIComponent(runId)}/brief`, t);
   // A failed side read must not hide the run; it is said, not swallowed.
   const outcomeUnread = !outcomeRes.ok && outcomeRes.status !== 404;
   // ADR-0097: an open run with an unknown outcome may be closed by an owner; a closed one shows
@@ -429,6 +433,15 @@ export default async function RunInspector({
               </div>
             )}
           </Section>
+        )}
+      </div>
+      <div className="mb-5">
+        {briefRes.ok ? (
+          <RunBriefSection tenantId={tenantId} brief={briefRes.data} />
+        ) : (
+          <p className="m-0 text-muted-foreground">
+            The brief this run was queued with could not be loaded.
+          </p>
         )}
       </div>
       <div className="grid items-start gap-5 md:grid-cols-2">

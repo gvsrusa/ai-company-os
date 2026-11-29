@@ -76,6 +76,11 @@ export const PlanDraftRequirement = z
     version: Version,
     currentStatus: z.enum(['draft', 'agreed', 'superseded']),
     currentVersion: Version,
+    /**
+     * ADR-0111: the requirement that replaced it since, if any. Never applied in its place: the
+     * plan still maps to the requirement it was drafted against.
+     */
+    replacedBy: z.object({ id: Uuid, key: z.string(), status: z.string() }).strict().nullable(),
   })
   .strict()
   .meta({ id: 'PlanDraftRequirement' });

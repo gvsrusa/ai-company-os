@@ -1,6 +1,7 @@
 /** Company pages listed under the open company; the rest sit under "More sections". */
 export const SECTIONS = [
   ['', 'Overview'],
+  ['changes', 'Changes since'],
   ['agents', 'AI employees'],
   ['knowledge', 'Knowledge'],
   ['requests', 'Cross-team requests'],

@@ -1,0 +1,389 @@
+import Link from 'next/link';
+import type { z } from 'zod';
+import { History } from 'lucide-react';
+import { AgentList, ChangesPage, Company, ProjectPage } from '@aicos/contracts';
+import { label, when } from '@/components/chrome';
+import { Section, StatusBadge } from '@/components/bits';
+import { SectionTitle } from '@/components/catalog-bits';
+import { personLabel, type People } from '@/components/person';
+import { Button } from '@/components/ui/button';
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { api } from '@/server/api';
+import { loadPeople, must } from '@/server/data';
+import type { Metadata } from 'next';
+
+/** Page title (WCAG 2.4.2); the root layout appends the product name. */
+export const metadata: Metadata = { title: 'Changes since' };
+
+export const dynamic = 'force-dynamic';
+
+type Page = z.infer<typeof ChangesPage>;
+type Item = Page['items'][number];
+
+const HOUR = 3_600_000;
+/** Windows a reader picks from; the first is the default. */
+const WINDOWS = [
+  { value: '24h', text: 'Last 24 hours', ms: 24 * HOUR },
+  { value: '12h', text: 'Last 12 hours', ms: 12 * HOUR },
+  { value: '3d', text: 'Last 3 days', ms: 72 * HOUR },
+  { value: '7d', text: 'Last 7 days', ms: 168 * HOUR },
+  { value: '14d', text: 'Last 14 days', ms: 336 * HOUR },
+  { value: '30d', text: 'Last 30 days', ms: 720 * HOUR },
+] as const;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/;
+/** The start of a window that ends now (read per request; pages are dynamic). */
+const startOf = (ms: number) => new Date(Date.now() - ms).toISOString();
+const words = (s: string) => s.replace(/_/g, ' ');
+
+const OUTCOME: Record<string, { status: string; text: string }> = {
+  completed_unverified: { status: 'completed', text: 'Finished, not yet accepted' },
+  failed: { status: 'failed', text: 'Failed' },
+  dispatch_failed: { status: 'failed', text: 'Could not start' },
+  cancelled: { status: 'cancelled', text: 'Cancelled' },
+  budget_exhausted: { status: 'failed', text: 'Ran out of budget' },
+};
+
+/** Observed CI check states as the badge's outcome words (colour only for outcomes). */
+const CHECK: Record<string, string> = {
+  success: 'succeeded',
+  failure: 'failed',
+  pending: 'pending',
+};
+
+/** What the entry links to: the task, run, pull request, brief or request it was read from. */
+function href(base: string, i: Item) {
+  switch (i.subject.type) {
+    case 'task':
+      return `${base}/task/${i.subject.id}`;
+    case 'agent_run':
+      return `${base}/run/${i.subject.id}`;
+    case 'pull_request':
+      return i.task ? `${base}/task/${i.task.id}?tab=evidence#pr-${i.subject.id}` : null;
+    case 'design_brief':
+      return `${base}/design/${i.subject.id}`;
+    case 'capability_request':
+      return `${base}/cr/${i.subject.id}`;
+  }
+}
+
+/** The change in a few words, plus the recorded reason or failure, as plain text. */
+function describe(i: Item): { text: string; note: string | null; status?: [string, string] } {
+  const d = i.detail;
+  switch (d.kind) {
+    case 'task_transition':
+      // A person's acceptance; the run's own outcome is a separate entry.
+      if (d.to === 'accepted') return { text: 'Accepted', note: d.reason || null };
+      if (d.from === 'running' && d.to === 'in_review')
+        return { text: 'Sent to review', note: d.reason || null };
+      return { text: `${label(words(d.from))} → ${words(d.to)}`, note: d.reason || null };
+    case 'run_queued':
+      return { text: `Run queued for ${d.agentName}`, note: null };
+    case 'run_outcome': {
+      const o = OUTCOME[d.outcome] ?? { status: d.outcome, text: label(words(d.outcome)) };
+      return {
+        text: `Run by ${d.agentName} ended`,
+        note: d.failureReason,
+        status: [o.status, o.text],
+      };
+    }
+    case 'pull_request_opened':
+      return { text: `Pull request #${d.number} opened`, note: null };
+    case 'pull_request_checks':
+      return {
+        text: `Checks on pull request #${d.number}`,
+        note: null,
+        status: [CHECK[d.status] ?? d.status, label(words(d.status))],
+      };
+    case 'design_review':
+      return {
+        text: `Concept “${d.conceptTitle}” ${words(d.decision)}`,
+        note: null,
+        ...(d.decision === 'approved'
+          ? { status: ['approved', 'Approved'] as [string, string] }
+          : {}),
+      };
+    case 'capability_decision':
+      return {
+        text: `${label(words(d.decision))} (${words(d.from)} → ${words(d.to)})`,
+        note: d.reason || null,
+      };
+  }
+}
+
+function who(i: Item, people: People, agents: Map<string, string>) {
+  if (i.actorType === 'human') return personLabel(i.actorId, people);
+  if (i.detail.kind === 'run_outcome' || i.detail.kind === 'run_queued') {
+    if (i.actorType === 'agent') return i.detail.agentName;
+  }
+  if (i.actorType === 'agent') return agents.get(i.actorId) ?? 'An AI employee';
+  return 'The system';
+}
+
+/** Related entries under one heading: the task, or the brief or request they concern. */
+function groups(items: Item[]) {
+  const out = new Map<string, { head: Item; items: Item[] }>();
+  for (const i of items) {
+    const k = i.task ? `task:${i.task.id}` : `${i.subject.type}:${i.subject.id}`;
+    const g = out.get(k);
+    if (g) g.items.push(i);
+    else out.set(k, { head: i, items: [i] });
+  }
+  return [...out.entries()];
+}
+
+/**
+ * Company "Changes since" (ADR-0110): what teammates and AI employees changed across the
+ * company's projects in a window the reader picks, grouped under the task it concerns, oldest
+ * first, each entry linking to its source. Paging keeps the window the first page fixed.
+ */
+export default async function Changes({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ tenantId: string; companyId: string }>;
+  searchParams: Promise<{
+    window?: string;
+    since?: string;
+    project?: string | string[];
+    cursor?: string;
+  }>;
+}) {
+  const { tenantId, companyId } = await params;
+  const sp = await searchParams;
+  const t = { tenantId };
+  const c = encodeURIComponent(companyId);
+  const preset = WINDOWS.find((w) => w.value === sp.window) ?? WINDOWS[0];
+  // A session's `since` comes back in the URL so later pages read the same window.
+  const since = sp.since && ISO.test(sp.since) && sp.cursor ? sp.since : startOf(preset.ms);
+  const chosen = [...new Set([sp.project ?? []].flat().filter((x) => UUID.test(x)))].slice(0, 50);
+  const query = (extra: Record<string, string> = {}) => {
+    const q = new URLSearchParams({ since, limit: '50', ...extra });
+    for (const id of chosen) q.append('project', id);
+    return q;
+  };
+  const [company, projects, agents, people, result] = await Promise.all([
+    api(Company, `/v1/companies/${c}`, t).then(must),
+    api(ProjectPage, `/v1/companies/${c}/projects?limit=100`, t).then(must),
+    api(AgentList, `/v1/companies/${c}/agents`, t).then(must),
+    loadPeople(tenantId),
+    api(
+      ChangesPage,
+      `/v1/companies/${c}/changes?${query(sp.cursor ? { cursor: sp.cursor } : {})}`,
+      t,
+    ),
+  ]);
+  // A stale or altered link (cursor from another window or filter) starts the window again.
+  const stale = !result.ok && result.status === 400 && result.problem.code === 'invalid_cursor';
+  const page = stale ? null : must(result);
+  const here = `/t/${tenantId}/c/${companyId}/changes`;
+  const base = `/t/${tenantId}`;
+  const keep = (extra: Record<string, string>) => {
+    const q = new URLSearchParams({ window: preset.value, ...extra });
+    for (const id of chosen) q.append('project', id);
+    return `${here}?${q}#changes-h`;
+  };
+  const agentNames = new Map(agents.items.map((a) => [a.id, a.name]));
+  const names = new Map(projects.items.map((p) => [p.id, p.name]));
+  const filtered = chosen.length > 0;
+
+  return (
+    <>
+      <SectionTitle
+        tenantId={tenantId}
+        companyId={companyId}
+        companyName={company.name}
+        title="Changes since"
+        lede="What people and AI employees changed across this company’s projects, oldest first and grouped by task. Each entry links to the record it was read from."
+      />
+
+      <form
+        method="get"
+        action={`${here}#changes-h`}
+        aria-label="Choose the window and projects"
+        className="mb-5 grid gap-3 rounded-lg border px-4 py-3"
+      >
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="field min-w-44 flex-1 sm:max-w-56">
+            <label htmlFor="changes-window">Since</label>
+            <select id="changes-window" name="window" defaultValue={preset.value}>
+              {WINDOWS.map((w) => (
+                <option key={w.value} value={w.value}>
+                  {w.text}
+                </option>
+              ))}
+            </select>
+          </div>
+          <Button type="submit" variant="outline" size="lg">
+            Show changes
+          </Button>
+          {filtered && (
+            <Link className="self-center" href={`${here}?window=${preset.value}#changes-h`}>
+              All projects
+            </Link>
+          )}
+        </div>
+        {projects.items.length > 1 && (
+          <fieldset className="m-0 grid gap-1.5 border-0 p-0">
+            <legend className="mb-1.5 p-0 text-sm font-semibold">
+              Projects <span className="font-normal text-muted-foreground">(none = all)</span>
+            </legend>
+            <div className="flex flex-wrap gap-x-5 gap-y-1.5">
+              {projects.items.map((p) => (
+                <label key={p.id} className="inline-flex min-h-6 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    name="project"
+                    value={p.id}
+                    defaultChecked={chosen.includes(p.id)}
+                  />
+                  {p.name}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
+      </form>
+
+      {stale || !page ? (
+        <p className="notice" role="status">
+          That page belonged to an earlier window or filter.{' '}
+          <Link href={keep({})}>Start this window again</Link>.
+        </p>
+      ) : (
+        <Section
+          id="changes-h"
+          title="Changes"
+          {...(sp.cursor || page.nextCursor ? {} : { count: page.items.length })}
+        >
+          <p className="m-0 border-b px-4 py-2 text-[13px] text-muted-foreground tabular-nums">
+            From {when(page.window.since)} to {when(page.window.until)}
+            {filtered && ` · ${chosen.map((id) => names.get(id) ?? 'Selected project').join(', ')}`}
+            {sp.cursor && ' · continued'}
+          </p>
+          {page.items.length === 0 ? (
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <History aria-hidden="true" />
+                </EmptyMedia>
+                <EmptyTitle>
+                  {sp.cursor
+                    ? 'No more changes in this window.'
+                    : 'Nothing changed in this window.'}
+                </EmptyTitle>
+                {!sp.cursor && (
+                  <EmptyDescription>
+                    Choose a longer window{filtered ? ' or more projects' : ''}.
+                  </EmptyDescription>
+                )}
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-4">Change</TableHead>
+                  <TableHead className="max-sm:hidden">Who</TableHead>
+                  <TableHead className="pr-4 text-right max-sm:hidden">When</TableHead>
+                </TableRow>
+              </TableHeader>
+              {groups(page.items).map(([k, g]) => {
+                const h = g.head;
+                const title = h.task?.title ?? h.subject.title;
+                const link = h.task
+                  ? `${base}/task/${h.task.id}`
+                  : (href(base, h) ?? `${base}/p/${h.project.id}`);
+                const where = h.counterpartProject
+                  ? `${h.project.name} ↔ ${h.counterpartProject.name}`
+                  : h.project.name;
+                return (
+                  <TableBody key={k} className="border-b last:border-b-0">
+                    <TableRow className="bg-muted/50 hover:bg-muted/50">
+                      <TableHead
+                        scope="rowgroup"
+                        colSpan={3}
+                        className="h-auto px-4 py-2 whitespace-normal"
+                      >
+                        <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                          <Link
+                            className="font-semibold text-foreground no-underline hover:underline focus-visible:underline"
+                            href={link}
+                          >
+                            {title}
+                          </Link>
+                          <span className="font-normal text-muted-foreground">
+                            {h.task
+                              ? ''
+                              : h.subject.type === 'design_brief'
+                                ? 'Design brief · '
+                                : 'Cross-team request · '}
+                            {where}
+                          </span>
+                          {h.task && <StatusBadge status={h.task.state} />}
+                        </span>
+                      </TableHead>
+                    </TableRow>
+                    {g.items.map((i) => {
+                      const d = describe(i);
+                      const to = href(base, i);
+                      const by = who(i, people, agentNames);
+                      return (
+                        <TableRow key={`${i.source.type}:${i.source.id}`}>
+                          <TableCell className="pl-4 whitespace-normal">
+                            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              {to ? <Link href={to}>{d.text}</Link> : <span>{d.text}</span>}
+                              {d.status && <StatusBadge status={d.status[0]} text={d.status[1]} />}
+                            </span>
+                            {d.note && (
+                              <span className="block max-w-[80ch] text-[13px] text-muted-foreground [overflow-wrap:anywhere]">
+                                {d.note.length > 300 ? `${d.note.slice(0, 300)}…` : d.note}
+                              </span>
+                            )}
+                            <span className="block text-[13px] text-muted-foreground tabular-nums sm:hidden">
+                              {by} · <time dateTime={i.at}>{when(i.at)}</time>
+                            </span>
+                          </TableCell>
+                          <TableCell className="text-muted-foreground whitespace-normal max-sm:hidden">
+                            {by}
+                          </TableCell>
+                          <TableCell className="pr-4 text-right align-top text-[13px] text-muted-foreground tabular-nums max-sm:hidden">
+                            <time dateTime={i.at}>{when(i.at)}</time>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                );
+              })}
+            </Table>
+          )}
+          {(sp.cursor || page.nextCursor) && (
+            <p className="m-0 flex flex-wrap gap-x-4 border-t px-4 py-2">
+              {page.nextCursor && (
+                <Link href={keep({ since: page.window.since, cursor: page.nextCursor })}>
+                  Later changes
+                </Link>
+              )}
+              {sp.cursor && <Link href={keep({})}>Start this window again</Link>}
+            </p>
+          )}
+        </Section>
+      )}
+    </>
+  );
+}

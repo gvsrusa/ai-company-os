@@ -2,6 +2,8 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type RawBuilder, type Transaction } from 'kysely';
 import { can, type Action } from '@aicos/authz';
 import type {
+  ProjectRequirementSearchPage,
+  ProjectRequirementSearchQuery,
   SearchIdentifier,
   SearchKind,
   SearchPage,
@@ -36,6 +38,33 @@ import {
 } from './ranking.js';
 
 type Trx = Transaction<Schema>;
+
+/** ADR-0108: the project and status a requirement search keeps to (both optional). */
+interface RequirementFilter {
+  projectId?: string | undefined;
+  status?: 'draft' | 'agreed' | 'superseded' | undefined;
+}
+/** The filter's predicates on `requirements r`, as `AND …` clauses (empty when unfiltered). */
+function requirementFilter(f: RequirementFilter): RawBuilder<unknown> {
+  return sql`${f.projectId ? sql`AND r.project_id = ${f.projectId}::uuid` : sql``}
+    ${f.status ? sql`AND r.status = ${f.status}` : sql``}`;
+}
+/** A project requirement search position (ADR-0108), as sealed by the cursor codec. */
+function keysetOf(v: unknown): { tier: number; seq: number } {
+  const o = v as { v?: unknown; tier?: unknown; seq?: unknown } | null;
+  if (
+    typeof o !== 'object' ||
+    o === null ||
+    o.v !== 1 ||
+    !Number.isInteger(o.tier) ||
+    (o.tier as number) < 0 ||
+    (o.tier as number) > 3 ||
+    !Number.isInteger(o.seq) ||
+    (o.seq as number) < 1
+  )
+    throw new DomainError('invalid_cursor', 'The pagination cursor is invalid.');
+  return { tier: o.tier as number, seq: o.seq as number };
+}
 
 /** With no `kind`, no kind contributes more than this many results (ADR-0052). */
 export const PER_KIND_CAP = 5;
@@ -267,7 +296,25 @@ export class SearchService {
       throw new DomainError('validation_failed', 'Paging needs a kind.', {
         errors: [{ path: 'cursor', message: 'requires kind' }],
       });
-    const cursorScope = `search:${scope.tenantId}:${input.kind}:${q.toLowerCase()}`;
+    // ADR-0108: project and status scope only requirements, and are bound to the cursor.
+    const scoped = input.projectId !== undefined || input.status !== undefined;
+    if (scoped && input.kind !== 'requirement')
+      throw new DomainError(
+        'validation_failed',
+        'Project and status filters need kind=requirement.',
+        {
+          errors: [
+            {
+              path: input.projectId !== undefined ? 'projectId' : 'status',
+              message: 'requires kind=requirement',
+            },
+          ],
+        },
+      );
+    const filter: RequirementFilter = { projectId: input.projectId, status: input.status };
+    const cursorScope = scoped
+      ? `search-requirement:${JSON.stringify([scope.tenantId, q.toLowerCase(), filter.projectId ?? null, filter.status ?? null])}`
+      : `search:${scope.tenantId}:${input.kind}:${q.toLowerCase()}`;
     const offset = input.cursor ? this.offsetOf(cursorScope, input.cursor) : 0;
     const ident = identifierOf(q);
     const kinds = (input.kind ? [input.kind] : SEARCH_KINDS).filter(
@@ -287,7 +334,7 @@ export class SearchService {
             : kind === 'knowledge'
               ? await this.knowledge(trx, scope.tenantId, role, q, ident, take, offset)
               : kind === 'requirement'
-                ? await this.requirements(trx, scope.tenantId, q, ident, take, offset)
+                ? await this.requirements(trx, scope.tenantId, q, ident, take, offset, filter)
                 : await this.records(trx, kind, scope.tenantId, q, ident, take, offset)),
         );
       return all;
@@ -413,7 +460,8 @@ export class SearchService {
    * matches that key exactly in every project (keys are project-local, so the context names the
    * project) and ranks first, as an identifier; then the statement text (exact → prefix →
    * contains, LIKE metacharacters literal). Superseded requirements are found only by their exact
-   * key or id, and are labelled. Tenant filter and RLS apply before ranking, LIMIT and OFFSET.
+   * key or id, and are labelled. Tenant filter and RLS apply before ranking, LIMIT and OFFSET, and
+   * so do the ADR-0108 project and status filters.
    */
   private async requirements(
     trx: Trx,
@@ -422,8 +470,10 @@ export class SearchService {
     ident: Identifier | null,
     take: number,
     offset: number,
+    filter: RequirementFilter = {},
   ): Promise<SearchResult[]> {
     if (ident && ident.type !== 'id') return [];
+    const scoped = requirementFilter(filter);
     const seq = requirementSeq(q);
     const lit = likeEscape(q);
     const key = seq === null ? sql`false` : sql`r.seq = ${seq}`;
@@ -446,7 +496,7 @@ export class SearchService {
         JOIN projects p ON p.tenant_id = r.tenant_id AND p.company_id = r.company_id
           AND p.id = r.project_id
         JOIN companies c ON c.tenant_id = r.tenant_id AND c.id = r.company_id
-        WHERE r.tenant_id = ${tenantId} AND ${match}
+        WHERE r.tenant_id = ${tenantId} ${scoped} AND ${match}
         ORDER BY tier, r.updated_at DESC, r.id DESC
         LIMIT ${take} OFFSET ${offset}`.execute(trx);
     return rows.map((r) => {
@@ -460,6 +510,99 @@ export class SearchService {
         { key: r.key, status: r.status },
       );
     });
+  }
+
+  /**
+   * ADR-0108: one project's requirements by key or statement, for the plan form's picker. The
+   * project (404 when the caller cannot see it) and status filters apply in the WHERE, before
+   * ranking and paging. An empty `q` lists them newest key first; otherwise `REQ-n` or a bare `n`
+   * matches that key and ranks first, then the statement exact → prefix → contains (superseded
+   * ones only by key, as in the tenant search). Keyset-paginated on (tier, seq) with a signed
+   * cursor bound to tenant, project, status and `q`, so it cannot be replayed under another scope.
+   */
+  async projectRequirements(
+    scope: TenantScope,
+    projectId: string,
+    input: ProjectRequirementSearchQuery,
+  ): Promise<ProjectRequirementSearchPage> {
+    const q = input.q;
+    const cursorScope = `requirement-search:${JSON.stringify([
+      scope.tenantId,
+      projectId,
+      input.status ?? null,
+      q.toLowerCase(),
+    ])}`;
+    const after = input.cursor ? keysetOf(this.cursors.open(cursorScope, input.cursor)) : null;
+    const rows = await withTenantTx(this.db, scope, async (trx) => {
+      await sql`SET LOCAL statement_timeout = '2s'`.execute(trx);
+      const project = await trx
+        .selectFrom('projects')
+        .select('id')
+        .where('id', '=', projectId)
+        .executeTakeFirst();
+      if (!project) throw new DomainError('not_found', 'The requested resource was not found.');
+      const seq = requirementSeq(q) ?? (/^[1-9][0-9]{0,8}$/.test(q) ? Number(q) : null);
+      const lit = likeEscape(q);
+      const key = seq === null ? sql`false` : sql`r.seq = ${seq}`;
+      const match = q
+        ? sql`(${key} OR (r.status <> 'superseded' AND r.statement ILIKE ${`%${lit}%`} ESCAPE '\\'))`
+        : input.status
+          ? sql`true`
+          : sql`r.status <> 'superseded'`;
+      const tier = q
+        ? sql`CASE WHEN ${key} THEN 0 WHEN lower(r.statement) = lower(${q}) THEN 1
+                   WHEN r.statement ILIKE ${`${lit}%`} ESCAPE '\\' THEN 2 ELSE 3 END`
+        : sql`0`;
+      const page = after
+        ? sql`WHERE x.tier > ${after.tier} OR (x.tier = ${after.tier} AND x.seq < ${after.seq})`
+        : sql``;
+      return (
+        await sql<{
+          id: string;
+          project_id: string;
+          seq: number;
+          key: string;
+          statement: string;
+          status: 'draft' | 'agreed' | 'superseded';
+          version: number;
+          updated_at: Date;
+          tier: number;
+        }>`
+          SELECT * FROM (
+            SELECT r.id, r.project_id, r.seq, r.key, r.statement, r.status, r.version,
+                r.updated_at, ${tier} AS tier
+              FROM requirements r
+              WHERE r.tenant_id = ${scope.tenantId}
+                ${requirementFilter({ projectId, status: input.status })}
+                AND ${match}
+          ) x
+          ${page}
+          ORDER BY x.tier, x.seq DESC
+          LIMIT ${input.limit + 1}`.execute(trx)
+      ).rows;
+    });
+    const items = rows.slice(0, input.limit);
+    const last = items.at(-1);
+    return {
+      items: items.map((r) => ({
+        id: r.id,
+        projectId: r.project_id,
+        key: r.key,
+        statement: r.statement,
+        status: r.status,
+        version: r.version,
+        match: !q
+          ? ('listed' as const)
+          : r.tier === 0
+            ? ('key' as const)
+            : (MATCH_TIERS[r.tier - 1] ?? 'contains'),
+        updatedAt: r.updated_at.toISOString(),
+      })),
+      nextCursor:
+        rows.length > input.limit && last
+          ? this.cursors.seal(cursorScope, { v: 1, tier: last.tier, seq: last.seq })
+          : null,
+    };
   }
 
   /**

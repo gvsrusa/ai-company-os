@@ -76,6 +76,7 @@ export function ActionForm({
   secondary,
   compact,
   cancelLabel,
+  children,
 }: {
   id: string;
   action: (prev: FormState, fd: FormData) => Promise<FormState>;
@@ -96,6 +97,8 @@ export function ActionForm({
   destructive?: boolean;
   /** Inside a dialog or drawer: the Cancel button's label, or false for none. */
   cancelLabel?: string | false;
+  /** Controls of the form's own (a searchable picker), rendered after `fields`. */
+  children?: ReactNode;
 }) {
   const close = useCloseOverlay();
   const ref = useRef<HTMLFormElement>(null);
@@ -416,6 +419,7 @@ export function ActionForm({
               );
           }
         })}
+      {!showOnce && children}
       {showOnce ? (
         <div className="flex justify-end">
           <Button type="button" size="lg" onClick={close ?? undefined}>

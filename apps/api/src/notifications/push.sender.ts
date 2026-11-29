@@ -17,8 +17,10 @@ import {
   subscriptionNetPolicy,
 } from '@aicos/integrations';
 import {
+  currentReviewHandoff,
   membershipRole,
   migrationReadiness,
+  reviewHandoffOf,
   stagingInvalidationEpisode,
   withServiceTx,
   withTenantTx,
@@ -44,6 +46,8 @@ export interface PushPass {
   skipped: number;
   failed: number;
   gone: number;
+  /** Explicit transient rejections (429, 503) rescheduled on the same row (ADR-0109). */
+  retried: number;
 }
 
 const BATCH = 50;
@@ -54,6 +58,46 @@ const MAX_AGE_MS = 60 * 60 * 1000;
 const TTL_SECONDS = 4 * 3600;
 /** Pages of the subscriber's own queue searched for the item (100 items each). */
 const MAX_QUEUE_PAGES = 20;
+/** ADR-0109: HTTP attempts per delivery, across explicit transient rejections. */
+export const PUSH_MAX_ATTEMPTS = 5;
+const RETRY_BASE_MS = 30_000;
+const RETRY_MAX_MS = 15 * 60_000;
+const RETRY_MIN_MS = 1_000;
+/** The push service's explicit "try again later" answers; nothing else is retried. */
+const RETRYABLE = new Set([429, 503]);
+
+/**
+ * A `Retry-After` value (RFC 9110 §10.2.3: delay-seconds or an HTTP-date) as a delay from
+ * `now`, or null when absent or not one of those forms.
+ */
+export function retryAfterMs(header: string | undefined, now: number): number | null {
+  const v = header?.trim();
+  if (!v) return null;
+  if (/^\d{1,9}$/.test(v)) return Number(v) * 1000;
+  if (!/[a-z]/i.test(v)) return null;
+  const at = Date.parse(v);
+  return Number.isNaN(at) ? null : Math.max(0, at - now);
+}
+
+/**
+ * When to try a delivery again after an explicit transient rejection (ADR-0109), or null when it
+ * must stop: `attempts` HTTP attempts were made (this one included) and the cap is reached, or
+ * the next attempt would fall outside the freshness window that began when the delivery was
+ * planned (`createdAt`, kept across retries). The push service's `Retry-After` wins over the
+ * exponential backoff (30 s, 1, 2, 4 min …, at most 15 min); at least one second apart.
+ */
+export function pushRetryAt(opts: {
+  attempts: number;
+  createdAt: Date;
+  now: number;
+  retryAfter?: string | undefined;
+}): Date | null {
+  if (opts.attempts >= PUSH_MAX_ATTEMPTS) return null;
+  const backoff = Math.min(RETRY_BASE_MS * 2 ** Math.max(0, opts.attempts - 1), RETRY_MAX_MS);
+  const delay = Math.max(retryAfterMs(opts.retryAfter, opts.now) ?? backoff, RETRY_MIN_MS);
+  const at = opts.now + delay;
+  return at > opts.createdAt.getTime() + MAX_AGE_MS ? null : new Date(at);
+}
 
 /** Generic lock-screen text: the kind and the company, never a title or other content. */
 const TEXT: Record<QueueKind, string> = {
@@ -143,13 +187,15 @@ interface Claimed {
   p256dh: string;
   auth: string;
   kinds: PushKind[];
+  attempts: number;
 }
 
 type Outcome =
   | { status: 'sent'; code: number }
   | { status: 'skipped'; reason: string }
   | { status: 'failed'; reason: string; code: number | null }
-  | { status: 'gone'; code: number };
+  | { status: 'gone'; code: number }
+  | { status: 'retried'; reason: string; code: number; notBefore: Date };
 
 /**
  * Push sender (ADR-0058). The outbox relay plans pending deliveries; this loop sends them, in the
@@ -174,8 +220,13 @@ type Outcome =
  * 3. The message is generic text plus the queue link's same-origin app path (page, tab and
  *    anchor, so the click lands on the action), encrypted to the browser; the
  *    request goes through the guarded HTTP client (public addresses only). A 404/410 from the
- *    push service removes the subscription. Failures are recorded, not retried: the item stays
- *    in the queue, which is the source of truth.
+ *    push service removes the subscription. An explicit transient rejection (429, 503) keeps the
+ *    same row pending for a bounded retry (`pushRetryAt`, honoring `Retry-After` inside the
+ *    freshness window, ADR-0109), re-checked in full on every attempt; any other failure, and a
+ *    timeout or network error (it may have been delivered), is recorded and not retried: the
+ *    item stays in the queue, which is the source of truth. A review handoff delivery
+ *    (ADR-0109) is sent only while the subscriber is still the reviewer named at that
+ *    assignment, in the same review entry, and was not already alerted for that entry.
  */
 @Injectable()
 export class PushSender {
@@ -270,6 +321,13 @@ export class PushSender {
           .executeTakeFirst();
         return p?.status === 'failed' && `plan_failed:${p.id}:${p.planning_run_id}` === d.episode;
       });
+    // ADR-0109: a review handoff is current while the task is still in that review entry and the
+    // subscriber is still the reviewer named at that assignment version.
+    if (d.kind === 'task_review' && reviewHandoffOf(d.episode))
+      return withTenantTx(this.db, scope, async (trx) => {
+        const h = await currentReviewHandoff(trx, d.record_id);
+        return h?.episode === d.episode && h.reviewerUserId === d.user_id;
+      });
     // ADR-0098: a failed or blocked task's episode is its transition into that state; a retry
     // that failed again, or an unblock that was blocked again, has its own delivery.
     if (
@@ -347,6 +405,26 @@ export class PushSender {
     });
   }
 
+  /**
+   * ADR-0109: a review handoff alert is not sent when this subscription was already alerted for
+   * the same review entry by the ordinary review push (the reviewer was eligible before being
+   * named): they already know about this review.
+   */
+  private async handoffHold(tenantId: string, d: Claimed): Promise<string | null> {
+    const h = d.kind === 'task_review' ? reviewHandoffOf(d.episode) : null;
+    if (!h) return null;
+    const prior = await withServiceTx(this.db, tenantId, (trx) =>
+      trx
+        .selectFrom('push_deliveries')
+        .select('id')
+        .where('subscription_id', '=', d.subscription_id)
+        .where('episode', '=', h.taskEpisode)
+        .where('status', '=', 'sent')
+        .executeTakeFirst(),
+    );
+    return prior ? 'already alerted for this review' : null;
+  }
+
   private async send(d: Claimed, payload: string): Promise<Outcome> {
     const vapid = this.env.VAPID;
     if (!vapid) return { status: 'skipped', reason: 'push is not configured' };
@@ -364,6 +442,31 @@ export class PushSender {
       });
       if (r.status >= 200 && r.status < 300) return { status: 'sent', code: r.status };
       if (r.status === 404 || r.status === 410) return { status: 'gone', code: r.status };
+      if (RETRYABLE.has(r.status)) {
+        // ADR-0109: the same row is rescheduled; every later attempt re-checks everything.
+        const attempts = d.attempts + 1;
+        const notBefore = pushRetryAt({
+          attempts,
+          createdAt: d.created_at,
+          now: Date.now(),
+          retryAfter: r.headers['retry-after'],
+        });
+        if (notBefore)
+          return {
+            status: 'retried',
+            reason: `HTTP ${r.status}; retrying`,
+            code: r.status,
+            notBefore,
+          };
+        return {
+          status: 'failed',
+          reason:
+            attempts >= PUSH_MAX_ATTEMPTS
+              ? `HTTP ${r.status} after ${attempts} attempts`
+              : `HTTP ${r.status}; no retry before it expires`,
+          code: r.status,
+        };
+      }
       return { status: 'failed', reason: `HTTP ${r.status}`, code: r.status };
     } catch (e) {
       if (e instanceof NetworkRefused || e instanceof OutboundError)
@@ -389,6 +492,7 @@ export class PushSender {
           's.p256dh',
           's.auth',
           's.kinds',
+          'd.attempts',
         ])
         .where('d.id', '=', c.delivery_id)
         .where('d.claim_token', '=', c.claim_token)
@@ -397,6 +501,9 @@ export class PushSender {
     );
     if (!d) return null; // the subscription was removed, or another sender took over
     let outcome: Outcome;
+    // Whether a request went to the push service (a refused address or a dropped connection
+    // included): it counts as an attempt.
+    let sent = false;
     if (!d.kinds.includes(d.kind)) outcome = { status: 'skipped', reason: 'kind turned off' };
     else if (Date.now() - d.created_at.getTime() > MAX_AGE_MS)
       outcome = { status: 'skipped', reason: 'expired before sending' };
@@ -422,13 +529,17 @@ export class PushSender {
               : 'its episode is no longer current',
         };
       else {
-        const hold = await this.takeoverHold(c.tenant_id, d, item);
-        outcome = hold
-          ? { status: 'skipped', reason: hold }
-          : await this.send(
-              d,
-              JSON.stringify(payloadFor(c.tenant_id, item, takeoverOf(d.episode) !== null)),
-            );
+        const hold =
+          (await this.takeoverHold(c.tenant_id, d, item)) ??
+          (await this.handoffHold(c.tenant_id, d));
+        if (hold) outcome = { status: 'skipped', reason: hold };
+        else {
+          outcome = await this.send(
+            d,
+            JSON.stringify(payloadFor(c.tenant_id, item, takeoverOf(d.episode) !== null)),
+          );
+          sent = outcome.status !== 'skipped';
+        }
       }
     }
     await withServiceTx(this.db, c.tenant_id, async (trx) => {
@@ -437,12 +548,32 @@ export class PushSender {
         await trx.deleteFrom('push_subscriptions').where('id', '=', d.subscription_id).execute();
         return;
       }
+      const attempts = sent ? d.attempts + 1 : d.attempts;
+      if (outcome.status === 'retried') {
+        // ADR-0109: the same row stays pending (subscription, episode, created_at kept), due again
+        // at `not_before`; releasing the claim lets any sender's later claim take it.
+        await trx
+          .updateTable('push_deliveries')
+          .set({
+            reason: outcome.reason,
+            response_status: outcome.code,
+            attempts,
+            not_before: outcome.notBefore,
+            claim_token: null,
+            claimed_until: null,
+          })
+          .where('id', '=', d.id)
+          .where('claim_token', '=', c.claim_token)
+          .execute();
+        return;
+      }
       await trx
         .updateTable('push_deliveries')
         .set({
           status: outcome.status,
           reason: 'reason' in outcome ? outcome.reason : null,
           response_status: 'code' in outcome ? outcome.code : null,
+          attempts,
           finished_at: new Date(),
           claim_token: null,
           claimed_until: null,
@@ -456,7 +587,7 @@ export class PushSender {
 
   /** One pass: claim pending deliveries and process each one. */
   async runOnce(): Promise<PushPass> {
-    const pass: PushPass = { claimed: 0, sent: 0, skipped: 0, failed: 0, gone: 0 };
+    const pass: PushPass = { claimed: 0, sent: 0, skipped: 0, failed: 0, gone: 0, retried: 0 };
     // Sending a planned push is event delivery by the tenant's service principal (ADR-0036).
     if (!can('service', 'events.relay')) return pass;
     const claims = await sql<{ tenant_id: string; delivery_id: string; claim_token: string }>`

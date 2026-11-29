@@ -29,6 +29,7 @@ import type {
   RunPreview,
   RunReadinessReason,
   RunReviewFeedback,
+  RunBrief,
   Task,
   TaskCreate,
   TaskDetail,
@@ -74,6 +75,7 @@ import {
   type DB as Schema,
   type ModelEndpointsTable,
   type RunAuthzCtx,
+  type RunBriefSnapshot,
   type TaskRunIntentsTable,
   type TasksTable,
   type TenantScope,
@@ -84,6 +86,7 @@ import { SpendLedgerWorkers, type LedgerWorkerState } from './ledger-workers.js'
 import { ledgerWorkerMessage, paidRoutes, spendLimitNow } from './spend-assessment.js';
 import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
+import { recordReviewerChange } from '../notifications/review-handoff.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { cycle } from '../common/members.js';
 import { KnowledgeIngestService } from '../knowledge/knowledge-ingest.service.js';
@@ -106,6 +109,7 @@ import {
   type PullRequestSelection,
 } from '../common/acceptance-receipts.js';
 import { pinReworkContinuation } from '../engineering/test-profile.service.js';
+import { briefChanges, toBrief } from './run-brief.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -1225,6 +1229,7 @@ export class RuntimeService {
         'TaskUpdated',
         { taskId: id, version: row.version },
       );
+      await recordReviewerChange(trx, ctx, cur, row); // ADR-0109: only when the reviewer changed
       return toTask(row);
     });
   }
@@ -2050,6 +2055,15 @@ export class RuntimeService {
       throw new DomainError('not_found', 'The agent was not found in this company.');
     const { errors, policy, routes, tools } = await this.assessRun(trx, task, agent);
     if (errors[0]) throw errors[0];
+    // ADR-0107: the requirements linked to the task are held while the brief is pinned below, so a
+    // supersession (or agreement) waits for this run; the task row lock above already holds task
+    // edits, and a link added or removed meanwhile waits on it (migration 0093).
+    await sql`SELECT r.id FROM requirements r
+               WHERE r.company_id = ${task.company_id}
+                 AND EXISTS (SELECT 1 FROM requirement_links l
+                              WHERE l.requirement_id = r.id AND l.subject_type = 'task'
+                                AND l.subject_id = ${taskId})
+               FOR SHARE OF r`.execute(trx);
     const runId = randomUUID();
     const authz = await this.authzFor(trx, task, policy.version, tools);
     const initiatedBy = intent?.authorizedBy ?? ctx.scope.userId;
@@ -2083,6 +2097,10 @@ export class RuntimeService {
           agent_name_snapshot: agent.name,
           role_title_snapshot: agent.role_title,
           instructions_snapshot: agent.instructions,
+          // ADR-0107: the task brief (title, description, criteria, tracker provenance and the
+          // agreed linked requirements) the worker builds the user message from; the database
+          // checks it equals the task now. Not copied to events or audit metadata.
+          brief_snapshot: sql<string>`agent_run_brief(${taskId}::uuid)`,
           model_provider: provider ?? 'unknown',
           model_id: rest.join(':'),
           // The worker records the adapter that actually serves the run (RUN-011).
@@ -2647,6 +2665,52 @@ export class RuntimeService {
       return {
         given: run.feedback_transition_id ? await load('id', run.feedback_transition_id) : null,
         rejectedWith: await load('reviewed_run_id', runId),
+      };
+    });
+  }
+
+  /**
+   * ADR-0107: the brief the run was queued with and how the task differs from it now. A run
+   * queued before briefs were pinned reports `captured: false` and no changes.
+   */
+  async runBrief(scope: TenantScope, runId: string): Promise<In<typeof RunBrief>> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      const run = await trx
+        .selectFrom('agent_runs')
+        .select(['id', 'task_id', 'created_at', 'brief_snapshot'])
+        .where('id', '=', runId)
+        .executeTakeFirst();
+      if (!run) throw notFound();
+      const now = await sql<{
+        brief: RunBriefSnapshot | null;
+      }>`SELECT agent_run_brief(${run.task_id}::uuid) AS brief`.execute(trx);
+      const current = now.rows[0]?.brief;
+      if (!current) throw notFound();
+      const pinned = run.brief_snapshot ? toBrief(run.brief_snapshot) : null;
+      const gone = pinned
+        ? pinned.requirements
+            .map((r) => r.id)
+            .filter((id) => !current.requirements.some((c) => c.id === id))
+        : [];
+      const statuses = new Map(
+        gone.length
+          ? (
+              await trx
+                .selectFrom('requirements')
+                .select(['id', 'status'])
+                .where('id', 'in', gone)
+                .execute()
+            ).map((r) => [r.id, r.status] as const)
+          : [],
+      );
+      return {
+        runId: run.id,
+        taskId: run.task_id,
+        captured: pinned !== null,
+        capturedAt: pinned ? iso(run.created_at) : null,
+        brief: pinned,
+        current: toBrief(current),
+        changes: pinned ? briefChanges(pinned, toBrief(current), (id) => statuses.get(id)) : [],
       };
     });
   }

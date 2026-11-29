@@ -1,0 +1,140 @@
+import { z } from 'zod';
+import { RUN_OUTCOMES } from '@aicos/domain';
+import { Timestamp, Uuid } from './common.js';
+import { TaskState } from './runtime.js';
+
+/**
+ * Company "Changes since" (ADR-0110): what happened across a company's projects in a time window
+ * the reader chose, oldest first, merged from the records that already exist (task transitions,
+ * run state events, pull requests and their CI check evidence, design reviews, capability
+ * decisions). Nothing is stored for it.
+ */
+
+/** Longest window one read may span. */
+export const CHANGES_MAX_WINDOW_DAYS = 90;
+/** Projects one read may filter by. */
+export const CHANGES_MAX_PROJECTS = 50;
+
+export const ChangesQuery = z
+  .object({
+    /** Lower bound (exclusive). The upper bound is fixed by the first page (see `window`). */
+    since: Timestamp,
+    /** Only changes in these projects of the company (one id, or the parameter repeated). */
+    project: z.union([Uuid, z.array(Uuid).min(1).max(CHANGES_MAX_PROJECTS)]).optional(),
+    /** From `nextCursor`; it carries the upper bound and is bound to `since` and `project`. */
+    cursor: z.string().min(1).max(512).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  })
+  .strict()
+  .meta({ id: 'ChangesQuery' });
+
+export const ChangeKind = z.enum([
+  'task_transition',
+  'run_queued',
+  'run_outcome',
+  'pull_request_opened',
+  'pull_request_checks',
+  'design_review',
+  'capability_decision',
+]);
+
+/** The record an entry was read from; `(type, id)` is unique and never changes. */
+export const ChangeSource = z
+  .object({
+    type: z.enum([
+      'task_transition',
+      'run_event',
+      'pull_request',
+      'evidence_record',
+      'design_review',
+      'capability_decision',
+    ]),
+    id: Uuid,
+  })
+  .strict();
+
+const Ref = z.object({ id: Uuid, name: z.string() }).strict();
+
+export const ChangeDetail = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('task_transition'),
+      from: TaskState,
+      to: TaskState,
+      /** Untrusted text as recorded; render as plain text. */
+      reason: z.string(),
+    })
+    .strict(),
+  z.object({ kind: z.literal('run_queued'), runId: Uuid, agentName: z.string() }).strict(),
+  z
+    .object({
+      kind: z.literal('run_outcome'),
+      runId: Uuid,
+      agentName: z.string(),
+      /** The run's recorded outcome; `completed_unverified` is not an acceptance. */
+      outcome: z.enum(RUN_OUTCOMES),
+      failureReason: z.string().nullable(),
+    })
+    .strict(),
+  z.object({ kind: z.literal('pull_request_opened'), number: z.number().int() }).strict(),
+  z
+    .object({
+      kind: z.literal('pull_request_checks'),
+      number: z.number().int(),
+      /** As observed (`success`, `failure`, `pending`…), or `observed` when none was reported. */
+      status: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('design_review'),
+      decision: z.string(),
+      conceptTitle: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('capability_decision'),
+      decision: z.string(),
+      from: z.string(),
+      to: z.string(),
+      reason: z.string(),
+    })
+    .strict(),
+]);
+
+export const ChangeItem = z
+  .object({
+    source: ChangeSource,
+    kind: ChangeKind,
+    at: Timestamp,
+    actorType: z.enum(['human', 'agent', 'service']),
+    actorId: Uuid,
+    /** The project the subject belongs to (for a capability decision, the requesting project). */
+    project: Ref,
+    /** A capability decision's other project (the provider), when it is a different one. */
+    counterpartProject: Ref.nullable(),
+    /** The task the entry is grouped under; null for design reviews and capability decisions. */
+    task: z.object({ id: Uuid, title: z.string(), state: TaskState }).strict().nullable(),
+    /** What the entry links to. */
+    subject: z
+      .object({
+        type: z.enum(['task', 'agent_run', 'pull_request', 'design_brief', 'capability_request']),
+        id: Uuid,
+        title: z.string(),
+      })
+      .strict(),
+    detail: ChangeDetail,
+  })
+  .strict()
+  .meta({ id: 'ChangeItem' });
+
+/** Oldest first within `(since, until]`; `nextCursor` continues the same window. */
+export const ChangesPage = z
+  .object({
+    window: z.object({ since: Timestamp, until: Timestamp }).strict(),
+    items: z.array(ChangeItem),
+    nextCursor: z.string().nullable(),
+  })
+  .strict()
+  .meta({ id: 'ChangesPage' });

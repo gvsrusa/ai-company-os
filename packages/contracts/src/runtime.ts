@@ -335,6 +335,72 @@ export const RunReviewFeedback = z
   .strict()
   .meta({ id: 'RunReviewFeedback' });
 
+/** ADR-0107: an agreed requirement linked to the task, as a run's brief pinned it. */
+export const RunBriefRequirement = z
+  .object({
+    id: Uuid,
+    key: z.string(),
+    version: z.number().int(),
+    statement: z.string(),
+  })
+  .strict()
+  .meta({ id: 'RunBriefRequirement' });
+/**
+ * ADR-0107: a task brief: title, description, ordered acceptance criteria, whether the title and
+ * description came from a tracker issue (given to the model as untrusted data), and the agreed
+ * requirements directly linked to the task, in key order.
+ */
+export const RunBriefContent = z
+  .object({
+    title: z.string(),
+    description: z.string(),
+    acceptanceCriteria: z.array(z.string()),
+    trackerText: z.boolean(),
+    requirements: z.array(RunBriefRequirement),
+  })
+  .strict()
+  .meta({ id: 'RunBriefContent' });
+export const RUN_BRIEF_CHANGES = [
+  'title',
+  'description',
+  'acceptance_criteria',
+  'tracker_text',
+  'requirement_added',
+  'requirement_removed',
+  'requirement_superseded',
+  'requirement_changed',
+] as const;
+/**
+ * One difference between a run's pinned brief and the task now. Requirement changes name the
+ * requirement (`requirement_removed`: no longer linked or no longer agreed, other than
+ * superseded; `requirement_changed`: still agreed but its statement differs).
+ */
+export const RunBriefChange = z
+  .object({
+    kind: z.enum(RUN_BRIEF_CHANGES),
+    requirementId: Uuid.nullable(),
+    key: z.string().nullable(),
+  })
+  .strict()
+  .meta({ id: 'RunBriefChange' });
+/**
+ * ADR-0107: the brief a run works from, pinned when it was queued, compared with the task now.
+ * `captured` is false for runs queued before briefs were pinned: they read the live task when
+ * they started, without linked requirements, and `brief` is null and `changes` empty.
+ */
+export const RunBrief = z
+  .object({
+    runId: Uuid,
+    taskId: Uuid,
+    captured: z.boolean(),
+    capturedAt: Timestamp.nullable(),
+    brief: RunBriefContent.nullable(),
+    current: RunBriefContent,
+    changes: z.array(RunBriefChange),
+  })
+  .strict()
+  .meta({ id: 'RunBrief' });
+
 export const RunUsage = z
   .object({
     steps: z.number(),

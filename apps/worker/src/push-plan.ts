@@ -2,7 +2,9 @@ import { sql, type Transaction } from 'kysely';
 import { can } from '@aicos/authz';
 import { isRole, type TaskState } from '@aicos/domain';
 import {
+  currentReviewHandoff,
   migrationReadiness,
+  REVIEWER_CHANGED_EVENT,
   stagingInvalidationEpisode,
   type DB,
   type PushKind,
@@ -36,6 +38,8 @@ interface Candidate {
   companyId: string;
   /** The queue item's episode: the same item becoming actionable again is a new episode. */
   episode: string;
+  /** Planned only for this person's subscriptions (a review handoff's incoming reviewer). */
+  userId?: string;
 }
 
 /** Events after which a work-queue item may have become actionable (ADR-0058). */
@@ -63,6 +67,8 @@ export const PUSH_EVENT_TYPES = new Set([
   'PlanDraftFailed',
   // A suspension handed the person's open failed or blocked tasks to owners and admins (ADR-0104).
   'MemberSuspended',
+  // An open review changed hands: tell the incoming reviewer (ADR-0109).
+  REVIEWER_CHANGED_EVENT,
 ]);
 const DEPLOYMENT_EVENTS = new Set([
   'DeploymentSucceeded',
@@ -506,6 +512,30 @@ async function planFailedCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidat
   };
 }
 
+/**
+ * The `task_review` item (ADR-0109) a reviewer change handed to the incoming reviewer: only
+ * while the task is in review, entered before the assignment, and the named reviewer is the one
+ * assigned at the task's recorded assignment version. Planned for that reviewer's own
+ * subscriptions only; the episode (review entry + assignment version) makes a replayed event
+ * plan nothing new. Whether they are still an active member with the item in their queue, still
+ * the reviewer at that assignment, and were not already alerted for this review entry is the
+ * API's call at send time.
+ */
+async function reviewHandoffCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> {
+  const taskId = ev.aggregate_type === 'task' ? ev.aggregate_id : null;
+  if (!taskId || !UUID.test(taskId)) return null;
+  const h = await currentReviewHandoff(trx, taskId);
+  if (!h) return null;
+  return {
+    kind: 'task_review',
+    recordType: 'task',
+    recordId: taskId,
+    companyId: h.companyId,
+    episode: h.episode,
+    userId: h.reviewerUserId,
+  };
+}
+
 /** Every queue item the event points at, as it stands now. */
 async function candidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return [];
@@ -522,6 +552,7 @@ async function candidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
 async function candidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> {
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return null;
   if (ev.event_type === 'TaskRunIntentFailed') return handoffCandidate(trx, ev);
+  if (ev.event_type === REVIEWER_CHANGED_EVENT) return reviewHandoffCandidate(trx, ev);
   if (ev.event_type === 'PlanDraftReady') return planCandidate(trx, ev);
   if (ev.event_type === 'PlanDraftFailed') return planFailedCandidate(trx, ev);
   if (DEPLOYMENT_EVENTS.has(ev.event_type)) return verificationCandidate(trx, ev);
@@ -609,6 +640,7 @@ export async function planPush(trx: Trx, tenantId: string, ev: PlannedEvent): Pr
              ${c.episode}, ${ev.id}::uuid
         FROM push_subscriptions s
        WHERE s.tenant_id = ${tenantId}::uuid AND ${c.kind} = ANY(s.kinds)
+         AND (${c.userId ?? null}::uuid IS NULL OR s.user_id = ${c.userId ?? null}::uuid)
       ON CONFLICT (subscription_id, episode) DO NOTHING
       RETURNING id`.execute(trx);
     planned += r.rows.length;

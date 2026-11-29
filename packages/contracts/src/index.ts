@@ -31,3 +31,4 @@ export * from './merge-mode.js';
 export * from './review-assignment.js';
 export * from './run-outcome.js';
 export * from './dependencies.js';
+export * from './changes.js';

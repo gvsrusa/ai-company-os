@@ -21,6 +21,7 @@ import {
   RequirementCreate,
   RequirementLinkCandidateQuery,
   RequirementLinkCreate,
+  RequirementSupersede,
   RequirementUpdate,
 } from '@aicos/contracts';
 import { withTenantTx, type DB as Schema } from '@aicos/database';
@@ -180,6 +181,42 @@ export class InsightsController {
       status: 200,
       body: await this.requirements.update(this.ctx(req), requirementId, expected, input),
     });
+  }
+
+  /**
+   * ADR-0111: replace (with a new successor) or drop a requirement, with a reason. Version-checked
+   * with If-Match and idempotent; the result names the successor when one was created.
+   */
+  @Post('requirements/:requirementId/supersede')
+  @HttpCode(200)
+  @RequireAction('requirement.write')
+  async supersedeRequirement(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('requirementId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const requirementId = uuidParam('requirementId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const ctx = this.ctx(req);
+    const input = parse(RequirementSupersede, raw);
+    const result = await runIdempotent(
+      this.db,
+      (fn) => withTenantTx(this.db, ctx.scope, fn),
+      {
+        userId: ctx.scope.userId,
+        key: req.header('idempotency-key'),
+        method: 'POST',
+        path: req.path,
+        tenantId: ctx.scope.tenantId,
+        body: { ...input, expected },
+      },
+      async (trx) => ({
+        status: 200,
+        body: await this.requirements.supersede(trx, ctx, requirementId, expected, input),
+      }),
+    );
+    return send(res, result);
   }
 
   @Post('requirements/:requirementId/links')

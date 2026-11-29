@@ -1,0 +1,327 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { sql, type Kysely } from 'kysely';
+import type { z } from 'zod';
+import {
+  CHANGES_MAX_WINDOW_DAYS,
+  type ChangeItem,
+  type ChangesPage,
+  type ChangesQuery,
+} from '@aicos/contracts';
+import { DomainError, type RunOutcome, type TaskState } from '@aicos/domain';
+import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
+import { DB } from '../tokens.js';
+import type { CursorCodec } from '../common/cursor.js';
+
+type Item = z.infer<typeof ChangeItem>;
+type Query = z.infer<typeof ChangesQuery>;
+type SourceType = Item['source']['type'];
+
+const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
+const invalidCursor = () => new DomainError('invalid_cursor', 'The pagination cursor is invalid.');
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SOURCE_TYPES: readonly SourceType[] = [
+  'task_transition',
+  'run_event',
+  'pull_request',
+  'evidence_record',
+  'design_review',
+  'capability_decision',
+];
+
+/** Where a paging session stands: its fixed upper bound and the last entry it returned. */
+interface Position {
+  /** The window's upper bound (inclusive), PostgreSQL timestamptz text. */
+  until: string;
+  ts: string;
+  type: SourceType;
+  id: string;
+}
+
+const isPosition = (v: unknown): v is Position => {
+  if (typeof v !== 'object' || v === null) return false;
+  const p = v as Record<string, unknown>;
+  return (
+    typeof p.until === 'string' &&
+    typeof p.ts === 'string' &&
+    typeof p.id === 'string' &&
+    UUID.test(p.id) &&
+    SOURCE_TYPES.includes(p.type as SourceType) &&
+    !Number.isNaN(Date.parse(p.until)) &&
+    !Number.isNaN(Date.parse(p.ts))
+  );
+};
+
+interface Row {
+  source_type: SourceType;
+  id: string;
+  at: Date;
+  cursor_ts: string;
+  kind: Item['kind'];
+  actor_type: Item['actorType'];
+  actor_id: string;
+  project_id: string;
+  counterpart_project_id: string | null;
+  task_id: string | null;
+  task_title: string | null;
+  task_state: TaskState | null;
+  subject_type: Item['subject']['type'];
+  subject_id: string;
+  subject_title: string;
+  d: Record<string, unknown>;
+}
+
+/**
+ * Company "Changes since" (ADR-0110): what happened across the company's projects in a window
+ * the reader chose, oldest first. Read from the same records as the project timeline, scoped to
+ * the projects of this company the caller can see (optionally a chosen subset):
+ *
+ * - task transitions (who moved a task, from what to what, why);
+ * - run state events: a person queueing a run, and the run's one terminal event with its
+ *   recorded outcome — distinct from a person's acceptance of the task, which is a transition;
+ * - pull requests opened and their observed CI check evidence;
+ * - design reviews of the projects' briefs;
+ * - capability decisions on requests one of the projects makes or serves (once, even when both
+ *   projects are in view).
+ *
+ * The first page fixes the window's upper bound; every later page of that session reads the
+ * same `(since, until]` and continues after the last `(at, source type, id)` it returned, so a
+ * change recorded meanwhile neither shifts nor duplicates entries. Nothing is stored.
+ */
+@Injectable()
+export class ChangesService {
+  constructor(@Inject(DB) private readonly db: Kysely<Schema>) {}
+
+  async company(
+    scope: TenantScope,
+    companyId: string,
+    cursors: CursorCodec,
+    q: Query,
+  ): Promise<z.infer<typeof ChangesPage>> {
+    const wanted =
+      q.project === undefined
+        ? null
+        : [...new Set([q.project].flat().map((id) => id.toLowerCase()))].sort();
+    const listScope = `changes:${scope.tenantId}:${companyId}:${q.since}:${wanted?.join(',') ?? '*'}`;
+    let after: Position | undefined;
+    if (q.cursor) {
+      const v = cursors.open(listScope, q.cursor);
+      if (!isPosition(v)) throw invalidCursor();
+      after = v;
+    }
+    return withTenantTx(this.db, scope, async (trx) => {
+      if (
+        !(await trx
+          .selectFrom('companies')
+          .select('id')
+          .where('id', '=', companyId)
+          .executeTakeFirst())
+      )
+        throw notFound();
+      // The window: the session's bound, or now (to the millisecond) on a first page.
+      const span = (
+        await sql<{ until: string; ok: boolean; early: boolean }>`
+          SELECT u::text AS until, ${q.since}::timestamptz < u AS ok,
+                 ${q.since}::timestamptz < u - make_interval(days => ${CHANGES_MAX_WINDOW_DAYS}) AS early
+            FROM (SELECT coalesce(${after?.until ?? null}::timestamptz,
+                                  date_trunc('milliseconds', now())) AS u) b`.execute(trx)
+      ).rows[0];
+      if (!span) throw new Error('the window read returned no row');
+      const bound = span.until;
+      if (!span.ok)
+        throw new DomainError('validation_failed', 'The window must start before it ends.', {
+          errors: [{ path: 'since', message: 'Choose a start in the past.' }],
+        });
+      if (span.early)
+        throw new DomainError(
+          'validation_failed',
+          `A window may span at most ${CHANGES_MAX_WINDOW_DAYS} days.`,
+          {
+            errors: [
+              { path: 'since', message: `Choose a start within ${CHANGES_MAX_WINDOW_DAYS} days.` },
+            ],
+          },
+        );
+
+      let pq = trx
+        .selectFrom('projects')
+        .select(['id', 'name'])
+        .where('company_id', '=', companyId);
+      if (wanted) pq = pq.where('id', 'in', wanted);
+      const projects = new Map((await pq.execute()).map((p) => [p.id, p.name]));
+      // A filter naming a project that is not one of this company's (or not visible) is unknown.
+      if (wanted && wanted.some((id) => !projects.has(id))) throw notFound();
+      const window = { since: q.since, until: new Date(bound).toISOString() };
+      if (projects.size === 0) return { window, items: [], nextCursor: null };
+
+      const c = sql`${companyId}::uuid`;
+      const ids = sql.join([...projects.keys()].map((id) => sql`${id}::uuid`));
+      const between = (col: string) =>
+        sql`${sql.ref(col)} > ${q.since}::timestamptz AND ${sql.ref(col)} <= ${bound}::timestamptz`;
+      const continued = after
+        ? sql`WHERE (s.at, s.source_type, s.id) > (${after.ts}::timestamptz, ${after.type}, ${after.id}::uuid)`
+        : sql``;
+      const rows = (
+        await sql<Row>`
+          SELECT s.*, s.at::text AS cursor_ts FROM (
+            SELECT 'task_transition' AS source_type, x.id, x.created_at AS at,
+                   'task_transition' AS kind, x.actor_type, x.actor_id,
+                   t.project_id, NULL::uuid AS counterpart_project_id,
+                   t.id AS task_id, t.title AS task_title, t.state AS task_state,
+                   'task' AS subject_type, t.id AS subject_id, t.title AS subject_title,
+                   jsonb_build_object('from', x.from_state, 'to', x.to_state, 'reason', x.reason) AS d
+              FROM task_transitions x JOIN tasks t ON t.id = x.task_id
+             WHERE x.company_id = ${c} AND t.project_id IN (${ids}) AND ${between('x.created_at')}
+            UNION ALL
+            SELECT 'run_event', e.id, e.created_at,
+                   CASE WHEN e.type = 'RUN_QUEUED' THEN 'run_queued' ELSE 'run_outcome' END,
+                   CASE WHEN e.type = 'RUN_QUEUED' THEN 'human' ELSE 'agent' END,
+                   CASE WHEN e.type = 'RUN_QUEUED' THEN r.initiated_by ELSE r.agent_id END,
+                   r.project_id, NULL::uuid,
+                   t.id, t.title, t.state,
+                   'agent_run', r.id, a.name,
+                   jsonb_build_object(
+                     'runId', r.id, 'agentName', a.name,
+                     'outcome', coalesce(r.outcome, CASE e.type
+                       WHEN 'RUN_COMPLETED' THEN 'completed_unverified'
+                       WHEN 'RUN_FAILED' THEN 'failed'
+                       WHEN 'RUN_CANCELLED' THEN 'cancelled'
+                       ELSE 'budget_exhausted' END),
+                     'failureReason', r.failure_reason)
+              FROM run_events e JOIN agent_runs r ON r.id = e.run_id
+              JOIN agents a ON a.id = r.agent_id JOIN tasks t ON t.id = r.task_id
+             WHERE e.company_id = ${c} AND r.project_id IN (${ids})
+               AND e.type IN ('RUN_QUEUED', 'RUN_COMPLETED', 'RUN_FAILED', 'RUN_CANCELLED', 'BUDGET_EXHAUSTED')
+               AND ${between('e.created_at')}
+            UNION ALL
+            SELECT 'pull_request', pr.id, pr.created_at, 'pull_request_opened', 'agent', r.agent_id,
+                   t.project_id, NULL::uuid,
+                   t.id, t.title, t.state,
+                   'pull_request', pr.id, '#' || pr.number,
+                   jsonb_build_object('number', pr.number)
+              FROM pull_requests pr JOIN agent_runs r ON r.id = pr.run_id
+              JOIN tasks t ON t.id = pr.task_id
+             WHERE pr.company_id = ${c} AND t.project_id IN (${ids}) AND ${between('pr.created_at')}
+            UNION ALL
+            SELECT 'evidence_record', ev.id, ev.observed_at, 'pull_request_checks', 'human', ev.verifier_id,
+                   t.project_id, NULL::uuid,
+                   t.id, t.title, t.state,
+                   'pull_request', pr.id, '#' || pr.number,
+                   jsonb_build_object('number', pr.number,
+                                      'status', coalesce(ev.summary->>'status', 'observed'))
+              FROM evidence_records ev JOIN pull_requests pr ON pr.id = ev.subject_id
+              JOIN tasks t ON t.id = pr.task_id
+             WHERE ev.subject_type = 'pull_request' AND ev.evidence_type = 'ci_check'
+               AND pr.company_id = ${c} AND t.project_id IN (${ids}) AND ${between('ev.observed_at')}
+            UNION ALL
+            SELECT 'design_review', dr.id, dr.created_at, 'design_review', 'human', dr.reviewer_id,
+                   b.project_id, NULL::uuid,
+                   NULL::uuid, NULL, NULL,
+                   'design_brief', b.id, b.title,
+                   jsonb_build_object('decision', dr.decision, 'conceptTitle', dc.title)
+              FROM design_reviews dr JOIN design_briefs b ON b.id = dr.brief_id
+              JOIN design_concepts dc ON dc.id = dr.concept_id
+             WHERE dr.company_id = ${c} AND b.project_id IN (${ids}) AND ${between('dr.created_at')}
+            UNION ALL
+            SELECT 'capability_decision', dd.id, dd.created_at, 'capability_decision', 'human', dd.actor_id,
+                   cr.requester_project_id,
+                   CASE WHEN cr.provider_project_id <> cr.requester_project_id
+                        THEN cr.provider_project_id END,
+                   NULL::uuid, NULL, NULL,
+                   'capability_request', cr.id, cr.title,
+                   jsonb_build_object('decision', dd.kind, 'from', dd.from_state, 'to', dd.to_state,
+                                      'reason', dd.reason)
+              FROM capability_decisions dd JOIN capability_requests cr ON cr.id = dd.request_id
+             WHERE dd.company_id = ${c}
+               AND (cr.requester_project_id IN (${ids}) OR cr.provider_project_id IN (${ids}))
+               AND ${between('dd.created_at')}
+          ) s
+          ${continued}
+          ORDER BY s.at, s.source_type, s.id
+          LIMIT ${q.limit + 1}`.execute(trx)
+      ).rows;
+
+      // A capability decision may name a project outside the filter (the other side).
+      const missing = new Set<string>();
+      for (const r of rows)
+        for (const id of [r.project_id, r.counterpart_project_id])
+          if (id && !projects.has(id)) missing.add(id);
+      if (missing.size)
+        for (const p of await trx
+          .selectFrom('projects')
+          .select(['id', 'name'])
+          .where('id', 'in', [...missing])
+          .execute())
+          projects.set(p.id, p.name);
+      const ref = (id: string) => ({ id, name: projects.get(id) ?? 'Project' });
+
+      const page = rows.slice(0, q.limit);
+      const last = page.at(-1);
+      return {
+        window,
+        items: page.map((r) => ({
+          source: { type: r.source_type, id: r.id },
+          kind: r.kind,
+          at: new Date(r.at).toISOString(),
+          actorType: r.actor_type,
+          actorId: r.actor_id,
+          project: ref(r.project_id),
+          counterpartProject: r.counterpart_project_id ? ref(r.counterpart_project_id) : null,
+          task:
+            r.task_id && r.task_title !== null && r.task_state
+              ? { id: r.task_id, title: r.task_title, state: r.task_state }
+              : null,
+          subject: { type: r.subject_type, id: r.subject_id, title: r.subject_title },
+          detail: detail(r),
+        })),
+        nextCursor:
+          rows.length > q.limit && last
+            ? cursors.seal(listScope, {
+                until: bound,
+                ts: last.cursor_ts,
+                type: last.source_type,
+                id: last.id,
+              } satisfies Position)
+            : null,
+      };
+    });
+  }
+}
+
+const str = (v: unknown) => (typeof v === 'string' ? v : String(v ?? ''));
+
+function detail(r: Row): Item['detail'] {
+  const d = r.d;
+  switch (r.kind) {
+    case 'task_transition':
+      return {
+        kind: r.kind,
+        from: d.from as TaskState,
+        to: d.to as TaskState,
+        reason: str(d.reason),
+      };
+    case 'run_queued':
+      return { kind: r.kind, runId: str(d.runId), agentName: str(d.agentName) };
+    case 'run_outcome':
+      return {
+        kind: r.kind,
+        runId: str(d.runId),
+        agentName: str(d.agentName),
+        outcome: d.outcome as RunOutcome,
+        failureReason: typeof d.failureReason === 'string' ? d.failureReason : null,
+      };
+    case 'pull_request_opened':
+      return { kind: r.kind, number: Number(d.number) };
+    case 'pull_request_checks':
+      return { kind: r.kind, number: Number(d.number), status: str(d.status) };
+    case 'design_review':
+      return { kind: r.kind, decision: str(d.decision), conceptTitle: str(d.conceptTitle) };
+    case 'capability_decision':
+      return {
+        kind: r.kind,
+        decision: str(d.decision),
+        from: str(d.from),
+        to: str(d.to),
+        reason: str(d.reason),
+      };
+  }
+}

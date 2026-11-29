@@ -1,13 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
 import { Pencil } from 'lucide-react';
-import {
-  AgentList,
-  LedgerWorkerAvailability,
-  PlanDraft,
-  PlanDraftList,
-  RequirementList,
-} from '@aicos/contracts';
+import { AgentList, LedgerWorkerAvailability, PlanDraft, PlanDraftList } from '@aicos/contracts';
 import type { z } from 'zod';
 import { usd, when } from '@/components/chrome';
 import { Mono, Section, StatusBadge } from '@/components/bits';
@@ -32,6 +26,7 @@ import {
 } from './plan-actions';
 import { retryPlanAction } from '@/app/queue-actions';
 import { LaunchSection } from './launch-section';
+import { PlanDraftFields } from './plan-draft-fields';
 
 type Draft = z.infer<typeof PlanDraft>;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -123,25 +118,6 @@ export async function PlanSection({
   const shownId = draft?.id;
   const unlisted = shownId !== undefined && !list.items.some((d) => d.id === shownId);
   const canDraft = write && !closedObjective && projects.length > 0 && planners.length > 0;
-  // ADR-0103: agreed requirements of the linked projects, to plan against.
-  const agreed = canDraft
-    ? (
-        await Promise.all(
-          projects.map(async (p) => {
-            const r = await api(
-              RequirementList,
-              `/v1/projects/${encodeURIComponent(p.id)}/requirements`,
-              t,
-            );
-            return r.ok
-              ? r.data.items
-                  .filter((x) => x.status === 'agreed')
-                  .map((x) => ({ ...x, projectName: p.name }))
-              : [];
-          }),
-        )
-      ).flat()
-    : [];
   // ADR-0083: the planning run is queued on the spend-ledger queue; say when it would wait.
   const workers = canDraft
     ? await api(
@@ -207,37 +183,15 @@ export async function PlanSection({
               idempotencyKey={randomUUID()}
               submit="Draft plan"
               pending="Starting…"
-              fields={[
-                {
-                  kind: 'select',
-                  name: 'projectId',
-                  label: 'Project',
-                  options: projects.map((p) => ({ value: p.id, label: p.name })),
-                },
-                {
-                  kind: 'select',
-                  name: 'agentId',
-                  label: 'AI employee who plans',
-                  options: planners.map((a) => ({
-                    value: a.id,
-                    label: `${a.name} (${a.roleTitle})`,
-                  })),
-                },
-                ...(agreed.length
-                  ? [
-                      {
-                        kind: 'checkboxes' as const,
-                        name: 'requirementIds',
-                        label: 'Agreed requirements to plan against (optional)',
-                        options: agreed.map((r) => ({
-                          value: r.id,
-                          label: `${projects.length > 1 ? `${r.projectName} · ` : ''}${r.key}: ${clip(r.statement, 140)}`,
-                        })),
-                      },
-                    ]
-                  : []),
-              ]}
-            />
+              fields={[]}
+            >
+              {/* ADR-0108: agreed requirements of the selected project, searched and paged. */}
+              <PlanDraftFields
+                tenantId={tenantId}
+                projects={projects.map((p) => ({ id: p.id, name: p.name }))}
+                planners={planners.map((a) => ({ id: a.id, label: `${a.name} (${a.roleTitle})` }))}
+              />
+            </ActionForm>
           </FormOverlay>
         )
       }
@@ -305,6 +259,16 @@ export async function PlanSection({
                       {r.statement}
                       {r.currentStatus !== 'agreed' && (
                         <span className="text-warning"> ({r.currentStatus} since then)</span>
+                      )}
+                      {r.replacedBy && (
+                        <>
+                          {' '}
+                          Replaced by{' '}
+                          <Link href={`/t/${tenantId}/r/${r.replacedBy.id}`}>
+                            <Mono>{r.replacedBy.key}</Mono>
+                          </Link>{' '}
+                          ({r.replacedBy.status}); this plan still maps to {r.key}.
+                        </>
                       )}
                     </li>
                   ))}

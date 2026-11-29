@@ -40,6 +40,7 @@ import {
   searchKnowledge,
   withRunTx,
   type DB,
+  type RunBriefSnapshot,
   type RunEventType,
 } from '@aicos/database';
 import {
@@ -272,6 +273,35 @@ export async function authorizedPersona(
       'InstructionsChanged',
     );
   return { name: agent.name, roleTitle: agent.role_title, instructions: agent.instructions };
+}
+
+/**
+ * ADR-0107: the task brief the run was authorized with. A run queued since migration 0093 has it
+ * pinned (the database checked it against the task at that moment): title, description, ordered
+ * criteria, tracker provenance and the agreed requirements linked to the task. An older run never
+ * captured one; it keeps its historical behaviour and reads the live task, without requirements.
+ */
+export async function authorizedBrief(
+  trx: Transaction<DB>,
+  run: { brief_snapshot: RunBriefSnapshot | null },
+  task: { id: string; title: string; description: string; acceptance_criteria: string[] | null },
+): Promise<RunBriefSnapshot> {
+  if (run.brief_snapshot) return run.brief_snapshot;
+  const trackerText = Boolean(
+    await trx
+      .selectFrom('tracker_links')
+      .select('id')
+      .where('task_id', '=', task.id)
+      .where('tracker_text_at', 'is not', null)
+      .executeTakeFirst(),
+  );
+  return {
+    title: task.title,
+    description: task.description,
+    acceptanceCriteria: task.acceptance_criteria ?? [],
+    trackerText,
+    requirements: [],
+  };
 }
 
 /**
@@ -604,15 +634,8 @@ export function createActivities(deps: Deps) {
           ...(pool ? { workerPool: pool.task_queue } : {}),
         });
         const integ = await integrationCatalog(trx, run.company_id, run.effective_tools);
-        // WORK-003: text copied from a tracker issue reaches the model as untrusted data.
-        const trackerText = Boolean(
-          await trx
-            .selectFrom('tracker_links')
-            .select('id')
-            .where('task_id', '=', task.id)
-            .where('tracker_text_at', 'is not', null)
-            .executeTakeFirst(),
-        );
+        // ADR-0107: the brief pinned when the run was queued (a retried start reads the same).
+        const brief = await authorizedBrief(trx, run, task);
         const feedback = await reworkFeedback(trx, run.feedback_transition_id);
         return {
           ...base,
@@ -628,15 +651,18 @@ export function createActivities(deps: Deps) {
             },
             {
               role: 'user',
-              content: taskMessage(task, task.acceptance_criteria ?? [], {
-                trackerText,
+              // WORK-003: text copied from a tracker issue reaches the model as untrusted data;
+              // ADR-0107: so do the linked requirements, in the user message only.
+              content: taskMessage(brief, brief.acceptanceCriteria, {
+                trackerText: brief.trackerText,
                 feedback,
+                requirements: brief.requirements,
               }),
             },
           ],
           nextSeq: 2,
           coding,
-          taskTitle: task.title,
+          taskTitle: brief.title,
           pool: pool ? { taskQueue: pool.task_queue, workspaceTools: [...WORKSPACE_TOOLS] } : null,
           deadlineAt: deadline ? deadline.getTime() : null,
         };
@@ -1006,7 +1032,14 @@ export function createActivities(deps: Deps) {
               input.call.arguments,
             ));
           } else {
-            data = await executeTool(trx, run.company_id, run.task_id, name, input.call.arguments);
+            data = await executeTool(
+              trx,
+              run.company_id,
+              run.task_id,
+              name,
+              input.call.arguments,
+              run.brief_snapshot,
+            );
           }
           await emit(trx, env, run.company_id, input.seq + 2, 'TOOL_SUCCEEDED', {
             tool: name,
@@ -2100,6 +2133,8 @@ async function executeTool(
   taskId: string,
   name: string,
   args: Record<string, unknown>,
+  /** ADR-0107: the run's pinned brief; null on runs queued before briefs were pinned. */
+  brief: RunBriefSnapshot | null,
 ): Promise<unknown> {
   switch (name) {
     case 'catalog_search': {
@@ -2152,10 +2187,21 @@ async function executeTool(
         .where('task_id', '=', taskId)
         .orderBy('created_at')
         .execute();
+      // ADR-0107: the brief the run was queued with, not later edits; state and pull requests
+      // are as they are now.
       return {
-        title: t.title,
-        description: t.description,
-        acceptanceCriteria: t.acceptance_criteria,
+        title: brief?.title ?? t.title,
+        description: brief?.description ?? t.description,
+        acceptanceCriteria: brief?.acceptanceCriteria ?? t.acceptance_criteria,
+        ...(brief
+          ? {
+              requirements: brief.requirements.map((r) => ({
+                key: r.key,
+                version: r.version,
+                statement: r.statement,
+              })),
+            }
+          : {}),
         state: t.state,
         pullRequests: prs.map((p) => ({
           number: p.number,

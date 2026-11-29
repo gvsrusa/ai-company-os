@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
 import { Company, Project, RequirementTrace } from '@aicos/contracts';
 import { RailPlace } from '@/components/rail';
@@ -7,7 +8,9 @@ import { Mono, PageHead, Section, StatusBadge } from '@/components/bits';
 import { FormOverlay } from '@/components/overlay';
 import { ActionForm } from '@/components/action-form';
 import { unlinkRequirementAction, updateRequirementAction } from '@/app/work-actions';
+import { supersedeRequirementAction } from '@/app/requirement-supersede-actions';
 import { RequirementLinkPicker } from '@/components/link-picker';
+import { personLabel } from '@/components/person';
 import type { LinkCandidateType } from '@/app/requirement-link-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
@@ -19,6 +22,7 @@ import {
   traceReceiptText,
 } from '@/components/acceptance-receipt';
 import type { Metadata } from 'next';
+import type { z } from 'zod';
 
 /** Page title (WCAG 2.4.2): the requirement's key; the root layout appends the product name. */
 export async function generateMetadata({
@@ -45,15 +49,81 @@ const NOTE = 'm-0 border-b px-4 py-2 text-muted-foreground';
 
 export const dynamic = 'force-dynamic';
 
-/** Legal status moves offered by the form (the API and the database enforce the same rule). */
+/**
+ * Legal status moves offered by the edit form (the API and the database enforce the same rule).
+ * Superseding is Replace or Drop, each with a reason (ADR-0111).
+ */
 const MOVES: Record<string, { value: string; label: string }[]> = {
-  draft: [
-    { value: 'agreed', label: 'Agreed: the statement is settled' },
-    { value: 'superseded', label: 'Superseded: replaced or dropped' },
-  ],
-  agreed: [{ value: 'superseded', label: 'Superseded: replaced or dropped' }],
+  draft: [{ value: 'agreed', label: 'Agreed: the statement is settled' }],
+  agreed: [],
   superseded: [],
 };
+
+type Trace = z.infer<typeof RequirementTrace>;
+type Coverage = NonNullable<Trace['tasks'][number]['acceptance']>['criterionCoverage'];
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** ADR-0111: one acceptance's criterion coverage, in the reviewer's words. */
+function coverageText(c: Coverage): string {
+  if (c.state === 'not_recorded') return 'Criterion assessment never recorded';
+  if (c.state === 'assessed')
+    return `All ${plural(c.criteria, 'criterion', 'criteria')} assessed as supported`;
+  return `${c.unassessed} of ${plural(c.criteria, 'criterion', 'criteria')} left unassessed, ${c.supported} supported`;
+}
+
+/** ADR-0111: why this requirement is closed, and what replaced it, if anything did. */
+function Lineage({ tenantId, tr }: { tenantId: string; tr: Trace }) {
+  const r = tr.requirement;
+  const ref = (x: NonNullable<Trace['successor']>) => (
+    <>
+      <Link href={`/t/${tenantId}/r/${x.id}`}>
+        <Mono>{x.key}</Mono>
+      </Link>{' '}
+      <span className="[overflow-wrap:anywhere]">{x.statement}</span>{' '}
+      <StatusBadge status={x.status} />
+    </>
+  );
+  if (!tr.predecessor && r.status !== 'superseded') return null;
+  return (
+    <Section id="lineage-h" title="Supersession" className="md:col-span-2">
+      <dl className="kv px-4 py-3">
+        {tr.predecessor && (
+          <>
+            <dt>Replaces</dt>
+            <dd>{ref(tr.predecessor)}</dd>
+          </>
+        )}
+        {r.status === 'superseded' && (
+          <>
+            <dt>Outcome</dt>
+            <dd>
+              {r.supersession === 'replaced'
+                ? 'Replaced by a new requirement.'
+                : r.supersession === 'dropped'
+                  ? 'Dropped: nothing replaces it.'
+                  : 'Superseded before the reason and any successor were recorded; both are unspecified.'}
+            </dd>
+            {tr.successor && (
+              <>
+                <dt>Replaced by</dt>
+                <dd>{ref(tr.successor)}</dd>
+              </>
+            )}
+            {r.supersessionReason && (
+              <>
+                <dt>Reason</dt>
+                <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {r.supersessionReason}
+                </dd>
+              </>
+            )}
+          </>
+        )}
+      </dl>
+    </Section>
+  );
+}
 
 /** One requirement and everything that realizes or proves it (WORK-004). */
 export default async function RequirementRecord({
@@ -154,64 +224,164 @@ export default async function RequirementRecord({
               ? 'Read-only: this requirement is superseded.'
               : 'Read-only: owners, admins and members make changes.'
         }
+        lede={
+          tr.successor ? (
+            <span>
+              Superseded. Use{' '}
+              <Link href={`/t/${tenantId}/r/${tr.successor.id}`}>
+                <Mono>{tr.successor.key}</Mono>
+              </Link>{' '}
+              instead.
+            </span>
+          ) : undefined
+        }
         actions={
           write && (
-            <FormOverlay
-              kind="sheet"
-              trigger={
-                <>
-                  <Pencil aria-hidden="true" />
-                  Edit requirement
-                </>
-              }
-              variant="default"
-              title="Edit requirement"
-              {...(r.status === 'agreed'
-                ? {
-                    description:
-                      'The statement is agreed and frozen. Supersede this requirement and add a new one to change it.',
-                  }
-                : {})}
-            >
-              <ActionForm
-                id="requirement-edit"
-                action={updateRequirementAction.bind(null, tenantId, requirementId, r.version)}
-                submit="Save requirement"
-                pending="Saving…"
-                fields={[
-                  ...(r.status === 'draft'
-                    ? [
-                        {
-                          kind: 'textarea' as const,
-                          name: 'statement',
-                          label: 'Requirement statement',
-                          maxLength: 2000,
-                          defaultValue: r.statement,
-                        },
-                      ]
-                    : []),
-                  {
-                    kind: 'textarea',
-                    name: 'rationale',
-                    label: 'Rationale',
-                    maxLength: 5000,
-                    defaultValue: r.rationale,
-                  },
-                  {
-                    kind: 'select',
-                    name: 'status',
-                    label: 'Status',
-                    defaultValue: '',
-                    options: [{ value: '', label: `Keep ${r.status}` }, ...(MOVES[r.status] ?? [])],
-                  },
-                ]}
-              />
-            </FormOverlay>
+            <>
+              <FormOverlay
+                kind="sheet"
+                trigger={
+                  <>
+                    <Pencil aria-hidden="true" />
+                    Edit requirement
+                  </>
+                }
+                variant="default"
+                title="Edit requirement"
+                {...(r.status === 'agreed'
+                  ? {
+                      description:
+                        'The statement is agreed and frozen. Replace this requirement to change it.',
+                    }
+                  : {})}
+              >
+                <ActionForm
+                  id="requirement-edit"
+                  action={updateRequirementAction.bind(null, tenantId, requirementId, r.version)}
+                  submit="Save requirement"
+                  pending="Saving…"
+                  fields={[
+                    ...(r.status === 'draft'
+                      ? [
+                          {
+                            kind: 'textarea' as const,
+                            name: 'statement',
+                            label: 'Requirement statement',
+                            maxLength: 2000,
+                            defaultValue: r.statement,
+                          },
+                        ]
+                      : []),
+                    {
+                      kind: 'textarea',
+                      name: 'rationale',
+                      label: 'Rationale',
+                      maxLength: 5000,
+                      defaultValue: r.rationale,
+                    },
+                    ...((MOVES[r.status] ?? []).length
+                      ? [
+                          {
+                            kind: 'select' as const,
+                            name: 'status',
+                            label: 'Status',
+                            defaultValue: '',
+                            options: [
+                              { value: '', label: `Keep ${r.status}` },
+                              ...(MOVES[r.status] ?? []),
+                            ],
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
+              </FormOverlay>
+              <FormOverlay
+                kind="sheet"
+                trigger="Replace requirement"
+                title={`Replace ${r.key}`}
+                description={`Creates a new draft requirement with its own key and supersedes ${r.key}. The new one needs its own agreement, links and evidence; tasks, receipts and plans keep pointing at ${r.key}.`}
+              >
+                <ActionForm
+                  id="requirement-replace"
+                  action={supersedeRequirementAction.bind(
+                    null,
+                    tenantId,
+                    requirementId,
+                    r.version,
+                    'replace',
+                  )}
+                  idempotencyKey={randomUUID()}
+                  submit="Replace requirement"
+                  pending="Replacing…"
+                  fields={[
+                    {
+                      kind: 'textarea',
+                      name: 'statement',
+                      label: 'New requirement statement',
+                      required: true,
+                      maxLength: 2000,
+                      defaultValue: r.statement,
+                    },
+                    {
+                      kind: 'textarea',
+                      name: 'rationale',
+                      label: 'Rationale for the new requirement',
+                      maxLength: 5000,
+                      defaultValue: r.rationale,
+                    },
+                    {
+                      kind: 'textarea',
+                      name: 'reason',
+                      label: `Why ${r.key} is replaced`,
+                      required: true,
+                      maxLength: 2000,
+                    },
+                  ]}
+                />
+              </FormOverlay>
+              <FormOverlay
+                trigger="Drop requirement"
+                variant="ghost"
+                title={`Drop ${r.key}`}
+                description={`Supersedes ${r.key} with nothing to replace it. Its links and receipts are kept; the trace closes.`}
+              >
+                <ActionForm
+                  id="requirement-drop"
+                  action={supersedeRequirementAction.bind(
+                    null,
+                    tenantId,
+                    requirementId,
+                    r.version,
+                    'drop',
+                  )}
+                  idempotencyKey={randomUUID()}
+                  destructive
+                  confirm={{
+                    title: `Drop ${r.key}?`,
+                    description: 'A dropped requirement cannot be reopened or replaced later.',
+                    action: 'Drop requirement',
+                  }}
+                  submit="Drop requirement"
+                  pending="Dropping…"
+                  fields={[
+                    {
+                      kind: 'textarea',
+                      name: 'reason',
+                      label: `Why ${r.key} is dropped`,
+                      required: true,
+                      maxLength: 2000,
+                    },
+                  ]}
+                />
+              </FormOverlay>
+            </>
           )
         }
       />
 
       <div className="grid gap-5 md:grid-cols-2">
+        <Lineage tenantId={tenantId} tr={tr} />
         <Section id="why-h" title="Rationale" className="md:col-span-2">
           <div className="px-4 py-3">
             {r.rationale ? (
@@ -233,6 +403,8 @@ export default async function RequirementRecord({
             Verified needs at least one linked task accepted by its reviewer with recorded evidence.
             {tr.acceptanceCitations.acceptedTasks > 0 &&
               ` Separately, ${citedText(tr.acceptanceCitations)}, cited on the acceptance receipt. ${citationBreakdown(tr.acceptanceCitations)} A receipt shows what the reviewer consulted, not that every criterion passed.`}
+            {tr.criterionCoverage.acceptances > 0 &&
+              ` Criterion coverage, as each reviewer recorded it for the task's own criteria: ${plural(tr.criterionCoverage.fullyAssessed, 'acceptance', 'acceptances')} fully assessed, ${tr.criterionCoverage.withUnassessed} with criteria left unassessed, ${tr.criterionCoverage.notRecorded} never assessed (${plural(tr.criterionCoverage.criteriaSupported, 'criterion', 'criteria')} supported, ${tr.criterionCoverage.criteriaUnassessed} unassessed). This covers the tasks' criteria; it does not show that each criterion proves this requirement.`}
           </p>
           {tr.tasks.length === 0 ? (
             <p className={NONE}>No linked tasks.</p>
@@ -280,13 +452,30 @@ export default async function RequirementRecord({
                         </ul>
                       )}
                       {x.acceptance.criterionAssessments ? (
-                        <ol className="m-0 list-decimal pl-5" aria-label={`Criteria of ${x.title}`}>
-                          {x.acceptance.criterionAssessments.map((a) => (
-                            <li key={a.position}>
-                              {a.criterion}: {assessmentText(a, x.acceptance?.citedEvidence ?? [])}
-                            </li>
-                          ))}
-                        </ol>
+                        <details className="mt-1">
+                          <summary
+                            className={
+                              x.acceptance.criterionCoverage.state === 'unassessed'
+                                ? 'cursor-pointer text-warning'
+                                : 'cursor-pointer'
+                            }
+                          >
+                            {coverageText(x.acceptance.criterionCoverage)}, as recorded by{' '}
+                            {personLabel(x.acceptance.acceptedBy, people)}
+                            <span className="sr-only"> of {x.title}</span>
+                          </summary>
+                          <ol
+                            className="m-0 list-decimal pl-5"
+                            aria-label={`Criteria of ${x.title}`}
+                          >
+                            {x.acceptance.criterionAssessments.map((a) => (
+                              <li key={a.position} className="[overflow-wrap:anywhere]">
+                                {a.criterion}:{' '}
+                                {assessmentText(a, x.acceptance?.citedEvidence ?? [])}
+                              </li>
+                            ))}
+                          </ol>
+                        </details>
                       ) : (
                         <p className="m-0">{NOT_ASSESSED}</p>
                       )}
