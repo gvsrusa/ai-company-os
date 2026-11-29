@@ -4,6 +4,7 @@ import { Pencil } from 'lucide-react';
 import {
   AgentList,
   LedgerWorkerAvailability,
+  PLAN_REVIEW_NOTE_MAX,
   PlanDraft,
   PlanDraftList,
   PlanReview,
@@ -26,6 +27,7 @@ import { must } from '@/server/data';
 import {
   applyPlanAction,
   cancelPlanAction,
+  confirmObjectiveAction,
   draftPlanAction,
   editPlanTaskAction,
   handOffPlanReviewAction,
@@ -76,6 +78,7 @@ export async function PlanSection({
   tenantId,
   objectiveId,
   objectiveVersion,
+  objectiveText,
   companyId,
   linked,
   write,
@@ -87,6 +90,8 @@ export async function PlanSection({
   tenantId: string;
   objectiveId: string;
   objectiveVersion: number;
+  /** ADR-0148: the objective as it is now, compared with the one a plan serves. */
+  objectiveText: { title: string; description: string };
   companyId: string;
   linked: { id: string; name: string; status: string }[];
   write: boolean;
@@ -143,7 +148,14 @@ export async function PlanSection({
         )
       : null;
   const editable = write && draft?.status === 'ready';
-  const staleObjective = draft !== null && draft.objectiveVersion !== objectiveVersion;
+  // ADR-0148: a plan serves the objective it was drafted from, or the change someone confirmed.
+  const staleObjective = draft !== null && draft.servesObjectiveVersion !== objectiveVersion;
+  const served = draft ? (draft.objectiveConfirmations.at(-1) ?? null) : null;
+  const servedText = draft
+    ? served
+      ? { title: served.objectiveTitle, description: served.objectiveDescription }
+      : draft.plannedObjective
+    : null;
   const included = draft?.tasks.filter((x) => x.selected) ?? [];
   const self = `/t/${tenantId}/o/${objectiveId}`;
   const overdue = draft !== null && overdueRun(draft);
@@ -215,6 +227,7 @@ export async function PlanSection({
               {/* ADR-0108: agreed requirements of the selected project, searched and paged. */}
               <PlanDraftFields
                 tenantId={tenantId}
+                objectiveId={objectiveId}
                 projects={projects.map((p) => ({ id: p.id, name: p.name }))}
                 planners={planners.map((a) => ({
                   id: a.id,
@@ -256,6 +269,11 @@ export async function PlanSection({
               )}
               <span>
                 from objective <Mono>v{draft.objectiveVersion}</Mono>
+                {draft.servesObjectiveVersion !== draft.objectiveVersion && (
+                  <>
+                    , confirmed for <Mono>v{draft.servesObjectiveVersion}</Mono>
+                  </>
+                )}
               </span>
               <span className="tabular-nums">{when(draft.createdAt)}</span>
               {draft.status !== 'draft' &&
@@ -465,10 +483,82 @@ export async function PlanSection({
               </div>
             )}
             {draft.status === 'ready' && staleObjective && (
-              <p className="m-0 text-warning">
-                The objective changed since this plan was drafted (now v{objectiveVersion}). It can
-                no longer be applied; draft a new plan from the current objective.
-              </p>
+              <div className="grid gap-2">
+                <p className="m-0 text-warning">
+                  The objective changed since this plan was {served ? 'last confirmed' : 'drafted'}{' '}
+                  (v{draft.servesObjectiveVersion}, now v{objectiveVersion}).{' '}
+                  {closedObjective
+                    ? 'The objective is closed, so this plan can no longer be applied.'
+                    : 'It cannot be applied until someone reviews the change. The edits made to this plan are kept.'}
+                </p>
+                {editable && !closedObjective && servedText && (
+                  <div>
+                    <FormOverlay
+                      trigger="Review objective changes"
+                      size="sm"
+                      variant="outline"
+                      title="Review objective changes"
+                      description={`Compare the objective this plan serves with the objective now. Confirming keeps every edit, selection and dependency of plan version ${draft.version}; it creates no task and calls no model.`}
+                    >
+                      <ActionForm
+                        id="confirm-objective"
+                        action={confirmObjectiveAction.bind(
+                          null,
+                          tenantId,
+                          objectiveId,
+                          draft.id,
+                          draft.version,
+                          draft.servesObjectiveVersion,
+                          objectiveVersion,
+                        )}
+                        fields={[{ kind: 'hidden', name: 'compare', value: '' }]}
+                        afterField={{
+                          name: 'compare',
+                          node: (
+                            <dl className="kv m-0">
+                              <dt>
+                                Plan serves <Mono>v{draft.servesObjectiveVersion}</Mono>
+                              </dt>
+                              <dd className="grid gap-1 [overflow-wrap:anywhere]">
+                                <span className="font-semibold">{servedText.title}</span>
+                                <span className="whitespace-pre-wrap text-muted-foreground">
+                                  {servedText.description || 'No description.'}
+                                </span>
+                              </dd>
+                              <dt>
+                                Objective now <Mono>v{objectiveVersion}</Mono>
+                              </dt>
+                              <dd className="grid gap-1 [overflow-wrap:anywhere]">
+                                <span className="font-semibold">{objectiveText.title}</span>
+                                <span className="whitespace-pre-wrap text-muted-foreground">
+                                  {objectiveText.description || 'No description.'}
+                                </span>
+                              </dd>
+                            </dl>
+                          ),
+                        }}
+                        submit={`Plan serves v${objectiveVersion}`}
+                        pending="Confirming…"
+                      />
+                    </FormOverlay>
+                  </div>
+                )}
+              </div>
+            )}
+            {draft.objectiveConfirmations.length > 0 && (
+              <ul
+                className="m-0 grid list-none gap-0.5 p-0 text-muted-foreground"
+                aria-label="Objective changes confirmed in review"
+              >
+                {draft.objectiveConfirmations.map((c) => (
+                  <li key={c.id} className="[overflow-wrap:anywhere]">
+                    Objective <Mono>v{c.fromObjectiveVersion}</Mono> to{' '}
+                    <Mono>v{c.toObjectiveVersion}</Mono> confirmed by{' '}
+                    {c.confirmedBy === userId ? 'you' : 'a member'} on plan{' '}
+                    <Mono>v{c.draftVersion}</Mono>, {when(c.confirmedAt)}.
+                  </li>
+                ))}
+              </ul>
             )}
             {draft.status === 'ready' && !staleObjective && (
               <p className="m-0 text-muted-foreground">
@@ -503,6 +593,23 @@ export async function PlanSection({
                     . Anyone who may apply plans can still apply it.
                   </span>
                 </p>
+                {review.assignment?.note && (
+                  <figure className="m-0 grid w-full gap-1 border-l-2 pl-3">
+                    <figcaption className="text-muted-foreground">
+                      What needs review, from{' '}
+                      {review.assignment.assignedBy.userId === userId
+                        ? 'you'
+                        : review.assignment.assignedBy.displayName}{' '}
+                      {when(review.assignment.createdAt)} on plan{' '}
+                      <Mono>v{review.assignment.draftVersion}</Mono>
+                      {review.assignment.draftVersion !== draft.version &&
+                        ` (the plan is at v${draft.version} now; the note refers to the earlier version)`}
+                    </figcaption>
+                    <blockquote className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                      {review.assignment.note}
+                    </blockquote>
+                  </figure>
+                )}
                 {review.mayHandOff && review.candidates.length > 0 && (
                   <FormOverlay
                     trigger="Hand off plan review"
@@ -530,6 +637,13 @@ export async function PlanSection({
                             value: c.userId,
                             label: c.userId === userId ? `${c.displayName} (you)` : c.displayName,
                           })),
+                        },
+                        {
+                          kind: 'textarea',
+                          name: 'note',
+                          label: 'What needs review? (optional)',
+                          help: `Which dependency, criterion or task needs a decision. Plain text, up to ${PLAN_REVIEW_NOTE_MAX} characters; shown with plan v${draft.version}, never in notifications.`,
+                          maxLength: PLAN_REVIEW_NOTE_MAX,
                         },
                       ]}
                       submit="Hand off"

@@ -174,8 +174,21 @@ export const Invitation = z
 export const InvitationCreated = Invitation.extend({ code: z.string() })
   .strict()
   .meta({ id: 'InvitationCreated' });
+/**
+ * ADR-0150: newest first by (created_at, id). `status=open` keeps only invitations that are
+ * neither redeemed nor revoked and not yet expired, filtered before the page limit. Neither the
+ * code nor its digest is ever listed.
+ */
+export const InvitationListQuery = z
+  .object({
+    status: z.enum(['open']).optional(),
+    cursor: z.string().min(1).max(512).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(100),
+  })
+  .strict()
+  .meta({ id: 'InvitationListQuery' });
 export const InvitationList = z
-  .object({ items: z.array(Invitation) })
+  .object({ items: z.array(Invitation), nextCursor: z.string().nullable() })
   .strict()
   .meta({ id: 'InvitationList' });
 export const InvitationRedeem = z

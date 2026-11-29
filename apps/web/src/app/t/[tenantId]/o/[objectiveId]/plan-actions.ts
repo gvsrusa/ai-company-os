@@ -2,7 +2,12 @@
 
 import { randomUUID } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
-import { PlanDraft, PlanDraftLaunchResult, PlanReview } from '@aicos/contracts';
+import {
+  PLAN_REVIEW_NOTE_MAX,
+  PlanDraft,
+  PlanDraftLaunchResult,
+  PlanReview,
+} from '@aicos/contracts';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
 
@@ -336,12 +341,20 @@ export async function handOffPlanReviewAction(
   const assigneeId = text(fd, 'assigneeId');
   if (!UUID.test(assigneeId))
     return { error: 'Choose a teammate.', fieldErrors: { assigneeId: 'Choose a teammate.' } };
+  // ADR-0148: the optional "What needs review?" note, plain text.
+  const note = text(fd, 'note').trim();
+  if (note.length > PLAN_REVIEW_NOTE_MAX)
+    return {
+      error: `Keep the note to ${PLAN_REVIEW_NOTE_MAX} characters.`,
+      fieldErrors: { note: `At most ${PLAN_REVIEW_NOTE_MAX} characters.` },
+      values: values(fd),
+    };
   const r = await api(
     PlanReview,
     `/v1/plan-drafts/${encodeURIComponent(draftId)}/review-handoffs`,
     {
       method: 'POST',
-      body: { assigneeId, expectedRevision: revision },
+      body: { assigneeId, expectedRevision: revision, ...(note ? { note } : {}) },
       tenantId,
       ifMatch: version,
       canWriteCookies: true,
@@ -359,5 +372,45 @@ export async function handOffPlanReviewAction(
       : fromProblem(r.problem, values(fd));
   return {
     done: `Handed the review to ${r.data.recipient?.displayName ?? 'your teammate'}. It is in their queue now.`,
+  };
+}
+
+/**
+ * ADR-0148: "Review objective changes": the ready plan, with its edits, serves the objective
+ * revision compared. Bound to the draft version and both objective versions shown; a plan edited
+ * elsewhere or an objective changed again since is refused (412) and nothing is confirmed.
+ */
+export async function confirmObjectiveAction(
+  tenantId: string,
+  objectiveId: string,
+  draftId: string,
+  version: number,
+  fromObjectiveVersion: number,
+  toObjectiveVersion: number,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const r = await api(
+    PlanDraft,
+    `/v1/plan-drafts/${encodeURIComponent(draftId)}/objective-confirmations`,
+    {
+      method: 'POST',
+      body: { fromObjectiveVersion, toObjectiveVersion },
+      tenantId,
+      ifMatch: version,
+      canWriteCookies: true,
+    },
+  );
+  revalidatePath(page(tenantId, objectiveId));
+  revalidatePath(`/t/${tenantId}`);
+  if (!r.ok)
+    return r.status === 412
+      ? {
+          error: `${r.problem.detail} The page now shows the current plan and objective.`,
+          values: values(fd),
+        }
+      : fromProblem(r.problem, values(fd));
+  return {
+    done: `The plan now serves objective v${r.data.servesObjectiveVersion}; your edits were kept. Apply it when ready.`,
   };
 }

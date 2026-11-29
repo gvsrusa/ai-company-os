@@ -6,45 +6,7 @@ import { Button } from '@/components/ui/button';
 import { subscribePushAction, unsubscribePushAction } from '@/app/notification-actions';
 import { PushDevices, type PushDevice } from '@/components/push-devices';
 import { endpointDigest } from '@/components/push-digest';
-
-type Kind =
-  | 'approval'
-  | 'task_review'
-  | 'failed_run'
-  | 'blocked_task'
-  | 'verification_due'
-  | 'staging_invalidated'
-  | 'migration_ready'
-  | 'plan_ready'
-  | 'plan_failed'
-  | 'rework_requested'
-  | 'capability_question'
-  | 'run_outcome_unknown';
-/** `optIn`: never chosen for you; a new subscription starts without it (ADR-0134). */
-const KINDS: { value: Kind; label: string; optIn?: true }[] = [
-  { value: 'approval', label: 'Approvals' },
-  { value: 'task_review', label: 'Reviews' },
-  { value: 'failed_run', label: 'Failed runs and handoffs' },
-  { value: 'blocked_task', label: 'Blocked tasks' },
-  { value: 'verification_due', label: 'Production checks' },
-  // ADR-0096: each its own opt-in; an existing subscription does not gain them.
-  { value: 'staging_invalidated', label: 'Staging evidence changes' },
-  { value: 'migration_ready', label: 'Migrations to close' },
-  // ADR-0101: its own opt-in too; opens the exact draft and its review controls.
-  { value: 'plan_ready', label: 'Plans ready for review' },
-  // ADR-0103: separate from ready plans; the reason stays on the authenticated page.
-  { value: 'plan_failed', label: 'Plans that failed to generate' },
-  // ADR-0117: opens the task's run preview; nothing starts until you choose.
-  { value: 'rework_requested', label: 'Requested rework to start' },
-  // ADR-0125: opens the request's answer form; the question itself stays on the page.
-  { value: 'capability_question', label: 'Provider questions to answer or recover' },
-  // ADR-0134: owners only, off unless chosen; opens the run's outcome panel, nothing else.
-  { value: 'run_outcome_unknown', label: 'Run outcomes still unknown (owners)', optIn: true },
-];
-
-const KIND_LABELS: Record<string, string> = Object.fromEntries(
-  KINDS.map((k) => [k.value, k.label]),
-);
+import { KIND_LABELS, KINDS, type Kind } from '@/components/push-labels';
 
 export interface PushState {
   /** False when the deployment has no VAPID keys. */

@@ -25,6 +25,7 @@ import { publishVerified, workspaceRevision } from './publication.js';
 import { poolBaselineTests } from './pool-baseline.js';
 import { poolPlanCall } from './pool-planning.js';
 import { readWindow } from './read-window.js';
+import { editFile, editRequest } from './workspace-edit.js';
 import {
   countFiles,
   LIST_PAGE_SIZE,
@@ -415,6 +416,22 @@ export function createPoolActivities(deps: PoolDeps) {
             // ADR-0127: pending until the platform records it (the next job's state says so).
             if (state) await beginWrite(dir, args.path, args.content);
             return { status: 'written', path: await writeText(dir, args.path, args.content) };
+          case 'workspace_edit': {
+            // ADR-0147: checked against the file's revision and text (and the platform's bound
+            // for the run's publication and rebuild) before anything is written; pending until
+            // the platform records the edited content.
+            if (!state || !input.edit)
+              return {
+                status: 'error',
+                message: 'an edit needs the committed state and its bound',
+              };
+            const e = await editFile(dir, args.path, editRequest(args), {
+              maxSerializedBytes: input.edit.maxSerializedBytes,
+            });
+            await beginWrite(dir, e.path, e.content);
+            const written = await writeText(dir, e.path, e.content);
+            return { status: 'edited', path: written, content: e.content, sha256: e.sha256 };
+          }
           case 'run_tests': {
             const p = input.testProfile ?? DEFAULT_TEST_PROFILE;
             const r = await sandbox(dir, p);

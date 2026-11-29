@@ -5,6 +5,7 @@ import {
   indispensable,
   jsonBytes,
   modelWindow,
+  omissionNote,
   POOL_MODEL_MAX_MESSAGES,
   resultRecord,
   utf8Bytes,
@@ -271,5 +272,95 @@ describe('resultRecord (ADR-0137)', () => {
     expect(r).not.toContain('secret');
     expect(r).toContain('"start":0');
     expect(r).toContain('trust="untrusted-data"');
+  });
+});
+
+describe('hosted window (ADR-0147)', () => {
+  const edit = (path: string, oldText: string, newText: string): ChatMessage[] => {
+    const id = `c${n++}`;
+    return [
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [
+          {
+            id,
+            name: 'workspace_edit',
+            arguments: { path, revision: `sha256:${'b'.repeat(64)}`, oldText, newText },
+          },
+        ],
+      },
+      {
+        role: 'tool',
+        toolCallId: id,
+        name: 'workspace_edit',
+        content: untrusted('workspace_edit', {
+          edited: path,
+          sha256: `sha256:${'c'.repeat(64)}`,
+          bytes: 9_000,
+          padding: 'p'.repeat(2_000),
+        }),
+      },
+    ];
+  };
+
+  it('names the hosted limit, records what it left out and shortens an edit to its facts', () => {
+    const messages = [
+      ...PINNED,
+      ...write('a.txt', 'é'.repeat(20_000)),
+      ...edit('a.txt', 'x'.repeat(5_000), 'y'.repeat(5_000)),
+      ...write('b.txt', 'z'.repeat(30_000)),
+      ...read('c.txt', 'q'.repeat(20_000)),
+    ];
+    const whole = jsonBytes(messages) + 200;
+    const w = modelWindow({
+      pinned: 2,
+      keep: [],
+      messages,
+      fixedBytes: 200,
+      limitBytes: 60_000,
+      maxMessages: Number.MAX_SAFE_INTEGER,
+      transport: 'hosted',
+    });
+    expect(w.ok).toBe(true);
+    if (!w.ok) return;
+    expect(w.fullMessages).toBe(messages.length);
+    expect(w.fullBytes).toBeGreaterThanOrEqual(whole - messages.length);
+    expect(w.bytes).toBeLessThanOrEqual(60_000);
+    expect(w.fullBytes).toBeGreaterThan(w.bytes);
+    expect(w.messages.slice(0, 2)).toEqual(PINNED);
+    // The latest turn is sent as it is.
+    expect(w.messages.slice(-2)).toEqual(messages.slice(-2));
+    const text = JSON.stringify(w.messages);
+    expect(text).toContain("the platform's model request limit");
+    expect(text).not.toContain("private worker's job limit");
+    const shortEdit = w.messages.find((m) => m.role === 'tool' && m.name === 'workspace_edit') as
+      Extract<ChatMessage, { role: 'tool' }> | undefined;
+    if (shortEdit) {
+      expect(shortEdit.content).toContain('"outcome":"committed"');
+      expect(shortEdit.content).toContain('"path":"a.txt"');
+      expect(shortEdit.content).toContain(`sha256:${'c'.repeat(56)}`);
+    } else expect(w.omittedTurns).toBeGreaterThan(0);
+    // Default wording unchanged for private pools.
+    expect(omissionNote(1, 1).content).toContain("private worker's job limit");
+    expect(omissionNote(1, 1, 'hosted').content).toContain("platform's model request limit");
+  });
+
+  it('a short conversation is sent exactly as it is', () => {
+    const messages = [...PINNED, ...write('a.txt', 'hello')];
+    const w = modelWindow({
+      pinned: 2,
+      keep: [],
+      messages,
+      fixedBytes: 100,
+      limitBytes: 512 * 1024,
+      maxMessages: Number.MAX_SAFE_INTEGER,
+      transport: 'hosted',
+    });
+    expect(w).toMatchObject({ ok: true, shortenedTurns: 0, omittedTurns: 0 });
+    if (w.ok) {
+      expect(w.messages).toEqual(messages);
+      expect(w.bytes).toBe(w.fullBytes);
+    }
   });
 });

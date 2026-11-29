@@ -5,6 +5,7 @@ import { KnowledgeFreshness, KnowledgeKind, KnowledgeProvenance } from './knowle
 import { ChecksStatus } from './engineering.js';
 import { CapabilityState } from './reuse.js';
 import { PlanDraftStatus } from './planning.js';
+import { Severity, SignalKind, SignalStatus } from './signals.js';
 
 /**
  * Work-record kinds the tenant search covers (ADR-0052). `run` and `build` are found only by an
@@ -21,7 +22,10 @@ import { PlanDraftStatus } from './planning.js';
  * ADR-0146: `plan_draft` finds a plan draft by its objective's title (as snapshotted or current),
  * one of its proposed tasks' titles or its exact id; by title text only with `kind=plan_draft`, so
  * the mixed search keeps its results (an exact draft id is found there too). Tenant-wide run
- * lookup by title or state alone is the separate run finder (`RunSearchQuery`).
+ * lookup by title or state alone is the separate run finder (`RunSearchQuery`). ADR-0149:
+ * `signal` finds one occurrence of an operational signal by its exact id in any search, and by
+ * its reported title only with `kind=signal`; the signal finder (`SignalSearchQuery`) adds
+ * company, status and severity filters.
  */
 export const SEARCH_KINDS = [
   'company',
@@ -40,6 +44,8 @@ export const SEARCH_KINDS = [
   'capability_request',
   // ADR-0146: a plan draft, by its objective's title, a proposed task's title or its exact id.
   'plan_draft',
+  // ADR-0149: one signal occurrence, by its exact id or (kind=signal) its reported title.
+  'signal',
 ] as const;
 export const SearchKind = z.enum(SEARCH_KINDS).meta({ id: 'SearchKind' });
 export type SearchKind = z.infer<typeof SearchKind>;
@@ -269,6 +275,30 @@ export const SearchPlanDraft = z
   .meta({ id: 'SearchPlanDraft' });
 export type SearchPlanDraft = z.infer<typeof SearchPlanDraft>;
 
+/**
+ * ADR-0149: what a signal result is, so two occurrences with one title read apart: its kind,
+ * severity and status, when it was received and closed, its remediation task, how many change
+ * records it has, the closed occurrence it recurs (`previousSignalId`) and the later occurrence
+ * recorded as its recurrence (`recurredAsId`). Each occurrence is its own record and page. The
+ * title is reporter-supplied untrusted text, shown as text only. An unassigned signal has no
+ * application in its context and is never attributed to one.
+ */
+export const SearchSignal = z
+  .object({
+    kind: SignalKind,
+    severity: Severity,
+    status: SignalStatus,
+    receivedAt: Timestamp,
+    closedAt: Timestamp.nullable(),
+    taskId: Uuid.nullable(),
+    changeRecordCount: z.number().int().min(0),
+    previousSignalId: Uuid.nullable(),
+    recurredAsId: Uuid.nullable(),
+  })
+  .strict()
+  .meta({ id: 'SearchSignal' });
+export type SearchSignal = z.infer<typeof SearchSignal>;
+
 export const SearchResult = z
   .object({
     kind: SearchKind,
@@ -289,6 +319,7 @@ export const SearchResult = z
       'description',
       'outcome',
       // ADR-0146: the run finder listed it by its recorded state alone (no text was given).
+      // ADR-0149: likewise the signal finder, by its filters alone.
       'state',
     ]),
     /** Set when q was this record's id, commit SHA or artifact digest; these rank first. */
@@ -308,6 +339,8 @@ export const SearchResult = z
     run: SearchRun.nullable(),
     /** ADR-0146: set for a `plan_draft` result only; null otherwise. */
     planDraft: SearchPlanDraft.nullable(),
+    /** ADR-0149: set for a `signal` result only; null otherwise. */
+    signal: SearchSignal.nullable(),
     updatedAt: Timestamp,
   })
   .strict()
@@ -349,6 +382,42 @@ export const RunSearchQuery = z
   })
   .meta({ id: 'RunSearchQuery' });
 export type RunSearchQuery = z.infer<typeof RunSearchQuery>;
+
+// ------------------------------------------------------------------ signal finder (ADR-0149)
+/** Largest page of the signal finder. */
+export const SIGNAL_SEARCH_LIMIT_MAX = 25;
+
+/**
+ * ADR-0149: the explicit signal finder ("Signals" in the palette): signal occurrences in every
+ * company of the tenant by exact id or reported title (two or more characters; LIKE
+ * metacharacters literal), kept to one company (404 when not visible), status and/or severity.
+ * Text or a filter is required. Every filter applies before ranking and paging; results order by
+ * title tier, then received time (newest first), then id. The keyset cursor is bound to tenant,
+ * reader, text and every filter.
+ */
+export const SignalSearchQuery = z
+  .object({
+    q: z.string().trim().max(200).default(''),
+    companyId: Uuid.optional(),
+    status: SignalStatus.optional(),
+    severity: Severity.optional(),
+    cursor: z.string().min(1).max(512).optional(),
+    limit: z.coerce.number().int().min(1).max(SIGNAL_SEARCH_LIMIT_MAX).default(20),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.q.length === 1)
+      ctx.addIssue({ code: 'custom', path: ['q'], message: 'needs at least two characters' });
+    else if (
+      v.q.length === 0 &&
+      v.companyId === undefined &&
+      v.status === undefined &&
+      v.severity === undefined
+    )
+      ctx.addIssue({ code: 'custom', path: ['q'], message: 'give text or a filter' });
+  })
+  .meta({ id: 'SignalSearchQuery' });
+export type SignalSearchQuery = z.infer<typeof SignalSearchQuery>;
 
 // ------------------------------------------------------------------ project requirement picker
 /** Largest page of the project requirement search (ADR-0108). */

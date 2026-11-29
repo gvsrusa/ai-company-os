@@ -217,6 +217,25 @@ export default async function SignalPage({
                 'None (below the threshold or no application)'
               )}
             </dd>
+            {/* ADR-0149: each occurrence is its own record; the recorded recurrence links both. */}
+            {s.previousSignalId && (
+              <>
+                <dt>Recurrence of</dt>
+                <dd>
+                  <Link href={`/t/${tenantId}/s/${s.previousSignalId}`}>
+                    The earlier closed occurrence
+                  </Link>
+                </dd>
+              </>
+            )}
+            {d.recurredAsId && (
+              <>
+                <dt>Recurred as</dt>
+                <dd>
+                  <Link href={`/t/${tenantId}/s/${d.recurredAsId}`}>The later occurrence</Link>
+                </dd>
+              </>
+            )}
             {s.url && (
               <>
                 <dt>Source link</dt>

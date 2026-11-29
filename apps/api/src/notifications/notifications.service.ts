@@ -3,6 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
 import type { z } from 'zod';
 import type {
+  PushDeliveryPage,
   PushSubscription,
   PushSubscriptionCreate,
   PushSubscriptionList,
@@ -13,6 +14,7 @@ import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/databa
 import { DB, ENV } from '../tokens.js';
 import type { Env } from '../config/env.js';
 import { explainDelivery } from './delivery-explanation.js';
+import type { CursorCodec } from '../common/cursor.js';
 
 type Sub = z.infer<typeof PushSubscription>;
 interface Row {
@@ -112,6 +114,64 @@ export class NotificationsService {
         const d = last.get(r.id);
         return { ...toSub(r), lastDelivery: d ? explainDelivery(d) : null };
       }),
+    };
+  }
+
+  /**
+   * ADR-0150 "Recent deliveries" of one of the caller's own browsers, newest planned first. One
+   * item is one delivery row with its latest known outcome (a 429/503 retry updates the row in
+   * place). Pages by the immutable (created_at, id), so an update never moves a row between
+   * pages. Another person's or tenant's subscription is indistinguishable from none (404).
+   */
+  async deliveries(
+    scope: TenantScope,
+    subscriptionId: string,
+    cursors: CursorCodec,
+    limit: number,
+    cursor: string | undefined,
+  ): Promise<z.infer<typeof PushDeliveryPage>> {
+    const listScope = `push-deliveries:${scope.tenantId}:${scope.userId}:${subscriptionId}`;
+    const after = cursor ? cursors.decode(listScope, cursor) : undefined;
+    const rows = await withTenantTx(this.db, scope, async (trx) => {
+      const sub = await trx
+        .selectFrom('push_subscriptions')
+        .select('id')
+        .where('id', '=', subscriptionId)
+        .where('user_id', '=', scope.userId)
+        .executeTakeFirst();
+      if (!sub) throw new DomainError('not_found', 'The requested resource was not found.');
+      let q = trx
+        .selectFrom('push_deliveries')
+        .select([
+          'id',
+          'kind',
+          'status',
+          'reason',
+          'response_status',
+          'attempts',
+          'not_before',
+          'created_at',
+          'finished_at',
+          'last_attempt_at',
+          sql<string>`created_at::text`.as('cursor_ts'),
+        ])
+        .where('subscription_id', '=', subscriptionId);
+      if (after)
+        q = q.where(sql<boolean>`(created_at, id) < (${after.ts}::timestamptz, ${after.id}::uuid)`);
+      return q
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(limit + 1)
+        .execute();
+    });
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return {
+      items: page.map(explainDelivery),
+      nextCursor:
+        rows.length > limit && last
+          ? cursors.encode(listScope, { ts: last.cursor_ts, id: last.id })
+          : null,
     };
   }
 

@@ -4,6 +4,7 @@ import {
   POOL_TOKEN_PATTERN,
   poolJobRelease,
   poolOnline,
+  poolWorkerHas,
   poolWorkerLacks,
   poolWorkerVersionStatus,
   PRIVATE_WORKER_REQUIRED,
@@ -68,6 +69,7 @@ describe('worker pools (RUN-012)', () => {
       'workspace_recovery',
       'read_window',
       'plan_call',
+      'workspace_edit',
     ]);
     expect(lacks('aicos-private-worker/0.3.4')).toEqual([
       'workspace_state',
@@ -75,23 +77,28 @@ describe('worker pools (RUN-012)', () => {
       'workspace_recovery',
       'read_window',
       'plan_call',
+      'workspace_edit',
     ]);
     expect(lacks('aicos-private-worker/0.4.0')).toEqual([
       'workspace_recovery',
       'read_window',
       'plan_call',
+      'workspace_edit',
     ]);
     expect(lacks('aicos-private-worker/0.4.0-rc.1')).toEqual([
       'workspace_recovery',
       'read_window',
       'plan_call',
+      'workspace_edit',
     ]);
-    expect(lacks('aicos-private-worker/0.5.0')).toEqual(['plan_call']);
-    expect(lacks('aicos-private-worker/0.5.0-rc.1')).toEqual(['plan_call']);
-    expect(lacks('aicos-private-worker/0.6.0')).toEqual([]);
+    expect(lacks('aicos-private-worker/0.5.0')).toEqual(['plan_call', 'workspace_edit']);
+    expect(lacks('aicos-private-worker/0.5.0-rc.1')).toEqual(['plan_call', 'workspace_edit']);
+    // ADR-0147: the targeted edit needs 0.7.0.
+    expect(lacks('aicos-private-worker/0.6.0')).toEqual(['workspace_edit']);
+    expect(lacks('aicos-private-worker/0.7.0')).toEqual([]);
     expect(lacks('aicos-private-worker/0.10.2+build.7')).toEqual([]);
     // ADR-0143: only a recognized release with the feature plans; anything else may still work.
-    expect(lacks('aicos-private-worker/0.6.0-rc.1')).toEqual(['plan_call']);
+    expect(lacks('aicos-private-worker/0.6.0-rc.1')).toEqual(['plan_call', 'workspace_edit']);
     expect(lacks('test-pool/1')).toEqual(['plan_call']);
     expect(lacks(null)).toEqual(['plan_call']);
     expect(poolJobRelease([])).toBe(PRIVATE_WORKER_REQUIRED);
@@ -101,5 +108,11 @@ describe('worker pools (RUN-012)', () => {
     );
     expect(poolJobRelease(['bogus'])).toBe(PRIVATE_WORKER_REQUIRED);
     expect(poolJobRelease(['plan_call'])).toBe('aicos-private-worker/0.6.0');
+    expect(poolJobRelease(['workspace_edit', 'plan_call'])).toBe('aicos-private-worker/0.7.0');
+    expect(poolWorkerHas('aicos-private-worker/0.7.0', 'workspace_edit')).toBe(true);
+    expect(poolWorkerHas('aicos-private-worker/0.7.0-rc.1', 'workspace_edit')).toBe(false);
+    expect(poolWorkerHas('aicos-private-worker/0.6.9', 'workspace_edit')).toBe(false);
+    expect(poolWorkerHas('test-pool/1', 'workspace_edit')).toBe(false);
+    expect(poolWorkerHas(null, 'workspace_edit')).toBe(false);
   });
 });

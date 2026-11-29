@@ -101,6 +101,18 @@ export const ERROR_CODES = {
   /** The teammate cannot be handed a ready plan's review: not an active member here whose role
    * may apply plans, or the person it already waits for (ADR-0139). */
   plan_reviewer_ineligible: 409,
+  /** The invitation is no longer open: it was redeemed, revoked or expired; the problem says
+   * which (ADR-0150). */
+  invitation_not_open: 409,
+  /** ADR-0148: a plan is drafted only for an open objective and a linked project that is not
+   * archived; the objective was closed or the project archived. */
+  plan_scope_unavailable: 409,
+  /** ADR-0148: none of a pool planner's model routes can be used on its private worker pool
+   * (no endpoint for the route, or only a secret-store credential the pool never receives). */
+  plan_route_unavailable: 409,
+  /** ADR-0148: the objective changed since the plan was drafted or last confirmed; review the
+   * objective changes on the plan, or draft a new one. */
+  plan_objective_changed: 409,
   conflict: 409,
   precondition_failed: 412,
   payload_too_large: 413,

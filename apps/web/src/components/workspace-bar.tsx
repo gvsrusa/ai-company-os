@@ -1,12 +1,13 @@
 'use client';
 
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
 import { PanelLeft, Search } from 'lucide-react';
-import type { SearchKind, SearchRun } from '@aicos/contracts';
+import type { SearchKind, SearchRun, SearchSignal } from '@aicos/contracts';
 import {
   findRuns,
+  findSignals,
   paletteItems,
   searchPlanDrafts,
   searchRecords,
@@ -36,17 +37,33 @@ const KIND_LABEL: Record<SearchKind, string> = {
   pull_request: 'Pull requests',
   capability_request: 'Capability requests',
   plan_draft: 'Plan drafts',
+  signal: 'Signals',
 };
 
 /**
  * ADR-0146: what the palette searches: everything (places and the mixed record search), the run
  * finder (every project, by task title and/or recorded state) or plan drafts.
  */
-type Mode = 'all' | 'runs' | 'drafts';
+type Mode = 'all' | 'runs' | 'drafts' | 'signals';
 const MODES: { value: Mode; text: string }[] = [
   { value: 'all', text: 'Everything' },
   { value: 'runs', text: 'Runs' },
   { value: 'drafts', text: 'Plan drafts' },
+  // ADR-0149: signal occurrences (incidents, alerts…) by exact id or reported title.
+  { value: 'signals', text: 'Signals' },
+];
+
+/** ADR-0149: the signal finder's status and severity choices (recorded words). */
+const SIGNAL_STATUSES: { value: SearchSignal['status']; text: string }[] = [
+  { value: 'open', text: 'Open' },
+  { value: 'closed', text: 'Closed' },
+];
+const SIGNAL_SEVERITIES: { value: SearchSignal['severity']; text: string }[] = [
+  { value: 'critical', text: 'Critical' },
+  { value: 'high', text: 'High' },
+  { value: 'medium', text: 'Medium' },
+  { value: 'low', text: 'Low' },
+  { value: 'info', text: 'Info' },
 ];
 
 interface Group {
@@ -114,15 +131,33 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   const [finderState, setFinderState] = useState<SearchRun['state'] | ''>('');
   const [finderProject, setFinderProject] = useState('');
   const [loadingMore, setLoadingMore] = useState(false);
+  /** ADR-0149: the signal finder's company, status and severity ('' = any). */
+  const [sigCompany, setSigCompany] = useState('');
+  const [sigStatus, setSigStatus] = useState<SearchSignal['status'] | ''>('');
+  const [sigSeverity, setSigSeverity] = useState<SearchSignal['severity'] | ''>('');
+  const sigFiltered = sigCompany !== '' || sigStatus !== '' || sigSeverity !== '';
+  const signalAsk = useCallback(
+    (q: string, cursor?: string) =>
+      findSignals(tenantId, {
+        q,
+        ...(sigCompany ? { companyId: sigCompany } : {}),
+        ...(sigStatus ? { status: sigStatus } : {}),
+        ...(sigSeverity ? { severity: sigSeverity } : {}),
+        ...(cursor ? { cursor } : {}),
+      }),
+    [tenantId, sigCompany, sigStatus, sigSeverity],
+  );
   /** What one answer was asked for: the mode, project scope and run state. */
   const scopeKey =
     mode === 'runs'
       ? `runs:${finderState}:${finderProject}`
-      : mode === 'drafts'
-        ? 'drafts'
-        : scopeId
-          ? `${scopeId}:${stateIn}`
-          : null;
+      : mode === 'signals'
+        ? `signals:${sigCompany}:${sigStatus}:${sigSeverity}`
+        : mode === 'drafts'
+          ? 'drafts'
+          : scopeId
+            ? `${scopeId}:${stateIn}`
+            : null;
   const [railHidden, setRailHidden] = useState(collapsed);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<PaletteItem[] | null>(null);
@@ -137,7 +172,9 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   const trimmed = query.trim();
   // The run finder searches by a state alone; text needs two characters everywhere.
   const ready =
-    trimmed.length >= 2 || (mode === 'runs' && trimmed.length === 0 && finderState !== '');
+    trimmed.length >= 2 ||
+    (mode === 'runs' && trimmed.length === 0 && finderState !== '') ||
+    (mode === 'signals' && trimmed.length === 0 && sigFiltered);
   const records: Records = !ready
     ? { state: 'idle' }
     : answer?.q === trimmed && answer.scope === scopeKey
@@ -153,6 +190,11 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     return id && i.hint.startsWith('Project · ')
       ? [{ id, text: `${i.label} · ${i.hint.slice('Project · '.length)}` }]
       : [];
+  });
+  /** ADR-0149: the signal finder's company choices: every company the palette lists. */
+  const companyChoices = (items ?? []).flatMap((i) => {
+    const id = i.href.match(/^\/t\/[^/]+\/c\/([0-9a-f-]{36})$/i)?.[1];
+    return id && i.hint === 'Company' ? [{ id, text: i.label }] : [];
   });
 
   useEffect(() => {
@@ -184,9 +226,11 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
               ...(finderState ? { state: finderState } : {}),
               ...(finderProject ? { projectId: finderProject } : {}),
             })
-          : mode === 'drafts'
-            ? searchPlanDrafts(tenantId, q)
-            : searchRecords(tenantId, q, scopeId ?? undefined, stateIn || undefined);
+          : mode === 'signals'
+            ? signalAsk(q)
+            : mode === 'drafts'
+              ? searchPlanDrafts(tenantId, q)
+              : searchRecords(tenantId, q, scopeId ?? undefined, stateIn || undefined);
       ask.then(
         (r) => {
           if (current)
@@ -216,7 +260,19 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
       current = false;
       clearTimeout(timer);
     };
-  }, [open, query, ready, mode, finderState, finderProject, tenantId, scopeId, stateIn, scopeKey]);
+  }, [
+    open,
+    query,
+    ready,
+    mode,
+    finderState,
+    finderProject,
+    tenantId,
+    scopeId,
+    stateIn,
+    scopeKey,
+    signalAsk,
+  ]);
 
   const groups = items ? groupsOf(items, trimmed, records, scopeId !== null || mode !== 'all') : [];
   /** ADR-0146: the next page of the same run finder search, appended. */
@@ -224,12 +280,16 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     if (records.state !== 'done' || !records.next || !answer) return;
     setLoadingMore(true);
     const asked = answer;
-    const r = await findRuns(tenantId, {
-      q: asked.q,
-      ...(finderState ? { state: finderState } : {}),
-      ...(finderProject ? { projectId: finderProject } : {}),
-      cursor: records.next,
-    }).catch(() => null);
+    const r = await (
+      mode === 'signals'
+        ? signalAsk(asked.q, records.next)
+        : findRuns(tenantId, {
+            q: asked.q,
+            ...(finderState ? { state: finderState } : {}),
+            ...(finderProject ? { projectId: finderProject } : {}),
+            cursor: records.next,
+          })
+    ).catch(() => null);
     setLoadingMore(false);
     setAnswer((now) =>
       now !== asked
@@ -268,6 +328,9 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     setMode('all');
     setFinderState('');
     setFinderProject('');
+    setSigCompany('');
+    setSigStatus('');
+    setSigSeverity('');
     setOpen(true);
   };
 
@@ -333,22 +396,26 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                 aria-label={
                   mode === 'runs'
                     ? 'Find runs by task title'
-                    : mode === 'drafts'
-                      ? 'Find plan drafts'
-                      : scopeId
-                        ? `Search ${projectName ?? 'this project'}`
-                        : 'Search or jump to…'
+                    : mode === 'signals'
+                      ? 'Find signals by title or id'
+                      : mode === 'drafts'
+                        ? 'Find plan drafts'
+                        : scopeId
+                          ? `Search ${projectName ?? 'this project'}`
+                          : 'Search or jump to…'
                 }
                 placeholder={
                   mode === 'runs'
                     ? 'Task title, or leave empty and choose a state'
-                    : mode === 'drafts'
-                      ? 'Objective or proposed task title, or paste a draft id'
-                      : scopeId
-                        ? stateIn
-                          ? 'Find a run in this project by its task’s title'
-                          : 'Find a task, run, requirement, pull request or knowledge in this project'
-                        : 'Find a task, project, application, approval… or paste an id, commit, digest or pull request'
+                    : mode === 'signals'
+                      ? 'Reported title or signal id, or leave empty and choose a filter'
+                      : mode === 'drafts'
+                        ? 'Objective or proposed task title, or paste a draft id'
+                        : scopeId
+                          ? stateIn
+                            ? 'Find a run in this project by its task’s title'
+                            : 'Find a task, run, requirement, pull request or knowledge in this project'
+                          : 'Find a task, project, application, approval… or paste an id, commit, digest or pull request'
                 }
                 className="h-12 w-full bg-transparent outline-none placeholder:text-muted-foreground"
               />
@@ -409,6 +476,68 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                     {projectChoices.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.text}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            ) : null}
+            {mode === 'signals' ? (
+              <div
+                role="group"
+                aria-label="Signal filters"
+                className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-3 py-1.5 text-xs text-muted-foreground"
+              >
+                <label className="flex min-w-0 items-center gap-1.5">
+                  Company
+                  <select
+                    value={sigCompany}
+                    onChange={(e) => {
+                      setSigCompany(e.target.value);
+                      inputRef.current?.focus();
+                    }}
+                    className="h-6 max-w-[12rem] min-w-0 rounded-md border bg-background px-1.5 text-xs text-foreground"
+                  >
+                    <option value="">Every company</option>
+                    {companyChoices.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.text}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex items-center gap-1.5">
+                  Status
+                  <select
+                    value={sigStatus}
+                    onChange={(e) => {
+                      setSigStatus(e.target.value as SearchSignal['status'] | '');
+                      inputRef.current?.focus();
+                    }}
+                    className="h-6 rounded-md border bg-background px-1.5 text-xs text-foreground"
+                  >
+                    <option value="">Any status</option>
+                    {SIGNAL_STATUSES.map((x) => (
+                      <option key={x.value} value={x.value}>
+                        {x.text}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex items-center gap-1.5">
+                  Severity
+                  <select
+                    value={sigSeverity}
+                    onChange={(e) => {
+                      setSigSeverity(e.target.value as SearchSignal['severity'] | '');
+                      inputRef.current?.focus();
+                    }}
+                    className="h-6 rounded-md border bg-background px-1.5 text-xs text-foreground"
+                  >
+                    <option value="">Any severity</option>
+                    {SIGNAL_SEVERITIES.map((x) => (
+                      <option key={x.value} value={x.value}>
+                        {x.text}
                       </option>
                     ))}
                   </select>
@@ -483,17 +612,21 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                         ? !ready
                           ? 'Choose a state, or type at least two characters of a task title, to find runs in every project.'
                           : 'No runs match.'
-                        : mode === 'drafts'
+                        : mode === 'signals'
                           ? !ready
-                            ? 'Type at least two characters of an objective or proposed task title, or paste a draft id.'
-                            : 'No plan drafts match.'
-                          : scopeId
-                            ? trimmed.length < 2
-                              ? 'Type at least two characters to search this project’s tasks, runs, requirements, pull requests and knowledge.'
-                              : stateIn
-                                ? `No ${RUN_STATES.find((s) => s.value === stateIn)?.text.toLowerCase() ?? 'runs'} in this project match.`
-                                : 'No matches in this project.'
-                            : 'No matches.'}
+                            ? 'Type at least two characters of a reported title, paste a signal id, or choose a filter, to find signals in every company.'
+                            : 'No signals match.'
+                          : mode === 'drafts'
+                            ? !ready
+                              ? 'Type at least two characters of an objective or proposed task title, or paste a draft id.'
+                              : 'No plan drafts match.'
+                            : scopeId
+                              ? trimmed.length < 2
+                                ? 'Type at least two characters to search this project’s tasks, runs, requirements, pull requests and knowledge.'
+                                : stateIn
+                                  ? `No ${RUN_STATES.find((s) => s.value === stateIn)?.text.toLowerCase() ?? 'runs'} in this project match.`
+                                  : 'No matches in this project.'
+                              : 'No matches.'}
                   </Combobox.Empty>
                   <Combobox.List>
                     {(g: Group) => (
@@ -534,7 +667,9 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                       Couldn’t search records: {records.message}
                     </p>
                   ) : null}
-                  {mode === 'runs' && records.state === 'done' && records.next ? (
+                  {(mode === 'runs' || mode === 'signals') &&
+                  records.state === 'done' &&
+                  records.next ? (
                     <p className="m-0 flex justify-center px-3 py-2">
                       <Button
                         type="button"
@@ -543,7 +678,11 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                         disabled={loadingMore}
                         onClick={moreRuns}
                       >
-                        {loadingMore ? 'Loading…' : 'Show more runs'}
+                        {loadingMore
+                          ? 'Loading…'
+                          : mode === 'signals'
+                            ? 'Show more signals'
+                            : 'Show more runs'}
                       </Button>
                     </p>
                   ) : null}

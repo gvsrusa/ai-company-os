@@ -1,5 +1,10 @@
 import { Controller, Get, Inject, Param, Query, Req } from '@nestjs/common';
-import { ProjectRequirementSearchQuery, RunSearchQuery, SearchQuery } from '@aicos/contracts';
+import {
+  ProjectRequirementSearchQuery,
+  RunSearchQuery,
+  SearchQuery,
+  SignalSearchQuery,
+} from '@aicos/contracts';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
@@ -32,6 +37,20 @@ export class SearchController {
     return this.search.findRuns(
       { userId: requireActor(req).userId, tenantId: tenant.tenantId },
       parse(RunSearchQuery, raw),
+    );
+  }
+
+  /**
+   * ADR-0149: the explicit signal finder: signal occurrences by exact id or reported title,
+   * kept to a company, status and/or severity. Under the signal page's own read.
+   */
+  @Get('tenants/:tenantId/signal-search')
+  @RequireAction('project.read')
+  signals(@Req() req: AppRequest, @Query() raw: unknown) {
+    const tenant = requireTenant(req);
+    return this.search.findSignals(
+      { userId: requireActor(req).userId, tenantId: tenant.tenantId },
+      parse(SignalSearchQuery, raw),
     );
   }
 

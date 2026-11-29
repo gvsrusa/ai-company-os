@@ -1774,6 +1774,8 @@ export interface DB {
   change_reviews: ChangeReviewsTable;
   /** 0125 (ADR-0139). */
   plan_review_assignments: PlanReviewAssignmentsTable;
+  /** 0131 (ADR-0148). */
+  plan_draft_objective_confirmations: PlanDraftObjectiveConfirmationsTable;
 }
 
 /** A CI or reported build of an application's repository at an exact revision (ADR-0038). */
@@ -2844,6 +2846,27 @@ export interface PlanReviewAssignmentsTable {
   /** Null: the item was with owners and admins when it was handed off. */
   previous_assignee_id: string | null;
   assigned_by: string;
+  /** 0131 (ADR-0148): the "What needs review?" note written with the handoff, plain text. */
+  note: ColumnType<string | null, string | null | undefined, never>;
+  /** Set by the database. */
+  created_at: ColumnType<Date, never, never>;
+}
+
+/**
+ * 0131 (ADR-0148): a person's confirmation that a ready plan, at `draft_version`, serves the
+ * objective at `to_objective_version` (it served `from_objective_version` before). Immutable.
+ */
+export interface PlanDraftObjectiveConfirmationsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  draft_id: string;
+  draft_version: number;
+  from_objective_version: number;
+  to_objective_version: number;
+  objective_title: string;
+  objective_description: string;
+  confirmed_by: string;
   /** Set by the database. */
   created_at: ColumnType<Date, never, never>;
 }

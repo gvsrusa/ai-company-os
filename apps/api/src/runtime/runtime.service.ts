@@ -23,7 +23,6 @@ import type {
   ModelEndpointUpdate,
   CitedEvidence,
   ReviewFeedback,
-  RunEvent,
   RunIntent,
   RunIntentPut,
   RunPreview,
@@ -3140,35 +3139,6 @@ export class RuntimeService {
     );
     if (!r) throw notFound();
     return toRun(r as RunRow);
-  }
-
-  async runEvents(
-    scope: TenantScope,
-    id: string,
-    after: number,
-  ): Promise<{ items: In<typeof RunEvent>[] }> {
-    return withTenantTx(this.db, scope, async (trx) => {
-      if (
-        !(await trx.selectFrom('agent_runs').select('id').where('id', '=', id).executeTakeFirst())
-      )
-        throw notFound();
-      const rows = await trx
-        .selectFrom('run_events')
-        .select(['seq', 'type', 'payload', 'created_at'])
-        .where('run_id', '=', id)
-        .where('seq', '>', after)
-        .orderBy('seq')
-        .limit(500)
-        .execute();
-      return {
-        items: rows.map((e) => ({
-          seq: e.seq,
-          type: e.type,
-          payload: e.payload,
-          createdAt: iso(e.created_at),
-        })),
-      };
-    });
   }
 
   /**

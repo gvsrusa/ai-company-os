@@ -17,6 +17,8 @@ import {
   PlanDraftCancel,
   PlanDraftCreate,
   PlanDraftLaunch,
+  PlanDraftObjectiveConfirm,
+  PlanDraftPreviewQuery,
   PlanDraftQueueDismiss,
   PlanDraftRetry,
   PlanDraftSuccessorRemap,
@@ -94,6 +96,25 @@ export class PlanningController {
     return send(res, { status: result.status, body: now });
   }
 
+  /**
+   * ADR-0148: whether the selected planner can draft a plan for the selected project now, with
+   * a specific remedy when it cannot. Read-only; the create applies the same checks again.
+   * Planning permission (`task.write`), like the create it previews.
+   */
+  @Get('objectives/:objectiveId/plan-draft-preview')
+  @RequireAction('task.write')
+  preview(
+    @Req() req: AppRequest,
+    @Param('objectiveId') id: string,
+    @Query() raw: Record<string, unknown>,
+  ) {
+    return this.planning.preview(
+      this.ctx(req).scope,
+      uuidParam('objectiveId', id),
+      parse(PlanDraftPreviewQuery, raw),
+    );
+  }
+
   @Get('objectives/:objectiveId/plan-drafts')
   @RequireAction('company.read')
   list(@Req() req: AppRequest, @Param('objectiveId') id: string) {
@@ -148,6 +169,28 @@ export class PlanningController {
     return send(res, {
       status: 200,
       body: await this.planning.remapToSuccessor(this.ctx(req), draftId, expected, input),
+    });
+  }
+
+  /**
+   * ADR-0148: "Review objective changes" (If-Match): confirm that the ready plan, with its human
+   * edits, serves the objective revision compared. Planning permission (`task.write`).
+   */
+  @Post('plan-drafts/:draftId/objective-confirmations')
+  @HttpCode(200)
+  @RequireAction('task.write')
+  async confirmObjective(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('draftId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const draftId = uuidParam('draftId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(PlanDraftObjectiveConfirm, raw);
+    return send(res, {
+      status: 200,
+      body: await this.planning.confirmObjective(this.ctx(req), draftId, expected, input),
     });
   }
 

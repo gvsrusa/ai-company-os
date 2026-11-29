@@ -161,6 +161,40 @@ export const TOOL_SPECS: Record<string, CatalogTool> = {
   },
 };
 
+/**
+ * ADR-0147: a targeted text replacement in one existing working-copy file. It is not a grant of
+ * its own: a run granted `workspace_write` may use it, and it is offered (advertised to the
+ * model and accepted) only where the run's executor implements it: the platform worker, or a
+ * private pool with a worker at aicos-private-worker/0.7.0 or later online when the run starts.
+ */
+export const WORKSPACE_EDIT_TOOL = 'workspace_edit';
+/** The grant that authorizes workspace_edit (ADR-0147). */
+export const WORKSPACE_EDIT_GRANT = 'workspace_write';
+export const WORKSPACE_EDIT_SPEC: CatalogTool = {
+  name: WORKSPACE_EDIT_TOOL,
+  risk: 'sandboxed',
+  description:
+    "Replace one exact piece of text in an existing text file of the working copy (files up to 200000 bytes) without sending the whole file. Give the file `revision` (the `revision` of a workspace_read result that holds the whole file, or the `sha256` returned by your last workspace_write or workspace_edit of that file), `oldText` (text that is in the file now, exactly, with its whitespace and line breaks) and `newText` (its replacement; empty deletes it). When oldText occurs more than once, also set `start`: the byte offset where the occurrence to replace begins. The result gives the file's new `sha256`, the revision for your next edit. Nothing changes when the file changed since that revision, the text does not match, or the edited file would be too large.",
+  parameters: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'Relative file path of an existing file' },
+      revision: {
+        type: 'string',
+        description: 'The file revision you read or wrote, sha256:<64 hex characters>',
+      },
+      oldText: { type: 'string', description: 'The exact existing text to replace' },
+      newText: { type: 'string', description: 'The replacement text' },
+      start: {
+        type: 'integer',
+        description:
+          'Byte offset of oldText in the file; needed only when oldText occurs more than once',
+      },
+    },
+    required: ['path', 'revision', 'oldText', 'newText'],
+  },
+};
+
 /** Tools that need the task's repository working copy. */
 export const WORKSPACE_TOOLS = ['workspace_list', 'workspace_read', 'workspace_write', 'run_tests'];
 /** Tools that need the task's design brief. */

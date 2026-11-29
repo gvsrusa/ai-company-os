@@ -229,7 +229,15 @@ export const ChangeRecordList = z
   .strict()
   .meta({ id: 'ChangeRecordList' });
 export const SignalDetail = z
-  .object({ signal: Signal, changeRecords: z.array(ChangeRecord) })
+  .object({
+    signal: Signal,
+    changeRecords: z.array(ChangeRecord),
+    /**
+     * ADR-0149: the later occurrence recorded as this signal's recurrence (its own record, whose
+     * `previousSignalId` is this one); null when it has not recurred.
+     */
+    recurredAsId: Uuid.nullable(),
+  })
   .strict()
   .meta({ id: 'SignalDetail' });
 

@@ -408,7 +408,8 @@ describe('applying closes the item; a stale objective explains itself', () => {
         },
       )
       .expect(409);
-    expect(r.body.code).toBe('conflict');
+    // ADR-0148: its own code; the plan can be kept through "Review objective changes".
+    expect(r.body.code).toBe('plan_objective_changed');
     // It can still be dismissed.
     await dismiss(dave, ids.first, d.version).expect(200);
     expect(await queue(dave)).toEqual([]);

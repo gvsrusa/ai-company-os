@@ -7,6 +7,8 @@ import {
   ObjectiveDetail,
   Project,
   RunEventList,
+  RunEvidence,
+  type RunEventPlace,
   RunAbandonmentReview,
   RunContinuation,
   RunOutcomeCheck,
@@ -103,12 +105,27 @@ const countText = (r: Report) =>
     ? 'no complete test summary'
     : `${r.tests} test${r.tests === 1 ? '' : 's'}${r.failed ? `, ${r.failed} failed` : ''}`;
 
+/** ADR-0147: what a hosted step's bounded conversation left out (worker-written, read defensively). */
+function windowText(w: unknown): string {
+  if (!w || typeof w !== 'object') return '';
+  const n = (k: string) => {
+    const v = (w as Record<string, unknown>)[k];
+    return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : 0;
+  };
+  if (n('shortenedTurns') === 0 && n('omittedTurns') === 0) return '';
+  const parts = [
+    n('shortenedTurns') ? `${n('shortenedTurns')} earlier turns shortened` : '',
+    n('omittedTurns') ? `${n('omittedTurns')} left out` : '',
+  ].filter(Boolean);
+  return `; ${parts.join(', ')} to fit the model request limit (${n('bytesSent').toLocaleString('en')} of ${n('bytesTotal').toLocaleString('en')} bytes, ${n('messagesSent')} of ${n('messagesTotal')} messages sent)`;
+}
+
 function detail(type: string, p: Record<string, unknown>): string {
   const s = (k: string) =>
     typeof p[k] === 'string' || typeof p[k] === 'number' ? String(p[k]) : '';
   switch (type) {
     case 'MODEL_REQUESTED':
-      return `${s('route') || `${s('provider')}:${s('model')}`} via ${s('adapter')}`;
+      return `${s('route') || `${s('provider')}:${s('model')}`} via ${s('adapter')}${windowText(p.window)}`;
     case 'MODEL_COMPLETED':
       return `${p.usageReported === false ? '(provider reported no token usage) ' : ''}${s('route') ? `${s('route')}: ` : ''}${s('promptTokens')} prompt + ${s('completionTokens')} completion tokens${typeof p.costMicros === 'number' ? ` (${usd(p.costMicros)})` : ''}, ${s('durationMs')} ms${Array.isArray(p.toolCalls) && p.toolCalls.length ? `, wants ${p.toolCalls.join(', ')}` : ''}`;
     case 'MODEL_FALLBACK':
@@ -190,6 +207,11 @@ const REFUSAL_TEXT: Record<string, string> = {
   not_found: 'no such file',
   stale_cursor: 'a read continuation that no longer applies',
   invalid_input: 'invalid input',
+  // ADR-0147: targeted edits.
+  stale_revision: 'the file changed since the revision the edit names',
+  split_character: 'an offset inside a character',
+  text_mismatch: 'the text to replace is not in the file',
+  ambiguous_text: 'the text to replace occurs more than once',
 };
 
 const ids = (list: string[]) =>
@@ -201,17 +223,29 @@ const ids = (list: string[]) =>
       ))
     : 'none';
 
+/** ADR-0149: the timeline page asked for (`?after=<sequence>`); anything else is the first. */
+function afterOf(v: string | string[] | undefined): number {
+  const n = typeof v === 'string' && /^(-1|[0-9]{1,9})$/.test(v) ? Number(v) : -1;
+  return n;
+}
+
 export default async function RunInspector({
   params,
+  searchParams,
 }: {
   params: Promise<{ tenantId: string; runId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { tenantId, runId } = await params;
+  const after = afterOf((await searchParams).after);
   const t = { tenantId };
-  const [tenant, run, ev, feedback, people] = await Promise.all([
+  const run$ = `/v1/agent-runs/${encodeURIComponent(runId)}`;
+  const [tenant, run, ev, evidence, feedback, people] = await Promise.all([
     loadTenant(tenantId),
-    api(AgentRun, `/v1/agent-runs/${encodeURIComponent(runId)}`, t).then(must),
-    api(RunEventList, `/v1/agent-runs/${encodeURIComponent(runId)}/events`, t).then(must),
+    api(AgentRun, run$, t).then(must),
+    // ADR-0149: one page of the timeline; outcome evidence is resolved over all of it.
+    api(RunEventList, `${run$}/events?after=${after}`, t).then(must),
+    api(RunEvidence, `${run$}/evidence`, t).then(must),
     api(RunReviewFeedback, `/v1/agent-runs/${encodeURIComponent(runId)}/review-feedback`, t).then(
       must,
     ),
@@ -294,11 +328,23 @@ export default async function RunInspector({
     : [null, null];
   const live = run.state === 'queued' || run.state === 'running';
   const write = canCreateProjects(tenant.role);
-  // ADR-0122: every pre-publication report (a repaired run has two) and a publication conflict.
-  const testReports = ev.items.filter(
-    (e) => e.type === 'SANDBOX_EXECUTED' && e.payload.purpose === 'pre-publish verification',
+  // ADR-0122: every pre-publication report (a repaired run has two) and a publication conflict,
+  // resolved over the whole timeline (ADR-0149), each linking to the page that holds it.
+  const testReports = evidence.testReports;
+  const conflict = evidence.conflict?.event.payload;
+  /** ADR-0149: a link to a cited event, on this page or on the timeline page that holds it. */
+  const onPage = new Set(ev.items.map((e) => e.seq));
+  const eventHref = (place: z.infer<typeof RunEventPlace>) =>
+    onPage.has(place.seq)
+      ? `#event-${place.seq}`
+      : `/t/${tenantId}/run/${runId}?after=${place.pageAfter}#event-${place.seq}`;
+  const eventLink = (place: z.infer<typeof RunEventPlace>, text = `event ${place.position}`) => (
+    <Link href={eventHref(place)} title={`Event sequence ${place.seq}`}>
+      {text}
+    </Link>
   );
-  const conflict = ev.items.find((e) => e.type === 'PUBLICATION_CONFLICT')?.payload;
+  const pageHref = (a: number) =>
+    `/t/${tenantId}/run/${runId}${a < 0 ? '' : `?after=${a}`}#events-h`;
   const observed = conflict?.observed as
     | {
         branchSha?: unknown;
@@ -316,12 +362,8 @@ export default async function RunInspector({
     { baseSha?: unknown; treeSha?: unknown; baseBranch?: unknown } | undefined;
   const str = (v: unknown) => (typeof v === 'string' ? v : '');
   // ADR-0137: a run ended for repeating one refused workspace call: which tool, why, and where.
-  const repeated = ev.items.find((e) => e.type === 'RUN_FAILED')?.payload.repeatedRefusal as
-    { tool?: unknown; code?: unknown; seqs?: unknown } | undefined;
-  const refusedRows = (Array.isArray(repeated?.seqs) ? repeated.seqs : [])
-    .filter((x): x is number => typeof x === 'number')
-    .map((seq) => ({ seq, row: ev.items.findIndex((e) => e.seq === seq) + 1 }))
-    .filter((x) => x.row > 0);
+  // ADR-0149: each cited call links to the page holding it; one never recorded says so.
+  const repeated = evidence.refusal;
   return (
     <>
       <LiveRefresh active={live} />
@@ -472,6 +514,9 @@ export default async function RunInspector({
               A retried publication found {str(conflict.message)}. Nothing was recorded as published
               and nothing was overwritten. Inspect the branch and the pull request on GitHub, then
               start the task again.
+              {evidence.conflict && (
+                <> Recorded as {eventLink(evidence.conflict.place)} in What happened.</>
+              )}
             </p>
             <dl className="kv px-4 py-3">
               <dt>Branch</dt>
@@ -551,17 +596,27 @@ export default async function RunInspector({
                     <dd>{REFUSAL_TEXT[str(repeated.code)] ?? str(repeated.code)}</dd>
                     <dt>Refused calls</dt>
                     <dd>
-                      {refusedRows.map((x, i) => (
+                      {repeated.cited.map((x, i) => (
                         <Fragment key={x.seq}>
                           {i > 0 && ', '}
-                          <a href={`#event-${x.seq}`} title={`Event sequence ${x.seq}`}>
-                            event {x.row}
-                          </a>
+                          {x.place ? (
+                            eventLink(x.place)
+                          ) : (
+                            <span className="text-muted-foreground">
+                              sequence {x.seq} (not recorded for this run)
+                            </span>
+                          )}
                         </Fragment>
-                      ))}{' '}
-                      in What happened
+                      ))}
+                      {repeated.cited.length ? ' in What happened' : 'none recorded'}
                     </dd>
                   </dl>
+                )}
+                {evidence.terminal && (
+                  <p className="m-0 text-muted-foreground">
+                    Recorded as {eventLink(evidence.terminal.place)} of{' '}
+                    {evidence.eventCount.toLocaleString('en')} in What happened.
+                  </p>
                 )}
                 <p className="m-0">
                   <Link href={`/t/${tenantId}/task/${run.taskId}`}>Back to the task</Link> to retry
@@ -695,7 +750,7 @@ export default async function RunInspector({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {testReports.map((e) => {
+                {testReports.map(({ event: e, place }) => {
                   const r = report(e.payload);
                   const rev = str(e.payload.revision)
                     .replace(/^sha256:/, '')
@@ -709,7 +764,7 @@ export default async function RunInspector({
                   return (
                     <TableRow key={e.seq}>
                       <TableCell className="pl-4 whitespace-normal">
-                        {name}
+                        {eventLink(place, name)}
                         <span className="block text-[13px] text-muted-foreground sm:hidden">
                           {r ? countText(r) : 'no report'}
                           {rev ? ` · revision ${rev}` : ''}
@@ -758,7 +813,7 @@ export default async function RunInspector({
                 return (
                   <TableRow key={e.seq} id={`event-${e.seq}`}>
                     <TableCell className="pl-4 max-sm:hidden" title={`Event sequence ${e.seq}`}>
-                      <Mono>{i + 1}</Mono>
+                      <Mono>{ev.position + i + 1}</Mono>
                     </TableCell>
                     <TableCell className="max-sm:hidden">
                       <Mono>{new Date(e.createdAt).toISOString().slice(11, 19)}</Mono>
@@ -788,6 +843,22 @@ export default async function RunInspector({
               })}
             </TableBody>
           </Table>
+          {/* ADR-0149: the timeline in pages; a live run's new events appear after the last one. */}
+          <nav
+            aria-label="Event pages"
+            className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-2 text-muted-foreground"
+          >
+            <span className="tabular-nums">
+              {ev.items.length
+                ? `Events ${(ev.position + 1).toLocaleString('en')}–${(ev.position + ev.items.length).toLocaleString('en')} of ${evidence.eventCount.toLocaleString('en')}`
+                : evidence.eventCount
+                  ? `No events after this point (${evidence.eventCount.toLocaleString('en')} recorded)`
+                  : 'No events recorded yet'}
+            </span>
+            {ev.previous !== null && <Link href={pageHref(ev.previous)}>Earlier events</Link>}
+            {ev.hasMore && <Link href={pageHref(ev.next)}>Later events</Link>}
+            {!ev.items.length && after >= 0 && <Link href={pageHref(-1)}>First events</Link>}
+          </nav>
         </Section>
       </div>
     </>

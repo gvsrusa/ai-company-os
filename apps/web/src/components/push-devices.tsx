@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import type { z } from 'zod';
 import type { PushLastDelivery } from '@aicos/contracts';
 import { ActionForm } from '@/components/action-form';
@@ -16,6 +17,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { renamePushDeviceAction, revokePushDeviceAction } from '@/app/notification-actions';
+import { DELIVERY_STATE } from '@/components/push-labels';
 
 export interface PushDevice {
   id: string;
@@ -30,27 +32,10 @@ export interface PushDevice {
 }
 
 type Last = z.infer<typeof PushLastDelivery>;
-/** ADR-0142: a short word for each state, and the badge tone it takes (outcomes only coloured). */
-const STATE: Record<Last['state'], { status: string; text: string }> = {
-  accepted: { status: 'accepted', text: 'Accepted by push service' },
-  waiting: { status: 'queued', text: 'Waiting to send' },
-  retry_scheduled: { status: 'pending', text: 'Retry scheduled' },
-  retries_exhausted: { status: 'failed', text: 'Not delivered' },
-  rejected: { status: 'failed', text: 'Refused by push service' },
-  network_uncertain: { status: 'unknown', text: 'Not confirmed' },
-  skipped_work_moved: { status: 'skipped', text: 'Skipped: the work moved' },
-  skipped_already_alerted: { status: 'skipped', text: 'Skipped: already alerted' },
-  skipped_kind_off: { status: 'skipped', text: 'Skipped: kind turned off' },
-  skipped_expired: { status: 'skipped', text: 'Skipped: too old to send' },
-  skipped_not_member: { status: 'skipped', text: 'Skipped: not an active member' },
-  skipped_not_configured: { status: 'skipped', text: 'Skipped: push not set up' },
-  skipped: { status: 'skipped', text: 'Skipped' },
-};
-
 /** The last notification attempt for one browser, in plain language (ADR-0142). */
 function LastDelivery({ d, kindLabels }: { d: Last | null; kindLabels: Record<string, string> }) {
   if (!d) return <span className="text-muted-foreground">No recorded attempt</span>;
-  const s = STATE[d.state];
+  const s = DELIVERY_STATE[d.state];
   const at = d.attemptedAt ?? d.finishedAt;
   return (
     <span className="grid justify-items-start gap-1">
@@ -171,7 +156,10 @@ export function PushDevices({
                       <LastDelivery d={d.lastDelivery} kindLabels={kindLabels} />
                     </TableCell>
                     <TableCell className="pr-3 align-top">
-                      <div className="flex flex-wrap justify-end gap-2">
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        <Link className="text-[13px]" href={`/t/${tenantId}/notifications/${d.id}`}>
+                          Recent deliveries<span className="sr-only"> for {name}</span>
+                        </Link>
                         <FormOverlay
                           size="sm"
                           title="Rename this browser"

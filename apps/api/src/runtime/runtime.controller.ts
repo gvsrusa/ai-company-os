@@ -22,7 +22,6 @@ import {
   ExecutionPolicyUpdate,
   ModelEndpointCreate,
   ModelEndpointUpdate,
-  RunEventsQuery,
   RunIntentPut,
   RunPreviewQuery,
   RunStart,
@@ -404,16 +403,6 @@ export class RuntimeController {
   @RequireAction('run.read')
   getRun(@Req() req: AppRequest, @Param('runId') id: string) {
     return this.runtime.getRun(this.scope(req), uuidParam('runId', id));
-  }
-
-  @Get('agent-runs/:runId/events')
-  @RequireAction('run.read')
-  events(@Req() req: AppRequest, @Param('runId') id: string, @Query() raw: unknown) {
-    return this.runtime.runEvents(
-      this.scope(req),
-      uuidParam('runId', id),
-      parse(RunEventsQuery, raw).after,
-    );
   }
 
   @Get('agent-runs/:runId/review-feedback')

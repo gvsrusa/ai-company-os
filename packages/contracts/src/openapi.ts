@@ -65,6 +65,7 @@ import {
   InvitationCreate,
   InvitationCreated,
   InvitationList,
+  InvitationListQuery,
   InvitationRedeem,
   InvitationRedeemed,
   Me,
@@ -240,6 +241,9 @@ import {
   PlanLaunchPreviewQuery,
   PlanReview,
   PlanReviewHandoff,
+  PlanDraftObjectiveConfirm,
+  PlanDraftPreview,
+  PlanDraftPreviewQuery,
 } from './planning.js';
 import {
   Connection,
@@ -304,6 +308,7 @@ import {
   ExecutionPolicy,
   ExecutionPolicyUpdate,
   RunEventList,
+  RunEvidence,
   RunPreview,
   RunPreviewQuery,
   RunStart,
@@ -402,9 +407,11 @@ import {
   RunSearchQuery,
   SearchPage,
   SearchQuery,
+  SignalSearchQuery,
 } from './search.js';
 import { TaskDependencyCandidatePage, TaskDependencyCandidateQuery } from './dependencies.js';
 import {
+  PushDeliveryPage,
   PushSubscription,
   PushSubscriptionCreate,
   PushSubscriptionList,
@@ -439,6 +446,7 @@ export const API_ROUTES = [
   ['post', '/v1/me/push-subscriptions'],
   ['patch', '/v1/me/push-subscriptions/:subscriptionId'],
   ['delete', '/v1/me/push-subscriptions/:subscriptionId'],
+  ['get', '/v1/me/push-subscriptions/:subscriptionId/deliveries'],
   ['post', '/v1/tenants'],
   ['get', '/v1/tenants/:tenantId'],
   ['post', '/v1/tenants/:tenantId/companies'],
@@ -493,6 +501,7 @@ export const API_ROUTES = [
   ['post', '/v1/tasks/:taskId/runs'],
   ['get', '/v1/agent-runs/:runId'],
   ['get', '/v1/agent-runs/:runId/events'],
+  ['get', '/v1/agent-runs/:runId/evidence'],
   ['get', '/v1/agent-runs/:runId/review-feedback'],
   ['get', '/v1/agent-runs/:runId/brief'],
   ['post', '/v1/agent-runs/:runId/cancel'],
@@ -603,6 +612,7 @@ export const API_ROUTES = [
   ['get', '/v1/tenants/:tenantId/approvals'],
   ['get', '/v1/tenants/:tenantId/search'],
   ['get', '/v1/tenants/:tenantId/run-search'],
+  ['get', '/v1/tenants/:tenantId/signal-search'],
   ['get', '/v1/projects/:projectId/requirement-search'],
   ['get', '/v1/tenants/:tenantId/audit-events'],
   ['get', '/v1/tenants/:tenantId/operations'],
@@ -758,6 +768,8 @@ export const API_ROUTES = [
   ['get', '/v1/plan-drafts/:draftId/launch-preview'],
   ['get', '/v1/plan-drafts/:draftId/review'],
   ['post', '/v1/plan-drafts/:draftId/review-handoffs'],
+  ['get', '/v1/objectives/:objectiveId/plan-draft-preview'],
+  ['post', '/v1/plan-drafts/:draftId/objective-confirmations'],
 ] as const;
 
 const tenantPost = (
@@ -884,6 +896,19 @@ export function buildOpenApi(): OpenApiDocument {
         delete: op({
           requestParams: { header: tenantHeader, path: z.object({ subscriptionId: Uuid }) },
           responses: { '204': { description: 'Unsubscribed' }, ...errors },
+        }),
+      },
+      '/v1/me/push-subscriptions/{subscriptionId}/deliveries': {
+        get: op({
+          requestParams: {
+            header: tenantHeader,
+            path: z.object({ subscriptionId: Uuid }),
+            query: ListQuery,
+          },
+          responses: {
+            '200': { description: 'Recent deliveries (ADR-0150)', ...json(PushDeliveryPage) },
+            ...errors,
+          },
         }),
       },
       '/v1/tenants': {
@@ -1014,6 +1039,14 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/plan-drafts/{draftId}/review-handoffs': {
         post: tenantIfMatch({ draftId: Uuid }, PlanReviewHandoff, PlanReview),
+      },
+      // ADR-0148: whether the selected planner can draft a plan now (read-only).
+      '/v1/objectives/{objectiveId}/plan-draft-preview': {
+        get: tenantGet({ objectiveId: Uuid }, PlanDraftPreview, PlanDraftPreviewQuery),
+      },
+      // ADR-0148: confirm that a ready plan serves the changed objective.
+      '/v1/plan-drafts/{draftId}/objective-confirmations': {
+        post: tenantIfMatch({ draftId: Uuid }, PlanDraftObjectiveConfirm, PlanDraft),
       },
       // ADR-0139: one launch row previewed for the selected employee and repository.
       '/v1/plan-drafts/{draftId}/launch-preview': {
@@ -1483,9 +1516,13 @@ export function buildOpenApi(): OpenApiDocument {
         get: tenantGet(
           { runId: Uuid },
           RunEventList,
-          z.object({ after: z.number().int().optional() }),
+          z.object({
+            after: z.number().int().optional(),
+            limit: z.number().int().min(1).max(500).optional(),
+          }),
         ),
       },
+      '/v1/agent-runs/{runId}/evidence': { get: tenantGet({ runId: Uuid }, RunEvidence) },
       '/v1/agent-runs/{runId}/review-feedback': {
         get: tenantGet({ runId: Uuid }, RunReviewFeedback),
       },
@@ -1936,14 +1973,18 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
         get: op({
-          requestParams: { path: z.object({ tenantId: Uuid }) },
+          requestParams: { path: z.object({ tenantId: Uuid }), query: InvitationListQuery },
           responses: { '200': { description: 'Invitations', ...json(InvitationList) }, ...errors },
         }),
       },
       '/v1/tenants/{tenantId}/invitations/{invitationId}/revoke': {
         post: op({
           requestParams: { path: z.object({ tenantId: Uuid, invitationId: Uuid }) },
-          responses: { '200': { description: 'Revoked', ...json(Invitation) }, ...errors },
+          responses: {
+            '200': { description: 'Revoked', ...json(Invitation) },
+            ...errors,
+            '409': problem('Redeemed, revoked or expired meanwhile (invitation_not_open)'),
+          },
         }),
       },
       '/v1/invitations/redeem': {
@@ -2101,6 +2142,18 @@ export function buildOpenApi(): OpenApiDocument {
           responses: {
             '200': {
               description: 'Agent runs across the tenant by task title and/or state (ADR-0146)',
+              ...json(SearchPage),
+            },
+            ...errors,
+          },
+        }),
+      },
+      '/v1/tenants/{tenantId}/signal-search': {
+        get: op({
+          requestParams: { path: z.object({ tenantId: Uuid }), query: SignalSearchQuery },
+          responses: {
+            '200': {
+              description: 'Signal occurrences by exact id or reported title (ADR-0149)',
               ...json(SearchPage),
             },
             ...errors,

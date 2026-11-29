@@ -12,6 +12,7 @@ import { createPoolActivities, PoolJobError } from '../../apps/worker/src/pool.j
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { firstIssue, PoolWorkspaceToolInput } from '../../apps/worker/src/pool-contract.js';
 import { workspaceDir } from '../../apps/worker/src/workspace.js';
+import { fileRevision } from '../../apps/worker/src/workspace-edit.js';
 import type { AddressInfo } from 'node:net';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
@@ -403,8 +404,13 @@ describe('bounded workspace_read (ADR-0136)', () => {
       };
       const r = await run(await codingTask(id, `Read ${mode}`), ids[mode]!);
       expect(r.state, r.failureReason ?? '').toBe('succeeded');
-      // The original whole-file call is unchanged.
-      expect(seen[0]).toEqual({ path: 'docs/small.md', content: 'small file\n' });
+      // The original whole-file call is unchanged; ADR-0147: where the run offers the edit
+      // (the platform worker; this pool's version is unrecognized), it names the revision.
+      expect(seen[0]).toEqual({
+        path: 'docs/small.md',
+        content: 'small file\n',
+        ...(mode === 'hosted' ? { revision: fileRevision('small file\n') } : {}),
+      });
       // Exact reconstruction, contiguous ranges, bounded pages.
       expect(pages.map((x) => x.content).join('')).toBe(BIG);
       const size = Buffer.byteLength(BIG);
@@ -431,6 +437,7 @@ describe('bounded workspace_read (ADR-0136)', () => {
         size: 0,
         complete: true,
         nextCursor: null,
+        ...(mode === 'hosted' ? { revision: fileRevision('') } : {}),
       });
       expect(exact).toMatchObject({ end: 4096, size: 4096, complete: true, nextCursor: null });
       expect(whole!.message).toMatch(/too large to read whole \(\d+ bytes, at most 200000\)/);

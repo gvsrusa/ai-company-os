@@ -110,6 +110,13 @@ export function runFailureText(reason: string): string {
     /^model_job_too_large: .*?job (\d+) bytes, more than its limit of (\d+) bytes/.exec(r);
   if (tooLarge)
     return `The smallest conversation the next model step could send was ${Number(tooLarge[1]).toLocaleString('en')} bytes as a private worker job, over its limit of ${Number(tooLarge[2]).toLocaleString('en')} bytes. Nothing was sent to the model and nothing was charged for that step.`;
+  // ADR-0147: the smallest conversation of a hosted model step could not fit one request.
+  const inputTooLarge =
+    /^model_input_too_large: .*?model request (\d+) bytes, more than its limit of (\d+) bytes/.exec(
+      r,
+    );
+  if (inputTooLarge)
+    return `The smallest conversation the next model step could send was ${Number(inputTooLarge[1]).toLocaleString('en')} bytes, over the platform’s model request limit of ${Number(inputTooLarge[2]).toLocaleString('en')} bytes. Nothing was sent to the model and nothing was charged for that step.`;
   if (/^(?:InstructionsChanged: )?instructions_changed: /.test(r))
     return 'The AI employee was edited after this run was queued, and the run kept no copy of the instructions it was authorized with. Nothing was sent to a model. Start a new run to use the current instructions.';
   return r ? r.charAt(0).toUpperCase() + r.slice(1) : reason;

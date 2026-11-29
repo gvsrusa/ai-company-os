@@ -58,6 +58,7 @@ export async function reviewView(trx: Trx, userId: string, role: Role, d: Draft)
           previous: a.previous_assignee_id ? person(a.previous_assignee_id) : null,
           assignedBy: person(a.assigned_by),
           createdAt: a.created_at.toISOString(),
+          note: a.note,
         }
       : null,
     mayHandOff: ready && can(role, 'task.write') && (route.userId === userId || isManager(role)),
@@ -146,6 +147,8 @@ export async function handOffReview(
         assignee_id: input.assigneeId,
         previous_assignee_id: route.userId,
         assigned_by: me,
+        // ADR-0148: the reviewer's question, plain text, on this handoff's own row.
+        note: input.note ?? null,
       })
       .returning('id')
       .executeTakeFirstOrThrow();
@@ -177,6 +180,8 @@ export async function handOffReview(
       from: route.userId,
       fromRouting: route.routing,
       to: input.assigneeId,
+      // ADR-0148: whether a note came with it; its text stays out of events and notifications.
+      hasNote: input.note !== undefined,
     },
     event: {
       type: PLAN_REVIEW_HANDED_OFF,

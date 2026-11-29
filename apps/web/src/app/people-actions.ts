@@ -2,7 +2,7 @@
 
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
-import { InvitationCreated, InvitationRedeemed, Member } from '@aicos/contracts';
+import { Invitation, InvitationCreated, InvitationRedeemed, Member } from '@aicos/contracts';
 import { api } from '@/server/api';
 import { when } from '@/components/chrome';
 import { webEnv } from '@/server/env';
@@ -39,6 +39,27 @@ export async function inviteAction(
       help: `Share it with the person you are inviting. It works once, expires ${when(r.data.expiresAt)} and will not be shown again.`,
     },
   };
+}
+
+/**
+ * ADR-0150: withdraws an outstanding invitation so its link stops working. The API rechecks at
+ * revoke time; when it was used, revoked or expired meanwhile (409), or is not this
+ * organization's (404), nothing changes and the list reopens with the current state.
+ */
+export async function revokeInvitationAction(
+  tenantId: string,
+  invitationId: string,
+  _p: FormState,
+  _fd: FormData,
+): Promise<FormState> {
+  const r = await api(
+    Invitation,
+    `/v1/tenants/${encodeURIComponent(tenantId)}/invitations/${encodeURIComponent(invitationId)}/revoke`,
+    { method: 'POST', body: {}, canWriteCookies: true },
+  );
+  if (!r.ok && r.status !== 409 && r.status !== 404) return fromProblem(r.problem, {});
+  revalidatePath(`/t/${tenantId}/people/invitations`);
+  redirect(`/t/${tenantId}/people/invitations?${r.ok ? 'revoked=1' : 'stale=1'}#invitations-h`);
 }
 
 export async function joinAction(_p: FormState, fd: FormData): Promise<FormState> {

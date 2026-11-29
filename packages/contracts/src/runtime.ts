@@ -544,13 +544,87 @@ export const RunEvent = z
   })
   .strict()
   .meta({ id: 'RunEvent' });
+/** ADR-0149: the largest page of a run's events, and the inspector's page size. */
+export const RUN_EVENT_PAGE_MAX = 500;
+/**
+ * ADR-0149: one page of a run's events in `(run, seq)` order, after the sequence `after`.
+ * Sequences can have gaps; `next` continues after the last observed sequence, so an event
+ * appended while a reader pages appears on a later page and none is repeated.
+ */
 export const RunEventList = z
-  .object({ items: z.array(RunEvent) })
+  .object({
+    items: z.array(RunEvent),
+    /** How many of the run's events are at or before `after`: the first item is number position+1. */
+    position: z.number().int().min(0),
+    /** The `after` that continues this list (the last item's sequence, or the `after` given). */
+    next: z.number().int().min(-1),
+    /** More events were recorded after this page when it was read. */
+    hasMore: z.boolean(),
+    /** The `after` of the previous page of the same size; null on the first page. */
+    previous: z.number().int().min(-1).nullable(),
+  })
   .strict()
   .meta({ id: 'RunEventList' });
 export const RunEventsQuery = z
-  .object({ after: z.coerce.number().int().min(-1).default(-1) })
+  .object({
+    after: z.coerce.number().int().min(-1).default(-1),
+    limit: z.coerce.number().int().min(1).max(RUN_EVENT_PAGE_MAX).default(RUN_EVENT_PAGE_MAX),
+  })
   .strict();
+
+/**
+ * ADR-0149: where a cited event is in the run's timeline: its number (1-based position) and the
+ * `after` of the inspector page (pages of RUN_EVENT_PAGE_MAX from the first event) that holds it.
+ */
+export const RunEventPlace = z
+  .object({
+    seq: z.number().int().min(0),
+    position: z.number().int().min(1),
+    pageAfter: z.number().int().min(-1),
+  })
+  .strict()
+  .meta({ id: 'RunEventPlace' });
+export const RunCitedEvent = z
+  .object({ event: RunEvent, place: RunEventPlace })
+  .strict()
+  .meta({ id: 'RunCitedEvent' });
+/** Most pre-publication test reports the evidence read returns (a repaired run has two). */
+export const RUN_EVIDENCE_REPORTS_MAX = 20;
+/** Most refused calls a repeated-refusal citation resolves. */
+export const RUN_EVIDENCE_CITATIONS_MAX = 50;
+/**
+ * ADR-0149: the outcome evidence of a run, resolved over the whole timeline rather than one page:
+ * the pre-publication test reports, the first publication conflict, the terminal event and the
+ * refused calls a repeated-refusal failure cites. Citations resolve within this run only; a cited
+ * sequence the run never recorded is reported as not found rather than dropped.
+ */
+export const RunEvidence = z
+  .object({
+    pageSize: z.number().int().positive(),
+    eventCount: z.number().int().min(0),
+    lastSeq: z.number().int().min(0).nullable(),
+    testReports: z.array(RunCitedEvent),
+    conflict: RunCitedEvent.nullable(),
+    terminal: RunCitedEvent.nullable(),
+    refusal: z
+      .object({
+        tool: z.string().nullable(),
+        code: z.string().nullable(),
+        cited: z.array(
+          z
+            .object({
+              seq: z.number().int(),
+              /** Null when this run recorded no event with that sequence. */
+              place: RunEventPlace.nullable(),
+            })
+            .strict(),
+        ),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict()
+  .meta({ id: 'RunEvidence' });
 
 /** One edge of the dependency graph, seen from the task being read. */
 export const TaskLink = z

@@ -262,6 +262,7 @@ export default async function ObjectiveRecord({
           tenantId={tenantId}
           objectiveId={objectiveId}
           objectiveVersion={o.version}
+          objectiveText={{ title: o.title, description: o.description }}
           companyId={company.id}
           linked={d.projects}
           write={write}

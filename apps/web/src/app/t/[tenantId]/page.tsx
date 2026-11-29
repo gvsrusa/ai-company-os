@@ -745,6 +745,12 @@ export default async function TenantPage({
                     ]}
                   />
                 </FormOverlay>
+                <Link
+                  className={buttonVariants({ variant: 'outline', size: 'lg' })}
+                  href={`/t/${tenantId}/people/invitations`}
+                >
+                  Outstanding invitations
+                </Link>
                 <FormOverlay
                   trigger="Change design roles"
                   size="sm"

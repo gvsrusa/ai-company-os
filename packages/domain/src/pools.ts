@@ -96,6 +96,8 @@ export const POOL_JOB_FEATURES = [
   'read_window',
   /** plan_step: one tool-free planning call of a plan draft (ADR-0143). */
   'plan_call',
+  /** workspace_tool naming workspace_edit: one targeted text replacement (ADR-0147). */
+  'workspace_edit',
 ] as const;
 export type PoolJobFeature = (typeof POOL_JOB_FEATURES)[number];
 /** The first private worker release that understands each feature. */
@@ -106,6 +108,7 @@ export const POOL_JOB_FEATURE_RELEASES: Record<PoolJobFeature, string> = {
   workspace_recovery: '0.5.0',
   read_window: '0.5.0',
   plan_call: '0.6.0',
+  workspace_edit: '0.7.0',
 };
 /** Why a worker without the feature leaves the job for another one (completes "it …"). */
 export const POOL_JOB_FEATURE_TEXT: Record<PoolJobFeature, string> = {
@@ -115,6 +118,7 @@ export const POOL_JOB_FEATURE_TEXT: Record<PoolJobFeature, string> = {
   workspace_recovery: 'cannot rebuild a lost working copy and run the operation in the same job',
   read_window: 'cannot read one bounded page of a file',
   plan_call: 'cannot make a tool-free planning call',
+  workspace_edit: 'cannot make a targeted text replacement in a file',
 };
 
 /**
@@ -129,6 +133,14 @@ export function poolWorkerLacks(version: string | null): PoolJobFeature[] {
     const status = releaseStatus(version, POOL_JOB_FEATURE_RELEASES[f]);
     return f === 'plan_call' ? status !== 'compatible' : status === 'outdated';
   });
+}
+
+/**
+ * ADR-0147: the worker's version is a recognized release that has the feature (an unrecognized
+ * version or a pre-release of the feature's release cannot be judged, so it does not count).
+ */
+export function poolWorkerHas(version: string | null, feature: PoolJobFeature): boolean {
+  return releaseStatus(version, POOL_JOB_FEATURE_RELEASES[feature]) === 'compatible';
 }
 
 /**
@@ -150,6 +162,7 @@ export const POOL_JOB_OPERATIONS = [
   'workspace_list',
   'workspace_read',
   'workspace_write',
+  'workspace_edit',
   'workspace_tool',
   'run_tests',
   'publish',
@@ -163,6 +176,7 @@ export const POOL_JOB_OPERATION_TEXT: Record<PoolJobOperation, string> = {
   workspace_list: 'workspace listing',
   workspace_read: 'workspace read',
   workspace_write: 'workspace write',
+  workspace_edit: 'workspace edit',
   workspace_tool: 'workspace operation',
   run_tests: 'test run',
   publish: 'publication',

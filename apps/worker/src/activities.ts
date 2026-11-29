@@ -29,7 +29,11 @@ import {
   type ToolRefusal,
   type ToolSpec,
   POOL_MODEL_MAX_MESSAGES,
+  HOSTED_MODEL_INPUT_MAX_BYTES,
   type WorkEnvelope,
+  WORKSPACE_EDIT_GRANT,
+  WORKSPACE_EDIT_SPEC,
+  WORKSPACE_EDIT_TOOL,
   WORKSPACE_TOOLS,
   DESIGN_TOOLS,
   modelTool,
@@ -57,6 +61,7 @@ import {
   POOL_JOB_PICKUP_SECONDS,
   POOL_OFFLINE_AFTER_SECONDS,
   poolJobRelease,
+  poolWorkerHas,
   poolWorkerLacks,
   PRIVATE_WORKER_REQUIRED,
   type PoolJobKind,
@@ -118,8 +123,9 @@ import {
   windowEvent,
   windowProblem,
 } from './read-window.js';
-import { WorkspacePathError } from './workspace.js';
-import { poolPublication, privateWriteRefusal } from './publication-limit.js';
+import { MAX_FILE_BYTES, WorkspacePathError } from './workspace.js';
+import { applyEdit, editRequest, fileRevision } from './workspace-edit.js';
+import { poolPublication, privateEditBound, privateWriteRefusal } from './publication-limit.js';
 import { argumentsDigest, REFUSABLE_TOOLS, workspaceRefusal } from './tool-refusal.js';
 import { baselinePayload, runBaselinePin } from './baseline-pin.js';
 import { poolPickupFailure } from './pool-wait.js';
@@ -445,6 +451,42 @@ export async function poolOf(
   return pool;
 }
 
+/** ADR-0147: the workspace operations a run's executor runs (the targeted edit included). */
+const WORKSPACE_OPS = [...WORKSPACE_TOOLS, WORKSPACE_EDIT_TOOL];
+/** ADR-0147: the grant a tool call is authorized by (the edit: the write grant). */
+const grantOf = (name: string) => (name === WORKSPACE_EDIT_TOOL ? WORKSPACE_EDIT_GRANT : name);
+
+/**
+ * ADR-0147: a worker of the run's pool that implements the targeted edit (a recognized release
+ * with the feature) reported within the online window.
+ */
+async function poolOffersEdit(trx: Transaction<DB>, poolId: string): Promise<boolean> {
+  const online = await trx
+    .selectFrom('worker_pool_versions')
+    .select('version')
+    .where('pool_id', '=', poolId)
+    .where(
+      'last_seen_at',
+      '>',
+      sql<Date>`now() - make_interval(secs => ${POOL_OFFLINE_AFTER_SECONDS})`,
+    )
+    .execute();
+  return online.some((v) => poolWorkerHas(v.version, 'workspace_edit'));
+}
+
+/** ADR-0147: the run offers workspace_edit, as recorded when it started (RUN_STARTED). */
+async function editOffered(trx: Transaction<DB>, env: WorkEnvelope): Promise<boolean> {
+  const started = await trx
+    .selectFrom('run_events')
+    .select('payload')
+    .where('run_id', '=', env.runId)
+    .where('seq', '=', 1)
+    .where('type', '=', 'RUN_STARTED')
+    .executeTakeFirst();
+  const tools = (started?.payload as { offeredTools?: unknown } | undefined)?.offeredTools;
+  return Array.isArray(tools) && tools.includes(WORKSPACE_EDIT_TOOL);
+}
+
 /** Endpoint row for an `openai-compatible:` route as a pool receives it (no secret values). */
 /**
  * ADR-0137: the structured refusal of a deterministic workspace call, keyed over the operation,
@@ -465,6 +507,23 @@ async function refusalOf(
     return undefined;
   }
   return workspaceRefusal(name, args, message, state);
+}
+
+/** ADR-0147: the recorded counts and bytes of a hosted step's window (whole numbers only). */
+function windowRecord(w: Record<string, unknown>): Record<string, number> {
+  const n = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : 0);
+  const sent = n(w.messages);
+  const bytes = n(w.bytes);
+  return {
+    messagesSent: sent,
+    messagesTotal: n(w.fullMessages),
+    bytesSent: bytes,
+    bytesTotal: n(w.fullBytes),
+    bytesOmitted: Math.max(0, n(w.fullBytes) - bytes),
+    shortenedTurns: n(w.shortenedTurns),
+    omittedTurns: n(w.omittedTurns),
+    limitBytes: HOSTED_MODEL_INPUT_MAX_BYTES,
+  };
 }
 
 /**
@@ -764,6 +823,12 @@ export function createActivities(deps: Deps) {
             .executeTakeFirstOrThrow();
           deadline = started.deadline_at;
         }
+        // ADR-0147: the targeted edit is offered when the write is granted and the executor
+        // implements it. Decided once, when the run starts (a retried start reads the record).
+        const edit =
+          coding &&
+          run.effective_tools.includes(WORKSPACE_EDIT_GRANT) &&
+          (!run.worker_pool_id || (await poolOffersEdit(trx, run.worker_pool_id)));
         await emit(trx, env, run.company_id, 1, 'RUN_STARTED', {
           agentVersion: run.agent_version,
           modelRoute: base.modelRoutes[0],
@@ -772,7 +837,9 @@ export function createActivities(deps: Deps) {
           adapterVersion: AGENT_RUNTIME_VERSION,
           tools: run.effective_tools,
           ...(pool ? { workerPool: pool.task_queue } : {}),
+          ...(edit ? { offeredTools: [WORKSPACE_EDIT_TOOL] } : {}),
         });
+        const offered = await editOffered(trx, env);
         const integ = await integrationCatalog(trx, run.company_id, run.effective_tools);
         // ADR-0107: the brief pinned when the run was queued (a retried start reads the same).
         const brief = await authorizedBrief(trx, run, task);
@@ -782,12 +849,22 @@ export function createActivities(deps: Deps) {
           terminal: false,
           tools: run.effective_tools.flatMap((t) => {
             const spec = TOOL_SPECS[t] ?? integ.get(t)?.spec;
-            return spec ? [modelTool(spec)] : [];
+            if (!spec) return [];
+            return offered && t === WORKSPACE_EDIT_GRANT
+              ? [modelTool(spec), modelTool(WORKSPACE_EDIT_SPEC)]
+              : [modelTool(spec)];
           }),
           messages: [
             {
               role: 'system',
-              content: systemPrompt(persona, run.effective_tools.map(toolModelName)),
+              content: systemPrompt(
+                persona,
+                run.effective_tools.flatMap((t) =>
+                  offered && t === WORKSPACE_EDIT_GRANT
+                    ? [toolModelName(t), WORKSPACE_EDIT_TOOL]
+                    : [toolModelName(t)],
+                ),
+              ),
             },
             {
               role: 'user',
@@ -826,6 +903,19 @@ export function createActivities(deps: Deps) {
       messages: ChatMessage[];
       tools: ToolSpec[];
       usage: RunUsage;
+      /**
+       * ADR-0147: what the workflow's bounded window sent (messages and serialized input bytes)
+       * of the whole conversation, and how many older turns it shortened or left out. Absent in
+       * histories recorded before it.
+       */
+      window?: {
+        messages: number;
+        fullMessages: number;
+        bytes: number;
+        fullBytes: number;
+        shortenedTurns: number;
+        omittedTurns: number;
+      };
     }): Promise<StepResult> {
       const env = envelope(input.token, envelopeKey);
       const activity = Context.current();
@@ -851,6 +941,7 @@ export function createActivities(deps: Deps) {
           model: adapter.model,
           adapter: adapter.id,
           messages: input.messages.length,
+          ...(input.window ? { window: windowRecord(input.window) } : {}),
         });
         return {
           companyId: run.company_id,
@@ -1062,6 +1153,8 @@ export function createActivities(deps: Deps) {
         workspaceState?: string;
         /** ADR-0136: a bounded workspace_read. */
         readWindow?: { cursor: string | null; maxBytes: number };
+        /** ADR-0147: a workspace_edit's bound for its edited content. */
+        edit?: { maxSerializedBytes: number };
       };
       /** ADR-0137: a deterministic workspace refusal (absent for any other result). */
       refusal?: ToolRefusal;
@@ -1085,9 +1178,17 @@ export function createActivities(deps: Deps) {
         });
         // Re-check against the run's stored grants, not the workflow's copy. A call whose
         // arguments the provider garbled is refused visibly; it never runs on substitutes.
-        const decision = input.call.invalid
+        // ADR-0147: workspace_edit is authorized by the write grant, and only where it is offered.
+        let decision = input.call.invalid
           ? { allowed: false as const, reason: input.call.invalid }
-          : authorizeToolCall(name, run.effective_tools, catalog);
+          : authorizeToolCall(grantOf(name), run.effective_tools, catalog);
+        if (decision.allowed && name === WORKSPACE_EDIT_TOOL && !(await editOffered(trx, env)))
+          decision = {
+            allowed: false as const,
+            reason: run.worker_pool_id
+              ? `tool "${WORKSPACE_EDIT_TOOL}" is not offered on this run: no worker of its private pool that implements it (${poolJobRelease(['workspace_edit'])} or later) was online when the run started; use workspace_write`
+              : `tool "${WORKSPACE_EDIT_TOOL}" is not offered on this run; use workspace_write`,
+          };
         if (!decision.allowed) {
           await emit(trx, env, run.company_id, input.seq + 1, 'TOOL_REJECTED', {
             tool: name,
@@ -1099,7 +1200,7 @@ export function createActivities(deps: Deps) {
         try {
           let data: unknown;
           let extra: Record<string, unknown> = {};
-          if (WORKSPACE_TOOLS.includes(name) && run.worker_pool_id) {
+          if (WORKSPACE_OPS.includes(name) && run.worker_pool_id) {
             // The working copy lives on the private pool; the result is recorded by poolToolRecord.
             await poolOf(trx, deps, run);
             const task = await trx
@@ -1140,6 +1241,23 @@ export function createActivities(deps: Deps) {
               if (e instanceof WorkspacePathError) throw new ToolInputError(e.message);
               throw e;
             }
+            // ADR-0147: an edit carries the bound of its edited content from the run's records.
+            let edit: { maxSerializedBytes: number } | undefined;
+            if (name === WORKSPACE_EDIT_TOOL) {
+              const bound = await privateEditBound(
+                trx,
+                env,
+                {
+                  repo,
+                  taskTitle: run.brief_snapshot?.title ?? (await taskTitleOf(trx, run.task_id)),
+                  testRepair: run.test_repair === true,
+                },
+                args,
+                Math.min(deps.poolWriteLimitBytes ?? POOL_JOB_MAX_BYTES, POOL_JOB_MAX_BYTES),
+              );
+              if ('refusal' in bound) throw new ToolInputError(bound.refusal);
+              edit = bound;
+            }
             if (name === 'workspace_write') {
               const refusal = await privateWriteRefusal(
                 trx,
@@ -1163,11 +1281,12 @@ export function createActivities(deps: Deps) {
                 arguments: args,
                 workspaceState,
                 ...(readWindow ? { readWindow } : {}),
+                ...(edit ? { edit } : {}),
                 // ADR-0074: the pool runs the run's own test profile.
                 ...(name === 'run_tests' ? { testProfile: await runTestProfile(trx, env) } : {}),
               },
             };
-          } else if (WORKSPACE_TOOLS.includes(name)) {
+          } else if (WORKSPACE_OPS.includes(name)) {
             const task = await trx
               .selectFrom('tasks')
               .select('repository_id')
@@ -1192,6 +1311,7 @@ export function createActivities(deps: Deps) {
               target,
               name,
               input.call.arguments,
+              { revision: await editOffered(trx, env) },
             ));
           } else if (PULL_REQUEST_TOOLS.includes(name)) {
             // High risk: records an approval request only; nothing outside the run changes.
@@ -1381,6 +1501,20 @@ export function createActivities(deps: Deps) {
                 `pool_worker_outdated: the private worker is older than this platform and cannot enforce the run's output allowance, so it made no model call; upgrade the private worker (${PRIVATE_WORKER_REQUIRED} or later)`,
                 'PoolWorkerOutdated',
               );
+            // ADR-0147: a pool worker released before the targeted edit refuses the call before
+            // reading or writing anything; the agent is told (a tool error), the run goes on.
+            if (
+              job.status === 'failed' &&
+              input.kind === 'workspace_tool' &&
+              reported === 'PoolInputInvalid' &&
+              (input.input as { name?: unknown }).name === WORKSPACE_EDIT_TOOL &&
+              !(job.error_message ?? '').includes(`"${POOL_WORKSPACE_STATE_FIELD}"`) &&
+              !(job.error_message ?? '').includes(`"${POOL_WORKSPACE_RECOVERY_FIELD}"`)
+            )
+              return {
+                status: 'error',
+                message: `the private worker is older than ${poolJobRelease(['workspace_edit'])} and cannot make a targeted edit; nothing was changed. Write the whole file with workspace_write, or ask the company to upgrade the private worker`,
+              };
             // ADR-0136: a pool worker released before bounded reads refuses the page request
             // before reading anything; the agent is told (a tool error), the run goes on.
             if (
@@ -1854,7 +1988,7 @@ export function createActivities(deps: Deps) {
         if (run.cancel_requested_at) throw cancelRequested();
         await poolOf(trx, deps, run);
         const d = input.delegate;
-        const decision = authorizeToolCall(d.name, run.effective_tools, TOOL_SPECS);
+        const decision = authorizeToolCall(grantOf(d.name), run.effective_tools, TOOL_SPECS);
         const effect = await trx
           .selectFrom('run_effect_authorizations')
           .select('id')
@@ -1862,7 +1996,7 @@ export function createActivities(deps: Deps) {
           .where('kind', '=', 'tool')
           .where('seq', '=', input.seq)
           .executeTakeFirst();
-        if (!decision.allowed || !effect || !WORKSPACE_TOOLS.includes(d.name))
+        if (!decision.allowed || !effect || !WORKSPACE_OPS.includes(d.name))
           throw ApplicationFailure.nonRetryable(
             `the ${d.name} call at #${input.seq} is not an authorized workspace operation of this run`,
             'EnvelopeRejected',
@@ -2015,7 +2149,11 @@ export function createActivities(deps: Deps) {
             complete: r.complete,
             nextCursor: r.next,
           };
-          data = page;
+          // ADR-0147: a page that holds the whole file names its revision.
+          data =
+            page.start === 0 && page.complete && (await editOffered(trx, env))
+              ? { ...page, revision: fileRevision(page.content) }
+              : page;
           extra = windowEvent(page);
         } else if (name === 'workspace_read' && r.status === 'read') {
           if (isBoundedRead(input.arguments))
@@ -2023,7 +2161,11 @@ export function createActivities(deps: Deps) {
               'a whole file for a page request; the private worker is older than this platform',
             );
           if (r.path !== input.arguments.path) return invalid('a different file was read');
-          data = { path: r.path, content: r.content };
+          data = {
+            path: r.path,
+            content: r.content,
+            ...((await editOffered(trx, env)) ? { revision: fileRevision(r.content) } : {}),
+          };
           extra = { path: r.path, bytes: Buffer.byteLength(r.content) };
         } else if (name === 'workspace_write' && r.status === 'written') {
           const content = input.arguments.content;
@@ -2040,6 +2182,51 @@ export function createActivities(deps: Deps) {
           );
           data = { written: r.path, sha256: art.sha256 };
           extra = { path: r.path, artifactId: art.id, sha256: art.sha256 };
+        } else if (name === WORKSPACE_EDIT_TOOL && r.status === 'edited') {
+          // ADR-0147: the pool's edited content is recorded only when it is self-consistent and,
+          // where the run's records hold the file's content, exactly the edit recomputed here.
+          let req;
+          let rel: string;
+          try {
+            req = editRequest(input.arguments);
+            rel = readPath(input.arguments.path);
+          } catch {
+            return invalid('an edit for an invalid request');
+          }
+          if (r.path !== rel) return invalid('a different file was edited');
+          const bytes = Buffer.from(r.content, 'utf8');
+          if (fileRevision(bytes) !== r.sha256)
+            return invalid('content that does not match its digest');
+          if (bytes.length > MAX_FILE_BYTES) return invalid('content over the write limit');
+          if (!r.content.includes(req.newText)) return invalid('content without the replacement');
+          const known = finalFiles(await recordedWrites(trx, env)).find((f) => f.path === rel);
+          if (known) {
+            let expected: string | null;
+            try {
+              expected = applyEdit(Buffer.from(known.content, 'utf8'), req).content;
+            } catch {
+              expected = null;
+            }
+            if (expected !== r.content)
+              return invalid("an edit that the run's recorded content of the file does not give");
+          }
+          const art = await storeArtifact(
+            trx,
+            env,
+            run.company_id,
+            'file_content',
+            'text/plain; charset=utf-8',
+            r.content,
+          );
+          data = { edited: rel, sha256: art.sha256, bytes: bytes.length };
+          extra = {
+            path: rel,
+            artifactId: art.id,
+            sha256: art.sha256,
+            bytes: bytes.length,
+            revision: req.revision,
+            workerPool: true,
+          };
         } else if (name === 'run_tests' && r.status === 'tested') {
           const profile = await runTestProfile(trx, env);
           const log = testLog(r.sandbox, profile.runner);

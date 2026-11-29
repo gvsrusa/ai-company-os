@@ -222,7 +222,52 @@ const PlanDraftBase = z.object({
   /** ADR-0103: the draft that generates this failed one again, once someone did. */
   replacedBy: Uuid.nullable(),
 });
+/**
+ * ADR-0148: a person's confirmation that a ready plan, as it stood at `draftVersion`, serves the
+ * objective at `toObjectiveVersion` (it served `fromObjectiveVersion` before). The objective text
+ * that was confirmed is recorded with it. It creates no task and calls no model.
+ */
+export const PlanDraftObjectiveConfirmation = z
+  .object({
+    id: Uuid,
+    draftVersion: Version,
+    fromObjectiveVersion: Version,
+    toObjectiveVersion: Version,
+    objectiveTitle: z.string(),
+    objectiveDescription: z.string(),
+    confirmedBy: Uuid,
+    confirmedAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'PlanDraftObjectiveConfirmation' });
+
+/**
+ * ADR-0148: "Review objective changes" (If-Match on the draft): confirm that the plan, with its
+ * human edits, serves the objective revision the person compared. Both versions are the ones
+ * they saw; a plan or objective that moved since is 412, and nothing is created.
+ */
+export const PlanDraftObjectiveConfirm = z
+  .object({ fromObjectiveVersion: Version, toObjectiveVersion: Version })
+  .strict()
+  .refine((v) => v.toObjectiveVersion > v.fromObjectiveVersion, {
+    message: 'toObjectiveVersion must be newer than fromObjectiveVersion',
+    path: ['toObjectiveVersion'],
+  })
+  .meta({ id: 'PlanDraftObjectiveConfirm' });
+
 export const PlanDraft = PlanDraftBase.extend({
+  /**
+   * ADR-0148: the objective text the planner was given (immutable); `objectiveVersion` is its
+   * version. Shown beside the current objective when it changed.
+   */
+  plannedObjective: z.object({ title: z.string(), description: z.string() }).strict(),
+  /**
+   * ADR-0148: the objective revision the plan serves: the latest confirmed one, else the one it
+   * was drafted from. Apply refuses the plan while the objective is at another version.
+   */
+  servesObjectiveVersion: Version,
+  /** ADR-0148: objective changes people confirmed on this plan, oldest first. */
+  objectiveConfirmations: z.array(PlanDraftObjectiveConfirmation),
   tasks: z.array(PlanDraftTask),
   /** ADR-0103: the requirements selected at creation, in the order chosen. */
   requirements: z.array(PlanDraftRequirement),
@@ -238,6 +283,51 @@ export const PlanDraftList = z
   .object({ items: z.array(PlanDraftSummary) })
   .strict()
   .meta({ id: 'PlanDraftList' });
+
+/**
+ * ADR-0148: whether the selected planner can draft a plan for the selected project of this
+ * objective now, read from the current objective, project, employee, execution policy, model
+ * endpoints and pool heartbeats. Read-only: no draft, hold, job or provider request. The create
+ * applies the same checks again.
+ */
+export const PlanDraftPreviewQuery = z
+  .object({ projectId: Uuid, agentId: Uuid })
+  .strict()
+  .meta({ id: 'PlanDraftPreviewQuery' });
+export const PlanDraftPreviewRoute = z
+  .object({
+    route: z.string(),
+    /**
+     * usable: the planning call can use it; skipped: the worker passes it over (a secret-store
+     * credential on a pool); unavailable: the call would fail on it (no endpoint for the route).
+     */
+    state: z.enum(['usable', 'skipped', 'unavailable']),
+    /** What the platform knows about it, e.g. an env: credential only the pool host resolves. */
+    note: z.string().nullable(),
+  })
+  .strict();
+export const PlanDraftPreview = z
+  .object({
+    objectiveId: Uuid,
+    objectiveVersion: Version,
+    projectId: Uuid,
+    agentId: Uuid,
+    /** The employee version the verdict describes; null when it was not reached. */
+    agentVersion: Version.nullable(),
+    /** Where the planning call runs; null when it was not reached. */
+    execution: z.enum(['platform', 'pool']).nullable(),
+    workerPool: z.object({ id: Uuid, name: z.string() }).strict().nullable(),
+    /** The routes the plan would be drafted with, in order (allowed by the policy). */
+    routes: z.array(PlanDraftPreviewRoute),
+    eligible: z.boolean(),
+    /** The first reason a create would be refused now, with what to do; null when eligible. */
+    blocking: z
+      .object({ code: z.string(), message: z.string(), remedy: z.string().nullable() })
+      .strict()
+      .nullable(),
+  })
+  .strict()
+  .meta({ id: 'PlanDraftPreview' });
 
 /** Cancels a draft or generating plan (If-Match); the creator or an owner/admin (ADR-0091). */
 export const PlanDraftCancel = z.object({}).strict().meta({ id: 'PlanDraftCancel' });
@@ -456,8 +546,18 @@ export const PlanLaunchPreview = z
  * Hand a ready plan's review to a teammate (If-Match: the draft version). `expectedRevision` is
  * the assignment revision the caller saw (0: never handed off); a later handoff is 412.
  */
+/** ADR-0148: the longest "What needs review?" note a handoff carries. */
+export const PLAN_REVIEW_NOTE_MAX = 1000;
 export const PlanReviewHandoff = z
-  .object({ assigneeId: Uuid, expectedRevision: z.number().int().min(0) })
+  .object({
+    assigneeId: Uuid,
+    expectedRevision: z.number().int().min(0),
+    /**
+     * ADR-0148: "What needs review?": plain text for the teammate (which dependency, criterion
+     * or task needs a decision). Stored on this handoff only; never sent in a notification.
+     */
+    note: z.string().trim().min(1).max(PLAN_REVIEW_NOTE_MAX).optional(),
+  })
   .strict()
   .meta({ id: 'PlanReviewHandoff' });
 const PlanReviewPerson = z.object({ userId: Uuid, displayName: z.string() }).strict();
@@ -486,6 +586,8 @@ export const PlanReview = z
         previous: PlanReviewPerson.nullable(),
         assignedBy: PlanReviewPerson,
         createdAt: Timestamp,
+        /** ADR-0148: the handoff's "What needs review?" note (plain text), or null. */
+        note: z.string().nullable(),
       })
       .strict()
       .nullable(),

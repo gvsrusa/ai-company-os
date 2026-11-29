@@ -26,6 +26,7 @@ import { publicationBranch, publishVerified, runBranch, workspaceRevision } from
 import { baselineFailure, baselinePayload, runBaselinePin } from './baseline-pin.js';
 import { countFiles, readText, workspaceDir, writeText, WorkspacePathError } from './workspace.js';
 import { isBoundedRead, readRequest, readWindow, windowEvent } from './read-window.js';
+import { editFile, editRequest, fileRevision } from './workspace-edit.js';
 import {
   beginWrite,
   cacheTarball,
@@ -344,7 +345,10 @@ const recordInvalid = (message: string) =>
     'WorkspaceRecordInvalid',
   );
 
-/** The successful writes as recorded (path and content digest), in event order. */
+/**
+ * The successful writes as recorded (path and content digest), in event order. ADR-0147: a
+ * targeted edit is recorded like a write, with the edited file's whole content and digest.
+ */
 async function recordedWriteDigests(
   trx: Trx,
   env: WorkEnvelope,
@@ -352,7 +356,7 @@ async function recordedWriteDigests(
   const rows = await sql<{ path: string; sha256: string | null }>`
     SELECT e.payload->>'path' AS path, e.payload->>'sha256' AS sha256
     FROM run_events e
-    WHERE e.run_id = ${env.runId} AND e.type = 'TOOL_SUCCEEDED' AND e.payload->>'tool' = 'workspace_write'
+    WHERE e.run_id = ${env.runId} AND e.type = 'TOOL_SUCCEEDED' AND e.payload->>'tool' IN ('workspace_write', 'workspace_edit')
     ORDER BY e.seq`.execute(trx);
   return rows.rows.map((r) => {
     if (typeof r.path !== 'string' || typeof r.sha256 !== 'string')
@@ -438,7 +442,7 @@ export async function recordedWrites(
            a.bytes, a.sha256 AS stored
     FROM run_events e
     LEFT JOIN artifacts a ON a.id = (e.payload->>'artifactId')::uuid AND a.run_id = e.run_id
-    WHERE e.run_id = ${env.runId} AND e.type = 'TOOL_SUCCEEDED' AND e.payload->>'tool' = 'workspace_write'
+    WHERE e.run_id = ${env.runId} AND e.type = 'TOOL_SUCCEEDED' AND e.payload->>'tool' IN ('workspace_write', 'workspace_edit')
     ORDER BY e.seq`.execute(trx);
   return rows.rows.map((r) => {
     if (typeof r.path !== 'string' || typeof r.sha256 !== 'string')
@@ -464,6 +468,8 @@ export async function workspaceTool(
   target: CodingTarget,
   name: string,
   args: Record<string, unknown>,
+  /** ADR-0147: the run offers workspace_edit; reads of a whole file then give its revision. */
+  opts: { revision?: boolean } = {},
 ): Promise<{ data: unknown; event: Record<string, unknown> }> {
   const prepared = await trx
     .selectFrom('run_events')
@@ -493,12 +499,51 @@ export async function workspaceTool(
             { runId: env.runId, state },
             readRequest(args),
           );
-          return { data: page, event: windowEvent(page) };
+          // ADR-0147: a page that holds the whole file names its revision.
+          const whole = opts.revision && page.start === 0 && page.complete;
+          return {
+            data: whole ? { ...page, revision: fileRevision(page.content) } : page,
+            event: windowEvent(page),
+          };
         }
         const content = await readText(dir, args.path);
         return {
-          data: { path: args.path, content },
+          data: {
+            path: args.path,
+            content,
+            ...(opts.revision ? { revision: fileRevision(content) } : {}),
+          },
           event: { path: args.path, bytes: Buffer.byteLength(content) },
+        };
+      }
+      case 'workspace_edit': {
+        // ADR-0147: checked against the file's revision and text before anything is written;
+        // recorded like a write (the edited file's whole content), so a rebuild, the clean-copy
+        // test and the publication reproduce exactly these bytes.
+        const req = editRequest(args);
+        const e = await editFile(dir, args.path, req);
+        await beginWrite(dir, e.path, e.content);
+        const rel = await writeText(dir, e.path, e.content);
+        const art = await storeArtifact(
+          trx,
+          env,
+          companyId,
+          'file_content',
+          'text/plain; charset=utf-8',
+          e.content,
+        );
+        return {
+          data: { edited: rel, sha256: art.sha256, bytes: e.bytes },
+          event: {
+            path: rel,
+            artifactId: art.id,
+            sha256: art.sha256,
+            bytes: e.bytes,
+            revision: e.revision,
+            start: e.start,
+            removedBytes: e.removedBytes,
+            insertedBytes: e.insertedBytes,
+          },
         };
       }
       case 'workspace_write': {

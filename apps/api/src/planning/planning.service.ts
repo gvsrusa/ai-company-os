@@ -13,18 +13,14 @@ import {
   planCycle,
   type PlanDraft,
   type PlanDraftCreate,
+  type PlanDraftObjectiveConfirm,
+  type PlanDraftPreview,
   type PlanDraftSummary,
   type PlanDraftSuccessorRemap,
   type PlanDraftUpdate,
   type PlanReviewHandoff,
 } from '@aicos/contracts';
-import {
-  DomainError,
-  poolJobRelease,
-  poolWorkerLacks,
-  taskQueueFor,
-  type Role,
-} from '@aicos/domain';
+import { DomainError, taskQueueFor, type Role } from '@aicos/domain';
 import { signEnvelope } from '@aicos/agent-runtime';
 import {
   isCheckViolation,
@@ -38,11 +34,10 @@ import { DB, ENV, LOGGER, TEMPORAL } from '../tokens.js';
 import type { Env } from '../config/env.js';
 import { recordChange } from '../audit/record.js';
 import { cycle } from '../common/members.js';
-import { DEFAULT_POLICY, startFailure } from '../runtime/runtime.service.js';
-import { assertPlanAffordable } from '../runtime/spend-assessment.js';
-import { onlinePoolVersions } from '../runtime/pool-worker-version.js';
+import { startFailure } from '../runtime/runtime.service.js';
 import { currentReviewRoute, receivesPlan } from '../operations/plan-ready.js';
 import { handOffReview, reviewView } from './plan-review.js';
+import { emptyTrail, planEligibility } from './plan-eligibility.js';
 
 type Trx = Transaction<Schema>;
 type In<T extends z.ZodType> = z.infer<T>;
@@ -361,42 +356,33 @@ export class PlanningService {
     return new Map(rows.map((r) => [r.id, r.name]));
   }
 
-  /**
-   * ADR-0143: the planner's private worker pool, checked for a planning call: pools enabled, the
-   * pool active, and a worker online whose release can make a tool-free planning call (a
-   * planning call is leased once, so only a recognized release that has the feature takes it).
-   */
-  private async plannerPool(trx: Trx, plannerName: string, poolId: string) {
-    if (!this.env.POOLS_ENABLED)
-      throw new DomainError(
-        'conflict',
-        `${plannerName} runs on a private worker pool, and private worker pools are disabled on this deployment (WORKER_POOLS_ENABLED is not true).`,
-      );
-    const pool = await trx
-      .selectFrom('worker_pools')
-      .select(['id', 'name', 'status'])
-      .where('id', '=', poolId)
-      .executeTakeFirst();
-    if (!pool || pool.status !== 'active')
-      throw new DomainError(
-        'conflict',
-        `${plannerName} runs on a private worker pool that was revoked; assign another pool or the platform worker to plan.`,
-      );
-    const online = (await onlinePoolVersions(trx, [pool.id])).get(pool.id) ?? [];
-    const release = poolJobRelease(['plan_call']);
-    if (online.length === 0)
-      throw new DomainError(
-        'pool_offline',
-        `No worker of the private worker pool "${pool.name}" has been seen recently, and ${plannerName} plans there. Start a worker of the pool (${release} or later), then draft the plan again.`,
-        { poolId: pool.id, requiredVersion: release },
-      );
-    if (!online.some((v) => !poolWorkerLacks(v.version).includes('plan_call')))
-      throw new DomainError(
-        'pool_worker_outdated',
-        `The workers of the private worker pool "${pool.name}" cannot make a planning call: ${plannerName} plans there, which needs ${release} or later (running now: ${online.map((v) => v.version).join(', ')}). Upgrade a worker of the pool, then draft the plan again.`,
-        { poolId: pool.id, requiredVersion: release, onlineVersions: online.map((v) => v.version) },
-      );
-    return pool;
+  /** ADR-0148: objective changes people confirmed on a draft, oldest first. */
+  private async confirmations(trx: Trx, draftId: string) {
+    return trx
+      .selectFrom('plan_draft_objective_confirmations')
+      .selectAll()
+      .where('draft_id', '=', draftId)
+      .orderBy('to_objective_version')
+      .execute();
+  }
+
+  /** ADR-0148: what the planner saw, and the objective revision the plan serves now. */
+  private async objectiveReview(trx: Trx, d: DraftRow) {
+    const rows = await this.confirmations(trx, d.id);
+    return {
+      plannedObjective: { title: d.objective_title, description: d.objective_description },
+      servesObjectiveVersion: rows.at(-1)?.to_objective_version ?? d.objective_version,
+      objectiveConfirmations: rows.map((c) => ({
+        id: c.id,
+        draftVersion: c.draft_version,
+        fromObjectiveVersion: c.from_objective_version,
+        toObjectiveVersion: c.to_objective_version,
+        objectiveTitle: c.objective_title,
+        objectiveDescription: c.objective_description,
+        confirmedBy: c.confirmed_by,
+        confirmedAt: iso(c.created_at),
+      })),
+    };
   }
 
   private async full(trx: Trx, id: string): Promise<In<typeof PlanDraft>> {
@@ -411,6 +397,7 @@ export class PlanningService {
         d.status === 'failed' ? await this.successor(trx, id) : null,
         (await this.poolNames(trx, [d.worker_pool_id])).get(d.worker_pool_id ?? '') ?? null,
       ),
+      ...(await this.objectiveReview(trx, d)),
       tasks: (await this.tasks(trx, id)).map(toTask),
       requirements,
       // An amendment names a requirement of the snapshot, so a draft without one has none.
@@ -450,6 +437,53 @@ export class PlanningService {
     });
   }
 
+  // ------------------------------------------------------------------ preview (ADR-0148)
+  /**
+   * Whether the selected planner can draft a plan for the selected project now: the create's own
+   * checks (planEligibility), read without locks, in a read-only transaction. Nothing is created,
+   * held, queued or sent. A refusal is the verdict, with its remedy; an unknown or foreign
+   * objective, project or planner is the same 404 the create answers.
+   */
+  async preview(
+    scope: TenantScope,
+    objectiveId: string,
+    input: { projectId: string; agentId: string },
+  ): Promise<In<typeof PlanDraftPreview>> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      await sql`SET TRANSACTION READ ONLY`.execute(trx);
+      const trail = emptyTrail();
+      const o = await trx
+        .selectFrom('objectives')
+        .select('version')
+        .where('id', '=', objectiveId)
+        .executeTakeFirst();
+      if (!o) throw notFound();
+      let blocking: In<typeof PlanDraftPreview>['blocking'] = null;
+      try {
+        await planEligibility(trx, this.env.POOLS_ENABLED, objectiveId, input, {
+          lock: false,
+          trail,
+        });
+      } catch (e) {
+        if (!(e instanceof DomainError) || e.code === 'not_found') throw e;
+        const remedy = typeof e.extra.remedy === 'string' ? e.extra.remedy : null;
+        blocking = { code: e.code, message: e.detail, remedy };
+      }
+      return {
+        objectiveId,
+        objectiveVersion: o.version,
+        projectId: input.projectId,
+        agentId: input.agentId,
+        agentVersion: trail.agentVersion,
+        execution: trail.execution,
+        workerPool: trail.workerPool,
+        routes: trail.routes,
+        eligible: blocking === null,
+        blocking,
+      };
+    });
+  }
+
   // ------------------------------------------------------------------ create
   /**
    * Records the draft with its snapshot (objective version, project, planner, routes and budget
@@ -465,62 +499,16 @@ export class PlanningService {
     /** ADR-0103: the failed draft this one generates again. */
     retryOf: string | null = null,
   ): Promise<In<typeof PlanDraft>> {
-    const o = await trx
-      .selectFrom('objectives')
-      .selectAll()
-      .where('id', '=', objectiveId)
-      .executeTakeFirst();
-    if (!o) throw notFound();
-    const project = await trx
-      .selectFrom('projects')
-      .select(['id', 'name', 'objective_id'])
-      .where('id', '=', input.projectId)
-      .where('company_id', '=', o.company_id)
-      .executeTakeFirst();
-    if (!project || project.objective_id !== objectiveId)
-      throw new DomainError(
-        'not_found',
-        'The project was not found among the projects linked to this objective.',
-      );
-    const agent = await trx
-      .selectFrom('agents')
-      .selectAll()
-      .where('id', '=', input.agentId)
-      .where('company_id', '=', o.company_id)
-      .executeTakeFirst();
-    if (!agent) throw new DomainError('not_found', 'The agent was not found in this company.');
-    if (agent.status !== 'active')
-      throw new DomainError('conflict', `${agent.name} is ${agent.status} and cannot plan.`);
-    // ADR-0143: a planner on a private worker pool plans there; the pool is pinned now.
-    const pool = agent.worker_pool_id
-      ? await this.plannerPool(trx, agent.name, agent.worker_pool_id)
-      : null;
-    const p = await trx
-      .selectFrom('execution_policies')
-      .selectAll()
-      .where('company_id', '=', o.company_id)
-      .executeTakeFirst();
-    const policy = p
-      ? {
-          allowedModelRoutes: p.allowed_model_routes,
-          routing: p.routing,
-          maxTotalTokens: p.max_total_tokens,
-          maxCostMicros: Number(p.max_cost_micros),
-          maxDurationSeconds: p.max_duration_seconds,
-        }
-      : DEFAULT_POLICY;
-    const allowed = agent.model_routes.filter((r) => policy.allowedModelRoutes.includes(r));
-    if (
-      allowed.length === 0 ||
-      (policy.routing === 'ordered' && allowed[0] !== agent.model_routes[0])
-    )
-      throw new DomainError(
-        'conflict',
-        `${agent.name}'s model ${policy.routing === 'ordered' ? `route ${agent.model_routes[0] ?? ''} is` : 'routes are'} not allowed by the company execution policy.`,
-      );
+    // ADR-0148: the same checks the preview shows, with the objective and project locked.
+    const {
+      objective: o,
+      project,
+      agent,
+      pool,
+      policy,
+      allowed,
+    } = await planEligibility(trx, this.env.POOLS_ENABLED, objectiveId, input, { lock: true });
     const selected = await this.selectedRequirements(trx, project.id, input.requirementIds ?? []);
-    // ADR-0083: a provably unaffordable paid-only plan is refused before its draft exists.
-    await assertPlanAffordable(trx, o.company_id, project.id, allowed);
     const row = await trx
       .insertInto('plan_drafts')
       .values({
@@ -606,6 +594,9 @@ export class PlanningService {
     );
     return {
       ...base(row, { state: 'pending', attempts: 0 }, NO_CHARGES, null, pool?.name ?? null),
+      plannedObjective: { title: row.objective_title, description: row.objective_description },
+      servesObjectiveVersion: row.objective_version,
+      objectiveConfirmations: [],
       tasks: [],
       requirements: selected.map((r) => ({
         id: r.id,
@@ -1345,6 +1336,116 @@ export class PlanningService {
     });
   }
 
+  private async servedObjectiveVersion(trx: Trx, d: DraftRow) {
+    const c = await trx
+      .selectFrom('plan_draft_objective_confirmations')
+      .select((eb) => eb.fn.max('to_objective_version').as('v'))
+      .where('draft_id', '=', d.id)
+      .executeTakeFirst();
+    return c?.v ?? d.objective_version;
+  }
+
+  // ------------------------------------------------------------------ objective review (ADR-0148)
+  /**
+   * "Review objective changes": a person confirms that the ready plan, with its human edits,
+   * serves the objective at the version they compared. If-Match on the draft (412: edited in
+   * another tab meanwhile); `fromObjectiveVersion` must be the revision the plan serves now and
+   * `toObjectiveVersion` the objective's current version (412 otherwise: it changed again). The
+   * objective must be open and the project still linked and not archived (409). Under the draft
+   * lock and the objective and project rows FOR SHARE, one immutable row records the person,
+   * the draft version reviewed, both objective versions and the objective text confirmed; the
+   * draft's version moves on. The planner's snapshot is untouched; no task, no model call.
+   */
+  async confirmObjective(
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    input: In<typeof PlanDraftObjectiveConfirm>,
+  ) {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const d = await this.draft(trx, id, true);
+      this.stale(d, expected);
+      if (d.status !== 'ready')
+        throw new DomainError(
+          'conflict',
+          `Only a ready plan draft can be confirmed against its objective; this one is ${d.status}.`,
+        );
+      const o = await trx
+        .selectFrom('objectives')
+        .select(['version', 'status', 'title', 'description'])
+        .where('id', '=', d.objective_id)
+        .forShare()
+        .executeTakeFirstOrThrow();
+      const serves = await this.servedObjectiveVersion(trx, d);
+      if (input.fromObjectiveVersion !== serves)
+        throw new DomainError(
+          'precondition_failed',
+          `This plan's objective revision was confirmed since you opened it (it serves version ${serves} now). Reload and review again; nothing was confirmed.`,
+          { servesObjectiveVersion: serves },
+        );
+      if (input.toObjectiveVersion !== o.version)
+        throw new DomainError(
+          'precondition_failed',
+          `The objective changed again since you compared it (version ${input.toObjectiveVersion}, now ${o.version}). Reload and review the latest change; nothing was confirmed.`,
+          { objectiveVersion: o.version },
+        );
+      if (o.status === 'achieved' || o.status === 'abandoned')
+        throw new DomainError(
+          'plan_scope_unavailable',
+          `The objective is ${o.status}; its plan can no longer be confirmed or applied.`,
+          { objectiveStatus: o.status },
+        );
+      const project = await trx
+        .selectFrom('projects')
+        .select(['objective_id', 'status'])
+        .where('id', '=', d.project_id)
+        .forShare()
+        .executeTakeFirstOrThrow();
+      if (project.objective_id !== d.objective_id || project.status === 'archived')
+        throw new DomainError(
+          'plan_scope_unavailable',
+          `${d.project_name} is ${project.status === 'archived' ? 'archived' : 'no longer linked to this objective'}; its plan cannot be confirmed.`,
+          { projectStatus: project.status },
+        );
+      const row = await trx
+        .insertInto('plan_draft_objective_confirmations')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: d.company_id,
+          draft_id: id,
+          draft_version: d.version,
+          from_objective_version: serves,
+          to_objective_version: o.version,
+          objective_title: o.title,
+          objective_description: o.description,
+          confirmed_by: ctx.scope.userId,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await trx
+        .updateTable('plan_drafts')
+        .set({ updated_by: ctx.scope.userId })
+        .where('id', '=', id)
+        .execute();
+      await this.audit(
+        trx,
+        ctx,
+        'plan_draft.objective_confirmed',
+        'plan_draft',
+        id,
+        {
+          confirmationId: row.id,
+          draftVersion: d.version,
+          fromObjectiveVersion: serves,
+          toObjectiveVersion: o.version,
+        },
+        'PlanDraftObjectiveConfirmed',
+        { draftId: id, objectiveId: d.objective_id, toObjectiveVersion: o.version },
+      );
+      return this.full(trx, id);
+    });
+  }
+
   // ------------------------------------------------------------------ apply
   /**
    * Creates the selected draft tasks as `proposed` tasks (source plan_draft) and their
@@ -1361,21 +1462,35 @@ export class PlanningService {
         'conflict',
         `Only a ready plan draft can be applied; this one is ${d.status}.`,
       );
+    // ADR-0148: locked, so an objective change or unlink committed meanwhile is ordered with this.
     const o = await trx
       .selectFrom('objectives')
-      .select(['version'])
+      .select(['version', 'status'])
       .where('id', '=', d.objective_id)
+      .forShare()
       .executeTakeFirstOrThrow();
-    if (o.version !== d.objective_version)
+    const serves = await this.servedObjectiveVersion(trx, d);
+    if (o.version !== serves)
       throw new DomainError(
-        'conflict',
-        `The objective changed since this plan was drafted (version ${d.objective_version}, now ${o.version}). Draft a new plan from the current objective.`,
-        { objectiveVersion: o.version, draftObjectiveVersion: d.objective_version },
+        'plan_objective_changed',
+        `The objective changed since this plan was ${serves === d.objective_version ? 'drafted' : 'last confirmed'} (version ${serves}, now ${o.version}). Review the objective changes to keep this plan, or draft a new plan from the current objective.`,
+        {
+          objectiveVersion: o.version,
+          draftObjectiveVersion: d.objective_version,
+          servesObjectiveVersion: serves,
+        },
+      );
+    if (o.status === 'achieved' || o.status === 'abandoned')
+      throw new DomainError(
+        'plan_scope_unavailable',
+        `The objective is ${o.status}; its plan cannot be applied.`,
+        { objectiveStatus: o.status },
       );
     const project = await trx
       .selectFrom('projects')
       .select(['objective_id'])
       .where('id', '=', d.project_id)
+      .forShare()
       .executeTakeFirstOrThrow();
     if (project.objective_id !== d.objective_id)
       throw new DomainError(

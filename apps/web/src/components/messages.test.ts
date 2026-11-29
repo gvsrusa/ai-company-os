@@ -121,4 +121,14 @@ describe('runFailureText', () => {
       'The smallest conversation the next model step could send was 1,300,000 bytes as a private worker job, over its limit of 1,048,576 bytes. Nothing was sent to the model and nothing was charged for that step.',
     );
   });
+
+  it('explains an oversized hosted model step (ADR-0147)', () => {
+    expect(
+      runFailureText(
+        'model_input_too_large: the smallest conversation this model step can send (the instructions, the run brief, any repair request and the latest turn) makes the model request 600000 bytes, more than its limit of 524288 bytes; nothing was sent to the model',
+      ),
+    ).toBe(
+      'The smallest conversation the next model step could send was 600,000 bytes, over the platform’s model request limit of 524,288 bytes. Nothing was sent to the model and nothing was charged for that step.',
+    );
+  });
 });

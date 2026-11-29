@@ -26,6 +26,8 @@ import {
   type ToolRefusal,
 } from '@aicos/agent-runtime/policy';
 import {
+  HOSTED_MODEL_INPUT_MAX_BYTES,
+  HOSTED_PAYLOAD_OVERHEAD_BYTES,
   indispensable,
   jsonBytes,
   modelWindow,
@@ -174,6 +176,23 @@ const BOUNDED_WINDOW_PATCH = 'pool-bounded-model-window-v1';
  * (which ran until a general budget expired) replay as recorded.
  */
 const REPEATED_REFUSAL_PATCH = 'repeated-tool-refusal-v1';
+/**
+ * ADR-0147: a hosted run's model step carries the same bounded conversation, measured as the
+ * whole serialized activity input before the activity is scheduled; a step whose indispensable
+ * input cannot fit schedules nothing (no model request, no spend reservation). Gated so that
+ * hosted histories recorded before it (every step carried the whole conversation) replay as
+ * recorded.
+ */
+const HOSTED_WINDOW_PATCH = 'hosted-bounded-model-window-v1';
+/** The largest window record a hosted step carries (measured with the input it goes in). */
+const WINDOW_RECORD_MAX = {
+  messages: 999_999_999,
+  fullMessages: 999_999_999,
+  bytes: 999_999_999_999_999,
+  fullBytes: 999_999_999_999_999,
+  shortenedTurns: 999_999_999,
+  omittedTurns: 999_999_999,
+};
 /** ADR-0137: the step's indispensable conversation cannot fit one private model job. */
 class ModelJobTooLarge extends Error {
   constructor(
@@ -294,6 +313,50 @@ async function poolModelStep(input: {
 }
 
 /**
+ * ADR-0147: the hosted model step's input with a bounded conversation (the ADR-0137 window over
+ * the whole serialized activity input, tools, envelope token, usage, the window record and the
+ * payload overhead included), and the record of what was shortened or left out. Throws
+ * ModelJobTooLarge, before anything is scheduled, when even the indispensable messages (pinned
+ * instructions and brief, kept repair requests, the latest turn, a note) cannot fit.
+ */
+function hostedStepInput<T extends { messages: ChatMessage[] }>(
+  input: T,
+  /** The run's first messages (instructions and brief), always sent as they are. */
+  pinned: number,
+  keep: readonly number[],
+): T & { window: typeof WINDOW_RECORD_MAX } {
+  const fixedBytes =
+    jsonBytes({ ...input, messages: [], window: WINDOW_RECORD_MAX }) +
+    HOSTED_PAYLOAD_OVERHEAD_BYTES;
+  const w = modelWindow({
+    pinned,
+    keep,
+    messages: input.messages,
+    fixedBytes,
+    limitBytes: HOSTED_MODEL_INPUT_MAX_BYTES,
+    maxMessages: Number.MAX_SAFE_INTEGER,
+    transport: 'hosted',
+  });
+  if (!w.ok)
+    throw new ModelJobTooLarge(
+      `model_input_too_large: the smallest conversation this model step can send (the instructions, the run brief, any repair request and the latest turn) makes the model request ${w.bytes} bytes, more than its limit of ${HOSTED_MODEL_INPUT_MAX_BYTES} bytes; nothing was sent to the model`,
+      { bytes: w.bytes, limitBytes: HOSTED_MODEL_INPUT_MAX_BYTES, messages: w.messages },
+    );
+  return {
+    ...input,
+    messages: w.messages,
+    window: {
+      messages: w.messages.length,
+      fullMessages: w.fullMessages,
+      bytes: w.bytes,
+      fullBytes: w.fullBytes,
+      shortenedTurns: w.shortenedTurns,
+      omittedTurns: w.omittedTurns,
+    },
+  };
+}
+
+/**
  * Bounded agent run (SAD §10.5): model step → server-authorized tool calls → repeat, stopping at
  * the first exhausted budget, a final answer, a failure or cancellation. The result is always
  * `completed_unverified` at best: acceptance is a human decision.
@@ -340,6 +403,8 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
     : null;
   // ADR-0137: decided once per workflow, at the same point on every replay.
   const bounded = ctx.pool ? patched(BOUNDED_WINDOW_PATCH) : false;
+  // ADR-0147: hosted runs, decided once per workflow at the same point on every replay.
+  const hostedBounded = ctx.pool ? false : patched(HOSTED_WINDOW_PATCH);
   const refusalCutoff = patched(REPEATED_REFUSAL_PATCH);
   /** Conversation positions the bounded window always keeps (repair requests). */
   const keep: number[] = [];
@@ -465,7 +530,9 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
             deadline,
             window: bounded ? { pinned: ctx.messages.length, keep: [...keep] } : null,
           })
-        : await model.modelStep(stepInput);
+        : await model.modelStep(
+            hostedBounded ? hostedStepInput(stepInput, ctx.messages.length, keep) : stepInput,
+          );
       routeIndex = res.routeIndex;
       usage.steps += 1;
       usage.promptTokens += res.promptTokens;

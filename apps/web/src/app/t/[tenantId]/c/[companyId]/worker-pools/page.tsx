@@ -39,6 +39,7 @@ const OPERATION: Record<string, string> = {
   workspace_list: 'Workspace listing',
   workspace_read: 'Workspace read',
   workspace_write: 'Workspace write',
+  workspace_edit: 'Workspace edit',
   workspace_tool: 'Workspace operation',
   run_tests: 'Test run',
   publish: 'Publication',

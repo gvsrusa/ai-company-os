@@ -424,9 +424,17 @@ export class SignalsService {
         trx,
         changes.map((c) => c.id),
       );
+      // ADR-0149: the later occurrence recorded as this one's recurrence (at most one per signal).
+      const next = await trx
+        .selectFrom('signals')
+        .select('id')
+        .where('tenant_id', '=', s.tenant_id)
+        .where('previous_signal_id', '=', id)
+        .executeTakeFirst();
       return {
         signal: toSignal(s),
         changeRecords: changes.map((c) => toChange(c, ev.get(c.id) ?? [])),
+        recurredAsId: next?.id ?? null,
       };
     });
   }

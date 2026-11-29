@@ -23,6 +23,8 @@ export interface ReviewAssignmentRow {
   previous_assignee_id: string | null;
   assigned_by: string;
   created_at: Date;
+  /** ADR-0148: the handoff's "What needs review?" note, plain text. */
+  note: string | null;
   assignee_role: string | null;
   assignee_state: string | null;
 }
@@ -50,6 +52,7 @@ export async function latestReviewAssignments(
       'a.previous_assignee_id',
       'a.assigned_by',
       'a.created_at',
+      'a.note',
       'm.role as assignee_role',
       'm.state as assignee_state',
     ])
@@ -301,6 +304,11 @@ export async function plansReady(
       'p.objective_id as project_objective',
       'm.role as creator_role',
       'm.state as creator_state',
+      // ADR-0148: the objective revision the plan serves (a confirmed change, else its own).
+      sql<number>`coalesce((SELECT max(c.to_objective_version) FROM plan_draft_objective_confirmations c
+                    WHERE c.tenant_id = d.tenant_id AND c.draft_id = d.id), d.objective_version)`.as(
+        'objective_served',
+      ),
     ])
     .select((eb) =>
       eb
@@ -340,8 +348,8 @@ export async function plansReady(
     const n = Number(d.selected ?? 0);
     const tasks = `${n} ${n === 1 ? 'task' : 'tasks'}`;
     const detail =
-      d.objective_now !== d.objective_version
-        ? `The objective changed since this plan was drafted (v${d.objective_version}, now v${d.objective_now}). It can no longer be applied; draft a new plan from the current objective, or dismiss this item.`
+      d.objective_now !== Number(d.objective_served)
+        ? `The objective changed since this plan was drafted (v${d.objective_served}, now v${d.objective_now}). Review the objective changes on the plan to keep its edits, or draft a new plan from the current objective, or dismiss this item.`
         : d.project_objective !== d.objective_id
           ? `${d.project_name} is no longer linked to this objective, so this plan cannot be applied. Dismiss it, or draft a plan for a linked project.`
           : `${d.planner_name} proposed a plan for ${d.project_name} with ${tasks} included. Review it, then apply it to create them as proposed tasks; nothing starts until you do.`;

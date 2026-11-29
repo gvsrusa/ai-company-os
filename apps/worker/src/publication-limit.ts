@@ -122,3 +122,62 @@ export async function privateWriteRefusal(
     return `this write would make the run's recorded write history ${rebuild} bytes, more than the ${limit}-byte limit for rebuilding the private working copy (every write counts, repeated writes to the same file included); nothing was written. The files already written still fit one publication: finish with them, or make only a write smaller than ${Math.max(0, limit - (rebuild - serializedBytes({ path: rel, content })))} serialized bytes.`;
   return null;
 }
+
+/**
+ * ADR-0147: the bound of a private workspace_edit, or its refusal. The edited content is not
+ * known before the pool reads the file, so the platform measures the run's publication and
+ * rebuild with the path's content empty and gives the pool the most serialized bytes (a JSON
+ * string, quotes included) the edited content may take in both; the pool refuses an edit over
+ * it before writing anything. The path and file counts are checked here, as for a write.
+ */
+export async function privateEditBound(
+  trx: Transaction<DB>,
+  env: WorkEnvelope,
+  ctx: { repo: PoolRepo; taskTitle: string; testRepair: boolean },
+  args: Record<string, unknown>,
+  limit: number = POOL_JOB_MAX_BYTES,
+): Promise<{ maxSerializedBytes: number } | { refusal: string }> {
+  let rel: string;
+  try {
+    rel = readPath(args.path);
+  } catch {
+    return { maxSerializedBytes: 0 }; // the pool refuses the path with its own message
+  }
+  const prepared = await trx
+    .selectFrom('run_events')
+    .select('payload')
+    .where('run_id', '=', env.runId)
+    .where('type', '=', 'WORKSPACE_PREPARED')
+    .executeTakeFirst();
+  if (!prepared) return { refusal: 'the working copy is not prepared' };
+  const p = prepared.payload as unknown as PreparedPublication;
+  const writes = [...(await recordedWrites(trx, env)), { path: rel, content: '' }];
+  const files = finalFiles(writes);
+  if (files.length > POOL_PUBLICATION_MAX_PATHS)
+    return {
+      refusal: `this edit would make the run change ${files.length} files, more than the ${POOL_PUBLICATION_MAX_PATHS} one private publication carries; nothing was changed. Change fewer files.`,
+    };
+  if (writes.length > POOL_PUBLICATION_MAX_PATHS)
+    return {
+      refusal: `this edit would be the run's write number ${writes.length}; a private working copy is rebuilt from at most ${POOL_PUBLICATION_MAX_PATHS} recorded writes; nothing was changed. Finish with the changes already written.`,
+    };
+  const publication = serializedBytes(
+    poolPublication({
+      runId: env.runId,
+      repo: ctx.repo,
+      prepared: p,
+      files,
+      taskTitle: ctx.taskTitle,
+      testProfile: await runTestProfile(trx, env),
+      repair: ctx.testRepair && !(await repairRequested(trx, env)),
+    }),
+  );
+  const rebuild = serializedBytes(poolRebuild(ctx.repo, p.baseSha, writes));
+  // `""`: the empty content measured above, which the edited content replaces.
+  const room = limit - Math.max(publication, rebuild) + 2;
+  if (room < 2)
+    return {
+      refusal: `the run's recorded write history is already ${rebuild} bytes and its publication ${publication} bytes, at the private worker job limit of ${limit} bytes; nothing was changed. Finish with the changes already written.`,
+    };
+  return { maxSerializedBytes: Math.min(room, limit) };
+}

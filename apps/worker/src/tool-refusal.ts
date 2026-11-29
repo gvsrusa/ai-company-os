@@ -7,7 +7,13 @@ import type { ToolRefusal } from '@aicos/agent-runtime';
  * Test runs (a failing test is a result, not a refusal), authorization refusals, provider and
  * pool outages, and lost working copies never produce one.
  */
-export const REFUSABLE_TOOLS = ['workspace_list', 'workspace_read', 'workspace_write'];
+export const REFUSABLE_TOOLS = [
+  'workspace_list',
+  'workspace_read',
+  'workspace_write',
+  // ADR-0147: a refused targeted edit changes nothing either.
+  'workspace_edit',
+];
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
@@ -24,6 +30,12 @@ export function canonicalJson(v: unknown): string {
 
 /** A stable code for a refusal message (the message itself is digested into the key too). */
 export function refusalCode(message: string): string {
+  // ADR-0147: the targeted edit's own refusals.
+  if (/^the file changed since revision /.test(message)) return 'stale_revision';
+  if (/\(split character\)/.test(message)) return 'split_character';
+  if (/\(text mismatch\)/.test(message)) return 'text_mismatch';
+  if (/^oldText occurs (?:\d+|more than 5) times in the file/.test(message))
+    return 'ambiguous_text';
   if (/too large|more than|exceed|at most \d+/i.test(message)) return 'size_limit';
   if (/cursor|changed since this read began/i.test(message)) return 'stale_cursor';
   if (/no such file/i.test(message)) return 'not_found';

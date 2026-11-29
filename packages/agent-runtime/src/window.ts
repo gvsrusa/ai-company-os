@@ -18,6 +18,22 @@ import { untrusted } from './tools.js';
 /** At most this many messages in one private model call (the pool contract's own cap). */
 export const POOL_MODEL_MAX_MESSAGES = 500;
 
+/**
+ * ADR-0147: the bound of one hosted model step's serialized activity input (the Temporal payload
+ * the workflow schedules: envelope token, sequence, route index, usage, tools, the window record
+ * and the messages), well inside Temporal's payload limits and the history it is recorded in.
+ */
+export const HOSTED_MODEL_INPUT_MAX_BYTES = 512 * 1024;
+/** What the payload encoding adds around the JSON input (metadata, framing); counted too. */
+export const HOSTED_PAYLOAD_OVERHEAD_BYTES = 256;
+
+/** Which transport a window is bounded for: its limit as the model's notes name it. */
+export type WindowTransport = 'pool' | 'hosted';
+const LIMIT_TEXT: Record<WindowTransport, string> = {
+  pool: "the private worker's job limit",
+  hosted: "the platform's model request limit",
+};
+
 /** UTF-8 length of a string, exactly as Buffer.byteLength counts it (a lone surrogate: 3). */
 export function utf8Bytes(s: string): number {
   let n = 0;
@@ -53,6 +69,8 @@ export interface ModelWindowInput extends WindowShape {
   fixedBytes: number;
   limitBytes: number;
   maxMessages?: number;
+  /** Names the limit in the platform's notes; default `pool` (ADR-0137 wording). */
+  transport?: WindowTransport;
 }
 
 export type ModelWindow =
@@ -63,6 +81,9 @@ export type ModelWindow =
       bytes: number;
       shortenedTurns: number;
       omittedTurns: number;
+      /** ADR-0147: the whole job with every message as it is (what was not sent is the rest). */
+      fullBytes: number;
+      fullMessages: number;
     }
   | {
       ok: false;
@@ -95,10 +116,14 @@ function turnsOf(
 }
 
 /** The note that names left-out turns; platform text only (nothing from the model or a tool). */
-export function omissionNote(turns: number, calls: number): ChatMessage {
+export function omissionNote(
+  turns: number,
+  calls: number,
+  transport: WindowTransport = 'pool',
+): ChatMessage {
   return {
     role: 'user',
-    content: `[Platform note] ${turns} earlier turn${turns === 1 ? '' : 's'} of this run (${calls} tool call${calls === 1 ? '' : 's'}) are left out of this conversation so that it fits the private worker's job limit. Nothing was undone: every write recorded as committed is still in the working copy. Use workspace_read or workspace_list to look at files again.`,
+    content: `[Platform note] ${turns} earlier turn${turns === 1 ? '' : 's'} of this run (${calls} tool call${calls === 1 ? '' : 's'}) are left out of this conversation so that it fits ${LIMIT_TEXT[transport]}. Nothing was undone: every write recorded as committed is still in the working copy. Use workspace_read or workspace_list to look at files again.`,
   };
 }
 
@@ -126,6 +151,8 @@ function shortText(s: string): string {
   return `${s.slice(0, LONG_TEXT / 2)}\n[${s.length - LONG_TEXT / 2} more characters of this earlier answer left out by the platform]`;
 }
 
+/** Operations whose committed result is a new file content (ADR-0147: the edit too). */
+const WRITES = new Set(['workspace_write', 'workspace_edit']);
 const WRAPPED = /^<tool_result name="([A-Za-z0-9_.:-]*)" trust="untrusted-data">\n([^\n]*)\n/;
 const str = (v: unknown, max = 300) => (typeof v === 'string' ? v.slice(0, max) : undefined);
 const num = (v: unknown) => (typeof v === 'number' ? v : undefined);
@@ -141,6 +168,7 @@ export function resultRecord(
   name: string,
   content: string,
   args: Record<string, unknown> | undefined,
+  transport: WindowTransport = 'pool',
 ): string {
   if (utf8Bytes(content) <= SMALL_RESULT) return content;
   const path = str(args?.path);
@@ -163,13 +191,13 @@ export function resultRecord(
     facts = {
       operation: name,
       path,
-      outcome: name === 'workspace_write' ? 'refused: nothing was written' : 'failed',
+      outcome: WRITES.has(name) ? 'refused: nothing was written' : 'failed',
       message: str(data.message),
     };
-  } else if (name === 'workspace_write') {
+  } else if (WRITES.has(name)) {
     facts = {
       operation: name,
-      path: str(data.written) ?? path,
+      path: str(data.written) ?? str(data.edited) ?? path,
       outcome: 'committed',
       sha256: str(data.sha256, 64),
     };
@@ -204,10 +232,15 @@ export function resultRecord(
   } else {
     facts = { operation: name, outcome: 'succeeded', resultBytes: utf8Bytes(content) };
   }
-  return `${untrusted(name, pick({ earlierResult: true, ...facts }))}\nThis earlier result was shortened by the platform to keep the conversation within the private worker's job limit; read the file again with workspace_read if you need its content.`;
+  return `${untrusted(name, pick({ earlierResult: true, ...facts }))}\nThis earlier result was shortened by the platform to keep the conversation within ${LIMIT_TEXT[transport]}; read the file again with workspace_read if you need its content.`;
 }
 
-function shortTurn(messages: readonly ChatMessage[], t: Turn, keep: ReadonlySet<number>) {
+function shortTurn(
+  messages: readonly ChatMessage[],
+  t: Turn,
+  keep: ReadonlySet<number>,
+  transport: WindowTransport,
+) {
   const out: ChatMessage[] = [];
   const a = messages[t.start] as Extract<ChatMessage, { role: 'assistant' }>;
   const args = new Map((a.toolCalls ?? []).map((c) => [c.id, c.arguments]));
@@ -218,7 +251,10 @@ function shortTurn(messages: readonly ChatMessage[], t: Turn, keep: ReadonlySet<
   });
   messages.slice(t.start + 1, t.end).forEach((m, j) => {
     if (m.role === 'tool')
-      out.push({ ...m, content: resultRecord(m.name, m.content, args.get(m.toolCallId)) });
+      out.push({
+        ...m,
+        content: resultRecord(m.name, m.content, args.get(m.toolCallId), transport),
+      });
     else
       out.push(
         keep.has(t.start + 1 + j) || m.role === 'assistant'
@@ -262,7 +298,7 @@ export function modelWindow(input: ModelWindowInput): ModelWindow {
   const listOf = (p: Part, f: Form): ChatMessage[] => {
     if (f === 'full') return p.full;
     if (f === 'omitted') return p.kept;
-    p.short ??= shortTurn(messages, p.turn, keep);
+    p.short ??= shortTurn(messages, p.turn, keep, input.transport ?? 'pool');
     return p.short;
   };
   const stat = (p: Part, f: Form) => {
@@ -281,7 +317,7 @@ export function modelWindow(input: ModelWindowInput): ModelWindow {
       omitted += 1;
       calls += p.full[0] ? callsOf(p.full[0]) : 0;
     });
-    return omitted ? omissionNote(omitted, calls) : null;
+    return omitted ? omissionNote(omitted, calls, input.transport ?? 'pool') : null;
   };
   const measure = () => {
     const n0 = note();
@@ -298,6 +334,7 @@ export function modelWindow(input: ModelWindowInput): ModelWindow {
   const fits = (m: { n: number; bytes: number }) => m.n <= max && m.bytes <= input.limitBytes;
   const older = turns.length - 1; // the latest turn always stays as it is
   let m = measure();
+  const full = m;
   // The message cap first (shortening never removes a message), then the byte limit.
   for (let i = 0; i < older && m.n > max; i += 1) {
     forms[i] = 'omitted';
@@ -324,6 +361,8 @@ export function modelWindow(input: ModelWindowInput): ModelWindow {
     bytes: m.bytes,
     shortenedTurns: forms.filter((f) => f === 'short').length,
     omittedTurns: forms.filter((f) => f === 'omitted').length,
+    fullBytes: full.bytes,
+    fullMessages: full.n,
   };
 }
 

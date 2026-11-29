@@ -222,6 +222,16 @@ export const PushDevice = PushSubscription.extend({
   .strict()
   .meta({ id: 'PushDevice' });
 
+/**
+ * ADR-0150 "Recent deliveries": one of the caller's browsers' deliveries, newest planned first,
+ * paged by the immutable (created_at, id). Each item is one delivery with its latest known
+ * outcome, explained as in `PushLastDelivery`; a retry updates its row, never adds one.
+ */
+export const PushDeliveryPage = z
+  .object({ items: z.array(PushLastDelivery), nextCursor: z.string().nullable() })
+  .strict()
+  .meta({ id: 'PushDeliveryPage' });
+
 export const PushSubscriptionList = z
   .object({
     /** False when the deployment has no VAPID keys configured: push is off. */

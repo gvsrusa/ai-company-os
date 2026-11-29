@@ -134,6 +134,8 @@ import { SecretsController } from './secrets/secrets.controller.js';
 import { SecretsService } from './secrets/secrets.service.js';
 import { SecretStore } from './secrets/secret-store.js';
 import { SearchController } from './search/search.controller.js';
+import { RunEvidenceController } from './runtime/run-evidence.controller.js';
+import { RunEvidenceService } from './runtime/run-evidence.service.js';
 import { SearchService } from './search/search.service.js';
 import { NotificationsController } from './notifications/notifications.controller.js';
 import { NotificationsService } from './notifications/notifications.service.js';
@@ -207,6 +209,7 @@ function appModule(deps: AppDeps) {
       ProjectsController,
       CatalogController,
       RuntimeController,
+      RunEvidenceController,
       WorkerPoolsController,
       EngineeringController,
       DesignController,
@@ -279,6 +282,7 @@ function appModule(deps: AppDeps) {
       AssetGraphService,
       CatalogService,
       RuntimeService,
+      RunEvidenceService,
       DesignService,
       DesignSystemService,
       ImplReviewService,

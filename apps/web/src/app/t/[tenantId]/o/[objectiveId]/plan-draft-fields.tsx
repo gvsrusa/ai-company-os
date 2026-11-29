@@ -5,6 +5,7 @@ import { Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Mono } from '@/components/bits';
 import { planRequirementCandidates, type PlanRequirementPage } from './plan-requirement-actions';
+import { plannerPreview, type PlannerPreview } from './plan-preview-actions';
 
 type Item = PlanRequirementPage['items'][number];
 type Load =
@@ -13,6 +14,62 @@ type Load =
   | { state: 'ready'; items: Item[]; nextCursor: string | null; more?: 'loading' | 'error' };
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/** `for`: the project and planner the verdict describes. */
+type Verdict = { for: string } & (
+  | { state: 'loading' }
+  | { state: 'error'; message: string }
+  | { state: 'ready'; preview: PlannerPreview }
+);
+
+/**
+ * ADR-0148: the read-only verdict for the selected project and planner, with its remedy. Only
+ * what the platform can establish is said: a pool-local credential is reported as unverified.
+ */
+function PlannerVerdict({ id, verdict }: { id: string; verdict: Verdict }) {
+  if (verdict.state === 'loading')
+    return (
+      <p id={id} className="m-0 text-muted-foreground" role="status">
+        Checking whether this employee can plan…
+      </p>
+    );
+  if (verdict.state === 'error')
+    return (
+      <p id={id} className="m-0" role="status">
+        Could not check this employee right now ({verdict.message}). Drafting checks again.
+      </p>
+    );
+  const v = verdict.preview;
+  const where =
+    v.execution === 'pool'
+      ? `on the private worker pool ${v.workerPool?.name ?? ''}`.trim()
+      : 'on the platform worker';
+  const notes = v.routes.filter((r) => r.note !== null);
+  return (
+    <div id={id} className="grid gap-1" role="status">
+      {v.eligible ? (
+        <p className="m-0">Can plan now, {where}.</p>
+      ) : (
+        <p className="m-0 text-destructive">Cannot plan now: {v.blocking?.message}</p>
+      )}
+      {notes.length > 0 && (
+        <ul className="m-0 grid list-none gap-0.5 p-0 text-muted-foreground">
+          {notes.map((r) => (
+            <li key={r.route} className="[overflow-wrap:anywhere]">
+              <Mono>{r.route}</Mono>
+              {r.state === 'skipped'
+                ? ' (passed over)'
+                : r.state === 'unavailable'
+                  ? ' (unavailable)'
+                  : ''}
+              : {r.note}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 /**
  * The plan form's project, planner and requirement picker (ADR-0108). Requirements are searched
@@ -23,10 +80,12 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…`
  */
 export function PlanDraftFields({
   tenantId,
+  objectiveId,
   projects,
   planners,
 }: {
   tenantId: string;
+  objectiveId: string;
   projects: { id: string; name: string }[];
   planners: { id: string; label: string }[];
 }) {
@@ -37,6 +96,9 @@ export function PlanDraftFields({
   const [selected, setSelected] = useState<Item[]>([]);
   const [retry, setRetry] = useState(0);
   const seq = useRef(0);
+  const [agentId, setAgentId] = useState(planners[0]?.id ?? '');
+  const [verdict, setVerdict] = useState<Verdict>({ for: '', state: 'loading' });
+  const verdictSeq = useRef(0);
   const projectName = projects.find((p) => p.id === projectId)?.name ?? 'this project';
 
   useEffect(() => {
@@ -63,6 +125,30 @@ export function PlanDraftFields({
     );
     return () => clearTimeout(timer);
   }, [tenantId, projectId, q, retry]);
+
+  // ADR-0148: the verdict follows the selection; a response for an earlier one is dropped.
+  // Each answer is kept with the selection it describes; any other selection reads as checking.
+  const selection = `${projectId}:${agentId}`;
+  useEffect(() => {
+    if (!projectId || !agentId) return;
+    const n = ++verdictSeq.current;
+    const key = `${projectId}:${agentId}`;
+    plannerPreview(tenantId, objectiveId, projectId, agentId).then(
+      (r) => {
+        if (n !== verdictSeq.current) return;
+        setVerdict(
+          r.ok
+            ? { for: key, state: 'ready', preview: r.preview }
+            : { for: key, state: 'error', message: r.message },
+        );
+      },
+      () => {
+        if (n === verdictSeq.current)
+          setVerdict({ for: key, state: 'error', message: 'the check did not answer' });
+      },
+    );
+  }, [tenantId, objectiveId, projectId, agentId]);
+  const shown: Verdict = verdict.for === selection ? verdict : { for: selection, state: 'loading' };
 
   const loadMore = useCallback(() => {
     if (load.state !== 'ready' || !load.nextCursor) return;
@@ -120,13 +206,20 @@ export function PlanDraftFields({
       </div>
       <div className="field">
         <label htmlFor={`${id}-agent`}>AI employee who plans</label>
-        <select id={`${id}-agent`} name="agentId" defaultValue={planners[0]?.id}>
+        <select
+          id={`${id}-agent`}
+          name="agentId"
+          value={agentId}
+          aria-describedby={`${id}-verdict`}
+          onChange={(e) => setAgentId(e.target.value)}
+        >
           {planners.map((a) => (
             <option key={a.id} value={a.id}>
               {a.label}
             </option>
           ))}
         </select>
+        <PlannerVerdict id={`${id}-verdict`} verdict={shown} />
       </div>
       <fieldset className="field grid gap-2">
         <legend>Agreed requirements to plan against (optional)</legend>

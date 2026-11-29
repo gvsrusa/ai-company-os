@@ -6,6 +6,7 @@ import type {
   SearchRun,
   ProjectRequirementSearchQuery,
   RunSearchQuery,
+  SignalSearchQuery,
   SearchIdentifier,
   SearchPlanDraft,
   SearchKind,
@@ -43,6 +44,14 @@ import {
   type PullRequestRef,
   type Ranked,
 } from './ranking.js';
+import {
+  signalFrom,
+  signalResult,
+  signalTextWhere,
+  signalTier,
+  tierMatch,
+  type SignalRow,
+} from './signal-search.js';
 
 type Trx = Transaction<Schema>;
 
@@ -105,6 +114,8 @@ const KIND_ACTION: Record<SearchKind, Action> = {
   capability_request: 'catalog.read',
   // ADR-0146: the plan draft detail route's own read.
   plan_draft: 'company.read',
+  // ADR-0149: the signal detail route's own read.
+  signal: 'project.read',
 };
 
 /**
@@ -124,7 +135,8 @@ type Own =
   | 'pull_request'
   | 'capability_request'
   | 'run'
-  | 'plan_draft';
+  | 'plan_draft'
+  | 'signal';
 
 /** The alias each kind's SELECT gives its own table (constant SQL, never user input). */
 const ALIAS: Record<Exclude<SearchKind, Own>, string> = {
@@ -406,6 +418,7 @@ function result(
     capabilityRequest,
     run,
     planDraft,
+    signal: null,
     updatedAt: r.ts.toISOString(),
   };
 }
@@ -485,7 +498,10 @@ export class SearchService {
             : k === 'plan_draft'
               ? // ADR-0146: by title text only when asked for; by its exact id in any search.
                 ident?.type === 'id' || (ident === null && input.kind === 'plan_draft')
-              : ident !== null || !IDENTIFIER_ONLY.has(k)),
+              : k === 'signal'
+                ? // ADR-0149: likewise, by reported title only with kind=signal.
+                  ident?.type === 'id' || (ident === null && pr === null && input.kind === 'signal')
+                : ident !== null || !IDENTIFIER_ONLY.has(k)),
     );
     // One more than the page so we know whether another page exists.
     const take = input.kind ? input.limit + 1 : Math.min(input.limit, PER_KIND_CAP);
@@ -526,31 +542,33 @@ export class SearchService {
                     )
                   : kind === 'plan_draft'
                     ? await this.planDrafts(trx, scope.tenantId, q, ident, take, offset)
-                    : kind === 'run'
-                      ? await this.runs(trx, scope.tenantId, q, ident, take, offset, {
-                          projectId: input.projectId,
-                          state: input.runState,
-                        })
-                      : kind === 'pull_request'
-                        ? await this.pullRequests(
-                            trx,
-                            scope.tenantId,
-                            ident,
-                            pr,
-                            take,
-                            offset,
-                            input.projectId,
-                          )
-                        : await this.records(
-                            trx,
-                            kind,
-                            scope.tenantId,
-                            q,
-                            ident,
-                            take,
-                            offset,
-                            input.projectId,
-                          )),
+                    : kind === 'signal'
+                      ? await this.signals(trx, scope.tenantId, q, ident, take, offset)
+                      : kind === 'run'
+                        ? await this.runs(trx, scope.tenantId, q, ident, take, offset, {
+                            projectId: input.projectId,
+                            state: input.runState,
+                          })
+                        : kind === 'pull_request'
+                          ? await this.pullRequests(
+                              trx,
+                              scope.tenantId,
+                              ident,
+                              pr,
+                              take,
+                              offset,
+                              input.projectId,
+                            )
+                          : await this.records(
+                              trx,
+                              kind,
+                              scope.tenantId,
+                              q,
+                              ident,
+                              take,
+                              offset,
+                              input.projectId,
+                            )),
         );
       return all;
     });
@@ -682,6 +700,94 @@ export class SearchService {
     const last = page.at(-1);
     return {
       items: page.map((r) => runResult(r, q ? (MATCH_TIERS[r.tier] ?? 'contains') : 'state')),
+      nextCursor:
+        rows.length > input.limit && last
+          ? this.cursors.seal(cursorScope, { v: 1, tier: last.tier, ts: last.ts_key, id: last.id })
+          : null,
+    };
+  }
+
+  /**
+   * ADR-0149: signal occurrences in the mixed search: by exact id anywhere in the tenant, or by
+   * reported title with `kind=signal` (exact → prefix → contains, LIKE metacharacters literal),
+   * ties by received time, then id.
+   */
+  private async signals(
+    trx: Trx,
+    tenantId: string,
+    q: string,
+    ident: Identifier | null,
+    take: number,
+    offset: number,
+  ): Promise<SearchResult[]> {
+    if (ident && ident.type !== 'id') return [];
+    const from = signalFrom(tenantId, { id: ident?.value });
+    const { rows } = await sql<SignalRow & { tier: number }>`
+      SELECT b.*, ${ident ? sql`0` : signalTier(q)} AS tier FROM (${from}) b
+       WHERE ${ident ? sql`true` : signalTextWhere(q)}
+       ORDER BY tier, b.ts DESC, b.id DESC
+       LIMIT ${take} OFFSET ${offset}`.execute(trx);
+    return rows.map((r) =>
+      signalResult(r, ident ? 'exact' : tierMatch(r.tier), ident ? 'id' : null),
+    );
+  }
+
+  /**
+   * ADR-0149: the explicit signal finder. Signal occurrences in every company of the tenant (or
+   * the one visible company given) by exact id or reported title, kept to a status and/or
+   * severity. Every filter is in the WHERE, before ranking and the keyset; ties order by received
+   * time, then id. The cursor is sealed to tenant, reader, text and every filter, so a cursor
+   * from one search cannot continue another.
+   */
+  async findSignals(scope: TenantScope, input: SignalSearchQuery): Promise<SearchPage> {
+    const q = input.q;
+    const byId = isUuid(q) ? q.toLowerCase() : undefined;
+    const cursorScope = `signal-search:${JSON.stringify([
+      scope.tenantId,
+      scope.userId,
+      q.toLowerCase(),
+      input.companyId ?? null,
+      input.status ?? null,
+      input.severity ?? null,
+    ])}`;
+    const after = input.cursor ? runKeyOf(this.cursors.open(cursorScope, input.cursor)) : null;
+    const rows = await withTenantTx(this.db, scope, async (trx) => {
+      await sql`SET LOCAL statement_timeout = '2s'`.execute(trx);
+      if (input.companyId !== undefined) {
+        const c = await trx
+          .selectFrom('companies')
+          .select('id')
+          .where('id', '=', input.companyId)
+          .executeTakeFirst();
+        if (!c) throw new DomainError('not_found', 'The requested resource was not found.');
+      }
+      const from = signalFrom(scope.tenantId, {
+        companyId: input.companyId,
+        status: input.status,
+        severity: input.severity,
+        id: byId,
+      });
+      const tier = q && !byId ? signalTier(q) : sql`0`;
+      const { rows } = await sql<SignalRow & { tier: number }>`
+        SELECT x.* FROM (
+          SELECT b.*, ${tier} AS tier FROM (${from}) b
+           WHERE ${q && !byId ? signalTextWhere(q) : sql`true`}) x
+        WHERE ${
+          after
+            ? sql`(x.tier > ${after.tier} OR (x.tier = ${after.tier} AND (x.ts < ${after.ts}::timestamptz
+                  OR (x.ts = ${after.ts}::timestamptz AND x.id < ${after.id}::uuid))))`
+            : sql`true`
+        }
+        ORDER BY x.tier, x.ts DESC, x.id DESC
+        LIMIT ${input.limit + 1}`.execute(trx);
+      return rows;
+    });
+    const page = rows.slice(0, input.limit);
+    const last = page.at(-1);
+    return {
+      items: page.map((r) =>
+        signalResult(r, byId ? 'exact' : q ? tierMatch(r.tier) : 'state', byId ? 'id' : null),
+      ),
       nextCursor:
         rows.length > input.limit && last
           ? this.cursors.seal(cursorScope, { v: 1, tier: last.tier, ts: last.ts_key, id: last.id })

@@ -7,6 +7,7 @@ import {
   type ToolCall,
 } from '@aicos/agent-runtime';
 import {
+  POOL_JOB_MAX_BYTES,
   TEST_OUTCOME_TEXT,
   TEST_RUNNER_SPECS,
   TEST_RUNNERS,
@@ -246,7 +247,14 @@ export type PoolSandboxResult = z.infer<typeof PoolSandboxResult>;
 export const PoolWorkspaceToolInput = z
   .object({
     repo: PoolRepo,
-    name: z.enum(['workspace_list', 'workspace_read', 'workspace_write', 'run_tests']),
+    /** ADR-0147: `workspace_edit` (aicos-private-worker/0.7.0; older releases refuse it). */
+    name: z.enum([
+      'workspace_list',
+      'workspace_read',
+      'workspace_write',
+      'workspace_edit',
+      'run_tests',
+    ]),
     arguments: z.record(z.string(), z.unknown()),
     /** run_tests: the run's test profile (absent: the Node.js default). */
     testProfile: PoolTestProfile.optional(),
@@ -272,6 +280,14 @@ export const PoolWorkspaceToolInput = z
         cursor: z.string().regex(READ_CURSOR_PATTERN).nullable(),
         maxBytes: z.number().int().min(READ_WINDOW_MIN_BYTES).max(READ_WINDOW_MAX_BYTES),
       })
+      .strict()
+      .optional(),
+    /**
+     * ADR-0147: a workspace_edit's bound from the run's records: the most serialized bytes the
+     * edited content may take in the run's publication and rebuild jobs. Sent with every edit.
+     */
+    edit: z
+      .object({ maxSerializedBytes: z.number().int().min(0).max(POOL_JOB_MAX_BYTES) })
       .strict()
       .optional(),
     /**
@@ -336,6 +352,15 @@ export const PoolWorkspaceToolResult = z.discriminatedUnion('status', [
     })
     .strict(),
   z.object({ status: z.literal('written'), path: RelPath }).strict(),
+  /** ADR-0147: the edited file's whole content and its digest (the platform records both). */
+  z
+    .object({
+      status: z.literal('edited'),
+      path: RelPath,
+      content: Text(200_000),
+      sha256: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+    })
+    .strict(),
   z.object({ status: z.literal('tested'), sandbox: PoolSandboxResult }).strict(),
   /** run_tests with a runner this pool does not offer (PRIVATE_POOL_TEST_RUNNERS). */
   z.object({ status: z.literal('unsupported'), runner: z.enum(TEST_RUNNERS) }).strict(),

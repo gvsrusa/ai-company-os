@@ -9,6 +9,7 @@ import {
   type SearchPlanDraft,
   type SearchResult,
   type SearchRun,
+  type SearchSignal,
 } from '@aicos/contracts';
 import { approvalHref, approvalKind } from '@/components/approvals';
 import { label as cap, when } from '@/components/chrome';
@@ -101,6 +102,8 @@ const RECORD_PATH: Record<SearchKind, string> = {
   capability_request: 'cr',
   // A plan draft opens on its objective's page, at that exact draft (ADR-0146); see recordHref.
   plan_draft: 'o',
+  // ADR-0149: a signal opens on its own page: that occurrence, with its change records.
+  signal: 's',
 };
 
 /** Where one result opens: its own page, or for a build, that exact build on its application. */
@@ -327,7 +330,42 @@ function planDraftContext(r: SearchResult, d: SearchPlanDraft): string {
     .join(' · ');
 }
 
+const SIGNAL_KIND: Record<SearchSignal['kind'], string> = {
+  incident: 'Incident',
+  alert: 'Alert',
+  vulnerability: 'Vulnerability',
+  test_failure: 'Test failure',
+};
+
+/**
+ * ADR-0149: one signal occurrence's company, application (or that it is unassigned, never
+ * attributed), kind, severity, status and received time, its remediation task and change
+ * records, and its recurrence links, so two occurrences with one title read apart.
+ */
+function signalContext(r: SearchResult, g: SearchSignal): string {
+  return [
+    r.context.companyName,
+    r.context.applicationName ?? 'Unassigned',
+    `${SIGNAL_KIND[g.kind]}, ${g.severity}`,
+    g.status === 'closed' && g.closedAt
+      ? `Closed ${when(g.closedAt)}`
+      : `Open, received ${when(g.receivedAt)}`,
+    g.status === 'closed' ? `received ${when(g.receivedAt)}` : null,
+    g.taskId ? 'Remediation task' : null,
+    g.changeRecordCount
+      ? `${g.changeRecordCount} change record${g.changeRecordCount === 1 ? '' : 's'}`
+      : null,
+    g.previousSignalId ? 'Recurrence of a closed signal' : null,
+    g.recurredAsId ? 'Recurred later' : null,
+    // Occurrences received in the same minute still read apart.
+    r.identifier === 'id' ? MATCHED.id : `Signal ${r.id.slice(0, 8)}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 function contextOf(r: SearchResult): string {
+  if (r.signal) return signalContext(r, r.signal);
   if (r.planDraft) return planDraftContext(r, r.planDraft);
   if (r.run) return runContext(r, r.run);
   if (r.capabilityRequest) return capabilityContext(r, r.capabilityRequest);
@@ -441,4 +479,44 @@ export async function searchPlanDrafts(tenantId: string, q: string): Promise<Rec
   const r = await api(SearchPage, `/v1/tenants/${encodeURIComponent(tenantId)}/search?${params}`);
   if (!r.ok) return { ok: false, message: r.problem.detail };
   return { ok: true, items: r.data.items.map((i) => toRecord(tenantId, i)) };
+}
+
+export type SignalFinderPage = RunFinderPage;
+
+/**
+ * ADR-0149: the palette's Signals mode: signal occurrences in every company by exact id or
+ * reported title (two or more characters), kept to a company, status and/or severity; each row
+ * opens that occurrence. `cursor` continues the same search. Titles are reporter-supplied text,
+ * shown as text only.
+ */
+export async function findSignals(
+  tenantId: string,
+  input: {
+    q: string;
+    companyId?: string;
+    status?: SearchSignal['status'];
+    severity?: SearchSignal['severity'];
+    cursor?: string;
+  },
+): Promise<SignalFinderPage> {
+  const text = input.q.trim();
+  const filtered = Boolean(input.companyId || input.status || input.severity);
+  if (text.length > 200 || text.length === 1 || (text.length === 0 && !filtered))
+    return { ok: true, items: [], nextCursor: null };
+  const params = new URLSearchParams({ limit: '25' });
+  if (text) params.set('q', text);
+  if (input.companyId) params.set('companyId', input.companyId);
+  if (input.status) params.set('status', input.status);
+  if (input.severity) params.set('severity', input.severity);
+  if (input.cursor) params.set('cursor', input.cursor);
+  const r = await api(
+    SearchPage,
+    `/v1/tenants/${encodeURIComponent(tenantId)}/signal-search?${params}`,
+  );
+  if (!r.ok) return { ok: false, message: r.problem.detail };
+  return {
+    ok: true,
+    items: r.data.items.map((i) => toRecord(tenantId, i)),
+    nextCursor: r.data.nextCursor,
+  };
 }

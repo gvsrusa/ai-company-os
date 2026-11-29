@@ -8,11 +8,14 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Req,
   Res,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import { PushSubscriptionCreate, PushSubscriptionUpdate } from '@aicos/contracts';
+import { ListQuery, PushSubscriptionCreate, PushSubscriptionUpdate } from '@aicos/contracts';
+import { CURSORS } from '../tokens.js';
+import type { CursorCodec } from '../common/cursor.js';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
@@ -29,7 +32,10 @@ const scope = (req: AppRequest) => ({
  */
 @Controller('v1/me/push-subscriptions')
 export class NotificationsController {
-  constructor(@Inject(NotificationsService) private readonly svc: NotificationsService) {}
+  constructor(
+    @Inject(NotificationsService) private readonly svc: NotificationsService,
+    @Inject(CURSORS) private readonly cursors: CursorCodec,
+  ) {}
 
   @Get()
   @RequireAction('tenant.read')
@@ -58,6 +64,20 @@ export class NotificationsController {
       scope(req),
       uuidParam('subscriptionId', id),
       parse(PushSubscriptionUpdate, body),
+    );
+  }
+
+  /** ADR-0150: one of the caller's own browsers' recent deliveries, newest first, paged. */
+  @Get(':subscriptionId/deliveries')
+  @RequireAction('tenant.read')
+  deliveries(@Req() req: AppRequest, @Param('subscriptionId') id: string, @Query() raw: unknown) {
+    const q = parse(ListQuery, raw);
+    return this.svc.deliveries(
+      scope(req),
+      uuidParam('subscriptionId', id),
+      this.cursors,
+      q.limit,
+      q.cursor,
     );
   }
 
