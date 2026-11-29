@@ -4,6 +4,7 @@ import { Pencil } from 'lucide-react';
 import {
   AgentList,
   LedgerWorkerAvailability,
+  PLAN_REVIEW_ANSWER_MAX,
   PLAN_REVIEW_NOTE_MAX,
   PlanDraft,
   PlanDraftList,
@@ -25,6 +26,7 @@ import {
 import { api } from '@/server/api';
 import { must } from '@/server/data';
 import {
+  answerPlanReviewAction,
   applyPlanAction,
   cancelPlanAction,
   confirmObjectiveAction,
@@ -141,12 +143,14 @@ export async function PlanSection({
       ).then((r) => (r.ok ? r.data : null))
     : null;
   // ADR-0139: who a ready plan waits for, and whether the caller may hand its review on.
-  const review =
-    draft?.status === 'ready'
+  // ADR-0153: its handoff questions and answers stay readable once it is applied or cancelled.
+  const reviewed =
+    draft?.status === 'ready' || draft?.status === 'applied' || draft?.status === 'cancelled'
       ? await api(PlanReview, `/v1/plan-drafts/${encodeURIComponent(draft.id)}/review`, t).then(
           (r) => (r.ok ? r.data : null),
         )
       : null;
+  const review = draft?.status === 'ready' ? reviewed : null;
   const editable = write && draft?.status === 'ready';
   // ADR-0148: a plan serves the objective it was drafted from, or the change someone confirmed.
   const staleObjective = draft !== null && draft.servesObjectiveVersion !== objectiveVersion;
@@ -610,6 +614,17 @@ export async function PlanSection({
                     </blockquote>
                   </figure>
                 )}
+                {review.assignment && review.answerReturn && (
+                  <AnswerAndReturn
+                    tenantId={tenantId}
+                    objectiveId={objectiveId}
+                    draft={draft}
+                    review={review}
+                    assignmentId={review.assignment.id}
+                    answerReturn={review.answerReturn}
+                    userId={userId}
+                  />
+                )}
                 {review.mayHandOff && review.candidates.length > 0 && (
                   <FormOverlay
                     trigger="Hand off plan review"
@@ -652,6 +667,14 @@ export async function PlanSection({
                   </FormOverlay>
                 )}
               </div>
+            )}
+            {reviewed && (
+              <ReviewExchanges
+                exchanges={reviewed.exchanges.filter(
+                  (x) => x.answer !== null || !review || x.assignmentId !== review.assignment?.id,
+                )}
+                userId={userId}
+              />
             )}
             {draft.status === 'applied' && draft.appliedAt && (
               <p className="m-0">
@@ -1038,5 +1061,145 @@ export async function PlanSection({
         </div>
       )}
     </Section>
+  );
+}
+
+type Review = z.infer<typeof PlanReview>;
+const who = (p: { userId: string; displayName: string }, userId: string) =>
+  p.userId === userId ? 'you' : p.displayName;
+
+/**
+ * ADR-0153 "Answer and return" for the teammate holding a handoff with a question. The plan goes
+ * back to the reviewer it came from; when they can no longer apply plans the form asks who gets
+ * it (the handoff candidates). The answer is saved with the question and this plan version.
+ */
+function AnswerAndReturn({
+  tenantId,
+  objectiveId,
+  draft,
+  review,
+  assignmentId,
+  answerReturn,
+  userId,
+}: {
+  tenantId: string;
+  objectiveId: string;
+  draft: Draft;
+  review: Review;
+  assignmentId: string;
+  answerReturn: NonNullable<Review['answerReturn']>;
+  userId: string;
+}) {
+  const choose = !answerReturn.returnToEligible;
+  const options = review.candidates.filter((c) => c.userId !== userId);
+  if (choose && options.length === 0)
+    return (
+      <p className="m-0 w-full text-muted-foreground">
+        No teammate who may apply plans can receive an answer now; an owner can add or reinstate
+        one.
+      </p>
+    );
+  const to = answerReturn.returnTo;
+  return (
+    <FormOverlay
+      trigger="Answer and return"
+      size="sm"
+      variant="outline"
+      title="Answer and return"
+      description={
+        choose
+          ? `${to ? `${to.displayName} can no longer apply plans here` : 'There is no reviewer to return it to'}; choose who receives the plan with your answer. The answer is kept with the question and plan v${draft.version}.`
+          : `The plan goes back to ${to?.displayName ?? 'the reviewer'} with your answer. The answer is kept with the question and plan v${draft.version}, and is never sent in a notification.`
+      }
+    >
+      <ActionForm
+        id="answer-plan-review"
+        action={answerPlanReviewAction.bind(
+          null,
+          tenantId,
+          objectiveId,
+          draft.id,
+          draft.version,
+          assignmentId,
+          review.revision,
+          choose,
+        )}
+        fields={[
+          {
+            kind: 'textarea',
+            name: 'answer',
+            label: 'Answer',
+            required: true,
+            help: `Plain text, up to ${PLAN_REVIEW_ANSWER_MAX} characters.`,
+            maxLength: PLAN_REVIEW_ANSWER_MAX,
+          },
+          ...(choose
+            ? [
+                {
+                  kind: 'select' as const,
+                  name: 'assigneeId',
+                  label: 'Return the plan to',
+                  options: options.map((c) => ({ value: c.userId, label: c.displayName })),
+                },
+              ]
+            : []),
+        ]}
+        submit={choose ? 'Answer and return' : `Answer and return to ${to?.displayName ?? 'them'}`}
+        pending="Saving answer…"
+      />
+    </FormOverlay>
+  );
+}
+
+/**
+ * ADR-0153: the plan's handoff questions and their answers, newest first: who asked whom at
+ * which plan version, and who answered at which version and received the plan back. Plain text.
+ */
+function ReviewExchanges({
+  exchanges,
+  userId,
+}: {
+  exchanges: Review['exchanges'];
+  userId: string;
+}) {
+  if (exchanges.length === 0) return null;
+  return (
+    <section aria-labelledby="review-exchanges-h" className="grid gap-2">
+      <h3 id="review-exchanges-h" className="m-0 text-[13px] font-semibold">
+        Review questions
+      </h3>
+      <ol className="m-0 grid list-none gap-3 p-0">
+        {exchanges.map((x) => (
+          <li key={x.assignmentId} className="grid gap-2 border-l-2 pl-3">
+            <figure className="m-0 grid gap-1">
+              <figcaption className="text-muted-foreground">
+                {who(x.askedBy, userId) === 'you' ? 'You' : x.askedBy.displayName} asked{' '}
+                {who(x.askedOf, userId)} {when(x.askedAt)} on plan <Mono>v{x.askedAtVersion}</Mono>
+              </figcaption>
+              <blockquote className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                {x.question}
+              </blockquote>
+            </figure>
+            {x.answer ? (
+              <figure className="m-0 grid gap-1">
+                <figcaption className="text-muted-foreground">
+                  {who(x.answer.answeredBy, userId) === 'you'
+                    ? 'You'
+                    : x.answer.answeredBy.displayName}{' '}
+                  answered {when(x.answer.answeredAt)} after reviewing plan{' '}
+                  <Mono>v{x.answer.reviewedVersion}</Mono> and returned it to{' '}
+                  {who(x.answer.returnedTo, userId)}
+                </figcaption>
+                <blockquote className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {x.answer.text}
+                </blockquote>
+              </figure>
+            ) : (
+              <p className="m-0 text-muted-foreground">Not answered.</p>
+            )}
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }

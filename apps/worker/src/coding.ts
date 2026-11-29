@@ -26,6 +26,7 @@ import { publicationBranch, publishVerified, runBranch, workspaceRevision } from
 import { baselineFailure, baselinePayload, runBaselinePin } from './baseline-pin.js';
 import { countFiles, readText, workspaceDir, writeText, WorkspacePathError } from './workspace.js';
 import { isBoundedRead, readRequest, readWindow, windowEvent } from './read-window.js';
+import { searchEvent, searchRequest, searchWorkspace } from './workspace-search.js';
 import { editFile, editRequest, fileRevision } from './workspace-edit.js';
 import {
   beginWrite,
@@ -468,8 +469,11 @@ export async function workspaceTool(
   target: CodingTarget,
   name: string,
   args: Record<string, unknown>,
-  /** ADR-0147: the run offers workspace_edit; reads of a whole file then give its revision. */
-  opts: { revision?: boolean } = {},
+  /**
+   * ADR-0147: the run offers workspace_edit; reads of a whole file then give its revision.
+   * ADR-0151 (`pageRevision`): a bounded read may ask for the file's revision too.
+   */
+  opts: { revision?: boolean; pageRevision?: boolean } = {},
 ): Promise<{ data: unknown; event: Record<string, unknown> }> {
   const prepared = await trx
     .selectFrom('run_events')
@@ -493,17 +497,23 @@ export async function workspaceTool(
       case 'workspace_read': {
         if (isBoundedRead(args)) {
           // ADR-0136: one bounded page, continued with a cursor bound to this run and state.
-          const page = await readWindow(
-            dir,
-            args.path,
-            { runId: env.runId, state },
-            readRequest(args),
-          );
+          const req = readRequest(args);
+          if (req.revision && !opts.pageRevision)
+            throw new ToolInputError(
+              'revision with a page is not offered on this run; read the whole file (without maxBytes and cursor) for its revision',
+            );
+          const page = await readWindow(dir, args.path, { runId: env.runId, state }, req);
           // ADR-0147: a page that holds the whole file names its revision.
           const whole = opts.revision && page.start === 0 && page.complete;
           return {
-            data: whole ? { ...page, revision: fileRevision(page.content) } : page,
-            event: windowEvent(page),
+            data:
+              whole && page.revision === undefined
+                ? { ...page, revision: fileRevision(page.content) }
+                : page,
+            event: {
+              ...windowEvent(page),
+              ...(page.revision !== undefined ? { revision: page.revision } : {}),
+            },
           };
         }
         const content = await readText(dir, args.path);
@@ -515,6 +525,13 @@ export async function workspaceTool(
           },
           event: { path: args.path, bytes: Buffer.byteLength(content) },
         };
+      }
+      case 'workspace_search': {
+        // ADR-0151: one bounded page of a literal search, bound to this run, directory,
+        // literal and committed state.
+        const req = searchRequest(args);
+        const page = await searchWorkspace(dir, req, { runId: env.runId, state });
+        return { data: page, event: searchEvent(page, req.literal) };
       }
       case 'workspace_edit': {
         // ADR-0147: checked against the file's revision and text before anything is written;

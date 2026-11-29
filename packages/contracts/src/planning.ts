@@ -561,6 +561,53 @@ export const PlanReviewHandoff = z
   .strict()
   .meta({ id: 'PlanReviewHandoff' });
 const PlanReviewPerson = z.object({ userId: Uuid, displayName: z.string() }).strict();
+
+/** ADR-0153: the longest answer to a handoff's question. */
+export const PLAN_REVIEW_ANSWER_MAX = 2000;
+/**
+ * ADR-0153 "Answer and return" (If-Match: the draft version reviewed). Answers the question of
+ * the current assignment `assignmentId` (revision `expectedRevision`), held by the caller, and
+ * returns the plan in the same transaction to the reviewer it came from. `assigneeId` is needed
+ * only when that reviewer can no longer apply plans: then any eligible teammate (the handoff
+ * candidates) receives it. The answer is plain text, never sent in a notification.
+ */
+export const PlanReviewAnswer = z
+  .object({
+    assignmentId: Uuid,
+    expectedRevision: z.number().int().min(1),
+    answer: z.string().trim().min(1).max(PLAN_REVIEW_ANSWER_MAX),
+    assigneeId: Uuid.optional(),
+  })
+  .strict()
+  .meta({ id: 'PlanReviewAnswer' });
+/**
+ * ADR-0153: one handoff question and, once given, its answer: who asked whom, at which draft
+ * version, and who answered at which version and received the plan back. Immutable rows, so it
+ * stays readable after later handoffs and edits.
+ */
+export const PlanReviewExchange = z
+  .object({
+    assignmentId: Uuid,
+    revision: z.number().int().positive(),
+    question: z.string(),
+    askedBy: PlanReviewPerson,
+    askedOf: PlanReviewPerson,
+    askedAt: Timestamp,
+    askedAtVersion: Version,
+    answer: z
+      .object({
+        text: z.string(),
+        answeredBy: PlanReviewPerson,
+        answeredAt: Timestamp,
+        /** The draft version the teammate reviewed when answering. */
+        reviewedVersion: Version,
+        returnedTo: PlanReviewPerson,
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict()
+  .meta({ id: 'PlanReviewExchange' });
 /**
  * Who a ready plan's queue item waits for now, and how it got there. `recipient` null: it is
  * with owners and admins (`fallback` says why). Authorship and apply permission are unchanged by
@@ -595,6 +642,18 @@ export const PlanReview = z
     mayHandOff: z.boolean(),
     /** Who it may be handed to: active members who may apply plans, the recipient excluded. */
     candidates: z.array(PlanReviewPerson),
+    /**
+     * ADR-0153: set while the caller may "Answer and return": they hold the current assignment,
+     * it carries an unanswered question, and the plan is ready. `returnTo` is the reviewer it came
+     * from; when they can no longer apply plans (or there is none) `returnToEligible` is false and
+     * a recipient is chosen from `candidates` (the caller excluded).
+     */
+    answerReturn: z
+      .object({ returnTo: PlanReviewPerson.nullable(), returnToEligible: z.boolean() })
+      .strict()
+      .nullable(),
+    /** ADR-0153: every handoff question on this plan with its answer, newest first. */
+    exchanges: z.array(PlanReviewExchange),
   })
   .strict()
   .meta({ id: 'PlanReview' });

@@ -222,6 +222,8 @@ function pullRequestContext(r: SearchResult, pr: NonNullable<SearchResult['pullR
     `${PR_STATE[pr.state]}, ${readAgo(pr.observedAt)}`,
     pr.needsRefresh ? 'GitHub reported a change since' : null,
     r.identifier && r.identifier !== 'id' ? MATCHED[r.identifier] : null,
+    // ADR-0154: found by the stored title of the task it delivers, not by a reference.
+    pr.matchedOn === 'task_title' ? 'Matched task title' : null,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -479,6 +481,30 @@ export async function searchPlanDrafts(tenantId: string, q: string): Promise<Rec
   const r = await api(SearchPage, `/v1/tenants/${encodeURIComponent(tenantId)}/search?${params}`);
   if (!r.ok) return { ok: false, message: r.problem.detail };
   return { ok: true, items: r.data.items.map((i) => toRecord(tenantId, i)) };
+}
+
+/**
+ * ADR-0154: the palette's Pull requests mode: tracked pull requests by a reference (URL,
+ * `owner/repo#n`, `#n`, id) or by the stored title of the task each delivers, optionally kept to
+ * one project. Each row names repository, number, task title, recorded state and when it was
+ * read; nothing is fetched from GitHub. `cursor` continues the same search.
+ */
+export async function findPullRequests(
+  tenantId: string,
+  input: { q: string; projectId?: string; cursor?: string },
+): Promise<RunFinderPage> {
+  const text = input.q.trim();
+  if (text.length < 2 || text.length > 200) return { ok: true, items: [], nextCursor: null };
+  const params = new URLSearchParams({ q: text, kind: 'pull_request', limit: '25' });
+  if (input.projectId) params.set('projectId', input.projectId);
+  if (input.cursor) params.set('cursor', input.cursor);
+  const r = await api(SearchPage, `/v1/tenants/${encodeURIComponent(tenantId)}/search?${params}`);
+  if (!r.ok) return { ok: false, message: r.problem.detail };
+  return {
+    ok: true,
+    items: r.data.items.map((i) => toRecord(tenantId, i)),
+    nextCursor: r.data.nextCursor,
+  };
 }
 
 export type SignalFinderPage = RunFinderPage;

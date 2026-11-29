@@ -207,7 +207,10 @@ export class InvitationsController {
     });
   }
 
-  /** Redeems a code for the signed-in person. Unknown, expired, revoked and used codes look the same. */
+  /**
+   * Redeems a code for the signed-in person. Unknown, expired, revoked and used codes, and
+   * (ADR-0154) a suspended member's attempt, look the same.
+   */
   @Post('invitations/redeem')
   @HttpCode(200)
   @NoTenant()
@@ -222,8 +225,10 @@ export class InvitationsController {
       const joined = r.rows[0]?.tenant_id ?? null;
       if (!joined) return null;
       // ADR-0150: the redemption is audited in its own transaction, so a revocation racing it
-      // and the membership it creates always agree with the audit trail. A person whose
-      // existing membership is suspended stays suspended and cannot write tenant audit rows.
+      // and the membership it creates always agree with the audit trail. ADR-0154: a person
+      // whose membership here is not active (suspended) is refused inside
+      // auth.redeem_invitation, before the code is consumed, with the same answer as an
+      // invalid code; nothing is audited and the invitation stays open for an eligible person.
       await enterTenant(trx, joined);
       const inv = await trx
         .selectFrom('invitations')

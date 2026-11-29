@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -156,13 +157,18 @@ export function normalizedPath(root: string, rel: unknown): string {
 /**
  * ADR-0136: at most `length` bytes of a regular file starting at byte `offset`, read from disk
  * without loading the rest of the file, with the file's size. Same path rules as readText.
+ *
+ * ADR-0151 (`digestUpTo`): also the SHA-256 revision of the file's bytes (`sha256:<hex>`), when
+ * the file holds at most that many bytes (null when it is larger: it is never hashed). The page
+ * is then cut from the same bytes the digest covers, read through the same open file.
  */
 export async function readBytes(
   root: string,
   rel: unknown,
   offset: number,
   length: number,
-): Promise<{ bytes: Buffer; size: number }> {
+  opts: { digestUpTo?: number } = {},
+): Promise<{ bytes: Buffer; size: number; sha256?: string | null }> {
   const abs = safePath(root, rel);
   await assertNoSymlink(root, abs);
   // O_NOFOLLOW: a link swapped in after the check is refused by the kernel, never followed.
@@ -176,18 +182,42 @@ export async function readBytes(
     if (!st.isFile()) throw new WorkspacePathError('not a regular file');
     if (offset > st.size)
       throw new WorkspacePathError('the requested position is past the end of the file');
-    const want = Math.max(0, Math.min(length, st.size - offset));
-    const bytes = Buffer.alloc(want);
-    let got = 0;
-    while (got < want) {
-      const { bytesRead } = await fh.read(bytes, got, want - got, offset + got);
-      if (bytesRead === 0) break;
-      got += bytesRead;
+    if (opts.digestUpTo !== undefined) {
+      if (st.size > opts.digestUpTo) {
+        const page = await readRange(fh, offset, Math.max(0, Math.min(length, st.size - offset)));
+        return { bytes: page, size: st.size, sha256: null };
+      }
+      const whole = await readRange(fh, 0, st.size);
+      return {
+        bytes: whole.subarray(
+          Math.min(offset, whole.length),
+          Math.min(offset + length, whole.length),
+        ),
+        size: whole.length,
+        sha256: `sha256:${createHash('sha256').update(whole).digest('hex')}`,
+      };
     }
-    return { bytes: bytes.subarray(0, got), size: st.size };
+    const bytes = await readRange(fh, offset, Math.max(0, Math.min(length, st.size - offset)));
+    return { bytes, size: st.size };
   } finally {
     await fh.close();
   }
+}
+
+/** At most `want` bytes at `offset` of an open file (fewer at its end). */
+async function readRange(
+  fh: Awaited<ReturnType<typeof open>>,
+  offset: number,
+  want: number,
+): Promise<Buffer> {
+  const bytes = Buffer.alloc(want);
+  let got = 0;
+  while (got < want) {
+    const { bytesRead } = await fh.read(bytes, got, want - got, offset + got);
+    if (bytesRead === 0) break;
+    got += bytesRead;
+  }
+  return bytes.subarray(0, got);
 }
 
 /** Validates a write without touching disk; returns the normalized relative path (ADR-0127). */

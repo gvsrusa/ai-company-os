@@ -15,6 +15,7 @@ import {
   ProjectDesignSystem,
   ProjectDashboard,
   RequirementList,
+  RunnableWork,
   TaskPage,
   TimelinePage,
 } from '@aicos/contracts';
@@ -61,6 +62,7 @@ import {
 } from '@/server/data';
 import type { Metadata } from 'next';
 import { CodingSetupPanel } from './coding-setup';
+import { RunnableWorkSection } from './runnable-work';
 import { SpendLimitSection } from './spend-limit';
 import { holdFilters, OutstandingHoldsSection } from './outstanding-holds';
 
@@ -120,6 +122,22 @@ async function loadCodingSetup(
   return must(await api(CodingSetup, `/v1/projects/${p}/coding-setup`, t));
 }
 
+/**
+ * ADR-0152: "Find runnable work", read only when asked (`?find=1`); a continuation the API
+ * refuses (another scan, an altered cursor) starts a fresh scan instead.
+ */
+async function loadRunnableWork(p: string, t: { tenantId: string }, cursor?: string) {
+  if (cursor && cursor.length <= 4096) {
+    const more = await api(
+      RunnableWork,
+      `/v1/projects/${p}/runnable-work?cursor=${encodeURIComponent(cursor)}`,
+      t,
+    );
+    if (more.ok) return more;
+  }
+  return api(RunnableWork, `/v1/projects/${p}/runnable-work`, t);
+}
+
 export default async function ProjectRecord({
   params,
   searchParams,
@@ -141,6 +159,9 @@ export default async function ProjectRecord({
     setupTask?: string;
     /** ADR-0106: where the first-run pair scan stopped ("Check more pairs"). */
     setupCursor?: string;
+    /** ADR-0152: "Find runnable work" was asked for, and where its scan stopped. */
+    find?: string;
+    findCursor?: string;
   }>;
 }) {
   const { tenantId, projectId } = await params;
@@ -172,6 +193,7 @@ export default async function ProjectRecord({
     people,
     codingSetup,
     reviewerIds,
+    runnable,
   ] = await Promise.all([
     loadTenant(tenantId),
     api(Project, `/v1/projects/${encodeURIComponent(projectId)}`, t).then(must),
@@ -198,6 +220,7 @@ export default async function ProjectRecord({
     tab === 'tasks' ? loadCodingSetup(p, query.setupTask, t, query.setupCursor) : null,
     // ADR-0094: the reviewer picker offers only who may decide a review.
     loadReviewerIds(tenantId),
+    tab === 'tasks' && query.find === '1' ? loadRunnableWork(p, t, query.findCursor) : null,
   ]);
   const write = canCreateProjects(tenant.role);
   const [company, apps, objectives, adoption, systems] = await Promise.all([
@@ -491,6 +514,21 @@ export default async function ProjectRecord({
           createTask={newTask('Create a task')}
         />
       )}
+
+      {/* ADR-0152: once the checklist no longer looks for a pair (accepted, or following a run). */}
+      {tab === 'tasks' &&
+        !empty &&
+        codingSetup &&
+        (runnable ||
+          codingSetup.activation ||
+          (codingSetup.firstCodingRun && !codingSetup.rescanning)) && (
+          <RunnableWorkSection
+            base={base}
+            here={here}
+            work={runnable?.ok ? runnable.data : null}
+            unread={runnable ? !runnable.ok : false}
+          />
+        )}
 
       {tab === 'tasks' &&
         (empty ? (

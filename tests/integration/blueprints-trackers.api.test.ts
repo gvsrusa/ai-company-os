@@ -232,13 +232,41 @@ describe('blueprints (ORG-006)', () => {
   const company = async (slug: string) =>
     (await alice.post(`/v1/tenants/${p.tenant}/companies`, { slug, name: slug }).expect(201)).body
       .id as string;
+  const applyPath = (companyId: string) => `/v1/companies/${companyId}/apply-blueprint`;
+  /** The digest of a fresh dry run (ADR-0154), or a digest no plan has when it is refused. */
+  const previewDigest = async (
+    companyId: string,
+    versionId: string,
+    as: ApiClient = alice,
+    hh = h,
+    allowWeakerPolicies = false,
+  ) => {
+    const r = await as.post(
+      applyPath(companyId),
+      { versionId, dryRun: true, allowWeakerPolicies },
+      hh,
+    );
+    return r.status === 200 ? (r.body.planDigest as string) : `sha256:${'0'.repeat(64)}`;
+  };
+  /** A dry run, or (ADR-0154) an apply confirming the plan a dry run just showed. */
   const apply = (
     companyId: string,
     versionId: string,
     dryRun = false,
     as: ApiClient = alice,
     hh = h,
-  ) => as.post(`/v1/companies/${companyId}/apply-blueprint`, { versionId, dryRun }, hh);
+  ) => ({
+    expect: async (status: number) =>
+      dryRun
+        ? as.post(applyPath(companyId), { versionId, dryRun }, hh).expect(status)
+        : as
+            .post(
+              applyPath(companyId),
+              { versionId, planDigest: await previewDigest(companyId, versionId, as, hh) },
+              hh,
+            )
+            .expect(status),
+  });
   const count = async (table: string, companyId: string) =>
     (
       await db.su.query(`SELECT count(*)::int AS n FROM ${table} WHERE company_id = $1`, [
@@ -495,17 +523,18 @@ describe('blueprints (ORG-006)', () => {
   it('replays an Idempotency-Key and refuses it with another body', async () => {
     const t = await company('bp-idem');
     const key = `bp-${randomUUID()}`;
+    const planDigest = await previewDigest(t, ids.version!);
     const first = await alice
       .post(
         `/v1/companies/${t}/apply-blueprint`,
-        { versionId: ids.version },
+        { versionId: ids.version, planDigest },
         { ...h, 'Idempotency-Key': key },
       )
       .expect(201);
     const replay = await alice
       .post(
         `/v1/companies/${t}/apply-blueprint`,
-        { versionId: ids.version },
+        { versionId: ids.version, planDigest },
         { ...h, 'Idempotency-Key': key },
       )
       .expect(201);
@@ -603,17 +632,34 @@ describe('blueprints (ORG-006)', () => {
       (await alice.get(`/v1/companies/${t}/execution-policy`, h).expect(200)).body.isDefault,
     ).toBe(true);
 
+    // ADR-0154: the policy choice is part of the preview. Confirming the "left out" preview
+    // while asking to include them is refused, and nothing is written.
+    const excluded = await previewDigest(t, v);
+    const toggled = await alice
+      .post(
+        `/v1/companies/${t}/apply-blueprint`,
+        { versionId: v, allowWeakerPolicies: true, planDigest: excluded },
+        h,
+      )
+      .expect(409);
+    expect(toggled.body.code).toBe('blueprint_plan_changed');
+    expect(await count('approval_policies', t)).toBe(0);
+    // Only the earlier apply that left both out was recorded.
+    expect(await count('blueprint_applications', t)).toBe(1);
+    const included = await previewDigest(t, v, alice, h, true);
+    expect(included).not.toBe(excluded);
     const allowed = BlueprintPlan.parse(
       (
         await alice
           .post(
             `/v1/companies/${t}/apply-blueprint`,
-            { versionId: v, allowWeakerPolicies: true },
+            { versionId: v, allowWeakerPolicies: true, planDigest: included },
             h,
           )
           .expect(201)
       ).body,
     );
+    expect(allowed).toMatchObject({ allowWeakerPolicies: true, planDigest: included });
     expect(allowed).toMatchObject({ created: 2, weakens: 2 });
     const pol = await db.su.query(
       `SELECT approver_role FROM approval_policies WHERE company_id = $1`,

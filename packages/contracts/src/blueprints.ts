@@ -158,8 +158,22 @@ export const BlueprintApply = z
      * such policies are planned as `weakens` and not applied; with it each weakening is audited.
      */
     allowWeakerPolicies: z.boolean().default(false),
+    /**
+     * ADR-0154: the `planDigest` of the dry run the founder confirmed, required to apply. It binds
+     * the tenant, target company, version, policy choice and every planned action with its
+     * effective values; the apply recomputes the plan under its lock and changes nothing unless
+     * the digest is the same (`blueprint_plan_changed` otherwise). Ignored by a dry run.
+     */
+    planDigest: z
+      .string()
+      .regex(/^sha256:[0-9a-f]{64}$/)
+      .optional(),
   })
   .strict()
+  .refine((v) => v.dryRun || v.planDigest !== undefined, {
+    path: ['planDigest'],
+    message: 'required to apply: preview the plan with dryRun and confirm its planDigest',
+  })
   .meta({ id: 'BlueprintApply' });
 export const BlueprintPlanItem = z
   .object({
@@ -187,6 +201,14 @@ export const BlueprintPlan = z
     conflicts: z.number().int(),
     /** The recorded application (null for a dry run). */
     applicationId: Uuid.nullable(),
+    /** ADR-0154: the policy choice this plan was made with. */
+    allowWeakerPolicies: z.boolean(),
+    /**
+     * ADR-0154: digest of what this plan binds (tenant, company, version and its digest, policy
+     * choice, and each item's kind, key, action, existing id and detail, before anything is
+     * created). Send it back as `planDigest` to apply exactly this plan.
+     */
+    planDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
   })
   .strict()
   .meta({ id: 'BlueprintPlan' });

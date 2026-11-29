@@ -13,7 +13,8 @@ import {
   type ReadBinding,
   type ReadWindow,
 } from './read-window.js';
-import { WorkspacePathError } from './workspace.js';
+import { MAX_FILE_BYTES, WorkspacePathError } from './workspace.js';
+import { fileRevision } from './workspace-edit.js';
 
 let root: string;
 const b: ReadBinding = {
@@ -171,5 +172,112 @@ describe('bounded workspace_read (ADR-0136)', () => {
     expect(windowProblem({ ...page, end: 999, size: 999 }, 'src/emoji.txt', b, req)).toMatch(
       /more bytes/,
     );
+  });
+});
+
+describe('page revision and exact byte offsets (ADR-0151)', () => {
+  const rev = (b: Uint8Array | string) => fileRevision(b);
+
+  it('keeps a leading byte-order mark as content, so offsets and continuations stay exact', async () => {
+    const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+    await writeFile(path.join(root, 'src/bom-only.txt'), bom);
+    const only = await readWindow(root, 'src/bom-only.txt', b, {
+      cursor: null,
+      maxBytes: 64,
+      revision: true,
+    });
+    expect(only).toMatchObject({ start: 0, end: 3, size: 3, complete: true, content: '\uFEFF' });
+    expect(only.revision).toBe(rev(bom));
+    // Four bytes: the mark and one letter are four bytes of content, not one.
+    const four = Buffer.concat([bom, Buffer.from('A')]);
+    await writeFile(path.join(root, 'src/bom-a.txt'), four);
+    const w = await readWindow(root, 'src/bom-a.txt', b, { cursor: null, maxBytes: 64 });
+    expect(w).toMatchObject({ end: 4, size: 4, complete: true });
+    expect(Buffer.from(w.content, 'utf8').equals(four)).toBe(true);
+    // Paged: the mark is on the first page and the pages rebuild the bytes exactly.
+    const long = Buffer.concat([bom, Buffer.from('x'.repeat(200))]);
+    await writeFile(path.join(root, 'src/bom-long.txt'), long);
+    const pages = await all('src/bom-long.txt', 64);
+    expect(Buffer.from(pages.map((p) => p.content).join(''), 'utf8').equals(long)).toBe(true);
+    expect(pages[0]!.end).toBe(64);
+  });
+
+  it('gives the whole file revision with a page that ends at a multibyte character', async () => {
+    // 150 KB with a 4-byte character straddling the first page end.
+    const text = `${'a'.repeat(4094)}😀${'b'.repeat(150_000)}needle${'c'.repeat(100)}\n`;
+    await writeFile(path.join(root, 'src/mid.txt'), text);
+    const w = await readWindow(root, 'src/mid.txt', b, {
+      cursor: null,
+      maxBytes: 4096,
+      revision: true,
+    });
+    expect(w.end).toBe(4094);
+    expect(w.complete).toBe(false);
+    expect(w.revision).toBe(rev(text));
+    const next = await readWindow(root, 'src/mid.txt', b, {
+      cursor: w.nextCursor,
+      maxBytes: 4096,
+      revision: true,
+    });
+    expect(next.content.startsWith('😀')).toBe(true);
+    expect(next.revision).toBe(rev(text));
+    // Not asked: no revision (and no whole-file hashing).
+    const plain = await readWindow(root, 'src/mid.txt', b, { cursor: null, maxBytes: 4096 });
+    expect(plain.revision).toBeUndefined();
+  });
+
+  it('never hashes a file larger than an edit may change, and refuses binary pages', async () => {
+    await writeFile(path.join(root, 'src/huge.txt'), 'z'.repeat(MAX_FILE_BYTES + 1));
+    const w = await readWindow(root, 'src/huge.txt', b, {
+      cursor: null,
+      maxBytes: 64,
+      revision: true,
+    });
+    expect(w.revision).toBeNull();
+    await writeFile(path.join(root, 'src/bin.dat'), Buffer.from([0x41, 0x00, 0xff, 0x42]));
+    await expect(
+      readWindow(root, 'src/bin.dat', b, { cursor: null, maxBytes: 64, revision: true }),
+    ).rejects.toThrow(/not UTF-8 text/);
+  });
+
+  it('validates the revision request', () => {
+    expect(readRequest({ path: 'a', maxBytes: 64, revision: true })).toEqual({
+      cursor: null,
+      maxBytes: 64,
+      revision: true,
+    });
+    expect(readRequest({ path: 'a', maxBytes: 64, revision: false })).toEqual({
+      cursor: null,
+      maxBytes: 64,
+    });
+    expect(() => readRequest({ path: 'a', maxBytes: 64, revision: 'yes' })).toThrow(
+      WorkspacePathError,
+    );
+  });
+
+  it("re-checks a pool page's revision against the request", async () => {
+    const text = 'hello world\n'.repeat(20);
+    await writeFile(path.join(root, 'src/r.txt'), text);
+    const asked = { cursor: null, maxBytes: 64, revision: true } as const;
+    const w = await readWindow(root, 'src/r.txt', b, asked);
+    const page = { ...w, next: w.nextCursor };
+    expect(windowProblem(page, 'src/r.txt', b, asked)).toBeNull();
+    expect(windowProblem({ ...page, revision: undefined }, 'src/r.txt', b, asked)).toMatch(/older/);
+    expect(windowProblem({ ...page, revision: null }, 'src/r.txt', b, asked)).toMatch(
+      /no revision/,
+    );
+    expect(windowProblem(page, 'src/r.txt', b, { cursor: null, maxBytes: 64 })).toMatch(
+      /not asked/,
+    );
+    // A whole-file page must carry its own content's revision.
+    const whole = await readWindow(root, 'src/r.txt', b, { ...asked, maxBytes: 4096 });
+    const wp = { ...whole, next: whole.nextCursor };
+    expect(windowProblem(wp, 'src/r.txt', b, { ...asked, maxBytes: 4096 })).toBeNull();
+    expect(
+      windowProblem({ ...wp, revision: rev('other') }, 'src/r.txt', b, {
+        ...asked,
+        maxBytes: 4096,
+      }),
+    ).toMatch(/does not match/);
   });
 });

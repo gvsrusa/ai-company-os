@@ -3,6 +3,8 @@ import { createDocument, type ZodOpenApiOperationObject } from 'zod-openapi';
 
 export type OpenApiDocument = ReturnType<typeof createDocument>;
 import { ListQuery, Problem, Uuid } from './common.js';
+import { RunnableWork, RunnableWorkQuery } from './runnable-work.js';
+import { RunFilesQuery, RunFilesWritten } from './run-files.js';
 import { ChangeReviewCreate, ChangeReviewResult, ChangesPage, ChangesQuery } from './changes.js';
 import {
   RunAbandonmentReview,
@@ -241,6 +243,7 @@ import {
   PlanLaunchPreviewQuery,
   PlanReview,
   PlanReviewHandoff,
+  PlanReviewAnswer,
   PlanDraftObjectiveConfirm,
   PlanDraftPreview,
   PlanDraftPreviewQuery,
@@ -411,6 +414,7 @@ import {
 } from './search.js';
 import { TaskDependencyCandidatePage, TaskDependencyCandidateQuery } from './dependencies.js';
 import {
+  PushDeliveryAction,
   PushDeliveryPage,
   PushSubscription,
   PushSubscriptionCreate,
@@ -447,6 +451,7 @@ export const API_ROUTES = [
   ['patch', '/v1/me/push-subscriptions/:subscriptionId'],
   ['delete', '/v1/me/push-subscriptions/:subscriptionId'],
   ['get', '/v1/me/push-subscriptions/:subscriptionId/deliveries'],
+  ['get', '/v1/me/push-subscriptions/:subscriptionId/deliveries/:deliveryId/action'],
   ['post', '/v1/tenants'],
   ['get', '/v1/tenants/:tenantId'],
   ['post', '/v1/tenants/:tenantId/companies'],
@@ -502,6 +507,7 @@ export const API_ROUTES = [
   ['get', '/v1/agent-runs/:runId'],
   ['get', '/v1/agent-runs/:runId/events'],
   ['get', '/v1/agent-runs/:runId/evidence'],
+  ['get', '/v1/agent-runs/:runId/files'],
   ['get', '/v1/agent-runs/:runId/review-feedback'],
   ['get', '/v1/agent-runs/:runId/brief'],
   ['post', '/v1/agent-runs/:runId/cancel'],
@@ -641,6 +647,7 @@ export const API_ROUTES = [
   ['delete', '/v1/tasks/:taskId/dependencies/:dependsOnTaskId'],
   ['get', '/v1/projects/:projectId/dashboard'],
   ['get', '/v1/projects/:projectId/coding-setup'],
+  ['get', '/v1/projects/:projectId/runnable-work'],
   ['get', '/v1/tenants/:tenantId/reviewer-candidates'],
   ['get', '/v1/tasks/:taskId/reviewer-assignment'],
   ['get', '/v1/companies/:companyId/blocker-impact'],
@@ -770,6 +777,7 @@ export const API_ROUTES = [
   ['post', '/v1/plan-drafts/:draftId/review-handoffs'],
   ['get', '/v1/objectives/:objectiveId/plan-draft-preview'],
   ['post', '/v1/plan-drafts/:draftId/objective-confirmations'],
+  ['post', '/v1/plan-drafts/:draftId/review-answers'],
 ] as const;
 
 const tenantPost = (
@@ -911,6 +919,10 @@ export function buildOpenApi(): OpenApiDocument {
           },
         }),
       },
+      // ADR-0153: whether one delivery still stands for work the caller can do, resolved now.
+      '/v1/me/push-subscriptions/{subscriptionId}/deliveries/{deliveryId}/action': {
+        get: tenantGet({ subscriptionId: Uuid, deliveryId: Uuid }, PushDeliveryAction),
+      },
       '/v1/tenants': {
         post: op({
           requestParams: { header: idempotencyHeader },
@@ -1040,6 +1052,10 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/plan-drafts/{draftId}/review-handoffs': {
         post: tenantIfMatch({ draftId: Uuid }, PlanReviewHandoff, PlanReview),
       },
+      // ADR-0153: answer a handoff's question and return the plan, in one transaction.
+      '/v1/plan-drafts/{draftId}/review-answers': {
+        post: tenantIfMatch({ draftId: Uuid }, PlanReviewAnswer, PlanReview),
+      },
       // ADR-0148: whether the selected planner can draft a plan now (read-only).
       '/v1/objectives/{objectiveId}/plan-draft-preview': {
         get: tenantGet({ objectiveId: Uuid }, PlanDraftPreview, PlanDraftPreviewQuery),
@@ -1096,6 +1112,9 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/projects/{projectId}/coding-setup': {
         get: tenantGet({ projectId: Uuid }, CodingSetup, CodingSetupQuery),
+      },
+      '/v1/projects/{projectId}/runnable-work': {
+        get: tenantGet({ projectId: Uuid }, RunnableWork, RunnableWorkQuery),
       },
       '/v1/tenants/{tenantId}/reviewer-candidates': {
         get: op({
@@ -1523,6 +1542,9 @@ export function buildOpenApi(): OpenApiDocument {
         ),
       },
       '/v1/agent-runs/{runId}/evidence': { get: tenantGet({ runId: Uuid }, RunEvidence) },
+      '/v1/agent-runs/{runId}/files': {
+        get: tenantGet({ runId: Uuid }, RunFilesWritten, RunFilesQuery),
+      },
       '/v1/agent-runs/{runId}/review-feedback': {
         get: tenantGet({ runId: Uuid }, RunReviewFeedback),
       },
@@ -2846,7 +2868,7 @@ export function buildOpenApi(): OpenApiDocument {
             },
             ...errors,
             '409': problem(
-              'The plan has conflicts (a slug held by another object); nothing applied',
+              'The plan has conflicts (a slug held by another object), or (ADR-0154 blueprint_plan_changed) it is not the confirmed planDigest; nothing applied',
             ),
             '422': problem('Idempotency key reused with different body'),
           },

@@ -490,7 +490,8 @@ export class SearchService {
         can(role, KIND_ACTION[k]) &&
         (input.projectId === undefined || PROJECT_SCOPED.has(k)) &&
         (k === 'pull_request'
-          ? pr !== null || ident?.type === 'id'
+          ? // ADR-0154: by its delivered task's title only when asked for kind=pull_request.
+            pr !== null || ident?.type === 'id' || (ident === null && input.kind === 'pull_request')
           : k === 'run'
             ? // ADR-0140: by task title only within a project; by id anywhere (not a SHA/digest).
               ident?.type === 'id' ||
@@ -553,6 +554,7 @@ export class SearchService {
                           ? await this.pullRequests(
                               trx,
                               scope.tenantId,
+                              q,
                               ident,
                               pr,
                               take,
@@ -1107,10 +1109,15 @@ export class SearchService {
    * repository identity, case-insensitively), or a bare number in every visible repository, so
    * the context names repository and project for the caller to choose. Read from stored rows
    * under tenant RLS; nothing is fetched from GitHub, so an untracked pull request is not found.
+   * ADR-0154: other text (only reached with kind=pull_request) matches the stored title of the
+   * task the pull request delivers, ranked exact → prefix → contains, then most recently
+   * observed, then id; LIKE metacharacters are literal and the tenant and project filters are
+   * in the WHERE, before ranking and paging. A task with several pull requests lists each.
    */
   private async pullRequests(
     trx: Trx,
     tenantId: string,
+    q: string,
     ident: Identifier | null,
     ref: PullRequestRef | null,
     take: number,
@@ -1125,8 +1132,15 @@ export class SearchService {
           : ref
             ? sql`pr.number = ${ref.number} AND lower(g.owner_name) = ${ref.owner}
                 AND lower(g.repo_name) = ${ref.repo}`
-            : null;
+            : ident
+              ? null
+              : sql`k.title ILIKE ${`%${likeEscape(q)}%`} ESCAPE '\\'`;
     if (!match) return [];
+    const byTitle = !ident && !ref;
+    const tier = byTitle
+      ? sql`CASE WHEN lower(k.title) = lower(${q}) THEN 0
+                 WHEN k.title ILIKE ${`${likeEscape(q)}%`} ESCAPE '\\' THEN 1 ELSE 2 END`
+      : sql`0`;
     const { rows } = await sql<
       Row & {
         number: number;
@@ -1136,6 +1150,7 @@ export class SearchService {
         needs_refresh: boolean;
         task_id: string;
         task_title: string;
+        tier: number;
       }
     >`
       SELECT pr.id, g.owner_name || '/' || g.repo_name || '#' || pr.number AS title,
@@ -1143,7 +1158,7 @@ export class SearchService {
           a.id AS application_id, a.name AS application_name,
           g.id AS repository_id, g.owner_name || '/' || g.repo_name AS repository_name,
           pr.observed_at AS ts, pr.number, pr.url, pr.state, pr.checks_status, pr.needs_refresh,
-          k.id AS task_id, k.title AS task_title
+          k.id AS task_id, k.title AS task_title, ${tier} AS tier
         FROM pull_requests pr
         JOIN repositories g ON g.tenant_id = pr.tenant_id AND g.company_id = pr.company_id
           AND g.id = pr.repository_id
@@ -1154,21 +1169,30 @@ export class SearchService {
         LEFT JOIN applications a ON a.tenant_id = g.tenant_id AND a.id = g.application_id
         WHERE pr.tenant_id = ${tenantId} AND ${match}
           ${projectId === undefined ? sql`` : sql`AND k.project_id = ${projectId}::uuid`}
-        ORDER BY pr.observed_at DESC, pr.id DESC
+        ORDER BY tier, pr.observed_at DESC, pr.id DESC
         LIMIT ${take} OFFSET ${offset}`.execute(trx);
-    const via: SearchIdentifier = ident ? 'id' : (ref?.via ?? 'id');
+    const via: SearchIdentifier | null = byTitle ? null : ident ? 'id' : (ref?.via ?? 'id');
     return rows.map((r) =>
-      result('pull_request', r, 'exact', via, null, null, {
-        repository: r.repository_name ?? '',
-        number: r.number,
-        url: r.url,
-        state: r.state,
-        checksStatus: r.checks_status,
-        observedAt: r.ts.toISOString(),
-        needsRefresh: r.needs_refresh,
-        taskId: r.task_id,
-        taskTitle: r.task_title,
-      }),
+      result(
+        'pull_request',
+        r,
+        byTitle ? (MATCH_TIERS[r.tier] ?? 'contains') : 'exact',
+        via,
+        null,
+        null,
+        {
+          repository: r.repository_name ?? '',
+          number: r.number,
+          url: r.url,
+          state: r.state,
+          checksStatus: r.checks_status,
+          observedAt: r.ts.toISOString(),
+          needsRefresh: r.needs_refresh,
+          taskId: r.task_id,
+          taskTitle: r.task_title,
+          matchedOn: byTitle ? 'task_title' : 'reference',
+        },
+      ),
     );
   }
 

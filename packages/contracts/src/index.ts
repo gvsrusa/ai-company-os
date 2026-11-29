@@ -35,3 +35,5 @@ export * from './changes.js';
 export * from './baseline-checks.js';
 export * from './first-deliverable.js';
 export * from './task-list.js';
+export * from './runnable-work.js';
+export * from './run-files.js';

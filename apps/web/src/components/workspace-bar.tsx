@@ -6,6 +6,7 @@ import { Combobox } from '@base-ui/react/combobox';
 import { PanelLeft, Search } from 'lucide-react';
 import type { SearchKind, SearchRun, SearchSignal } from '@aicos/contracts';
 import {
+  findPullRequests,
   findRuns,
   findSignals,
   paletteItems,
@@ -44,10 +45,12 @@ const KIND_LABEL: Record<SearchKind, string> = {
  * ADR-0146: what the palette searches: everything (places and the mixed record search), the run
  * finder (every project, by task title and/or recorded state) or plan drafts.
  */
-type Mode = 'all' | 'runs' | 'drafts' | 'signals';
+type Mode = 'all' | 'runs' | 'prs' | 'drafts' | 'signals';
 const MODES: { value: Mode; text: string }[] = [
   { value: 'all', text: 'Everything' },
   { value: 'runs', text: 'Runs' },
+  // ADR-0154: tracked pull requests by reference or by the title of the task each delivers.
+  { value: 'prs', text: 'Pull requests' },
   { value: 'drafts', text: 'Plan drafts' },
   // ADR-0149: signal occurrences (incidents, alerts…) by exact id or reported title.
   { value: 'signals', text: 'Signals' },
@@ -130,6 +133,8 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   const [mode, setMode] = useState<Mode>('all');
   const [finderState, setFinderState] = useState<SearchRun['state'] | ''>('');
   const [finderProject, setFinderProject] = useState('');
+  /** ADR-0154: the pull request finder's project ('' = every project). */
+  const [prProject, setPrProject] = useState('');
   const [loadingMore, setLoadingMore] = useState(false);
   /** ADR-0149: the signal finder's company, status and severity ('' = any). */
   const [sigCompany, setSigCompany] = useState('');
@@ -151,13 +156,15 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
   const scopeKey =
     mode === 'runs'
       ? `runs:${finderState}:${finderProject}`
-      : mode === 'signals'
-        ? `signals:${sigCompany}:${sigStatus}:${sigSeverity}`
-        : mode === 'drafts'
-          ? 'drafts'
-          : scopeId
-            ? `${scopeId}:${stateIn}`
-            : null;
+      : mode === 'prs'
+        ? `prs:${prProject}`
+        : mode === 'signals'
+          ? `signals:${sigCompany}:${sigStatus}:${sigSeverity}`
+          : mode === 'drafts'
+            ? 'drafts'
+            : scopeId
+              ? `${scopeId}:${stateIn}`
+              : null;
   const [railHidden, setRailHidden] = useState(collapsed);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<PaletteItem[] | null>(null);
@@ -226,11 +233,13 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
               ...(finderState ? { state: finderState } : {}),
               ...(finderProject ? { projectId: finderProject } : {}),
             })
-          : mode === 'signals'
-            ? signalAsk(q)
-            : mode === 'drafts'
-              ? searchPlanDrafts(tenantId, q)
-              : searchRecords(tenantId, q, scopeId ?? undefined, stateIn || undefined);
+          : mode === 'prs'
+            ? findPullRequests(tenantId, { q, ...(prProject ? { projectId: prProject } : {}) })
+            : mode === 'signals'
+              ? signalAsk(q)
+              : mode === 'drafts'
+                ? searchPlanDrafts(tenantId, q)
+                : searchRecords(tenantId, q, scopeId ?? undefined, stateIn || undefined);
       ask.then(
         (r) => {
           if (current)
@@ -267,6 +276,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     mode,
     finderState,
     finderProject,
+    prProject,
     tenantId,
     scopeId,
     stateIn,
@@ -283,12 +293,18 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     const r = await (
       mode === 'signals'
         ? signalAsk(asked.q, records.next)
-        : findRuns(tenantId, {
-            q: asked.q,
-            ...(finderState ? { state: finderState } : {}),
-            ...(finderProject ? { projectId: finderProject } : {}),
-            cursor: records.next,
-          })
+        : mode === 'prs'
+          ? findPullRequests(tenantId, {
+              q: asked.q,
+              ...(prProject ? { projectId: prProject } : {}),
+              cursor: records.next,
+            })
+          : findRuns(tenantId, {
+              q: asked.q,
+              ...(finderState ? { state: finderState } : {}),
+              ...(finderProject ? { projectId: finderProject } : {}),
+              cursor: records.next,
+            })
     ).catch(() => null);
     setLoadingMore(false);
     setAnswer((now) =>
@@ -328,6 +344,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
     setMode('all');
     setFinderState('');
     setFinderProject('');
+    setPrProject('');
     setSigCompany('');
     setSigStatus('');
     setSigSeverity('');
@@ -396,26 +413,30 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                 aria-label={
                   mode === 'runs'
                     ? 'Find runs by task title'
-                    : mode === 'signals'
-                      ? 'Find signals by title or id'
-                      : mode === 'drafts'
-                        ? 'Find plan drafts'
-                        : scopeId
-                          ? `Search ${projectName ?? 'this project'}`
-                          : 'Search or jump to…'
+                    : mode === 'prs'
+                      ? 'Find pull requests by task title or reference'
+                      : mode === 'signals'
+                        ? 'Find signals by title or id'
+                        : mode === 'drafts'
+                          ? 'Find plan drafts'
+                          : scopeId
+                            ? `Search ${projectName ?? 'this project'}`
+                            : 'Search or jump to…'
                 }
                 placeholder={
                   mode === 'runs'
                     ? 'Task title, or leave empty and choose a state'
-                    : mode === 'signals'
-                      ? 'Reported title or signal id, or leave empty and choose a filter'
-                      : mode === 'drafts'
-                        ? 'Objective or proposed task title, or paste a draft id'
-                        : scopeId
-                          ? stateIn
-                            ? 'Find a run in this project by its task’s title'
-                            : 'Find a task, run, requirement, pull request or knowledge in this project'
-                          : 'Find a task, project, application, approval… or paste an id, commit, digest or pull request'
+                    : mode === 'prs'
+                      ? 'Task title, owner/repo#n, #n or a GitHub pull request URL'
+                      : mode === 'signals'
+                        ? 'Reported title or signal id, or leave empty and choose a filter'
+                        : mode === 'drafts'
+                          ? 'Objective or proposed task title, or paste a draft id'
+                          : scopeId
+                            ? stateIn
+                              ? 'Find a run in this project by its task’s title'
+                              : 'Find a task, run, requirement, pull request or knowledge in this project'
+                            : 'Find a task, project, application, approval… or paste an id, commit, digest or pull request'
                 }
                 className="h-12 w-full bg-transparent outline-none placeholder:text-muted-foreground"
               />
@@ -468,6 +489,32 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                     value={finderProject}
                     onChange={(e) => {
                       setFinderProject(e.target.value);
+                      inputRef.current?.focus();
+                    }}
+                    className="h-6 max-w-[14rem] min-w-0 rounded-md border bg-background px-1.5 text-xs text-foreground"
+                  >
+                    <option value="">Every project</option>
+                    {projectChoices.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.text}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            ) : null}
+            {mode === 'prs' ? (
+              <div
+                role="group"
+                aria-label="Pull request filters"
+                className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-3 py-1.5 text-xs text-muted-foreground"
+              >
+                <label className="flex min-w-0 items-center gap-1.5">
+                  Project
+                  <select
+                    value={prProject}
+                    onChange={(e) => {
+                      setPrProject(e.target.value);
                       inputRef.current?.focus();
                     }}
                     className="h-6 max-w-[14rem] min-w-0 rounded-md border bg-background px-1.5 text-xs text-foreground"
@@ -612,21 +659,25 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                         ? !ready
                           ? 'Choose a state, or type at least two characters of a task title, to find runs in every project.'
                           : 'No runs match.'
-                        : mode === 'signals'
+                        : mode === 'prs'
                           ? !ready
-                            ? 'Type at least two characters of a reported title, paste a signal id, or choose a filter, to find signals in every company.'
-                            : 'No signals match.'
-                          : mode === 'drafts'
+                            ? 'Type at least two characters of the task’s title, or paste a pull request reference, to find tracked pull requests.'
+                            : 'No tracked pull requests match.'
+                          : mode === 'signals'
                             ? !ready
-                              ? 'Type at least two characters of an objective or proposed task title, or paste a draft id.'
-                              : 'No plan drafts match.'
-                            : scopeId
-                              ? trimmed.length < 2
-                                ? 'Type at least two characters to search this project’s tasks, runs, requirements, pull requests and knowledge.'
-                                : stateIn
-                                  ? `No ${RUN_STATES.find((s) => s.value === stateIn)?.text.toLowerCase() ?? 'runs'} in this project match.`
-                                  : 'No matches in this project.'
-                              : 'No matches.'}
+                              ? 'Type at least two characters of a reported title, paste a signal id, or choose a filter, to find signals in every company.'
+                              : 'No signals match.'
+                            : mode === 'drafts'
+                              ? !ready
+                                ? 'Type at least two characters of an objective or proposed task title, or paste a draft id.'
+                                : 'No plan drafts match.'
+                              : scopeId
+                                ? trimmed.length < 2
+                                  ? 'Type at least two characters to search this project’s tasks, runs, requirements, pull requests and knowledge.'
+                                  : stateIn
+                                    ? `No ${RUN_STATES.find((s) => s.value === stateIn)?.text.toLowerCase() ?? 'runs'} in this project match.`
+                                    : 'No matches in this project.'
+                                : 'No matches.'}
                   </Combobox.Empty>
                   <Combobox.List>
                     {(g: Group) => (
@@ -667,7 +718,7 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                       Couldn’t search records: {records.message}
                     </p>
                   ) : null}
-                  {(mode === 'runs' || mode === 'signals') &&
+                  {(mode === 'runs' || mode === 'signals' || mode === 'prs') &&
                   records.state === 'done' &&
                   records.next ? (
                     <p className="m-0 flex justify-center px-3 py-2">
@@ -682,7 +733,9 @@ export function WorkspaceBar({ tenantId, collapsed }: { tenantId: string; collap
                           ? 'Loading…'
                           : mode === 'signals'
                             ? 'Show more signals'
-                            : 'Show more runs'}
+                            : mode === 'prs'
+                              ? 'Show more pull requests'
+                              : 'Show more runs'}
                       </Button>
                     </p>
                   ) : null}

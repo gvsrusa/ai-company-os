@@ -113,6 +113,9 @@ export const ERROR_CODES = {
   /** ADR-0148: the objective changed since the plan was drafted or last confirmed; review the
    * objective changes on the plan, or draft a new one. */
   plan_objective_changed: 409,
+  /** ADR-0154: the blueprint plan recomputed at apply time is not the one confirmed (another
+   * company, version or policy choice, or a relevant target changed); nothing was written. */
+  blueprint_plan_changed: 409,
   conflict: 409,
   precondition_failed: 412,
   payload_too_large: 413,

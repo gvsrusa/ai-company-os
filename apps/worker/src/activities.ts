@@ -34,6 +34,10 @@ import {
   WORKSPACE_EDIT_GRANT,
   WORKSPACE_EDIT_SPEC,
   WORKSPACE_EDIT_TOOL,
+  WORKSPACE_READ_REVISION_SPEC,
+  WORKSPACE_SEARCH_GRANT,
+  WORKSPACE_SEARCH_SPEC,
+  WORKSPACE_SEARCH_TOOL,
   WORKSPACE_TOOLS,
   DESIGN_TOOLS,
   modelTool,
@@ -96,6 +100,7 @@ import {
   publicationProblem,
   POOL_OUTPUT_ALLOWANCE_FIELD,
   POOL_PUBLISH_FILES_FIELD,
+  POOL_READ_REVISION_FIELD,
   POOL_READ_WINDOW_FIELD,
   POOL_WORKSPACE_RECOVERY_FIELD,
   POOL_WORKSPACE_STATE_FIELD,
@@ -125,6 +130,12 @@ import {
 } from './read-window.js';
 import { MAX_FILE_BYTES, WorkspacePathError } from './workspace.js';
 import { applyEdit, editRequest, fileRevision } from './workspace-edit.js';
+import {
+  decodeSearchCursor,
+  searchEvent,
+  searchProblem,
+  searchRequest,
+} from './workspace-search.js';
 import { poolPublication, privateEditBound, privateWriteRefusal } from './publication-limit.js';
 import { argumentsDigest, REFUSABLE_TOOLS, workspaceRefusal } from './tool-refusal.js';
 import { baselinePayload, runBaselinePin } from './baseline-pin.js';
@@ -451,16 +462,33 @@ export async function poolOf(
   return pool;
 }
 
-/** ADR-0147: the workspace operations a run's executor runs (the targeted edit included). */
-const WORKSPACE_OPS = [...WORKSPACE_TOOLS, WORKSPACE_EDIT_TOOL];
-/** ADR-0147: the grant a tool call is authorized by (the edit: the write grant). */
-const grantOf = (name: string) => (name === WORKSPACE_EDIT_TOOL ? WORKSPACE_EDIT_GRANT : name);
+/**
+ * ADR-0147: the workspace operations a run's executor runs (the targeted edit included).
+ * ADR-0151: and the literal search.
+ */
+const WORKSPACE_OPS = [...WORKSPACE_TOOLS, WORKSPACE_EDIT_TOOL, WORKSPACE_SEARCH_TOOL];
+/**
+ * ADR-0147: the grant a tool call is authorized by (the edit: the write grant).
+ * ADR-0151: the search: the read grant.
+ */
+const grantOf = (name: string) =>
+  name === WORKSPACE_EDIT_TOOL
+    ? WORKSPACE_EDIT_GRANT
+    : name === WORKSPACE_SEARCH_TOOL
+      ? WORKSPACE_SEARCH_GRANT
+      : name;
+/** ADR-0151: RUN_STARTED `offeredFeatures`: a bounded read may ask for the file's revision. */
+const PAGE_REVISION = 'read_revision';
 
 /**
- * ADR-0147: a worker of the run's pool that implements the targeted edit (a recognized release
- * with the feature) reported within the online window.
+ * ADR-0147: the pool features (of `workspace_edit`, ADR-0151: `workspace_search`,
+ * `read_revision`) a worker of the run's pool implements (a recognized release with the
+ * feature) and reported within the online window.
  */
-async function poolOffersEdit(trx: Transaction<DB>, poolId: string): Promise<boolean> {
+async function poolOffers(
+  trx: Transaction<DB>,
+  poolId: string,
+): Promise<(f: 'workspace_edit' | 'workspace_search' | 'read_revision') => boolean> {
   const online = await trx
     .selectFrom('worker_pool_versions')
     .select('version')
@@ -471,11 +499,14 @@ async function poolOffersEdit(trx: Transaction<DB>, poolId: string): Promise<boo
       sql<Date>`now() - make_interval(secs => ${POOL_OFFLINE_AFTER_SECONDS})`,
     )
     .execute();
-  return online.some((v) => poolWorkerHas(v.version, 'workspace_edit'));
+  return (f) => online.some((v) => poolWorkerHas(v.version, f));
 }
 
-/** ADR-0147: the run offers workspace_edit, as recorded when it started (RUN_STARTED). */
-async function editOffered(trx: Transaction<DB>, env: WorkEnvelope): Promise<boolean> {
+/** ADR-0147/0151: what the run offers beyond its grants, as recorded when it started. */
+async function runOffers(
+  trx: Transaction<DB>,
+  env: WorkEnvelope,
+): Promise<{ tools: string[]; features: string[] }> {
   const started = await trx
     .selectFrom('run_events')
     .select('payload')
@@ -483,8 +514,15 @@ async function editOffered(trx: Transaction<DB>, env: WorkEnvelope): Promise<boo
     .where('seq', '=', 1)
     .where('type', '=', 'RUN_STARTED')
     .executeTakeFirst();
-  const tools = (started?.payload as { offeredTools?: unknown } | undefined)?.offeredTools;
-  return Array.isArray(tools) && tools.includes(WORKSPACE_EDIT_TOOL);
+  const p = started?.payload as { offeredTools?: unknown; offeredFeatures?: unknown } | undefined;
+  const strings = (v: unknown) =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  return { tools: strings(p?.offeredTools), features: strings(p?.offeredFeatures) };
+}
+
+/** ADR-0147: the run offers workspace_edit, as recorded when it started (RUN_STARTED). */
+async function editOffered(trx: Transaction<DB>, env: WorkEnvelope): Promise<boolean> {
+  return (await runOffers(trx, env)).tools.includes(WORKSPACE_EDIT_TOOL);
 }
 
 /** Endpoint row for an `openai-compatible:` route as a pool receives it (no secret values). */
@@ -825,10 +863,19 @@ export function createActivities(deps: Deps) {
         }
         // ADR-0147: the targeted edit is offered when the write is granted and the executor
         // implements it. Decided once, when the run starts (a retried start reads the record).
+        // ADR-0151: so are the literal search (the read grant) and a page's revision (with the
+        // edit), each where the executor implements it.
+        const has = run.worker_pool_id ? await poolOffers(trx, run.worker_pool_id) : () => true;
         const edit =
-          coding &&
-          run.effective_tools.includes(WORKSPACE_EDIT_GRANT) &&
-          (!run.worker_pool_id || (await poolOffersEdit(trx, run.worker_pool_id)));
+          coding && run.effective_tools.includes(WORKSPACE_EDIT_GRANT) && has('workspace_edit');
+        const search =
+          coding && run.effective_tools.includes(WORKSPACE_SEARCH_GRANT) && has('workspace_search');
+        const pageRevision =
+          edit && run.effective_tools.includes('workspace_read') && has('read_revision');
+        const offeredTools = [
+          ...(edit ? [WORKSPACE_EDIT_TOOL] : []),
+          ...(search ? [WORKSPACE_SEARCH_TOOL] : []),
+        ];
         await emit(trx, env, run.company_id, 1, 'RUN_STARTED', {
           agentVersion: run.agent_version,
           modelRoute: base.modelRoutes[0],
@@ -837,9 +884,15 @@ export function createActivities(deps: Deps) {
           adapterVersion: AGENT_RUNTIME_VERSION,
           tools: run.effective_tools,
           ...(pool ? { workerPool: pool.task_queue } : {}),
-          ...(edit ? { offeredTools: [WORKSPACE_EDIT_TOOL] } : {}),
+          ...(offeredTools.length ? { offeredTools } : {}),
+          ...(pageRevision ? { offeredFeatures: [PAGE_REVISION] } : {}),
         });
-        const offered = await editOffered(trx, env);
+        const offers = await runOffers(trx, env);
+        const offered = offers.tools.includes(WORKSPACE_EDIT_TOOL);
+        const searchable = offers.tools.includes(WORKSPACE_SEARCH_TOOL);
+        const readSpec = offers.features.includes(PAGE_REVISION)
+          ? WORKSPACE_READ_REVISION_SPEC
+          : null;
         const integ = await integrationCatalog(trx, run.company_id, run.effective_tools);
         // ADR-0107: the brief pinned when the run was queued (a retried start reads the same).
         const brief = await authorizedBrief(trx, run, task);
@@ -850,6 +903,11 @@ export function createActivities(deps: Deps) {
           tools: run.effective_tools.flatMap((t) => {
             const spec = TOOL_SPECS[t] ?? integ.get(t)?.spec;
             if (!spec) return [];
+            if (t === WORKSPACE_SEARCH_GRANT)
+              return [
+                modelTool(readSpec ?? spec),
+                ...(searchable ? [modelTool(WORKSPACE_SEARCH_SPEC)] : []),
+              ];
             return offered && t === WORKSPACE_EDIT_GRANT
               ? [modelTool(spec), modelTool(WORKSPACE_EDIT_SPEC)]
               : [modelTool(spec)];
@@ -862,7 +920,9 @@ export function createActivities(deps: Deps) {
                 run.effective_tools.flatMap((t) =>
                   offered && t === WORKSPACE_EDIT_GRANT
                     ? [toolModelName(t), WORKSPACE_EDIT_TOOL]
-                    : [toolModelName(t)],
+                    : searchable && t === WORKSPACE_SEARCH_GRANT
+                      ? [toolModelName(t), WORKSPACE_SEARCH_TOOL]
+                      : [toolModelName(t)],
                 ),
               ),
             },
@@ -1153,6 +1213,8 @@ export function createActivities(deps: Deps) {
         workspaceState?: string;
         /** ADR-0136: a bounded workspace_read. */
         readWindow?: { cursor: string | null; maxBytes: number };
+        /** ADR-0151: the bounded read asks for the file's revision too. */
+        readRevision?: true;
         /** ADR-0147: a workspace_edit's bound for its edited content. */
         edit?: { maxSerializedBytes: number };
       };
@@ -1188,6 +1250,18 @@ export function createActivities(deps: Deps) {
             reason: run.worker_pool_id
               ? `tool "${WORKSPACE_EDIT_TOOL}" is not offered on this run: no worker of its private pool that implements it (${poolJobRelease(['workspace_edit'])} or later) was online when the run started; use workspace_write`
               : `tool "${WORKSPACE_EDIT_TOOL}" is not offered on this run; use workspace_write`,
+          };
+        // ADR-0151: workspace_search is authorized by the read grant, and only where offered.
+        if (
+          decision.allowed &&
+          name === WORKSPACE_SEARCH_TOOL &&
+          !(await runOffers(trx, env)).tools.includes(WORKSPACE_SEARCH_TOOL)
+        )
+          decision = {
+            allowed: false as const,
+            reason: run.worker_pool_id
+              ? `tool "${WORKSPACE_SEARCH_TOOL}" is not offered on this run: no worker of its private pool that implements it (${poolJobRelease(['workspace_search'])} or later) was online when the run started; use workspace_list and workspace_read`
+              : `tool "${WORKSPACE_SEARCH_TOOL}" is not offered on this run; use workspace_list and workspace_read`,
           };
         if (!decision.allowed) {
           await emit(trx, env, run.company_id, input.seq + 1, 'TOOL_REJECTED', {
@@ -1228,14 +1302,31 @@ export function createActivities(deps: Deps) {
             // that would answer it with a whole file); a write whose publication or rebuild would
             // exceed the job limit is refused before it reaches the pool's disk.
             let readWindow: { cursor: string | null; maxBytes: number } | undefined;
+            let readRevision = false;
             try {
               if (name === 'workspace_read' && isBoundedRead(args)) {
-                readWindow = readRequest(args);
+                const req = readRequest(args);
+                readWindow = { cursor: req.cursor, maxBytes: req.maxBytes };
                 if (readWindow.cursor !== null)
                   decodeReadCursor(readWindow.cursor, readPath(args.path), {
                     runId: env.runId,
                     state: workspaceState,
                   });
+                // ADR-0151: a page's revision only where the run offers it (a pool release
+                // that gives it was online when the run started).
+                if (req.revision) {
+                  if (!(await runOffers(trx, env)).features.includes(PAGE_REVISION))
+                    throw new ToolInputError(
+                      `revision with a page is not offered on this run (it needs ${poolJobRelease(['read_revision'])} or later); read the whole file (without maxBytes and cursor) for its revision`,
+                    );
+                  readRevision = true;
+                }
+              }
+              // ADR-0151: a search is checked here (literal, directory, continuation).
+              if (name === WORKSPACE_SEARCH_TOOL) {
+                const req = searchRequest(args);
+                if (req.cursor !== null)
+                  decodeSearchCursor(req.cursor, req, { runId: env.runId, state: workspaceState });
               }
             } catch (e) {
               if (e instanceof WorkspacePathError) throw new ToolInputError(e.message);
@@ -1281,6 +1372,7 @@ export function createActivities(deps: Deps) {
                 arguments: args,
                 workspaceState,
                 ...(readWindow ? { readWindow } : {}),
+                ...(readRevision ? { readRevision: true as const } : {}),
                 ...(edit ? { edit } : {}),
                 // ADR-0074: the pool runs the run's own test profile.
                 ...(name === 'run_tests' ? { testProfile: await runTestProfile(trx, env) } : {}),
@@ -1311,7 +1403,10 @@ export function createActivities(deps: Deps) {
               target,
               name,
               input.call.arguments,
-              { revision: await editOffered(trx, env) },
+              await runOffers(trx, env).then((o) => ({
+                revision: o.tools.includes(WORKSPACE_EDIT_TOOL),
+                pageRevision: o.features.includes(PAGE_REVISION),
+              })),
             ));
           } else if (PULL_REQUEST_TOOLS.includes(name)) {
             // High risk: records an approval request only; nothing outside the run changes.
@@ -1515,6 +1610,30 @@ export function createActivities(deps: Deps) {
                 status: 'error',
                 message: `the private worker is older than ${poolJobRelease(['workspace_edit'])} and cannot make a targeted edit; nothing was changed. Write the whole file with workspace_write, or ask the company to upgrade the private worker`,
               };
+            // ADR-0151: a pool worker released before the literal search (or the page revision)
+            // refuses the call before reading anything; the agent is told, the run goes on.
+            if (
+              job.status === 'failed' &&
+              input.kind === 'workspace_tool' &&
+              reported === 'PoolInputInvalid' &&
+              !(job.error_message ?? '').includes(`"${POOL_WORKSPACE_STATE_FIELD}"`) &&
+              !(job.error_message ?? '').includes(`"${POOL_WORKSPACE_RECOVERY_FIELD}"`)
+            ) {
+              const asked = input.input as { name?: unknown; readRevision?: unknown };
+              if (asked.name === WORKSPACE_SEARCH_TOOL)
+                return {
+                  status: 'error',
+                  message: `the private worker is older than ${poolJobRelease(['workspace_search'])} and cannot search the working copy; nothing was read. Use workspace_list and workspace_read, or ask the company to upgrade the private worker`,
+                };
+              if (
+                asked.readRevision === true &&
+                (job.error_message ?? '').includes(`"${POOL_READ_REVISION_FIELD}"`)
+              )
+                return {
+                  status: 'error',
+                  message: `the private worker is older than ${poolJobRelease(['read_revision'])} and cannot give a file's revision with a page; read the whole file (at most 200000 bytes) without maxBytes and cursor for its revision, or ask the company to upgrade the private worker`,
+                };
+            }
             // ADR-0136: a pool worker released before bounded reads refuses the page request
             // before reading anything; the agent is told (a tool error), the run goes on.
             if (
@@ -2140,6 +2259,19 @@ export function createActivities(deps: Deps) {
             ? windowProblem(r, rel, { runId: env.runId, state }, req)
             : 'the working copy is not prepared';
           if (problem) return invalid(problem);
+          // ADR-0151: where the run's records hold the file's content, the page and its
+          // revision must be exactly that content's.
+          const known = finalFiles(await recordedWrites(trx, env)).find((f) => f.path === rel);
+          if (known) {
+            const bytes = Buffer.from(known.content, 'utf8');
+            if (
+              bytes.length !== r.size ||
+              !bytes.subarray(r.start, r.end).equals(Buffer.from(r.content, 'utf8'))
+            )
+              return invalid("a page that the run's recorded content of the file does not give");
+            if (typeof r.revision === 'string' && r.revision !== fileRevision(bytes))
+              return invalid("a revision that is not the run's recorded content of the file");
+          }
           const page = {
             path: r.path,
             content: r.content,
@@ -2151,10 +2283,55 @@ export function createActivities(deps: Deps) {
           };
           // ADR-0147: a page that holds the whole file names its revision.
           data =
-            page.start === 0 && page.complete && (await editOffered(trx, env))
-              ? { ...page, revision: fileRevision(page.content) }
-              : page;
-          extra = windowEvent(page);
+            r.revision !== undefined
+              ? { ...page, revision: r.revision }
+              : page.start === 0 && page.complete && (await editOffered(trx, env))
+                ? { ...page, revision: fileRevision(page.content) }
+                : page;
+          extra = {
+            ...windowEvent(page),
+            ...(r.revision !== undefined ? { revision: r.revision } : {}),
+          };
+        } else if (name === WORKSPACE_SEARCH_TOOL && r.status === 'searched') {
+          // ADR-0151: a search page is accepted only as asked: directory, order, bounds and a
+          // continuation bound to this run, literal and state; a match in a file whose content
+          // the run's records hold must be at that content's literal.
+          const state = await committedState(trx, env);
+          let req;
+          try {
+            req = searchRequest(input.arguments);
+          } catch {
+            return invalid('a search for an invalid request');
+          }
+          const problem = state
+            ? searchProblem(r, req, { runId: env.runId, state })
+            : 'the working copy is not prepared';
+          if (problem) return invalid(problem);
+          const files = new Map(
+            finalFiles(await recordedWrites(trx, env)).map((f) => [f.path, f.content]),
+          );
+          const literal = Buffer.from(req.literal, 'utf8');
+          for (const m of r.matches) {
+            const content = files.get(m.path);
+            if (
+              content !== undefined &&
+              !Buffer.from(content, 'utf8')
+                .subarray(m.start, m.start + literal.length)
+                .equals(literal)
+            )
+              return invalid("a match that the run's recorded content of the file does not hold");
+          }
+          const page = {
+            path: r.path,
+            matches: r.matches,
+            filesScanned: r.filesScanned,
+            bytesScanned: r.bytesScanned,
+            binaryFiles: r.binaryFiles,
+            exhaustive: r.exhaustive,
+            nextCursor: r.next,
+          };
+          data = page;
+          extra = { ...searchEvent(page, req.literal), workerPool: true };
         } else if (name === 'workspace_read' && r.status === 'read') {
           if (isBoundedRead(input.arguments))
             return invalid(

@@ -24,6 +24,12 @@ import {
   READ_WINDOW_MAX_BYTES,
   READ_WINDOW_MIN_BYTES,
 } from './read-window.js';
+import {
+  SEARCH_CURSOR_PATTERN,
+  SEARCH_MAX_FILES,
+  SEARCH_MAX_MATCHES,
+  SEARCH_SCAN_BYTES,
+} from './workspace-search.js';
 
 /**
  * Data contract between the platform worker and a private worker pool (RUN-012, ADR-0035).
@@ -247,12 +253,16 @@ export type PoolSandboxResult = z.infer<typeof PoolSandboxResult>;
 export const PoolWorkspaceToolInput = z
   .object({
     repo: PoolRepo,
-    /** ADR-0147: `workspace_edit` (aicos-private-worker/0.7.0; older releases refuse it). */
+    /**
+     * ADR-0147: `workspace_edit` (aicos-private-worker/0.7.0; older releases refuse it).
+     * ADR-0151: `workspace_search` (aicos-private-worker/0.8.0; older releases refuse it).
+     */
     name: z.enum([
       'workspace_list',
       'workspace_read',
       'workspace_write',
       'workspace_edit',
+      'workspace_search',
       'run_tests',
     ]),
     arguments: z.record(z.string(), z.unknown()),
@@ -283,6 +293,12 @@ export const PoolWorkspaceToolInput = z
       .strict()
       .optional(),
     /**
+     * ADR-0151: a bounded read that also asks for the file's revision (sent only with
+     * `readWindow`, on runs that offer it). Every pool worker released before 0.8.0 refuses the
+     * field (strict input), and the lease claim never gives it to a known-older one.
+     */
+    readRevision: z.literal(true).optional(),
+    /**
      * ADR-0147: a workspace_edit's bound from the run's records: the most serialized bytes the
      * edited content may take in the run's publication and rebuild jobs. Sent with every edit.
      */
@@ -308,6 +324,8 @@ export const PoolWorkspaceToolInput = z
       .optional(),
   })
   .strict();
+/** The workspace_tool input field a pool worker before 0.8.0 does not know (ADR-0151). */
+export const POOL_READ_REVISION_FIELD = 'readRevision';
 /** The workspace_tool input field a pool worker before 0.5.0 does not know (ADR-0136). */
 export const POOL_READ_WINDOW_FIELD = 'readWindow';
 /** The workspace_tool / run_tests field of a same-worker recovery (ADR-0132; 0.5.0). */
@@ -349,6 +367,35 @@ export const PoolWorkspaceToolResult = z.discriminatedUnion('status', [
       size: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
       complete: z.boolean(),
       next: z.string().regex(READ_CURSOR_PATTERN).nullable(),
+      /** ADR-0151 (asked for with `readRevision`): the file's revision, null when too large. */
+      revision: z
+        .string()
+        .regex(/^sha256:[0-9a-f]{64}$/)
+        .nullable()
+        .optional(),
+    })
+    .strict(),
+  /** ADR-0151: one page of a literal search and its continuation. */
+  z
+    .object({
+      status: z.literal('searched'),
+      path: z.union([z.literal('.'), RelPath]),
+      matches: z
+        .array(
+          z
+            .object({
+              path: RelPath,
+              start: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+              excerpt: Text(2_000),
+            })
+            .strict(),
+        )
+        .max(SEARCH_MAX_MATCHES),
+      filesScanned: z.number().int().min(0).max(SEARCH_MAX_FILES),
+      bytesScanned: z.number().int().min(0).max(SEARCH_SCAN_BYTES),
+      binaryFiles: z.number().int().min(0).max(SEARCH_MAX_FILES),
+      exhaustive: z.boolean(),
+      next: z.string().regex(SEARCH_CURSOR_PATTERN).nullable(),
     })
     .strict(),
   z.object({ status: z.literal('written'), path: RelPath }).strict(),

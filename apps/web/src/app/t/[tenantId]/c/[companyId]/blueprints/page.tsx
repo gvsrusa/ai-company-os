@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/table';
 import { shortDigest, SectionTitle } from '@/components/catalog-bits';
 import { ActionForm } from '@/components/action-form';
+import { PLAN_KIND, previewedOf } from '@/components/blueprint-plan-diff';
 import {
   applyBlueprintAction,
   captureBlueprintAction,
@@ -50,15 +51,7 @@ const ACTION: Record<Item['action'], string> = {
     'Weakens: the blueprint’s policy is weaker than this company’s; left out unless you allow it',
   conflict: 'Conflict: something else already uses this name; nothing is applied until resolved',
 };
-const KIND: Record<Item['kind'], string> = {
-  department: 'Department',
-  agent: 'AI employee',
-  execution_policy: 'Execution policy',
-  approval_policy: 'Approval policy',
-  project: 'Project',
-  requirement: 'Requirement',
-  task: 'Task',
-};
+const KIND = PLAN_KIND;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
@@ -70,10 +63,12 @@ export default async function Blueprints({
   searchParams,
 }: {
   params: Promise<{ tenantId: string; companyId: string }>;
-  searchParams: Promise<{ preview?: string }>;
+  searchParams: Promise<{ preview?: string; weaker?: string }>;
 }) {
   const { tenantId, companyId } = await params;
-  const { preview } = await searchParams;
+  const { preview, weaker: weakerParam } = await searchParams;
+  // ADR-0154: whether weaker policies are included is part of the preview, never of the apply.
+  const weaker = weakerParam === '1';
   const t = { tenantId };
   const c = encodeURIComponent(companyId);
   const [tenant, company, list, companies] = await Promise.all([
@@ -99,7 +94,7 @@ export default async function Blueprints({
     chosen && manage
       ? await api(BlueprintPlan, `/v1/companies/${c}/apply-blueprint`, {
           method: 'POST',
-          body: { versionId: chosen.id, dryRun: true, allowWeakerPolicies: false },
+          body: { versionId: chosen.id, dryRun: true, allowWeakerPolicies: weaker },
           tenantId,
         })
       : null;
@@ -261,6 +256,17 @@ export default async function Blueprints({
                   ))}
                 </select>
               </div>
+              <div className="flex min-h-10 items-center gap-2">
+                <input
+                  type="checkbox"
+                  id="weaker"
+                  name="weaker"
+                  value="1"
+                  defaultChecked={weaker}
+                  className="size-4"
+                />
+                <label htmlFor="weaker">Include weaker policies</label>
+              </div>
               <Button type="submit" variant="outline" size="lg">
                 Preview plan
               </Button>
@@ -287,8 +293,13 @@ export default async function Blueprints({
                       <Mono>{plan.data.digest}</Mono>
                     </span>
                     : nothing has been written. {plan.data.created} to create, {plan.data.present}{' '}
-                    already present, {plan.data.kept} kept, {plan.data.weakens} weaker,{' '}
-                    {plan.data.conflicts} conflicts.
+                    already present, {plan.data.kept} kept, {plan.data.weakens} weaker
+                    {plan.data.weakens > 0
+                      ? plan.data.allowWeakerPolicies
+                        ? ' (included)'
+                        : ' (left out)'
+                      : ''}
+                    , {plan.data.conflicts} conflicts.
                   </p>
                 </div>
                 {plan.data.items.length === 0 ? (
@@ -341,24 +352,44 @@ export default async function Blueprints({
                       applying.
                     </p>
                   ) : (
-                    <ActionForm
-                      id="apply"
-                      action={applyBlueprintAction.bind(null, tenantId, companyId, chosen.id)}
-                      idempotencyKey={randomUUID()}
-                      submit="Apply blueprint"
-                      pending="Applying…"
-                      fields={[
-                        {
-                          kind: 'checkbox',
-                          name: 'allowWeakerPolicies',
-                          label: 'Also apply weaker policies',
-                          help:
-                            plan.data.weakens > 0
-                              ? `${plan.data.weakens} blueprint ${plan.data.weakens === 1 ? 'policy is' : 'policies are'} weaker than this company’s (for example fewer approvals or higher limits). Left unticked they are not applied; ticked, each weakening is applied and recorded in the audit log.`
-                              : 'No policy in this plan is weaker than this company’s, so this changes nothing here.',
-                        },
-                      ]}
-                    />
+                    <>
+                      {/* ADR-0154: the apply confirms exactly this preview; the policy choice
+                          is made above, before previewing. */}
+                      <p className="mt-0 mb-3 text-muted-foreground">
+                        {plan.data.weakens > 0
+                          ? plan.data.allowWeakerPolicies
+                            ? `Applies exactly this plan, including ${plan.data.weakens} weaker ${plan.data.weakens === 1 ? 'policy' : 'policies'}; each weakening is recorded in the audit log.`
+                            : `Applies exactly this plan. ${plan.data.weakens} weaker ${plan.data.weakens === 1 ? 'policy is' : 'policies are'} left out; to include ${plan.data.weakens === 1 ? 'it' : 'them'}, tick “Include weaker policies” and preview again.`
+                          : 'Applies exactly this plan. If something it depends on changes first, nothing is applied and the refreshed plan is shown to confirm.'}
+                      </p>
+                      <ActionForm
+                        id="apply"
+                        action={applyBlueprintAction.bind(
+                          null,
+                          tenantId,
+                          companyId,
+                          chosen.id,
+                          chosen.blueprintName,
+                          chosen.number,
+                        )}
+                        idempotencyKey={randomUUID()}
+                        submit="Apply this plan"
+                        pending="Applying…"
+                        fields={[
+                          { kind: 'hidden', name: 'planDigest', value: plan.data.planDigest },
+                          {
+                            kind: 'hidden',
+                            name: 'allowWeakerPolicies',
+                            value: plan.data.allowWeakerPolicies ? 'true' : 'false',
+                          },
+                          {
+                            kind: 'hidden',
+                            name: 'previewed',
+                            value: previewedOf(plan.data.items),
+                          },
+                        ]}
+                      />
+                    </>
                   )}
                 </div>
               </div>

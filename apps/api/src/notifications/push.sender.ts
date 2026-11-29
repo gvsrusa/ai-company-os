@@ -140,6 +140,9 @@ const STRANDED_REWORK_TEXT = 'Requested rework needs someone to start it in';
 /** ADR-0104: open work a suspension just handed to the reader (an owner or admin). */
 const TAKEOVER_TEXT = 'Open work from a suspended teammate is now yours in';
 
+/** A takeover alert whose suspension was ended (reinstated) or replaced by a later one. */
+const TAKEOVER_ENDED = 'the suspension it hands over no longer applies';
+
 const UUID_RE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const TAKEOVER = new RegExp(`^takeover:(${UUID_RE}):(task:${UUID_RE}:.+)$`);
 /**
@@ -289,7 +292,11 @@ export class PushSender {
    * same record for a later episode (a newer invalidation, a correction due again), which has
    * its own delivery; this one is then not sent.
    */
-  private async episodeCurrent(scope: TenantScope, d: Claimed, item: Item): Promise<boolean> {
+  private async episodeCurrent(
+    scope: TenantScope,
+    d: Pick<Claimed, 'kind' | 'episode' | 'record_id' | 'user_id'>,
+    item: Item,
+  ): Promise<boolean> {
     // ADR-0117: a rework delivery is current while the subscriber's item is still that rework
     // (the same transition); a newer rework is its own episode, with its own delivery.
     if (d.kind === 'rework_requested') return item.transitionId === reworkTransitionOf(d.episode);
@@ -380,6 +387,31 @@ export class PushSender {
   }
 
   /**
+   * ADR-0153 "Open current action": the queue destination one recorded delivery still stands for,
+   * for its subscriber now, or null once that work ended. The same checks the sender makes before
+   * a request (`process`): the subscriber is an active member; the record is in their own work
+   * queue for that kind (the one-record queue predicate, as their GET /work-queue would show it);
+   * the delivery's episode is still the record's current one (so an old alert never points at a
+   * later handoff, rework or verification episode of the same record); and a takeover alert's
+   * suspension still applies. The path is the queue's own (`itemPath`, as in My Work). Nothing
+   * is sent or recorded: the delivery's stored outcome is untouched.
+   */
+  async currentAction(
+    tenantId: string,
+    d: Pick<Claimed, 'id' | 'subscription_id' | 'kind' | 'episode' | 'record_id' | 'user_id'>,
+  ): Promise<string | null> {
+    const scope = { tenantId, userId: d.user_id };
+    const role = await withUserTx(this.db, d.user_id, (trx) => membershipRole(trx, tenantId));
+    if (!role || !isRole(role) || !can(role, 'tenant.read')) return null;
+    const item = await this.queue.item(scope, role, queueKindOf(d.kind, d.episode), d.record_id);
+    if (!item || !(await this.episodeCurrent(scope, d, item))) return null;
+    if (takeoverOf(d.episode)) {
+      if ((await this.takeoverHold(tenantId, d, item)) === TAKEOVER_ENDED) return null;
+    }
+    return itemPath(tenantId, item);
+  }
+
+  /**
    * ADR-0104: one alert per owner or admin for taking over a suspended person's follow-up.
    *
    * - A takeover delivery is sent only while the item the subscriber sees fell to them from that
@@ -393,7 +425,11 @@ export class PushSender {
    * Returns the reason to skip, or null to send. The task's episode itself was checked by
    * `episodeCurrent`.
    */
-  private async takeoverHold(tenantId: string, d: Claimed, item: Item): Promise<string | null> {
+  private async takeoverHold(
+    tenantId: string,
+    d: Pick<Claimed, 'id' | 'subscription_id' | 'kind' | 'episode'>,
+    item: Item,
+  ): Promise<string | null> {
     if (d.kind !== 'failed_run' && d.kind !== 'blocked_task') return null;
     const t = takeoverOf(d.episode);
     const from = item.routedFrom;
@@ -433,7 +469,7 @@ export class PushSender {
           return 'superseded by the takeover alert';
         return null;
       }
-      if (open?.id !== t.suspensionId) return 'the suspension it hands over no longer applies';
+      if (open?.id !== t.suspensionId) return TAKEOVER_ENDED;
       if ((await delivery(t.taskEpisode))?.status === 'sent')
         return 'already alerted for this episode';
       return null;

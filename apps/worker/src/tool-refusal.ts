@@ -13,6 +13,8 @@ export const REFUSABLE_TOOLS = [
   'workspace_write',
   // ADR-0147: a refused targeted edit changes nothing either.
   'workspace_edit',
+  // ADR-0151: nor does a refused literal search.
+  'workspace_search',
 ];
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');

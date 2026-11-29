@@ -25,6 +25,7 @@ import { publishVerified, workspaceRevision } from './publication.js';
 import { poolBaselineTests } from './pool-baseline.js';
 import { poolPlanCall } from './pool-planning.js';
 import { readWindow } from './read-window.js';
+import { searchRequest, searchWorkspace } from './workspace-search.js';
 import { editFile, editRequest } from './workspace-edit.js';
 import {
   countFiles,
@@ -390,11 +391,12 @@ export function createPoolActivities(deps: PoolDeps) {
               // ADR-0136: one bounded page, its continuation bound to the committed state.
               if (!state)
                 return { status: 'error', message: 'a bounded read needs the committed state' };
+              // ADR-0151: with `readRevision`, the page names the file's revision too.
               const w = await readWindow(
                 dir,
                 args.path,
                 { runId: input.repo.runId, state },
-                input.readWindow,
+                input.readRevision ? { ...input.readWindow, revision: true } : input.readWindow,
               );
               return {
                 status: 'read_window',
@@ -405,6 +407,7 @@ export function createPoolActivities(deps: PoolDeps) {
                 size: w.size,
                 complete: w.complete,
                 next: w.nextCursor,
+                ...(input.readRevision ? { revision: w.revision ?? null } : {}),
               };
             }
             return {
@@ -431,6 +434,24 @@ export function createPoolActivities(deps: PoolDeps) {
             await beginWrite(dir, e.path, e.content);
             const written = await writeText(dir, e.path, e.content);
             return { status: 'edited', path: written, content: e.content, sha256: e.sha256 };
+          }
+          case 'workspace_search': {
+            // ADR-0151: one bounded page of a literal search, bound to the committed state.
+            if (!state) return { status: 'error', message: 'a search needs the committed state' };
+            const page = await searchWorkspace(dir, searchRequest(args), {
+              runId: input.repo.runId,
+              state,
+            });
+            return {
+              status: 'searched',
+              path: page.path,
+              matches: page.matches,
+              filesScanned: page.filesScanned,
+              bytesScanned: page.bytesScanned,
+              binaryFiles: page.binaryFiles,
+              exhaustive: page.exhaustive,
+              next: page.nextCursor,
+            };
           }
           case 'run_tests': {
             const p = input.testProfile ?? DEFAULT_TEST_PROFILE;

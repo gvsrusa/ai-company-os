@@ -212,6 +212,8 @@ describe('outstanding invitations (ADR-0150)', () => {
     expect((await listOpen(t)).items.map((i) => i.id)).toEqual([inv.id]);
   });
 
+  // ADR-0154 replaced "a suspended member who redeems stays suspended and the redemption still
+  // completes": that attempt is now refused; see invitation-suspended-redeem.api.test.ts.
   it('redeem racing revoke: one effective outcome; membership and audit agree', async () => {
     const outcomes = { redeemed: 0, revoked: 0 };
     for (let i = 0; i < 6; i += 1) {
@@ -256,28 +258,5 @@ describe('outstanding invitations (ADR-0150)', () => {
       }
     }
     expect(outcomes.redeemed + outcomes.revoked).toBe(6);
-  });
-
-  it('a suspended member who redeems stays suspended and the redemption still completes', async () => {
-    const t = await createTenant(alice, 'outstanding-suspended');
-    const first = await invite(t);
-    await dave.post('/v1/invitations/redeem', { code: first.code }).expect(200);
-    const daveId = await userId(dave);
-    expect(await audits(first.id)).toEqual([{ action: 'invitation.redeemed', actor_id: daveId }]);
-    await db.su.query(
-      `UPDATE memberships SET state = 'suspended' WHERE tenant_id = $1 AND user_id = $2`,
-      [t, daveId],
-    );
-    const second = await invite(t, alice, { role: 'admin' });
-    await dave.post('/v1/invitations/redeem', { code: second.code }).expect(200);
-    expect(
-      (
-        await db.su.query(
-          `SELECT role, state FROM memberships WHERE tenant_id = $1 AND user_id = $2`,
-          [t, daveId],
-        )
-      ).rows,
-    ).toEqual([{ role: 'member', state: 'suspended' }]);
-    await dave.get(`/v1/tenants/${t}`).expect(404);
   });
 });

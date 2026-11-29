@@ -9,6 +9,7 @@ import type {
   CodingSetupStep,
   CodingSetupSubject,
   RunPreview,
+  RunnableWork,
 } from '@aicos/contracts';
 import { can, type Action } from '@aicos/authz';
 import { DomainError, ROLES, type Role } from '@aicos/domain';
@@ -102,6 +103,9 @@ interface ScanPosition {
 }
 const scanScope = (scope: TenantScope, projectId: string, requested: string | undefined) =>
   `coding-setup-pairs\n${scope.tenantId}\n${projectId}\n${requested ?? '-'}`;
+/** ADR-0152: "Find runnable work" scans in a scope of its own (no checklist cursor fits). */
+const runnableScope = (scope: TenantScope, projectId: string) =>
+  `runnable-work\n${scope.tenantId}\n${projectId}`;
 const invalidScan = () => new DomainError('invalid_cursor', 'The pagination cursor is invalid.');
 function scanPosition(v: unknown): ScanPosition {
   const o = v as Partial<ScanPosition> | null;
@@ -764,6 +768,208 @@ export class CodingSetupService {
         taskId: basis.task?.id ?? null,
         taskTitle: basis.task?.title ?? null,
         repositoryId: basis.repo?.id ?? null,
+      },
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * ADR-0152: "Find runnable work" on the project Tasks tab, whatever the first deliverable's
+   * progress. The same bounded pair scan and authoritative run preview as the first-run checklist
+   * (`findPair`), limited to the project's ready coding tasks: state ready, naming one of the
+   * repositories of the applications the project owns, and without an active run authorization
+   * (that starts the task itself when its dependencies clear, ADR-0056). Employees per task as
+   * the checklist orders them. A cursor of its own scope (tenant and project) continues the scan;
+   * a changed candidate sequence restarts it. Reading starts, authorizes and reserves nothing.
+   */
+  async runnable(
+    scope: TenantScope,
+    role: Role,
+    projectId: string,
+    cursor?: string,
+  ): Promise<z.infer<typeof RunnableWork>> {
+    const r = await withTenantTx(this.db, scope, async (trx) => {
+      const project = await trx
+        .selectFrom('projects')
+        .select(['id', 'company_id'])
+        .where('id', '=', projectId)
+        .executeTakeFirst();
+      if (!project) throw new DomainError('not_found', 'The requested resource was not found.');
+      const repos = await trx
+        .selectFrom('repositories as r')
+        .innerJoin('applications as a', 'a.id', 'r.application_id')
+        .leftJoin('connections as c', 'c.id', 'r.connection_id')
+        .select([
+          'r.id',
+          'r.owner_name',
+          'r.repo_name',
+          'r.provider',
+          'r.verification_status',
+          'c.provider as conn_provider',
+          'c.status as conn_status',
+        ])
+        .where('a.owning_project_id', '=', projectId)
+        .orderBy('r.created_at')
+        .orderBy('r.id')
+        .execute();
+      const agents = await trx
+        .selectFrom('agents')
+        .select(['id', 'name', 'allowed_tools', 'model_routes'])
+        .where('company_id', '=', project.company_id)
+        .where('status', '=', 'active')
+        .orderBy('created_at')
+        .orderBy('id')
+        .execute();
+      const tasks = repos.length
+        ? await trx
+            .selectFrom('tasks')
+            .select(['id', 'title', 'version', 'repository_id', 'assignee_agent_id'])
+            .where('project_id', '=', projectId)
+            .where('state', '=', 'ready')
+            .where(
+              'repository_id',
+              'in',
+              repos.map((x) => x.id),
+            )
+            .orderBy('created_at')
+            .orderBy('id')
+            .execute()
+        : [];
+      const authorized = tasks.length
+        ? await trx
+            .selectFrom('task_run_intents')
+            .select('task_id')
+            .where(
+              'task_id',
+              'in',
+              tasks.map((t) => t.id),
+            )
+            .where('state', '=', 'active')
+            .where('run_id', 'is', null)
+            .where('expires_at', '>', sql<Date>`now()`)
+            .execute()
+        : [];
+      return {
+        project,
+        repos,
+        agents,
+        tasks,
+        authorized: new Set(authorized.map((x) => x.task_id)),
+      };
+    });
+    const { project, repos, agents, tasks, authorized } = r;
+    const resume = cursor
+      ? scanPosition(this.cursors.open(runnableScope(scope, projectId), cursor))
+      : null;
+    const policy = await this.runtime.getPolicy(scope, project.company_id);
+    const coders = agents.filter(
+      (a) => a.allowed_tools.includes(CODING_TOOL) && a.model_routes.length > 0,
+    );
+    const policyAllows = (a: (typeof agents)[number]) =>
+      policy.allowedTools.includes(CODING_TOOL) &&
+      (policy.routing === 'ordered'
+        ? policy.allowedModelRoutes.includes(a.model_routes[0] ?? '')
+        : a.model_routes.some((m) => policy.allowedModelRoutes.includes(m)));
+    const usable = (x: (typeof repos)[number]) =>
+      x.verification_status === 'verified' &&
+      (x.provider === 'local_git' || (x.conn_provider === 'github' && x.conn_status === 'active'));
+    const goodRepo = new Set(repos.filter(usable).map((x) => x.id));
+    const open = tasks.filter((t) => !authorized.has(t.id));
+    const ordered = [
+      ...open.filter((t) => goodRepo.has(t.repository_id ?? '')),
+      ...open.filter((t) => !goodRepo.has(t.repository_id ?? '')),
+    ];
+    const emptyReason = !repos.length
+      ? ('no_repository' as const)
+      : !open.length
+        ? ('no_ready_task' as const)
+        : !coders.length
+          ? ('no_coding_employee' as const)
+          : null;
+    const search = emptyReason
+      ? null
+      : await this.findPair(
+          scope,
+          ordered,
+          (t) => [
+            ...coders.filter((a) => a.id === t.assignee_agent_id),
+            ...coders.filter((a) => a.id !== t.assignee_agent_id && policyAllows(a)),
+            ...coders.filter((a) => a.id !== t.assignee_agent_id && !policyAllows(a)),
+          ],
+          resume,
+        );
+    const repoName = (id: string | null) => {
+      const x = repos.find((y) => y.id === id);
+      return x ? `${x.owner_name}/${x.repo_name}` : '';
+    };
+    const pairOf = (p: NonNullable<NonNullable<typeof search>['pair']>) => ({
+      task: { id: p.task.id, title: p.task.title, version: p.task.version },
+      agent: { id: p.agent.id, name: p.agent.name },
+      repository: { id: p.task.repository_id ?? '', name: repoName(p.task.repository_id) },
+      workerPool: p.preview.workerPool
+        ? { id: p.preview.workerPool.id, name: p.preview.workerPool.name }
+        : null,
+      modelRoutes: p.preview.modelRoutes,
+      effectiveTools: p.preview.effectiveTools,
+    });
+    const action = (kind: Kind, label: string, target: Subject): Step['nextAction'] => {
+      const permitted = can(role, NEEDS[kind]);
+      return {
+        kind,
+        label: permitted ? label : `${who(NEEDS[kind])} can: ${label.toLowerCase()}`,
+        permitted,
+        target,
+      };
+    };
+    const pair = search?.pair ?? null;
+    let match: z.infer<typeof RunnableWork>['match'] = null;
+    let best: z.infer<typeof RunnableWork>['best'] = null;
+    if (pair && search?.runnable) {
+      const permitted = can(role, 'run.start');
+      const label = `Open ${pair.agent.name}'s run preview`;
+      match = {
+        ...pairOf(pair),
+        startPermitted: permitted,
+        startLabel: permitted ? label : `${who('run.start')} can start a run`,
+      };
+    } else if (pair) {
+      const blockers = pair.preview.reasons.filter((x) => x.blocking);
+      best = {
+        ...pairOf(pair),
+        blockers,
+        remedy: await this.remedy(scope, blockers[0]?.code, {
+          action,
+          company: { type: 'company', id: project.company_id },
+          project: { type: 'project', id: projectId },
+          task: { type: 'task', id: pair.task.id },
+          agent: { type: 'agent', id: pair.agent.id },
+          policyAllowsCoding: policy.allowedTools.includes(CODING_TOOL),
+        }),
+      };
+    }
+    return {
+      projectId,
+      companyId: project.company_id,
+      outcome: match ? 'runnable' : best ? 'blocked' : 'none',
+      match,
+      best,
+      emptyReason: search ? null : emptyReason,
+      readyCodingTasks: tasks.length,
+      authorized: tasks
+        .filter((t) => authorized.has(t.id))
+        .slice(0, MAX_ALTERNATIVES)
+        .map((t) => ({ id: t.id, title: t.title })),
+      scan: {
+        candidates: search?.candidates ?? 0,
+        judged: search?.judged ?? 0,
+        checked: search?.checked ?? 0,
+        evaluated: search?.evaluated ?? 0,
+        complete: search?.complete ?? true,
+        continued: search?.continued ?? false,
+        restarted: search?.restarted ?? false,
+        cursor: search?.next
+          ? this.cursors.seal(runnableScope(scope, projectId), search.next)
+          : null,
       },
       generatedAt: new Date().toISOString(),
     };

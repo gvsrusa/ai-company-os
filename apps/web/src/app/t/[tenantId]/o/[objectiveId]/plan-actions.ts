@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
 import {
+  PLAN_REVIEW_ANSWER_MAX,
   PLAN_REVIEW_NOTE_MAX,
   PlanDraft,
   PlanDraftLaunchResult,
@@ -372,6 +373,70 @@ export async function handOffPlanReviewAction(
       : fromProblem(r.problem, values(fd));
   return {
     done: `Handed the review to ${r.data.recipient?.displayName ?? 'your teammate'}. It is in their queue now.`,
+  };
+}
+
+/**
+ * ADR-0153: "Answer and return": the teammate holding a handoff with a question answers it, and
+ * the plan returns to the reviewer it came from in the same transaction. Bound to the draft
+ * version reviewed and the assignment shown; `choose` is set when that reviewer can no longer
+ * apply plans, so the form names the teammate who receives it. The answer is plain text.
+ */
+export async function answerPlanReviewAction(
+  tenantId: string,
+  objectiveId: string,
+  draftId: string,
+  version: number,
+  assignmentId: string,
+  revision: number,
+  choose: boolean,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const answer = text(fd, 'answer').trim();
+  if (!answer)
+    return {
+      error: 'Write your answer.',
+      fieldErrors: { answer: 'Write your answer.' },
+      values: values(fd),
+    };
+  if (answer.length > PLAN_REVIEW_ANSWER_MAX)
+    return {
+      error: `Keep the answer to ${PLAN_REVIEW_ANSWER_MAX} characters.`,
+      fieldErrors: { answer: `At most ${PLAN_REVIEW_ANSWER_MAX} characters.` },
+      values: values(fd),
+    };
+  const assigneeId = choose ? text(fd, 'assigneeId') : '';
+  if (choose && !UUID.test(assigneeId))
+    return {
+      error: 'Choose who receives the plan.',
+      fieldErrors: { assigneeId: 'Choose a teammate.' },
+      values: values(fd),
+    };
+  const r = await api(PlanReview, `/v1/plan-drafts/${encodeURIComponent(draftId)}/review-answers`, {
+    method: 'POST',
+    body: {
+      assignmentId,
+      expectedRevision: revision,
+      answer,
+      ...(choose ? { assigneeId } : {}),
+    },
+    tenantId,
+    ifMatch: version,
+    canWriteCookies: true,
+  });
+  revalidatePath(page(tenantId, objectiveId));
+  revalidatePath(`/t/${tenantId}`);
+  if (!r.ok)
+    return r.status === 412
+      ? {
+          error:
+            'This plan changed or was handed off since you opened it. Nothing was recorded; the page now shows the current plan and who it waits for. Review it and answer again.',
+          values: values(fd),
+        }
+      : fromProblem(r.problem, values(fd));
+  return {
+    done: `Answer saved. The plan is back with ${r.data.recipient?.displayName ?? 'your teammate'}.`,
   };
 }
 

@@ -29,6 +29,7 @@ import type { z } from 'zod';
 import { api, type ApiResult } from '@/server/api';
 import { STALE, confirmed, fromProblem, text, type FormState } from '@/server/forms';
 import { usd } from '@/components/chrome';
+import { parsePreviewed, planChanges } from '@/components/blueprint-plan-diff';
 
 /**
  * Server actions for the administration pages (worker pools, secrets, blueprints, policies,
@@ -264,30 +265,58 @@ export async function captureBlueprintAction(
   };
 }
 
+/**
+ * ADR-0154: applies exactly the plan the founder previewed: its `planDigest` and policy choice
+ * travel with the form. If the plan changed since (a relevant target changed), nothing is
+ * written; the refreshed plan is compared with the previewed one and the page re-renders with
+ * it, so applying again confirms that version.
+ */
 export async function applyBlueprintAction(
   tenantId: string,
   companyId: string,
   versionId: string,
+  blueprintName: string,
+  versionNumber: number,
   _p: FormState,
   fd: FormData,
 ): Promise<FormState> {
+  const allowWeakerPolicies = fd.get('allowWeakerPolicies') === 'true';
   const r = await api(BlueprintPlan, `/v1/companies/${enc(companyId)}/apply-blueprint`, {
     method: 'POST',
-    body: {
-      versionId,
-      dryRun: false,
-      allowWeakerPolicies: fd.get('allowWeakerPolicies') === 'true',
-    },
+    body: { versionId, dryRun: false, allowWeakerPolicies, planDigest: text(fd, 'planDigest') },
     tenantId,
     idempotencyKey: text(fd, 'idempotencyKey'),
     canWriteCookies: true,
   });
+  if (!r.ok && r.problem.code === 'blueprint_plan_changed') {
+    const fresh = await api(BlueprintPlan, `/v1/companies/${enc(companyId)}/apply-blueprint`, {
+      method: 'POST',
+      body: { versionId, dryRun: true, allowWeakerPolicies },
+      tenantId,
+      canWriteCookies: true,
+    });
+    revalidatePath(companyPath(tenantId, companyId, 'blueprints'));
+    return {
+      error:
+        'Nothing was applied: the plan changed since you previewed it. The changes are listed below and the plan above is now the refreshed one; review it, then apply again to confirm that version.',
+      ...(fresh.ok
+        ? {
+            current: {
+              title: `The plan for ${blueprintName}`,
+              version: versionNumber,
+              fields: planChanges(parsePreviewed(text(fd, 'previewed')), fresh.data.items),
+            },
+          }
+        : {}),
+      nextKey: randomUUID(),
+    };
+  }
   if (!r.ok) return fromProblem(r.problem, values(fd));
   revalidatePath(companyPath(tenantId, companyId, 'blueprints'));
   const p = r.data;
   return {
     nextKey: randomUUID(),
-    done: `Applied: ${p.created} created, ${p.present} already present, ${p.kept} policies kept, ${p.weakens} weaker policies ${fd.get('allowWeakerPolicies') === 'true' ? 'applied' : 'left out'}, ${p.conflicts} conflicts.`,
+    done: `Applied: ${p.created} created, ${p.present} already present, ${p.kept} policies kept, ${p.weakens} weaker policies ${p.allowWeakerPolicies ? 'applied' : 'left out'}, ${p.conflicts} conflicts.`,
   };
 }
 

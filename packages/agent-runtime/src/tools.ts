@@ -174,7 +174,7 @@ export const WORKSPACE_EDIT_SPEC: CatalogTool = {
   name: WORKSPACE_EDIT_TOOL,
   risk: 'sandboxed',
   description:
-    "Replace one exact piece of text in an existing text file of the working copy (files up to 200000 bytes) without sending the whole file. Give the file `revision` (the `revision` of a workspace_read result that holds the whole file, or the `sha256` returned by your last workspace_write or workspace_edit of that file), `oldText` (text that is in the file now, exactly, with its whitespace and line breaks) and `newText` (its replacement; empty deletes it). When oldText occurs more than once, also set `start`: the byte offset where the occurrence to replace begins. The result gives the file's new `sha256`, the revision for your next edit. Nothing changes when the file changed since that revision, the text does not match, or the edited file would be too large.",
+    "Replace one exact piece of text in an existing text file of the working copy (files up to 200000 bytes) without sending the whole file. Give the file `revision` (the `revision` of a workspace_read result: a whole-file read, or a page read with `revision: true` where offered; or the `sha256` returned by your last workspace_write or workspace_edit of that file), `oldText` (text that is in the file now, exactly, with its whitespace and line breaks) and `newText` (its replacement; empty deletes it). When oldText occurs more than once, also set `start`: the byte offset where the occurrence to replace begins (a workspace_search match gives it as `start`; on a page it is the page `start` plus the UTF-8 bytes before it in the page). The result gives the file's new `sha256`, the revision for your next edit. Nothing changes when the file changed since that revision, the text does not match, or the edited file would be too large.",
   parameters: {
     type: 'object',
     properties: {
@@ -192,6 +192,60 @@ export const WORKSPACE_EDIT_SPEC: CatalogTool = {
       },
     },
     required: ['path', 'revision', 'oldText', 'newText'],
+  },
+};
+
+/**
+ * ADR-0151: workspace_read where the run offers the targeted edit and the executor gives a
+ * bounded page's file revision (the platform worker, or a private pool with a worker at
+ * aicos-private-worker/0.8.0 or later online when the run starts): `revision` asks for it.
+ */
+export const WORKSPACE_READ_REVISION_SPEC: CatalogTool = {
+  ...(TOOL_SPECS.workspace_read as CatalogTool),
+  description: `${(TOOL_SPECS.workspace_read as CatalogTool).description} Set \`revision\` to true with maxBytes or cursor to also get the file's \`revision\` (for workspace_edit) with the page, so you need not read the whole file before editing; it is null for a file larger than 200000 bytes, which cannot be edited.`,
+  parameters: {
+    type: 'object',
+    properties: {
+      ...((TOOL_SPECS.workspace_read as CatalogTool).parameters.properties as Record<
+        string,
+        unknown
+      >),
+      revision: {
+        type: 'boolean',
+        description:
+          "With maxBytes or cursor: also return the file's revision (sha256:…) for workspace_edit",
+      },
+    },
+    required: ['path'],
+  },
+};
+
+/**
+ * ADR-0151: a bounded literal search of the working copy. It is not a grant of its own: a run
+ * granted `workspace_read` may use it, and it is offered (advertised to the model and accepted)
+ * only where the run's executor implements it: the platform worker, or a private pool with a
+ * worker at aicos-private-worker/0.8.0 or later online when the run starts (decided as for
+ * workspace_edit).
+ */
+export const WORKSPACE_SEARCH_TOOL = 'workspace_search';
+/** The grant that authorizes workspace_search (ADR-0151). */
+export const WORKSPACE_SEARCH_GRANT = 'workspace_read';
+export const WORKSPACE_SEARCH_SPEC: CatalogTool = {
+  name: WORKSPACE_SEARCH_TOOL,
+  risk: 'read',
+  description:
+    "Find an exact piece of text (a field name, error message, function name…) in the working copy's text files, optionally under a directory. The literal is matched exactly (case-sensitive; no wildcards or regular expressions). Each match gives the file `path`, the byte offset `start` where the match begins (usable as workspace_edit `start`) and a short `excerpt` of its line. One call scans at most 4000000 bytes and 2000 files and returns at most 50 matches; `exhaustive` says whether every file was searched. When it is false, call again with the same literal and path and `cursor` set to `nextCursor` (a search that found nothing yet can also be unfinished). Files that are not UTF-8 text are skipped (counted in `binaryFiles`). A file written in between invalidates the cursor (start again without one).",
+  parameters: {
+    type: 'object',
+    properties: {
+      literal: { type: 'string', description: 'The exact text to find, 1-200 bytes' },
+      path: { type: 'string', description: 'Relative directory to search, default the root' },
+      cursor: {
+        type: 'string',
+        description: 'The nextCursor of the previous page of the same search; omit at first',
+      },
+    },
+    required: ['literal'],
   },
 };
 

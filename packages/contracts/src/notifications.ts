@@ -195,6 +195,8 @@ export const PUSH_DELIVERY_EXPLANATION: Record<z.infer<typeof PushDeliveryState>
 /** ADR-0142: a browser's most recent recorded delivery (null on the device: no recorded attempt). */
 export const PushLastDelivery = z
   .object({
+    /** ADR-0153: the delivery's id, to resolve its current action on demand. */
+    id: Uuid,
     state: PushDeliveryState,
     /** PUSH_DELIVERY_EXPLANATION[state]. */
     explanation: z.string().min(1).max(200),
@@ -231,6 +233,28 @@ export const PushDeliveryPage = z
   .object({ items: z.array(PushLastDelivery), nextCursor: z.string().nullable() })
   .strict()
   .meta({ id: 'PushDeliveryPage' });
+
+/**
+ * ADR-0153 "Open current action": whether one delivery of one of the caller's browsers still
+ * stands for work the caller can do now. `open`: the record is in the caller's own work queue
+ * (the same one-record predicate the sender checks) in the very episode the delivery announced,
+ * and `path` is the queue's own destination for it (`queueLinkPath`, as in My Work). `ended`:
+ * the work was handled, reassigned or superseded by a later episode (`path` null). Resolved on
+ * demand; reading it sends nothing and leaves the delivery's recorded outcome unchanged.
+ */
+export const PushDeliveryAction = z
+  .object({
+    deliveryId: Uuid,
+    kind: PushKind,
+    state: z.enum(['open', 'ended']),
+    /** A same-origin app path (page, tab and anchor of the action); null once it ended. */
+    path: z
+      .string()
+      .regex(/^\/t\/[0-9a-f-]{36}\//)
+      .nullable(),
+  })
+  .strict()
+  .meta({ id: 'PushDeliveryAction' });
 
 export const PushSubscriptionList = z
   .object({

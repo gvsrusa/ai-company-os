@@ -1,4 +1,5 @@
-import { normalizedPath, readBytes, WorkspacePathError } from './workspace.js';
+import { fileRevision, REVISION_PATTERN } from './workspace-edit.js';
+import { MAX_FILE_BYTES, normalizedPath, readBytes, WorkspacePathError } from './workspace.js';
 
 /**
  * ADR-0136: a bounded `workspace_read`. The agent asks for one page of a file (`maxBytes`, and
@@ -14,6 +15,12 @@ import { normalizedPath, readBytes, WorkspacePathError } from './workspace.js';
  *   refused as binary, so binary input is never confused with (empty) text.
  * - The continuation is bound to the run, the normalized path, the committed workspace state and
  *   the byte position: a write in between, another run's or another path's cursor is refused.
+ * - Offsets are byte offsets of the file as stored: a leading UTF-8 byte-order mark is content
+ *   (U+FEFF at bytes 0-2), never dropped, so `end` and the continuation stay exact (ADR-0151).
+ * - ADR-0151 (`revision`): the page also names the file's revision (SHA-256 of its bytes), the
+ *   one workspace_edit checks, computed from the same bytes as the page in the same call (so
+ *   bound to the same run, path and committed state). Files over MAX_FILE_BYTES (the most an
+ *   edit changes) are never hashed: their revision is null.
  */
 export const READ_WINDOW_MAX_BYTES = 65_536;
 export const READ_WINDOW_MIN_BYTES = 64;
@@ -33,6 +40,8 @@ export interface ReadBinding {
 export interface ReadRequest {
   cursor: string | null;
   maxBytes: number;
+  /** ADR-0151: also give the file's revision (only where the run offers it). */
+  revision?: boolean;
 }
 
 export interface ReadWindow {
@@ -47,6 +56,11 @@ export interface ReadWindow {
   complete: boolean;
   /** Pass as `cursor` (with the same path) for the next page; null when complete. */
   nextCursor: string | null;
+  /**
+   * ADR-0151 (asked for with `revision`): the file's revision, or null when the file is larger
+   * than an edit may change. Absent when not asked for.
+   */
+  revision?: string | null;
 }
 
 const present = (v: unknown) => v !== undefined && v !== null && v !== '';
@@ -76,10 +90,17 @@ export function readRequest(args: Record<string, unknown>): ReadRequest {
       );
     maxBytes = m;
   }
-  if (!present(args.cursor)) return { cursor: null, maxBytes };
+  let revision = false;
+  if (args.revision !== undefined && args.revision !== null) {
+    if (typeof args.revision !== 'boolean')
+      throw new WorkspacePathError('revision must be true or false');
+    revision = args.revision;
+  }
+  const extra = revision ? { revision: true } : {};
+  if (!present(args.cursor)) return { cursor: null, maxBytes, ...extra };
   if (typeof args.cursor !== 'string' || !CURSOR.test(args.cursor))
     throw refusedCursor('the cursor is not a workspace_read cursor');
-  return { cursor: args.cursor, maxBytes };
+  return { cursor: args.cursor, maxBytes, ...extra };
 }
 
 interface CursorData {
@@ -144,7 +165,7 @@ export function encodedSize(text: string): number {
 const continuation = (b: number | undefined) => b !== undefined && (b & 0xc0) === 0x80;
 
 /** Length of `bytes` without a character cut off at the end (`bytes` does not reach EOF). */
-function wholeCharacters(bytes: Buffer): number {
+export function wholeCharacters(bytes: Buffer): number {
   const i = bytes.length;
   let back = 0;
   while (back < 3 && i - back - 1 >= 0 && continuation(bytes[i - back - 1])) back++;
@@ -169,14 +190,21 @@ export async function readWindow(
 ): Promise<ReadWindow> {
   const p = normalizedPath(root, rel);
   const start = req.cursor === null ? 0 : decodeReadCursor(req.cursor, p, b);
-  const { bytes, size } = await readBytes(root, p, start, req.maxBytes);
+  const { bytes, size, sha256 } = await readBytes(
+    root,
+    p,
+    start,
+    req.maxBytes,
+    req.revision ? { digestUpTo: MAX_FILE_BYTES } : {},
+  );
   if (start > 0 && start < size && continuation(bytes[0]))
     throw refusedCursor('the cursor does not point at the start of a character');
   const atEof = start + bytes.length >= size;
   const usable = atEof ? bytes : bytes.subarray(0, wholeCharacters(bytes));
   let text: string;
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(usable);
+    // ignoreBOM: a leading byte-order mark is returned as content, so offsets stay exact.
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(usable);
   } catch {
     throw binary(start);
   }
@@ -204,6 +232,7 @@ export async function readWindow(
     size,
     complete,
     nextCursor: complete ? null : encodeReadCursor({ r: b.runId, p, s: b.state, o: end }),
+    ...(req.revision ? { revision: sha256 ?? null } : {}),
   };
 }
 
@@ -222,12 +251,30 @@ export function windowProblem(
     size: number;
     complete: boolean;
     next: string | null;
+    revision?: string | null | undefined;
   },
   rel: string,
   b: ReadBinding,
   req: ReadRequest,
 ): string | null {
   if (page.path !== rel) return 'a different file was read';
+  // ADR-0151: a revision exactly when asked for: a digest for an editable file, null otherwise,
+  // and the digest of the content itself when the page holds the whole file.
+  if (!req.revision) {
+    if (page.revision !== undefined) return 'a revision that was not asked for';
+  } else if (page.revision === undefined) {
+    return 'no revision; the private worker is older than this platform';
+  } else if (page.size > MAX_FILE_BYTES) {
+    if (page.revision !== null) return 'a revision for a file larger than an edit may change';
+  } else if (page.revision === null || !REVISION_PATTERN.test(page.revision)) {
+    return 'no revision for a file an edit may change';
+  } else if (
+    page.start === 0 &&
+    page.end === page.size &&
+    fileRevision(page.content) !== page.revision
+  ) {
+    return 'a revision that does not match the content';
+  }
   let start: number;
   try {
     start = req.cursor === null ? 0 : decodeReadCursor(req.cursor, rel, b);

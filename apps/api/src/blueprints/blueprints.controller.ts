@@ -113,7 +113,10 @@ export class BlueprintsController {
     return this.blueprints.version(ctxOf(req).scope, uuidParam('versionId', id));
   }
 
-  /** Dry run: the exact plan, nothing written. Otherwise applied in one transaction. */
+  /**
+   * Dry run: the exact plan and its `planDigest`, nothing written. Otherwise (ADR-0154) the plan
+   * is recomputed and applied in one transaction only if it is the confirmed `planDigest`.
+   */
   @Post('companies/:companyId/apply-blueprint')
   @RequireAction('blueprint.manage')
   async apply(
@@ -135,6 +138,7 @@ export class BlueprintsController {
           input.versionId,
           input.dryRun,
           input.allowWeakerPolicies,
+          input.planDigest,
         );
         return { status: !input.dryRun && plan.created > 0 ? 201 : 200, body: plan };
       }),

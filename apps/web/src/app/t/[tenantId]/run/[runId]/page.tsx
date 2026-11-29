@@ -8,6 +8,7 @@ import {
   Project,
   RunEventList,
   RunEvidence,
+  RunFilesWritten,
   type RunEventPlace,
   RunAbandonmentReview,
   RunContinuation,
@@ -35,6 +36,7 @@ import { RailPlace } from '@/components/rail';
 import { RunOutcomeCheckNote } from '@/components/run-outcome-check';
 import { RunAbandonPanel } from '@/components/run-abandon';
 import { RunBriefSection } from '@/components/run-brief';
+import { FilesWrittenSection } from '@/components/run-files';
 import { cancelRunAction } from '@/app/runtime-actions';
 import { api } from '@/server/api';
 import { canCreateProjects, loadPeople, loadTenant, must } from '@/server/data';
@@ -251,6 +253,12 @@ export default async function RunInspector({
     ),
     loadPeople(tenantId),
   ]);
+  // ADR-0152: the files the run wrote, folded as of the last event the evidence read saw.
+  const filesRes = await api(
+    RunFilesWritten,
+    `${run$}/files${evidence.lastSeq === null ? '' : `?upTo=${evidence.lastSeq}`}`,
+    t,
+  );
   // ADR-0074: the pull request this run continued from (404: it started from the default branch).
   const contRes = feedback.given
     ? await api(RunContinuation, `/v1/agent-runs/${encodeURIComponent(runId)}/continuation`, t)
@@ -737,6 +745,17 @@ export default async function RunInspector({
             </p>
           </div>
         </Section>
+
+        {filesRes.ok ? (
+          (filesRes.data.files.length > 0 ||
+            run.authzCtx.tools.some((x) => x === 'workspace_write' || x === 'workspace_edit')) && (
+            <FilesWrittenSection tenantId={tenantId} files={filesRes.data} eventLink={eventLink} />
+          )
+        ) : (
+          <p className="m-0 text-muted-foreground md:col-span-2">
+            The files this run wrote could not be loaded.
+          </p>
+        )}
 
         {testReports.length > 0 && (
           <Section id="tests-h" title="Tests before publishing" className="md:col-span-2">

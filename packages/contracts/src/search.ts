@@ -75,7 +75,8 @@ export const SearchQuery = z
      * Text to find in names and titles, or one exact identifier: a record id, a full 40-character
      * commit SHA or an artifact digest (`sha256:<64 hex>`), case-insensitive (ADR-0095). A pull
      * request reference (`https://github.com/o/r/pull/n`, `o/r#n`, `#n`) is looked up among
-     * tracked pull requests, never fetched (ADR-0115).
+     * tracked pull requests, never fetched (ADR-0115). ADR-0154: with `kind=pull_request`, other
+     * text matches the stored title of the task each tracked pull request delivers.
      */
     q: z.string().trim().min(2).max(200),
     /** Restrict to one kind; required for paging with `cursor`. */
@@ -182,6 +183,11 @@ export const SearchPullRequest = z
     needsRefresh: z.boolean(),
     taskId: Uuid,
     taskTitle: z.string(),
+    /**
+     * ADR-0154: what found it. `reference` = its id, URL, `owner/repo#n` or `#n`; `task_title` =
+     * (kind=pull_request only) the stored title of the task it delivers, which `match` ranks.
+     */
+    matchedOn: z.enum(['reference', 'task_title']),
   })
   .strict()
   .meta({ id: 'SearchPullRequest' });

@@ -10,6 +10,7 @@ type State = z.infer<typeof PushDeliveryState>;
 
 /** A push_deliveries row as the subscriber may read it (RLS: their own subscriptions only). */
 export interface DeliveryRow {
+  id: string;
   kind: PushKind;
   status: 'pending' | 'sent' | 'skipped' | 'failed' | 'gone';
   reason: string | null;
@@ -68,6 +69,7 @@ export function explainDelivery(r: DeliveryRow): z.infer<typeof PushLastDelivery
   const state = deliveryState(r);
   const status = r.response_status;
   return {
+    id: r.id,
     state,
     explanation: PUSH_DELIVERY_EXPLANATION[state],
     kind: r.kind,

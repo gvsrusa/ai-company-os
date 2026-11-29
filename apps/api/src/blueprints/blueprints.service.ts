@@ -41,6 +41,12 @@ type Content = In<typeof BlueprintContent>;
 type Item = In<typeof BlueprintPlanItem>;
 
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
+/** ADR-0154: the plan to apply is not the one the founder confirmed; nothing was written. */
+const planChanged = () =>
+  new DomainError(
+    'blueprint_plan_changed',
+    'The plan for this company changed since it was previewed, or the confirmation is for another company, version or policy choice. Nothing was changed; preview the plan again and confirm that version.',
+  );
 const sha256 = (s: string) => `sha256:${createHash('sha256').update(s).digest('hex')}`;
 const BUILTIN = new Set<string>(BuiltinToolName.options);
 
@@ -455,7 +461,11 @@ export class BlueprintsService {
   /**
    * Plans (and unless `dryRun`, applies) a version to a company, in the caller's transaction. A
    * slug held by an object that did not come from this template key is a conflict: nothing is
-   * applied while any remain.
+   * applied while any remain. ADR-0154: an apply carries the `planDigest` of the dry run the
+   * founder confirmed; the plan is recomputed here, under the same per-company lock (and row
+   * locks on the policies it reads) the writes use, and nothing is written unless its digest is
+   * the confirmed one. A write that still collides with a concurrent change (a policy or slug
+   * created meanwhile) refuses the whole apply the same way.
    */
   async apply(
     trx: Trx,
@@ -464,6 +474,7 @@ export class BlueprintsService {
     versionId: string,
     dryRun: boolean,
     allowWeakerPolicies = false,
+    confirmedDigest?: string,
   ): Promise<In<typeof BlueprintPlan>> {
     await this.company(trx, companyId);
     const v = await trx
@@ -557,6 +568,7 @@ export class BlueprintsService {
           .selectFrom('execution_policies')
           .selectAll()
           .where('company_id', '=', companyId)
+          .forUpdate()
           .executeTakeFirst()
       : undefined;
     // Weaker than what the company enforces now (its defaults) is never applied silently.
@@ -616,6 +628,7 @@ export class BlueprintsService {
         .selectAll()
         .where('company_id', '=', companyId)
         .where('action', '=', p.action)
+        .forUpdate()
         .executeTakeFirst();
       const same =
         cur &&
@@ -676,6 +689,17 @@ export class BlueprintsService {
       }
     }
     const tally = (a: Item['action']) => items.filter((i) => i.action === a).length;
+    const planDigest = sha256(
+      canonicalJson({
+        v: 1,
+        tenantId: ctx.scope.tenantId,
+        companyId,
+        versionId,
+        versionDigest: v.digest,
+        allowWeakerPolicies,
+        items: items.map((i) => [i.kind, i.key, i.action, i.id, i.detail]),
+      }),
+    );
     const plan = (applicationId: string | null): In<typeof BlueprintPlan> => ({
       companyId,
       versionId,
@@ -688,8 +712,11 @@ export class BlueprintsService {
       weakens: weakened.size,
       conflicts: tally('conflict'),
       applicationId,
+      allowWeakerPolicies,
+      planDigest,
     });
     if (dryRun) return plan(null);
+    if (confirmedDigest !== planDigest) throw planChanged();
     const conflicts = items.filter((i) => i.action === 'conflict');
     if (conflicts.length)
       throw new DomainError(
@@ -698,259 +725,267 @@ export class BlueprintsService {
         { errors: conflicts.map((c) => ({ path: c.key, message: c.detail ?? 'conflict' })) },
       );
 
-    const mark = { blueprint_version_id: versionId };
-    const create = (key: string) => items.find((i) => i.key === key)?.action === 'create';
-    const created = (key: string, id: string) => {
-      ids.set(key, id);
-      const it = items.find((i) => i.key === key);
-      if (it) it.id = id;
-    };
-    const audit = (
-      action: string,
-      type: string,
-      id: string,
-      meta: Record<string, unknown>,
-      event: string,
-    ) => this.audit(trx, ctx, action, type, id, { ...meta, blueprintVersionId: versionId }, event);
+    // A row a concurrent change created after the plan was read (a policy set, a slug taken)
+    // collides here; the whole apply is refused and the transaction leaves everything untouched.
+    try {
+      const mark = { blueprint_version_id: versionId };
+      const create = (key: string) => items.find((i) => i.key === key)?.action === 'create';
+      const created = (key: string, id: string) => {
+        ids.set(key, id);
+        const it = items.find((i) => i.key === key);
+        if (it) it.id = id;
+      };
+      const audit = (
+        action: string,
+        type: string,
+        id: string,
+        meta: Record<string, unknown>,
+        event: string,
+      ) =>
+        this.audit(trx, ctx, action, type, id, { ...meta, blueprintVersionId: versionId }, event);
 
-    for (const d of content.departments) {
-      if (!create(d.key)) continue;
-      const row = await trx
-        .insertInto('departments')
-        .values({
-          tenant_id: ctx.scope.tenantId,
-          company_id: companyId,
-          slug: d.slug,
-          name: d.name,
-          parent_department_id: d.parentKey ? (ids.get(d.parentKey) ?? null) : null,
-          ...mark,
-          blueprint_key: d.key,
-        })
-        .returning('id')
-        .executeTakeFirstOrThrow();
-      created(d.key, row.id);
-      await audit(
-        'department.created',
-        'department',
-        row.id,
-        { slug: d.slug, companyId },
-        'DepartmentCreated',
-      );
-    }
-    for (const a of content.agents) {
-      if (!create(a.key)) continue;
-      const row = await trx
-        .insertInto('agents')
-        .values({
-          tenant_id: ctx.scope.tenantId,
-          company_id: companyId,
-          department_id: a.departmentKey ? (ids.get(a.departmentKey) ?? null) : null,
-          reports_to_agent_id: a.reportsToKey ? (ids.get(a.reportsToKey) ?? null) : null,
-          slug: a.slug,
-          name: a.name,
-          role_title: a.roleTitle,
-          instructions: a.instructions,
-          instructions_digest: sha256(a.instructions),
-          allowed_tools: a.allowedTools,
-          model_routes: a.modelRoutes,
-          // Platform workers: a private pool is bound to one company and never travels.
-          worker_pool_id: null,
-          design_role: a.designRole,
-          created_by: ctx.scope.userId,
-          ...mark,
-          blueprint_key: a.key,
-        })
-        .returning('id')
-        .executeTakeFirstOrThrow();
-      created(a.key, row.id);
-      await audit(
-        'agent.created',
-        'agent',
-        row.id,
-        { slug: a.slug, allowedTools: a.allowedTools, modelRoutes: a.modelRoutes, companyId },
-        'AgentCreated',
-      );
-    }
-    if (content.executionPolicy && create('execution_policy')) {
-      const p = content.executionPolicy;
-      await trx
-        .insertInto('execution_policies')
-        .values({
-          tenant_id: ctx.scope.tenantId,
-          company_id: companyId,
-          allowed_tools: p.allowedTools,
-          allowed_model_routes: p.allowedModelRoutes,
-          max_steps: p.maxSteps,
-          max_tool_calls: p.maxToolCalls,
-          max_total_tokens: p.maxTotalTokens,
-          max_duration_seconds: p.maxDurationSeconds,
-          max_cost_micros: p.maxCostMicros,
-          routing: p.routing,
-          updated_by: ctx.scope.userId,
-          updated_at: new Date(),
-        })
-        .execute();
-      await audit(
-        'execution_policy.updated',
-        'company',
-        companyId,
-        { ...p, version: 1 },
-        'ExecutionPolicyUpdated',
-      );
-      const w = weakened.get('execution_policy');
-      if (w)
-        await audit(
-          'blueprint.policy_weakened',
-          'company',
-          companyId,
-          { policy: 'execution_policy', weakens: w },
-          'BlueprintPolicyWeakened',
-        );
-    }
-    for (const p of content.approvalPolicies) {
-      if (!create(`approval_policy:${p.action}`)) continue;
-      await trx
-        .insertInto('approval_policies')
-        .values({
-          tenant_id: ctx.scope.tenantId,
-          company_id: companyId,
-          action: p.action,
-          required_approvals: p.requiredApprovals,
-          approver_role: p.approverRole,
-          expires_after_hours: p.expiresAfterHours,
-          gated_environments: p.gatedEnvironments,
-          updated_by: ctx.scope.userId,
-          updated_at: new Date(),
-        })
-        .execute();
-      await audit(
-        'approval_policy.updated',
-        'company',
-        companyId,
-        { ...p, from: 0, to: 1 },
-        'ApprovalPolicyUpdated',
-      );
-      const w = weakened.get(`approval_policy:${p.action}`);
-      if (w)
-        await audit(
-          'blueprint.policy_weakened',
-          'company',
-          companyId,
-          { policy: `approval_policy:${p.action}`, weakens: w },
-          'BlueprintPolicyWeakened',
-        );
-    }
-    for (const p of content.projects) {
-      if (create(p.key)) {
+      for (const d of content.departments) {
+        if (!create(d.key)) continue;
         const row = await trx
-          .insertInto('projects')
+          .insertInto('departments')
           .values({
             tenant_id: ctx.scope.tenantId,
             company_id: companyId,
-            slug: p.slug,
-            name: p.name,
-            description: p.description,
+            slug: d.slug,
+            name: d.name,
+            parent_department_id: d.parentKey ? (ids.get(d.parentKey) ?? null) : null,
             ...mark,
-            blueprint_key: p.key,
+            blueprint_key: d.key,
           })
           .returning('id')
           .executeTakeFirstOrThrow();
-        created(p.key, row.id);
+        created(d.key, row.id);
         await audit(
-          'project.created',
-          'project',
+          'department.created',
+          'department',
           row.id,
-          { slug: p.slug, companyId },
-          'ProjectCreated',
+          { slug: d.slug, companyId },
+          'DepartmentCreated',
         );
       }
-      const projectId = ids.get(p.key);
-      if (!projectId)
-        throw new Error(`blueprint apply: project ${p.key} was neither found nor created`);
-      for (const r of p.requirements) {
-        if (!create(r.key)) continue;
+      for (const a of content.agents) {
+        if (!create(a.key)) continue;
         const row = await trx
-          .insertInto('requirements')
+          .insertInto('agents')
           .values({
             tenant_id: ctx.scope.tenantId,
             company_id: companyId,
-            project_id: projectId,
-            statement: r.statement,
-            rationale: r.rationale,
+            department_id: a.departmentKey ? (ids.get(a.departmentKey) ?? null) : null,
+            reports_to_agent_id: a.reportsToKey ? (ids.get(a.reportsToKey) ?? null) : null,
+            slug: a.slug,
+            name: a.name,
+            role_title: a.roleTitle,
+            instructions: a.instructions,
+            instructions_digest: sha256(a.instructions),
+            allowed_tools: a.allowedTools,
+            model_routes: a.modelRoutes,
+            // Platform workers: a private pool is bound to one company and never travels.
+            worker_pool_id: null,
+            design_role: a.designRole,
             created_by: ctx.scope.userId,
             ...mark,
-            blueprint_key: r.key,
-          })
-          .returning(['id', 'key'])
-          .executeTakeFirstOrThrow();
-        created(r.key, row.id);
-        await audit(
-          'requirement.created',
-          'requirement',
-          row.id,
-          { projectId, key: row.key },
-          'RequirementCreated',
-        );
-      }
-      for (const t of p.tasks) {
-        if (!create(t.key)) continue;
-        const row = await trx
-          .insertInto('tasks')
-          .values({
-            tenant_id: ctx.scope.tenantId,
-            company_id: companyId,
-            project_id: projectId,
-            title: t.title,
-            description: t.description,
-            acceptance_criteria: JSON.stringify(t.acceptanceCriteria),
-            assignee_agent_id: null,
-            source: 'blueprint',
-            source_ref: versionId,
-            created_by: ctx.scope.userId,
-            ...mark,
-            blueprint_key: t.key,
+            blueprint_key: a.key,
           })
           .returning('id')
           .executeTakeFirstOrThrow();
-        created(t.key, row.id);
+        created(a.key, row.id);
         await audit(
-          'task.created',
-          'task',
+          'agent.created',
+          'agent',
           row.id,
-          { projectId, title: t.title, source: 'blueprint', sourceRef: versionId },
-          'TaskCreated',
+          { slug: a.slug, allowedTools: a.allowedTools, modelRoutes: a.modelRoutes, companyId },
+          'AgentCreated',
         );
       }
+      if (content.executionPolicy && create('execution_policy')) {
+        const p = content.executionPolicy;
+        await trx
+          .insertInto('execution_policies')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: companyId,
+            allowed_tools: p.allowedTools,
+            allowed_model_routes: p.allowedModelRoutes,
+            max_steps: p.maxSteps,
+            max_tool_calls: p.maxToolCalls,
+            max_total_tokens: p.maxTotalTokens,
+            max_duration_seconds: p.maxDurationSeconds,
+            max_cost_micros: p.maxCostMicros,
+            routing: p.routing,
+            updated_by: ctx.scope.userId,
+            updated_at: new Date(),
+          })
+          .execute();
+        await audit(
+          'execution_policy.updated',
+          'company',
+          companyId,
+          { ...p, version: 1 },
+          'ExecutionPolicyUpdated',
+        );
+        const w = weakened.get('execution_policy');
+        if (w)
+          await audit(
+            'blueprint.policy_weakened',
+            'company',
+            companyId,
+            { policy: 'execution_policy', weakens: w },
+            'BlueprintPolicyWeakened',
+          );
+      }
+      for (const p of content.approvalPolicies) {
+        if (!create(`approval_policy:${p.action}`)) continue;
+        await trx
+          .insertInto('approval_policies')
+          .values({
+            tenant_id: ctx.scope.tenantId,
+            company_id: companyId,
+            action: p.action,
+            required_approvals: p.requiredApprovals,
+            approver_role: p.approverRole,
+            expires_after_hours: p.expiresAfterHours,
+            gated_environments: p.gatedEnvironments,
+            updated_by: ctx.scope.userId,
+            updated_at: new Date(),
+          })
+          .execute();
+        await audit(
+          'approval_policy.updated',
+          'company',
+          companyId,
+          { ...p, from: 0, to: 1 },
+          'ApprovalPolicyUpdated',
+        );
+        const w = weakened.get(`approval_policy:${p.action}`);
+        if (w)
+          await audit(
+            'blueprint.policy_weakened',
+            'company',
+            companyId,
+            { policy: `approval_policy:${p.action}`, weakens: w },
+            'BlueprintPolicyWeakened',
+          );
+      }
+      for (const p of content.projects) {
+        if (create(p.key)) {
+          const row = await trx
+            .insertInto('projects')
+            .values({
+              tenant_id: ctx.scope.tenantId,
+              company_id: companyId,
+              slug: p.slug,
+              name: p.name,
+              description: p.description,
+              ...mark,
+              blueprint_key: p.key,
+            })
+            .returning('id')
+            .executeTakeFirstOrThrow();
+          created(p.key, row.id);
+          await audit(
+            'project.created',
+            'project',
+            row.id,
+            { slug: p.slug, companyId },
+            'ProjectCreated',
+          );
+        }
+        const projectId = ids.get(p.key);
+        if (!projectId)
+          throw new Error(`blueprint apply: project ${p.key} was neither found nor created`);
+        for (const r of p.requirements) {
+          if (!create(r.key)) continue;
+          const row = await trx
+            .insertInto('requirements')
+            .values({
+              tenant_id: ctx.scope.tenantId,
+              company_id: companyId,
+              project_id: projectId,
+              statement: r.statement,
+              rationale: r.rationale,
+              created_by: ctx.scope.userId,
+              ...mark,
+              blueprint_key: r.key,
+            })
+            .returning(['id', 'key'])
+            .executeTakeFirstOrThrow();
+          created(r.key, row.id);
+          await audit(
+            'requirement.created',
+            'requirement',
+            row.id,
+            { projectId, key: row.key },
+            'RequirementCreated',
+          );
+        }
+        for (const t of p.tasks) {
+          if (!create(t.key)) continue;
+          const row = await trx
+            .insertInto('tasks')
+            .values({
+              tenant_id: ctx.scope.tenantId,
+              company_id: companyId,
+              project_id: projectId,
+              title: t.title,
+              description: t.description,
+              acceptance_criteria: JSON.stringify(t.acceptanceCriteria),
+              assignee_agent_id: null,
+              source: 'blueprint',
+              source_ref: versionId,
+              created_by: ctx.scope.userId,
+              ...mark,
+              blueprint_key: t.key,
+            })
+            .returning('id')
+            .executeTakeFirstOrThrow();
+          created(t.key, row.id);
+          await audit(
+            'task.created',
+            'task',
+            row.id,
+            { projectId, title: t.title, source: 'blueprint', sourceRef: versionId },
+            'TaskCreated',
+          );
+        }
+      }
+      const app = await trx
+        .insertInto('blueprint_applications')
+        .values({
+          tenant_id: ctx.scope.tenantId,
+          company_id: companyId,
+          blueprint_version_id: versionId,
+          created_count: tally('create'),
+          present_count: tally('present'),
+          kept_count: tally('kept'),
+          applied_by: ctx.scope.userId,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await this.audit(
+        trx,
+        ctx,
+        'blueprint.applied',
+        'company',
+        companyId,
+        {
+          versionId,
+          digest: v.digest,
+          applicationId: app.id,
+          created: tally('create'),
+          present: tally('present'),
+          kept: tally('kept'),
+        },
+        'BlueprintApplied',
+      );
+      return plan(app.id);
+    } catch (e) {
+      if (isUniqueViolation(e)) throw planChanged();
+      throw e;
     }
-    const app = await trx
-      .insertInto('blueprint_applications')
-      .values({
-        tenant_id: ctx.scope.tenantId,
-        company_id: companyId,
-        blueprint_version_id: versionId,
-        created_count: tally('create'),
-        present_count: tally('present'),
-        kept_count: tally('kept'),
-        applied_by: ctx.scope.userId,
-      })
-      .returning('id')
-      .executeTakeFirstOrThrow();
-    await this.audit(
-      trx,
-      ctx,
-      'blueprint.applied',
-      'company',
-      companyId,
-      {
-        versionId,
-        digest: v.digest,
-        applicationId: app.id,
-        created: tally('create'),
-        present: tally('present'),
-        kept: tally('kept'),
-      },
-      'BlueprintApplied',
-    );
-    return plan(app.id);
   }
 }

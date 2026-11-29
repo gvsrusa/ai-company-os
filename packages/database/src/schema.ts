@@ -1776,6 +1776,8 @@ export interface DB {
   plan_review_assignments: PlanReviewAssignmentsTable;
   /** 0131 (ADR-0148). */
   plan_draft_objective_confirmations: PlanDraftObjectiveConfirmationsTable;
+  /** 0136 (ADR-0153). */
+  plan_review_answers: PlanReviewAnswersTable;
 }
 
 /** A CI or reported build of an application's repository at an exact revision (ADR-0038). */
@@ -2835,6 +2837,25 @@ export interface PlanDraftQueueDismissalsTable {
 }
 
 /** 0125 (ADR-0139): who a ready plan draft's queue item waits for, one row per handoff. */
+/** 0136 (ADR-0153): one immutable answer to a review handoff's question, with its return. */
+export interface PlanReviewAnswersTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  draft_id: string;
+  /** The assignment whose note it answers. */
+  question_revision: number;
+  /** The handoff that returned the plan, committed with it (question_revision + 1). */
+  return_revision: number;
+  /** The draft version the teammate reviewed. */
+  draft_version: number;
+  /** Plain text; never in events, audit metadata, notifications or planner input. */
+  answer: string;
+  answered_by: string;
+  /** Set by the database. */
+  created_at: ColumnType<Date, never, never>;
+}
+
 export interface PlanReviewAssignmentsTable {
   id: Generated<string>;
   tenant_id: string;

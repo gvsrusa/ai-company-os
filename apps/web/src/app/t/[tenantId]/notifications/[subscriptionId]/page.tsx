@@ -13,8 +13,10 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { ActionForm } from '@/components/action-form';
 import { api } from '@/server/api';
 import { loadTenant, must } from '@/server/data';
+import { openDeliveryAction } from './delivery-actions';
 
 /** Page title (WCAG 2.4.2); the root layout appends the product name. */
 export const metadata: Metadata = { title: 'Recent deliveries' };
@@ -67,7 +69,7 @@ export default async function DeviceDeliveriesPage({
             </span>
           </>
         }
-        lede="Each row is one notification planned for this browser and what last happened to it. Accepted means the push service took it; whether the browser then showed it is not recorded. Revoking the browser removes it and this history."
+        lede="Each row is one notification planned for this browser and what last happened to it. Accepted means the push service took it; whether the browser then showed it is not recorded. Open current action checks, at that moment, whether its work still waits for you. Revoking the browser removes it and this history."
       />
       <Section
         id="deliveries-h"
@@ -92,7 +94,7 @@ export default async function DeviceDeliveriesPage({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {page.items.map((d, n) => {
+              {page.items.map((d) => {
                 const s = DELIVERY_STATE[d.state];
                 const kind = KIND_LABELS[d.kind] ?? d.kind;
                 const attempt =
@@ -102,7 +104,7 @@ export default async function DeviceDeliveriesPage({
                       ? 'Time not recorded'
                       : 'Not attempted';
                 return (
-                  <TableRow key={`${d.plannedAt}-${n}`}>
+                  <TableRow key={d.id}>
                     <TableCell className="pl-4 align-top whitespace-normal">
                       <span className="grid justify-items-start gap-1">
                         <StatusBadge status={s.status} text={s.text} />
@@ -135,6 +137,24 @@ export default async function DeviceDeliveriesPage({
                             </>
                           )}
                         </span>
+                        {/* ADR-0153: resolved on demand for this delivery only. */}
+                        <ActionForm
+                          id={`open-${d.id}`}
+                          action={openDeliveryAction.bind(null, tenantId, subscriptionId, d.id)}
+                          fields={[]}
+                          submit={
+                            <>
+                              Open current action
+                              <span className="sr-only">
+                                {' '}
+                                for the {kind} notification planned {when(d.plannedAt)}
+                              </span>
+                            </>
+                          }
+                          pending="Checking…"
+                          secondary
+                          compact
+                        />
                       </span>
                     </TableCell>
                     <TableCell className="min-w-28 align-top text-[13px] whitespace-normal max-sm:hidden">

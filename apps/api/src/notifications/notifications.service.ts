@@ -3,6 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
 import type { z } from 'zod';
 import type {
+  PushDeliveryAction,
   PushDeliveryPage,
   PushSubscription,
   PushSubscriptionCreate,
@@ -15,6 +16,7 @@ import { DB, ENV } from '../tokens.js';
 import type { Env } from '../config/env.js';
 import { explainDelivery } from './delivery-explanation.js';
 import type { CursorCodec } from '../common/cursor.js';
+import { PushSender } from './push.sender.js';
 
 type Sub = z.infer<typeof PushSubscription>;
 interface Row {
@@ -65,7 +67,34 @@ export class NotificationsService {
   constructor(
     @Inject(DB) private readonly db: Kysely<Schema>,
     @Inject(ENV) private readonly env: Env,
+    @Inject(PushSender) private readonly sender: PushSender,
   ) {}
+
+  /**
+   * ADR-0153 "Open current action" for one delivery of one of the caller's own browsers, resolved
+   * now for that delivery only (the history page never looks the queue up per row). A revoked
+   * browser (its deliveries went with it), another person's delivery and another tenant's id are
+   * the same 404. Reading it sends nothing and changes no delivery.
+   */
+  async action(
+    scope: TenantScope,
+    subscriptionId: string,
+    deliveryId: string,
+  ): Promise<z.infer<typeof PushDeliveryAction>> {
+    const d = await withTenantTx(this.db, scope, (trx) =>
+      trx
+        .selectFrom('push_deliveries as d')
+        .innerJoin('push_subscriptions as s', 's.id', 'd.subscription_id')
+        .select(['d.id', 'd.subscription_id', 'd.kind', 'd.episode', 'd.record_id', 's.user_id'])
+        .where('d.id', '=', deliveryId)
+        .where('d.subscription_id', '=', subscriptionId)
+        .where('s.user_id', '=', scope.userId)
+        .executeTakeFirst(),
+    );
+    if (!d) throw new DomainError('not_found', 'The requested resource was not found.');
+    const path = await this.sender.currentAction(scope.tenantId, d);
+    return { deliveryId: d.id, kind: d.kind, state: path ? 'open' : 'ended', path };
+  }
 
   async list(scope: TenantScope): Promise<z.infer<typeof PushSubscriptionList>> {
     const { rows, last } = await withTenantTx(this.db, scope, async (trx) => {
@@ -83,6 +112,7 @@ export class NotificationsService {
             .selectFrom('push_deliveries')
             .distinctOn('subscription_id')
             .select([
+              'id',
               'subscription_id',
               'kind',
               'status',

@@ -456,11 +456,11 @@ test('admin pages: worker pools, secrets, blueprints, policies, agents, endpoint
   const plan = page.getByRole('table', { name: 'Plan for Acme starter, version 1' });
   await expect(plan).toContainText('Department');
   await expect(plan).toContainText('Create: missing here');
-  await expect(page.getByText('Also apply weaker policies')).toBeVisible();
+  await expect(page.getByLabel('Include weaker policies')).toBeVisible();
   await a11y(page, 'blueprint plan');
   await reflows(page, 'blueprint plan');
   const applyRegion = page.getByRole('region', { name: 'Apply to Beta' });
-  await applyRegion.getByRole('button', { name: 'Apply blueprint' }).click();
+  await applyRegion.getByRole('button', { name: 'Apply this plan' }).click();
   await expect(status(applyRegion)).toContainText(/Applied: \d+ created/);
 
   // ---- Knowledge: edit (supersede), invalidate, ingest failures.

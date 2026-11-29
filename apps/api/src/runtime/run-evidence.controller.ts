@@ -1,5 +1,5 @@
 import { Controller, Get, Inject, Param, Query, Req } from '@nestjs/common';
-import { RunEventsQuery } from '@aicos/contracts';
+import { RunEventsQuery, RunFilesQuery } from '@aicos/contracts';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
 import { parse, uuidParam } from '../common/validation.js';
 import { RequireAction } from '../tenancy/tenant.guard.js';
@@ -28,5 +28,16 @@ export class RunEvidenceController {
   @RequireAction('run.read')
   outcomeEvidence(@Req() req: AppRequest, @Param('runId') id: string) {
     return this.evidence.evidence(this.scope(req), uuidParam('runId', id));
+  }
+
+  /** ADR-0152: the files the run wrote, one row per path, with every recorded version. */
+  @Get('agent-runs/:runId/files')
+  @RequireAction('run.read')
+  filesWritten(@Req() req: AppRequest, @Param('runId') id: string, @Query() raw: unknown) {
+    return this.evidence.files(
+      this.scope(req),
+      uuidParam('runId', id),
+      parse(RunFilesQuery, raw ?? {}),
+    );
   }
 }

@@ -3,6 +3,7 @@ import { PUSH_DELIVERY_EXPLANATION, PushDeliveryState } from '@aicos/contracts';
 import { deliveryState, explainDelivery, type DeliveryRow } from './delivery-explanation.js';
 
 const row = (o: Partial<DeliveryRow>): DeliveryRow => ({
+  id: '0b3458fd-f972-435a-b84a-9a83876b2bc1',
   kind: 'task_review',
   status: 'pending',
   reason: null,

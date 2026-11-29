@@ -25,6 +25,7 @@ import {
   RequirementLinkCreate,
   RequirementSupersede,
   RequirementUpdate,
+  RunnableWorkQuery,
   TaskFollowUpCreate,
 } from '@aicos/contracts';
 import { withTenantTx, type DB as Schema } from '@aicos/database';
@@ -115,6 +116,19 @@ export class InsightsController {
       requireTenant(req).role,
       uuidParam('projectId', id),
       q.task,
+      q.cursor,
+    );
+  }
+
+  /** ADR-0152: the project's next runnable coding task and employee; starts nothing. */
+  @Get('projects/:projectId/runnable-work')
+  @RequireAction('project.read')
+  runnableWorkFor(@Req() req: AppRequest, @Param('projectId') id: string, @Query() raw: unknown) {
+    const q = parse(RunnableWorkQuery, raw);
+    return this.codingSetup.runnable(
+      this.ctx(req).scope,
+      requireTenant(req).role,
+      uuidParam('projectId', id),
       q.cursor,
     );
   }

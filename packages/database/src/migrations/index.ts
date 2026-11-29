@@ -115,6 +115,9 @@ import * as m0129 from './0129_pool_planning_calls.js';
 import * as m0130 from './0130_workspace_edit_jobs.js';
 import * as m0131 from './0131_plan_objective_confirmations_and_handoff_notes.js';
 import * as m0133 from './0133_outstanding_invitations_and_delivery_history.js';
+import * as m0134 from './0134_workspace_search_and_page_revision_jobs.js';
+import * as m0136 from './0136_plan_review_answers.js';
+import * as m0137 from './0137_invitation_redeem_requires_active_or_new_member.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -234,4 +237,7 @@ export const migrations: Record<string, Migration> = {
   '0130_workspace_edit_jobs': m0130,
   '0131_plan_objective_confirmations_and_handoff_notes': m0131,
   '0133_outstanding_invitations_and_delivery_history': m0133,
+  '0134_workspace_search_and_page_revision_jobs': m0134,
+  '0136_plan_review_answers': m0136,
+  '0137_invitation_redeem_requires_active_or_new_member': m0137,
 };

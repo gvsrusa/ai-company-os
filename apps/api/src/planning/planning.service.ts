@@ -18,6 +18,7 @@ import {
   type PlanDraftSummary,
   type PlanDraftSuccessorRemap,
   type PlanDraftUpdate,
+  type PlanReviewAnswer,
   type PlanReviewHandoff,
 } from '@aicos/contracts';
 import { DomainError, taskQueueFor, type Role } from '@aicos/domain';
@@ -36,7 +37,7 @@ import { recordChange } from '../audit/record.js';
 import { cycle } from '../common/members.js';
 import { startFailure } from '../runtime/runtime.service.js';
 import { currentReviewRoute, receivesPlan } from '../operations/plan-ready.js';
-import { handOffReview, reviewView } from './plan-review.js';
+import { answerReview, handOffReview, reviewView } from './plan-review.js';
 import { emptyTrail, planEligibility } from './plan-eligibility.js';
 
 type Trx = Transaction<Schema>;
@@ -1093,6 +1094,19 @@ export class PlanningService {
   ) {
     return withTenantTx(this.db, ctx.scope, (trx) =>
       handOffReview(trx, ctx, role, id, expected, input),
+    );
+  }
+
+  /** ADR-0153: answers a handoff's question and returns the plan (If-Match: the draft version). */
+  async answerReview(
+    ctx: Ctx,
+    id: string,
+    expected: number,
+    role: Role,
+    input: In<typeof PlanReviewAnswer>,
+  ) {
+    return withTenantTx(this.db, ctx.scope, (trx) =>
+      answerReview(trx, ctx, role, id, expected, input),
     );
   }
 

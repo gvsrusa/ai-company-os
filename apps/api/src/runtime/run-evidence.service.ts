@@ -5,14 +5,19 @@ import {
   RUN_EVENT_PAGE_MAX,
   RUN_EVIDENCE_CITATIONS_MAX,
   RUN_EVIDENCE_REPORTS_MAX,
+  RUN_FILE_VERSIONS_MAX,
+  RUN_FILES_MAX,
   type RunEvent,
   type RunEventList,
   type RunEventPlace,
   type RunEvidence,
+  type RunFilesWritten,
+  type RunFileVersion,
 } from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB } from '../tokens.js';
+import { revisionOf } from './run-files.js';
 
 type In<T extends z.ZodType> = z.infer<T>;
 type Trx = Transaction<Schema>;
@@ -143,6 +148,160 @@ export class RunEvidenceService {
               cited: cited.map((seq) => ({ seq, place: places.get(seq) ?? null })),
             }
           : null,
+      };
+    });
+  }
+
+  /**
+   * ADR-0152: the files the run wrote, one row per path, folded as of `upTo` (default: the run's
+   * last recorded event). Rows come from successful `workspace_write` and `workspace_edit` events
+   * in sequence order; an artifact is linked only when it is this run's own and its stored bytes
+   * hash to the recorded digest, else the version stays listed as unavailable. A version is
+   * labelled tested or published only when a recorded report or pull request names a workspace
+   * revision equal to the one recomputed from the verified writes before it.
+   */
+  async files(
+    scope: TenantScope,
+    runId: string,
+    q: { upTo?: number | undefined },
+  ): Promise<In<typeof RunFilesWritten>> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      await this.visibleRun(trx, scope, runId);
+      const last = await this.timeline(trx, scope, runId)
+        .clearSelect()
+        .select(sql<number | null>`max(seq)`.as('last'))
+        .executeTakeFirstOrThrow();
+      const upTo = q.upTo ?? last.last;
+      if (upTo === null)
+        return { upTo: null, pageSize: RUN_EVENT_PAGE_MAX, files: [], truncated: false };
+      const { rows } = await sql<{
+        seq: number;
+        position: number;
+        created_at: Date;
+        type: string;
+        purpose: string | null;
+        tool: string | null;
+        path: string | null;
+        sha256: string | null;
+        ev_bytes: string | null;
+        revision: string | null;
+        base_sha: string | null;
+        outcome: string | null;
+        pr_number: string | null;
+        pr_url: string | null;
+        art_id: string | null;
+        art_sha: string | null;
+        computed: string | null;
+        size: number | null;
+      }>`
+        WITH ev AS (
+          SELECT e.seq, e.created_at, e.type, e.payload,
+                 (row_number() OVER (ORDER BY e.seq))::int AS position
+            FROM run_events e
+           WHERE e.tenant_id = ${scope.tenantId}::uuid AND e.run_id = ${runId}::uuid
+        )
+        SELECT ev.seq, ev.position, ev.created_at, ev.type,
+               ev.payload->>'tool' AS tool, ev.payload->>'path' AS path, ev.payload->>'purpose' AS purpose,
+               ev.payload->>'sha256' AS sha256, ev.payload->>'bytes' AS ev_bytes,
+               ev.payload->>'revision' AS revision, ev.payload->>'baseSha' AS base_sha,
+               ev.payload->'report'->>'outcome' AS outcome,
+               ev.payload->>'number' AS pr_number, ev.payload->>'url' AS pr_url,
+               a.id AS art_id, a.sha256 AS art_sha,
+               CASE WHEN a.id IS NULL THEN NULL ELSE 'sha256:' || encode(sha256(a.bytes), 'hex') END AS computed,
+               octet_length(a.bytes) AS size
+          FROM ev
+          LEFT JOIN artifacts a
+            ON ev.type = 'TOOL_SUCCEEDED'
+           AND ev.payload->>'artifactId' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+           AND a.id = (ev.payload->>'artifactId')::uuid
+           AND a.tenant_id = ${scope.tenantId}::uuid
+           AND a.run_id = ${runId}::uuid
+         WHERE ev.seq <= ${upTo}
+           AND ((ev.type = 'TOOL_SUCCEEDED' AND ev.payload->>'tool' IN ('workspace_write', 'workspace_edit'))
+             OR (ev.type = 'SANDBOX_EXECUTED' AND ev.payload->>'purpose' = 'pre-publish verification')
+             OR ev.type IN ('PR_OPENED', 'WORKSPACE_PREPARED')
+             OR ev.position % ${RUN_EVENT_PAGE_MAX} = 0)
+         ORDER BY ev.seq`.execute(trx);
+      // The `after` of each fixed page: the sequence of the event numbered start (1-based).
+      const pageSeq = new Map<number, number>();
+      for (const r of rows)
+        if (r.position % RUN_EVENT_PAGE_MAX === 0) pageSeq.set(r.position, r.seq);
+      const place = (r: { seq: number; position: number }): In<typeof RunEventPlace> => {
+        const start = Math.floor((r.position - 1) / RUN_EVENT_PAGE_MAX) * RUN_EVENT_PAGE_MAX;
+        return {
+          seq: r.seq,
+          position: r.position,
+          pageAfter: start === 0 ? -1 : (pageSeq.get(start) ?? -1),
+        };
+      };
+      type Version = In<typeof RunFileVersion>;
+      const byPath = new Map<string, Version[]>();
+      // The verified digest of each path's current version, as the timeline advances; null when
+      // the current version cannot be verified (then no revision can be recomputed).
+      const state = new Map<string, Version>();
+      let base: string | null = null;
+      const nat = (v: string | null) => (v !== null && /^[0-9]{1,15}$/.test(v) ? Number(v) : null);
+      for (const r of rows) {
+        if (r.type === 'WORKSPACE_PREPARED') {
+          base ??= r.base_sha;
+          continue;
+        }
+        if (r.type === 'TOOL_SUCCEEDED') {
+          if (r.tool !== 'workspace_write' && r.tool !== 'workspace_edit') continue;
+          if (typeof r.path !== 'string' || !r.path) continue;
+          const status: Version['status'] = !r.art_id
+            ? 'missing'
+            : r.sha256 && r.art_sha === r.sha256 && r.computed === r.sha256
+              ? 'available'
+              : 'mismatch';
+          const v: Version = {
+            seq: r.seq,
+            place: place(r),
+            tool: r.tool === 'workspace_edit' ? 'workspace_edit' : 'workspace_write',
+            recordedAt: new Date(r.created_at).toISOString(),
+            sha256: r.sha256,
+            status,
+            artifactId: status === 'available' ? r.art_id : null,
+            bytes: status === 'available' ? r.size : nat(r.ev_bytes),
+            tested: null,
+            published: null,
+          };
+          const list = byPath.get(r.path) ?? [];
+          list.push(v);
+          byPath.set(r.path, list);
+          state.set(r.path, v);
+          continue;
+        }
+        const report = r.type === 'SANDBOX_EXECUTED' && r.purpose === 'pre-publish verification';
+        if (!report && r.type !== 'PR_OPENED') continue;
+        // Label only when the recorded revision is exactly the state recomputed from the
+        // verified writes recorded before this event.
+        if (!base || !r.revision || !state.size) continue;
+        const current = [...state.values()];
+        if (current.some((v) => v.status !== 'available' || !v.sha256)) continue;
+        const digests = new Map([...state].map(([p, v]) => [p, v.sha256 ?? '']));
+        if (revisionOf(base, digests) !== r.revision) continue;
+        for (const v of current)
+          if (report) v.tested = { seq: r.seq, place: place(r), outcome: r.outcome };
+          else
+            v.published = {
+              seq: r.seq,
+              place: place(r),
+              number: nat(r.pr_number),
+              url: r.pr_url,
+            };
+      }
+      const paths = [...byPath.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      return {
+        upTo,
+        pageSize: RUN_EVENT_PAGE_MAX,
+        truncated: paths.length > RUN_FILES_MAX,
+        // Every listed path has at least one version (it is listed because of one).
+        files: paths.slice(0, RUN_FILES_MAX).flatMap((path) => {
+          const all = byPath.get(path) ?? [];
+          const [latest, ...earlier] = all.slice(-RUN_FILE_VERSIONS_MAX).reverse();
+          return latest ? [{ path, versionCount: all.length, latest, earlier }] : [];
+        }),
       };
     });
   }

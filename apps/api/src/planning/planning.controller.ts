@@ -24,6 +24,7 @@ import {
   PlanDraftSuccessorRemap,
   PlanDraftUpdate,
   PlanLaunchPreviewQuery,
+  PlanReviewAnswer,
   PlanReviewHandoff,
   type AgentRun,
 } from '@aicos/contracts';
@@ -268,6 +269,34 @@ export class PlanningController {
     const expected = expectedVersion(req.header('if-match'));
     const input = parse(PlanReviewHandoff, raw);
     const r = await this.planning.handOffReview(
+      this.ctx(req),
+      draftId,
+      expected,
+      requireTenant(req).role,
+      input,
+    );
+    res.setHeader('ETag', etagFor(r.draftVersion));
+    return r;
+  }
+
+  /**
+   * ADR-0153: "Answer and return" (If-Match: the draft version reviewed). The teammate holding a
+   * handoff with a question answers it; the plan returns to the reviewer it came from (or a chosen
+   * eligible teammate when that reviewer can no longer apply plans) in the same transaction.
+   */
+  @Post('plan-drafts/:draftId/review-answers')
+  @HttpCode(200)
+  @RequireAction('task.write')
+  async answer(
+    @Req() req: AppRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Param('draftId') id: string,
+    @Body() raw: unknown,
+  ) {
+    const draftId = uuidParam('draftId', id);
+    const expected = expectedVersion(req.header('if-match'));
+    const input = parse(PlanReviewAnswer, raw);
+    const r = await this.planning.answerReview(
       this.ctx(req),
       draftId,
       expected,

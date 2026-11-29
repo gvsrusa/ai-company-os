@@ -211,6 +211,17 @@ export function resultRecord(
       size: num(data.size),
       bytes: typeof data.content === 'string' ? utf8Bytes(data.content) : undefined,
       complete: typeof data.complete === 'boolean' ? data.complete : undefined,
+      // ADR-0151: the revision a page or whole read gave (what an edit names).
+      revision: str(data.revision, 71),
+    });
+  } else if (name === 'workspace_search') {
+    // ADR-0151: what was searched and whether it was exhaustive, never the excerpts.
+    facts = pick({
+      operation: name,
+      path: str(data.path) ?? path,
+      outcome: 'searched',
+      matches: Array.isArray(data.matches) ? data.matches.length : undefined,
+      exhaustive: typeof data.exhaustive === 'boolean' ? data.exhaustive : undefined,
     });
   } else if (name === 'workspace_list') {
     facts = pick({

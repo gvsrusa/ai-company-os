@@ -3,7 +3,7 @@ import { MAX_OUTPUT_TOKENS_PER_CALL } from '@aicos/agent-runtime';
 import { isLoopbackEndpointUrl, POOL_TOKEN_PATTERN, TEST_RUNNERS } from '@aicos/domain';
 
 /** Reported in every heartbeat (shown to the company as the pool's last version). */
-export const PRIVATE_WORKER_VERSION = 'aicos-private-worker/0.7.0';
+export const PRIVATE_WORKER_VERSION = 'aicos-private-worker/0.8.0';
 
 const Schema = z.object({
   /** One pool token (`aicos_pool_…`), shown once when the pool was created. */

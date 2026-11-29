@@ -81,6 +81,24 @@ export class NotificationsController {
     );
   }
 
+  /**
+   * ADR-0153: whether one recorded delivery still stands for work the caller can do now, and the
+   * queue's destination for it. Resolved on demand; sends nothing.
+   */
+  @Get(':subscriptionId/deliveries/:deliveryId/action')
+  @RequireAction('tenant.read')
+  action(
+    @Req() req: AppRequest,
+    @Param('subscriptionId') id: string,
+    @Param('deliveryId') deliveryId: string,
+  ) {
+    return this.svc.action(
+      scope(req),
+      uuidParam('subscriptionId', id),
+      uuidParam('deliveryId', deliveryId),
+    );
+  }
+
   /** Revokes any one of the caller's own browsers in this tenant (ADR-0141). */
   @Delete(':subscriptionId')
   @RequireAction('tenant.read')

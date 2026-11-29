@@ -72,6 +72,9 @@ describe('checks summary', () => {
     status,
     conclusion,
     url: null,
+    app: null,
+    startedAt: null,
+    completedAt: null,
   });
   it('classifies check runs', () => {
     expect(summarizeChecks([])).toBe('unknown');
