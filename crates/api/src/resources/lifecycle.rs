@@ -1,5 +1,6 @@
 //! Deprecation, retirement and consumer migration plans for published interface versions.
 mod completion;
+mod proposals;
 use super::*;
 use crate::tenants::issue;
 use axum::{
@@ -33,6 +34,18 @@ impl Action {
 }
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/interfaces/{interface_id}/change-proposals",
+            get(proposals::list),
+        )
+        .route(
+            "/v1/change-proposals/{proposal_id}",
+            get(proposals::get_proposal),
+        )
+        .route(
+            "/v1/change-proposals/{proposal_id}/decision",
+            post(proposals::decide),
+        )
         .route(
             "/v1/consumer-migrations/{migration_id}/complete",
             post(completion::handler),

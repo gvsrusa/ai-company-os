@@ -102,6 +102,13 @@ describe('change impact and release gate (LIF-006, NFR-012)', () => {
           .expect(201)
       ).body,
     );
+    await compareApiRead(
+      nativeDave,
+      dave,
+      `/v1/interfaces/${p.ordersInterface}/change-proposals`,
+      h,
+    );
+    await compareApiRead(nativeDave, dave, `/v1/change-proposals/${proposal.id}`, h);
     expect(proposal.compatibility).toBe('breaking');
     expect(proposal.findings.some((f) => f.rule === 'response-property-removed')).toBe(true);
     expect(proposal.knownConsumers).toHaveLength(1);
@@ -143,7 +150,7 @@ describe('change impact and release gate (LIF-006, NFR-012)', () => {
       /pending review/,
     );
     // The proposer cannot approve; a member lacks the role.
-    await dave
+    await nativeDave
       .post(
         `/v1/change-proposals/${proposal.id}/decision`,
         { decision: 'approved', reason: 'mine' },
@@ -152,7 +159,7 @@ describe('change impact and release gate (LIF-006, NFR-012)', () => {
       .expect(403);
     const approved = ChangeProposal.parse(
       (
-        await alice
+        await nativeAlice
           .post(
             `/v1/change-proposals/${proposal.id}/decision`,
             { decision: 'approved', reason: 'Analytics migrates first' },
@@ -163,7 +170,7 @@ describe('change impact and release gate (LIF-006, NFR-012)', () => {
     );
     expect(approved.status).toBe('approved');
     // Stale decision after the approval.
-    await carol
+    await nativeCarol
       .post(
         `/v1/change-proposals/${proposal.id}/decision`,
         { decision: 'rejected', reason: 'late' },
@@ -217,7 +224,7 @@ describe('change impact and release gate (LIF-006, NFR-012)', () => {
     );
     expect(own.compatibility).toBe('compatible');
     expect(own.knownConsumers.every((k) => k.migrationTaskId === null)).toBe(true);
-    await alice
+    await nativeAlice
       .post(
         `/v1/change-proposals/${own.id}/decision`,
         { decision: 'approved', reason: 'self' },
@@ -252,8 +259,8 @@ describe('change impact and release gate (LIF-006, NFR-012)', () => {
   });
 
   it('other tenants cannot see or decide proposals', async () => {
-    await bob.get(`/v1/change-proposals/${proposal.id}`, h).expect(404);
-    await bob.get(`/v1/interfaces/${p.ordersInterface}/change-proposals`, h).expect(404);
+    await nativeBob.get(`/v1/change-proposals/${proposal.id}`, h).expect(404);
+    await nativeBob.get(`/v1/interfaces/${p.ordersInterface}/change-proposals`, h).expect(404);
   });
 });
 

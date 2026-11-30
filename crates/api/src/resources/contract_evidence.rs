@@ -7,6 +7,7 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
+pub(super) use snapshot::version_rows;
 
 #[derive(Clone, Copy, PartialEq)]
 enum View {

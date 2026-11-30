@@ -172,7 +172,7 @@ struct Consumer {
     environment: String,
 }
 
-pub(super) fn version_rows(v: &Value) -> Result<Option<Vec<Value>>, Problem> {
+pub(in crate::resources) fn version_rows(v: &Value) -> Result<Option<Vec<Value>>, Problem> {
     if v.is_null() {
         return Ok(None);
     }

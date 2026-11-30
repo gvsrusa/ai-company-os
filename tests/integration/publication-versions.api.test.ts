@@ -1,3 +1,4 @@
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ChangeProposal, ChangeSimulation, InvitationCreated } from '@aicos/contracts';
@@ -14,6 +15,7 @@ import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
  * Everything is real: PostgreSQL with RLS, Keycloak tokens, the catalog's contract diff.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin: proposes
@@ -43,6 +45,7 @@ const v2 = (extra = 0, version = '2.0.0'): Doc => {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -66,6 +69,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -105,13 +109,17 @@ const propose = async (iface: string, semver: string, contract: unknown) =>
     ).body,
   );
 const approve = (cp: { id: string; version: number }, who: ApiClient = alice) =>
-  who.post(
-    `/v1/change-proposals/${cp.id}/decision`,
-    { decision: 'approved', reason: 'Consumers migrate first.' },
-    { ...h, 'If-Match': `"${cp.version}"` },
-  );
+  who
+    .at(native.publicUrl)
+    .post(
+      `/v1/change-proposals/${cp.id}/decision`,
+      { decision: 'approved', reason: 'Consumers migrate first.' },
+      { ...h, 'If-Match': `"${cp.version}"` },
+    );
 const getProposal = async (id: string) =>
-  ChangeProposal.parse((await alice.get(`/v1/change-proposals/${id}`, h).expect(200)).body);
+  ChangeProposal.parse(
+    await compareApiRead(alice.at(native.publicUrl), alice, `/v1/change-proposals/${id}`, h),
+  );
 
 /** v1 published, Analytics pinned to v1 in production, v2 (breaking) approved and published. */
 const withOlderPin = async (slug: string) => {
@@ -349,4 +357,26 @@ describe('publication gates on every pinned version (ADR-0070)', () => {
     );
     expect(grants.rows).toEqual([]);
   });
+});
+
+it('serializes native and legacy reviewer decisions against the observed proposal version', async () => {
+  const iface = await newInterface('decision-race');
+  await publish(iface, '1.0.0', v1()).expect(201);
+  const cp = await propose(iface, '2.0.0', v2());
+  const result = await Promise.all([
+    approve(cp),
+    alice.post(
+      `/v1/change-proposals/${cp.id}/decision`,
+      { decision: 'rejected', reason: 'Wait for the remaining consumers.' },
+      { ...h, 'If-Match': `"${cp.version}"` },
+    ),
+  ]);
+  expect(result.map((r) => r.status).sort()).toEqual([200, 412]);
+  const decided = await getProposal(cp.id);
+  expect(result.find((r) => r.status === 412)?.headers.etag).toBe(`"${decided.version}"`);
+  const { rows } = await db.su.query(
+    "SELECT count(*)::int AS count FROM outbox_events WHERE aggregate_id=$1 AND event_type='ChangeDecided'",
+    [cp.id],
+  );
+  expect(rows[0].count).toBe(1);
 });

@@ -715,6 +715,7 @@ export class ImpactService {
         .selectFrom('change_proposals')
         .selectAll()
         .where('id', '=', id)
+        .forUpdate()
         .executeTakeFirst();
       if (!p) throw notFound();
       if (p.version !== expected)
@@ -781,6 +782,7 @@ export class ImpactService {
         .selectAll()
         .where('interface_id', '=', interfaceId)
         .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
         .limit(100)
         .execute();
       return { items: await Promise.all(rows.map((r) => this.toProposal(trx, r))) };
