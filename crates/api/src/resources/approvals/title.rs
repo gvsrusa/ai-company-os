@@ -45,7 +45,7 @@ fn truthy(v: &Value) -> bool {
         _ => true,
     }
 }
-pub(super) fn title(action: &str, t: &Value) -> String {
+pub(in crate::resources) fn title(action: &str, t: &Value) -> String {
     let field = |k: &str| t.get(k).map(text);
     let fallback = match action {
         "pull_request.merge" => "Merge a pull request",

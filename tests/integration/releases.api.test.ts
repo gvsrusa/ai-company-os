@@ -126,7 +126,10 @@ const requestDeployment = async (
   );
 const promote = async (id: string, as: ApiClient, status = 200) => {
   const cur = await getDeployment(id);
-  return as.post(`/v1/deployments/${id}/promote`, {}, ifm(cur.version)).expect(status);
+  return as
+    .at(native.publicUrl)
+    .post(`/v1/deployments/${id}/promote`, {}, ifm(cur.version))
+    .expect(status);
 };
 const report = async (id: string, outcome: 'succeeded' | 'failed', extra = {}) => {
   const cur = await getDeployment(id);
@@ -598,8 +601,11 @@ describe('production promotion (OPS-003)', () => {
       artifactId: ids.artifactA,
       provider: null,
     });
-    await dave.post(`/v1/deployments/${d.id}/promote`, {}, h).expect(428);
-    await dave.post(`/v1/deployments/${d.id}/promote`, {}, ifm(d.version + 1)).expect(412);
+    await dave.at(native.publicUrl).post(`/v1/deployments/${d.id}/promote`, {}, h).expect(428);
+    await dave
+      .at(native.publicUrl)
+      .post(`/v1/deployments/${d.id}/promote`, {}, ifm(d.version + 1))
+      .expect(412);
     const r = await promote(d.id, carol, 409);
     expect(r.body.detail).toMatch(/needs an approved deployment\.promote/);
     expect(r.body.code).toBe('approval_required');
@@ -1083,7 +1089,10 @@ describe('tenant isolation and roles', () => {
       ],
       [
         'promote',
-        () => bob.post(`/v1/deployments/${ids.prod}/promote`, {}, { ...bh, 'If-Match': '"1"' }),
+        () =>
+          bob
+            .at(native.publicUrl)
+            .post(`/v1/deployments/${ids.prod}/promote`, {}, { ...bh, 'If-Match': '"1"' }),
       ],
       [
         'report',
@@ -1197,7 +1206,7 @@ describe('tenant isolation and roles', () => {
           () =>
             dave.patch(`/v1/deployments/${d.id}`, { revision: LOCAL, artifactDigest: dg('c') }, v),
         ],
-        ['promote', () => dave.post(`/v1/deployments/${d.id}/promote`, {}, v)],
+        ['promote', () => dave.at(native.publicUrl).post(`/v1/deployments/${d.id}/promote`, {}, v)],
         ['report', () => dave.post(`/v1/deployments/${d.id}/report`, { outcome: 'failed' }, v)],
         ['abandon', () => dave.post(`/v1/deployments/${d.id}/abandon`, { reason: 'x' }, v)],
         ['refresh', () => dave.at(native.publicUrl).post(`/v1/deployments/${d.id}/refresh`, {}, h)],

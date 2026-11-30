@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   InvitationCreated,
@@ -18,6 +19,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * by its exact key or id and is labelled; the 500-row list cap does not apply.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -31,7 +33,7 @@ let bigProject: string;
 let bobReq: Requirement;
 
 const search = (c: ApiClient, query: string, t = tenant) =>
-  c.get(`/v1/tenants/${t}/search?${query}`);
+  c.at(native.publicUrl).get(`/v1/tenants/${t}/search?${query}`);
 const ok = async (c: ApiClient, query: string, t = tenant) =>
   SearchPage.parse((await search(c, query, t).expect(200)).body);
 const requirement = async (project: string, statement: string, c = alice, hh = h) =>
@@ -46,6 +48,7 @@ let mentions: Requirement;
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -84,6 +87,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

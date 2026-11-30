@@ -97,7 +97,10 @@ const decide = async (id: string, who: ApiClient, status: number) => {
 };
 const execute = async (id: string, who: ApiClient, status = 200) => {
   const cur = await approval(id);
-  return who.post(`/v1/approval-requests/${id}/execute`, {}, ifm(cur.version)).expect(status);
+  return who
+    .at(native.publicUrl)
+    .post(`/v1/approval-requests/${id}/execute`, {}, ifm(cur.version))
+    .expect(status);
 };
 const deprecation = async (versionId: string) =>
   VersionDeprecation.parse(

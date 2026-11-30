@@ -342,7 +342,12 @@ describe('signal finder (ADR-0149)', () => {
     expect((await ok(bob, { q: ids.old }, bobTenant)).items).toEqual([]);
     // The mixed search neither.
     const mixed = SearchPage.parse(
-      (await alice.get(`/v1/tenants/${tenant}/search?q=${ids.foreign}`).expect(200)).body,
+      (
+        await alice
+          .at(native.publicUrl)
+          .get(`/v1/tenants/${tenant}/search?q=${ids.foreign}`)
+          .expect(200)
+      ).body,
     );
     expect(mixed.items).toEqual([]);
     // Another tenant's company is not found; nor is a tenant the reader is not a member of.
@@ -367,22 +372,38 @@ describe('signal finder (ADR-0149)', () => {
 describe('the signal kind of the tenant search (ADR-0149)', () => {
   it('finds a signal by exact id in the mixed search and by title only with kind=signal', async () => {
     const byId = SearchPage.parse(
-      (await alice.get(`/v1/tenants/${tenant}/search?q=${ids.unassigned}`).expect(200)).body,
+      (
+        await alice
+          .at(native.publicUrl)
+          .get(`/v1/tenants/${tenant}/search?q=${ids.unassigned}`)
+          .expect(200)
+      ).body,
     );
     expect(byId.items.map((i) => [i.kind, i.id, i.identifier])).toEqual([
       ['signal', ids.unassigned, 'id'],
     ]);
     const mixed = SearchPage.parse(
-      (await alice.get(`/v1/tenants/${tenant}/search?q=Mystery`).expect(200)).body,
+      (await alice.at(native.publicUrl).get(`/v1/tenants/${tenant}/search?q=Mystery`).expect(200))
+        .body,
     );
     expect(mixed.items.some((i) => i.kind === 'signal')).toBe(false);
     const kind = SearchPage.parse(
-      (await alice.get(`/v1/tenants/${tenant}/search?q=Payments&kind=signal`).expect(200)).body,
+      (
+        await alice
+          .at(native.publicUrl)
+          .get(`/v1/tenants/${tenant}/search?q=Payments&kind=signal`)
+          .expect(200)
+      ).body,
     );
     expect(kind.items.map((i) => i.id).sort()).toEqual([ids.twinA, ids.twinB].sort());
     // Other kinds carry no signal block.
     const company = SearchPage.parse(
-      (await alice.get(`/v1/tenants/${tenant}/search?q=${p.company}`).expect(200)).body,
+      (
+        await alice
+          .at(native.publicUrl)
+          .get(`/v1/tenants/${tenant}/search?q=${p.company}`)
+          .expect(200)
+      ).body,
     );
     expect(company.items[0]!.signal).toBeNull();
   });

@@ -2,28 +2,33 @@ use super::{
     provider_fields::{LOGIN, reported_at},
     *,
 };
-use checks::Checks;
+pub(in crate::resources) use checks::{Checks, read as fresh_checks};
 use chrono::{SecondsFormat, Utc};
 use github::provider_problem;
 use reqwest::{Client, Url};
 mod checks;
 mod knowledge;
 
-struct Pull {
-    state: &'static str,
-    head: String,
-    url: String,
-    merge_commit: Option<String>,
-    merged_at: Option<String>,
-    merged_by: Option<String>,
+pub(in crate::resources) struct Pull {
+    pub base: Option<String>,
+    pub state: &'static str,
+    pub head: String,
+    pub url: String,
+    pub merge_commit: Option<String>,
+    pub merged_at: Option<String>,
+    pub merged_by: Option<String>,
 }
 
 async fn read_pull(client: &Client, url: &Url, token: &str) -> Result<Pull, Problem> {
     let p = github::request(client, url.clone(), token)
         .await
         .map_err(|e| provider_problem(e, token))?;
+    parse_pull(&p)
+}
+pub(in crate::resources) fn parse_pull(p: &Value) -> Result<Pull, Problem> {
     let merged = p["merged_at"].as_str().is_some_and(|s| !s.is_empty());
     Ok(Pull {
+        base: p["base"]["ref"].as_str().map(str::to_owned),
         state: if merged {
             "merged"
         } else if p["state"] == "open" {

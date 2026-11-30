@@ -16,7 +16,7 @@ use sqlx::Row;
 const ROW_CAP: u32 = 1000;
 const BYTE_CAP: u32 = 1024 * 1024;
 
-pub(super) fn failure(f: Failure, secret: &str) -> String {
+pub(in crate::resources) fn failure(f: Failure, secret: &str) -> String {
     let detail = match f {
         Failure::Refused(m)
         | Failure::Unavailable(m)

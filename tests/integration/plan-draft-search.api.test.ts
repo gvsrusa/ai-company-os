@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PlanDraft, PlanDraftList, SearchPage } from '@aicos/contracts';
@@ -13,6 +14,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * arranged as stored rows (superuser); every read is a real Keycloak user under RLS.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor (company.read)
@@ -24,7 +26,9 @@ const ids: Record<string, string> = {};
 
 type Page = ReturnType<typeof SearchPage.parse>;
 const search = (c: ApiClient, q: string, extra: Record<string, string> = {}, t = tenant) =>
-  c.get(`/v1/tenants/${t}/search?${new URLSearchParams({ q, limit: '25', ...extra })}`);
+  c
+    .at(native.publicUrl)
+    .get(`/v1/tenants/${t}/search?${new URLSearchParams({ q, limit: '25', ...extra })}`);
 const drafts = async (c: ApiClient, q: string, extra: Record<string, string> = {}, t = tenant) =>
   SearchPage.parse((await search(c, q, { kind: 'plan_draft', ...extra }, t).expect(200)).body);
 const idsOf = (page: Page) => page.items.map((i) => i.id);
@@ -117,6 +121,7 @@ const objective = async (c: ApiClient, company: string, title: string, t = tenan
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -213,6 +218,7 @@ beforeAll(async () => {
   });
 }, 180_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

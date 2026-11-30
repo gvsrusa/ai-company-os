@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, SearchPage, Task } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
@@ -9,6 +10,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * untouched: results come only from the caller's tenant, ranked exact → prefix → contains.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -21,7 +23,7 @@ let bobTask: string;
 let carolId: string;
 
 const search = (c: ApiClient, query: string, t = tenant) =>
-  c.get(`/v1/tenants/${t}/search?${query}`);
+  c.at(native.publicUrl).get(`/v1/tenants/${t}/search?${query}`);
 const ok = async (c: ApiClient, query: string) =>
   SearchPage.parse((await search(c, query).expect(200)).body);
 const task = async (title: string, project = p.commerceProject) =>
@@ -29,6 +31,7 @@ const task = async (title: string, project = p.commerceProject) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -61,6 +64,7 @@ beforeAll(async () => {
   ).body.id as string;
 });
 afterAll(async () => {
+  await stopNative(native?.child);
   await api.close();
   await db.drop();
 });
@@ -157,6 +161,13 @@ describe('caps and paging', () => {
 
     const seen: string[] = [];
     let page = await ok(alice, 'q=wombat&kind=task&limit=3');
+    const path = `/v1/tenants/${tenant}/search?q=wombat&kind=task&limit=3`;
+    const legacy = await alice.get(path).expect(200);
+    expect(legacy.body).toEqual(page);
+    const continued = `${path}&cursor=${encodeURIComponent(page.nextCursor!)}`;
+    expect((await alice.at(native.publicUrl).get(continued).expect(200)).body).toEqual(
+      (await alice.get(continued).expect(200)).body,
+    );
     seen.push(...page.items.map((i) => i.id));
     expect(page.items).toHaveLength(3);
     while (page.nextCursor) {
@@ -214,7 +225,7 @@ describe('isolation and access (negative)', () => {
   });
 
   it('requires authentication', async () => {
-    await api.anon.get(`/v1/tenants/${tenant}/search?q=acme`).expect(401);
+    await api.anon.at(native.publicUrl).get(`/v1/tenants/${tenant}/search?q=acme`).expect(401);
   });
 });
 

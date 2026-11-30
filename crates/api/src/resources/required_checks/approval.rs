@@ -249,6 +249,27 @@ pub(in crate::resources) async fn verify_approval(
     target: &Value,
 ) -> Result<(), Problem> {
     let r = stored_report(tx, target, false).await?;
+    verdict(&r, target)
+}
+pub(in crate::resources) async fn live_verdict(
+    tx: &mut crate::resources::Tx,
+    target: &Value,
+    read: Option<&crate::resources::repositories::Checks>,
+) -> Result<(), Problem> {
+    let policy:Option<(i32,String)>=sqlx::query_as("SELECT version,required_checks::text FROM repository_check_policies WHERE repository_id=$1::text::uuid").bind(target["repositoryId"].as_str()).fetch_optional(&mut **tx).await?;
+    let checks: Vec<Value> = serde_json::from_str(policy.as_ref().map_or("[]", |p| p.1.as_str()))
+        .map_err(|_| Problem::Internal)?;
+    let r = report(
+        target,
+        policy.as_ref().map(|p| p.0),
+        &checks,
+        read.map(|r| r.head.as_str()),
+        read.map(|r| r.coverage),
+        read.map_or(&[], |r| r.runs.as_slice()),
+    );
+    verdict(&r, target)
+}
+fn verdict(r: &Value, target: &Value) -> Result<(), Problem> {
     if matches!(r["state"].as_str(), Some("met" | "not_required")) {
         return Ok(());
     }
@@ -265,12 +286,12 @@ pub(in crate::resources) async fn verify_approval(
         Some("head_changed")=>Err(stale(format!("The checks were last read at {}, not the approved head {head}. Raise a new request for the new head.",r["readHeadSha"].as_str().unwrap_or_default().chars().take(12).collect::<String>()))),
         Some("run_changed")=>{
             let changed:Vec<_>=checks.iter().copied().filter(|c|!c["boundCheckRunId"].is_null() && !c["checkRunId"].is_null() && c["boundCheckRunId"]!=c["checkRunId"]).collect();
-            if changed.is_empty(){return Err(stale(format!("{}. Raise a new request.",unmet(&r,&checks,head))));}
-            let why=unmet(&r,&changed,head);
+            if changed.is_empty(){return Err(stale(format!("{}. Raise a new request.",unmet(r,&checks,head))));}
+            let why=unmet(r,&changed,head);
             let names=changed.iter().map(|c|label(c)).collect::<Vec<_>>().join(", ");
             Err(stale(format!("A newer run of {names} exists than the one this request is bound to ({}). Raise a new request.",if why.is_empty(){"it passed again"}else{&why})))
         }
-        _=>Err(Problem::ApprovalConflict("required_checks_unmet",unmet(&r,&checks,head))),
+        _=>Err(Problem::ApprovalConflict("required_checks_unmet",unmet(r,&checks,head))),
     }
 }
 

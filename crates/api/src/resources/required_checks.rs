@@ -1,6 +1,6 @@
 //! Repository check policies are derived from the most recent reads of tracked pull requests.
 mod approval;
-pub(super) use approval::{binding, verify_approval};
+pub(super) use approval::{binding, live_verdict, verify_approval};
 mod input;
 use super::collation::COLLATOR;
 use super::{Tx, change::Change, scope, uuid_param, write};

@@ -1,7 +1,9 @@
 pub(super) mod center;
 mod create;
 mod decision;
+mod execute;
 pub(super) use create::create;
+pub(super) use execute::{Effect, execute};
 pub(super) use requests::load;
 mod policies;
 mod raise;
@@ -22,6 +24,7 @@ use axum::{
     routing::{get, post, put},
 };
 use serde_json::{Value, json};
+pub(super) use title::title;
 
 pub(super) const ACTIONS: &[&str] = &[
     "pull_request.merge",
@@ -44,6 +47,10 @@ pub fn router() -> Router<App> {
         .route(
             "/v1/approval-requests/{request_id}/decisions",
             post(decision::handle),
+        )
+        .route(
+            "/v1/approval-requests/{request_id}/execute",
+            post(execute::handle),
         )
         .route("/v1/approval-requests/{request_id}", get(requests::get))
         .route(

@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) struct Checks {
+pub(in crate::resources) struct Checks {
     pub head: String,
     pub runs: Vec<Value>,
     pub coverage: &'static str,
@@ -72,7 +72,7 @@ fn run(c: &Value, id: Option<String>) -> Value {
     });
     json!({"id":id, "name":clipped(&c["name"],200).unwrap_or_default(), "status":clipped(&c["status"],50).unwrap_or_else(||"unknown".into()),"conclusion":clipped(&c["conclusion"],50),"url":clipped(&c["html_url"],2000),"app":app,"startedAt":reported_at(&c["started_at"]),"completedAt":reported_at(&c["completed_at"])})
 }
-pub(super) async fn read(
+pub(in crate::resources) async fn read(
     client: &Client,
     repo: &Url,
     token: &str,

@@ -1,3 +1,4 @@
+import { githubTransport } from '../support/github-transport.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -30,6 +31,7 @@ import { pgUrl } from '../support/env.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 let nativeAlice: ApiClient;
 let alice: ApiClient; // owner (requests, executes)
@@ -130,8 +132,6 @@ beforeAll(async () => {
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
-  native = await startNative(db.runtimeUrl);
-  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -154,6 +154,11 @@ beforeAll(async () => {
 
   const ref = `env:${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-token';
+  transport = await githubTransport((req, res) => {
+    github.server!.emit('request', req, res);
+  });
+  native = await startNative(db.runtimeUrl, transport.env);
+  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   ids.secretVar = ref.slice(4);
   ids.connection = (
     await alice
@@ -208,6 +213,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopNative(native?.child);
+  await transport?.close();
   await api?.close();
   await db?.drop();
   await new Promise((r) => github.server?.close(r));
@@ -271,7 +277,9 @@ const decide = async (id: string) =>
       ifm((await get(id)).version),
     );
 const execute = async (id: string) =>
-  alice.post(`/v1/approval-requests/${id}/execute`, {}, ifm((await get(id)).version));
+  alice
+    .at(native.publicUrl)
+    .post(`/v1/approval-requests/${id}/execute`, {}, ifm((await get(id)).version));
 const state = async (id: string, as: ApiClient = alice, headers = h) => {
   const path = `/v1/approval-requests/${id}/required-checks`;
   const original = await as.get(path, headers).expect(200);

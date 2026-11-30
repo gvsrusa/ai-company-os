@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SearchPage, Task } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
@@ -12,6 +13,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * real PostgreSQL + RLS.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let bob: ApiClient; // owner of another tenant
@@ -23,7 +25,9 @@ const ids: Record<string, string> = {};
 const PHRASE = 'refund ledger reconciles nightly';
 
 const search = (c: ApiClient, q: string, extra: Record<string, string> = {}, t = tenant) =>
-  c.get(`/v1/tenants/${t}/search?${new URLSearchParams({ q, limit: '25', ...extra })}`);
+  c
+    .at(native.publicUrl)
+    .get(`/v1/tenants/${t}/search?${new URLSearchParams({ q, limit: '25', ...extra })}`);
 const ok = async (c: ApiClient, q: string, extra: Record<string, string> = {}, t = tenant) =>
   SearchPage.parse((await search(c, q, extra, t).expect(200)).body);
 const tasks = (page: SearchPage) => page.items.filter((i) => i.kind === 'task');
@@ -41,6 +45,7 @@ async function task(
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   bob = await api.as('bob@beta.test');
@@ -99,6 +104,7 @@ beforeAll(async () => {
   ).id;
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

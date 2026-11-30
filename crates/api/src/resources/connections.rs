@@ -18,7 +18,7 @@ use axum::{
     routing::{get, post, put},
 };
 use chrono::{DateTime, SecondsFormat, Utc};
-pub(super) use query::redact;
+pub(super) use query::{failure, redact};
 use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
 

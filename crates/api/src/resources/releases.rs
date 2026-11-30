@@ -7,6 +7,8 @@ mod deploy;
 mod outcome;
 mod overview;
 mod pick;
+mod promotion;
+pub(super) use promotion::execute_promotion;
 mod record;
 mod refresh;
 mod staging;
@@ -38,6 +40,10 @@ enum View {
 }
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/deployments/{deployment_id}/promote",
+            axum::routing::post(promotion::handle),
+        )
         .route(
             "/v1/deployments/{deployment_id}/refresh",
             axum::routing::post(refresh::handle),

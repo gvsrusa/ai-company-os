@@ -619,6 +619,7 @@ describe('remediation change records (OPS-005)', () => {
       ).body,
     );
     await carol
+      .at(native.publicUrl)
       .post(`/v1/approval-requests/${req.id}/execute`, {}, ifm(decided.version))
       .expect(200);
     const approved = await change(c.id);
@@ -999,7 +1000,10 @@ describe('rollback linked to a real rollback deployment (fix round 1)', () => {
         .expect(201)
     ).body as { id: string; version: number };
     const promoted = (
-      await dave.post(`/v1/deployments/${d.id}/promote`, {}, ifm(d.version)).expect(200)
+      await dave
+        .at(native.publicUrl)
+        .post(`/v1/deployments/${d.id}/promote`, {}, ifm(d.version))
+        .expect(200)
     ).body as { version: number };
     await alice
       .post(`/v1/deployments/${d.id}/report`, { outcome: 'succeeded' }, ifm(promoted.version))

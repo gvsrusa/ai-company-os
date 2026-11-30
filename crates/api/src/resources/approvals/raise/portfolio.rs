@@ -62,15 +62,21 @@ pub(super) async fn target(
                     "This change record is already {status}."
                 )));
             }
-            let mut bytes = vec![];
-            for field in ["task_id", "summary", "rollback_plan", "verification_plan"] {
-                bytes.extend_from_slice(r.try_get::<&str, _>(field)?.as_bytes());
-                bytes.push(0);
-            }
             Ok(
-                json!({"changeRecordId":r.try_get::<&str,_>("id")?,"taskId":r.try_get::<&str,_>("task_id")?,"risk":risk,"contentSha256":aicos_workspace::revision(&bytes)}),
+                json!({"changeRecordId":r.try_get::<&str,_>("id")?,"taskId":r.try_get::<&str,_>("task_id")?,"risk":risk,"contentSha256":change_hash(&r)?}),
             )
         }
         _ => Err(Problem::Internal),
     }
+}
+
+pub(in crate::resources::approvals) fn change_hash(
+    row: &sqlx::postgres::PgRow,
+) -> Result<String, Problem> {
+    let mut bytes = vec![];
+    for field in ["task_id", "summary", "rollback_plan", "verification_plan"] {
+        bytes.extend_from_slice(row.try_get::<&str, _>(field)?.as_bytes());
+        bytes.push(0);
+    }
+    Ok(aicos_workspace::revision(&bytes))
 }

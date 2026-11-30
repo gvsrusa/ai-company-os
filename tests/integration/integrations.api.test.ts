@@ -297,7 +297,10 @@ const approveAndExecute = async (id: string, status = 200) => {
     )
     .expect(200);
   r = await getApproval(id);
-  return carol.post(`/v1/approval-requests/${id}/execute`, {}, ifm(r.version)).expect(status);
+  return carol
+    .at(native.publicUrl)
+    .post(`/v1/approval-requests/${id}/execute`, {}, ifm(r.version))
+    .expect(status);
 };
 
 describe('connections (INT-001)', () => {
@@ -1000,7 +1003,10 @@ describe('read-only database connector and approved export (INT-007)', () => {
     expect((await db.su.query(`SELECT 1 FROM artifacts WHERE kind = 'data_export'`)).rowCount).toBe(
       0,
     );
-    await carol.post(`/v1/approval-requests/${req.id}/execute`, {}, ifm(req.version)).expect(409);
+    await carol
+      .at(native.publicUrl)
+      .post(`/v1/approval-requests/${req.id}/execute`, {}, ifm(req.version))
+      .expect(409);
     const out = ApprovalRequest.parse((await approveAndExecute(req.id)).body);
     expect(out.status).toBe('executed');
     const result = out.execution!.result as { artifactId: string; sha256: string; rows: number };

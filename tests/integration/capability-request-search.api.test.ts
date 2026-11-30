@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CapabilityRequest, InvitationCreated, SearchPage } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
@@ -13,6 +14,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * keep their own identity. Real Keycloak users, real PostgreSQL + RLS.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner: provider-side decisions
 let dave: ApiClient; // member: requests
@@ -28,9 +30,11 @@ const PHRASE = 'ledger reconciliation hook';
 
 const h = () => ({ 'X-Tenant-Id': tenant });
 const search = (c: ApiClient, q: string, extra: Record<string, string> = {}, t = tenant) =>
-  c.get(`/v1/tenants/${t}/search?${new URLSearchParams({ q, limit: '25', ...extra })}`, {
-    'X-Tenant-Id': t,
-  });
+  c
+    .at(native.publicUrl)
+    .get(`/v1/tenants/${t}/search?${new URLSearchParams({ q, limit: '25', ...extra })}`, {
+      'X-Tenant-Id': t,
+    });
 const ok = async (c: ApiClient, q: string, extra: Record<string, string> = {}, t = tenant) =>
   SearchPage.parse((await search(c, q, extra, t).expect(200)).body);
 const requests = (page: SearchPage) => page.items.filter((i) => i.kind === 'capability_request');
@@ -80,6 +84,7 @@ async function act(who: ApiClient, id: string, action: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -196,6 +201,7 @@ beforeAll(async () => {
   ).id;
 }, 180_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

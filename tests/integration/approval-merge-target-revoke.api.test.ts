@@ -1,3 +1,4 @@
+import { githubTransport } from '../support/github-transport.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -29,6 +30,7 @@ import { pgUrl } from '../support/env.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustOwner: ApiClient;
 let rustAdmin: ApiClient;
@@ -116,10 +118,6 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  rustOwner = client(native.publicUrl, 'alice@alpha.test');
-  rustAdmin = client(native.publicUrl, 'carol@alpha.test');
-  rustMember = client(native.publicUrl, 'dave@alpha.test');
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
@@ -155,6 +153,13 @@ beforeAll(async () => {
 
   const ref = `env:${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-token';
+  transport = await githubTransport((req, res) => {
+    github.server!.emit('request', req, res);
+  });
+  native = await startNative(db.runtimeUrl, transport.env);
+  rustOwner = client(native.publicUrl, 'alice@alpha.test');
+  rustAdmin = client(native.publicUrl, 'carol@alpha.test');
+  rustMember = client(native.publicUrl, 'dave@alpha.test');
   ids.secretVar = ref.slice(4);
   ids.connection = (
     await alice
@@ -224,6 +229,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopNative(native?.child);
+  await transport?.close();
   await api?.close();
   await db?.drop();
   await new Promise((r) => github.server?.close(r));
@@ -287,7 +293,9 @@ const approve = async (id: string) =>
     )
     .expect(200);
 const execute = async (id: string, version?: number) =>
-  alice.post(`/v1/approval-requests/${id}/execute`, {}, ifm(version ?? (await get(id)).version));
+  alice
+    .at(native.publicUrl)
+    .post(`/v1/approval-requests/${id}/execute`, {}, ifm(version ?? (await get(id)).version));
 const executeExpect = async (id: string, status: number) => {
   const r = await execute(id);
   expect(r.status, JSON.stringify(r.body)).toBe(status);

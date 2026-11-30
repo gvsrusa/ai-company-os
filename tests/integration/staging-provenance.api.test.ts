@@ -1,3 +1,4 @@
+import { githubTransport } from '../support/github-transport.js';
 import { compareTrace } from '../support/deployment-verification.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
@@ -33,6 +34,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient; // owner
@@ -116,7 +118,9 @@ const askApproval = async (deploymentId: string) => {
 const approval = async (id: string) =>
   ApprovalRequest.parse((await alice.get(`/v1/approval-requests/${id}`, h).expect(200)).body);
 const promote = async (id: string) =>
-  carol.post(`/v1/deployments/${id}/promote`, {}, ifm((await getDeployment(id)).version));
+  carol
+    .at(native.publicUrl)
+    .post(`/v1/deployments/${id}/promote`, {}, ifm((await getDeployment(id)).version));
 const goLive = async (id: string) => {
   const d = await getDeployment(id);
   github.statuses.set(Number(d.externalId), [
@@ -296,18 +300,13 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
   alice = await api.as('alice@alpha.test');
-  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
-  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   dave = await api.as('dave@alpha.test');
-  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   bob = await api.as('bob@beta.test');
-  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   const tenant = await createTenant(alice, 'staging-provenance');
   for (const [who, role] of [
     [carol, 'admin'],
@@ -326,6 +325,14 @@ beforeAll(async () => {
   ids.alice = (await alice.get('/v1/me').expect(200)).body.id;
   const ref = `env:${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-token';
+  transport = await githubTransport((req, res) => {
+    github.server!.emit('request', req, res);
+  });
+  native = await startNative(db.runtimeUrl, transport.env);
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   ids.connection = (
     await alice
       .post(
@@ -356,6 +363,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopNative(native?.child);
+  await transport?.close();
   await api?.close();
   await db?.drop();
   github.server?.close();

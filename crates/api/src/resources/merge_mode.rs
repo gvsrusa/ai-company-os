@@ -226,6 +226,18 @@ pub(super) async fn verify_approval(tx: &mut Tx, raw: &Value) -> Result<(), Prob
     let target = Target::parse(raw).ok_or(Problem::Internal)?;
     super::contract_evidence::verify_approval(tx, raw).await?;
     super::required_checks::verify_approval(tx, raw).await?;
+    verify_current(tx, &target).await
+}
+pub(super) async fn execution_mode<'a>(tx: &mut Tx, raw: &'a Value) -> Result<&'a str, Problem> {
+    let target = Target::parse(raw).ok_or(Problem::Internal)?;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
+        .bind(format!("merge_mode:{}", target.repository))
+        .execute(&mut **tx)
+        .await?;
+    verify_current(tx, &target).await?;
+    Ok(target.mode)
+}
+async fn verify_current(tx: &mut Tx, target: &Target<'_>) -> Result<(), Problem> {
     let current = view(tx, target.repository).await?;
     if current["mode"] == target.mode && current["version"] == target.version {
         return Ok(());

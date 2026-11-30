@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, SearchPage, Task } from '@aicos/contracts';
@@ -12,6 +13,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * lookup are unchanged: nothing is read from GitHub. Real Keycloak users, real PostgreSQL + RLS.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -26,7 +28,9 @@ const realFetch = globalThis.fetch;
 const TITLE = 'Reconcile ledger totals';
 
 const search = (c: ApiClient, q: string, extra: Record<string, string> = {}, t = tenant) =>
-  c.get(`/v1/tenants/${t}/search?${new URLSearchParams({ q, limit: '25', ...extra })}`);
+  c
+    .at(native.publicUrl)
+    .get(`/v1/tenants/${t}/search?${new URLSearchParams({ q, limit: '25', ...extra })}`);
 const ok = async (c: ApiClient, q: string, extra: Record<string, string> = {}) =>
   SearchPage.parse((await search(c, q, extra).expect(200)).body);
 const of = (page: SearchPage, kind: string) =>
@@ -94,6 +98,7 @@ beforeAll(async () => {
     return realFetch(input, init);
   }) as typeof fetch;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: () => {
       githubCalls++;
@@ -144,6 +149,7 @@ beforeAll(async () => {
   );
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   globalThis.fetch = realFetch;
   await api?.close();
   await db?.drop();

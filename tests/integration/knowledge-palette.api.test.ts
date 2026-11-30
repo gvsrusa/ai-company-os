@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, KnowledgeItem, SearchPage } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
@@ -11,6 +12,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * users, real PostgreSQL, RLS untouched.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -44,7 +46,12 @@ const record = async (
   );
 const find = async (who: ApiClient, q: string, extra = '', t = tenant) =>
   SearchPage.parse(
-    (await who.get(`/v1/tenants/${t}/search?q=${encodeURIComponent(q)}${extra}`).expect(200)).body,
+    (
+      await who
+        .at(native.publicUrl)
+        .get(`/v1/tenants/${t}/search?q=${encodeURIComponent(q)}${extra}`)
+        .expect(200)
+    ).body,
   );
 const knowledgeIds = (r: ReturnType<typeof SearchPage.parse>) =>
   r.items.filter((i) => i.kind === 'knowledge').map((i) => i.id);
@@ -52,6 +59,7 @@ const open = (who: ApiClient, id: string, headers = h) => who.get(`/v1/knowledge
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -78,6 +86,7 @@ beforeAll(async () => {
   bh = { 'X-Tenant-Id': bobTenant };
 });
 afterAll(async () => {
+  await stopNative(native?.child);
   await api.close();
   await db.drop();
 });
@@ -242,6 +251,6 @@ describe('tenant isolation', () => {
     expect(knowledgeIds(await find(bob, 'why we chose postgres', '', bobTenant))).toEqual([
       theirs.id,
     ]);
-    await bob.get(`/v1/tenants/${tenant}/search?q=postgres`).expect(404);
+    await bob.at(native.publicUrl).get(`/v1/tenants/${tenant}/search?q=postgres`).expect(404);
   });
 });

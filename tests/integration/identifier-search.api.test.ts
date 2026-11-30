@@ -37,6 +37,7 @@ const ok = async (c: ApiClient, q: string, t = tenant, extra = '') =>
   SearchPage.parse(
     (
       await c
+        .at(native.publicUrl)
         .get(
           `/v1/tenants/${t}/search?q=${encodeURIComponent(q)}${extra.includes('limit=') ? '' : '&limit=25'}${extra}`,
         )
@@ -411,7 +412,7 @@ describe('isolation (negative)', () => {
   });
 
   it('answers a non-member probing the tenant with the uniform 404', async () => {
-    const r = await bob.get(`/v1/tenants/${tenant}/search?q=${R}`).expect(404);
+    const r = await bob.at(native.publicUrl).get(`/v1/tenants/${tenant}/search?q=${R}`).expect(404);
     expect(r.body.code).toBe('not_found');
   });
 

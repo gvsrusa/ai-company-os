@@ -14,7 +14,7 @@ pub(super) async fn handle(
         .map(write::versioned)
         .unwrap_or_else(|e| e.response(&id))
 }
-fn roles(role: &str) -> &'static [&'static str] {
+pub(super) fn roles(role: &str) -> &'static [&'static str] {
     match role {
         "owner" => &["owner"],
         "admin" => &["owner", "admin"],
@@ -63,13 +63,7 @@ async fn decide(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Va
         return Err(input::invalid(errors));
     }
     let approve = obj["decision"] == "approve";
-    let r=sqlx::query("SELECT r.id::text,r.company_id::text,r.version,r.status,r.expires_at,r.action,r.policy_version,r.required_approvals,r.approver_role,
-        r.target::text,(r.requested_by_type='human' AND r.requested_by_id=$2::text::uuid) AS requester,
-        EXISTS(SELECT 1 FROM agent_runs a WHERE a.id=r.run_id AND a.initiated_by=$2::text::uuid) AS starter
-        FROM approval_requests r WHERE r.id=$1::text::uuid FOR UPDATE OF r NOWAIT")
-        .bind(&key).bind(&ctx.user).fetch_optional(&mut *ctx.tx).await.map_err(|e|{
-            if e.as_database_error().and_then(|e|e.code()).as_deref()==Some("55P03"){Problem::ResourceConflict("Another decision or execution of this request is in progress. Try again shortly.")}else{e.into()}
-        })?.ok_or(Problem::Missing)?;
+    let r = locked(&mut ctx, &key).await?;
     if i64::from(r.try_get::<i32, _>("version")?) != expected {
         return Err(Problem::PreconditionFailed(
             "If-Match does not match the current version.",
@@ -117,8 +111,7 @@ async fn decide(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Va
         || required != r.try_get::<i32, _>("required_approvals")?
         || role != r.try_get::<&str, _>("approver_role")?
     {
-        let expires:DateTime<Utc>=sqlx::query_scalar("UPDATE approval_requests SET status='pending',policy_version=$2,required_approvals=$3,approver_role=$4 WHERE id=$1::text::uuid RETURNING expires_at").bind(&key).bind(version).bind(required).bind(role).fetch_one(&mut *ctx.tx).await?;
-        create::record(&mut ctx,id,&key,"approval_request.policy_changed","ApprovalPolicyReapplied",json!({"from":previous,"to":version,"previousStatus":status,"expiresAt":expires.to_rfc3339_opts(SecondsFormat::Millis,true)})).await?;
+        rebaseline(&mut ctx, id, &key, &r, &policy).await?;
     }
     let eligible = roles(role);
     let requester: bool = r.try_get("requester")?;
@@ -183,4 +176,36 @@ async fn decide(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Va
         .ok_or(Problem::Internal)?;
     ctx.tx.commit().await?;
     Ok(dto)
+}
+
+pub(super) async fn locked(
+    ctx: &mut TenantScope,
+    key: &str,
+) -> Result<sqlx::postgres::PgRow, Problem> {
+    sqlx::query("SELECT r.id::text,r.company_id::text,r.version,r.status,r.expires_at,r.action,r.policy_version,r.required_approvals,r.approver_role,
+        r.target::text,r.target_digest,r.correlation_id::text,(r.requested_by_type='human' AND r.requested_by_id=$2::text::uuid) AS requester,
+        EXISTS(SELECT 1 FROM agent_runs a WHERE a.id=r.run_id AND a.initiated_by=$2::text::uuid) AS starter
+        FROM approval_requests r WHERE r.id=$1::text::uuid FOR UPDATE OF r NOWAIT")
+        .bind(key).bind(&ctx.user).fetch_optional(&mut *ctx.tx).await.map_err(|e|{
+            if e.as_database_error().and_then(|e|e.code()).as_deref()==Some("55P03"){Problem::ResourceConflict("Another decision or execution of this request is in progress. Try again shortly.")}else{e.into()}
+        })?.ok_or(Problem::Missing)
+}
+
+pub(super) async fn rebaseline(
+    ctx: &mut TenantScope,
+    id: &RequestId,
+    key: &str,
+    row: &sqlx::postgres::PgRow,
+    policy: &Value,
+) -> Result<(), Problem> {
+    let previous: i32 = row.try_get("policy_version")?;
+    let status: &str = row.try_get("status")?;
+    let version = policy["version"].as_i64().ok_or(Problem::Internal)? as i32;
+    let required = policy["requiredApprovals"]
+        .as_i64()
+        .ok_or(Problem::Internal)? as i32;
+    let role = policy["approverRole"].as_str().ok_or(Problem::Internal)?;
+    let expires:DateTime<Utc>=sqlx::query_scalar("UPDATE approval_requests SET status='pending',policy_version=$2,required_approvals=$3,approver_role=$4 WHERE id=$1::text::uuid RETURNING expires_at").bind(key).bind(version).bind(required).bind(role).fetch_one(&mut *ctx.tx).await?;
+    create::record(ctx,id,key,"approval_request.policy_changed","ApprovalPolicyReapplied",json!({"from":previous,"to":version,"previousStatus":status,"expiresAt":expires.to_rfc3339_opts(SecondsFormat::Millis,true)})).await?;
+    Ok(())
 }

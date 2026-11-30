@@ -9,6 +9,7 @@ use sqlx::Row;
 use std::sync::LazyLock;
 mod integrations;
 mod portfolio;
+pub(super) use portfolio::change_hash;
 
 fn fields(req: &Request) -> Result<Value, Problem> {
     static ACTION: LazyLock<Regex> =

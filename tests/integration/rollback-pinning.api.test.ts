@@ -1,3 +1,4 @@
+import { githubTransport } from '../support/github-transport.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -26,6 +27,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient; // owner
@@ -119,6 +121,7 @@ const approvalStatus = async (id: string) =>
     .status;
 const promote = async (id: string, status = 200) =>
   carol
+    .at(native.publicUrl)
     .post(`/v1/deployments/${id}/promote`, {}, ifm((await getDeployment(id)).version))
     .expect(status);
 /** The deploying pipeline reports success on GitHub; the platform reads it. */
@@ -215,16 +218,12 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
   alice = await api.as('alice@alpha.test');
-  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
-  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   bob = await api.as('bob@beta.test');
-  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   const tenant = await createTenant(alice, 'rollback-pinning');
   const inv = InvitationCreated.parse(
     (await alice.post(`/v1/tenants/${tenant}/invitations`, { role: 'admin' }).expect(201)).body,
@@ -240,6 +239,13 @@ beforeAll(async () => {
 
   const ref = `env:${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-token';
+  transport = await githubTransport((req, res) => {
+    github.server!.emit('request', req, res);
+  });
+  native = await startNative(db.runtimeUrl, transport.env);
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   ids.secretVar = ref.slice(4);
   ids.connection = (
     await alice
@@ -286,7 +292,10 @@ beforeAll(async () => {
       ).expect(201)
     ).body,
   );
-  await bob.post(`/v1/deployments/${bd.id}/promote`, {}, { ...bh, 'If-Match': '"1"' }).expect(200);
+  await bob
+    .at(native.publicUrl)
+    .post(`/v1/deployments/${bd.id}/promote`, {}, { ...bh, 'If-Match': '"1"' })
+    .expect(200);
   const bcur = Deployment.parse((await bob.get(`/v1/deployments/${bd.id}`, bh).expect(200)).body);
   await bob
     .post(
@@ -300,6 +309,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopNative(native?.child);
+  await transport?.close();
   await api?.close();
   await db?.drop();
   github.server?.close();

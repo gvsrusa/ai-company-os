@@ -1,4 +1,5 @@
 mod filters;
+mod palette;
 mod rows;
 mod run;
 
@@ -17,6 +18,10 @@ enum Kind {
 }
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/tenants/{tenant_id}/search",
+            axum::routing::get(palette::handle),
+        )
         .route(
             "/v1/projects/{project_id}/requirement-search",
             read(Kind::Requirements),

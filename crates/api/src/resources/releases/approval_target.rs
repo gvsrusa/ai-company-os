@@ -21,7 +21,7 @@ fn sha(v: &Value) -> bool {
 fn digest(v: &Value) -> bool {
     v.as_str().is_some_and(input::content_digest)
 }
-fn valid(t: &Value) -> bool {
+pub(super) fn valid(t: &Value) -> bool {
     if !shape(
         t,
         &[
@@ -77,6 +77,10 @@ pub(in crate::resources) async fn verify_approval(tx: &mut Tx, t: &Value) -> Res
     if !valid(t) {
         return Err(Problem::Internal);
     }
+    verify_predecessor(tx, t).await?;
+    verify_staging(tx, t).await
+}
+pub(super) async fn verify_predecessor(tx: &mut Tx, t: &Value) -> Result<(), Problem> {
     let app = t["applicationId"].as_str();
     let environment = t["environment"].as_str().ok_or(Problem::Internal)?;
     let revision = &t["revision"].as_str().ok_or(Problem::Internal)?[..12];
@@ -111,9 +115,9 @@ pub(in crate::resources) async fn verify_approval(tx: &mut Tx, t: &Value) -> Res
             "This approval was requested before production approvals named the release they replace, so it needs a fresh review. Request a new approval for {revision}."
         )));
     }
-    verify_staging(tx, t).await
+    Ok(())
 }
-async fn verify_staging(tx: &mut Tx, t: &Value) -> Result<(), Problem> {
+pub(super) async fn verify_staging(tx: &mut Tx, t: &Value) -> Result<(), Problem> {
     let row=sqlx::query("SELECT d.staging_deployment_id::text AS staging,d.staging_check_id::text AS check_id,coalesce(p.require_verified_staging,false) AS required
         FROM deployments d LEFT JOIN application_release_policies p ON p.application_id=d.application_id
         WHERE d.id=$1::text::uuid AND d.environment='production' AND d.rolls_back_deployment_id IS NULL")

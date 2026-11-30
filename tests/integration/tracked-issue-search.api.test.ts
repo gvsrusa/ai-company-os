@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, SearchPage, Task } from '@aicos/contracts';
@@ -13,6 +14,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * real PostgreSQL with RLS.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -27,9 +29,11 @@ let githubCalls = 0;
 const realFetch = globalThis.fetch;
 
 const search = (c: ApiClient, q: string, t = tenant, extra = '') =>
-  c.get(
-    `/v1/tenants/${t}/search?q=${encodeURIComponent(q)}${extra.includes('limit=') ? '' : '&limit=25'}${extra}`,
-  );
+  c
+    .at(native.publicUrl)
+    .get(
+      `/v1/tenants/${t}/search?q=${encodeURIComponent(q)}${extra.includes('limit=') ? '' : '&limit=25'}${extra}`,
+    );
 const ok = async (c: ApiClient, q: string, t = tenant, extra = '') =>
   SearchPage.parse((await search(c, q, t, extra).expect(200)).body);
 const issues = (page: SearchPage) => page.items.filter((i) => i.kind === 'issue');
@@ -182,6 +186,7 @@ beforeAll(async () => {
     return realFetch(input, init);
   }) as typeof fetch;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   // Offline: any GitHub client the API would build fails, so a match can only come from storage.
   api = await startApi(db, {
     github: () => {
@@ -265,6 +270,7 @@ beforeAll(async () => {
   );
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   globalThis.fetch = realFetch;
   await api?.close();
   await db?.drop();

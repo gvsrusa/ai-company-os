@@ -1,3 +1,4 @@
+import { githubTransport } from '../support/github-transport.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -35,6 +36,7 @@ import {
  */
 let db: TestDatabase;
 let api: TestApi;
+let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustAlice: ApiClient;
 let worker: TestWorker;
@@ -118,7 +120,10 @@ const decide = async (as: ApiClient, id: string, decision: 'approve' | 'reject',
 };
 const execute = async (as: ApiClient, id: string, status = 200) => {
   const cur = await get(id);
-  return as.post(`/v1/approval-requests/${id}/execute`, {}, ifm(cur.version)).expect(status);
+  return as
+    .at(native.publicUrl)
+    .post(`/v1/approval-requests/${id}/execute`, {}, ifm(cur.version))
+    .expect(status);
 };
 /** Arrange: an open pull request a run opened for the task (superuser), mirrored on GitHub. */
 const openPr = async (n: number) => {
@@ -191,8 +196,6 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, {
     taskQueue,
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
@@ -224,6 +227,11 @@ beforeAll(async () => {
   // A GitHub connection (tenant-namespaced secret) and a verified repository bound to it.
   const ref = `env:${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-token';
+  transport = await githubTransport((req, res) => {
+    github.server!.emit('request', req, res);
+  });
+  native = await startNative(db.runtimeUrl, transport.env);
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   ids.secretVar = ref.slice(4);
   ids.connection = (
     await alice
@@ -280,6 +288,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopNative(native?.child);
+  await transport?.close();
   await worker?.stop();
   await api?.close();
   await db?.drop();
@@ -630,8 +639,8 @@ describe('gated pull request merge', () => {
     const v = (await get(r.id)).version;
     github.mergeDelay.set(7, 500);
     const [x, y] = await Promise.all([
-      alice.post(`/v1/approval-requests/${r.id}/execute`, {}, ifm(v)),
-      carol.post(`/v1/approval-requests/${r.id}/execute`, {}, ifm(v)),
+      alice.at(native.publicUrl).post(`/v1/approval-requests/${r.id}/execute`, {}, ifm(v)),
+      carol.at(native.publicUrl).post(`/v1/approval-requests/${r.id}/execute`, {}, ifm(v)),
     ]);
     github.mergeDelay.delete(7);
     const statuses = [x.status, y.status].sort();
@@ -661,7 +670,10 @@ describe('gated pull request merge', () => {
           ifm(r.version),
         )
         .expect(404);
-      await dave.post(`/v1/approval-requests/${r.id}/execute`, {}, ifm(r.version)).expect(404);
+      await dave
+        .at(native.publicUrl)
+        .post(`/v1/approval-requests/${r.id}/execute`, {}, ifm(r.version))
+        .expect(404);
       await dave.get(`/v1/companies/${p.company}/approval-requests`, h).expect(404);
       await dave
         .at(native.publicUrl)
@@ -801,6 +813,7 @@ describe('gated pull request merge', () => {
         )
         .expect(404);
       await bob
+        .at(native.publicUrl)
         .post(`/v1/approval-requests/${id}/execute`, {}, { ...headers, 'If-Match': '"1"' })
         .expect(404);
       await bob.get(`/v1/companies/${p.company}/approval-requests`, headers).expect(404);

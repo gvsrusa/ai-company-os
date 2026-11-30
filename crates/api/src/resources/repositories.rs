@@ -3,6 +3,7 @@ pub(super) mod github;
 pub(super) mod local;
 pub(super) mod provider_fields;
 mod pull_refresh;
+pub(super) use pull_refresh::{Checks, fresh_checks, parse_pull};
 mod webhook;
 use super::*;
 use crate::tenants::{issue, type_name};
