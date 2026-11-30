@@ -18,6 +18,16 @@ The native HTTP middleware applies the configured browser origin allowlist, hand
 
 The standalone server implements eight of the 357 method/path pairs in the current API route registry. It serves liveness, caller identity, tenant lookup and tenant creation. It also serves the company and project detail and list routes. The two lists accept existing scope-bound cursors and return the same next-page tokens. The read routes preserve ETags and conditional responses. Tenant creation writes membership, audit, outbox and replay data in one transaction. The contract tests retry creates across both implementations and race concurrent requests with the same key.
 
+## Temporal workflow compatibility
+
+The Rust workflow worker serves `planDraft` and `baselineCheck`. The activities still run in the existing worker. Four histories recorded on a real Temporal server with the TypeScript workflows cover each workflow's success and failure paths. Run the offline comparison with:
+
+```sh
+cargo run --locked --bin aicos-workflow-replay -- tests/fixtures/histories/*-typescript-*.json
+```
+
+For the live contract suite, the TypeScript client starts the workflows on a disposable queue, the Rust worker handles workflow tasks, and a TypeScript activity-only worker receives the scheduled activities. It checks both arguments, deadlines, retry policies, terminal results and the original activity error message. The native worker accepts a dedicated queue as its argument and reads the existing Temporal address, namespace and TLS settings. The platform worker still owns the base and spend-ledger queues.
+
 ## Run the native API locally
 
 Use a migrated development database and a running Keycloak instance. From the repository root, load the same API environment described in the local setup guide and choose a free port.
