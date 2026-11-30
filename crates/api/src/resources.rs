@@ -4,6 +4,8 @@ mod input;
 pub mod invitations;
 pub mod membership;
 pub mod people;
+pub mod profiles;
+pub mod secrets;
 pub mod write;
 use crate::http::Entity;
 use crate::{
@@ -37,6 +39,7 @@ fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
         "applicationId" => "applicationId must be a UUID",
         "interfaceId" => "interfaceId must be a UUID",
         "versionId" => "versionId must be a UUID",
+        "repositoryId" => "repositoryId must be a UUID",
         "projectId" => "projectId must be a UUID",
         "tenantId" => "tenantId must be a UUID",
         "invitationId" => "invitationId must be a UUID",

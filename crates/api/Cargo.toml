@@ -18,6 +18,7 @@ base64 = "0.22"
 aicos-api-core = { path = "../api-core" }
 ring = "0.17"
 aicos-postgres = { path = "../postgres" }
+aicos-vault = { path = "../vault" }
 aicos-authz = { path = "../authz" }
 anyhow = "1"
 axum = "0.8"

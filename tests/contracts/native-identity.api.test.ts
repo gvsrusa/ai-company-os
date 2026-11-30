@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type AddressInfo } from 'node:net';
 import { createMgmtServer } from '../../apps/api/src/health/mgmt-server.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { masterKeyringFromEnv, openSecret } from '@aicos/integrations';
 import { once } from 'node:events';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -1268,4 +1269,245 @@ it('preserves catalog write retries, lifecycle preconditions, graph links and au
     [product.id, app.id],
   );
   expect(rows).toEqual([{ links: 1, created: 1, updates: 2 }]);
+});
+
+describe('write-only secret lifecycle across Rust and NestJS', () => {
+  let configured: TestApi;
+  let enabled: Awaited<ReturnType<typeof startNative>>;
+  let path: string;
+  let companyId: string;
+  const env = {
+    SECRET_STORE_MASTER_KEY_REF: '2=env:TEST_VAULT_KEY',
+    TEST_VAULT_KEY: randomBytes(32).toString('base64'),
+  };
+  const ring = masterKeyringFromEnv(env)!;
+  beforeAll(async () => {
+    const owner = await legacy.as('alice@alpha.test');
+    companyId = (
+      await owner
+        .post('/v1/tenants/' + tenant + '/companies', {
+          slug: 'vault-interop',
+          name: 'Vault interop',
+        })
+        .expect(201)
+    ).body.id;
+    path = '/v1/companies/' + companyId + '/secrets';
+    configured = await startApi(db, { env });
+    enabled = await startNative(db.runtimeUrl, env);
+  });
+  afterAll(async () => {
+    await stopNative(enabled?.child);
+    await configured?.close();
+  });
+  const headers = () => ({
+    authorization: 'Bearer ' + alice,
+    'x-tenant-id': tenant,
+    'x-request-id': crypto.randomUUID(),
+  });
+  const send = (method: string, suffix: string, body?: unknown, version?: number) =>
+    fetch(enabled.publicUrl + path + suffix, {
+      method,
+      headers: {
+        ...headers(),
+        'content-type': 'application/json',
+        ...(version === undefined ? {} : { 'if-match': '"' + version + '"' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  it('seals against the correct row and version, revokes the stored keys, then reactivates a tombstone', async () => {
+    const suffix = '/DEPLOY_KEY';
+    const first = ' \u0000 secret ' + crypto.randomUUID() + ' ✓ ';
+    const created = await send('PUT', suffix, { value: first });
+    expect(created.status).toBe(201);
+    expect(created.headers.get('etag')).toBe('"1"');
+    const original = await created.json();
+    expect(original).toMatchObject({
+      companyId,
+      name: 'DEPLOY_KEY',
+      reference: 'vault:DEPLOY_KEY',
+      version: 1,
+      status: 'active',
+    });
+    expect(JSON.stringify(original)).not.toContain(first);
+    const readStored = async () =>
+      (
+        await db.su.query(
+          'SELECT id, value_ct AS "valueCt",data_key_ct AS "dataKeyCt", key_version AS "keyVersion" FROM tenant_secrets WHERE company_id=$1 AND name=$2',
+          [companyId, 'DEPLOY_KEY'],
+        )
+      ).rows[0];
+    const sealed = await readStored();
+    expect(sealed.keyVersion).toBe(2);
+    expect(
+      openSecret(ring, { tenantId: tenant, companyId, name: 'DEPLOY_KEY', version: 1 }, sealed),
+    ).toBe(first);
+    const h = headers();
+    const listed = await fetch(enabled.publicUrl + path, { headers: h });
+    const old = await request(configured.server).get(path).set(h).expect(200);
+    expect(await listed.json()).toEqual(old.body);
+    expect(old.body).toEqual({ items: [original], storeConfigured: true });
+    expect(listed.headers.get('etag')).toBe(old.get('etag'));
+    const replaced = await request(configured.server)
+      .put(path + suffix)
+      .set(headers())
+      .set('if-match', '"1"')
+      .send({ value: 'rotated' })
+      .expect(200);
+    expect(replaced.body.version).toBe(2);
+    expect((await send('DELETE', suffix, undefined, 1)).status).toBe(412);
+    expect((await send('DELETE', suffix, undefined, 2)).status).toBe(200);
+    expect(await readStored()).toMatchObject({ valueCt: null, dataKeyCt: null, keyVersion: null });
+    expect((await send('DELETE', suffix, undefined, 3)).status).toBe(409);
+    const restored = await send('PUT', suffix, { value: 'restored' }, 3);
+    expect(await restored.json()).toMatchObject({ status: 'active', version: 4, revokedAt: null });
+    const events = (
+      await db.su.query(
+        'SELECT event_type,payload FROM outbox_events WHERE aggregate_id=$1 ORDER BY aggregate_version',
+        [sealed.id],
+      )
+    ).rows;
+    expect(events.map((e) => e.event_type)).toEqual([
+      'TenantSecretCreated',
+      'TenantSecretReplaced',
+      'TenantSecretRevoked',
+      'TenantSecretReplaced',
+    ]);
+    expect(events[3].payload).toMatchObject({ wasRevoked: true });
+    for (const event of events)
+      expect(Object.keys(event.payload).sort()).toEqual(
+        [
+          'actorId',
+          'companyId',
+          'correlationId',
+          'id',
+          'name',
+          'version',
+          ...('wasRevoked' in event.payload ? ['wasRevoked'] : []),
+        ].sort(),
+      );
+  });
+  it('matches disabled-store, role, validation and version responses', async () => {
+    const off = await startNative(db.runtimeUrl, { SECRET_STORE_MASTER_KEY_REF: '' });
+    try {
+      const h = headers();
+      const current = await request(legacy.server)
+        .put(path + '/OFF')
+        .set(h)
+        .send({ value: 'test' })
+        .expect(503);
+      const next = await fetch(off.publicUrl + path + '/OFF', {
+        method: 'PUT',
+        headers: { ...h, 'content-type': 'application/json' },
+        body: JSON.stringify({ value: 'test' }),
+      });
+      expect(next.status).toBe(503);
+      expect(await next.json()).toEqual(current.body);
+      const testCases = [
+        ['/bad', { value: 'yes' }, alice, 400],
+        ['/NEW', { value: '💡'.repeat(4100), extra: true }, alice, 400],
+        ['/NEW', {}, alice, 400],
+        ['/NEW', { value: 'yes' }, bob, 404],
+      ] as const;
+      for (const [suffix, body, token, status] of testCases) {
+        const h = { ...headers(), authorization: 'Bearer ' + token };
+        const current = await request(configured.server)
+          .put(path + suffix)
+          .set(h)
+          .send(body)
+          .expect(status);
+        const next = await fetch(enabled.publicUrl + path + suffix, {
+          method: 'PUT',
+          headers: { ...h, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        expect(next.status).toBe(status);
+        expect(await next.json()).toEqual(current.body);
+      }
+      const created = await send('PUT', '/CONCURRENT', { value: 'initial' });
+      expect(created.status).toBe(201);
+      expect((await send('PUT', '/CONCURRENT', { value: 'new' })).status).toBe(428);
+      const race = await Promise.all([
+        send('PUT', '/CONCURRENT', { value: 'rust' }, 1),
+        request(configured.server)
+          .put(path + '/CONCURRENT')
+          .set(headers())
+          .set('if-match', '"1"')
+          .send({ value: 'node' }),
+      ]);
+      expect(race.map((r) => r.status).sort()).toEqual([200, 412]);
+    } finally {
+      await stopNative(off.child);
+    }
+  });
+});
+
+it('preserves the default repository test runner and versioned updates across both servers', async () => {
+  const owner = await legacy.as('alice@alpha.test');
+  const h = { 'x-tenant-id': tenant };
+  const p = await seedPortfolio(owner, tenant, 'native-profile');
+  const repo = (
+    await owner
+      .post(
+        '/v1/applications/' + p.commerceApp + '/repositories',
+        { url: 'https://github.com/acme/test-profile' },
+        h,
+      )
+      .expect(201)
+  ).body.id;
+  const path = '/v1/repositories/' + repo + '/test-profile';
+  const native = request(base);
+  const headers = { ...h, authorization: 'Bearer ' + alice };
+  async function compareRead() {
+    const current = await owner.get(path, h).expect(200);
+    const next = await native.get(path).set(headers).expect(200);
+    expect(next.body).toEqual(current.body);
+    expect(next.get('etag')).toBe(current.get('etag'));
+    return next.body;
+  }
+  expect(await compareRead()).toMatchObject({
+    version: 0,
+    runner: 'node_test',
+    timeoutSeconds: 120,
+  });
+  const put = (runner: string, version: number) =>
+    native
+      .put(path)
+      .set(headers)
+      .set('if-match', '"' + version + '"')
+      .send({ runner });
+  const python = { runner: 'python_unittest', timeoutSeconds: 37 };
+  const writers = await Promise.all([
+    put('node_test', 0),
+    owner.put(path, python, { ...h, 'if-match': '"0"' }),
+  ]);
+  expect(writers.map((r) => r.status).sort()).toEqual([200, 412]);
+  expect((await compareRead()).version).toBe(1);
+  const second = await native
+    .put(path)
+    .set(headers)
+    .set('if-match', '"1"')
+    .send(python)
+    .expect(200);
+  expect(second.body).toMatchObject({ version: 2, runner: 'python_unittest', timeoutSeconds: 37 });
+  expect(await compareRead()).toEqual(second.body);
+  await put('node_test', 9999999999).expect(412);
+  for (const body of [
+    {},
+    { runner: 'unknown', timeoutSeconds: 2, extra: 1 },
+    { runner: 'python_unittest', timeoutSeconds: 1e17 },
+  ]) {
+    const correlated = { ...headers, 'x-request-id': crypto.randomUUID() };
+    const current = await owner.put(path, body, correlated).expect(400);
+    const migrated = await native.put(path).set(correlated).send(body).expect(400);
+    expect(migrated.body).toEqual(current.body);
+  }
+  await native
+    .get(path)
+    .set({ ...headers, authorization: 'Bearer ' + bob })
+    .expect(404);
+  const res = await db.su.query(
+    "SELECT payload FROM outbox_events WHERE aggregate_id=$1 AND event_type='RepositoryTestProfileUpdated' ORDER BY created_at",
+    [repo],
+  );
+  expect(res.rows.map((r) => r.payload.version)).toEqual([1, 2]);
 });

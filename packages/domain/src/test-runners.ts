@@ -1,3 +1,5 @@
+import specs from './test-runner-specs.json' with { type: 'json' };
+
 /**
  * Repository test runners (ADR-0074). A repository's test profile names one runner; the runner
  * is a fixed command in a pinned, offline sandbox image. Nobody supplies a command line: an
@@ -24,24 +26,8 @@ export interface TestRunnerSpec {
 }
 
 export const TEST_RUNNER_SPECS: Readonly<Record<TestRunner, TestRunnerSpec>> = {
-  node_test: {
-    runner: 'node_test',
-    label: 'Node.js test runner',
-    image:
-      'node:22-trixie-slim@sha256:68c76cfad89921b927eae28ba21407475e29d0ce450afcdbe70c1532db042b64',
-    argv: ['node', '--test', '--test-reporter=tap'],
-    env: {},
-    offline: 'Node.js 22 and its built-in modules; packages must be committed to the repository.',
-  },
-  python_unittest: {
-    runner: 'python_unittest',
-    label: 'Python unittest',
-    image:
-      'python:3.13.17-slim-trixie@sha256:d98cc29d3266e535dd9da1099688d9cb3ca4753813571e071763d17725460962',
-    argv: ['python', '-m', 'unittest', 'discover', '-v'],
-    env: { PYTHONDONTWRITEBYTECODE: '1' },
-    offline: 'Python 3.13 and its standard library; packages must be committed to the repository.',
-  },
+  node_test: { ...specs.node_test, runner: 'node_test' },
+  python_unittest: { ...specs.python_unittest, runner: 'python_unittest' },
 };
 
 export const testCommand = (runner: TestRunner): string => TEST_RUNNER_SPECS[runner].argv.join(' ');

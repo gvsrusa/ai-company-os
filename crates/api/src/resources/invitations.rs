@@ -4,7 +4,7 @@ use crate::{
     App,
     http::{Entity, Problem, RequestId},
     identity::{actor, user_tx},
-    tenants::{issue, type_name},
+    tenants::issue,
 };
 use axum::{
     extract::{Extension, Path, RawQuery, Request, State},
@@ -66,45 +66,7 @@ async fn insert(
     } else {
         Some("")
     };
-    let hours = match obj.get("expiresInHours") {
-        None => 72.0,
-        Some(v) => {
-            if let Some(n) = v.as_f64() {
-                let msg = if n.fract() != 0.0 {
-                    Some("Invalid input: expected int, received number")
-                } else if n < 1.0 {
-                    Some("Too small: expected number to be >=1")
-                } else if n > 336.0 {
-                    Some("Too big: expected number to be <=336")
-                } else {
-                    None
-                };
-                if n.abs() > 9007199254740991.0 {
-                    errors.push(issue(
-                        "expiresInHours",
-                        if n < 0.0 {
-                            "Too small: expected int to be >=-9007199254740991"
-                        } else {
-                            "Too big: expected int to be <=9007199254740991"
-                        },
-                    ));
-                }
-                if let Some(m) = msg {
-                    errors.push(issue("expiresInHours", m));
-                }
-                n
-            } else {
-                errors.push(issue(
-                    "expiresInHours",
-                    &format!(
-                        "Invalid input: expected number, received {}",
-                        type_name(Some(v))
-                    ),
-                ));
-                0.0
-            }
-        }
-    };
+    let hours = super::input::bounded_integer(obj, "expiresInHours", 72, 1, 336, &mut errors);
     check_keys(obj, &["role", "note", "expiresInHours"], &mut errors);
     if !errors.is_empty() {
         return Err(invalid(errors));
@@ -116,7 +78,7 @@ async fn insert(
     let code = URL_SAFE_NO_PAD.encode(random);
     let row=sqlx::query(concat!("INSERT INTO invitations(tenant_id,role,code_sha256,note,expires_at,created_by)
             VALUES ($1::text::uuid,$2,$3,$4,date_trunc('milliseconds',clock_timestamp())+$5 * interval '1 hour',$6::text::uuid) RETURNING ",projection!()))
-        .bind(&tenant).bind(role).bind(digest(&code)).bind(note).bind(hours).bind(&user).fetch_one(&mut *tx).await?;
+        .bind(&tenant).bind(role).bind(digest(&code)).bind(note).bind(f64::from(hours)).bind(&user).fetch_one(&mut *tx).await?;
     let mut invitation = item(&row)?;
     let key = row.try_get::<String, _>("id")?;
     Change {

@@ -18,6 +18,7 @@ use tokio::net::TcpListener;
 
 #[derive(Clone)]
 struct App {
+    keyring: Option<Arc<aicos_vault::Keyring>>,
     local_git_root: Option<Arc<str>>,
     metrics: Arc<std::sync::Mutex<aicos_api_core::metrics::HttpMetrics>>,
     waiting: Arc<std::sync::atomic::AtomicU32>,
@@ -87,7 +88,19 @@ async fn main() -> Result<()> {
         root.as_ref().is_none_or(|s| s.starts_with('/')),
         "LOCAL_GIT_ROOT must be an absolute path"
     );
+    let master_ref = env::var("SECRET_STORE_MASTER_KEY_REF").unwrap_or_default();
+    let keyring = if master_ref.trim().is_empty() {
+        None
+    } else {
+        let development = matches!(env::var("NODE_ENV").as_deref(), Ok("development" | "test"));
+        Some(Arc::new(aicos_vault::Keyring::parse(
+            &master_ref,
+            development,
+            |key| env::var(key).ok(),
+        )?))
+    };
     let state = App {
+        keyring,
         local_git_root: root.filter(|_| local_git_enabled).map(Arc::from),
         metrics: Default::default(),
         waiting: Default::default(),
@@ -236,6 +249,18 @@ async fn main() -> Result<()> {
         .route(
             "/v1/applications/{application_id}/dependencies",
             axum::routing::post(catalog::dependencies::create),
+        )
+        .route(
+            "/v1/companies/{company_id}/secrets",
+            get(resources::secrets::list),
+        )
+        .route(
+            "/v1/companies/{company_id}/secrets/{name}",
+            axum::routing::put(resources::secrets::change).delete(resources::secrets::change),
+        )
+        .route(
+            "/v1/repositories/{repository_id}/test-profile",
+            get(resources::profiles::read).put(resources::profiles::update),
         )
         .fallback(http::missing)
         .method_not_allowed_fallback(http::missing)

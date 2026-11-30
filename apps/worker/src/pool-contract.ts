@@ -1,3 +1,4 @@
+import { sandboxTestOutcome } from '@aicos/backend-native';
 import { z } from 'zod';
 import {
   MAX_OUTPUT_TOKENS_PER_CALL,
@@ -13,7 +14,6 @@ import {
   TEST_RUNNERS,
   TEST_TIMEOUT_SECONDS,
   testCommand,
-  testOutcome,
   type TestOutcome,
   type TestProfileSnapshot,
   type TestRunner,
@@ -801,7 +801,7 @@ export function testReport(
   r: PoolSandboxResult | null,
   logSha256: string | null,
 ): TestReportData {
-  const c = testOutcome(profile.runner, r);
+  const c = sandboxTestOutcome(profile.runner, r);
   return {
     runner: profile.runner,
     profileVersion: profile.version,

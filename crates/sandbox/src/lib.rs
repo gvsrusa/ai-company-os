@@ -1,3 +1,5 @@
+pub mod report;
+
 use anyhow::{Context, Result, anyhow, ensure};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};

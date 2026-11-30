@@ -104,6 +104,10 @@ impl Keyring {
             .as_slice())
     }
 
+    pub fn seal(&self, row: &Binding<'_>, plaintext: &[u8]) -> Result<Envelope> {
+        seal(row, self.current(), self.key(self.current())?, plaintext)
+    }
+
     pub fn rewrap(&self, row: &Binding<'_>, from: i32, blob: &[u8]) -> Result<Vec<u8>> {
         rewrap(
             row,

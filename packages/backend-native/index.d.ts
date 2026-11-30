@@ -84,3 +84,24 @@ export function workspaceFileRevision(
   displayPath: string,
   deleting: boolean,
 ): Promise<{ revision?: string; refusal?: string }>;
+
+export function sandboxTestOutcome(
+  runner: 'node_test' | 'python_unittest',
+  output: { stdout: string; stderr: string; exitCode: number | null; timedOut: boolean } | null,
+): {
+  outcome:
+    | 'passed'
+    | 'failed'
+    | 'no_tests'
+    | 'all_skipped'
+    | 'unreadable_report'
+    | 'missing_dependencies'
+    | 'timed_out'
+    | 'unsupported_runner';
+  tests: number | null;
+  passing: number | null;
+  failed: number | null;
+  skipped: number | null;
+  todo: number | null;
+  expectedFailures: number | null;
+};

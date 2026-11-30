@@ -1,0 +1,256 @@
+use super::{TenantScope, Tx, change::Change, input, scope, uuid_param, write::expected};
+use crate::{
+    App,
+    http::{Entity, Problem, RequestId},
+    tenants::{issue, type_name},
+};
+use axum::{
+    extract::{Extension, Path, Request, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use serde_json::{Value, json};
+use sqlx::{Row, postgres::PgRow};
+
+// Keep the response and the listing on an explicit metadata projection. The order of these
+// fields in the JSON representation also determines the listing's weak ETag.
+const METADATA: &str = r#"SELECT id::text, company_id::text, name, status, version,
+    to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created,
+    to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated,
+    to_char(last_used_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS used,
+    to_char(revoked_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS revoked
+    FROM tenant_secrets WHERE company_id=$1::text::uuid AND ($2::text IS NULL OR name=$2) ORDER BY name"#;
+
+fn metadata(row: &PgRow) -> Result<Value, Problem> {
+    let name: &str = row.try_get("name")?;
+    Ok(json!({
+        "companyId":row.try_get::<&str,_>("company_id")?, "name":name, "reference":format!("vault:{name}"),
+        "status":row.try_get::<&str,_>("status")?, "version":row.try_get::<i32,_>("version")?,
+        "createdAt":row.try_get::<&str,_>("created")?, "updatedAt":row.try_get::<&str,_>("updated")?,
+        "lastUsedAt":row.try_get::<Option<&str>,_>("used")?, "revokedAt":row.try_get::<Option<&str>,_>("revoked")?
+    }))
+}
+
+async fn company(tx: &mut Tx, key: &str) -> Result<(), Problem> {
+    sqlx::query("SELECT 1 FROM companies WHERE id=$1::text::uuid")
+        .bind(key)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(Problem::Missing)?;
+    Ok(())
+}
+
+pub async fn list(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let result = async {
+        let mut ctx = scope(&app, &headers, None, "integration.manage").await?;
+        let key = uuid_param("companyId", &key)?;
+        company(&mut ctx.tx, &key).await?;
+        let items = sqlx::query(METADATA)
+            .bind(key)
+            .bind(None::<&str>)
+            .fetch_all(&mut *ctx.tx)
+            .await?
+            .iter()
+            .map(metadata)
+            .collect::<Result<Vec<_>, _>>()?;
+        ctx.tx.commit().await?;
+        Ok(Entity(json!({"items":items,"storeConfigured":app.keyring.is_some()})).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|e: Problem| e.response(&id))
+}
+
+fn value(req: &Request) -> Result<&str, Problem> {
+    let obj = input::object(req)?;
+    let mut errors = Vec::new();
+    let v = obj.get("value");
+    let s = v.and_then(Value::as_str);
+    match s {
+        Some("") => errors.push(issue(
+            "value",
+            "Too small: expected string to have >=1 characters",
+        )),
+        Some(s) if s.len() > 16384 => errors.push(issue("value", "must be at most 16384 bytes")),
+        None => errors.push(issue(
+            "value",
+            &format!("Invalid input: expected string, received {}", type_name(v)),
+        )),
+        _ => (),
+    }
+    input::check_keys(obj, &["value"], &mut errors);
+    if !errors.is_empty() {
+        return Err(input::invalid(errors));
+    }
+    s.ok_or(Problem::Internal)
+}
+
+pub async fn change(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    Path((key, name)): Path<(String, String)>,
+    req: Request,
+) -> Response {
+    mutate(&app, &id, key, name, req)
+        .await
+        .unwrap_or_else(|e| e.response(&id))
+}
+
+async fn mutate(
+    app: &App,
+    id: &RequestId,
+    key: String,
+    name: String,
+    req: Request,
+) -> Result<Response, Problem> {
+    let TenantScope {
+        mut tx,
+        tenant,
+        user,
+        ..
+    } = scope(app, req.headers(), None, "integration.manage").await?;
+    let key = uuid_param("companyId", &key)?;
+    if !(3..=64).contains(&name.len())
+        || !name.as_bytes()[0].is_ascii_uppercase()
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+    {
+        return Err(input::invalid(vec![issue(
+            "(body)",
+            "must be 3-64 characters: A-Z, 0-9 and _, starting with a letter",
+        )]));
+    }
+    let deleting = req.method() == Method::DELETE;
+    let guard = if deleting || req.headers().contains_key(header::IF_MATCH) {
+        Some(expected(req.headers())?)
+    } else {
+        None
+    };
+    let write = if deleting {
+        None
+    } else {
+        Some((
+            value(&req)?,
+            app.keyring.as_ref().ok_or(Problem::StoreDisabled)?,
+        ))
+    };
+    company(&mut tx, &key).await?;
+    let existing: Option<(i32, String)> = sqlx::query_as(
+        "SELECT version,status FROM tenant_secrets
+         WHERE company_id=$1::text::uuid AND name=$2 FOR UPDATE",
+    )
+    .bind(&key)
+    .bind(&name)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let version = match (&existing, guard) {
+        (None, None) => 1,
+        (None, Some(_)) => return Err(Problem::Missing),
+        (Some(_), None) => return Err(Problem::SecretVersionRequired),
+        (Some((n, _)), Some(g)) if i64::from(*n) != g => {
+            return Err(Problem::PreconditionFailed(
+                "If-Match does not match the current version.",
+                None,
+            ));
+        }
+        (Some((_, s)), _) if deleting && s == "revoked" => {
+            return Err(Problem::ResourceConflict("This secret is already revoked."));
+        }
+        (Some((n, _)), _) => n.checked_add(1).ok_or(Problem::Internal)?,
+    };
+    let mut audit = json!({"companyId":key,"name":name,"version":version});
+    let (action, event) = if let Some((plaintext, ring)) = write {
+        let binding = aicos_vault::Binding {
+            tenant: &tenant,
+            company: &key,
+            name: &name,
+            version,
+        };
+        let sealed = ring
+            .seal(&binding, plaintext.as_bytes())
+            .map_err(|_| Problem::Internal)?;
+        if let Some((_, status)) = existing.as_ref() {
+            sqlx::query("UPDATE tenant_secrets SET status='active', version=$3,
+                    value_ct=$4, data_key_ct=$5, key_version=$6, updated_by=$7::text::uuid, revoked_at=NULL, revoked_by=NULL
+                 WHERE company_id=$1::text::uuid AND name=$2")
+                    .bind(&key)
+                    .bind(&name)
+                    .bind(version)
+                    .bind(sealed.value)
+                    .bind(sealed.data_key)
+                    .bind(ring.current())
+                    .bind(&user)
+                    .execute(&mut *tx)
+                    .await?;
+            audit["wasRevoked"] = json!(status == "revoked");
+            ("tenant_secret.replaced", "TenantSecretReplaced")
+        } else {
+            sqlx::query("INSERT INTO tenant_secrets (tenant_id,company_id,name,value_ct,data_key_ct,key_version,created_by,updated_by)
+                 VALUES ($1::text::uuid,$2::text::uuid,$3,$4,$5,$6,$7::text::uuid,$7::text::uuid)")
+                    .bind(&tenant)
+                    .bind(&key)
+                    .bind(&name)
+                    .bind(sealed.value)
+                    .bind(sealed.data_key)
+                    .bind(ring.current())
+                    .bind(&user)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| {
+                        if e.as_database_error().is_some_and(|d| d.is_unique_violation()) {
+                            Problem::ResourceConflict("This secret was created concurrently; read it and replace it with If-Match.")
+                        } else {
+                            e.into()
+                        }
+                    })?;
+            ("tenant_secret.created", "TenantSecretCreated")
+        }
+    } else {
+        sqlx::query("UPDATE tenant_secrets SET status='revoked',version=$3,value_ct=NULL,
+                    data_key_ct=NULL,key_version=NULL,revoked_at=now(),revoked_by=$4::text::uuid,updated_by=$4::text::uuid
+             WHERE company_id=$1::text::uuid AND name=$2")
+                .bind(&key)
+                    .bind(&name)
+                    .bind(version)
+                    .bind(&user)
+                    .execute(&mut *tx)
+                    .await?;
+        ("tenant_secret.revoked", "TenantSecretRevoked")
+    };
+    let row = sqlx::query(METADATA)
+        .bind(&key)
+        .bind(&name)
+        .fetch_one(&mut *tx)
+        .await?;
+    let row_id = row.try_get::<&str, _>("id")?;
+    let mut payload = audit.clone();
+    payload["id"] = json!(row_id);
+    Change {
+        tenant: &tenant,
+        user: &user,
+        id,
+        key: row_id,
+        kind: "tenant_secret",
+        version,
+    }
+    .record(&mut tx, action, event, audit, payload)
+    .await?;
+    let body = metadata(&row)?;
+    tx.commit().await?;
+    let status = if existing.is_none() {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((
+        status,
+        [(header::ETAG, format!("\"{version}\""))],
+        Entity(body),
+    )
+        .into_response())
+}

@@ -11,13 +11,14 @@ test = false
 doctest = false
 
 [dependencies]
+aicos-sandbox = { path = "../sandbox" }
 aicos-workspace = { path = "../workspace" }
 aicos-stop-reports = { path = "../stop-reports" }
 serde_json = "1"
 aicos-api-core = { path = "../api-core" }
 aicos-vault = { path = "../vault" }
 aicos-authz = { path = "../authz" }
-napi = { version = "3", default-features = false, features = ["napi8"] }
+napi = { version = "3", default-features = false, features = ["napi8", "serde-json"] }
 napi-derive = "3"
 
 [build-dependencies]

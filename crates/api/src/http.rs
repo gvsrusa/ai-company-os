@@ -109,6 +109,8 @@ pub enum Problem {
     Missing,
     Internal,
     Unavailable,
+    StoreDisabled,
+    SecretVersionRequired,
     InvalidTenant,
     TenantRequired,
     Forbidden,
@@ -148,6 +150,16 @@ impl Problem {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal_error",
                 "An unexpected error occurred.",
+            ),
+            Self::StoreDisabled => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "not_ready",
+                "The secret store is not configured on this deployment (SECRET_STORE_MASTER_KEY_REF), so vault: secrets cannot be used.",
+            ),
+            Self::SecretVersionRequired => (
+                StatusCode::PRECONDITION_REQUIRED,
+                "precondition_required",
+                "This secret already exists: replacing it requires If-Match with its current version.",
             ),
             Self::Unavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,

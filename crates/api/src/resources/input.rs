@@ -235,3 +235,53 @@ pub(super) fn check_slug(s: &str, errors: &mut Vec<Value>) {
         ));
     }
 }
+
+/// Match the integer and range checks used by the existing Zod request schemas.
+pub(super) fn bounded_integer(
+    obj: &Map<String, Value>,
+    field: &str,
+    default: i32,
+    min: i32,
+    max: i32,
+    errors: &mut Vec<Value>,
+) -> i32 {
+    let Some(value) = obj.get(field) else {
+        return default;
+    };
+    let Some(number) = value.as_f64() else {
+        errors.push(issue(
+            field,
+            &format!(
+                "Invalid input: expected number, received {}",
+                type_name(Some(value))
+            ),
+        ));
+        return default;
+    };
+    if number.fract() != 0.0 {
+        errors.push(issue(field, "Invalid input: expected int, received number"));
+        return default;
+    }
+    if number.abs() > 9007199254740991.0 {
+        errors.push(issue(
+            field,
+            if number.is_sign_negative() {
+                "Too small: expected int to be >=-9007199254740991"
+            } else {
+                "Too big: expected int to be <=9007199254740991"
+            },
+        ));
+    }
+    if number < f64::from(min) {
+        errors.push(issue(
+            field,
+            &format!("Too small: expected number to be >={min}"),
+        ));
+    } else if number > f64::from(max) {
+        errors.push(issue(
+            field,
+            &format!("Too big: expected number to be <={max}"),
+        ));
+    }
+    number as i32
+}
