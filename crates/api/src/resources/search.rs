@@ -1,5 +1,6 @@
 mod filters;
 mod rows;
+mod run;
 
 use super::*;
 use crate::http::parsed_uuid;
@@ -12,6 +13,7 @@ enum Kind {
     Questions,
     Signals,
     Files,
+    Runs,
 }
 pub fn router() -> Router<App> {
     Router::new()
@@ -25,6 +27,7 @@ pub fn router() -> Router<App> {
         )
         .route("/v1/tenants/{tenant_id}/signal-search", read(Kind::Signals))
         .route("/v1/tenants/{tenant_id}/file-search", read(Kind::Files))
+        .route("/v1/tenants/{tenant_id}/run-search", read(Kind::Runs))
 }
 fn read(kind: Kind) -> MethodRouter<App> {
     axum::routing::get(
@@ -72,7 +75,7 @@ async fn page(
     raw: &str,
     kind: Kind,
 ) -> Result<Response, Problem> {
-    let access = if kind == Kind::Files {
+    let access = if matches!(kind, Kind::Files | Kind::Runs) {
         "run.read"
     } else {
         "project.read"
@@ -128,6 +131,22 @@ async fn page(
             }
             format!("file-search:{}", json!(parts))
         }
+        Kind::Runs => {
+            let mut parts = vec![
+                json!(ctx.tenant),
+                json!(ctx.user),
+                json!(f.q.to_lowercase()),
+                json!(f.status),
+                json!(f.project),
+            ];
+            if let Some(cause) = &f.cause {
+                parts.push(json!(cause));
+            }
+            if let Some(test) = &f.test_result {
+                parts.push(json!(format!("test:{test}")));
+            }
+            format!("run-search:{}", json!(parts))
+        }
     };
     let token: Option<Value> = f
         .cursor
@@ -155,6 +174,7 @@ async fn page(
         Kind::Questions => rows::questions(&mut ctx, &f, token.as_ref()).await?,
         Kind::Signals => rows::signals(&mut ctx, &f, token.as_ref()).await?,
         Kind::Files => rows::files(&mut ctx, &f, token.as_ref()).await?,
+        Kind::Runs => rows::runs(&mut ctx, &f, token.as_ref()).await?,
     };
     let mut items = Vec::new();
     for row in rows.iter().take(f.limit) {
@@ -166,6 +186,9 @@ async fn page(
                 &f.q,
                 160
             ));
+        }
+        if kind == Kind::Runs {
+            run::details(row, &mut dto["run"])?;
         }
         items.push(dto);
     }

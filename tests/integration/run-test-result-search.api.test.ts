@@ -1,6 +1,9 @@
+import { runFinder } from '../support/run-finder.js';
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { InvitationCreated, SearchPage, Task } from '@aicos/contracts';
+import type { SearchPage } from '@aicos/contracts';
+import { InvitationCreated, Task } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
@@ -20,6 +23,7 @@ function must<T>(v: T | null | undefined, what = 'value'): T {
   return v;
 }
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor (run.read)
@@ -35,10 +39,10 @@ const TITLE = 'Verify ledger export';
 const REV = (c: string) => c.repeat(40);
 
 type Page = ReturnType<typeof SearchPage.parse>;
-const find = (c: ApiClient, query: Record<string, string>, t = tenant) =>
-  c.get(`/v1/tenants/${t}/run-search?${new URLSearchParams(query)}`);
-const ok = async (c: ApiClient, query: Record<string, string>, t = tenant) =>
-  SearchPage.parse((await find(c, query, t).expect(200)).body);
+const { find, ok } = runFinder(
+  () => native.publicUrl,
+  () => tenant,
+);
 const idsOf = (page: Page) => page.items.map((i) => i.id);
 
 const OUTCOME = { failed: 'failed', cancelled: 'cancelled', succeeded: 'completed_unverified' };
@@ -115,6 +119,7 @@ const verification = (outcome: string, revision: string, extra: Record<string, u
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -182,6 +187,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

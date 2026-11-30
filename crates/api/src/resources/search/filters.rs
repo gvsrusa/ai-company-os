@@ -9,6 +9,8 @@ pub(super) struct Filters {
     pub status: Option<String>,
     pub last: Option<String>,
     pub severity: Option<String>,
+    pub cause: Option<String>,
+    pub test_result: Option<String>,
     pub cursor: Option<String>,
     pub limit: usize,
 }
@@ -32,12 +34,12 @@ impl Filters {
                 "Invalid input: expected string, received undefined",
             ));
             typed = false;
-        } else if required && q.chars().count() < 2 {
+        } else if required && q.encode_utf16().count() < 2 {
             errors.push(issue(
                 "q",
                 "Too small: expected string to have >=2 characters",
             ));
-        } else if q.chars().count() > max {
+        } else if q.encode_utf16().count() > max {
             errors.push(issue(
                 "q",
                 &format!("Too big: expected string to have <={max} characters"),
@@ -60,7 +62,10 @@ impl Filters {
             }
             text(key).map(String::from)
         };
-        let project = uuid("projectId", matches!(kind, Kind::Files | Kind::Questions));
+        let project = uuid(
+            "projectId",
+            matches!(kind, Kind::Files | Kind::Questions | Kind::Runs),
+        );
         let repository = uuid("repositoryId", kind == Kind::Files);
         let company = uuid("companyId", kind == Kind::Signals);
         let mut choice = |key: &'static str, options: &[&str]| {
@@ -83,12 +88,26 @@ impl Filters {
             text(key).map(String::from)
         };
         let status = choice(
-            "status",
+            if kind == Kind::Runs {
+                "state"
+            } else {
+                "status"
+            },
             match kind {
                 Kind::Requirements => &["draft", "agreed", "superseded"],
                 Kind::Questions => &["open", "answered", "withdrawn", "ended"],
                 Kind::Signals => &["open", "closed"],
                 Kind::Files => &[],
+                Kind::Runs => &["queued", "running", "succeeded", "failed", "cancelled"],
+            },
+        );
+        let cause = choice("cause", if kind == Kind::Runs { run::CAUSES } else { &[] });
+        let test_result = choice(
+            "testResult",
+            if kind == Kind::Runs {
+                run::RESULTS
+            } else {
+                &[]
             },
         );
         let severity = choice(
@@ -146,6 +165,19 @@ impl Filters {
             })
             && fields.keys().all(|k| keys.contains(&k.as_str()));
         input::check_keys(&fields, &keys, &mut errors);
+        if kind == Kind::Runs {
+            let order = [
+                "q",
+                "state",
+                "cause",
+                "testResult",
+                "projectId",
+                "cursor",
+                "limit",
+                "(body)",
+            ];
+            errors.sort_by_key(|e| order.iter().position(|&k| e["path"] == k));
+        }
         if refinable {
             if kind == Kind::Signals {
                 if q.encode_utf16().count() == 1 {
@@ -156,6 +188,16 @@ impl Filters {
                     && severity.is_none()
                 {
                     errors.push(issue("q", "give text or a filter"));
+                }
+            } else if kind == Kind::Runs {
+                if q.encode_utf16().count() == 1 {
+                    errors.push(issue("q", "needs at least two characters"));
+                } else if q.is_empty()
+                    && status.is_none()
+                    && cause.is_none()
+                    && test_result.is_none()
+                {
+                    errors.push(issue("q", "give text, a state, a cause or a test result"));
                 }
             } else if project.is_some() && repository.is_some() {
                 errors.push(issue(
@@ -175,6 +217,8 @@ impl Filters {
             status,
             last,
             severity,
+            cause,
+            test_result,
             cursor: cursor.map(Into::into),
             limit: limit as usize,
         })

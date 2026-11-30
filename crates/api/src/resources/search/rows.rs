@@ -174,3 +174,33 @@ pub(super) async fn files(
         .await
         .map_err(cursor_error)
 }
+
+pub(super) async fn runs(
+    ctx: &mut TenantScope,
+    f: &Filters,
+    token: Option<&Value>,
+) -> Result<Vec<PgRow>, Problem> {
+    let after = token.map(|v| RankedPosition::parse(v, false)).transpose()?;
+    if let Some(p) = &f.project {
+        visible(ctx, p).await?;
+    }
+    let pattern = escaped(&f.q);
+    sqlx::query(include_str!("runs.sql"))
+        .bind(&ctx.tenant)
+        .bind(&f.q)
+        .bind(format!("{pattern}%"))
+        .bind(format!("%{pattern}%"))
+        .bind(&f.project)
+        .bind(&f.status)
+        .bind(&f.cause)
+        .bind(&f.test_result)
+        .bind(after.as_ref().map(|p| p.tier))
+        .bind(after.as_ref().map(|p| p.ts))
+        .bind(after.as_ref().map(|p| p.id))
+        .bind(f.limit as i64 + 1)
+        .bind(runs::PAGE_SIZE as i32)
+        .bind(&run::RESULTS[..run::RESULTS.len() - 1])
+        .fetch_all(&mut *ctx.tx)
+        .await
+        .map_err(cursor_error)
+}
