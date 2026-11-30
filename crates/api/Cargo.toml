@@ -1,0 +1,21 @@
+[package]
+name = "aicos-api"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+aicos-api-core = { path = "../api-core" }
+ring = "0.17"
+aicos-postgres = { path = "../postgres" }
+aicos-authz = { path = "../authz" }
+anyhow = "1"
+axum = "0.8"
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sqlx.workspace = true
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }

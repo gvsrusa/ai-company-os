@@ -9,6 +9,8 @@ Linux was verified in containers on this Mac (see [Linux verification](#linux-ve
 - Node 24 LTS (`.nvmrc`), `corepack enable` (pins pnpm from `package.json`)
 - Docker with Compose v2; ports 55432 (Postgres), 8080 (Keycloak), 3000 (web), 4000/4001 (API) free
 
+See the [Rust migration runbook](rust-backend.md) for the standalone API, supported routes and cutover criteria.
+
 ## First run
 
 ```bash

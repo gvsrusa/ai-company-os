@@ -48,6 +48,7 @@ start() { # $1 = image
   docker run -d --name "$NAME" --platform "$PLATFORM" --network "$NETWORK" \
     -e CI=1 -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 -e "TMPDIR=$SHARED_TMP" \
     -e AICOS_MIGRATOR_BIN=/usr/local/bin/aicos-migrate \
+    -e AICOS_API_BIN=/usr/local/bin/aicos-api \
     -e AICOS_NODE_BINDING=/usr/local/lib/libaicos_node.so \
     -e AICOS_SANDBOX_BIN=/usr/local/bin/aicos-sandbox \
     -e AICOS_ROTATE_BIN=/usr/local/bin/aicos-rotate-secrets \
@@ -60,6 +61,7 @@ start() { # $1 = image
   docker exec "$NAME" docker version --format '{{.Client.Version}} / server {{.Server.Version}}'
   git archive HEAD | docker exec -i "$NAME" sh -c 'mkdir -p /work && tar -x -C /work'
   docker cp "$BUILDER:/work/target/release/aicos-migrate" - | docker cp - "$NAME:/usr/local/bin/"
+  docker cp "$BUILDER:/work/target/release/aicos-api" - | docker cp - "$NAME:/usr/local/bin/"
   docker cp "$BUILDER:/work/target/release/libaicos_node.so" - | docker cp - "$NAME:/usr/local/lib/"
   docker cp "$BUILDER:/work/target/release/aicos-sandbox" - | docker cp - "$NAME:/usr/local/bin/"
   docker cp "$BUILDER:/work/target/release/aicos-rotate-secrets" - | docker cp - "$NAME:/usr/local/bin/"

@@ -1,0 +1,48 @@
+# Rust backend migration
+
+AI Company OS is running a mixed backend during the migration. The Next.js frontend and its browser-facing API contract are the compatibility baseline. Keep the existing API and worker entry points available while porting routes and workflow execution.
+
+## What runs in Rust today
+
+| Capability                          | Entry point                                                                           | Compatibility evidence                                                                                                                                                                                                                      |
+| ----------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Database upgrades                   | `pnpm db:migrate` and the database package's migration adapter                        | The Rust runner embeds all 142 SQL migrations, shares the original advisory lock and Kysely ledger, and handles upgraded, empty and partially migrated databases. The migration suite covers concurrent startup and transactional rollback. |
+| Vault encryption and rotation       | API and worker vault operations through the native binding, and `pnpm secrets:rotate` | Historic Node ciphertext fixture, authenticated row binding, tamper rejection, rotation, and integration tests that retrieve secrets after rewrapping.                                                                                      |
+| Tenant permissions                  | `@aicos/authz` delegates decisions to Rust                                            | The permission matrix exercises all 42 actions for each of the five roles.                                                                                                                                                                  |
+| Signed pagination and rate limiting | API cursor codec and per-process rate limiter                                         | A historical Node cursor is accepted and encoded byte-for-byte. The rate limiter tests exercise independent callers and window reset.                                                                                                       |
+| Sandboxed execution                 | Hosted and private worker sandbox entry points                                        | Real Docker isolation, startup cancellation, lease loss, and timeout tests exercise the native supervisor.                                                                                                                                  |
+| Standalone HTTP server              | `aicos-api`, on an explicitly selected local port during migration                    | The identity contract suite compares the running Rust and NestJS servers against the same disposable PostgreSQL database and real Keycloak tokens.                                                                                          |
+
+The standalone server implements four of the 357 method/path pairs in the current API route registry. Its routes are `GET /health/live`, `GET /v1/me`, `GET /v1/tenants/{tenantId}` and `POST /v1/tenants`. Tenant creation writes membership, audit, outbox and replay data in one transaction. The contract tests retry creates across both implementations and race concurrent requests with the same key.
+
+## Run the native API locally
+
+Use a migrated development database and a running Keycloak instance. From the repository root, load the same API environment described in the local setup guide and choose a free port.
+
+```sh
+set -a
+. ./.env
+set +a
+API_PORT=4100 cargo run --locked --bin aicos-api
+```
+
+Use the ordinary `pnpm dev` entry point for the full application. Run local verification from the repository root with the pinned Rust toolchain, Node and Docker available.
+
+```sh
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+pnpm --filter './packages/*' build
+pnpm test:unit
+```
+
+## Remaining work
+
+| Order | Task                                                                                                                                                                                         | Acceptance                                                                                                                                                                                             |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1     | Port the shared HTTP middleware, management listener, identity and tenant guards, then companies, projects and memberships.                                                                  | Compare status, body, errors, headers, conditional requests, CORS, metrics, pagination and tenant isolation with the existing server. Exercise concurrent writes, retries and database unavailability. |
+| 2     | Port each remaining API controller and its underlying services, database access and scheduled jobs. Track method/path coverage against the exported route registry and the OpenAPI document. | Each route passes its existing tests through a Rust listener. Every mutating path preserves its audit, outbox, concurrency and authorization contracts.                                                |
+| 3     | Port private-pool polling, renewal, durable stop reports, workspace operations, provider clients and execution activities, then the hosted Temporal worker.                                  | Run real pool/worker tests for leases, cancellation, restart and recovery. Replay the checked-in Temporal histories and pre-migration histories for planning and baseline checks with the Rust worker. |
+| 4     | Switch development, CI and deployment launch commands to the Rust API and workers. Retire backend-only TypeScript implementations and migration adapters.                                    | The application boots from a clean checkout with native backend processes. The existing frontend completes sign-in and browser acceptance against those processes.                                     |
+| 5     | Run the full acceptance suite at least ten times on the completed migration.                                                                                                                 | Record commit, platform, suite counts, skips, failures and logs for each run. Include real PostgreSQL, Keycloak, Temporal, Docker, browser journeys and isolated recovery drills.                      |
+
+The ten final runs are outstanding. Component checks and side-by-side API comparisons are interim evidence. Direct PostgreSQL TLS negotiation, full HTTP parity and workflow replay remain open items for cutover.
