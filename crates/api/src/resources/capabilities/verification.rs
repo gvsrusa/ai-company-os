@@ -149,6 +149,7 @@ async fn verify(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Re
         company,
         request: &key,
         evidence: Some(&evidence),
+        provider_task: None,
     };
     if state == "published" {
         version = change

@@ -73,15 +73,7 @@ async fn record(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Re
         ));
     }
     let state: &str = row.try_get("state")?;
-    if !matches!(
-        state,
-        "submitted"
-            | "triage"
-            | "needs_clarification"
-            | "accepted"
-            | "provider_in_progress"
-            | "provider_review"
-    ) {
+    if !consolidation::OPEN.contains(&state) {
         return Err(Problem::LifecycleConflict(format!(
             "Only open provider work can be scheduled (this request is {}).",
             state.replace('_', " ")

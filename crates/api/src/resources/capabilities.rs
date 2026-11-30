@@ -1,4 +1,5 @@
 //! Consumer capability requests, provider scheduling and queue impact.
+mod consolidation;
 mod create;
 mod escalation;
 mod question;
@@ -13,6 +14,10 @@ use axum::{
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/capability-requests/{request_id}/consolidate",
+            post(consolidation::handler),
+        )
         .route(
             "/v1/capability-requests/{request_id}/verification",
             post(verification::handler),
@@ -141,6 +146,7 @@ struct Decision<'a> {
     company: &'a str,
     request: &'a str,
     evidence: Option<&'a str>,
+    provider_task: Option<&'a str>,
 }
 struct StateChange<'a> {
     from: &'a str,
@@ -162,8 +168,8 @@ impl Decision<'_> {
             kind,
             reason,
         } = step;
-        let next:i32=sqlx::query_scalar("UPDATE capability_requests SET state=$2 WHERE id=$1::text::uuid AND version=$3 RETURNING version")
-            .bind(self.request).bind(to).bind(version).fetch_optional(&mut *ctx.tx).await?
+        let next:i32=sqlx::query_scalar("UPDATE capability_requests SET state=$2, provider_task_id=coalesce($4::text::uuid,provider_task_id) WHERE id=$1::text::uuid AND version=$3 RETURNING version")
+            .bind(self.request).bind(to).bind(version).bind(self.provider_task).fetch_optional(&mut *ctx.tx).await?
             .ok_or(Problem::PreconditionFailed("The request changed concurrently. Reload and retry.",None))?;
         sqlx::query("INSERT INTO capability_decisions(tenant_id,company_id,request_id,kind,actor_id,reason,from_state,to_state,evidence_id)
             VALUES ($1::text::uuid,$2::text::uuid,$3::text::uuid,$4,$5::text::uuid,$6,$7,$8,$9::text::uuid)")

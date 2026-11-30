@@ -264,11 +264,13 @@ describe('duplicate detection and consolidation (CAP-012)', () => {
     const r1 = CapabilityRequest.parse((await act(ids.r1!, 'accept')).body);
     const r2 = await getCr(ids.r2!);
     const consolidate = (who: ApiClient, version = r2.version, into = r1.id) =>
-      who.post(
-        `/v1/capability-requests/${r2.id}/consolidate`,
-        { intoRequestId: into, reason: 'Same refund field for both consumers' },
-        ifm(version),
-      );
+      migrated
+        .get(who)!
+        .post(
+          `/v1/capability-requests/${r2.id}/consolidate`,
+          { intoRequestId: into, reason: 'Same refund field for both consumers' },
+          ifm(version),
+        );
     await consolidate(dave).expect(403); // member
     await consolidate(carol).expect(403); // requester of r2
     await consolidate(alice, r2.version + 1).expect(412);
@@ -473,7 +475,8 @@ describe('provider scheduling and queue (CAP-013)', () => {
       }),
     );
     expect(extra.possibleDuplicates!.map((d) => d.id)).toContain(ids.r4);
-    await alice
+    await migrated
+      .get(alice)!
       .post(
         `/v1/capability-requests/${extra.id}/consolidate`,
         { intoRequestId: ids.r4, reason: 'same webhook' },
@@ -499,11 +502,13 @@ describe('consolidation edge cases (review fix round 1)', () => {
     (await db.su.query(`SELECT id FROM evidence_records WHERE subject_id = $1`, [p.ordersV1]))
       .rows[0].id as string;
   const consolidate = async (id: string, into: string, who: ApiClient = alice) =>
-    who.post(
-      `/v1/capability-requests/${id}/consolidate`,
-      { intoRequestId: into, reason: 'one piece of work' },
-      ifm((await getCr(id)).version),
-    );
+    migrated
+      .get(who)!
+      .post(
+        `/v1/capability-requests/${id}/consolidate`,
+        { intoRequestId: into, reason: 'one piece of work' },
+        ifm((await getCr(id)).version),
+      );
   const deliver = async (id: string) =>
     alice
       .post(
