@@ -367,6 +367,7 @@ async fn main() -> Result<()> {
         .merge(resources::file_starts::router())
         .merge(resources::contract_evidence::router())
         .merge(resources::lifecycle::router())
+        .merge(resources::portfolio::router())
         .merge(resources::approvals::router())
         .merge(resources::incidents::router())
         .merge(resources::runtime_config::router())

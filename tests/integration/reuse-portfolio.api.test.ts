@@ -602,7 +602,12 @@ describe('reuse candidates and proposals (CAP-014)', () => {
     );
     ids.r7 = r7.id;
     const c = ReuseCandidateList.parse(
-      (await dave.get(`/v1/companies/${p.company}/reuse-candidates`, h).expect(200)).body,
+      await compareApiRead(
+        migrated.get(dave)!,
+        dave,
+        `/v1/companies/${p.company}/reuse-candidates`,
+        h,
+      ),
     );
     expect(c.threshold).toBe(0.45);
     expect(c.groups).toHaveLength(1);
@@ -610,7 +615,7 @@ describe('reuse candidates and proposals (CAP-014)', () => {
     expect(g.requests.map((r) => r.id).sort()).toEqual([ids.r1, ids.r2, ids.r7].sort());
     expect(g.providerApplicationIds).toEqual([p.commerceApp, ids.billingApp].sort());
     expect(g.minSimilarity).toBeGreaterThanOrEqual(0.45);
-    await bob.get(`/v1/companies/${p.company}/reuse-candidates`, h).expect(404);
+    await migrated.get(bob)!.get(`/v1/companies/${p.company}/reuse-candidates`, h).expect(404);
   });
 
   it('records a proposal that only someone other than the proposer can approve', async () => {
@@ -619,25 +624,33 @@ describe('reuse candidates and proposals (CAP-014)', () => {
       rationale: 'Refund data is requested from two providers; commerce should own it once.',
       proposedOwnerProjectId: p.commerceProject,
     };
-    await dave
+    await migrated
+      .get(dave)!
       .post(`/v1/companies/${p.company}/reuse-proposals`, { ...body, requestIds: [ids.r1] }, h)
       .expect(400);
-    await dave
+    await migrated
+      .get(dave)!
       .post(
         `/v1/companies/${p.company}/reuse-proposals`,
         { ...body, requestIds: [ids.r1, randomUUID()] },
         h,
       )
       .expect(404);
-    await bob.post(`/v1/companies/${p.company}/reuse-proposals`, body, h).expect(404);
+    await migrated
+      .get(bob)!
+      .post(`/v1/companies/${p.company}/reuse-proposals`, body, h)
+      .expect(404);
     const key = { ...h, 'Idempotency-Key': randomUUID() };
     const prop = ReuseProposal.parse(
-      await ok(dave.post(`/v1/companies/${p.company}/reuse-proposals`, body, key), 201),
+      await ok(
+        migrated.get(dave)!.post(`/v1/companies/${p.company}/reuse-proposals`, body, key),
+        201,
+      ),
     );
     const replay = ReuseProposal.parse(
       await ok(dave.post(`/v1/companies/${p.company}/reuse-proposals`, body, key), 201),
     );
-    expect(replay.id).toBe(prop.id);
+    expect(replay).toEqual(prop);
     expect(prop).toMatchObject({ status: 'proposed', approvalStatus: 'pending' });
     expect(prop.approvalRequestId).toBeTruthy();
     const a = await approval(prop.approvalRequestId!);
@@ -658,14 +671,19 @@ describe('reuse candidates and proposals (CAP-014)', () => {
     await decide(a.id, carol, 200);
     await execute(a.id, dave);
     const list = ReuseProposalList.parse(
-      (await alice.get(`/v1/companies/${p.company}/reuse-proposals`, h).expect(200)).body,
+      await compareApiRead(
+        migrated.get(alice)!,
+        alice,
+        `/v1/companies/${p.company}/reuse-proposals`,
+        h,
+      ),
     );
     expect(list.items[0]).toMatchObject({
       id: prop.id,
       status: 'accepted',
       approvalStatus: 'executed',
     });
-    await bob.get(`/v1/companies/${p.company}/reuse-proposals`, h).expect(404);
+    await migrated.get(bob)!.get(`/v1/companies/${p.company}/reuse-proposals`, h).expect(404);
   });
 });
 

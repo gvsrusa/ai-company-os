@@ -57,7 +57,7 @@ export class PortfolioService {
         WITH recent AS (
           SELECT id, requested_outcome FROM capability_requests
            WHERE company_id = ${companyId} AND state NOT IN ('cancelled', 'expired')
-           ORDER BY created_at DESC LIMIT ${REUSE_WINDOW})
+           ORDER BY created_at DESC, id DESC LIMIT ${REUSE_WINDOW})
         SELECT x.id AS a, y.id AS b, extensions.similarity(x.requested_outcome, y.requested_outcome) AS s
           FROM recent x JOIN recent y ON x.id < y.id
          WHERE extensions.similarity(x.requested_outcome, y.requested_outcome) >= ${REUSE_SIMILARITY}`.execute(
@@ -96,6 +96,7 @@ export class PortfolioService {
             ])
             .where('id', 'in', ids)
             .orderBy('created_at')
+            .orderBy('id')
             .execute()
         : [];
       const groups = [];
@@ -121,7 +122,11 @@ export class PortfolioService {
           minSimilarity: Math.round(Math.min(...sims) * 1000) / 1000,
         });
       }
-      groups.sort((x, y) => y.requests.length - x.requests.length);
+      groups.sort(
+        (x, y) =>
+          y.requests.length - x.requests.length ||
+          (x.requests[0]?.id ?? '').localeCompare(y.requests[0]?.id ?? ''),
+      );
       return { threshold: REUSE_SIMILARITY, groups };
     });
   }
@@ -135,6 +140,7 @@ export class PortfolioService {
       .select('a.status as approval_status')
       .where('p.id', 'in', ids)
       .orderBy('p.created_at', 'desc')
+      .orderBy('p.id', 'desc')
       .execute();
     const links = await trx
       .selectFrom('reuse_proposal_requests')
@@ -168,6 +174,7 @@ export class PortfolioService {
         .select('id')
         .where('company_id', '=', companyId)
         .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
         .limit(100)
         .execute();
       return {

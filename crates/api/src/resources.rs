@@ -28,6 +28,7 @@ pub mod operations;
 pub mod outcomes;
 pub mod people;
 pub mod pool;
+pub mod portfolio;
 pub mod profiles;
 pub mod project_insights;
 mod query;
