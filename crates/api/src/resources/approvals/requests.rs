@@ -2,7 +2,7 @@ use super::*;
 use crate::resources::{TenantScope, query};
 use axum::extract::RawQuery;
 
-pub(super) async fn load(
+pub(in crate::resources) async fn load(
     ctx: &mut TenantScope,
     company: Option<&str>,
     id: Option<&str>,

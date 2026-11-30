@@ -9,7 +9,8 @@ import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations
 import type { WorkEnvelope } from '@aicos/agent-runtime';
 import { requestPullRequestMerge } from '../../apps/worker/src/approvals.js';
 import { createTestDatabase, asRuntime, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { pgUrl } from '../support/env.js';
 
@@ -28,6 +29,10 @@ import { pgUrl } from '../support/env.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustOwner: ApiClient;
+let rustAdmin: ApiClient;
+let rustMember: ApiClient;
 let alice: ApiClient; // owner (requests, starts the run)
 let carol: ApiClient; // admin (approves)
 let dave: ApiClient; // member
@@ -111,6 +116,10 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  rustOwner = client(native.publicUrl, 'alice@alpha.test');
+  rustAdmin = client(native.publicUrl, 'carol@alpha.test');
+  rustMember = client(native.publicUrl, 'dave@alpha.test');
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
@@ -214,6 +223,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   await new Promise((r) => github.server?.close(r));
@@ -280,8 +290,12 @@ const executeExpect = async (id: string, status: number) => {
   expect(r.status, JSON.stringify(r.body)).toBe(status);
   return r;
 };
-const revoke = (id: string, version: number, as: ApiClient = alice, reason = 'Found a problem.') =>
-  as.post(`/v1/approval-requests/${id}/revoke`, { reason }, ifm(version));
+const revoke = (
+  id: string,
+  version: number,
+  as: ApiClient = rustOwner,
+  reason = 'Found a problem.',
+) => as.post(`/v1/approval-requests/${id}/revoke`, { reason }, ifm(version));
 
 /** Runs the worker's merge tool as the run (aicos_worker), as the agent would. */
 async function agentAsks(n: number) {
@@ -431,7 +445,7 @@ describe('revoking an outstanding approval (ADR-0075)', () => {
     expect(req.revocation).toBeNull();
     expect((await get(req.id, dave)).canRevoke).toBe(false);
     // Wrong role, other tenant, no If-Match, stale version, missing or blank reason, extra field.
-    expect((await revoke(req.id, req.version, dave).expect(403)).body.code).toBe('forbidden');
+    expect((await revoke(req.id, req.version, rustMember).expect(403)).body.code).toBe('forbidden');
     await bob
       .post(
         `/v1/approval-requests/${req.id}/revoke`,
@@ -457,7 +471,7 @@ describe('revoking an outstanding approval (ADR-0075)', () => {
     expect((await get(req.id)).status).toBe('pending');
 
     // An admin revokes the pending request: recorded with actor, reason and outcome.
-    const r = await revoke(req.id, req.version, carol, 'Wrong branch strategy.').expect(200);
+    const r = await revoke(req.id, req.version, rustAdmin, 'Wrong branch strategy.').expect(200);
     const revoked = ApprovalRequest.parse(r.body);
     expect(r.headers.etag).toBe(`"${revoked.version}"`);
     expect(revoked).toMatchObject({
@@ -529,7 +543,7 @@ describe('revoking an outstanding approval (ADR-0075)', () => {
       await holder.query('BEGIN');
       await holder.query('SELECT 1 FROM approval_requests WHERE id = $1 FOR UPDATE', [req.id]);
       // Sent now (a supertest request starts when it is awaited or then'd).
-      const revoking = revoke(req.id, approved.version, alice, 'CI found a regression.').then(
+      const revoking = revoke(req.id, approved.version, rustOwner, 'CI found a regression.').then(
         (r) => r,
       );
       await new Promise((r) => setTimeout(r, 400));
@@ -559,7 +573,7 @@ describe('revoking an outstanding approval (ADR-0075)', () => {
     // Wait until the merge call is in flight (the execution holds the lock).
     for (let i = 0; i < 50 && callsFor(13) < 2; i++) await new Promise((r) => setTimeout(r, 50));
     expect(callsFor(13)).toBe(2); // GET, then the merge PUT
-    const rv = await revoke(req.id, approved.version, carol, 'Too late?');
+    const rv = await revoke(req.id, approved.version, rustAdmin, 'Too late?');
     const ex = await executing;
     expect(ex.status, JSON.stringify(ex.body)).toBe(200);
     const done = ApprovalRequest.parse(ex.body);

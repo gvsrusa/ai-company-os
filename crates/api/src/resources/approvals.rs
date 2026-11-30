@@ -1,6 +1,10 @@
 pub(super) mod center;
+mod create;
+pub(super) use create::create;
+pub(super) use requests::load;
 mod policies;
 mod requests;
+mod revoke;
 mod title;
 use super::{Tx, change::Change, ensure_company, input, scope, uuid_param, write};
 use crate::{
@@ -13,7 +17,7 @@ use axum::{
     extract::{Extension, Path, Request, State},
     http::HeaderMap,
     response::{IntoResponse, Response},
-    routing::{get, put},
+    routing::{get, post, put},
 };
 use serde_json::{Value, json};
 
@@ -36,6 +40,10 @@ pub fn router() -> Router<App> {
             get(requests::list),
         )
         .route("/v1/approval-requests/{request_id}", get(requests::get))
+        .route(
+            "/v1/approval-requests/{request_id}/revoke",
+            post(revoke::revoke),
+        )
         .route(
             "/v1/companies/{company_id}/approval-policies",
             get(policies::list),

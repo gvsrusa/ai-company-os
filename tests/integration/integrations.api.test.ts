@@ -973,20 +973,27 @@ describe('read-only database connector and approved export (INT-007)', () => {
 
   it('members cannot query; exports need an approval and produce a CSV artifact with evidence', async () => {
     await q(dave, 'SELECT 1').expect(403);
-    await dave
-      .post(`/v1/connections/${ids.pg}/exports`, { query: 'DROP TABLE items', reason: 'x' }, h)
-      .expect(400);
-    const req = ApprovalRequest.parse(
-      (
-        await dave
-          .post(
-            `/v1/connections/${ids.pg}/exports`,
-            { query: 'SELECT id, name, price FROM items ORDER BY id', reason: 'Quarterly report' },
-            h,
-          )
-          .expect(201)
-      ).body,
+    const nativeMember = client(native.publicUrl, 'dave@alpha.test');
+    const path = `/v1/connections/${ids.pg}/exports`;
+    const same = { ...h, 'X-Request-Id': randomUUID() };
+    const invalid = { query: 'DROP TABLE items', reason: 'x' };
+    expect((await nativeMember.post(path, invalid, same).expect(400)).body).toEqual(
+      (await dave.post(path, invalid, same).expect(400)).body,
     );
+    const replayKey = { ...h, 'Idempotency-Key': randomUUID() };
+    const input = {
+      query: 'SELECT id, name, price FROM items ORDER BY id',
+      reason: 'Quarterly report',
+    };
+    const created = await nativeMember.post(path, input, replayKey).expect(201);
+    const replay = await dave
+      .post(path, { ...input, reason: ' Quarterly report ' }, replayKey)
+      .expect(201);
+    expect(replay.body).toEqual(created.body);
+    expect(replay.headers.etag).toBe(created.headers.etag);
+    const req = ApprovalRequest.parse(created.body);
+    expect((await dave.get(`/v1/approval-requests/${req.id}`, h).expect(200)).body).toEqual(req);
+    await nativeMember.post(path, input, h).expect(409);
     expect(req).toMatchObject({ action: 'data.export', status: 'pending' });
     // Nothing is exported before approval.
     expect((await db.su.query(`SELECT 1 FROM artifacts WHERE kind = 'data_export'`)).rowCount).toBe(
@@ -1352,6 +1359,7 @@ describe('tenant isolation on every new route', () => {
         path.endsWith('/connections') ||
         path.endsWith('/tool-policy') ||
         path.endsWith('/query') ||
+        path.endsWith('/exports') ||
         path === `/v1/connections/${ids.http}/revoke`
       ) {
         const res =

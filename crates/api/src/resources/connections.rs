@@ -1,5 +1,6 @@
 //! Registered connections and their permitted read-only MCP tools.
 mod create;
+mod export;
 pub(super) mod github;
 mod query;
 mod verify;
@@ -33,6 +34,10 @@ pub fn router() -> Router<App> {
             post(verify::verify),
         )
         .route("/v1/connections/{connection_id}/query", post(query::query))
+        .route(
+            "/v1/connections/{connection_id}/exports",
+            post(export::request),
+        )
         .route("/v1/connections/{connection_id}/revoke", post(mutate))
         .route("/v1/connections/{connection_id}/tool-policy", put(mutate))
 }

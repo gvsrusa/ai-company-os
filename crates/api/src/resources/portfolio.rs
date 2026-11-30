@@ -189,35 +189,16 @@ async fn propose(app: &App, id: &RequestId, key: &str, req: Request) -> Result<R
     // A new proposal has a unique approval target. PostgreSQL snapshots the live approval policy on insert.
     let target = json!({"reuseProposalId":proposal,"proposedOwnerProjectId":owner,"requestIds":requests,
         "rationaleSha256":aicos_workspace::revision(rationale.as_bytes())});
-    let digest = aicos_workspace::revision(aicos_js_json::stringify::canonical(&target).as_bytes());
     let reason = String::from_utf16_lossy(&rationale.encode_utf16().take(2000).collect::<Vec<_>>());
-    let (approval,policy_version):(String,i32)=sqlx::query_as("INSERT INTO approval_requests
-        (tenant_id,company_id,action,target,target_digest,requested_by_type,requested_by_id,correlation_id,reason)
-        VALUES ($1::text::uuid,$2::text::uuid,'architecture.reuse',$3::text::jsonb,$4,'human',$5::text::uuid,$6::text::uuid,$7)
-        RETURNING id::text,policy_version")
-        .bind(&ctx.tenant).bind(&company).bind(target.to_string()).bind(&digest).bind(&ctx.user).bind(&id.0).bind(reason)
-        .fetch_one(&mut *ctx.tx).await?;
-    let approval_change = change::Change {
-        tenant: &ctx.tenant,
-        user: &ctx.user,
+    let approval = approvals::create(
+        &mut ctx,
         id,
-        key: &approval,
-        kind: "approval_request",
-        version: 1,
-    };
-    let metadata =
-        json!({"action":"architecture.reuse","targetDigest":digest,"policyVersion":policy_version});
-    let mut payload = metadata.clone();
-    payload["id"] = json!(approval);
-    approval_change
-        .record(
-            &mut ctx.tx,
-            "approval_request.created",
-            "ApprovalRequested",
-            metadata,
-            payload,
-        )
-        .await?;
+        &company,
+        "architecture.reuse",
+        &target,
+        &reason,
+    )
+    .await?;
     sqlx::query(
         "UPDATE reuse_proposals SET approval_request_id=$1::text::uuid WHERE id=$2::text::uuid",
     )

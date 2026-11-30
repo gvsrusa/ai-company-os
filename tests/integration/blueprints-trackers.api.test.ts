@@ -821,7 +821,7 @@ describe('tracker sync (WORK-003, INT-006)', () => {
     expect((await deliverIssue(100, delivery).expect(202)).body).toEqual({ status: 'recorded' });
     expect((await deliverIssue(100, delivery).expect(202)).body).toEqual({ status: 'duplicate' });
     let l = TrackerLink.parse(
-      (await dave.get(`/v1/tasks/${ids.task}/tracker-link`, h).expect(200)).body,
+      (await blueprintMember.get(`/v1/tasks/${ids.task}/tracker-link`, h).expect(200)).body,
     );
     expect(l.needsSync).toBe(true);
     // Nothing else changed by the webhook itself.
@@ -867,7 +867,7 @@ describe('tracker sync (WORK-003, INT-006)', () => {
     const again = await sync(ids.link!);
     expect([again.outcome, again.conflict?.id]).toEqual(['conflict', ids.conflict]);
     const list = TrackerConflictList.parse(
-      (await dave.get(`/v1/tracker-links/${ids.link}/conflicts`, h).expect(200)).body,
+      (await blueprintMember.get(`/v1/tracker-links/${ids.link}/conflicts`, h).expect(200)).body,
     );
     expect(list.items.map((c) => c.id)).toEqual([ids.conflict]);
   });
@@ -899,15 +899,15 @@ describe('tracker sync (WORK-003, INT-006)', () => {
 
   it('tracker_wins applies the issue; platform_wins applies the task', async () => {
     let l = TrackerLink.parse(
-      (await dave.get(`/v1/tasks/${ids.task}/tracker-link`, h).expect(200)).body,
+      (await blueprintMember.get(`/v1/tasks/${ids.task}/tracker-link`, h).expect(200)).body,
     );
-    await dave
+    await blueprintMember
       .patch(`/v1/tracker-links/${l.id}`, { conflictPolicy: 'tracker_wins' }, h)
       .expect(428);
-    await dave
+    await blueprintMember
       .patch(`/v1/tracker-links/${l.id}`, { conflictPolicy: 'tracker_wins' }, ifm(l.version + 5))
       .expect(412);
-    await dave
+    await blueprintMember
       .patch(`/v1/tracker-links/${l.id}`, { conflictPolicy: 'tracker_wins' }, ifm(l.version))
       .expect(200);
     let t = await task(ids.task!);
@@ -917,9 +917,9 @@ describe('tracker sync (WORK-003, INT-006)', () => {
     expect((await task(ids.task!)).title).toBe('Theirs');
 
     l = TrackerLink.parse(
-      (await dave.get(`/v1/tasks/${ids.task}/tracker-link`, h).expect(200)).body,
+      (await blueprintMember.get(`/v1/tasks/${ids.task}/tracker-link`, h).expect(200)).body,
     );
-    await dave
+    await blueprintMember
       .patch(`/v1/tracker-links/${l.id}`, { conflictPolicy: 'platform_wins' }, ifm(l.version))
       .expect(200);
     t = await task(ids.task!);
@@ -1180,9 +1180,13 @@ describe('tracker sync (WORK-003, INT-006)', () => {
   });
 
   it('another tenant gets 404 on every link and conflict route; wrong repositories are refused', async () => {
-    await bob.get(`/v1/tasks/${ids.task}/tracker-link`, bh).expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/tasks/${ids.task}/tracker-link`, bh)
+      .expect(404);
     await bob.post(`/v1/tracker-links/${ids.link}/sync`, {}, bh).expect(404);
-    await bob.get(`/v1/tracker-links/${ids.link}/conflicts`, bh).expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/tracker-links/${ids.link}/conflicts`, bh)
+      .expect(404);
     await bob
       .patch(
         `/v1/tracker-links/${ids.link}`,

@@ -413,6 +413,7 @@ async fn main() -> Result<()> {
         .merge(resources::runtime_config::router())
         .merge(resources::task_dependencies::router())
         .merge(resources::tasks::router())
+        .merge(resources::trackers::router())
         .route(
             "/v1/applications/{application_id}/service-credentials",
             get(resources::service_credentials::list)
