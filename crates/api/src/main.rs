@@ -92,19 +92,24 @@ async fn main() -> Result<()> {
         ensure!(
             matches!(
                 command.as_str(),
-                "reconcile-cancellations" | "reconcile-dispatches"
+                "reconcile-cancellations" | "reconcile-dispatches" | "reconcile-plan-dispatches"
             ) && env::args().len() == 2,
-            "usage: aicos-api [reconcile-cancellations|reconcile-dispatches]"
+            "usage: aicos-api [reconcile-cancellations|reconcile-dispatches|reconcile-plan-dispatches]"
         );
         let execution = aicos_temporal::ExecutionService::from_env()?;
-        if command == "reconcile-dispatches" {
+        if command != "reconcile-cancellations" {
             let signing_key = work_key()?.context("WORKER_ENVELOPE_KEY is required")?;
             let dispatcher = resources::dispatch::Dispatcher {
                 db: &db,
                 execution: &execution,
                 signing_key: signing_key.as_bytes(),
             };
-            println!("{}", serde_json::to_string(&dispatcher.reconcile().await?)?);
+            let pass = if command == "reconcile-plan-dispatches" {
+                dispatcher.reconcile_plans().await?
+            } else {
+                dispatcher.reconcile().await?
+            };
+            println!("{}", serde_json::to_string(&pass)?);
         } else {
             let pass = resources::cancellation::reconcile(&db, &execution).await?;
             println!("{}", serde_json::to_string(&pass)?);

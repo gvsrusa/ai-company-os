@@ -138,6 +138,18 @@ pub(crate) struct Pass {
     pending: usize,
     skipped: usize,
 }
+impl Pass {
+    pub(in crate::resources) fn record(&mut self, outcome: Delivery) {
+        self.claimed += 1;
+        match outcome {
+            Delivery::Skipped => self.skipped += 1,
+            Delivery::Refused => self.refused += 1,
+            Delivery::Pending => self.pending += 1,
+            Delivery::Started => self.started += 1,
+        }
+    }
+}
+
 impl Dispatcher<'_> {
     async fn recover(&self, tenant: &str, run: &str, claim: &str) -> Result<Delivery, Problem> {
         let mut tx = self.db.begin().await?;
@@ -173,21 +185,13 @@ impl Dispatcher<'_> {
     }
     pub(crate) async fn reconcile(&self) -> anyhow::Result<Pass> {
         let claims:Vec<(String,String,String)>=sqlx::query_as("SELECT tenant_id::text,run_id::text,claim_token::text FROM auth.claim_pending_run_dispatches_routed(20,120)").fetch_all(self.db).await?;
-        let mut pass = Pass {
-            claimed: claims.len(),
-            ..Default::default()
-        };
+        let mut pass = Pass::default();
         for (tenant, run, claim) in claims {
-            match self.recover(&tenant, &run, &claim).await {
-                Ok(Delivery::Skipped) => pass.skipped += 1,
-                Ok(Delivery::Pending) => pass.pending += 1,
-                Ok(Delivery::Started) => pass.started += 1,
-                Ok(Delivery::Refused) => pass.refused += 1,
-                Err(_) => {
-                    eprintln!("Dispatch for run {run} could not be reconciled");
-                    pass.pending += 1;
-                }
+            let outcome = self.recover(&tenant, &run, &claim).await;
+            if outcome.is_err() {
+                eprintln!("Dispatch for run {run} could not be reconciled");
             }
+            pass.record(outcome.unwrap_or(Delivery::Pending));
         }
         Ok(pass)
     }

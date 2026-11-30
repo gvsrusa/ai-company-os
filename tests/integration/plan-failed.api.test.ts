@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -39,6 +40,7 @@ import { expectQueueParity } from '../support/queue-parity.js';
  * and the API's push sender; the push service is a local stand-in that decrypts.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let worker: TestWorker;
 let relayDb: Kysely<DB>;
@@ -166,11 +168,13 @@ const replay = (eventId: string) =>
     [eventId],
   );
 const retry = (c: ApiClient, id: string, version: number, extra: Record<string, string> = h) =>
-  c.post(
-    `/v1/plan-drafts/${id}/retry`,
-    {},
-    { ...extra, 'If-Match': `"${version}"`, 'Idempotency-Key': randomUUID() },
-  );
+  c
+    .at(native.publicUrl)
+    .post(
+      `/v1/plan-drafts/${id}/retry`,
+      {},
+      { ...extra, 'If-Match': `"${version}"`, 'Idempotency-Key': randomUUID() },
+    );
 async function until(what: string, check: () => Promise<boolean>, ms = 30_000) {
   const end = Date.now() + ms;
   while (!(await check())) {
@@ -219,6 +223,10 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl, {
+    WORKER_POOLS_ENABLED: 'true',
+    TEMPORAL_TASK_QUEUE: taskQueue,
+  });
   api = await startApi(db, {
     taskQueue,
     env: {
@@ -329,6 +337,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker?.stop();
   await relayDb?.destroy();
   await api?.close();
@@ -532,7 +541,10 @@ describe('generate again (negative cases first)', () => {
     await dave
       .post(`/v1/plan-drafts/${d.id}/retry`, {}, { ...h, 'Idempotency-Key': randomUUID() })
       .expect(428);
-    await dave.post(`/v1/plan-drafts/${d.id}/retry`, { extra: 1 }, ifm(d.version)).expect(400);
+    await dave
+      .at(native.publicUrl)
+      .post(`/v1/plan-drafts/${d.id}/retry`, { extra: 1 }, ifm(d.version))
+      .expect(400);
     const n = await db.su.query(`SELECT count(*)::int AS n FROM plan_drafts WHERE retry_of = $1`, [
       d.id,
     ]);
@@ -602,7 +614,10 @@ describe('no failure alert', () => {
       const id = PlanDraft.parse(r.body).id;
       await until('the planning call', async () => model.calls > calls);
       const g = await getDraft(id);
-      await dave.post(`/v1/plan-drafts/${id}/cancel`, {}, ifm(g.version)).expect(200);
+      await dave
+        .at(native.publicUrl)
+        .post(`/v1/plan-drafts/${id}/cancel`, {}, ifm(g.version))
+        .expect(200);
       await until(
         'the cancelled call to finish',
         async () =>
@@ -629,7 +644,10 @@ describe('no failure alert', () => {
     await drain();
     const d = await getDraft(id);
     await carol.post(`/v1/plan-drafts/${id}/queue-dismissal`, {}, ifm(d.version)).expect(403);
-    await dave.post(`/v1/plan-drafts/${id}/queue-dismissal`, {}, ifm(d.version)).expect(200);
+    await dave
+      .at(native.publicUrl)
+      .post(`/v1/plan-drafts/${id}/queue-dismissal`, {}, ifm(d.version))
+      .expect(200);
     expect((await failedItems(dave)).map((i) => i.record.id)).not.toContain(id);
     push.seen.length = 0;
     await sender().runOnce();

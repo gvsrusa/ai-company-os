@@ -225,14 +225,20 @@ fn capabilities(version: &str) -> (&'static str, Vec<&'static str>) {
     (status(release, BASE_RELEASE), lacks)
 }
 
-pub(super) async fn publish_gate(
+pub(super) struct Availability {
+    pub required: String,
+    pub observed: Vec<String>,
+    pub supported: bool,
+}
+
+pub(super) async fn feature_availability(
     tx: &mut super::Tx,
     pool_id: &str,
-    agent: &str,
-) -> Result<Option<String>, Problem> {
+    feature: &str,
+) -> Result<Availability, Problem> {
     let minimum = FEATURES
         .iter()
-        .find(|(name, _)| name == "publish_only_if_green")
+        .find(|(name, _)| name == feature)
         .ok_or(Problem::Internal)?
         .1;
     let versions = admin::observations(tx, &[pool_id.to_owned()])
@@ -241,16 +247,32 @@ pub(super) async fn publish_gate(
         .unwrap_or_default();
     let observed: Vec<_> = versions
         .iter()
-        .filter_map(|v| v["version"].as_str())
+        .filter_map(|v| v["version"].as_str().map(str::to_owned))
         .collect();
-    if observed
+    let supported = observed
         .iter()
-        .any(|v| status(release(v), minimum) == "compatible")
-    {
+        .any(|v| status(release(v), minimum) == "compatible");
+    let [major, minor, patch] = minimum;
+    Ok(Availability {
+        required: format!("aicos-private-worker/{major}.{minor}.{patch}"),
+        observed,
+        supported,
+    })
+}
+
+pub(super) async fn publish_gate(
+    tx: &mut super::Tx,
+    pool_id: &str,
+    agent: &str,
+) -> Result<Option<String>, Problem> {
+    let Availability {
+        required: label,
+        observed,
+        supported,
+    } = feature_availability(tx, pool_id, "publish_only_if_green").await?;
+    if supported {
         return Ok(None);
     }
-    let [major, minor, patch] = minimum;
-    let label = format!("aicos-private-worker/{major}.{minor}.{patch}");
     Ok(Some(if observed.is_empty() {
         format!(
             "Publishing only if the final tests pass needs an online worker of {agent}’s private worker pool ({label} or later), and none has been seen recently."

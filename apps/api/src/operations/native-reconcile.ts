@@ -62,15 +62,18 @@ export function runNativeCancelReconcile(...service: Service) {
   );
 }
 
-export function runNativeDispatchReconcile(env: Env, log?: Logger) {
+export function runNativeDispatchReconcile(env: Env, log?: Logger, kind: 'run' | 'plan' = 'run') {
   return batch<DispatchReconcilePass>(
     process.env.AICOS_API_BIN,
     'aicos-api',
-    ['reconcile-dispatches'],
+    [kind === 'plan' ? 'reconcile-plan-dispatches' : 'reconcile-dispatches'],
     [env.DATABASE_URL, env.TEMPORAL_ADDRESS, env.TEMPORAL_NAMESPACE, log],
     {
       TEMPORAL_TASK_QUEUE: env.TEMPORAL_TASK_QUEUE,
       TEMPORAL_LEDGER_TASK_QUEUE: env.SPEND_LEDGER_TASK_QUEUE,
+      ...(env.TEMPORAL_PLANNING_TASK_QUEUE
+        ? { TEMPORAL_PLANNING_TASK_QUEUE: env.TEMPORAL_PLANNING_TASK_QUEUE }
+        : {}),
       WORKER_ENVELOPE_KEY: env.WORKER_ENVELOPE_KEY,
     },
   );

@@ -35,17 +35,35 @@ impl ExecutionService {
         token: &str,
         seconds: u32,
     ) -> Result<(), StartFailure> {
-        let converter = PayloadConverter::default();
-        let mut input = RawValue::from_value(&token.to_owned(), &converter);
-        input
-            .payloads
-            .extend(RawValue::from_value(&seconds, &converter).payloads);
+        let input = timed_input(token, seconds);
         self.start(
             "baselineCheck",
             workflow,
             self.planning.as_deref().unwrap_or(&self.queue),
             input,
             Duration::from_secs(u64::from(seconds) + 900),
+        )
+        .await
+    }
+
+    pub async fn start_plan(
+        &self,
+        workflow: &str,
+        ledger: bool,
+        token: &str,
+        seconds: u32,
+    ) -> Result<(), StartFailure> {
+        let queue = if ledger {
+            self.planning.as_deref().unwrap_or(&self.queue)
+        } else {
+            &self.base
+        };
+        self.start(
+            "planDraft",
+            workflow,
+            queue,
+            timed_input(token, seconds),
+            Duration::from_secs(u64::from(seconds) + 600),
         )
         .await
     }
@@ -113,4 +131,13 @@ impl ExecutionService {
         })
         .await?
     }
+}
+
+fn timed_input(token: &str, seconds: u32) -> RawValue {
+    let converter = PayloadConverter::default();
+    let mut input = RawValue::from_value(&token.to_owned(), &converter);
+    input
+        .payloads
+        .extend(RawValue::from_value(&seconds, &converter).payloads);
+    input
 }

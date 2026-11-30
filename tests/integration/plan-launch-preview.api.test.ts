@@ -1,3 +1,5 @@
+import { githubRepositoryTransport } from '../support/github-transport.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -29,6 +31,8 @@ import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
  * (their sandbox run is covered by baseline-checks.api.test.ts), so no Docker is needed.
  */
 let db: TestDatabase;
+let transport: Awaited<ReturnType<typeof githubRepositoryTransport>>;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -188,7 +192,7 @@ async function appliedPlan() {
 }
 async function view(draftId: string) {
   const v = PlanDraftLaunchView.parse(
-    (await alice.get(`/v1/plan-drafts/${draftId}/launch`, h).expect(200)).body,
+    await compareApiRead(alice.at(native.publicUrl), alice, `/v1/plan-drafts/${draftId}/launch`, h),
   );
   return Object.fromEntries(v.tasks.map((x) => [x.key, x]));
 }
@@ -208,7 +212,7 @@ const preview = (
   headers = h,
 ) => {
   const qs = new URLSearchParams({ taskId, agentId, ...(repositoryId ? { repositoryId } : {}) });
-  return c.get(`/v1/plan-drafts/${draftId}/launch-preview?${qs}`, headers);
+  return c.at(native.publicUrl).get(`/v1/plan-drafts/${draftId}/launch-preview?${qs}`, headers);
 };
 const ok = async (...a: Parameters<typeof preview>) =>
   PlanLaunchPreview.parse((await preview(...a).expect(200)).body);
@@ -271,6 +275,12 @@ beforeAll(async () => {
     .expect(200);
   const ref = `env:${tenantSecretPrefix(tenant)}PLAN_PREVIEW_GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-repo-token';
+  transport = await githubRepositoryTransport(repoFor);
+  native = await startNative(db.runtimeUrl, {
+    ...transport.env,
+    WORKER_POOLS_ENABLED: 'true',
+    TEMPORAL_TASK_QUEUE: taskQueue,
+  });
   connection = (
     await alice
       .post(
@@ -318,6 +328,8 @@ beforeAll(async () => {
 }, 240_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
+  await transport?.close();
   await worker?.stop();
   await api?.close();
   await db?.drop();
@@ -495,6 +507,7 @@ describe('two employees on one pool share a check; the launch re-checks every pi
     const res = PlanDraftLaunchResult.parse(
       (
         await alice
+          .at(native.publicUrl)
           .post(`/v1/plan-drafts/${draft}/launch`, body, { ...h, 'Idempotency-Key': key })
           .expect(200)
       ).body,
@@ -515,6 +528,7 @@ describe('two employees on one pool share a check; the launch re-checks every pi
       ]),
     ).toEqual([{ baseline_check_id: pooled, agent_id: ids.private2 }]);
     const replay = await alice
+      .at(native.publicUrl)
       .post(`/v1/plan-drafts/${draft}/launch`, body, { ...h, 'Idempotency-Key': key })
       .expect(200);
     expect(replay.body).toEqual(res);

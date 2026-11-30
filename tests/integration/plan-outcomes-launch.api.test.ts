@@ -1,3 +1,4 @@
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WorkflowNotFoundError } from '@temporalio/client';
@@ -31,6 +32,7 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  * test needs Temporal to be unavailable or a completion to race it.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -135,6 +137,10 @@ const getDraft = async (id: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl, {
+    WORKER_POOLS_ENABLED: 'true',
+    TEMPORAL_TASK_QUEUE: taskQueue,
+  });
   api = await startApi(db, { taskQueue });
   const models = { [SCRIPTED]: free, [PAID]: paid, [TIMEOUT]: timeout } as const;
   worker = await startTestWorker(db, taskQueue, (route) => {
@@ -219,6 +225,7 @@ beforeAll(async () => {
   bh = { 'X-Tenant-Id': bobTenant };
 });
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker?.stop();
   await api?.close();
   await db?.drop();
@@ -428,7 +435,7 @@ describe('launching an applied plan in one pass', () => {
     );
   const loadView = async () =>
     PlanDraftLaunchView.parse(
-      (await alice.get(`/v1/plan-drafts/${d.id}/launch`, h).expect(200)).body,
+      await compareApiRead(alice.at(native.publicUrl), alice, `/v1/plan-drafts/${d.id}/launch`, h),
     );
 
   beforeAll(async () => {
@@ -455,12 +462,15 @@ describe('launching an applied plan in one pass', () => {
   it('auditors get 403, other tenants 404, a launch before apply 409', async () => {
     const t = ids().schema!;
     const body = { items: [{ taskId: t.taskId, agentId: builder, expectedVersion: t.version }] };
-    await carol.post(`/v1/plan-drafts/${d.id}/launch`, body, h).expect(403);
-    await bob.post(`/v1/plan-drafts/${d.id}/launch`, body, bh).expect(404);
-    await bob.post(`/v1/plan-drafts/${d.id}/launch`, body, h).expect(404);
-    await bob.get(`/v1/plan-drafts/${d.id}/launch`, bh).expect(404);
+    await carol.at(native.publicUrl).post(`/v1/plan-drafts/${d.id}/launch`, body, h).expect(403);
+    await bob.at(native.publicUrl).post(`/v1/plan-drafts/${d.id}/launch`, body, bh).expect(404);
+    await bob.at(native.publicUrl).post(`/v1/plan-drafts/${d.id}/launch`, body, h).expect(404);
+    await bob.at(native.publicUrl).get(`/v1/plan-drafts/${d.id}/launch`, bh).expect(404);
     const other = await draft(PLAN);
-    const r = await alice.post(`/v1/plan-drafts/${other.id}/launch`, body, h).expect(409);
+    const r = await alice
+      .at(native.publicUrl)
+      .post(`/v1/plan-drafts/${other.id}/launch`, body, h)
+      .expect(409);
     expect(r.body.detail).toMatch(/Only an applied plan/);
     expect(await count('agent_runs')).toBe(0);
   });
@@ -468,6 +478,7 @@ describe('launching an applied plan in one pass', () => {
   it('refuses a task changed since it was reviewed (412) and launches nothing', async () => {
     const t = ids();
     const r = await alice
+      .at(native.publicUrl)
       .post(
         `/v1/plan-drafts/${d.id}/launch`,
         {
@@ -502,7 +513,12 @@ describe('launching an applied plan in one pass', () => {
     };
     const key = { ...h, 'Idempotency-Key': `launch-${randomUUID()}` };
     const res = PlanDraftLaunchResult.parse(
-      (await alice.post(`/v1/plan-drafts/${d.id}/launch`, body, key).expect(200)).body,
+      (
+        await alice
+          .at(native.publicUrl)
+          .post(`/v1/plan-drafts/${d.id}/launch`, body, key)
+          .expect(200)
+      ).body,
     );
     const by = Object.fromEntries(res.items.map((i) => [i.taskId, i]));
     expect(by[t.schema!.taskId]).toMatchObject({ outcome: 'started', intentId: null });
@@ -538,6 +554,7 @@ describe('launching an applied plan in one pass', () => {
     const plain = PlanDraftLaunchResult.parse(
       (
         await alice
+          .at(native.publicUrl)
           .post(
             `/v1/plan-drafts/${d.id}/launch`,
             { items: body.items.slice(0, 1).concat(body.items.slice(2)) },
@@ -561,6 +578,7 @@ describe('launching an applied plan in one pass', () => {
     const fixed = PlanDraftLaunchResult.parse(
       (
         await alice
+          .at(native.publicUrl)
           .post(
             `/v1/plan-drafts/${d.id}/launch`,
             { items: [{ taskId: docs.taskId, agentId: builder, expectedVersion: docs.version }] },

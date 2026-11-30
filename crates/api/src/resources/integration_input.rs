@@ -56,13 +56,9 @@ pub(super) fn secret_ref<'a>(
 ) -> Option<&'a str> {
     let reference = string(field, value, errors);
     if let Some(r) = reference
-        && !r.split_once(':').is_some_and(|(scheme, n)| {
-            matches!(scheme, "env" | "vault")
-                && (3..=64).contains(&n.len())
-                && n.as_bytes()[0].is_ascii_uppercase()
-                && n.bytes()
-                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
-        })
+        && !r
+            .split_once(':')
+            .is_some_and(|(scheme, n)| matches!(scheme, "env" | "vault") && valid_secret_name(n))
     {
         errors.push(issue(
             field,
@@ -70,4 +66,11 @@ pub(super) fn secret_ref<'a>(
         ));
     }
     reference
+}
+
+pub(super) fn valid_secret_name(n: &str) -> bool {
+    (3..=64).contains(&n.len())
+        && n.as_bytes()[0].is_ascii_uppercase()
+        && n.bytes()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
 }

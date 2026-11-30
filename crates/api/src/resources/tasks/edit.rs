@@ -114,18 +114,40 @@ async fn edit(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Resp
         ctx.tx.commit().await?;
         return write::response(StatusCode::OK, old);
     }
+    let dto = persist(&mut ctx, id, &key, &data, &changed, expected, None).await?;
+    if reassigned {
+        let event = json!({"taskId":key,"version":dto["version"],"state":dto["state"],"fromReviewerUserId":old["reviewerUserId"],"reviewerUserId":dto["reviewerUserId"],"correlationId":id.0,"actorId":ctx.user});
+        sqlx::query("INSERT INTO outbox_events(tenant_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload)
+        VALUES ($1::text::uuid,'TaskReviewerChanged','task',$2::text::uuid,1,$3::text::jsonb)").bind(&ctx.tenant).bind(&key).bind(event.to_string()).execute(&mut *ctx.tx).await?;
+    }
+    ctx.tx.commit().await?;
+    write::response(StatusCode::OK, dto)
+}
+
+async fn persist(
+    ctx: &mut TenantScope,
+    id: &RequestId,
+    key: &str,
+    data: &Value,
+    changed: &[&str],
+    expected: i64,
+    draft: Option<&str>,
+) -> Result<Value, Problem> {
     sqlx::query("UPDATE tasks SET title=coalesce(p->>'title',title),description=coalesce(p->>'description',description),acceptance_criteria=coalesce(p->'acceptanceCriteria',acceptance_criteria),
         reviewer_user_id=CASE WHEN p ? 'reviewerUserId' THEN (p->>'reviewerUserId')::uuid ELSE reviewer_user_id END,
         repository_id=CASE WHEN p ? 'repositoryId' THEN (p->>'repositoryId')::uuid ELSE repository_id END,
         design_brief_id=CASE WHEN p ? 'designBriefId' THEN (p->>'designBriefId')::uuid ELSE design_brief_id END FROM (VALUES($2::text::jsonb)) b(p) WHERE id=$1::text::uuid")
-        .bind(&key).bind(data.to_string()).execute(&mut *ctx.tx).await?;
-    let dto = view(&mut ctx.tx, &key, false).await?;
-    let metadata = json!({"changed":changed,"reviewerUserId":dto["reviewerUserId"],"repositoryId":dto["repositoryId"],"designBriefId":dto["designBriefId"],"fromVersion":expected,"toVersion":dto["version"]});
+        .bind(key).bind(data.to_string()).execute(&mut *ctx.tx).await?;
+    let dto = view(&mut ctx.tx, key, false).await?;
+    let mut metadata = json!({"changed":changed,"reviewerUserId":dto["reviewerUserId"],"repositoryId":dto["repositoryId"],"designBriefId":dto["designBriefId"],"fromVersion":expected,"toVersion":dto["version"]});
+    if let Some(draft) = draft {
+        metadata["draftId"] = json!(draft);
+    }
     change::Change {
         tenant: &ctx.tenant,
         user: &ctx.user,
         id,
-        key: &key,
+        key,
         kind: "task",
         version: 1,
     }
@@ -137,11 +159,30 @@ async fn edit(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Resp
         json!({"taskId":key,"version":dto["version"]}),
     )
     .await?;
-    if reassigned {
-        let event = json!({"taskId":key,"version":dto["version"],"state":dto["state"],"fromReviewerUserId":old["reviewerUserId"],"reviewerUserId":dto["reviewerUserId"],"correlationId":id.0,"actorId":ctx.user});
-        sqlx::query("INSERT INTO outbox_events(tenant_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload)
-        VALUES ($1::text::uuid,'TaskReviewerChanged','task',$2::text::uuid,1,$3::text::jsonb)").bind(&ctx.tenant).bind(&key).bind(event.to_string()).execute(&mut *ctx.tx).await?;
+    Ok(dto)
+}
+
+pub(in crate::resources) async fn attach_for_plan(
+    ctx: &mut TenantScope,
+    id: &RequestId,
+    task: &str,
+    repository: &str,
+    draft: &str,
+) -> Result<(), Problem> {
+    let old = view(&mut ctx.tx, task, false).await?;
+    let data = json!({"repositoryId":repository});
+    if different(&data, &old, "repositoryId") {
+        attachments(&mut ctx.tx, task, &old, &data).await?;
+        persist(
+            ctx,
+            id,
+            task,
+            &data,
+            &["repositoryId"],
+            old["version"].as_i64().ok_or(Problem::Internal)?,
+            Some(draft),
+        )
+        .await?;
     }
-    ctx.tx.commit().await?;
-    write::response(StatusCode::OK, dto)
+    Ok(())
 }

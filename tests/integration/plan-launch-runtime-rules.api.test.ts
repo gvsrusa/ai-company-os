@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -22,6 +23,7 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  * Keycloak tokens, Temporal and the planning activities; only the model is scripted.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let worker: TestWorker;
 let alice: ApiClient;
@@ -80,6 +82,10 @@ const version = async (taskId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl, {
+    WORKER_POOLS_ENABLED: 'true',
+    TEMPORAL_TASK_QUEUE: taskQueue,
+  });
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, () => model);
   alice = await api.as('alice@alpha.test');
@@ -145,6 +151,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker?.stop();
   await api?.close();
   await db?.drop();
@@ -165,11 +172,13 @@ describe('plan launch uses the runtime rules', () => {
     const v = await version(schema.taskId);
     const [manual, launch] = await Promise.all([
       alice.post(`/v1/tasks/${schema.taskId}/runs`, { agentId: builder }, h),
-      alice.post(
-        `/v1/plan-drafts/${id}/launch`,
-        { items: [{ taskId: schema.taskId, agentId: builder, expectedVersion: v }] },
-        h,
-      ),
+      alice
+        .at(native.publicUrl)
+        .post(
+          `/v1/plan-drafts/${id}/launch`,
+          { items: [{ taskId: schema.taskId, agentId: builder, expectedVersion: v }] },
+          h,
+        ),
     ]);
     expect(await runsOf(schema.taskId)).toHaveLength(1);
     const launched =
@@ -199,6 +208,7 @@ describe('plan launch uses the runtime rules', () => {
     const res = PlanDraftLaunchResult.parse(
       (
         await alice
+          .at(native.publicUrl)
           .post(
             `/v1/plan-drafts/${id}/launch`,
             {
@@ -236,6 +246,7 @@ describe('plan launch uses the runtime rules', () => {
   it('a stale version launches nothing', async () => {
     const { id, t } = await appliedPlan();
     await alice
+      .at(native.publicUrl)
       .post(
         `/v1/plan-drafts/${id}/launch`,
         {

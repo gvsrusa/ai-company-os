@@ -1,6 +1,7 @@
 mod authorized;
-pub(in crate::resources) use authorized::{released, settle};
+pub(in crate::resources) use authorized::{Ready, mark_ready, released, settle};
 mod baseline;
+pub(in crate::resources) use baseline::ProviderHead;
 mod record;
 use super::*;
 use crate::resources::change::Change;
@@ -94,6 +95,17 @@ async fn handle(app: &App, id: &RequestId, task: &str, req: Request) -> Result<R
     )
     .await?;
     Ok((status, Entity(dto)).into_response())
+}
+
+pub(in crate::resources) async fn start_plan_task(
+    app: &App,
+    ctx: &mut TenantScope,
+    id: &RequestId,
+    task: &str,
+    item: &Value,
+    head: Option<&str>,
+) -> Result<Value, Problem> {
+    create(app, ctx, id, task, item, head, None).await
 }
 
 async fn create(

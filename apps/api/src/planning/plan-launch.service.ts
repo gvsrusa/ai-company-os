@@ -146,7 +146,10 @@ export class PlanLaunchService {
       const byTask = new Map(launches.map((l) => [l.task_id, l]));
       const out: In<typeof PlanDraftLaunchView>['tasks'] = [];
       for (const t of tasks) {
-        const waits = await openDependencies(trx, t.id).orderBy('dd.created_at').execute();
+        const waits = await openDependencies(trx, t.id)
+          .orderBy('dd.created_at')
+          .orderBy('dd.depends_on_task_id')
+          .execute();
         const l = byTask.get(t.id);
         out.push({
           key: t.key,

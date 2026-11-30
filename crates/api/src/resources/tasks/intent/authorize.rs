@@ -284,17 +284,55 @@ pub(super) async fn save(
         ));
     }
     let data = terms(&mut ctx.tx, &task, &input, renew).await?;
-    let (agent, pin) = check(&mut ctx, &task, &t, &data, expiry, renew, app.pools.enabled).await?;
+    let dto = record(
+        &mut ctx,
+        id,
+        &task,
+        &data,
+        expiry,
+        app.pools.enabled,
+        Mode::Direct { renew },
+    )
+    .await?;
+    ctx.tx.commit().await?;
+    Ok(dto)
+}
+
+pub(in crate::resources) enum Mode<'a> {
+    Direct { renew: bool },
+    Plan(&'a str),
+}
+
+pub(in crate::resources) async fn record(
+    ctx: &mut TenantScope,
+    id: &RequestId,
+    task: &str,
+    data: &Value,
+    expiry: DateTime<Utc>,
+    pools: bool,
+    mode: Mode<'_>,
+) -> Result<Value, Problem> {
+    let renew = matches!(mode, Mode::Direct { renew: true });
+    let t = readiness::task_row(&mut ctx.tx, task, true).await?;
+    let version: i32 = t.try_get("version")?;
+    let (agent, pin) = check(ctx, task, &t, data, expiry, renew, pools).await?;
     let audit = change::Change {
         tenant: &ctx.tenant,
         user: &ctx.user,
         id,
-        key: &task,
+        key: task,
         kind: "task",
         version: 1,
     };
-    let replaced=sqlx::query("UPDATE task_run_intents SET state='cancelled',cancelled_at=clock_timestamp(),cancelled_by=$2::text::uuid WHERE task_id=$1::text::uuid AND state='active' AND run_id IS NULL AND ($3::text IS NULL OR id=$3::text::uuid) RETURNING id::text,expires_at<=clock_timestamp() AS expired")
-        .bind(&task).bind(&ctx.user).bind(data["replacesIntentId"].as_str()).fetch_optional(&mut *ctx.tx).await?;
+    let replaced=match mode{
+        Mode::Plan(_)=>{
+            let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM task_run_intents WHERE task_id=$1::text::uuid AND state='active')").bind(task).fetch_one(&mut *ctx.tx).await?;
+            if exists{return Err(Problem::ResourceConflict("This task already has an active run authorization; it was kept. Change it on the task page."));}
+            None
+        }
+        Mode::Direct{..}=>sqlx::query("UPDATE task_run_intents SET state='cancelled',cancelled_at=clock_timestamp(),cancelled_by=$2::text::uuid WHERE task_id=$1::text::uuid AND state='active' AND run_id IS NULL AND ($3::text IS NULL OR id=$3::text::uuid) RETURNING id::text,expires_at<=clock_timestamp() AS expired")
+        .bind(task).bind(&ctx.user).bind(data["replacesIntentId"].as_str()).fetch_optional(&mut *ctx.tx).await?
+    };
     if let Some(old) = replaced {
         let key: &str = old.try_get("id")?;
         let mut meta = json!({"intentId":key,"replaced":true});
@@ -315,7 +353,7 @@ pub(super) async fn save(
     let green = data["publishOnlyIfGreen"] == true;
     let change = data["repositoryChangeRequired"] == true;
     let intent:String=sqlx::query_scalar("INSERT INTO task_run_intents(tenant_id,company_id,task_id,agent_id,task_version,expires_at,created_by,test_repair,publish_only_if_green,repository_change_required,start_from_run_id,start_from_terminal_seq,start_from_manifest_digest,start_from_base_sha) VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,$5,$6,$7::text::uuid,$8,$9,$10,$11::text::uuid,$12,$13,$14) RETURNING id::text")
-        .bind(&ctx.tenant).bind(t.try_get::<&str,_>("company_id")?).bind(&task).bind(&agent).bind(version).bind(expiry).bind(&ctx.user)
+        .bind(&ctx.tenant).bind(t.try_get::<&str,_>("company_id")?).bind(task).bind(&agent).bind(version).bind(expiry).bind(&ctx.user)
         .bind(repair).bind(green).bind(change).bind(pin["runId"].as_str()).bind(pin["terminalSeq"].as_i64().map(|v|v as i32)).bind(pin["manifestDigest"].as_str()).bind(pin["baseSha"].as_str()).fetch_one(&mut *ctx.tx).await.map_err(|e|{
             if e.as_database_error().is_some_and(|e|e.is_unique_violation()){Problem::ResourceConflict("Another run intent was just recorded. Reload.")}else{e.into()}
         })?;
@@ -331,6 +369,9 @@ pub(super) async fn save(
     }
     if let Some(old) = data["replacesIntentId"].as_str() {
         meta["replacesIntentId"] = json!(old);
+    }
+    if let Mode::Plan(draft) = mode {
+        meta["draftId"] = json!(draft);
     }
     if renew {
         meta["renewal"] = json!(true);
@@ -352,6 +393,5 @@ pub(super) async fn save(
     .await?
     .pop()
     .ok_or(Problem::Internal)?;
-    ctx.tx.commit().await?;
     Ok(dto)
 }

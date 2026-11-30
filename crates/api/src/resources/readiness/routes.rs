@@ -57,7 +57,7 @@ pub(super) async fn models(
             .collect(),
     )
 }
-fn dollars(micros: i64) -> String {
+pub(in crate::resources) fn dollars(micros: i64) -> String {
     let amount = micros.unsigned_abs();
     let sign = if micros < 0 { "-" } else { "" };
     let whole = amount / 1_000_000;
@@ -82,27 +82,11 @@ pub(super) async fn spend(
     routes: &[String],
     reasons: &mut Vec<Value>,
 ) -> Result<(), Problem> {
-    let active=sqlx::query("SELECT to_char(date_trunc('month',now() AT TIME ZONE 'UTC'),'YYYY-MM') AS month,
-            l.limit_micros,coalesce(m.settled_micros,0)::bigint AS settled,coalesce(m.held_micros,0)::bigint AS held
-        FROM project_spend_limits l LEFT JOIN project_spend_months m ON m.project_id=l.project_id AND m.month=date_trunc('month',now() AT TIME ZONE 'UTC')::date
-        WHERE l.project_id=$1::text::uuid AND l.effective_month<=date_trunc('month',now() AT TIME ZONE 'UTC')::date")
-        .bind(scope.project).fetch_optional(&mut **tx).await?;
+    let active = spend_limit(tx, scope.project).await?;
     if active.is_none() && !scope.private {
         return Ok(());
     }
-    let aliases:Vec<String>=sqlx::query_scalar("SELECT alias FROM model_endpoints WHERE company_id=$1::text::uuid AND (price_per_1k_prompt_micros>0 OR price_per_1k_completion_micros>0)")
-        .bind(scope.company).fetch_all(&mut **tx).await?;
-    let paid = routes
-        .iter()
-        .filter(|r| {
-            r.strip_prefix("openai-compatible:")
-                .and_then(|s| s.split_once(':'))
-                .is_some_and(|(alias, model)| {
-                    !model.is_empty() && aliases.iter().any(|s| s == alias)
-                })
-        })
-        .cloned()
-        .collect::<Vec<_>>();
+    let paid = paid_routes(tx, scope.company, routes).await?;
     let agent = scope.agent;
     if scope.private && !paid.is_empty() {
         let names = paid.join(", ");
@@ -125,4 +109,44 @@ pub(super) async fn spend(
         }
     }
     Ok(())
+}
+
+pub(in crate::resources) async fn spend_limit(
+    tx: &mut Tx,
+    project: &str,
+) -> Result<Option<PgRow>, Problem> {
+    Ok(sqlx::query("SELECT to_char(date_trunc('month',now() AT TIME ZONE 'UTC'),'YYYY-MM') AS month,
+            l.limit_micros,coalesce(m.settled_micros,0)::bigint AS settled,coalesce(m.held_micros,0)::bigint AS held
+        FROM project_spend_limits l LEFT JOIN project_spend_months m ON m.project_id=l.project_id AND m.month=date_trunc('month',now() AT TIME ZONE 'UTC')::date
+        WHERE l.project_id=$1::text::uuid AND l.effective_month<=date_trunc('month',now() AT TIME ZONE 'UTC')::date")
+        .bind(project).fetch_optional(&mut **tx).await?)
+}
+
+pub(in crate::resources) fn endpoint_alias(route: &str) -> Option<&str> {
+    let (alias, model) = route.strip_prefix("openai-compatible:")?.split_once(':')?;
+    let valid = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    ((2..=40).contains(&alias.len())
+        && valid(alias.as_bytes()[0])
+        && alias.bytes().all(|c| valid(c) || c == b'-')
+        && !model.is_empty()
+        && !model.contains(['\n', '\r', '\u{2028}', '\u{2029}']))
+    .then_some(alias)
+}
+
+pub(in crate::resources) async fn paid_routes(
+    tx: &mut Tx,
+    company: &str,
+    routes: &[String],
+) -> Result<Vec<String>, Problem> {
+    let requested: Vec<_> = routes.iter().filter_map(|r| endpoint_alias(r)).collect();
+    if requested.is_empty() {
+        return Ok(vec![]);
+    }
+    let aliases:Vec<String>=sqlx::query_scalar("SELECT alias FROM model_endpoints WHERE company_id=$1::text::uuid AND alias=ANY($2) AND (price_per_1k_prompt_micros>0 OR price_per_1k_completion_micros>0)")
+        .bind(company).bind(requested).fetch_all(&mut **tx).await?;
+    Ok(routes
+        .iter()
+        .filter(|r| endpoint_alias(r).is_some_and(|alias| aliases.iter().any(|v| v == alias)))
+        .cloned()
+        .collect())
 }

@@ -82,7 +82,13 @@ const cancelReconciler = cancellations.start(
 // Dispatched runs whose workflow ended without an outcome (ADR-0093): leased claims.
 const outcomeReconciler = app.get(RunOutcomeReconciler).start(60_000);
 // Plan drafts whose hand-off never finished (ADR-0086): leased claims, safe in every process.
-const planDispatchReconciler = app.get(PlanDispatchReconciler).start(30_000);
+const planDispatches = app.get(PlanDispatchReconciler);
+const planDispatchReconciler = planDispatches.start(
+  30_000,
+  negotiation === 'direct'
+    ? () => planDispatches.runOnce()
+    : () => runNativeDispatchReconcile(env, deps.log, 'plan'),
+);
 // GitHub deployments finished from deliveries and catch-up reads (ADR-0089): leased claims.
 const deploymentStatus = app.get(DeploymentStatusReconciler).start(15_000);
 if (!env.VAPID) deps.log.warn('browser push disabled (VAPID_PUBLIC_KEY etc. are not set)');

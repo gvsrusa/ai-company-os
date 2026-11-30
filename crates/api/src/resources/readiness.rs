@@ -1,9 +1,8 @@
 //! Evaluate the permissions, routing, spend and workspace an employee would receive on a task.
 mod pool;
 mod repository;
-mod routes;
+pub(super) mod routes;
 use super::*;
-use crate::tenants::issue;
 use axum::{Router, routing::get};
 use std::collections::BTreeSet;
 
@@ -16,22 +15,10 @@ fn reason(code: &str, blocking: bool, message: String) -> Value {
 fn parameters(raw: &str) -> Result<(String, Option<String>), Problem> {
     let fields = query::fields(raw);
     let mut errors = vec![];
-    let mut id = |name: &str| match fields.get(name) {
-        Some(Value::String(s)) if valid_dto_uuid(s) => Some(s.clone()),
-        v => {
-            let message = match v {
-                Some(Value::String(_)) => "Invalid UUID",
-                None => "Invalid input: expected string, received undefined",
-                _ => "Invalid input: expected string, received array",
-            };
-            errors.push(issue(name, message));
-            None
-        }
-    };
-    let agent = id("agentId");
+    let agent = query::uuid(&fields, "agentId", &mut errors).map(str::to_owned);
     let run = fields
         .contains_key("fromRunId")
-        .then(|| id("fromRunId"))
+        .then(|| query::uuid(&fields, "fromRunId", &mut errors).map(str::to_owned))
         .flatten();
     input::check_keys(&fields, &["agentId", "fromRunId"], &mut errors);
     if !errors.is_empty() {

@@ -56,7 +56,7 @@ pub(in crate::resources) async fn released(
                 .execute(&mut *ctx.tx)
                 .await?;
             let result=async {
-                mark_ready(ctx,id,task,&t,&authorized).await?;
+                mark_ready(ctx,id,task,&t,Ready{actor:authorized.author,reason:"ready: its dependencies cleared and a run was authorized in advance",link:("runIntentId",authorized.id)}).await?;
                 let dto=create(app,ctx,id,task,&data,None,Some(&authorized)).await?;
                 let run=dto["id"].as_str().ok_or(Problem::Internal)?;
                 sqlx::query("UPDATE task_run_intents SET run_id=$1::text::uuid WHERE id=$2::text::uuid AND state='active'")
@@ -228,26 +228,32 @@ async fn preflight(
     Ok(None)
 }
 
-async fn mark_ready(
+pub(in crate::resources) struct Ready<'a> {
+    pub actor: &'a str,
+    pub reason: &'a str,
+    pub link: (&'static str, &'a str),
+}
+
+pub(in crate::resources) async fn mark_ready(
     ctx: &mut TenantScope,
     id: &RequestId,
     task: &str,
     t: &PgRow,
-    intent: &Authorization<'_>,
+    ready: Ready<'_>,
 ) -> Result<(), Problem> {
     let state = t.try_get::<&str, _>("state")?;
     if state == "ready" {
         return Ok(());
     }
-    let reason = "ready: its dependencies cleared and a run was authorized in advance";
+    let reason = ready.reason;
     sqlx::query("UPDATE tasks SET state='ready' WHERE id=$1::text::uuid")
         .bind(task)
         .execute(&mut *ctx.tx)
         .await?;
     sqlx::query("INSERT INTO task_transitions(tenant_id,company_id,task_id,from_state,to_state,actor_type,actor_id,reason,correlation_id) VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4,'ready','human',$5::text::uuid,$6,$7::text::uuid)")
-        .bind(&ctx.tenant).bind(t.try_get::<&str,_>("company_id")?).bind(task).bind(state).bind(intent.author).bind(reason).bind(&id.0).execute(&mut *ctx.tx).await?;
+        .bind(&ctx.tenant).bind(t.try_get::<&str,_>("company_id")?).bind(task).bind(state).bind(ready.actor).bind(reason).bind(&id.0).execute(&mut *ctx.tx).await?;
     Change{tenant:&ctx.tenant,user:&ctx.user,id,key:task,kind:"task",version:1}.record(&mut ctx.tx,"task.ready","TaskTransitioned",
-        json!({"from":state,"to":"ready","reason":reason,"unblockedDependents":[],"runIntentId":intent.id}),json!({"taskId":task,"from":state,"to":"ready"})).await
+        json!({"from":state,"to":"ready","reason":reason,"unblockedDependents":[],(ready.link.0):ready.link.1}),json!({"taskId":task,"from":state,"to":"ready"})).await
 }
 
 pub(in crate::resources) async fn settle(

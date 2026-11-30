@@ -12,48 +12,6 @@ const KEYS: &[&str] = &[
     "requirementIds",
 ];
 
-fn strings(name: &str, field: &str, value: &Value, errors: &mut Vec<Value>) -> Value {
-    let Some(items) = value.as_array() else {
-        errors.push(issue(
-            field,
-            &format!(
-                "Invalid input: expected array, received {}",
-                type_name(Some(value))
-            ),
-        ));
-        return Value::Null;
-    };
-    let mut parsed = Vec::new();
-    for (i, v) in items.iter().enumerate() {
-        let p = format!("{field}.{i}");
-        let item = match name {
-            "acceptanceCriteria" => input::text(Some(v), &p, 1, 500, errors),
-            "dependsOn" => task_key(&p, Some(v), errors),
-            _ => uuid(&p, Some(v), errors),
-        };
-        if let Some(s) = item {
-            parsed.push(s);
-        }
-    }
-    let max = match name {
-        "acceptanceCriteria" => 20,
-        "dependsOn" => 30,
-        _ => 50,
-    };
-    if items.len() > max {
-        errors.push(issue(
-            field,
-            &format!("Too big: expected array to have <={max} items"),
-        ));
-    }
-    if name == "requirementIds"
-        && parsed.len() == items.len()
-        && parsed.iter().collect::<HashSet<_>>().len() != items.len()
-    {
-        errors.push(issue(field, "each requirement may appear once"));
-    }
-    json!(parsed)
-}
 fn entry(index: usize, value: &Value, errors: &mut Vec<Value>) -> Value {
     let path = format!("tasks.{index}");
     let Some(obj) = value.as_object() else {
@@ -87,7 +45,7 @@ fn entry(index: usize, value: &Value, errors: &mut Vec<Value>) -> Value {
                 }
                 v.clone()
             }
-            _ => strings(name, &field, v, errors),
+            _ => list_field(name, &field, v, errors),
         };
     }
     let mut extra = Vec::new();

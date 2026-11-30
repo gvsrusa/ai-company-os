@@ -1,23 +1,45 @@
 mod apply;
 mod cancel;
 mod confirm;
+mod create;
+mod dispatch_plan;
 mod edit;
+mod eligibility;
 mod graph;
+mod launch;
 mod remap;
 mod review;
 use super::*;
+use crate::tenants::{issue, type_name};
 use axum::{
     Router,
     routing::{get, post},
 };
+use std::collections::HashSet;
 
 pub fn router() -> Router<App> {
     Router::new()
-        .route("/v1/objectives/{objective_id}/plan-drafts", get(list))
+        .route(
+            "/v1/objectives/{objective_id}/plan-drafts",
+            get(list).post(create::create),
+        )
+        .route(
+            "/v1/objectives/{objective_id}/plan-draft-preview",
+            get(eligibility::preview),
+        )
         .route(
             "/v1/plan-drafts/{draft_id}",
             get(get_draft).patch(edit::update),
         )
+        .route(
+            "/v1/plan-drafts/{draft_id}/launch",
+            get(launch::view).post(launch::launch),
+        )
+        .route(
+            "/v1/plan-drafts/{draft_id}/launch-preview",
+            get(launch::preview),
+        )
+        .route("/v1/plan-drafts/{draft_id}/retry", post(create::retry))
         .route("/v1/plan-drafts/{draft_id}/cancel", post(cancel::cancel))
         .route("/v1/plan-drafts/{draft_id}/apply", post(apply::apply))
         .route("/v1/plan-drafts/{draft_id}/review", get(review::get_review))
@@ -123,7 +145,7 @@ async fn list(
 const STALE: &str = "The plan draft changed since you loaded it. Reload and retry.";
 
 async fn locked(tx: &mut Tx, key: &str) -> Result<PgRow, Problem> {
-    sqlx::query("SELECT id::text,company_id::text,project_id::text,project_name,objective_id::text,objective_version,
+    sqlx::query("SELECT id::text,company_id::text,project_id::text,project_name,agent_id::text,objective_id::text,objective_version,
         created_by::text,status,version,planning_run_id::text FROM plan_drafts WHERE id=$1::text::uuid FOR UPDATE")
         .bind(key).fetch_optional(&mut **tx).await?.ok_or(Problem::Missing)
 }
@@ -157,4 +179,47 @@ fn uuid<'a>(path: &str, value: Option<&'a Value>, errors: &mut Vec<Value>) -> Op
         errors.push(crate::tenants::issue(path, "Invalid UUID"));
     }
     Some(raw)
+}
+
+fn list_field(name: &str, field: &str, value: &Value, errors: &mut Vec<Value>) -> Value {
+    let Some(items) = value.as_array() else {
+        errors.push(issue(
+            field,
+            &format!(
+                "Invalid input: expected array, received {}",
+                type_name(Some(value))
+            ),
+        ));
+        return Value::Null;
+    };
+    let mut parsed = Vec::new();
+    for (i, v) in items.iter().enumerate() {
+        let p = format!("{field}.{i}");
+        let item = match name {
+            "acceptanceCriteria" => input::text(Some(v), &p, 1, 500, errors),
+            "dependsOn" => task_key(&p, Some(v), errors),
+            _ => uuid(&p, Some(v), errors),
+        };
+        if let Some(s) = item {
+            parsed.push(s);
+        }
+    }
+    let max = match name {
+        "acceptanceCriteria" => 20,
+        "dependsOn" => 30,
+        _ => 50,
+    };
+    if items.len() > max {
+        errors.push(issue(
+            field,
+            &format!("Too big: expected array to have <={max} items"),
+        ));
+    }
+    if name == "requirementIds"
+        && parsed.len() == items.len()
+        && parsed.iter().collect::<HashSet<_>>().len() != items.len()
+    {
+        errors.push(issue(field, "each requirement may appear once"));
+    }
+    json!(parsed)
 }

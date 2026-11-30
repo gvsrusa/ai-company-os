@@ -14,6 +14,21 @@ pub(super) fn fields(raw: &str) -> Map<String, Value> {
     fields
 }
 
+pub(super) fn uuid<'a>(
+    fields: &'a Map<String, Value>,
+    name: &str,
+    errors: &mut Vec<Value>,
+) -> Option<&'a str> {
+    let message = match fields.get(name) {
+        Some(Value::String(s)) if super::valid_dto_uuid(s) => return Some(s),
+        Some(Value::String(_)) => "Invalid UUID",
+        None => "Invalid input: expected string, received undefined",
+        _ => "Invalid input: expected string, received array",
+    };
+    errors.push(issue(name, message));
+    None
+}
+
 pub(super) fn integer(
     fields: &Map<String, Value>,
     field: &str,

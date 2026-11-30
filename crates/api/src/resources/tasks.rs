@@ -1,10 +1,12 @@
 mod detail;
 pub(super) use detail::run_view;
 mod edit;
+pub(super) use edit::attach_for_plan;
 mod evidence;
 pub(super) use evidence::latest_pull;
 mod fields;
 mod intent;
+pub(super) use intent::{Mode as AuthorizationMode, record as authorize_run};
 mod list;
 mod start;
 use super::*;
@@ -15,7 +17,7 @@ use axum::{
     http::StatusCode,
     routing::{patch, post},
 };
-pub(super) use start::{released, settle};
+pub(super) use start::{ProviderHead, Ready, mark_ready, released, settle, start_plan_task};
 
 pub fn router() -> Router<App> {
     Router::new()

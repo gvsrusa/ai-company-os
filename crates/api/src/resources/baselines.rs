@@ -12,6 +12,7 @@ use axum::{
 };
 pub(crate) use request::{recover, submit};
 pub(crate) use selection::preview;
+pub(super) use selection::view;
 use serde_json::Value;
 use sqlx::Row;
 

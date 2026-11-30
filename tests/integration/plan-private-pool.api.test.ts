@@ -160,11 +160,13 @@ async function agent(slug: string, workerPoolId: string | null) {
   ).body.id as string;
 }
 const draftReq = (agentId: string, who: ApiClient = alice) =>
-  who.post(
-    `/v1/objectives/${objective.id}/plan-drafts`,
-    { projectId: p.commerceProject, agentId },
-    { ...h, 'Idempotency-Key': randomUUID() },
-  );
+  who
+    .at(native.publicUrl)
+    .post(
+      `/v1/objectives/${objective.id}/plan-drafts`,
+      { projectId: p.commerceProject, agentId },
+      { ...h, 'Idempotency-Key': randomUUID() },
+    );
 const create = async (agentId: string) =>
   PlanDraft.parse((await draftReq(agentId).expect(201)).body);
 const getDraft = async (id: string) =>
@@ -259,7 +261,10 @@ let platformPlanner = '';
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
+  native = await startNative(db.runtimeUrl, {
+    WORKER_POOLS_ENABLED: 'true',
+    TEMPORAL_TASK_QUEUE: taskQueue,
+  });
   api = await startApi(db, { taskQueue });
   await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
   worker = await startTestWorker(

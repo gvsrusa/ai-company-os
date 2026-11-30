@@ -1,3 +1,5 @@
+import { runNativeDispatchReconcile } from '../../apps/api/src/operations/native-reconcile.js';
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ServiceError, WorkflowNotFoundError, type Client } from '@temporalio/client';
@@ -22,6 +24,7 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  * Temporal answer and an outage are a PlanningService whose Temporal client is wrapped.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -48,7 +51,7 @@ const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id a
 const env = () => api.app.get<Env>(ENV);
 const log = () => api.app.get<Logger>(LOGGER);
 const planning = () => api.app.get(PlanningService);
-const reconciler = () => api.app.get(PlanDispatchReconciler);
+const nativePass = () => runNativeDispatchReconcile(env(), undefined, 'plan');
 const ctx = (): Ctx => ({
   scope: { tenantId: tenant, userId: ids.alice! },
   correlationId: randomUUID(),
@@ -138,6 +141,10 @@ const draftCount = async () =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl, {
+    WORKER_POOLS_ENABLED: 'true',
+    TEMPORAL_TASK_QUEUE: taskQueue,
+  });
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, (route) => {
     if (route !== PAID) throw new Error(`no model for ${route}`);
@@ -207,6 +214,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   for (const id of leftRunning)
     await wf(id)
       .terminate('test cleanup')
@@ -231,7 +239,7 @@ describe('the plan dispatch record', () => {
     const d = await waitDraft(created.id);
     expect(d.status).toBe('ready');
     expect(paid.calls - calls).toBe(1);
-    expect((await reconciler().runOnce()).claimed).toBe(0);
+    expect((await nativePass()).claimed).toBe(0);
     // A settled record is final.
     await expect(overdue(d.id)).rejects.toThrow(/a started plan dispatch is final/);
     // The draft's run id and route are bound: a record can never point elsewhere.
@@ -261,7 +269,7 @@ describe('the plan dispatch record', () => {
     await bob.get(`/v1/plan-drafts/${d.id}`, h).expect(404);
     // Recover it so it does not linger for later tests.
     await overdue(d.id);
-    expect(await reconciler().runOnce()).toMatchObject({ started: 1 });
+    expect(await nativePass()).toMatchObject({ started: 1 });
     await waitDraft(d.id);
   });
 });
@@ -275,9 +283,9 @@ describe('recovery after a crash', () => {
       dispatch: { state: 'pending', attempts: 0 },
     });
     // Not yet due: the after-commit dispatch has its grace period.
-    expect((await reconciler().runOnce()).claimed).toBe(0);
+    expect((await nativePass()).claimed).toBe(0);
     await overdue(d.id);
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 1, started: 1 });
+    expect(await nativePass()).toMatchObject({ claimed: 1, started: 1 });
     const first = await wf(d.planningRunId).describe();
     // A ledger-routed draft is recovered onto the spend-ledger queue, never the legacy one.
     expect(first.taskQueue).toBe(env().SPEND_LEDGER_TASK_QUEUE);
@@ -295,7 +303,7 @@ describe('recovery after a crash', () => {
     expect(await planning().dispatch({ ...ctx(), actorType: 'human' }, d.id, 'now')).toEqual({
       state: 'settled',
     });
-    expect((await reconciler().runOnce()).claimed).toBe(0);
+    expect((await nativePass()).claimed).toBe(0);
     expect((await wf(d.planningRunId).describe()).runId).toBe(first.runId);
     expect(paid.calls - calls).toBe(1);
   });
@@ -305,7 +313,7 @@ describe('recovery after a crash', () => {
     const d = await crashAfterGenerating();
     expect(await missing(d.planningRunId)).toBe(true);
     await overdue(d.id);
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 1, started: 1 });
+    expect(await nativePass()).toMatchObject({ claimed: 1, started: 1 });
     expect((await waitDraft(d.id)).status).toBe('ready');
     expect(paid.calls - calls).toBe(1);
   });
@@ -333,7 +341,7 @@ describe('recovery after a crash', () => {
     expect(['generating', 'ready']).toContain(shown.status);
     const accepted = await wf(d.planningRunId).describe();
     await overdue(d.id);
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 1, started: 1 });
+    expect(await nativePass()).toMatchObject({ claimed: 1, started: 1 });
     expect(await dispatchRow(d.id)).toMatchObject({ state: 'started' });
     expect((await waitDraft(d.id)).status).toBe('ready');
     expect(starts).toBe(1);
@@ -364,9 +372,9 @@ describe('recovery after a crash', () => {
     expect(first.dispatch).toEqual({ state: 'pending', attempts: 0 });
     await overdue(first.id);
     const [a, b, replay] = await Promise.all([
-      reconciler().runOnce(),
+      nativePass(),
       reconcilerWith(planning()).runOnce(),
-      alice.post(`/v1/objectives/${objective.id}/plan-drafts`, body, {
+      alice.at(native.publicUrl).post(`/v1/objectives/${objective.id}/plan-drafts`, body, {
         ...h,
         'Idempotency-Key': key,
       }),
@@ -380,7 +388,7 @@ describe('recovery after a crash', () => {
     });
     expect(await draftCount()).toBe(before + 1);
     expect(paid.calls - calls).toBe(1);
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 0 });
+    expect(await nativePass()).toMatchObject({ claimed: 0 });
   });
 });
 
@@ -418,7 +426,7 @@ describe('uncertainty and the retry window', () => {
     expect((await getDraft(d.id)).status).toBe('generating');
     // Temporal back: the workflow is confirmed missing past the window, so it is not started.
     await overdue(d.id);
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 1, refused: 1 });
+    expect(await nativePass()).toMatchObject({ claimed: 1, refused: 1 });
     const failed = await getDraft(d.id);
     expect(failed).toMatchObject({
       status: 'failed',
@@ -472,7 +480,7 @@ describe('uncertainty and the retry window', () => {
     const ended = await wf(d.planningRunId).describe();
     expect(ended.status.name).toBe('TERMINATED');
     await overdue(d.id);
-    expect(await reconciler().runOnce()).toMatchObject({ claimed: 1, started: 1 });
+    expect(await nativePass()).toMatchObject({ claimed: 1, started: 1 });
     const after = await wf(d.planningRunId).describe();
     expect(after.runId).toBe(ended.runId);
     expect(after.status.name).toBe('TERMINATED');

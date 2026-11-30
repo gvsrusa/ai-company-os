@@ -1,13 +1,13 @@
 use super::*;
 
-pub(super) struct ProviderHead {
+pub(in crate::resources) struct ProviderHead {
     owner: String,
     name: String,
     token: Option<zeroize::Zeroizing<String>>,
 }
 
 impl ProviderHead {
-    pub(super) async fn load(
+    pub(in crate::resources) async fn load(
         app: &App,
         ctx: &mut TenantScope,
         check: &str,
@@ -40,7 +40,7 @@ impl ProviderHead {
             token,
         }))
     }
-    pub(super) async fn read(self, app: &App) -> Option<String> {
+    pub(in crate::resources) async fn read(self, app: &App) -> Option<String> {
         repositories::observe(
             app,
             &self.owner,

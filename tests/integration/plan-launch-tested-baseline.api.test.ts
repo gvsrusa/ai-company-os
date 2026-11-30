@@ -1,3 +1,5 @@
+import { githubRepositoryTransport } from '../support/github-transport.js';
+import { startNative, stopNative } from '../support/native-api.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
@@ -32,6 +34,8 @@ import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
 const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0;
 
 let db: TestDatabase;
+let transport: Awaited<ReturnType<typeof githubRepositoryTransport>>;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -240,6 +244,12 @@ beforeAll(async () => {
     .expect(200);
   const ref = `env:${tenantSecretPrefix(tenant)}PLAN_BASELINE_GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-repo-token';
+  transport = await githubRepositoryTransport(repoFor);
+  native = await startNative(db.runtimeUrl, {
+    ...transport.env,
+    WORKER_POOLS_ENABLED: 'true',
+    TEMPORAL_TASK_QUEUE: taskQueue,
+  });
   connection = (
     await alice
       .post(
@@ -285,6 +295,8 @@ beforeAll(async () => {
 }, 240_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
+  await transport?.close();
   await worker?.stop();
   await api?.close();
   await db?.drop();
@@ -331,12 +343,16 @@ describe.skipIf(!dockerUp)('plan launch from a tested revision (ADR-0133)', () =
       ],
     };
     // An auditor cannot launch; another organization cannot see the draft.
-    await carol.post(`/v1/plan-drafts/${draft}/launch`, body, h).expect(403);
-    await bob.post(`/v1/plan-drafts/${draft}/launch`, body, { 'X-Tenant-Id': other }).expect(404);
+    await carol.at(native.publicUrl).post(`/v1/plan-drafts/${draft}/launch`, body, h).expect(403);
+    await bob
+      .at(native.publicUrl)
+      .post(`/v1/plan-drafts/${draft}/launch`, body, { 'X-Tenant-Id': other })
+      .expect(404);
     const key = randomUUID();
     const res = PlanDraftLaunchResult.parse(
       (
         await alice
+          .at(native.publicUrl)
           .post(`/v1/plan-drafts/${draft}/launch`, body, { ...h, 'Idempotency-Key': key })
           .expect(200)
       ).body,
@@ -400,6 +416,7 @@ describe.skipIf(!dockerUp)('plan launch from a tested revision (ADR-0133)', () =
 
     // Duplicate submit: the same key returns the original outcome, and creates nothing.
     const replay = await alice
+      .at(native.publicUrl)
       .post(`/v1/plan-drafts/${draft}/launch`, body, { ...h, 'Idempotency-Key': key })
       .expect(200);
     expect(replay.body).toEqual(res);
@@ -407,6 +424,7 @@ describe.skipIf(!dockerUp)('plan launch from a tested revision (ADR-0133)', () =
     const again = PlanDraftLaunchResult.parse(
       (
         await alice
+          .at(native.publicUrl)
           .post(`/v1/plan-drafts/${draft}/launch`, body, { ...h, 'Idempotency-Key': randomUUID() })
           .expect(200)
       ).body,
@@ -456,6 +474,7 @@ describe.skipIf(!dockerUp)('plan launch from a tested revision (ADR-0133)', () =
     const res = PlanDraftLaunchResult.parse(
       (
         await alice
+          .at(native.publicUrl)
           .post(
             `/v1/plan-drafts/${draft}/launch`,
             {
@@ -509,6 +528,7 @@ describe.skipIf(!dockerUp)('plan launch from a tested revision (ADR-0133)', () =
     const plain = PlanDraftLaunchResult.parse(
       (
         await alice
+          .at(native.publicUrl)
           .post(
             `/v1/plan-drafts/${draft}/launch`,
             {

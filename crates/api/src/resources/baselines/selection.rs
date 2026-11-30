@@ -202,10 +202,27 @@ pub(crate) async fn preview(
         .unwrap_or_else(|p| p.response(&id))
 }
 async fn read(app: &App, h: &HeaderMap, key: &str, raw: &str) -> Result<Response, Problem> {
-    let mut ctx = scope(app, h, None, "run.read").await?;
+    let ctx = scope(app, h, None, "run.read").await?;
     let agent = agent_id(&query::fields(raw))?;
     let task = uuid_param("taskId", key)?;
-    let sel = Selection::load(&mut ctx, &task, &agent, None, app.pools.enabled).await?;
+    let (dto, split_tail) = view(app, ctx, &task, &agent, None).await?;
+    if let Some(tail) = split_tail {
+        let latest = raw_member(&dto["latest"], "log", &tail)?;
+        let wire = raw_member(&dto, "latest", &latest)?;
+        Ok(crate::http::JsonBytes(wire.into_bytes()).into_response())
+    } else {
+        Ok(Entity(dto).into_response())
+    }
+}
+
+pub(in crate::resources) async fn view(
+    app: &App,
+    mut ctx: TenantScope,
+    task: &str,
+    agent: &str,
+    repository: Option<&str>,
+) -> Result<(Value, Option<String>), Problem> {
+    let sel = Selection::load(&mut ctx, task, agent, repository, app.pools.enabled).await?;
     let row = sqlx::query(concat!(include_str!("check.sql"),
         " WHERE repository_id=$1::text::uuid AND worker_pool_id IS NOT DISTINCT FROM $2::text::uuid ORDER BY created_at DESC,id DESC LIMIT 1"))
         .bind(&sel.repo).bind(&sel.pool).fetch_optional(&mut *ctx.tx).await?;
@@ -273,13 +290,7 @@ async fn read(app: &App, h: &HeaderMap, key: &str, raw: &str) -> Result<Response
     let dto = json!({"taskId":sel.task,"agentId":sel.agent,"repositoryId":sel.repo,"repositoryName":sel.label(),"execution":sel.execution(),
         "workerPoolId":sel.pool,"workerPoolName":sel.pool_name,"profile":sel.profile,"headSha":head,"unavailable":unavailable,"latest":latest,
         "overdue":overdue,"freshness":freshness,"current":freshness==Some("current"),"stale":stale,"canRequest":aicos_authz::can(&ctx.role,"run.start")});
-    if let Some(tail) = split_tail {
-        let latest = raw_member(&dto["latest"], "log", &tail)?;
-        let wire = raw_member(&dto, "latest", &latest)?;
-        Ok(crate::http::JsonBytes(wire.into_bytes()).into_response())
-    } else {
-        Ok(Entity(dto).into_response())
-    }
+    Ok((dto, split_tail))
 }
 
 // Serialize in the original field order to preserve both the escaped string and the weak ETag.

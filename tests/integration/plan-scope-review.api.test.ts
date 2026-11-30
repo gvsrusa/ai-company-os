@@ -15,8 +15,8 @@ import {
 } from '@aicos/contracts';
 import { PRIVATE_WORKER_VERSION } from '../../apps/worker/src/private-env.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runtime.js';
 
@@ -70,13 +70,17 @@ const getDraft = async (id: string, c: ApiClient = alice) =>
 const getObjective = async (id = objective.id) =>
   Objective.parse((await alice.get(`/v1/objectives/${id}`, h).expect(200)).body.objective);
 const preview = (projectId: string, agentId: string, c: ApiClient = alice, o = objective.id) =>
-  c.get(`/v1/objectives/${o}/plan-draft-preview?projectId=${projectId}&agentId=${agentId}`, h);
+  c
+    .at(native.publicUrl)
+    .get(`/v1/objectives/${o}/plan-draft-preview?projectId=${projectId}&agentId=${agentId}`, h);
 const draftReq = (agentId: string, projectId = p.commerceProject, o = objective.id, extra = {}) =>
-  alice.post(
-    `/v1/objectives/${o}/plan-drafts`,
-    { projectId, agentId, ...extra },
-    { ...h, 'Idempotency-Key': randomUUID() },
-  );
+  alice
+    .at(native.publicUrl)
+    .post(
+      `/v1/objectives/${o}/plan-drafts`,
+      { projectId, agentId, ...extra },
+      { ...h, 'Idempotency-Key': randomUUID() },
+    );
 /** Everything a create or retry could have started: drafts, hand-offs, holds and pool jobs. */
 const planningWork = async () =>
   (
@@ -155,14 +159,13 @@ async function pool(name: string) {
   );
 }
 const confirm = (c: ApiClient, id: string, version: number, from: number, to: number) =>
-  client(
-    native.publicUrl,
-    c === alice ? 'alice@alpha.test' : c === dave ? 'dave@alpha.test' : 'carol@alpha.test',
-  ).post(
-    `/v1/plan-drafts/${id}/objective-confirmations`,
-    { fromObjectiveVersion: from, toObjectiveVersion: to },
-    ifm(version),
-  );
+  c
+    .at(native.publicUrl)
+    .post(
+      `/v1/plan-drafts/${id}/objective-confirmations`,
+      { fromObjectiveVersion: from, toObjectiveVersion: to },
+      ifm(version),
+    );
 const confirmations = async (draftId: string) =>
   (
     await db.su.query<{ n: number }>(
@@ -186,7 +189,10 @@ const handOff = (
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
+  native = await startNative(db.runtimeUrl, {
+    WORKER_POOLS_ENABLED: 'true',
+    TEMPORAL_TASK_QUEUE: taskQueue,
+  });
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, (route) => {
     if (route !== SCRIPTED) throw new Error(`no model for ${route}`);
@@ -268,6 +274,12 @@ afterAll(async () => {
 describe('whether the selected planner can run (ADR-0148)', () => {
   it('previews a compatible planner without creating anything, then creates one draft', async () => {
     const before = await planningWork();
+    await compareApiRead(
+      alice.at(native.publicUrl),
+      alice,
+      `/v1/objectives/${objective.id}/plan-draft-preview?projectId=${p.commerceProject}&agentId=${planner}`,
+      h,
+    );
     const r = PlanDraftPreview.parse((await preview(p.commerceProject, planner).expect(200)).body);
     expect(r).toMatchObject({
       objectiveId: objective.id,
@@ -382,6 +394,7 @@ describe('whether the selected planner can run (ADR-0148)', () => {
     await patchProject(p.commerceProject, { status: 'archived' });
     const mid = await planningWork();
     const retry = await alice
+      .at(native.publicUrl)
       .post(
         `/v1/plan-drafts/${failed.id}/retry`,
         {},
@@ -402,6 +415,7 @@ describe('whether the selected planner can run (ADR-0148)', () => {
     }
     // Another tenant, a wrong role.
     await bob
+      .at(native.publicUrl)
       .get(
         `/v1/objectives/${objective.id}/plan-draft-preview?projectId=${p.commerceProject}&agentId=${planner}`,
         { 'X-Tenant-Id': bobTenant },
@@ -409,6 +423,7 @@ describe('whether the selected planner can run (ADR-0148)', () => {
       .expect(404);
     await preview(p.commerceProject, planner, carol).expect(403);
     await alice
+      .at(native.publicUrl)
       .get(`/v1/objectives/${objective.id}/plan-draft-preview?projectId=${p.commerceProject}`, h)
       .expect(400);
     // An achieved objective, called directly.
@@ -437,7 +452,8 @@ describe('a reviewed plan kept when its objective changes (ADR-0148)', () => {
     // Human edits: a description, a left-out task and a rearranged dependency.
     const edited = PlanDraft.parse(
       (
-        await client(native.publicUrl, 'alice@alpha.test')
+        await alice
+          .at(native.publicUrl)
           .patch(
             `/v1/plan-drafts/${d0.id}`,
             {
@@ -453,7 +469,8 @@ describe('a reviewed plan kept when its objective changes (ADR-0148)', () => {
     );
     const o2 = await patchObjective(objective.id, { title: 'Ship order history with export' });
     // Apply is refused, naming the review, and creates nothing.
-    const a = await client(native.publicUrl, 'alice@alpha.test')
+    const a = await alice
+      .at(native.publicUrl)
       .post(`/v1/plan-drafts/${d0.id}/apply`, {}, ifm(edited.version))
       .expect(409);
     expect(a.body.code).toBe('plan_objective_changed');
@@ -473,7 +490,8 @@ describe('a reviewed plan kept when its objective changes (ADR-0148)', () => {
     // The plan is edited from another tab: the confirmation of the old version is refused.
     const tab = PlanDraft.parse(
       (
-        await client(native.publicUrl, 'dave@alpha.test')
+        await dave
+          .at(native.publicUrl)
           .patch(
             `/v1/plan-drafts/${d0.id}`,
             { tasks: [{ key: 'schema', title: 'Design the order tables' }] },
@@ -552,7 +570,8 @@ describe('a reviewed plan kept when its objective changes (ADR-0148)', () => {
     // Apply creates the preserved selection exactly once.
     const applied = PlanDraft.parse(
       (
-        await client(native.publicUrl, 'alice@alpha.test')
+        await alice
+          .at(native.publicUrl)
           .post(`/v1/plan-drafts/${d0.id}/apply`, {}, ifm(ok.version))
           .expect(200)
       ).body,
@@ -567,7 +586,8 @@ describe('a reviewed plan kept when its objective changes (ADR-0148)', () => {
       { title: 'Build the orders API', description: 'Edited by Alice: cursor pagination.' },
       { title: 'Design the order tables', description: '' },
     ]);
-    await client(native.publicUrl, 'alice@alpha.test')
+    await alice
+      .at(native.publicUrl)
       .post(`/v1/plan-drafts/${d0.id}/apply`, {}, ifm(ok.version))
       .expect(200);
     expect(await proposedTasks(d0.id)).toBe(2);
@@ -610,7 +630,8 @@ describe('a reviewed plan kept when its objective changes (ADR-0148)', () => {
           .expect(200)
       ).body,
     );
-    const a = await client(native.publicUrl, 'alice@alpha.test')
+    const a = await alice
+      .at(native.publicUrl)
       .post(`/v1/plan-drafts/${d.id}/apply`, {}, ifm(ok.version))
       .expect(409);
     expect(a.body.code).toBe('plan_requirement_unavailable');
@@ -634,7 +655,8 @@ describe('a reviewed plan kept when its objective changes (ADR-0148)', () => {
     await patchProject(p.commerceProject, { objectiveId: null });
     expect(
       (
-        await client(native.publicUrl, 'alice@alpha.test')
+        await alice
+          .at(native.publicUrl)
           .post(`/v1/plan-drafts/${d.id}/apply`, {}, ifm(ok.version))
           .expect(409)
       ).body.detail,
@@ -659,7 +681,8 @@ describe('a reviewed plan kept when its objective changes (ADR-0148)', () => {
     expect(await confirmations(d2.id)).toBe(0);
     expect(
       (
-        await client(native.publicUrl, 'alice@alpha.test')
+        await alice
+          .at(native.publicUrl)
           .post(`/v1/plan-drafts/${d2.id}/apply`, {}, ifm(d2.version))
           .expect(409)
       ).body.code,
@@ -696,7 +719,8 @@ describe('a handoff carries the reviewer’s question (ADR-0148)', () => {
     // Dave edits; the note now refers to an earlier version of the plan.
     const e = PlanDraft.parse(
       (
-        await client(native.publicUrl, 'dave@alpha.test')
+        await dave
+          .at(native.publicUrl)
           .patch(
             `/v1/plan-drafts/${draftId}`,
             { tasks: [{ key: 'docs', selected: false }] },

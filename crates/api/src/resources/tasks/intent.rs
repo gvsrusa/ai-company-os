@@ -1,5 +1,6 @@
 use super::*;
 mod authorize;
+pub(in crate::resources) use authorize::{Mode, record};
 mod fields;
 pub(super) use fields::run_start;
 
