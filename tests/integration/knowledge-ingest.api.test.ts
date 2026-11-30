@@ -1,3 +1,4 @@
+import { githubTransport } from '../support/github-transport.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -31,6 +32,7 @@ import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
  * published contracts, supersede and stale invalidation, recorded ingestion failures, and
  * tenant isolation of every new route.
  */
+let transport: Awaited<ReturnType<typeof githubTransport>>;
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
 const migrated = new Map<ApiClient, ApiClient>();
@@ -175,20 +177,26 @@ beforeAll(async () => {
   });
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
+  transport = await githubTransport((req, res) => {
+    github.server!.emit('request', req, res);
+  });
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
   alice = await api.as('alice@alpha.test');
-  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
-  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   dave = await api.as('dave@alpha.test');
-  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   bob = await api.as('bob@beta.test');
-  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   const tenant = await createTenant(alice, 'ingest-tenant');
+  native = await startNative(db.runtimeUrl, {
+    ...transport.env,
+    [tenantSecretPrefix(tenant) + 'GH_TOKEN']: 'test-only-token',
+  });
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   for (const [who, role] of [
     [carol, 'auditor'],
     [dave, 'member'],
@@ -276,6 +284,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => {
   await stopNative(native?.child);
+  await transport?.close();
   await api.close();
   await db.drop();
   await new Promise((r) => github.server?.close(r));
@@ -790,8 +799,9 @@ describe('automatic ingestion and invalidation (KNW-005, KNW-010)', () => {
 
     // The refresh reads the merged PR and the default branch head through the real adapter.
     github.calls.length = 0;
-    const refreshed = (await alice.post(`/v1/pull-requests/${pr}/refresh`, {}, h).expect(200))
-      .body as { state: string; needsRefresh: boolean };
+    const refreshed = (
+      await alice.at(native.publicUrl).post(`/v1/pull-requests/${pr}/refresh`, {}, h).expect(200)
+    ).body as { state: string; needsRefresh: boolean };
     expect(refreshed).toMatchObject({ state: 'merged', needsRefresh: false });
     expect(github.calls).toEqual(
       expect.arrayContaining([
@@ -820,7 +830,7 @@ describe('automatic ingestion and invalidation (KNW-005, KNW-010)', () => {
 
     // Refreshing the old PR again later never stales knowledge captured after its merge.
     const later = await record('Later notes', base, 'a'.repeat(40));
-    await alice.post(`/v1/pull-requests/${pr}/refresh`, {}, h).expect(200);
+    await alice.at(native.publicUrl).post(`/v1/pull-requests/${pr}/refresh`, {}, h).expect(200);
     expect((await item(later)).freshness.status).toBe('current');
     expect((await item(k.newer)).freshness.status).toBe('current');
   });

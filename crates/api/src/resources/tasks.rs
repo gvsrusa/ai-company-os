@@ -3,7 +3,7 @@ pub(super) use detail::run_view;
 mod edit;
 pub(super) use edit::attach_for_plan;
 mod evidence;
-pub(super) use evidence::latest_pull;
+pub(super) use evidence::{latest_pull, pull_dto};
 mod fields;
 pub(super) use fields::content as task_content;
 mod intent;

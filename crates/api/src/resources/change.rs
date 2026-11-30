@@ -39,8 +39,21 @@ impl Change<'_> {
         action: &str,
         event: &str,
         metadata: Value,
-        mut payload: Value,
+        payload: Value,
     ) -> Result<(), Problem> {
+        self.write(tx, actor_type, action, event, metadata, payload)
+            .await?;
+        Ok(())
+    }
+    pub(super) async fn write(
+        &self,
+        tx: &mut Tx,
+        actor_type: &str,
+        action: &str,
+        event: &str,
+        metadata: Value,
+        mut payload: Value,
+    ) -> Result<(), sqlx::Error> {
         let Self {
             tenant,
             user,

@@ -26,7 +26,7 @@ fn observation(pull: &Value, checks: &[Value]) -> String {
     aicos_workspace::revision(ordinary(&value).as_bytes())
 }
 
-fn pull_dto(mut pull: Value) -> Result<Value, Problem> {
+pub(in crate::resources) fn pull_dto(mut pull: Value) -> Result<Value, Problem> {
     let checks = pull["checks"].as_array().ok_or(Problem::Internal)?;
     let hash = observation(&pull, checks);
     let mut display = Vec::with_capacity(checks.len());

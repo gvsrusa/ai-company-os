@@ -1,3 +1,5 @@
+import { startNative, stopNative } from '../support/native-api.js';
+import { githubTransport } from '../support/github-transport.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -23,6 +25,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * GitHub is a local stand-in for its REST API (pulls, check runs); the real adapter talks HTTP
  * to it. Everything else is real: PostgreSQL with RLS, Keycloak tokens.
  */
+let native: Awaited<ReturnType<typeof startNative>>;
+let transport: Awaited<ReturnType<typeof githubTransport>>;
 let db: TestDatabase;
 let api: TestApi;
 let alice: ApiClient; // owner
@@ -74,7 +78,9 @@ const setState = (n: number, state: 'open' | 'closed') =>
   Object.assign(github.prs.get(n)!, { state, mergedAt: null, mergedBy: null, mergeCommit: null });
 
 const refresh = async (pr: string, as: ApiClient = dave) =>
-  PullRequest.parse((await as.post(`/v1/pull-requests/${pr}/refresh`, {}, h).expect(200)).body);
+  PullRequest.parse(
+    (await as.at(native.publicUrl).post(`/v1/pull-requests/${pr}/refresh`, {}, h).expect(200)).body,
+  );
 const changesOf = async (pr: string) =>
   (
     await db.su.query<{
@@ -192,6 +198,9 @@ beforeAll(async () => {
   });
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
+  transport = await githubTransport((req, res) => {
+    github.server!.emit('request', req, res);
+  });
   db = await createTestDatabase();
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
@@ -224,6 +233,7 @@ beforeAll(async () => {
   ids.hookVar = `${prefix}GH_HOOK`;
   process.env[ids.tokenVar] = 'test-only-token';
   process.env[ids.hookVar] = hookSecret;
+  native = await startNative(db.runtimeUrl, transport.env);
   ids.connection = (
     await alice
       .post(
@@ -285,6 +295,8 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
+  await transport?.close();
   await api?.close();
   await db?.drop();
   await new Promise((r) => github.server?.close(r));
@@ -497,24 +509,30 @@ describe('observed pull request state changes (ADR-0116)', () => {
   it('another tenant, a suspended member and an auditor cannot cause an observation', async () => {
     const pr = await newPr();
     setState(pr.number, 'closed');
-    await bob.post(`/v1/pull-requests/${pr.id}/refresh`, {}, bh).expect(404);
-    await bob.post(`/v1/pull-requests/${pr.id}/refresh`, {}, h).expect(404);
+    await bob.at(native.publicUrl).post(`/v1/pull-requests/${pr.id}/refresh`, {}, bh).expect(404);
+    await bob.at(native.publicUrl).post(`/v1/pull-requests/${pr.id}/refresh`, {}, h).expect(404);
     await bob.get(feedUrl(p.company), bh).expect(404);
-    const denied = await carol.post(`/v1/pull-requests/${pr.id}/refresh`, {}, h).expect(403);
+    const denied = await carol
+      .at(native.publicUrl)
+      .post(`/v1/pull-requests/${pr.id}/refresh`, {}, h)
+      .expect(403);
     expect(denied.body.code).toBe('forbidden');
     await db.su.query(
       `UPDATE memberships SET state = 'suspended' WHERE user_id = $1 AND tenant_id = $2`,
       [ids.dave, tenant],
     );
     try {
-      await dave.post(`/v1/pull-requests/${pr.id}/refresh`, {}, h).expect(404);
+      await dave.at(native.publicUrl).post(`/v1/pull-requests/${pr.id}/refresh`, {}, h).expect(404);
     } finally {
       await db.su.query(
         `UPDATE memberships SET state = 'active' WHERE user_id = $1 AND tenant_id = $2`,
         [ids.dave, tenant],
       );
     }
-    await alice.post(`/v1/pull-requests/${randomUUID()}/refresh`, {}, h).expect(404);
+    await alice
+      .at(native.publicUrl)
+      .post(`/v1/pull-requests/${randomUUID()}/refresh`, {}, h)
+      .expect(404);
     expect(await changesOf(pr.id)).toEqual([]);
     expect((await stored(pr.id)).state).toBe('open');
     // An auditor reads the feed (read-only) and sees what members recorded.

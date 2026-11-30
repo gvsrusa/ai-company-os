@@ -1,3 +1,4 @@
+import { githubTransport } from '../support/github-transport.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -6,7 +7,7 @@ import { InvitationCreated, PullRequest } from '@aicos/contracts';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
 import { startNative, stopNative } from '../support/native-api.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -18,6 +19,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * GitHub is a local stand-in for its REST API (pulls and check runs); the real adapter talks
  * HTTP to it. Everything else is real: PostgreSQL with RLS, Keycloak tokens.
  */
+let transport: Awaited<ReturnType<typeof githubTransport>>;
 let db: TestDatabase;
 let api: TestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
@@ -51,13 +53,14 @@ const runs = (from: number, n: number, conclusion = 'success') =>
   }));
 
 const refresh = async (pr: string, as: ApiClient = alice) => {
-  const result = await as.post(`/v1/pull-requests/${pr}/refresh`, {}, h).expect(200);
-  const nativeRead = await client(native.publicUrl, 'alice@alpha.test')
-    .get(`/v1/pull-requests/${pr}`, h)
+  const result = await as
+    .at(native.publicUrl)
+    .post(`/v1/pull-requests/${pr}/refresh`, {}, h)
     .expect(200);
-  expect(nativeRead.body).toEqual(result.body);
-  expect(nativeRead.headers.etag).toBe(result.headers.etag);
-  return PullRequest.parse(nativeRead.body);
+  const stored = await alice.get(`/v1/pull-requests/${pr}`, h).expect(200);
+  expect(stored.body).toEqual(result.body);
+  expect(stored.headers.etag).toBe(result.headers.etag);
+  return PullRequest.parse(stored.body);
 };
 const ciEvidence = async (pr: string) =>
   (
@@ -141,8 +144,10 @@ beforeAll(async () => {
   });
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
+  transport = await githubTransport((req, res) => {
+    github.server!.emit('request', req, res);
+  });
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
@@ -161,6 +166,7 @@ beforeAll(async () => {
 
   const ref = `env:${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-token';
+  native = await startNative(db.runtimeUrl, transport.env);
   ids.secretVar = ref.slice(4);
   ids.connection = (
     await alice
@@ -213,6 +219,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopNative(native?.child);
+  await transport?.close();
   await api?.close();
   await db?.drop();
   await new Promise((r) => github.server?.close(r));
@@ -274,7 +281,7 @@ describe('check runs paged for the exact head (ADR-0071)', () => {
     expect(await refresh(pr.id)).toMatchObject({ checksStatus: 'success', checksHeadSha: a });
     github.heads.set(pr.number, b);
     expect(await refresh(pr.id)).toMatchObject({ checksStatus: 'success', checksHeadSha: b });
-    await refresh(pr.id);
+    await alice.post(`/v1/pull-requests/${pr.id}/refresh`, {}, h).expect(200);
     const ev = await ciEvidence(pr.id);
     expect(ev.map((e) => e.summary.headSha)).toEqual([a, b]);
     expect(new Set(ev.map((e) => e.content_sha256)).size).toBe(2);
@@ -427,7 +434,7 @@ describe('isolation (ADR-0071)', () => {
     const pr = await newPr(head);
     await refresh(pr.id);
     await bob.get(`/v1/pull-requests/${pr.id}`, bh).expect(404);
-    await bob.post(`/v1/pull-requests/${pr.id}/refresh`, {}, bh).expect(404);
+    await bob.at(native.publicUrl).post(`/v1/pull-requests/${pr.id}/refresh`, {}, bh).expect(404);
     // Naming alice's tenant does not help a non-member.
     await bob.get(`/v1/pull-requests/${pr.id}`, h).expect(404);
     const bobId = (await bob.get('/v1/me').expect(200)).body.id as string;
@@ -456,6 +463,6 @@ describe('isolation (ADR-0071)', () => {
     );
     await carol.post('/v1/invitations/redeem', { code: inv.code }).expect(200);
     await carol.get(`/v1/pull-requests/${pr.id}`, h).expect(200);
-    await carol.post(`/v1/pull-requests/${pr.id}/refresh`, {}, h).expect(403);
+    await carol.at(native.publicUrl).post(`/v1/pull-requests/${pr.id}/refresh`, {}, h).expect(403);
   });
 });
