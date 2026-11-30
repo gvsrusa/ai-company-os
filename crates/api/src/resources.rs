@@ -1,3 +1,4 @@
+pub mod catalog;
 mod change;
 mod input;
 pub mod invitations;
@@ -22,9 +23,19 @@ use std::collections::HashMap;
 
 type Tx = Transaction<'static, Postgres>;
 
+fn valid_dto_uuid(s: &str) -> bool {
+    parsed_uuid(s).is_some()
+        || s == "00000000-0000-0000-0000-000000000000"
+        || s.eq_ignore_ascii_case("ffffffff-ffff-ffff-ffff-ffffffffffff")
+}
+
 fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
     let detail = match name {
         "companyId" => "companyId must be a UUID",
+        "productId" => "productId must be a UUID",
+        "applicationId" => "applicationId must be a UUID",
+        "interfaceId" => "interfaceId must be a UUID",
+        "versionId" => "versionId must be a UUID",
         "projectId" => "projectId must be a UUID",
         "tenantId" => "tenantId must be a UUID",
         "invitationId" => "invitationId must be a UUID",
@@ -137,18 +148,27 @@ struct Position {
     ts: String,
     id: String,
 }
+#[derive(Clone, Copy, PartialEq)]
+enum PageKind {
+    Standard,
+    Invitations,
+    Applications,
+}
 struct Page {
+    project: Option<String>,
     open: bool,
     limit: usize,
     cursor: Option<String>,
 }
 impl Page {
-    fn parse(raw: &str, invitations: bool) -> Result<Self, Problem> {
+    fn parse(raw: &str, kind: PageKind) -> Result<Self, Problem> {
+        let invitations = kind == PageKind::Invitations;
         let mut fields: HashMap<String, Vec<String>> = HashMap::new();
         let mut extras = Vec::new();
         for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
             if !matches!(key.as_ref(), "limit" | "cursor")
                 && !(invitations && key == "status")
+                && !(kind == PageKind::Applications && key == "project")
                 && !fields.contains_key(key.as_ref())
             {
                 extras.push(json!(key).to_string());
@@ -213,6 +233,18 @@ impl Page {
                 limit = number as usize;
             }
         }
+        let mut project = None;
+        if kind == PageKind::Applications
+            && let Some(v) = fields.get("project")
+        {
+            if v.len() != 1 {
+                errors.push(json!({"path":"project","message":"Invalid input: expected string, received array"}));
+            } else if valid_dto_uuid(&v[0]) {
+                project = Some(v[0].clone());
+            } else {
+                errors.push(json!({"path":"project","message":"Invalid UUID"}));
+            }
+        }
         if !extras.is_empty() {
             let label = if extras.len() == 1 { "key" } else { "keys" };
             errors.push(json!({"path":"(body)","message":format!("Unrecognized {label}: {}",extras.join(", "))}));
@@ -224,6 +256,7 @@ impl Page {
             ));
         }
         Ok(Self {
+            project,
             limit,
             cursor,
             open,
@@ -291,7 +324,7 @@ async fn list(
     };
     let TenantScope { mut tx, tenant, .. } =
         scope(app, headers, path_tenant, resource.action()).await?;
-    let page = Page::parse(query, false)?;
+    let page = Page::parse(query, PageKind::Standard)?;
     let (scope, parent) = match resource {
         Resource::Company => (format!("companies:{tenant}"), tenant),
         Resource::Project => {

@@ -148,7 +148,7 @@ async fn query(
 ) -> Result<Entity, Problem> {
     let TenantScope { mut tx, tenant, .. } =
         scope(app, headers, Some(tenant), "member.invite").await?;
-    let page = Page::parse(query, true)?;
+    let page = Page::parse(query, super::PageKind::Invitations)?;
     let context = format!(
         "invitations:{tenant}:{}",
         if page.open { "open" } else { "all" }

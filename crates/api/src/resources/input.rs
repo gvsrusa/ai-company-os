@@ -1,7 +1,7 @@
 use super::Resource;
 use crate::request::JsonBody;
 use crate::{
-    http::{Problem, parsed_uuid},
+    http::Problem,
     tenants::{issue, type_name},
 };
 use axum::extract::Request;
@@ -136,14 +136,7 @@ pub(super) fn fields(
                 }
                 text
             }
-            "objectiveId"
-                if parsed_uuid(s).is_none()
-                    && !matches!(
-                        s,
-                        "00000000-0000-0000-0000-000000000000"
-                            | "ffffffff-ffff-ffff-ffff-ffffffffffff"
-                    ) =>
-            {
+            "objectiveId" if !super::valid_dto_uuid(s) => {
                 errors.push(issue(field, "Invalid UUID"));
                 s
             }

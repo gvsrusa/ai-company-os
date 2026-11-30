@@ -939,3 +939,85 @@ it('preserves role replacement, suspension previews, audit, and restored access 
     { event_type: 'MemberReinstated', aggregate_version: 3 },
   ]);
 });
+
+it('matches catalog browsing, signed page cursors and conditional detail responses', async () => {
+  const owner = await legacy.as('alice@alpha.test');
+  const p = await seedPortfolio(owner, tenant, 'native-catalog');
+  const h = { 'x-tenant-id': tenant };
+  await owner
+    .post('/v1/companies/' + p.company + '/departments', { slug: 'sales', name: 'Sales' }, h)
+    .expect(201);
+  await owner
+    .post(
+      '/v1/applications/' + p.commerceApp + '/repositories',
+      { url: 'https://github.com/acme-demo/commerce-api.git' },
+      h,
+    )
+    .expect(201);
+  await owner
+    .post(
+      '/v1/applications/' + p.commerceApp + '/data-assets',
+      {
+        slug: 'orders-table',
+        name: 'Orders',
+        classification: 'internal',
+        supportedAccessMethods: ['api'],
+      },
+      h,
+    )
+    .expect(201);
+  await owner
+    .post(
+      '/v1/applications/' + p.analyticsApp + '/dependencies',
+      { interfaceVersionId: p.ordersV1, environment: 'staging' },
+      h,
+    )
+    .expect(201);
+  const compare = async (
+    path: string,
+    status = 200,
+    token = alice,
+    extra: Record<string, string> = {},
+  ) => {
+    const headers = {
+      ...h,
+      authorization: 'Bearer ' + token,
+      'x-request-id': crypto.randomUUID(),
+      ...extra,
+    };
+    const prev = await request(legacy.server).get(path).set(headers).expect(status);
+    const next = await request(base).get(path).set(headers);
+    expect(next.status, path).toBe(status);
+    if (status !== 304) expect(next.body, path).toEqual(prev.body);
+    expect(next.get('etag') ?? null, path).toBe(prev.get('etag') ?? null);
+    return prev;
+  };
+  const company = '/v1/companies/' + p.company;
+  const products = (await compare(company + '/products?limit=1')).body;
+  await compare(company + '/products?cursor=' + encodeURIComponent(products.nextCursor));
+  await compare('/v1/products/' + products.items[0].id);
+  await compare(company + '/departments');
+  await compare(company + '/applications?project=' + p.commerceProject);
+  const apps = (await compare(company + '/applications?limit=1')).body;
+  await compare(company + '/applications?cursor=' + encodeURIComponent(apps.nextCursor));
+  await compare(
+    company +
+      '/applications?project=' +
+      p.commerceProject +
+      '&cursor=' +
+      encodeURIComponent(apps.nextCursor),
+    400,
+  );
+  await compare(company + '/applications?limit=invalid&project=bad&extra=yes', 400);
+  const paths = [
+    '/v1/applications/' + p.commerceApp,
+    '/v1/applications/' + p.analyticsApp,
+    '/v1/interfaces/' + p.ordersInterface,
+    '/v1/interface-versions/' + p.ordersV1,
+  ];
+  for (const path of paths) {
+    const detail = await compare(path);
+    await compare(path, 304, alice, { 'if-none-match': detail.get('etag')! });
+    await compare(path, 404, bob);
+  }
+});

@@ -88,6 +88,7 @@ async fn main() -> Result<()> {
             env::var("OIDC_JWKS_URL")?,
         )?),
     };
+    use resources::catalog::{self, View};
     use resources::membership::{self, Transition};
     let router = Router::new()
         .route(
@@ -144,6 +145,34 @@ async fn main() -> Result<()> {
         .route(
             "/v1/invitations/redeem",
             axum::routing::post(resources::invitations::redeem),
+        )
+        .route(
+            "/v1/companies/{company_id}/departments",
+            get(catalog::read).layer(axum::Extension(View::Departments)),
+        )
+        .route(
+            "/v1/companies/{company_id}/products",
+            get(catalog::read).layer(axum::Extension(View::Products)),
+        )
+        .route(
+            "/v1/companies/{company_id}/applications",
+            get(catalog::read).layer(axum::Extension(View::Applications)),
+        )
+        .route(
+            "/v1/products/{product_id}",
+            get(catalog::read).layer(axum::Extension(View::Product)),
+        )
+        .route(
+            "/v1/applications/{application_id}",
+            get(catalog::read).layer(axum::Extension(View::Application)),
+        )
+        .route(
+            "/v1/interfaces/{interface_id}",
+            get(catalog::read).layer(axum::Extension(View::Interface)),
+        )
+        .route(
+            "/v1/interface-versions/{version_id}",
+            get(catalog::read).layer(axum::Extension(View::Version)),
         )
         .fallback(http::missing)
         .method_not_allowed_fallback(http::missing)
