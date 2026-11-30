@@ -4,6 +4,7 @@ use super::{
 };
 use checks::Checks;
 use chrono::{SecondsFormat, Utc};
+use github::provider_problem;
 use reqwest::{Client, Url};
 mod checks;
 mod knowledge;
@@ -15,19 +16,6 @@ struct Pull {
     merge_commit: Option<String>,
     merged_at: Option<String>,
     merged_by: Option<String>,
-}
-
-fn provider_problem(e: github::ReadError, token: &str) -> Problem {
-    if e.transient() {
-        Problem::NotReadyDetail("GitHub is unavailable right now. Try again shortly.".into())
-    } else if matches!(e, github::ReadError::Json) {
-        Problem::Internal
-    } else {
-        Problem::LifecycleConflict(connections::redact(
-            format!("GitHub refused the request: {}", e.message()),
-            token,
-        ))
-    }
 }
 
 async fn read_pull(client: &Client, url: &Url, token: &str) -> Result<Pull, Problem> {

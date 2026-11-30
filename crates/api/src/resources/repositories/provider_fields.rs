@@ -14,7 +14,7 @@ pub(super) fn integer(v: &Value) -> Option<i64> {
         .filter(|n| n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0)
         .map(|n| n as i64)
 }
-pub(super) fn reported_at(v: &Value) -> Option<String> {
+pub(in crate::resources) fn reported_at(v: &Value) -> Option<String> {
     let s = v.as_str().filter(|s| s.encode_utf16().count() <= 40)?;
     let at = DateTime::parse_from_rfc3339(s)
         .or_else(|_| DateTime::parse_from_rfc2822(s))

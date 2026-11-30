@@ -1,7 +1,7 @@
 //! Provider observations for a registered repository, taken outside the write transaction.
 pub(super) mod github;
 pub(super) mod local;
-mod provider_fields;
+pub(super) mod provider_fields;
 mod pull_refresh;
 mod webhook;
 use super::*;

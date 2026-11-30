@@ -17,6 +17,19 @@ pub(in crate::resources) enum ReadError {
     Http(StatusCode, String, bool),
     Json,
 }
+pub(in crate::resources) fn provider_problem(e: ReadError, token: &str) -> Problem {
+    if e.transient() {
+        Problem::NotReadyDetail("GitHub is unavailable right now. Try again shortly.".into())
+    } else if matches!(e, ReadError::Json) {
+        Problem::Internal
+    } else {
+        Problem::LifecycleConflict(connections::redact(
+            format!("GitHub refused the request: {}", e.message()),
+            token,
+        ))
+    }
+}
+
 impl ReadError {
     pub(in crate::resources) fn status(&self) -> u16 {
         match self {
@@ -67,8 +80,17 @@ pub(in crate::resources) async fn request_page(
     url: Url,
     token: &str,
 ) -> Result<(Value, Option<String>), ReadError> {
+    send_page(client, url, token, reqwest::Method::GET, None).await
+}
+pub(in crate::resources) async fn send_page(
+    client: &Client,
+    url: Url,
+    token: &str,
+    method: reqwest::Method,
+    body: Option<&Value>,
+) -> Result<(Value, Option<String>), ReadError> {
     tokio::time::timeout(Duration::from_secs(30), async {
-        let reply = connections::github::get(client, url, token)
+        let reply = connections::github::send(client, url, token, method, body)
             .await
             .map_err(|_| ReadError::Temporary)?;
         let status = reply.status();

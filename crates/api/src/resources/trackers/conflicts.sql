@@ -6,4 +6,4 @@ SELECT json_build_object(
     'detectedBy', c.detected_by,
     'detectedAt', to_char(c.detected_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'version', c.version
-)::text FROM tracker_conflicts c WHERE c.link_id=$1::text::uuid ORDER BY c.detected_at DESC LIMIT 100
+)::text FROM tracker_conflicts c

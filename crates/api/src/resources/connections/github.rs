@@ -49,18 +49,32 @@ async fn fetch_login(client: &Client, url: Url, token: &str) -> Result<Option<St
 /// Follow the same redirect and credential rules for every GitHub read.
 pub(in crate::resources) async fn get(
     client: &Client,
+    url: Url,
+    token: &str,
+) -> Result<reqwest::Response, ()> {
+    send(client, url, token, reqwest::Method::GET, None).await
+}
+pub(in crate::resources) async fn send(
+    client: &Client,
     mut url: Url,
     token: &str,
+    mut method: reqwest::Method,
+    mut body: Option<&Value>,
 ) -> Result<reqwest::Response, ()> {
     let mut authorized = true;
     for hop in 0..=20 {
         let mut request = client
-            .get(url.clone())
+            .request(method.clone(), url.clone())
             .header(header::USER_AGENT, "aicos-integration-hub")
             .header(header::ACCEPT, "application/vnd.github+json")
             .header("x-github-api-version", "2022-11-28");
         if authorized {
             request = request.bearer_auth(token);
+        }
+        if let Some(data) = body {
+            request = request
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(aicos_js_json::stringify::ordinary(data));
         }
         let reply = request.send().await.map_err(|_| ())?;
         let status = reply.status();
@@ -82,6 +96,13 @@ pub(in crate::resources) async fn get(
                 return Err(());
             }
             authorized &= url.origin() == next.origin();
+            if (status == StatusCode::SEE_OTHER && method != reqwest::Method::HEAD)
+                || (matches!(status, StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND)
+                    && method == reqwest::Method::POST)
+            {
+                method = reqwest::Method::GET;
+                body = None;
+            }
             url = next;
             continue;
         }

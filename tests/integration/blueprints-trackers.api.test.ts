@@ -1,3 +1,4 @@
+import { githubTransport } from '../support/github-transport.js';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
@@ -42,6 +43,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 let blueprintOwner: ApiClient;
 let blueprintMember: ApiClient;
@@ -101,9 +103,13 @@ const newTask = async (title: string, as: ApiClient = dave) =>
     ).body,
   );
 const link = async (taskId: string, body: Record<string, unknown>, status = 201) =>
-  (await dave.post(`/v1/tasks/${taskId}/tracker-link`, body, h).expect(status)).body;
+  (await dave.at(native.publicUrl).post(`/v1/tasks/${taskId}/tracker-link`, body, h).expect(status))
+    .body;
 const sync = async (linkId: string, status = 200, as: ApiClient = dave) => {
-  const r = await as.post(`/v1/tracker-links/${linkId}/sync`, {}, h).expect(status);
+  const r = await as
+    .at(native.publicUrl)
+    .post(`/v1/tracker-links/${linkId}/sync`, {}, h)
+    .expect(status);
   return status === 200 ? TrackerSyncResult.parse(r.body) : r.body;
 };
 const deliverIssue = (number: number, delivery = randomUUID()) => {
@@ -193,7 +199,10 @@ beforeAll(async () => {
   process.env[ids.ghVar] = 'test-only-token';
   ids.hookVar = `${tenantSecretPrefix(tenant)}GH_HOOK`;
   process.env[ids.hookVar] = WEBHOOK_SECRET;
-  native = await startNative(db.runtimeUrl);
+  transport = await githubTransport((req, res) => {
+    gh.server!.emit('request', req, res);
+  });
+  native = await startNative(db.runtimeUrl, transport.env);
   blueprintOwner = client(native.publicUrl, 'alice@alpha.test');
   blueprintMember = client(native.publicUrl, 'dave@alpha.test');
   ids.connection = (
@@ -230,6 +239,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopNative(native?.child);
+  await transport?.close();
   await api?.close();
   await db?.drop();
   await new Promise((r) => gh.server?.close(r));
@@ -876,17 +886,21 @@ describe('tracker sync (WORK-003, INT-006)', () => {
 
   it('only an owner/admin resolves, with the current version; the platform side is pushed', async () => {
     await dave
+      .at(native.publicUrl)
       .post(`/v1/tracker-conflicts/${ids.conflict}/resolve`, { side: 'platform' }, ifm(1))
       .expect(403);
     await carol
+      .at(native.publicUrl)
       .post(`/v1/tracker-conflicts/${ids.conflict}/resolve`, { side: 'platform' }, h)
       .expect(428);
     await carol
+      .at(native.publicUrl)
       .post(`/v1/tracker-conflicts/${ids.conflict}/resolve`, { side: 'platform' }, ifm(7))
       .expect(412);
     const c = TrackerConflict.parse(
       (
         await carol
+          .at(native.publicUrl)
           .post(`/v1/tracker-conflicts/${ids.conflict}/resolve`, { side: 'platform' }, ifm(1))
           .expect(200)
       ).body,
@@ -894,6 +908,7 @@ describe('tracker sync (WORK-003, INT-006)', () => {
     expect(c).toMatchObject({ status: 'resolved', resolution: 'platform' });
     expect(gh.issues.get(100)!.title).toBe('Platform title');
     await carol
+      .at(native.publicUrl)
       .post(`/v1/tracker-conflicts/${ids.conflict}/resolve`, { side: 'tracker' }, ifm(2))
       .expect(409);
     expect((await sync(ids.link!)).outcome).toBe('in_sync');
@@ -970,10 +985,12 @@ describe('tracker sync (WORK-003, INT-006)', () => {
     expect(r).toMatchObject({ outcome: 'conflict', conflict: { reason: 'closed_in_review' } });
     expect((await task(t.id)).state).toBe('in_review');
     await alice
+      .at(native.publicUrl)
       .post(`/v1/tracker-conflicts/${r.conflict!.id}/resolve`, { side: 'tracker' }, ifm(1))
       .expect(409);
     expect((await task(t.id)).state).toBe('in_review');
     await alice
+      .at(native.publicUrl)
       .post(`/v1/tracker-conflicts/${r.conflict!.id}/resolve`, { side: 'platform' }, ifm(1))
       .expect(200);
     expect(gh.issues.get(n)!.state).toBe('open');
@@ -1025,6 +1042,7 @@ describe('tracker sync (WORK-003, INT-006)', () => {
     gh.foreignUrl = true;
     try {
       const r = await dave
+        .at(native.publicUrl)
         .post(`/v1/tasks/${t.id}/tracker-link`, { repositoryId: ids.repo, createIssue: true }, h)
         .expect(409);
       expect(r.body.detail).toContain('github.com');
@@ -1185,7 +1203,7 @@ describe('tracker sync (WORK-003, INT-006)', () => {
     await client(native.publicUrl, 'bob@beta.test')
       .get(`/v1/tasks/${ids.task}/tracker-link`, bh)
       .expect(404);
-    await bob.post(`/v1/tracker-links/${ids.link}/sync`, {}, bh).expect(404);
+    await bob.at(native.publicUrl).post(`/v1/tracker-links/${ids.link}/sync`, {}, bh).expect(404);
     await client(native.publicUrl, 'bob@beta.test')
       .get(`/v1/tracker-links/${ids.link}/conflicts`, bh)
       .expect(404);
@@ -1197,6 +1215,7 @@ describe('tracker sync (WORK-003, INT-006)', () => {
       )
       .expect(404);
     await bob
+      .at(native.publicUrl)
       .post(
         `/v1/tracker-conflicts/${ids.conflict}/resolve`,
         { side: 'platform' },
@@ -1204,9 +1223,10 @@ describe('tracker sync (WORK-003, INT-006)', () => {
       )
       .expect(404);
     await bob
+      .at(native.publicUrl)
       .post(`/v1/tasks/${ids.task}/tracker-link`, { repositoryId: ids.repo, createIssue: true }, bh)
       .expect(404);
-    await bob.post(`/v1/tracker-links/${ids.link}/sync`, {}, h).expect(404);
+    await bob.at(native.publicUrl).post(`/v1/tracker-links/${ids.link}/sync`, {}, h).expect(404);
     // A repository of another tenant, or one with no connection.
     const t = await newTask('Elsewhere');
     await link(t.id, { repositoryId: randomUUID(), createIssue: true }, 404);
@@ -1221,5 +1241,23 @@ describe('tracker sync (WORK-003, INT-006)', () => {
     ).body.id;
     await link(t.id, { repositoryId: bare, createIssue: true }, 409);
     await alice.get(`/v1/tasks/${t.id}/tracker-link`, h).expect(404);
+  });
+  it('concurrent keyed creates leave one open issue and replay on either server', async () => {
+    const task = await newTask('Concurrent issue creation');
+    const path = `/v1/tasks/${task.id}/tracker-link`;
+    const headers = { ...h, 'Idempotency-Key': randomUUID() };
+    const data = { repositoryId: ids.repo, createIssue: true };
+    const create = () => blueprintMember.post(path, data, headers).expect(201);
+    const [a, b] = await Promise.all([create(), create()]);
+    expect(a.body).toEqual(b.body);
+    const writes = gh.writes;
+    expect((await dave.post(path, data, headers).expect(201)).body).toEqual(a.body);
+    expect((await create()).body).toEqual(a.body);
+    expect(gh.writes).toBe(writes);
+    expect(
+      [...gh.issues.values()]
+        .filter((i) => i.title === task.title && i.state === 'open')
+        .map((i) => i.number),
+    ).toEqual([a.body.issueNumber]);
   });
 });

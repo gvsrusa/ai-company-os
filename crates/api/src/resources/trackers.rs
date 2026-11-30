@@ -1,3 +1,6 @@
+mod create;
+mod provider;
+mod sync;
 use super::*;
 use axum::{
     Router,
@@ -7,8 +10,19 @@ use axum::{
 
 pub fn router() -> Router<App> {
     Router::new()
-        .route("/v1/tasks/{task_id}/tracker-link", get(task_link))
+        .route(
+            "/v1/tasks/{task_id}/tracker-link",
+            get(task_link).post(create::handler),
+        )
         .route("/v1/tracker-links/{link_id}", patch(update))
+        .route(
+            "/v1/tracker-links/{link_id}/sync",
+            axum::routing::post(sync::handler),
+        )
+        .route(
+            "/v1/tracker-conflicts/{conflict_id}/resolve",
+            axum::routing::post(sync::resolve),
+        )
         .route("/v1/tracker-links/{link_id}/conflicts", get(conflicts))
 }
 
@@ -52,10 +66,13 @@ async fn conflicts(
             .fetch_optional(&mut *ctx.tx)
             .await?
             .ok_or(Problem::Missing)?;
-        let rows: Vec<String> = sqlx::query_scalar(include_str!("trackers/conflicts.sql"))
-            .bind(&key)
-            .fetch_all(&mut *ctx.tx)
-            .await?;
+        let rows: Vec<String> = sqlx::query_scalar(concat!(
+            include_str!("trackers/conflicts.sql"),
+            " WHERE c.link_id=$1::text::uuid ORDER BY c.detected_at DESC LIMIT 100"
+        ))
+        .bind(&key)
+        .fetch_all(&mut *ctx.tx)
+        .await?;
         let items: Vec<Value> = rows
             .iter()
             .map(|s| serde_json::from_str(s))
@@ -138,4 +155,15 @@ async fn update_policy(
     let dto = link(&mut ctx.tx, &task).await?;
     ctx.tx.commit().await?;
     Ok(write::versioned(dto))
+}
+async fn audit(
+    tx: &mut Tx,
+    change: &change::Change<'_>,
+    action: &str,
+    event: &str,
+    metadata: Value,
+) -> Result<(), Problem> {
+    let mut payload = metadata.clone();
+    payload["id"] = json!(change.key);
+    change.record(tx, action, event, metadata, payload).await
 }
