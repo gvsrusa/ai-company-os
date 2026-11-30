@@ -9,6 +9,7 @@ pub mod catalog;
 mod change;
 mod collation;
 pub mod connections;
+pub mod contract_evidence;
 pub mod design_systems;
 pub mod file_starts;
 pub mod grants;

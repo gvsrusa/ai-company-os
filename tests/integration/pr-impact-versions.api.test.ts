@@ -13,7 +13,8 @@ import {
 } from '@aicos/contracts';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -26,6 +27,7 @@ import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
 let bob: ApiClient; // another tenant
@@ -108,6 +110,7 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
@@ -256,6 +259,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   await new Promise((r) => github.server?.close(r));
@@ -382,8 +386,12 @@ describe('impact checks against every pinned version (ADR-0066)', () => {
       },
     });
     // Another tenant sees neither the check nor the evidence.
-    await bob.get(`/v1/pull-requests/${prId}/impact-checks/latest`, bh).expect(404);
-    await bob.get(`/v1/pull-requests/${prId}/contract-evidence`, bh).expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/pull-requests/${prId}/impact-checks/latest`, bh)
+      .expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/pull-requests/${prId}/contract-evidence`, bh)
+      .expect(404);
     await bob
       .post(`/v1/pull-requests/${prId}/impact-checks`, { expectedHeadSha: sha('1') }, bh)
       .expect(404);
@@ -456,7 +464,12 @@ describe('impact checks against every pinned version (ADR-0066)', () => {
       [fresh.id],
     );
     const latest = PullRequestImpactCheckLatest.parse(
-      (await alice.get(`/v1/pull-requests/${prId}/impact-checks/latest`, h).expect(200)).body,
+      await compareApiRead(
+        client(native.publicUrl, 'alice@alpha.test'),
+        alice,
+        `/v1/pull-requests/${prId}/impact-checks/latest`,
+        h,
+      ),
     );
     expect(latest.check).toMatchObject({ stale: true, staleReasons: ['versions_not_checked'] });
     expect(latest.check!.interfaces[0]!.versions).toBeNull();

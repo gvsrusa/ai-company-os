@@ -12,7 +12,8 @@ import {
 } from '@aicos/contracts';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -24,6 +25,7 @@ import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let dave: ApiClient; // auditor
 let bob: ApiClient; // another tenant
@@ -98,6 +100,7 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
@@ -194,6 +197,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   await new Promise((r) => github.server?.close(r));
@@ -231,7 +235,12 @@ describe('pull request impact checks (ADR-0060)', () => {
     as.post(`/v1/pull-requests/${prId}/impact-checks`, { expectedHeadSha: head }, headers);
   const latest = async (prId: string) =>
     PullRequestImpactCheckLatest.parse(
-      (await alice.get(`/v1/pull-requests/${prId}/impact-checks/latest`, h).expect(200)).body,
+      await compareApiRead(
+        client(native.publicUrl, 'alice@alpha.test'),
+        alice,
+        `/v1/pull-requests/${prId}/impact-checks/latest`,
+        h,
+      ),
     );
 
   it('reports compatible with the registered consumers, and nothing before a check', async () => {
@@ -352,7 +361,9 @@ describe('pull request impact checks (ADR-0060)', () => {
 
   it('is not found for another tenant and refused to an auditor', async () => {
     await run(ids.pr!, sha('6'), bob, bh).expect(404);
-    await bob.get(`/v1/pull-requests/${ids.pr}/impact-checks/latest`, bh).expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/pull-requests/${ids.pr}/impact-checks/latest`, bh)
+      .expect(404);
     await run(ids.pr!, sha('6'), bob).expect(404); // no membership in the tenant
     const forbidden = await run(ids.pr!, sha('6'), dave).expect(403);
     expect(forbidden.body.code).toBe('forbidden');

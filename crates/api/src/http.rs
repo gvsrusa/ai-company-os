@@ -158,6 +158,7 @@ pub enum Problem {
     ResourceConflict(&'static str),
     LifecycleConflict(String),
     OutcomeKnown(String),
+    ContractEvidenceStale(String),
     SlugTaken(&'static str),
     FirstProjectExists,
     BlueprintPlanChanged,
@@ -270,6 +271,11 @@ impl Problem {
             Self::ArtifactAmbiguous(detail, _) => {
                 (StatusCode::CONFLICT, "artifact_ambiguous", detail.as_str())
             }
+            Self::ContractEvidenceStale(detail) => (
+                StatusCode::CONFLICT,
+                "contract_evidence_stale",
+                detail.as_str(),
+            ),
             Self::OutcomeKnown(detail) => (
                 StatusCode::CONFLICT,
                 "run_outcome_not_unknown",

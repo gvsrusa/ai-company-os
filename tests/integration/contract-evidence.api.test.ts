@@ -12,7 +12,7 @@ import {
 } from '@aicos/contracts';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
@@ -268,7 +268,12 @@ const execute = async (id: string, status: number) =>
     .expect(status);
 const evidence = async (prId: string, as: ApiClient = alice) =>
   ContractEvidence.parse(
-    (await as.get(`/v1/pull-requests/${prId}/contract-evidence`, h).expect(200)).body,
+    await compareApiRead(
+      as === alice ? nativeAlice : client(native.publicUrl, 'dave@alpha.test'),
+      as,
+      `/v1/pull-requests/${prId}/contract-evidence`,
+      h,
+    ),
   );
 const policyPath = () => `/v1/repositories/${ids.repo}/merge-policy`;
 
@@ -367,6 +372,16 @@ describe('contract evidence for merge (ADR-0063)', () => {
     expect(await evidence(prId)).toMatchObject({ state: 'clean', canRecordException: false });
     const req = ApprovalRequest.parse((await ask(prId).expect(201)).body);
     expect(req.target.contractEvidence).toMatchObject({ checkId: c.id });
+    expect(
+      (
+        await compareApiRead(
+          nativeAlice,
+          alice,
+          `/v1/approval-requests/${req.id}/contract-evidence`,
+          h,
+        )
+      ).state,
+    ).toBe('clean');
     await forcePush(3, prId, sha('4'));
     // The decision is refused; nothing is recorded.
     const d = await decide(req.id, 409);
@@ -377,7 +392,12 @@ describe('contract evidence for merge (ADR-0063)', () => {
     expect(again.body.code).toBe('contract_evidence_stale');
     expect(again.body.detail).toContain('head changed');
     const bound = ContractEvidence.parse(
-      (await alice.get(`/v1/approval-requests/${req.id}/contract-evidence`, h).expect(200)).body,
+      await compareApiRead(
+        nativeAlice,
+        alice,
+        `/v1/approval-requests/${req.id}/contract-evidence`,
+        h,
+      ),
     );
     expect(bound).toMatchObject({ state: 'stale', check: { id: c.id } });
 
@@ -449,20 +469,28 @@ describe('contract evidence for merge (ADR-0063)', () => {
 
     const path = `/v1/pull-requests/${prId}/impact-checks/${c.id}/exception`;
     // A member cannot record it; another tenant cannot see it; a reason is required.
-    await dave.post(path, { reason: 'Spec is generated later.' }, h).expect(403);
-    await bob.post(path, { reason: 'x' }, bh).expect(404);
-    await bob.get(`/v1/pull-requests/${prId}/contract-evidence`, bh).expect(404);
-    await bob.get(`/v1/approval-requests/${req.id}/contract-evidence`, bh).expect(404);
-    await alice.post(path, { reason: '   ' }, h).expect(400);
+    await client(native.publicUrl, 'dave@alpha.test')
+      .post(path, { reason: 'Spec is generated later.' }, h)
+      .expect(403);
+    await client(native.publicUrl, 'bob@beta.test').post(path, { reason: 'x' }, bh).expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/pull-requests/${prId}/contract-evidence`, bh)
+      .expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/approval-requests/${req.id}/contract-evidence`, bh)
+      .expect(404);
+    await nativeAlice.post(path, { reason: '   ' }, h).expect(400);
     const e = ContractEvidenceException.parse(
       (
-        await alice
+        await nativeAlice
           .post(path, { reason: 'Spec is generated at release; checked by hand.' }, h)
           .expect(201)
       ).body,
     );
     expect(e).toMatchObject({ checkId: c.id, headSha: sha('7'), compatibility: 'unknown' });
-    expect((await alice.post(path, { reason: 'again' }, h).expect(409)).body.code).toBe('conflict');
+    expect((await nativeAlice.post(path, { reason: 'again' }, h).expect(409)).body.code).toBe(
+      'conflict',
+    );
     const audit = await db.su.query(
       `SELECT event_metadata FROM audit_events WHERE action = 'pull_request.contract_exception_recorded' AND resource_id = $1`,
       [prId],
@@ -490,7 +518,7 @@ describe('contract evidence for merge (ADR-0063)', () => {
     github.files.set(`${sha('9')}:${SPEC}`, '{ nope');
     const unknown = await check(prId, sha('9'));
     await forcePush(7, prId, sha('a'));
-    const r = await carol
+    const r = await client(native.publicUrl, 'carol@alpha.test')
       .post(`/v1/pull-requests/${prId}/impact-checks/${unknown.id}/exception`, { reason: 'x' }, h)
       .expect(409);
     expect(r.body.code).toBe('contract_evidence_stale');
