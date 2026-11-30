@@ -44,11 +44,43 @@ pub(super) async fn identity(client: &Client, token: &str) -> Result<Option<Stri
         .map_err(|_| Failure::Temporary)?
 }
 
-async fn fetch_login(
+async fn fetch_login(client: &Client, url: Url, token: &str) -> Result<Option<String>, Failure> {
+    let reply = get(client, url, token)
+        .await
+        .map_err(|_| Failure::Temporary)?;
+    let status = reply.status();
+    if status.is_server_error() {
+        return Err(Failure::Temporary);
+    }
+    if !status.is_success() {
+        return Err(Failure::Rejected(format!(
+            "GitHub returned {}",
+            status.as_u16()
+        )));
+    }
+    let bytes = reply
+        .bytes()
+        .await
+        .map_err(|_| Failure::Rejected("terminated".into()))?;
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+    if bytes.is_empty() {
+        return Err(Failure::Rejected("Unexpected end of JSON input".into()));
+    }
+    let data: Value = serde_json::from_slice(bytes)
+        .map_err(|_| Failure::Rejected("GitHub returned invalid JSON".into()))?;
+    if data.is_null() {
+        return Err(Failure::Rejected(
+            "Cannot read properties of null (reading 'login')".into(),
+        ));
+    }
+    Ok(data.get("login").and_then(Value::as_str).map(str::to_owned))
+}
+/// Follow the same redirect and credential rules for every GitHub read.
+pub(in crate::resources) async fn get(
     client: &Client,
     mut url: Url,
     token: &str,
-) -> Result<Option<String>, Failure> {
+) -> Result<reqwest::Response, ()> {
     let mut authorized = true;
     for hop in 0..=20 {
         let mut request = client
@@ -59,7 +91,7 @@ async fn fetch_login(
         if authorized {
             request = request.bearer_auth(token);
         }
-        let reply = request.send().await.map_err(|_| Failure::Temporary)?;
+        let reply = request.send().await.map_err(|_| ())?;
         let status = reply.status();
         if matches!(
             status,
@@ -74,41 +106,17 @@ async fn fetch_login(
                 .to_str()
                 .ok()
                 .and_then(|s| url.join(s).ok())
-                .ok_or(Failure::Temporary)?;
+                .ok_or(())?;
             if hop == 20 || !aicos_outbound::fetch_url_allowed(&next) {
-                return Err(Failure::Temporary);
+                return Err(());
             }
             authorized &= url.origin() == next.origin();
             url = next;
             continue;
         }
-        if status.is_server_error() {
-            return Err(Failure::Temporary);
-        }
-        if !status.is_success() {
-            return Err(Failure::Rejected(format!(
-                "GitHub returned {}",
-                status.as_u16()
-            )));
-        }
-        let bytes = reply
-            .bytes()
-            .await
-            .map_err(|_| Failure::Rejected("terminated".into()))?;
-        let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
-        if bytes.is_empty() {
-            return Err(Failure::Rejected("Unexpected end of JSON input".into()));
-        }
-        let data: Value = serde_json::from_slice(bytes)
-            .map_err(|_| Failure::Rejected("GitHub returned invalid JSON".into()))?;
-        if data.is_null() {
-            return Err(Failure::Rejected(
-                "Cannot read properties of null (reading 'login')".into(),
-            ));
-        }
-        return Ok(data.get("login").and_then(Value::as_str).map(str::to_owned));
+        return Ok(reply);
     }
-    Err(Failure::Temporary)
+    Err(())
 }
 
 #[cfg(test)]

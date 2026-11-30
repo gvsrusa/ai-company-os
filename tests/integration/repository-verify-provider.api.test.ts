@@ -6,7 +6,9 @@ import {
   type GitHubRepositoryService,
 } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { githubTransport } from '../support/github-transport.js';
 import { gitRoot, type GitRoot } from '../support/git.js';
 import { repositoryRowHref, setupLink } from '../../apps/web/src/components/setup-actions.js';
 
@@ -21,9 +23,11 @@ import { repositoryRowHref, setupLink } from '../../apps/web/src/components/setu
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
+let transport: Awaited<ReturnType<typeof githubTransport>>;
 let repos: GitRoot;
 let alice: ApiClient; // owner
-let bob: ApiClient; // owner of another tenant
 let tenant: string;
 let h: Record<string, string>;
 const ids: Record<string, string> = {};
@@ -110,16 +114,43 @@ beforeAll(async () => {
   repos.create('acme', 'admin', { 'README.md': '# admin\n' });
   api = await startApi(db, { env: { LOCAL_GIT_ROOT: repos.root }, github });
   alice = await api.as('alice@alpha.test');
-  bob = await api.as('bob@beta.test');
   tenant = await createTenant(alice, 'verify-provider');
   h = { 'X-Tenant-Id': tenant };
   ids.alice = (await alice.get('/v1/me').expect(200)).body.id as string;
   ids.ghVar = `${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ids.ghVar] = 'test-only-token';
+  transport = await githubTransport((req, res) => {
+    const m = /^\/repos\/([^/]+)\/([^/]+)(\/git\/ref\/heads\/main)?$/.exec(req.url ?? '');
+    githubReads++;
+    if (req.headers.authorization !== 'Bearer test-only-token') {
+      res.writeHead(401).end();
+      return;
+    }
+    if (!m || !onGitHub.has(`${m[1]}/${m[2]}`)) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.setHeader('content-type', 'application/json');
+    res.end(
+      JSON.stringify(
+        m[3]
+          ? { object: { sha: 'a'.repeat(40) } }
+          : { id: 4242, name: m[2], owner: { login: m[1] }, default_branch: 'main', private: true },
+      ),
+    );
+  });
+  native = await startNative(db.runtimeUrl, {
+    ...transport.env,
+    LOCAL_GIT_ROOT: repos.root,
+    ALLOW_LOCAL_GIT_REPOSITORIES: 'true',
+  });
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   ids.company = await companyWith('acme');
   ids.foreign = await companyWith('other');
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
+  await transport?.close();
   await api?.close();
   await db?.drop();
   repos?.remove();
@@ -171,7 +202,7 @@ describe('local git: Home → the exact repository row → verified with zero co
     const other = chosen.id === shop.id ? admin : shop;
     const before = githubReads;
     const v = Repository.parse(
-      (await alice.post(`/v1/repositories/${chosen.id}/verify`, {}, h).expect(200)).body,
+      (await rustAlice.post(`/v1/repositories/${chosen.id}/verify`, {}, h).expect(200)).body,
     );
     expect(v).toMatchObject({
       verificationStatus: 'verified',
@@ -192,10 +223,10 @@ describe('local git: Home → the exact repository row → verified with zero co
       'done',
     );
     // A connection id is refused for a local repository; another tenant cannot verify it.
-    await alice
+    await rustAlice
       .post(`/v1/repositories/${other.id}/verify`, { connectionId: ids.company }, h)
       .expect(400);
-    await bob
+    await client(native.publicUrl, 'bob@beta.test')
       .post(`/v1/repositories/${other.id}/verify`, {}, { 'X-Tenant-Id': tenant })
       .expect(404);
     expect(await repoRow(other.id)).toMatchObject({ verification_status: 'unverified' });
@@ -216,7 +247,7 @@ describe('GitHub: only an active GitHub connection of the same company, rechecke
 
     // An active connection that is not GitHub.
     const http = await connection(ids.company ?? '', 'http');
-    const r1 = await alice
+    const r1 = await rustAlice
       .post(`/v1/repositories/${repo.id}/verify`, { connectionId: http }, h)
       .expect(409);
     expect(r1.body.detail).toMatch(/GitHub connection/);
@@ -226,17 +257,17 @@ describe('GitHub: only an active GitHub connection of the same company, rechecke
       `UPDATE connections SET status = 'revoked', revoked_at = now(), revoked_by = $2 WHERE id = $1`,
       [gh, ids.alice],
     );
-    const r2 = await alice
+    const r2 = await rustAlice
       .post(`/v1/repositories/${repo.id}/verify`, { connectionId: gh }, h)
       .expect(409);
     expect(r2.body.detail).toMatch(/Verify the connection/);
     // Another company's active GitHub connection is not found for this repository.
     const foreign = await connection(ids.foreign ?? '', 'github');
-    await alice
+    await rustAlice
       .post(`/v1/repositories/${repo.id}/verify`, { connectionId: foreign }, h)
       .expect(404);
     // A GitHub repository needs a connection.
-    await alice.post(`/v1/repositories/${repo.id}/verify`, {}, h).expect(400);
+    await rustAlice.post(`/v1/repositories/${repo.id}/verify`, {}, h).expect(400);
     expect(await repoRow(repo.id)).toMatchObject({
       verification_status: 'unverified',
       observed_at: null,
@@ -246,15 +277,21 @@ describe('GitHub: only an active GitHub connection of the same company, rechecke
     // An eligible connection: the provider's answer decides.
     const ok = await connection(ids.company ?? '', 'github');
     const v = Repository.parse(
-      (await alice.post(`/v1/repositories/${repo.id}/verify`, { connectionId: ok }, h).expect(200))
-        .body,
+      (
+        await rustAlice
+          .post(`/v1/repositories/${repo.id}/verify`, { connectionId: ok }, h)
+          .expect(200)
+      ).body,
     );
     expect(v).toMatchObject({ verificationStatus: 'verified', defaultBranch: 'main' });
     expect(await repoRow(repo.id)).toMatchObject({ connection_id: ok });
     // Unreachable at the provider: recorded as unreachable, not assumed verified.
     const u = Repository.parse(
-      (await alice.post(`/v1/repositories/${gone.id}/verify`, { connectionId: ok }, h).expect(200))
-        .body,
+      (
+        await rustAlice
+          .post(`/v1/repositories/${gone.id}/verify`, { connectionId: ok }, h)
+          .expect(200)
+      ).body,
     );
     expect(u.verificationStatus).toBe('unreachable');
     expect(await repoRow(gone.id)).toMatchObject({ verification_status: 'unreachable' });

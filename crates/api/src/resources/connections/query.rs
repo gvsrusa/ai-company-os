@@ -28,7 +28,7 @@ pub(super) fn failure(f: Failure, secret: &str) -> String {
     redact(detail, secret)
 }
 
-pub(super) fn redact(detail: String, secret: &str) -> String {
+pub(in crate::resources) fn redact(detail: String, secret: &str) -> String {
     let redacted = if secret.encode_utf16().count() >= 8 {
         detail.replace(secret, "[REDACTED]")
     } else {

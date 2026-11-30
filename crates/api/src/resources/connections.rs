@@ -1,6 +1,6 @@
 //! Registered connections and their permitted read-only MCP tools.
 mod create;
-mod github;
+pub(super) mod github;
 mod query;
 mod verify;
 use super::{TenantScope, change::Change, ensure_company, input, scope, uuid_param, write};
@@ -18,6 +18,7 @@ use axum::{
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 pub(crate) use github::client as github_client;
+pub(super) use query::redact;
 use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
 

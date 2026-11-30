@@ -38,6 +38,7 @@ pub mod readiness;
 pub mod reconciliation;
 pub mod release_policy;
 pub mod releases;
+pub mod repositories;
 pub mod required_checks;
 pub mod requirements;
 pub mod review_questions;
