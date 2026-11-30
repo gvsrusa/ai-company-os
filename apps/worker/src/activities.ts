@@ -102,6 +102,12 @@ import {
   type CodingTarget,
   type PreparedContinuation,
 } from './coding.js';
+import {
+  changeMissingAt,
+  recordChangeMissing,
+  unchangedOutcome,
+  type Unchanged,
+} from './required-change.js';
 import { KNOWLEDGE_SEARCH_TOOL, knowledgeSearchTool } from './knowledge-receipts.js';
 import {
   firstIssue,
@@ -219,6 +225,11 @@ export interface RunContext {
    * Absent on runs started before it.
    */
   testRepair?: boolean;
+  /**
+   * ADR-0179: the run-start choice that the run must leave a net repository change before
+   * review (pinned on the run; coding runs only). Absent on runs started before it.
+   */
+  requireChange?: boolean;
 }
 
 /** Endpoint coordinates sent to a pool: the credential by reference name only. */
@@ -240,6 +251,8 @@ export type PublishOutcome =
   | { repair: { message: string } }
   /** ADR-0169: the final tests did not pass; nothing was written to the repository. */
   | { withheld: { reason: string } }
+  /** ADR-0179: the run must change the repository and its final files change nothing. */
+  | { unchanged: Unchanged }
   | null;
 
 export const PUBLICATION_CONFLICT = 'PublicationConflict';
@@ -538,7 +551,8 @@ async function poolOffers(
       | 'write_precondition'
       | 'compact_recovery'
       | 'workspace_delete'
-      | 'publish_only_if_green',
+      | 'publish_only_if_green'
+      | 'require_change',
   ) => boolean
 > {
   const online = await trx
@@ -926,6 +940,18 @@ export function createActivities(deps: Deps) {
             `publish_gate_unavailable: this run publishes only if its final tests pass, and no worker of its private pool that can withhold a failing publication (${poolJobRelease(['publish_only_if_green'])} or later) is online; nothing was started. Upgrade the private worker, or start the run without the option.`,
             'PoolWorkerOutdated',
           );
+        // ADR-0179: likewise a private run that must change its repository needs a worker that
+        // can report a publication that changes nothing (the lease gives the job to no other).
+        if (
+          run.repository_change_required &&
+          run.worker_pool_id &&
+          coding &&
+          !has('require_change')
+        )
+          throw ApplicationFailure.nonRetryable(
+            `repository_change_unavailable: this run must change its repository, and no worker of its private pool that can check a publication for a net change (${poolJobRelease(['require_change'])} or later) is online; nothing was started. Upgrade the private worker, or start the run without the option.`,
+            'PoolWorkerOutdated',
+          );
         const edit =
           coding && run.effective_tools.includes(WORKSPACE_EDIT_GRANT) && has('workspace_edit');
         const search =
@@ -1061,6 +1087,7 @@ export function createActivities(deps: Deps) {
           pool: pool ? { taskQueue: pool.task_queue, workspaceTools: [...WORKSPACE_TOOLS] } : null,
           deadlineAt: deadline ? deadline.getTime() : null,
           ...(run.test_repair ? { testRepair: true } : {}),
+          ...(run.repository_change_required && coding ? { requireChange: true } : {}),
         };
       });
     },
@@ -2836,12 +2863,15 @@ export function createActivities(deps: Deps) {
       seq?: number;
       /** ADR-0122: the run's one repair is still available (absent: never offered). */
       repair?: boolean;
+      /** ADR-0179: the run's one correction is still available (absent: never offered). */
+      correct?: boolean;
     }): Promise<
       | { existing: { url: string; number: number } }
       | { nothing: true }
       | { publish: PoolPublishInput }
       | { repair: { message: string } }
       | { withheld: { reason: string } }
+      | { unchanged: Unchanged }
     > {
       const env = envelope(input.token, envelopeKey);
       // ADR-0092: publication is authorized (committed) before the pool is asked to publish.
@@ -2896,9 +2926,12 @@ export function createActivities(deps: Deps) {
           .where('type', '=', 'WORKSPACE_PREPARED')
           .executeTakeFirst();
         if (!target || !prepared) return { nothing: true as const };
+        // ADR-0179: a retried plan of the attempt that found no change returns that decision.
+        const missing =
+          input.seq !== undefined ? await changeMissingAt(trx, env, input.seq + 1) : null;
+        if (missing) return { unchanged: unchangedOutcome(missing) };
         // ADR-0127: verified records; a missing or corrupt artifact stops the publication here.
         const writes = await recordedWrites(trx, env);
-        if (writes.length === 0) return { nothing: true as const };
         const files = finalFiles(writes);
         const p = prepared.payload as {
           baseSha: string;
@@ -2906,6 +2939,26 @@ export function createActivities(deps: Deps) {
           continuation?: PreparedContinuation;
           branch?: unknown;
         };
+        const requireChange = run.repository_change_required === true;
+        // ADR-0179: nothing recorded changes nothing; decided here, no pool job needed. A run
+        // that judges a recorded tree needs a sequence-fenced plan (every run since 0079).
+        if (writes.length === 0 && requireChange && input.seq !== undefined)
+          return {
+            unchanged: await recordChangeMissing(
+              trx,
+              env,
+              input.seq,
+              {
+                revision: workspaceRevision(p.baseSha, []),
+                baseSha: p.baseSha,
+                operations: 0,
+                paths: 0,
+              },
+              input.correct === true,
+              (seq, type, payload) => emit(trx, env, run.company_id, seq, type, payload),
+            ),
+          };
+        if (writes.length === 0) return { nothing: true as const };
         // ADR-0136: built by the same function the write-time size check measures.
         return {
           publish: poolPublication({
@@ -2919,6 +2972,8 @@ export function createActivities(deps: Deps) {
             repair: input.repair === true && !first,
             // ADR-0169: the run's pinned choice; only a release that has it takes the job.
             onlyIfGreen: run.publish_only_if_green === true,
+            // ADR-0179: likewise (1.4.0); absent from every publication of an older run.
+            requireChange: requireChange && input.seq !== undefined,
           }),
         };
       });
@@ -2936,10 +2991,13 @@ export function createActivities(deps: Deps) {
       seq: number;
       plan: PoolPublishInput;
       result: unknown;
+      /** ADR-0179: the run's one correction is still available (absent: never offered). */
+      correct?: boolean;
     }): Promise<
       | { url: string; number: number; testsPassed: boolean | null }
       | { repair: { message: string } }
       | { withheld: { reason: string } }
+      | { unchanged: Unchanged }
     > {
       const env = envelope(input.token, envelopeKey);
       const r = PoolPublished.safeParse(input.result);
@@ -2957,6 +3015,7 @@ export function createActivities(deps: Deps) {
           | { url: string; number: number; testsPassed: boolean | null }
           | { repair: { message: string } }
           | { withheld: { reason: string } }
+          | { unchanged: Unchanged }
           | { conflict: string }
         > => {
           const run = await runRow(trx, env);
@@ -2980,6 +3039,43 @@ export function createActivities(deps: Deps) {
                 ),
               },
             };
+          // ADR-0179: a retried record of the attempt that found no change returns that.
+          const missing = await changeMissingAt(trx, env, input.seq + 1);
+          if (missing) return { unchanged: unchangedOutcome(missing) };
+          if (pub.status === 'unchanged') {
+            // Only a judgement the run asked for, of exactly the recorded files it was given.
+            if (input.plan.requireChange !== true || !run.repository_change_required)
+              throw poolFailure(
+                'the private worker reported an unchanged publication the run did not ask it to judge',
+              );
+            const writes = await recordedWrites(trx, env);
+            const files = finalFiles(writes);
+            const revision = workspaceRevision(input.plan.baseSha, files);
+            if (
+              pub.revision !== revision ||
+              !input.plan.files ||
+              workspaceRevision(input.plan.baseSha, input.plan.files) !== revision
+            )
+              throw poolFailure(
+                'the private worker judged another workspace revision than the run recorded',
+              );
+            await poolOf(trx, deps, run);
+            return {
+              unchanged: await recordChangeMissing(
+                trx,
+                env,
+                input.seq,
+                {
+                  revision,
+                  baseSha: input.plan.baseSha,
+                  operations: writes.length,
+                  paths: files.length,
+                },
+                input.correct === true,
+                (seq, type, payload) => emit(trx, env, run.company_id, seq, type, payload),
+              ),
+            };
+          }
           const task = await trx
             .selectFrom('tasks')
             .select('repository_id')
@@ -3463,6 +3559,8 @@ export function createActivities(deps: Deps) {
       taskTitle: string;
       /** ADR-0122: the run's one repair is still available (absent: never offered). */
       repair?: boolean;
+      /** ADR-0179: the run's one correction is still available (absent: never offered). */
+      correct?: boolean;
     }): Promise<PublishOutcome> {
       const env = envelope(input.token, envelopeKey);
       // ADR-0092: publication is authorized (committed) before any repository write.
@@ -3495,7 +3593,14 @@ export function createActivities(deps: Deps) {
           input.seq,
           (seq, type, payload) => emit(trx, env, run.company_id, seq, type, payload),
           // ADR-0169: the run's pinned choice (never the workflow's).
-          { repair: input.repair === true, onlyIfGreen: run.publish_only_if_green === true },
+          {
+            repair: input.repair === true,
+            onlyIfGreen: run.publish_only_if_green === true,
+            // ADR-0179: the run's pinned choice (never the workflow's); the correction is the
+            // workflow's allowance.
+            requireChange: run.repository_change_required === true,
+            correct: input.correct === true,
+          },
         );
       });
       if (!outcome) return null;
@@ -3503,6 +3608,8 @@ export function createActivities(deps: Deps) {
       if (outcome.kind === 'conflict') throw publicationConflict(outcome.message);
       if (outcome.kind === 'repair') return { repair: { message: outcome.message } };
       if (outcome.kind === 'withheld') return { withheld: { reason: outcome.reason } };
+      if (outcome.kind === 'unchanged')
+        return { unchanged: { correction: outcome.correction, reason: outcome.reason } };
       return { url: outcome.url, number: outcome.number, testsPassed: outcome.testsPassed };
     },
   };

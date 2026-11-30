@@ -1,0 +1,153 @@
+import type { z } from 'zod';
+import type { RunFileStart, RunIntent } from '@aicos/contracts';
+import type { FieldSpec } from '@/components/action-form';
+import type { Choice } from '@/app/t/[tenantId]/task/[taskId]/start-run';
+
+/**
+ * ADR-0180: the start terms the web forms submit, as plain functions shared by the forms, their
+ * server actions and the integration tests (no runtime imports beyond zod types, so the tests
+ * exercise exactly what the form posts). The API re-checks every term.
+ */
+
+const str = (fd: FormData, k: string) => {
+  const v = fd.get(k);
+  return typeof v === 'string' ? v : '';
+};
+const on = (fd: FormData, k: string) => fd.get(k) === 'true';
+
+type Source = z.infer<typeof RunFileStart>['source'];
+/** The earlier attempt a pending authorization starts from, as stored on it. */
+export type StoredSource = NonNullable<z.infer<typeof RunIntent>['startFrom']>;
+export type SourceAnswer = { ok: true; source: Source } | { ok: false; error: string };
+
+/**
+ * ADR-0180: the stored source of the authorization being changed or renewed, resolved again
+ * from its records. Kept only when it is still exactly what was authorized: the same run,
+ * terminal event, manifest digest and base commit, and still eligible. Otherwise it is refused
+ * with the reason (the form then offers only explicit replacements: another attempt or a clean
+ * start), never silently replaced.
+ */
+export function keptSource(stored: StoredSource, answer: SourceAnswer, tenantId: string): Choice {
+  const refuse = (message: string): Choice => ({
+    state: 'refused',
+    runId: stored.runId,
+    message: `${message} The current authorization is unchanged until you save another choice.`,
+  });
+  if (!answer.ok) return refuse(answer.error);
+  const s = answer.source;
+  if (!s.eligible || !s.terminal || !s.manifestDigest)
+    return refuse(s.refusal?.message ?? 'This attempt cannot be started from any more.');
+  if (
+    s.terminal.seq !== stored.terminalSeq ||
+    s.manifestDigest !== stored.manifestDigest ||
+    s.baseSha !== stored.baseSha
+  )
+    return refuse('Its recorded files are no longer the ones this authorization was given.');
+  return {
+    state: 'chosen',
+    from: { runId: stored.runId, href: `/t/${tenantId}/run/${stored.runId}`, source: s },
+  };
+}
+
+/**
+ * ADR-0170/0180: the hidden inputs the authorization form's source picker submits for a choice.
+ * `kept`: the form opened with a stored source (Change or Renew), so its outcome is always
+ * explicit: these files, or a deliberate clean start.
+ */
+export function intentSourceInputs(choice: Choice, kept: boolean): [string, string][] {
+  const out: [string, string][] = kept ? [['sourceKept', '1']] : [];
+  if (choice.state === 'chosen') {
+    const s = choice.from.source;
+    if (s.terminal && s.manifestDigest)
+      return [
+        ...out,
+        ['startFromRunId', choice.from.runId],
+        ['startFromSeq', String(s.terminal.seq)],
+        ['startFromDigest', s.manifestDigest],
+      ];
+    return [...out, ['startFromUnresolved', '1']];
+  }
+  if (choice.state === 'none') return kept ? [...out, ['startClean', '1']] : out;
+  return [...out, ['startFromUnresolved', '1']];
+}
+
+/** The run-intent PUT body from the authorization form, or the reason nothing is sent. */
+export function runIntentRequest(
+  fd: FormData,
+  nowMs: number,
+): { error: string } | { body: Record<string, unknown> } {
+  // ADR-0170: an attempt was picked but is not resolved (still checking, or refused): never
+  // authorize a clean start in its place.
+  if (fd.has('startFromUnresolved'))
+    return {
+      error:
+        'The attempt you chose cannot be used. Choose another attempt or select “Start clean instead”. Nothing was authorized.',
+    };
+  // ADR-0180: a form opened with a stored source submits it, or a deliberate clean start.
+  if (fd.has('sourceKept') && !fd.has('startFromRunId') && !fd.has('startClean'))
+    return {
+      error:
+        'The files this authorization starts from were not confirmed. Keep them, choose another attempt or select “Start clean instead”. Nothing was authorized.',
+    };
+  const days = Number.parseInt(str(fd, 'expiresInDays'), 10);
+  const expiresAt = new Date(nowMs + (Number.isFinite(days) ? days : 0) * 86_400_000).toISOString();
+  return {
+    body: {
+      agentId: str(fd, 'agentId'),
+      expiresAt,
+      // ADR-0128: the one-repair choice, pinned on the intent and the run it starts.
+      ...(on(fd, 'testRepair') ? { testRepair: true } : {}),
+      // ADR-0174: the publish gate, an immutable term of the intent and the run it starts.
+      ...(on(fd, 'publishOnlyIfGreen') ? { publishOnlyIfGreen: true } : {}),
+      // ADR-0179 (stream A's term): passed through when the form offers it.
+      ...(on(fd, 'repositoryChangeRequired') ? { repositoryChangeRequired: true } : {}),
+      // ADR-0174: the pending authorization the form replaced, as shown (empty: none).
+      ...(fd.has('replacesIntentId')
+        ? { replacesIntentId: str(fd, 'replacesIntentId') || null }
+        : {}),
+      // ADR-0170: the earlier attempt's files, exactly as shown.
+      ...(fd.has('startFromRunId') && !fd.has('startClean')
+        ? {
+            startFrom: {
+              runId: str(fd, 'startFromRunId'),
+              terminalSeq: Number(str(fd, 'startFromSeq')),
+              manifestDigest: str(fd, 'startFromDigest'),
+            },
+          }
+        : {}),
+    },
+  };
+}
+
+/**
+ * ADR-0180: the start terms beside a tested baseline: the one-repair choice (ADR-0122) and the
+ * publish gate (ADR-0169), exactly as the direct start offers them.
+ */
+export const BASELINE_START_FIELDS: FieldSpec[] = [
+  {
+    kind: 'checkbox',
+    name: 'testRepair',
+    label: 'Let the agent fix a failing final test once',
+    help: 'If the tests before publishing fail with a readable assertion failure, the report goes back to the run for one repair attempt within the same limits. Needs an AI employee with workspace tools. The choice is fixed once the run starts.',
+  },
+  {
+    kind: 'checkbox',
+    name: 'publishOnlyIfGreen',
+    label: 'Publish only if final tests pass',
+    help: 'If the final tests of the run’s last files fail, time out, find no tests or cannot be read, nothing is pushed: no branch and no pull request. On a private worker pool it needs a worker that supports it. The choice is fixed once the run starts.',
+  },
+];
+
+/** The direct-start body of "Start from this tested baseline", with the chosen terms. */
+export function baselineStartBody(
+  fd: FormData,
+  ids: { agentId: string; repositoryId: string; checkId: string },
+) {
+  return {
+    agentId: ids.agentId,
+    expectedRepositoryId: ids.repositoryId,
+    baselineCheckId: ids.checkId,
+    ...(on(fd, 'testRepair') ? { testRepair: true } : {}),
+    ...(on(fd, 'publishOnlyIfGreen') ? { publishOnlyIfGreen: true } : {}),
+  };
+}

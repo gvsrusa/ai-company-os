@@ -84,6 +84,7 @@ const EVENT_TEXT: Record<string, string> = {
   TEST_REPAIR_REQUESTED: 'Returned failing tests for one repair',
   PUBLICATION_CONFLICT: 'Publication conflict',
   PUBLICATION_WITHHELD: 'Withheld the publication',
+  REPOSITORY_CHANGE_MISSING: 'Finished without a repository change',
 };
 
 /**
@@ -176,6 +177,14 @@ function detail(type: string, p: Record<string, unknown>): string {
     case 'PUBLICATION_WITHHELD': {
       const r = report(p);
       return `${r ? `${TEST_NOT_PASSED[r.outcome] ?? 'tests failed'}, ${countText(r)}; ` : ''}nothing was written to the repository`;
+    }
+    case 'REPOSITORY_CHANGE_MISSING': {
+      const ops = typeof p.operations === 'number' ? p.operations : 0;
+      const what =
+        ops === 0
+          ? 'no file written or deleted'
+          : `${ops} ${ops === 1 ? 'operation' : 'operations'}, all back to the base content`;
+      return `${what}; ${p.correction === 'offered' ? 'returned to the agent for one correction' : p.afterCorrection === true ? 'still none after the correction, so the run failed' : 'no allowance left for a correction, so the run failed'}; nothing was published`;
     }
     case 'PR_OPENED':
       return `#${s('number')} ${s('url')}, ${p.testsPassed ? 'tests passed' : `${TEST_NOT_PASSED[s('testOutcome')] ?? 'tests failed'}${p.draft === true ? ', draft' : ''}`}${p.recovered === true ? ', recovered from an earlier attempt' : ''}${typeof p.readyDespiteTests === 'string' ? `. ${p.readyDespiteTests}` : ''}`;
@@ -811,6 +820,12 @@ export default async function RunInspector({
                   {run.publishOnlyIfGreen
                     ? 'Only if the final tests pass (chosen at start)'
                     : 'A draft pull request when the final tests do not pass'}
+                </dd>
+                <dt>Repository change</dt>
+                <dd>
+                  {run.repositoryChangeRequired
+                    ? 'Required: an empty finish gets one correction, then fails (chosen at start)'
+                    : 'Not required'}
                 </dd>
               </>
             )}

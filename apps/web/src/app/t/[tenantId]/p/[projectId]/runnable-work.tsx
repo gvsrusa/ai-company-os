@@ -70,7 +70,16 @@ export function RunnableWorkSection({
       )}
       {work && scan?.restarted && (
         <p className="m-0 border-b px-4 py-2 text-[13px] text-muted-foreground">
-          The tasks or employees changed since the last page, so this is a fresh scan.
+          The tasks, employees or execution policy changed since the last page, so this is a fresh
+          scan.
+        </p>
+      )}
+      {work && scan && scan.recovered.length > 0 && (
+        <p className="m-0 border-b px-4 py-2 text-[13px] text-muted-foreground">
+          {scan.recovered.map((a) => a.name).join(', ')}{' '}
+          {scan.recovered.length === 1 ? 'can' : 'can each'} run again since the last page, so the
+          scan went back to the pairs it had skipped for{' '}
+          {scan.recovered.length === 1 ? 'them' : 'these employees'}.
         </p>
       )}
       {work?.match && (

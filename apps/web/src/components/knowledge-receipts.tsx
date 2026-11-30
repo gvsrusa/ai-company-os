@@ -311,6 +311,8 @@ export async function AcceptedWorkSection({
   tenantId,
   knowledgeId,
   cursor,
+  undecided = false,
+  project,
   base,
   people,
   canDecide,
@@ -318,6 +320,10 @@ export async function AcceptedWorkSection({
   tenantId: string;
   knowledgeId: string;
   cursor: string | undefined;
+  /** ADR-0181: only rows nobody has reviewed for the current correction (from My Work). */
+  undecided?: boolean;
+  /** ADR-0181: only acceptances in this project (My Work filtered by it). */
+  project?: string | undefined;
   /** This entry page's address. */
   base: string;
   /** For naming who decided (ADR-0176). */
@@ -325,13 +331,21 @@ export async function AcceptedWorkSection({
   /** UI hint only (the API decides): the reader's role may record decisions. */
   canDecide: boolean;
 }) {
+  const filter = new URLSearchParams();
+  if (undecided) filter.set('review', 'undecided');
+  if (undecided && project) filter.set('project', project);
+  const query = new URLSearchParams(filter);
+  if (cursor) query.set('cursor', cursor);
   const res = await api(
     KnowledgeAcceptedWork,
     `/v1/knowledge/${encodeURIComponent(knowledgeId)}/accepted-work${
-      cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''
+      query.size ? `?${query.toString()}` : ''
     }`,
     { tenantId },
   );
+  // The page's own address with the filter, so paging keeps it.
+  const here = filter.size ? `${base}?${filter.toString()}` : base;
+  const join = filter.size ? '&' : '?';
   if (!res.ok)
     return (
       <p className="m-0 text-muted-foreground">The accepted work to revisit could not be loaded.</p>
@@ -364,13 +378,22 @@ export async function AcceptedWorkSection({
         whether the change matters. The acceptances are unchanged. Record what you found on each row
         so teammates know it was looked at; a later correction asks again.
       </p>
+      {undecided && (
+        <p className="m-0 px-4 pt-2 text-[13px]" role="status">
+          Showing only rows nobody has reviewed for this correction
+          {project ? ' in the project you filtered My Work by' : ''}.{' '}
+          <Link href={`${base}#revisit-h`}>Show all accepted work</Link>
+        </p>
+      )}
       {c.kind === 'invalidated' && !c.at ? (
         <p className="m-0 px-4 py-3 text-muted-foreground">
           The invalidation has no recorded time, so no acceptance can be shown to predate it.
         </p>
       ) : d.total === 0 ? (
         <p className="m-0 px-4 py-3 text-muted-foreground">
-          No task accepted before the correction had a reviewed run that received this version.
+          {undecided
+            ? 'Every row has been reviewed for this correction.'
+            : 'No task accepted before the correction had a reviewed run that received this version.'}
         </p>
       ) : (
         <>
@@ -432,8 +455,8 @@ export async function AcceptedWorkSection({
             </TableBody>
           </Table>
           <Pager
-            first={cursor ? `${base}#revisit-h` : null}
-            next={d.next ? `${base}?aw=${encodeURIComponent(d.next)}#revisit-h` : null}
+            first={cursor ? `${here}#revisit-h` : null}
+            next={d.next ? `${here}${join}aw=${encodeURIComponent(d.next)}#revisit-h` : null}
           />
         </>
       )}

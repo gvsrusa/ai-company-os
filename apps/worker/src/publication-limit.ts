@@ -52,6 +52,8 @@ export function poolPublication(a: {
   repair: boolean;
   /** ADR-0169: the run publishes only if the final tests pass (pinned at start). */
   onlyIfGreen?: boolean;
+  /** ADR-0179: the run must leave a net repository change (pinned at start). */
+  requireChange?: boolean;
 }): PoolPublishInput {
   const p = a.prepared;
   return {
@@ -68,6 +70,7 @@ export function poolPublication(a: {
       : null,
     ...(a.repair ? { repair: true } : {}),
     ...(a.onlyIfGreen ? { onlyIfGreen: true as const } : {}),
+    ...(a.requireChange ? { requireChange: true as const } : {}),
   };
 }
 
@@ -79,6 +82,16 @@ export async function onlyIfGreenOf(trx: Transaction<DB>, env: WorkEnvelope): Pr
     .where('id', '=', env.runId)
     .executeTakeFirst();
   return r?.publish_only_if_green === true;
+}
+
+/** ADR-0179: the run's pinned choice that it must leave a net repository change. */
+export async function requireChangeOf(trx: Transaction<DB>, env: WorkEnvelope): Promise<boolean> {
+  const r = await trx
+    .selectFrom('agent_runs')
+    .select('repository_change_required')
+    .where('id', '=', env.runId)
+    .executeTakeFirst();
+  return r?.repository_change_required === true;
 }
 
 /** The prepare job input that rebuilds a lost working copy: the base plus every write in order. */
@@ -222,6 +235,7 @@ export async function privateWriteRefusal(
       testProfile: await runTestProfile(trx, env),
       repair: ctx.testRepair && !(await repairRequested(trx, env)),
       onlyIfGreen: await onlyIfGreenOf(trx, env),
+      requireChange: await requireChangeOf(trx, env),
     }),
   );
   if (publication > limit)
@@ -293,6 +307,7 @@ export async function privateEditBound(
       testProfile: await runTestProfile(trx, env),
       repair: ctx.testRepair && !(await repairRequested(trx, env)),
       onlyIfGreen: await onlyIfGreenOf(trx, env),
+      requireChange: await requireChangeOf(trx, env),
     }),
   );
   // ADR-0159: a compact run's rebuild carries each changed path's latest content once (the

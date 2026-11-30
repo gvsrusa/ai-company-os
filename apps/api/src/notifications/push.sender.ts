@@ -9,7 +9,7 @@ import {
   type WorkQueueKind,
 } from '@aicos/contracts';
 import { can } from '@aicos/authz';
-import { isRole } from '@aicos/domain';
+import { isRole, type Role } from '@aicos/domain';
 import {
   guardedRequest,
   NetworkRefused,
@@ -49,6 +49,7 @@ import {
   reviewAnswerAlert,
   reviewAnswerSeen,
   reviewQuestionEpisode,
+  reviewReturnAlert,
 } from './review-question-push.js';
 
 type Item = z.infer<typeof WorkQueueItem>;
@@ -143,9 +144,13 @@ const TEXT: Record<QueueKind, string> = {
   // ADR-0168: "Question for you", its own opt-in, once per question; the question text stays on
   // the authenticated page, which opens that exact question.
   review_question: 'A reviewer has a question for you about review evidence in',
+  // ADR-0181: not pushed (derived on read); listed so the text table stays complete.
+  knowledge_correction: 'Accepted work waits for a review of a knowledge correction in',
 };
 /** ADR-0168: "Answer ready" for the reviewer who asked; the answer stays on the task page. */
 const ANSWER_TEXT = 'A teammate answered your review question in';
+/** ADR-0183: "Question returned" for the reviewer who asked; the reason stays on the task page. */
+const RETURNED_TEXT = 'A teammate returned your review question to you in';
 /** ADR-0178: the recorded skip reason once the reviewer marked that answer seen. */
 export const ALREADY_SEEN = 'already seen';
 /** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
@@ -176,8 +181,9 @@ export function takeoverOf(episode: string): { suspensionId: string; taskEpisode
  * `failed_run` opt-in; its episode names the intent (`run_intent:<id>`, apps/worker push-plan).
  */
 export function queueKindOf(kind: PushKind, episode: string): QueueKind | null {
-  // ADR-0168: an answer for its reviewer is no work-queue item (`reviewAnswerAlert`).
-  if (kind === 'review_answer') return null;
+  // ADR-0168: an answer for its reviewer is no work-queue item (`reviewAnswerAlert`); nor is a
+  // returned question (ADR-0183, `reviewReturnAlert`): it is on the reviewer's review row.
+  if (kind === 'review_answer' || kind === 'review_returned') return null;
   if (kind === 'failed_run' && episode.startsWith('run_intent:')) return 'failed_handoff';
   // ADR-0130: a stranded question is an owner's recovery item, under the question opt-in.
   if (kind === 'capability_question' && isStrandedEpisode(episode))
@@ -272,7 +278,9 @@ type Outcome =
  *    the review the task is in now with the reviewer who asked (the queue's own item); a
  *    `review_answer` one, which is no queue item, only while the subscriber asked it, it is
  *    answered and the task is still in that review with them as its named reviewer
- *    (`reviewAnswerAlert`, ADR-0168).
+ *    (`reviewAnswerAlert`, ADR-0168); a `review_returned` one, no queue item either, only while
+ *    the subscriber asked it, it is still open and returned, and the task is still in that review
+ *    with them as its named reviewer (`reviewReturnAlert`, ADR-0183).
  * 3. The message is generic text plus the queue link's same-origin app path (page, tab and
  *    anchor, so the click lands on the action), encrypted to the browser; the
  *    request goes through the guarded HTTP client (public addresses only). A 404/410 from the
@@ -446,7 +454,7 @@ export class PushSender {
     const role = await withUserTx(this.db, d.user_id, (trx) => membershipRole(trx, tenantId));
     if (!role || !isRole(role) || !can(role, 'tenant.read')) return null;
     const kind = queueKindOf(d.kind, d.episode);
-    if (kind === null) return (await reviewAnswerAlert(this.db, scope, role, d))?.path ?? null;
+    if (kind === null) return (await this.questionAlert(scope, role, d))?.path ?? null;
     const item = await this.queue.item(scope, role, kind, d.record_id);
     if (!item || !(await this.episodeCurrent(scope, d, item))) return null;
     if (takeoverOf(d.episode)) {
@@ -538,6 +546,20 @@ export class PushSender {
         .executeTakeFirst(),
     );
     return prior ? 'already alerted for this review' : null;
+  }
+
+  /**
+   * ADR-0168, ADR-0183: the destination of a review question alert that is no queue item ("Answer
+   * ready", "Question returned") for its subscriber now, or null once it is obsolete.
+   */
+  private questionAlert(
+    scope: TenantScope,
+    role: Role,
+    d: Pick<Claimed, 'kind' | 'episode' | 'record_id'>,
+  ): Promise<{ path: string; companyName: string } | null> {
+    if (d.kind === 'review_answer') return reviewAnswerAlert(this.db, scope, role, d);
+    if (d.kind === 'review_returned') return reviewReturnAlert(this.db, scope, role, d);
+    return Promise.resolve(null);
   }
 
   /**
@@ -637,13 +659,14 @@ export class PushSender {
     if (!d.kinds.includes(d.kind)) outcome = { status: 'skipped', reason: 'kind turned off' };
     else if (Date.now() - d.created_at.getTime() > MAX_AGE_MS)
       outcome = { status: 'skipped', reason: 'expired before sending' };
-    else if (d.kind === 'review_answer') {
+    else if (d.kind === 'review_answer' || d.kind === 'review_returned') {
       // ADR-0168: "Answer ready" is no queue item: the reviewer, the review and the answer are
       // rechecked as the subscriber on every attempt, then the opt-in right before the request.
+      // ADR-0183: so is "Question returned": the reviewer, the review and the unresolved return.
       const role = await withUserTx(this.db, d.user_id, (trx) => membershipRole(trx, c.tenant_id));
       const alert =
         role && isRole(role) && can(role, 'tenant.read')
-          ? await reviewAnswerAlert(this.db, { tenantId: c.tenant_id, userId: d.user_id }, role, d)
+          ? await this.questionAlert({ tenantId: c.tenant_id, userId: d.user_id }, role, d)
           : null;
       if (!role || !isRole(role)) outcome = { status: 'skipped', reason: 'not an active member' };
       else if (!alert) outcome = { status: 'skipped', reason: 'not actionable by the subscriber' };
@@ -655,7 +678,12 @@ export class PushSender {
         // answer (from any device) means none of their browsers is alerted again, a retry
         // included. A delivery already handed to the push service keeps its recorded outcome.
         else if (
-          await reviewAnswerSeen(this.db, { tenantId: c.tenant_id, userId: d.user_id }, d.record_id)
+          d.kind === 'review_answer' &&
+          (await reviewAnswerSeen(
+            this.db,
+            { tenantId: c.tenant_id, userId: d.user_id },
+            d.record_id,
+          ))
         )
           outcome = { status: 'skipped', reason: ALREADY_SEEN };
         else {
@@ -664,9 +692,9 @@ export class PushSender {
             JSON.stringify(
               PushPayload.parse({
                 title: 'AI Company OS',
-                body: `${ANSWER_TEXT} ${company(alert.companyName)}.`,
+                body: `${d.kind === 'review_answer' ? ANSWER_TEXT : RETURNED_TEXT} ${company(alert.companyName)}.`,
                 url: alert.path,
-                tag: reviewQuestionEpisode('review_answer', d.record_id),
+                tag: reviewQuestionEpisode(d.kind, d.record_id),
               }),
             ),
           );

@@ -52,6 +52,7 @@ import {
 import { POOL_JOB_MAX_BYTES } from '@aicos/domain';
 import type { Activities, Outcome, PoolStepNext, StepResult } from './activities.js';
 import type { PoolModelInput, PoolPrepareInput, PoolPublishInput } from './pool-contract.js';
+import type { Unchanged } from './required-change.js';
 import type { ChatMessage, ToolSpec } from '@aicos/agent-runtime';
 
 // Deterministic workflow code only (SAD §10.1): every side effect lives in an activity.
@@ -214,6 +215,14 @@ const REPEATED_READ_PATCH = 'repeated-workspace-read-v1';
  * before it (which went on alternating) replay as recorded.
  */
 const READ_CYCLE_PATCH = 'workspace-read-cycle-v1';
+/**
+ * ADR-0179: a run started with "repository change required" whose final answer leaves no net
+ * change gets that report back once, in the same loop (same workspace, route, pool, deadline and
+ * remaining limits), while a model step and a tool call remain. Decided once per workflow, right
+ * after the start, and only for such runs: histories recorded before it (and every run without
+ * the choice) never offered a correction and replay as recorded.
+ */
+const REQUIRED_CHANGE_PATCH = 'required-repository-change-v1';
 /** The largest window record a hosted step carries (measured with the input it goes in). */
 const WINDOW_RECORD_MAX = {
   messages: 999_999_999,
@@ -438,6 +447,10 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
   const refusalCutoff = patched(REPEATED_REFUSAL_PATCH);
   const readCutoff = patched(REPEATED_READ_PATCH);
   const cycleCutoff = patched(READ_CYCLE_PATCH);
+  // ADR-0179: only runs pinned with the choice ever record the marker.
+  const changeCheck = ctx.requireChange === true ? patched(REQUIRED_CHANGE_PATCH) : false;
+  /** ADR-0179: the run's one correction of an empty deliverable was given. */
+  let corrected = false;
   /** Conversation positions the bounded window always keeps (repair requests). */
   const keep: number[] = [];
   let streak: RefusalStreak = NO_REFUSAL_STREAK;
@@ -491,13 +504,19 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
   type Published = { url: string; testsPassed: boolean | null } | null;
   /** ADR-0169: the final tests did not pass; nothing was written to the repository. */
   type Withheld = { withheld: { reason: string } };
-  /** One publication attempt (two sequence numbers); `repair`: the one repair may be offered. */
+  /** ADR-0179: the run must change the repository and its final files change nothing. */
+  type NoChange = { unchanged: Unchanged };
+  /**
+   * One publication attempt (two sequence numbers); `repair`: the one repair may be offered;
+   * `correct` (ADR-0179): the one correction of an empty deliverable may be offered.
+   */
   const publish = async (
     repair: boolean,
-  ): Promise<Published | Withheld | { repair: { message: string } }> => {
+    correct = false,
+  ): Promise<Published | Withheld | NoChange | { repair: { message: string } }> => {
     const publishSeq = seq;
     seq += 2;
-    const ask = repair ? { repair: true } : {};
+    const ask = { ...(repair ? { repair: true } : {}), ...(correct ? { correct: true } : {}) };
     if (!pool)
       return code.publishChanges({ token, seq: publishSeq, taskTitle: ctx.taskTitle, ...ask });
     const plan = await store.poolPublishPlan({
@@ -510,10 +529,26 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
     if ('nothing' in plan) return null;
     if ('repair' in plan) return plan;
     if ('withheld' in plan) return plan;
+    if ('unchanged' in plan) return plan;
     const result = await withWorkingCopy(publishSeq, () =>
       poolPublish(token, publishSeq, plan.publish),
     );
-    return store.poolPublishRecord({ token, seq: publishSeq, plan: plan.publish, result });
+    return store.poolPublishRecord({
+      token,
+      seq: publishSeq,
+      plan: plan.publish,
+      result,
+      ...(correct ? { correct: true } : {}),
+    });
+  };
+  /** ADR-0179: the run ends failed with the agent's explanation; nothing was published. */
+  const endUnchanged = async (output: string, u: NoChange, extra: Parameters<typeof finish>[1]) => {
+    await finish('failed', {
+      ...extra,
+      output: `${output}\n\nNo repository change was made, so nothing was published and the task did not go to review.`,
+      reason: u.unchanged.reason,
+    });
+    return 'failed' as const;
   };
   // ADR-0122: the final answer that the failing report was returned for (null: no repair yet).
   let repairOf: string | null = null;
@@ -540,9 +575,10 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
     reason: string,
     extra: Parameters<typeof finish>[1] = {},
   ): Promise<Outcome> => {
-    const pr = (await publish(false)) as Published | Withheld;
+    const pr = (await publish(false)) as Published | Withheld | NoChange;
     const stopped = `${answer}\n\nThe repair attempt stopped before the agent finished it (${reason})`;
     if (pr && 'withheld' in pr) return endWithheld(`${stopped}.`, pr, extra);
+    if (pr && 'unchanged' in pr) return endUnchanged(`${stopped}.`, pr, extra);
     await finish('completed_unverified', {
       ...extra,
       output: `${stopped}; the workspace was published as it stands.${prLine(pr)}`,
@@ -642,14 +678,15 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       if (res.toolCalls.length === 0) {
         let output = res.content || '(the agent returned no text)';
         if (ctx.coding) {
+          const allowance =
+            exhaustedBudget(usage, ctx.limits, elapsed()) === null &&
+            toolCallBudgetExhausted(usage, ctx.limits) === null;
           // ADR-0122: offered once, only while a model step and a tool call remain.
           const offer =
-            ctx.testRepair === true &&
-            repairOf === null &&
-            exhaustedBudget(usage, ctx.limits, elapsed()) === null &&
-            toolCallBudgetExhausted(usage, ctx.limits) === null &&
-            patched(TEST_REPAIR_PATCH);
-          const pr = await publish(offer);
+            ctx.testRepair === true && repairOf === null && allowance && patched(TEST_REPAIR_PATCH);
+          // ADR-0179: likewise the one correction of an empty deliverable.
+          const correct = changeCheck && !corrected && allowance;
+          const pr = await publish(offer, correct);
           if (pr && 'repair' in pr) {
             repairOf = output;
             keep.push(messages.length);
@@ -660,6 +697,18 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
             continue;
           }
           if (pr && 'withheld' in pr) return await endWithheld(output, pr, {});
+          if (pr && 'unchanged' in pr) {
+            if (correct && pr.unchanged.correction !== null) {
+              corrected = true;
+              keep.push(messages.length);
+              messages.push({ role: 'user', content: pr.unchanged.correction });
+              streak = NO_REFUSAL_STREAK;
+              reading = NO_READ_STREAK;
+              cycling = NO_READ_CYCLE;
+              continue;
+            }
+            return await endUnchanged(output, pr, {});
+          }
           output += prLine(pr);
         }
         await finish('completed_unverified', { output });

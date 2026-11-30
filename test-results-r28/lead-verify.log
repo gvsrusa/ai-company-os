@@ -1,0 +1,64 @@
+$ tsx packages/database/bin/migrate.ts
+Success: 0162_repository_change_required
+Success: 0165_project_next_tasks
+Success: 0166_review_question_returned_push
+$ turbo run typecheck
+
+   • turbo 2.11.10
+   • Packages in scope: @aicos/agent-runtime, @aicos/api, @aicos/application-catalog, @aicos/authz, @aicos/contracts, @aicos/database, @aicos/domain, @aicos/integrations, @aicos/web, @aicos/worker
+   • Running typecheck in 10 packages
+   • Remote caching disabled
+
+@aicos/domain:typecheck: cache miss, executing 1eeaa5ac137c5c84
+@aicos/domain:build: cache miss, executing cbc7df6e92888ee5
+@aicos/application-catalog:typecheck: cache hit, replaying logs 9b5d3930657fdf4a
+@aicos/agent-runtime:typecheck: cache hit, replaying logs 276ab982b79ba667
+@aicos/agent-runtime:typecheck: $ tsc -p tsconfig.json --noEmit
+@aicos/application-catalog:typecheck: $ tsc -p tsconfig.json --noEmit
+@aicos/application-catalog:build: cache hit, replaying logs 2375dc8510eaee09
+@aicos/application-catalog:build: $ tsc -p tsconfig.build.json
+@aicos/agent-runtime:build: cache hit, replaying logs 068a448c377e1b17
+@aicos/agent-runtime:build: $ tsc -p tsconfig.build.json
+@aicos/domain:build: $ tsc -p tsconfig.build.json
+@aicos/domain:typecheck: $ tsc -p tsconfig.json --noEmit
+@aicos/contracts:typecheck: cache miss, executing 6c6f3e095947a162
+@aicos/integrations:typecheck: cache miss, executing 06ea3f5ea3ff31cf
+@aicos/authz:build: cache miss, executing 701c453a26a0fa00
+@aicos/authz:typecheck: cache miss, executing a755f934d1b244ec
+@aicos/database:typecheck: cache miss, executing 6509e158f7c6d57f
+@aicos/contracts:build: cache miss, executing bfce7e0fe532e1cd
+@aicos/database:build: cache miss, executing 3e09460702947962
+@aicos/integrations:build: cache miss, executing b7384fd6c0e7d84a
+@aicos/authz:typecheck: $ tsc -p tsconfig.json --noEmit
+@aicos/database:build: $ tsc -p tsconfig.build.json
+@aicos/integrations:typecheck: $ tsc -p tsconfig.json --noEmit
+@aicos/contracts:typecheck: $ tsc -p tsconfig.json --noEmit
+@aicos/contracts:build: $ tsc -p tsconfig.build.json
+@aicos/database:typecheck: $ tsc -p tsconfig.json --noEmit
+@aicos/authz:build: $ tsc -p tsconfig.build.json
+@aicos/integrations:build: $ tsc -p tsconfig.build.json
+@aicos/web:typecheck: cache miss, executing 4093799cb9ae6e6a
+@aicos/api:typecheck: cache miss, executing f879b2b98a6c1f85
+@aicos/worker:typecheck: cache miss, executing 1af5e730e59f0670
+@aicos/worker:typecheck: $ tsc -p tsconfig.json --noEmit
+@aicos/web:typecheck: $ tsc --noEmit
+@aicos/api:typecheck: $ tsc -p tsconfig.json --noEmit
+
+ Tasks:    17 successful, 17 total
+Cached:    4 cached, 17 total
+  Time:    12.873s 
+
+$ eslint . --max-warnings=0
+$ vitest run --project unit
+
+ RUN  v5.0.5 /Users/gvsrusa/PWA/ai-company-os
+
+
+ Test Files  103 passed (103)
+      Tests  1674 passed | 1 skipped (1675)
+   Start at  17:58:29
+   Duration  6.30s (tests 60%, import 27%, transform 13%, worker 1%)
+
+    Isolate  103 workers spawned · ~64ms startup each (spawn + environment, per file)
+             at least ~441ms faster with isolate: false — reuses workers across files instead of one per file
+

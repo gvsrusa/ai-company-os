@@ -115,6 +115,7 @@ const STOP_CAUSES: { value: RunStopCause; text: string }[] = [
   { value: 'incompleteAnswer', text: 'Incomplete model answer' },
   { value: 'tokenLimit', text: 'Token limit reached' },
   { value: 'jobTooLarge', text: 'Step too large for the private worker' },
+  { value: 'repeatedRead', text: 'Repeated workspace read' },
   { value: 'unavailable', text: 'Cause unavailable' },
 ];
 

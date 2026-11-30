@@ -23,6 +23,13 @@ export const KnowledgeAcceptedWorkQuery = z
     /** Opaque continuation from a previous page's `next`. */
     cursor: z.string().min(1).max(200).optional(),
     limit: z.coerce.number().int().min(1).max(KNOWLEDGE_ACCEPTED_WORK_PAGE_MAX).default(20),
+    /**
+     * ADR-0181: only rows nobody has decided for the current correction (what a
+     * `knowledge_correction` work-queue item counts). The count and pages follow the filter.
+     */
+    review: z.enum(['undecided']).optional(),
+    /** ADR-0181: only acceptances of tasks in this project. */
+    project: Uuid.optional(),
   })
   .strict();
 
@@ -146,3 +153,53 @@ export const KnowledgeAcceptedWorkReviewResult = z
   .object({ created: z.boolean(), review: KnowledgeAcceptedWorkReview })
   .strict()
   .meta({ id: 'KnowledgeAcceptedWorkReviewResult' });
+
+/**
+ * ADR-0181: where a follow-up task came from, for `GET /v1/tasks/{taskId}/knowledge-origin`:
+ * the ADR-0176 decision that created it, the acceptance it reviews and the correction it was
+ * decided against. Resolved as the current reader: `origin` is null unless the reader can read
+ * the version's whole lineage now (a restricted version or successor hides it, with no hint)
+ * and the accepted task. Nothing here is stored on the task; its title, description and criteria
+ * are only what the person wrote.
+ */
+export const TaskKnowledgeOrigin = z
+  .object({
+    taskId: Uuid,
+    origin: z
+      .object({
+        reviewId: Uuid,
+        decidedBy: Uuid,
+        decidedAt: Timestamp,
+        knowledge: z
+          .object({ id: Uuid, companyId: Uuid, title: z.string(), status: KnowledgeStatus })
+          .strict(),
+        /** The correction the decision was made against. */
+        correction: z.discriminatedUnion('kind', [
+          z
+            .object({
+              kind: z.literal('superseded'),
+              successor: z.object({ id: Uuid, title: z.string() }).strict(),
+              current: z.object({ id: Uuid, title: z.string(), invalidated: z.boolean() }).strict(),
+            })
+            .strict(),
+          z.object({ kind: z.literal('invalidated'), at: Timestamp.nullable() }).strict(),
+        ]),
+        /** Whether the version is still corrected exactly so (false: corrected again since). */
+        stillCurrent: z.boolean(),
+        /** The acceptance as its receipt froze it, and the accepted task now. */
+        acceptance: z
+          .object({
+            transitionId: Uuid,
+            acceptedAt: Timestamp,
+            taskVersion: z.number().int().min(1),
+            taskTitle: z.string(),
+            reviewedRunId: Uuid,
+            task: z.object({ id: Uuid, title: z.string(), state: z.enum(TASK_STATES) }).strict(),
+          })
+          .strict(),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict()
+  .meta({ id: 'TaskKnowledgeOrigin' });

@@ -453,6 +453,7 @@ const STOP_CAUSE: Record<RunStopCause, string> = {
   repeatedRefusal: 'repeated tool refusal',
   tokenLimit: 'token limit reached',
   jobTooLarge: 'step too large for the private worker',
+  repeatedRead: 'repeated workspace read',
   unavailable: 'cause unavailable',
 };
 
@@ -464,10 +465,19 @@ const eventHref = (tenantId: string, runId: string, place: { seq: number; pageAf
 function stopText(stop: SearchRunStop): string {
   const head = `Stopped because: ${STOP_CAUSE[stop.cause]}`;
   const at = stop.terminal ? ` (event ${stop.terminal.seq})` : ' (no terminal event recorded)';
+  const events = (cited: { seq: number; place: unknown }[]) =>
+    cited.map((c) => (c.place ? `${c.seq}` : `${c.seq} (not recorded)`)).join(', ');
+  // ADR-0183: the page it kept reading (untrusted path, shown as text) and the cited reads.
+  if (stop.read) {
+    const reads = stop.read.cited.length
+      ? ` · repeated reads: events ${events(stop.read.cited)}`
+      : '';
+    return `${head}${stop.read.path ? ` of ${stop.read.path}` : ''}${at}${reads}`;
+  }
   if (!stop.refusal) return `${head}${at}`;
   const what = [stop.refusal.tool, stop.refusal.code].filter(Boolean).join(', ');
-  const cited = stop.refusal.cited.map((c) => (c.place ? `${c.seq}` : `${c.seq} (not recorded)`));
-  return `${head}${what ? ` of ${what}` : ''}${at}${cited.length ? ` · refused calls: events ${cited.join(', ')}` : ''}`;
+  const cited = stop.refusal.cited;
+  return `${head}${what ? ` of ${what}` : ''}${at}${cited.length ? ` · refused calls: events ${events(cited)}` : ''}`;
 }
 
 /** ADR-0168: the "Final test result" words for each recorded outcome, and no verification. */
@@ -549,11 +559,12 @@ export async function findRuns(
         };
       }
       // ADR-0162: a failed run opens at the terminal event that records why it stopped; a
-      // repeated refusal opens at "Why it stopped", which links each cited call and that event.
+      // repeated refusal opens at "Why it stopped", which links each cited call and that event
+      // (ADR-0183: so does a repeated workspace read, for its cited reads).
       return stop
         ? {
             ...rec,
-            ...(stop.refusal?.cited.some((c) => c.place)
+            ...((stop.refusal ?? stop.read)?.cited.some((c) => c.place)
               ? { href: `/t/${tenantId}/run/${i.id}#output-h` }
               : stop.terminal
                 ? { href: eventHref(tenantId, i.id, stop.terminal) }

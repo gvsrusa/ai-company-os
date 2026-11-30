@@ -467,6 +467,13 @@ export const AgentRun = z
      */
     publishOnlyIfGreen: z.boolean(),
     /**
+     * ADR-0179: chosen at start: the run must leave a net change in its repository (against the
+     * recorded base tree) before it may go to review. An empty final answer gets one correction
+     * within the remaining allowance; empty again, the run fails with the agent's explanation.
+     * False on runs started before it.
+     */
+    repositoryChangeRequired: z.boolean(),
+    /**
      * ADR-0128: the passing baseline check the run was started from and the commit it tested. The
      * run prepares exactly that commit, whatever the branch does later. Null: the default-branch
      * head at preparation (or a reviewed pull request's head for a continuing rework). A baseline
@@ -539,6 +546,15 @@ export const RunStart = z
      * worker release that implements it.
      */
     publishOnlyIfGreen: z.boolean().optional(),
+    /**
+     * ADR-0179: "Repository change required" for an implementation task. A final answer whose
+     * files hold no net change against the recorded base tree (nothing written, every write
+     * reverted, a deletion of a file the base lacks) gets one correction within the run's
+     * remaining limits and deadline; empty again, the run fails with the agent's explanation
+     * instead of going to review. Only for runs that can change a repository; on a private pool
+     * it needs a worker release that implements it.
+     */
+    repositoryChangeRequired: z.boolean().optional(),
     /**
      * ADR-0128: start from this passing baseline check. The API resolves its facts itself and
      * refuses (409) unless it is a completed passing check of the task's repository, on the
@@ -811,6 +827,11 @@ export const RunIntentPut = z
      */
     publishOnlyIfGreen: z.boolean().optional(),
     /**
+     * ADR-0179: the "repository change required" choice for the run this authorization starts
+     * (default false), an immutable term of the intent, pinned on the run when it starts.
+     */
+    repositoryChangeRequired: z.boolean().optional(),
+    /**
      * ADR-0174: the pending authorization this one replaces, exactly as the person saw it (null:
      * they saw none). When given, a task whose pending authorization is another one (a teammate
      * replaced or cancelled it, or it was used) is refused (412) and nothing changes. Omitted:
@@ -843,6 +864,8 @@ export const RunIntent = z
     testRepair: z.boolean(),
     /** ADR-0174: the run it starts publishes only if its final tests pass; false on older intents. */
     publishOnlyIfGreen: z.boolean(),
+    /** ADR-0179: the run it starts must change its repository; false on older intents. */
+    repositoryChangeRequired: z.boolean(),
     /** ADR-0170: the earlier attempt whose files the run starts from; null = a clean start. */
     startFrom: z
       .object({

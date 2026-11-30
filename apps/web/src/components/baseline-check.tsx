@@ -10,6 +10,7 @@ import {
   startFromTestedBaselineAction,
   testRepositorySetupAction,
 } from '@/app/test-profile-actions';
+import { BASELINE_START_FIELDS } from '@/app/run-terms';
 import { api } from '@/server/api';
 
 type Check = z.infer<typeof BaselineCheck>;
@@ -236,6 +237,7 @@ export async function BaselineCheckPanel({
             The first run prepares exactly this commit, even if the branch moves after you start.
             The pass describes the unmodified code only; the run’s own tests decide its pull
             request. To work from the branch as it is when the run prepares, use Start run above.
+            The choices below are fixed with the tested commit when the run starts.
           </p>
           <div className="mt-2">
             <ActionForm
@@ -250,7 +252,7 @@ export async function BaselineCheckPanel({
                 s.repositoryId,
               )}
               idempotencyKey={randomUUID()}
-              fields={[]}
+              fields={BASELINE_START_FIELDS}
               submit="Start from this tested baseline"
               pending="Starting…"
               compact

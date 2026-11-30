@@ -1,0 +1,12 @@
+{
+ "start-run-1440-light": {
+  "hscroll": false,
+  "violations": []
+ },
+ "start-run-375-dark": {
+  "hscroll": false,
+  "violations": []
+ },
+ "cleanup": 200,
+ "policyRestored": 200
+}

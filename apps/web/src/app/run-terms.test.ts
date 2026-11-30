@@ -1,0 +1,143 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BASELINE_START_FIELDS,
+  baselineStartBody,
+  intentSourceInputs,
+  keptSource,
+  runIntentRequest,
+  type SourceAnswer,
+  type StoredSource,
+} from './run-terms';
+
+const RUN = '00000000-0000-4000-8000-0000000000a1';
+const T = '00000000-0000-4000-8000-0000000000t1';
+const stored: StoredSource = {
+  runId: RUN,
+  terminalSeq: 9,
+  manifestDigest: `sha256:${'1'.repeat(64)}`,
+  baseSha: 'b'.repeat(40),
+};
+const source = (over: Partial<Extract<SourceAnswer, { ok: true }>['source']> = {}) =>
+  ({
+    ok: true,
+    source: {
+      eligible: true,
+      refusal: null,
+      terminal: { seq: 9, type: 'BUDGET_EXHAUSTED', recordedAt: '2026-11-01T00:00:00.000Z' },
+      baseSha: 'b'.repeat(40),
+      repositoryId: null,
+      files: [],
+      totalBytes: 0,
+      manifestDigest: `sha256:${'1'.repeat(64)}`,
+      lastTest: null,
+      ...over,
+    },
+  }) as SourceAnswer;
+const form = (entries: [string, string][]) => {
+  const fd = new FormData();
+  for (const [k, v] of entries) fd.set(k, v);
+  return fd;
+};
+
+describe('keptSource (ADR-0180)', () => {
+  it('keeps the stored attempt only when it is exactly what was authorized', () => {
+    expect(keptSource(stored, source(), T)).toMatchObject({
+      state: 'chosen',
+      from: { runId: RUN, href: `/t/${T}/run/${RUN}` },
+    });
+    for (const changed of [
+      source({ terminal: { seq: 10, type: 'RUN_FAILED', recordedAt: '2026-11-01T00:00:00.000Z' } }),
+      source({ manifestDigest: `sha256:${'2'.repeat(64)}` }),
+      source({ baseSha: 'c'.repeat(40) }),
+    ])
+      expect(keptSource(stored, changed, T)).toMatchObject({
+        state: 'refused',
+        runId: RUN,
+        message: expect.stringMatching(/no longer the ones.*unchanged/),
+      });
+    expect(
+      keptSource(
+        stored,
+        source({
+          eligible: false,
+          refusal: { code: 'digest_mismatch', message: 'Digest differs.' },
+        } as never),
+        T,
+      ),
+    ).toMatchObject({ state: 'refused', message: expect.stringMatching(/^Digest differs\./) });
+    expect(keptSource(stored, { ok: false, error: 'Could not check.' }, T)).toMatchObject({
+      state: 'refused',
+      message: expect.stringMatching(/^Could not check\./),
+    });
+  });
+});
+
+describe('intentSourceInputs + runIntentRequest (ADR-0170/0180)', () => {
+  const base: [string, string][] = [
+    ['agentId', 'agent'],
+    ['expiresInDays', '7'],
+    ['replacesIntentId', 'intent'],
+  ];
+  const now = Date.parse('2026-11-29T00:00:00.000Z');
+  const chosen = keptSource(stored, source(), T);
+
+  it('a kept source is submitted exactly; a clean start must be explicit', () => {
+    const r = runIntentRequest(form([...base, ...intentSourceInputs(chosen, true)]), now);
+    expect(r).toEqual({
+      body: {
+        agentId: 'agent',
+        expiresAt: '2026-12-06T00:00:00.000Z',
+        replacesIntentId: 'intent',
+        startFrom: { runId: RUN, terminalSeq: 9, manifestDigest: stored.manifestDigest },
+      },
+    });
+    const clean = runIntentRequest(
+      form([...base, ...intentSourceInputs({ state: 'none' }, true)]),
+      now,
+    );
+    expect(clean).toMatchObject({ body: { agentId: 'agent' } });
+    expect('body' in clean && 'startFrom' in clean.body).toBe(false);
+    // Opened with a source, submitted with neither the source nor a clean start: refused.
+    expect(runIntentRequest(form([...base, ['sourceKept', '1']]), now)).toMatchObject({
+      error: expect.stringMatching(/not confirmed/),
+    });
+  });
+
+  it('a source still being checked, or refused, sends nothing', () => {
+    for (const c of [
+      { state: 'checking', runId: RUN } as const,
+      keptSource(stored, { ok: false, error: 'x' }, T),
+    ])
+      expect(runIntentRequest(form([...base, ...intentSourceInputs(c, true)]), now)).toMatchObject({
+        error: expect.stringMatching(/cannot be used/),
+      });
+  });
+
+  it('a form without a stored source behaves as before', () => {
+    expect(intentSourceInputs({ state: 'none' }, false)).toEqual([]);
+    expect(runIntentRequest(form([...base, ['testRepair', 'true']]), now)).toMatchObject({
+      body: { testRepair: true },
+    });
+  });
+});
+
+describe('baselineStartBody (ADR-0180)', () => {
+  it('carries the chosen terms with the check id', () => {
+    expect(BASELINE_START_FIELDS.map((f) => f.name)).toEqual(['testRepair', 'publishOnlyIfGreen']);
+    const ids = { agentId: 'a', repositoryId: 'r', checkId: 'c' };
+    expect(baselineStartBody(form([]), ids)).toEqual({
+      agentId: 'a',
+      expectedRepositoryId: 'r',
+      baselineCheckId: 'c',
+    });
+    expect(
+      baselineStartBody(
+        form([
+          ['testRepair', 'true'],
+          ['publishOnlyIfGreen', 'true'],
+        ]),
+        ids,
+      ),
+    ).toMatchObject({ testRepair: true, publishOnlyIfGreen: true });
+  });
+});

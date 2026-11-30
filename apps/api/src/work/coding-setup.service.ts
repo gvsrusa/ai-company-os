@@ -8,6 +8,7 @@ import type {
   CodingSetupRecovery,
   CodingSetupStep,
   CodingSetupSubject,
+  ProjectNextTaskReadiness,
   RunPreview,
   RunnableBlockers,
   RunnableWork,
@@ -101,15 +102,26 @@ const words = (s: string) => s.replace(/_/g, ' ');
 /**
  * ADR-0106: where a pair scan stopped, so "Check more pairs" continues it. Signed by the cursor
  * codec and bound to tenant, project and requested task (`scanScope`). `fp` fingerprints the
- * ordered candidate pairs; `next` is the index of the first pair not yet judged; `skip` the
- * employees an employee blocker already ruled out; `best` the blocked pair with fewest blockers.
+ * ordered candidate pairs and the facts their order rests on (the policy version); `next` is the
+ * index of the first pair not yet judged; `best` the blocked pair with fewest blockers.
+ *
+ * ADR-0182: `skip` names each employee an employee blocker ruled out with `i`, the index of the
+ * pair whose preview did; a continuation re-previews that pair before it relies on the skip (a
+ * pool may have come online since). `redo` are employees whose blocker cleared: their pairs from
+ * `i` up to `upto` (the earlier `next`) are judged again; other pairs below `upto` were judged.
  */
+interface ScanSkip {
+  a: string;
+  i: number;
+}
 interface ScanPosition {
-  v: 1;
+  v: 2;
   fp: string;
   next: number;
   checked: number;
-  skip: string[];
+  skip: ScanSkip[];
+  redo: ScanSkip[];
+  upto: number;
   best: { t: string; a: string; b: number } | null;
 }
 const scanScope = (scope: TenantScope, projectId: string, requested: string | undefined) =>
@@ -121,27 +133,37 @@ const runnableScope = (scope: TenantScope, projectId: string) =>
 const blockersScope = (scope: TenantScope, companyId: string) =>
   `runnable-blockers\n${scope.tenantId}\n${companyId}`;
 const invalidScan = () => new DomainError('invalid_cursor', 'The pagination cursor is invalid.');
+const isIndex = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0;
+const isSkips = (v: unknown): v is ScanSkip[] =>
+  Array.isArray(v) &&
+  v.every(
+    (x: unknown) =>
+      typeof x === 'object' &&
+      x !== null &&
+      typeof (x as ScanSkip).a === 'string' &&
+      isIndex((x as ScanSkip).i),
+  );
 function scanPosition(v: unknown): ScanPosition {
-  const o = v as Partial<ScanPosition> | null;
-  const isInt = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0;
+  const o = v as Partial<Omit<ScanPosition, 'v'>> & { v?: unknown };
   if (
     typeof o !== 'object' ||
     o === null ||
-    o.v !== 1 ||
     typeof o.fp !== 'string' ||
-    !isInt(o.next) ||
-    !isInt(o.checked) ||
-    !Array.isArray(o.skip) ||
-    !o.skip.every((x) => typeof x === 'string') ||
+    !isIndex(o.next) ||
+    !isIndex(o.checked) ||
     !(
       o.best === null ||
       (typeof o.best === 'object' &&
         typeof o.best.t === 'string' &&
         typeof o.best.a === 'string' &&
-        isInt(o.best.b))
+        isIndex(o.best.b))
     )
   )
     throw invalidScan();
+  // A position signed before ADR-0182 carries skips it cannot revalidate: it restarts the scan.
+  if (o.v === 1 && Array.isArray(o.skip))
+    return { v: 2, fp: '', next: 0, checked: 0, skip: [], redo: [], upto: 0, best: null };
+  if (o.v !== 2 || !isSkips(o.skip) || !isSkips(o.redo) || !isIndex(o.upto)) throw invalidScan();
   return o as ScanPosition;
 }
 
@@ -506,6 +528,8 @@ export class CodingSetupService {
               ...activeCoders.filter((a) => a.id !== t.assignee_agent_id && !policyAllows(a)),
             ],
             resume,
+            false,
+            `policy v${policy.version}`,
           )
         : null;
     const pair = search?.pair ?? null;
@@ -929,6 +953,8 @@ export class CodingSetupService {
             ...coders.filter((a) => a.id !== t.assignee_agent_id && !policyAllows(a)),
           ],
           resume,
+          false,
+          `policy v${policy.version}`,
         );
     const repoName = (id: string | null) => {
       const x = repos.find((y) => y.id === id);
@@ -999,11 +1025,145 @@ export class CodingSetupService {
         complete: search?.complete ?? true,
         continued: search?.continued ?? false,
         restarted: search?.restarted ?? false,
+        rechecked: search?.rechecked ?? 0,
+        recovered: (search?.recovered ?? []).map((a) => ({ id: a.id, name: a.name })),
         cursor: search?.next
           ? this.cursors.seal(runnableScope(scope, projectId), search.next)
           : null,
       },
       generatedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * ADR-0182: what a project's Next task needs now. The runnable-work judgement (ADR-0152) for one
+   * task: an active unexpired run authorization starts it itself (`authorized`, its own rules);
+   * a task naming no repository of an application the project owns is `not_coding`; otherwise
+   * the bounded pair scan (`findPair`) over the company's active coding employees in the
+   * runnable-work order (assignee, then those the policy allows, then the rest). Any task state:
+   * a task that is not ready shows that blocker. Reading starts, authorizes and reserves nothing.
+   */
+  async nextTaskReadiness(
+    scope: TenantScope,
+    role: Role,
+    projectId: string,
+    taskId: string,
+  ): Promise<z.infer<typeof ProjectNextTaskReadiness>> {
+    const r = await withTenantTx(this.db, scope, async (trx) => {
+      const task = await trx
+        .selectFrom('tasks as t')
+        .leftJoin('repositories as r', 'r.id', 't.repository_id')
+        .leftJoin('applications as a', 'a.id', 'r.application_id')
+        .select([
+          't.id',
+          't.title',
+          't.version',
+          't.company_id',
+          't.repository_id',
+          't.assignee_agent_id',
+          'a.owning_project_id',
+          'r.owner_name',
+          'r.repo_name',
+        ])
+        .where('t.id', '=', taskId)
+        .where('t.project_id', '=', projectId)
+        .executeTakeFirst();
+      if (!task) throw new DomainError('not_found', 'The requested resource was not found.');
+      const authorized = await trx
+        .selectFrom('task_run_intents')
+        .select('task_id')
+        .where('task_id', '=', taskId)
+        .where('state', '=', 'active')
+        .where('run_id', 'is', null)
+        .where('expires_at', '>', sql<Date>`now()`)
+        .executeTakeFirst();
+      const agents = await trx
+        .selectFrom('agents')
+        .select(['id', 'name', 'allowed_tools', 'model_routes'])
+        .where('company_id', '=', task.company_id)
+        .where('status', '=', 'active')
+        .orderBy('created_at')
+        .orderBy('id')
+        .execute();
+      return { task, authorized: authorized !== undefined, agents };
+    });
+    const { task, agents } = r;
+    const none = { match: null, best: null, judged: 0, candidates: 0, complete: true };
+    if (r.authorized) return { kind: 'authorized', ...none };
+    if (!task.repository_id || task.owning_project_id !== projectId)
+      return { kind: 'not_coding', ...none };
+    const policy = await this.runtime.getPolicy(scope, task.company_id);
+    const coders = agents.filter(
+      (a) => a.allowed_tools.includes(CODING_TOOL) && a.model_routes.length > 0,
+    );
+    if (!coders.length) return { kind: 'no_coding_employee', ...none };
+    const policyAllows = (a: (typeof agents)[number]) =>
+      policy.allowedTools.includes(CODING_TOOL) &&
+      (policy.routing === 'ordered'
+        ? policy.allowedModelRoutes.includes(a.model_routes[0] ?? '')
+        : a.model_routes.some((m) => policy.allowedModelRoutes.includes(m)));
+    const search = await this.findPair(scope, [task], (t) => [
+      ...coders.filter((a) => a.id === t.assignee_agent_id),
+      ...coders.filter((a) => a.id !== t.assignee_agent_id && policyAllows(a)),
+      ...coders.filter((a) => a.id !== t.assignee_agent_id && !policyAllows(a)),
+    ]);
+    const pairOf = (p: NonNullable<typeof search.pair>) => ({
+      task: { id: task.id, title: task.title, version: task.version },
+      agent: { id: p.agent.id, name: p.agent.name },
+      repository: { id: task.repository_id ?? '', name: `${task.owner_name}/${task.repo_name}` },
+      workerPool: p.preview.workerPool
+        ? { id: p.preview.workerPool.id, name: p.preview.workerPool.name }
+        : null,
+      modelRoutes: p.preview.modelRoutes,
+      effectiveTools: p.preview.effectiveTools,
+    });
+    const scan = {
+      judged: search.judged,
+      candidates: search.candidates,
+      complete: search.complete,
+    };
+    const pair = search.pair;
+    if (pair && search.runnable) {
+      const permitted = can(role, 'run.start');
+      const label = `Open ${pair.agent.name}'s run preview`;
+      return {
+        kind: 'runnable',
+        match: {
+          ...pairOf(pair),
+          startPermitted: permitted,
+          startLabel: permitted ? label : `${who('run.start')} can start a run`,
+        },
+        best: null,
+        ...scan,
+      };
+    }
+    if (!pair) return { kind: 'blocked', match: null, best: null, ...scan };
+    const action = (kind: Kind, label: string, target: Subject): Step['nextAction'] => {
+      const permitted = can(role, NEEDS[kind]);
+      return {
+        kind,
+        label: permitted ? label : `${who(NEEDS[kind])} can: ${label.toLowerCase()}`,
+        permitted,
+        target,
+      };
+    };
+    const blockers = pair.preview.reasons.filter((x) => x.blocking);
+    return {
+      kind: 'blocked',
+      match: null,
+      best: {
+        ...pairOf(pair),
+        blockers,
+        remedy: await this.remedy(scope, blockers[0], {
+          action,
+          company: { type: 'company', id: task.company_id },
+          project: { type: 'project', id: projectId },
+          task: { type: 'task', id: task.id },
+          agent: { type: 'agent', id: pair.agent.id },
+          policyAllowsCoding: policy.allowedTools.includes(CODING_TOOL),
+        }),
+      },
+      ...scan,
     };
   }
 
@@ -1126,6 +1286,7 @@ export class CodingSetupService {
           ],
           resume,
           true,
+          `policy v${policy.version}`,
         );
     type Found = NonNullable<typeof search>['found'][number];
     const view = (p: Found) => {
@@ -1228,10 +1389,18 @@ export class CodingSetupService {
    *
    * ADR-0106: the candidates are one deterministic sequence of pairs, and a stopped scan returns
    * `next`, the position to continue from: the first pair not yet judged, the employees already
-   * ruled out, the best blocked pair and a fingerprint of the sequence. A continuation whose
-   * fingerprint no longer matches (a task, an assignment, an employee or the policy changed)
-   * starts a fresh scan from the first pair instead (`restarted`). The scan is exhausted only
-   * when every pair of the sequence has been judged.
+   * ruled out, the best blocked pair and a fingerprint of the sequence and of `basis` (the facts
+   * the order rests on, such as the policy version). A continuation whose fingerprint no longer
+   * matches (a task, an assignment, an employee or the policy changed) starts a fresh scan from
+   * the first pair instead (`restarted`). The scan is exhausted only when every pair of the
+   * sequence has been judged.
+   *
+   * ADR-0182: an employee skip is carried only once revalidated. A continuation first re-previews
+   * the pair that ruled each carried employee out (`rechecked`, charged to MAX_PREVIEWS but not
+   * to `checked`, at most MAX_PREVIEWS - 1 of them so the page still advances); one whose
+   * employee blocker is gone (`recovered`) is no longer skipped and its pairs from that pair on
+   * are judged again before the scan moves past the earlier `next`. Skips beyond the recheck
+   * budget are rechecked first on the next page, and the scan is not complete until they are.
    */
   private async findPair<T extends { id: string }, A extends { id: string }>(
     scope: TenantScope,
@@ -1243,51 +1412,106 @@ export class CodingSetupService {
      * within the same bounds; the scan is then complete only when every pair was judged.
      */
     collect = false,
+    /** ADR-0182: what else the sequence rests on (the execution policy version). */
+    basis = '',
   ) {
     const flat = taskList.flatMap((task) => agentsFor(task).map((agent) => ({ task, agent })));
     const candidates = flat.length;
     const fp = createHash('sha256')
-      .update(JSON.stringify(flat.map((c) => [c.task.id, c.agent.id])))
+      .update(JSON.stringify([basis, flat.map((c) => [c.task.id, c.agent.id])]))
       .digest('base64url')
       .slice(0, 22);
     const from = resume && resume.fp === fp && resume.next <= candidates ? resume : null;
     const restarted = resume !== null && from === null;
+    // A signed position names pairs of this very sequence; anything else is not ours.
+    const names = (x: ScanSkip) => x.i < candidates && flat[x.i]?.agent.id === x.a;
+    if (
+      from &&
+      (!from.skip.every((x) => names(x) && x.i < from.next) ||
+        !from.redo.every((x) => x.i < candidates) ||
+        from.upto > candidates)
+    )
+      throw invalidScan();
     type Pair = { task: T; agent: A; preview: Preview; blockers: number };
     let best: Pair | null = null;
     const found: Pair[] = [];
     let evaluated = 0;
     let checked = from?.checked ?? 0;
     const skipTask = new Set<string>();
-    const skipAgent = new Set<string>(from?.skip ?? []);
+    const skipAgent = new Map<string, number>();
     const previewedTasks = new Set<string>();
+    const isCoding = (p: Preview) => p.effectiveTools.includes(CODING_TOOL);
+    const agentBlocked = (p: Preview) =>
+      !isCoding(p) || p.reasons.some((x) => x.blocking && AGENT_BLOCKERS.has(x.code));
+    // ADR-0182: revalidate each carried employee skip on the pair that ruled it out.
+    // An employee already being reconsidered continues where the earlier page stopped.
+    const redoFrom = new Map<string, number>(
+      (from?.redo ?? []).map((x) => [x.a, Math.max(x.i, from?.next ?? 0)]),
+    );
+    const cached = new Map<number, Preview>();
+    const recovered: A[] = [];
+    // Carried skips past the recheck budget stay skipped, unverified, and are rechecked first
+    // on the next page; the scan is not complete while any remain.
+    const unverified: ScanSkip[] = [];
+    let rechecked = 0;
+    for (const x of from?.skip ?? []) {
+      const c = flat[x.i];
+      if (!c) continue;
+      if (rechecked >= MAX_PREVIEWS - 1) {
+        unverified.push(x);
+        skipAgent.set(x.a, x.i);
+        continue;
+      }
+      // Charged to the preview bound, not counted as a pair checked: the pair was judged.
+      const preview = await this.runtime.previewRun(scope, c.task.id, c.agent.id);
+      rechecked += 1;
+      evaluated += 1;
+      if (agentBlocked(preview)) {
+        skipAgent.set(x.a, x.i);
+        continue;
+      }
+      // Its blocker cleared: its pairs from the one that ruled it out on are judged again.
+      cached.set(x.i, preview);
+      recovered.push(c.agent);
+      redoFrom.set(x.a, Math.min(redoFrom.get(x.a) ?? x.i, x.i));
+    }
+    const upto = Math.max(from?.upto ?? 0, from?.next ?? 0);
+    const redoStart = Math.min(...[...redoFrom.values()].filter((n) => n < upto));
     const done = (i: number, pair: Pair | null, runnable: boolean) => ({
       pair,
       runnable,
       evaluated,
       candidates,
       checked,
-      judged: i,
-      complete: (runnable && !collect) || i >= candidates,
+      judged: Math.max(i, upto),
+      complete: (runnable && !collect) || (i >= candidates && unverified.length === 0),
       continued: from !== null,
       restarted,
+      rechecked,
+      recovered,
     });
-    let i = from?.next ?? 0;
+    let i = Math.min(from?.next ?? 0, Number.isFinite(redoStart) ? redoStart : candidates);
     for (; i < candidates; i += 1) {
       const c = flat[i];
       if (!c) break;
       const { task: t, agent: a } = c;
+      // Below `upto` only an employee being reconsidered has pairs left to judge.
+      if (i < upto && !(i >= (redoFrom.get(a.id) ?? Infinity))) continue;
       if (skipTask.has(t.id) || skipAgent.has(a.id)) continue;
-      if (
-        evaluated >= MAX_PREVIEWS ||
-        (!previewedTasks.has(t.id) && previewedTasks.size >= MAX_TASKS)
-      )
-        break;
-      const preview = await this.runtime.previewRun(scope, t.id, a.id);
-      evaluated += 1;
-      checked += 1;
+      let preview = cached.get(i);
+      if (!preview) {
+        if (
+          evaluated >= MAX_PREVIEWS ||
+          (!previewedTasks.has(t.id) && previewedTasks.size >= MAX_TASKS)
+        )
+          break;
+        preview = await this.runtime.previewRun(scope, t.id, a.id);
+        evaluated += 1;
+        checked += 1;
+      }
       previewedTasks.add(t.id);
       const blocking = preview.reasons.filter((x) => x.blocking);
-      const coding = preview.effectiveTools.includes(CODING_TOOL);
+      const coding = isCoding(preview);
       if (preview.ready && coding && !collect)
         return {
           ...done(i + 1, { task: t, agent: a, preview, blockers: 0 }, true),
@@ -1305,7 +1529,7 @@ export class CodingSetupService {
       if (blocking.some((x) => TASK_BLOCKERS.has(x.code))) skipTask.add(t.id);
       // Every candidate task names a repository, so a run without the coding tool is the
       // employee's grants or the policy, never the task.
-      if (!coding || blocking.some((x) => AGENT_BLOCKERS.has(x.code))) skipAgent.add(a.id);
+      if (agentBlocked(preview)) skipAgent.set(a.id, i);
     }
     // An earlier page's best pair has fewer blockers (or this page ran no preview): show it,
     // re-previewed so its reasons are current. Not counted as a pair checked: it was judged.
@@ -1315,7 +1539,7 @@ export class CodingSetupService {
       : undefined;
     if (carried && prior && found.length === 0 && (!best || prior.b < best.blockers)) {
       const preview = await this.runtime.previewRun(scope, carried.task.id, carried.agent.id);
-      const coding = preview.effectiveTools.includes(CODING_TOOL);
+      const coding = isCoding(preview);
       const blockers = preview.reasons.filter((x) => x.blocking).length + (coding ? 0 : 1);
       if (preview.ready && coding) {
         const pair = { ...carried, preview, blockers: 0 };
@@ -1327,11 +1551,22 @@ export class CodingSetupService {
     const next: ScanPosition | null = result.complete
       ? null
       : {
-          v: 1,
+          v: 2,
           fp,
           next: i,
           checked,
-          skip: [...skipAgent],
+          skip: [
+            ...unverified,
+            ...[...skipAgent]
+              .filter(([a]) => !unverified.some((x) => x.a === a))
+              .map(([a, at]) => ({ a, i: at })),
+          ],
+          // Still to judge again below `upto`: reconsidered employees not ruled out again.
+          redo:
+            i < upto
+              ? [...redoFrom].flatMap(([a, at]) => (skipAgent.has(a) ? [] : [{ a, i: at }]))
+              : [],
+          upto: i < upto ? upto : 0,
           best: best ? { t: best.task.id, a: best.agent.id, b: best.blockers } : null,
         };
     return { ...result, next, found };

@@ -23,6 +23,7 @@ import { expiredAuthorizations } from './expired-authorizations.js';
 import { capabilityQuestions, strandedQuestions } from './capability-questions.js';
 import { openTrackerConflicts, TRACKER_CONFLICT_TEXT } from './tracker-conflicts.js';
 import { openReviewQuestions, reviewFollowUps } from './review-questions.js';
+import { undecidedCorrections } from '../knowledge/correction-queue.js';
 import {
   failedHandoffs,
   receivesRework,
@@ -715,6 +716,55 @@ export class WorkQueueService {
             q.company_id,
             q.project_id,
           );
+
+      // ---- knowledge corrections with accepted work nobody has reviewed (ADR-0181): one item
+      // per corrected version the reader can read whole, for roles that may record a decision.
+      if (want('knowledge_correction') && can(callerRole, 'task.write'))
+        for (const k of await undecidedCorrections(trx, scope.tenantId, {
+          ...(rid ? { knowledgeId: rid } : {}),
+          ...(f.company ? { companyId: f.company } : {}),
+          ...(f.project ? { projectId: f.project } : {}),
+        })) {
+          const n = k.outstanding;
+          const corrected =
+            k.kind === 'invalidated'
+              ? 'invalidated'
+              : k.head_invalidated
+                ? 'superseded, and its latest version invalidated'
+                : 'superseded';
+          add(
+            {
+              kind: 'knowledge_correction',
+              approvalKind: null,
+              record: { type: 'knowledge_item', id: k.knowledge_id, title: k.title },
+              detail: `${n === 1 ? 'One accepted task' : `${n} accepted tasks`} received this version in ${
+                n === 1 ? 'its' : 'their'
+              } reviewed run before it was ${corrected}, and nobody has reviewed ${
+                n === 1 ? 'it' : 'them'
+              } for this correction. Record "no change needed" or create a follow-up task.`,
+              actor: role('member'),
+              runId: null,
+              waitingSince: iso(new Date(k.since)),
+              link: {
+                resource: 'knowledge',
+                id: k.knowledge_id,
+                tab: null,
+                anchor: 'accepted_work',
+                companyId: k.company_id,
+                ...(f.project ? { projectId: f.project } : {}),
+              },
+              knowledgeCorrection: {
+                correction: k.kind,
+                currentId: k.head_id,
+                currentInvalidated: k.head_invalidated,
+                correctedAt: iso(new Date(k.corrected_at)),
+                outstanding: n,
+              },
+            },
+            k.company_id,
+            f.project ?? (k.projects.length === 1 ? (k.projects[0] ?? null) : null),
+          );
+        }
 
       if (!can(callerRole, 'task.review')) return [...out.values()];
 

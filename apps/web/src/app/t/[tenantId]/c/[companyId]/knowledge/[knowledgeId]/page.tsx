@@ -16,6 +16,8 @@ import type { Metadata } from 'next';
 
 export const metadata: Metadata = { title: 'Knowledge entry' };
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 export const dynamic = 'force-dynamic';
 
 /**
@@ -35,6 +37,10 @@ export default async function KnowledgeEntry({
   const sp = await searchParams;
   const runsCursor = receiptCursor(sp.runs);
   const revisitCursor = receiptCursor(sp.aw);
+  // ADR-0181: opened from My Work: only the rows nobody has reviewed (in one project, if filtered).
+  const undecided = sp.review === 'undecided';
+  const revisitProject =
+    undecided && typeof sp.project === 'string' && UUID.test(sp.project) ? sp.project : undefined;
   const t = { tenantId };
   const [tenant, company, item] = await Promise.all([
     loadTenant(tenantId),
@@ -184,6 +190,8 @@ export default async function KnowledgeEntry({
             tenantId={tenantId}
             knowledgeId={item.id}
             cursor={revisitCursor}
+            undecided={undecided}
+            project={revisitProject}
             base={`${list}/${item.id}`}
             people={people}
             canDecide={write}

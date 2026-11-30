@@ -42,6 +42,7 @@ import { personFields, personLabel } from '@/components/person';
 import { StartRunForm } from './start-run';
 import { DependencyPicker } from '@/components/dependency-picker';
 import { AcceptanceReceiptSection } from '@/components/acceptance-receipt';
+import { KnowledgeOriginSection } from '@/components/knowledge-origin';
 import { briefChangeText } from '@/components/run-brief-text';
 import { ReviewRunBrief } from '@/components/review-run-brief';
 import { loadReviewRunBriefAction } from '@/app/run-brief-actions';
@@ -597,9 +598,15 @@ export default async function TaskRecord({
             : []),
         ]}
       >
-        {/* ADR-0170: pin an earlier attempt's files for the run this authorizes. */}
-        {d.task.repositoryId !== null && d.runs.some((r) => r.endedAt !== null) ? (
-          <IntentSourcePicker tenantId={tenantId} taskId={taskId} />
+        {/* ADR-0170: pin an earlier attempt's files for the run this authorizes. ADR-0180: a
+            change or renewal opens with the pending authorization's own source selected. */}
+        {d.task.repositoryId !== null &&
+        (pendingIntent?.startFrom || d.runs.some((r) => r.endedAt !== null)) ? (
+          <IntentSourcePicker
+            tenantId={tenantId}
+            taskId={taskId}
+            stored={pendingIntent?.startFrom ?? null}
+          />
         ) : null}
       </ActionForm>
     </FormOverlay>
@@ -1188,6 +1195,8 @@ export default async function TaskRecord({
               )}
             </div>
           </Section>
+          {/* ADR-0181: the accepted work and knowledge correction a follow-up task reviews. */}
+          <KnowledgeOriginSection tenantId={tenantId} taskId={taskId} people={people} />
           <Section
             id="details-h"
             title="Details"

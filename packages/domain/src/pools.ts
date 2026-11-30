@@ -118,6 +118,11 @@ export const POOL_JOB_FEATURES = [
    * clean-copy report of the final files passes (ADR-0169).
    */
   'publish_only_if_green',
+  /**
+   * publish with `requireChange`: report a publication whose final files hold no net change
+   * against the base commit (`unchanged`), before any test or repository write (ADR-0179).
+   */
+  'require_change',
 ] as const;
 export type PoolJobFeature = (typeof POOL_JOB_FEATURES)[number];
 /** The first private worker release that understands each feature. */
@@ -136,6 +141,7 @@ export const POOL_JOB_FEATURE_RELEASES: Record<PoolJobFeature, string> = {
   compact_recovery: '1.0.0',
   workspace_delete: '1.1.0',
   publish_only_if_green: '1.2.0',
+  require_change: '1.4.0',
 };
 /** Why a worker without the feature leaves the job for another one (completes "it …"). */
 export const POOL_JOB_FEATURE_TEXT: Record<PoolJobFeature, string> = {
@@ -153,6 +159,7 @@ export const POOL_JOB_FEATURE_TEXT: Record<PoolJobFeature, string> = {
   compact_recovery: 'cannot rebuild a lost working copy from the latest content of each file',
   workspace_delete: 'cannot delete a file or carry a recorded deletion',
   publish_only_if_green: 'cannot withhold a publication whose final tests did not pass',
+  require_change: 'cannot refuse to publish files that change nothing in the repository',
 };
 
 /**
@@ -162,12 +169,13 @@ export const POOL_JOB_FEATURE_TEXT: Record<PoolJobFeature, string> = {
  * call, which only a recognized release that has it may take (a planning call is leased once,
  * so a worker that would refuse it after leasing must never get it). ADR-0169: likewise a
  * publication that must be withheld unless its tests pass (a worker that ignored the choice
- * would publish a failing tree).
+ * would publish a failing tree), and ADR-0179 a publication that must change the repository (one
+ * that ignored the choice would publish an empty change).
  */
 export function poolWorkerLacks(version: string | null): PoolJobFeature[] {
   return POOL_JOB_FEATURES.filter((f) => {
     const status = releaseStatus(version, POOL_JOB_FEATURE_RELEASES[f]);
-    return f === 'plan_call' || f === 'publish_only_if_green'
+    return f === 'plan_call' || f === 'publish_only_if_green' || f === 'require_change'
       ? status !== 'compatible'
       : status === 'outdated';
   });

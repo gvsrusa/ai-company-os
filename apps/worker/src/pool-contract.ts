@@ -554,6 +554,14 @@ export const PoolPublishInput = z
      * field (strict input), and the lease gives it only to a release that has it (1.2.0).
      */
     onlyIfGreen: z.literal(true).optional(),
+    /**
+     * ADR-0179: the run must leave a net change against the base commit. When the clean copy of
+     * these files equals the base (every write reverted, a deletion of a path the base lacks),
+     * return `unchanged` before any test or repository write. Every pool worker released before
+     * it refuses the field (strict input), and the lease gives it only to a release that has it
+     * (1.4.0).
+     */
+    requireChange: z.literal(true).optional(),
   })
   .strict();
 export type PoolPublishInput = z.infer<typeof PoolPublishInput>;
@@ -624,6 +632,16 @@ export const PoolPublished = z.discriminatedUnion('status', [
       testRunner: z.enum(TEST_RUNNERS),
       revision: Revision,
       deleted: PublishedDeletions,
+    })
+    .strict(),
+  /**
+   * ADR-0179: asked with `requireChange`, the files hold no net change against the base commit:
+   * nothing was tested or written to the repository.
+   */
+  z
+    .object({
+      status: z.literal('unchanged'),
+      revision: Revision,
     })
     .strict(),
   /** ADR-0122: what the branch or pull request holds is not the tested code: nothing recorded. */

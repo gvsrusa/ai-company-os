@@ -13,6 +13,7 @@ import {
   type KnowledgeVersionReceipts,
   type RunKnowledgeChanges,
   type RunKnowledgeReceived,
+  type TaskKnowledgeOrigin,
 } from '@aicos/contracts';
 import { DomainError, type RunState, type TaskState } from '@aicos/domain';
 import {
@@ -604,7 +605,12 @@ export class KnowledgeReceiptsService {
   async acceptedWork(
     scope: TenantScope,
     knowledgeId: string,
-    q: { cursor?: string | undefined; limit: number },
+    q: {
+      cursor?: string | undefined;
+      limit: number;
+      review?: 'undecided' | undefined;
+      project?: string | undefined;
+    },
   ): Promise<In<typeof KnowledgeAcceptedWork>> {
     const after = itemCursor(q.cursor);
     return withTenantTx(this.db, scope, async (trx) => {
@@ -632,6 +638,18 @@ export class KnowledgeReceiptsService {
              AND a.reviewed_run_id = r.run_id
            WHERE r.tenant_id = ${t}::uuid AND r.knowledge_item_id = ${knowledgeId}::uuid
              AND a.created_at < ${correctedAt}::timestamptz
+             ${
+               // ADR-0181: one project's tasks, and only rows nobody decided for this correction.
+               q.project
+                 ? sql`AND EXISTS (SELECT 1 FROM tasks tp WHERE tp.tenant_id = a.tenant_id
+                                      AND tp.id = a.task_id AND tp.project_id = ${q.project}::uuid)`
+                 : sql``
+             }
+             ${
+               q.review === 'undecided'
+                 ? sql`AND NOT EXISTS (${this.reviewFor(t, knowledgeId, sql`a.transition_id`, key)})`
+                 : sql``
+             }
            GROUP BY a.transition_id, a.task_id, a.reviewed_run_id, a.created_at, a.task_version,
                     a.task_title
         )`;
@@ -978,6 +996,127 @@ export class KnowledgeReceiptsService {
     const a = acceptance.rows[0];
     if (!a) throw notFound();
     return { key, acceptance: a };
+  }
+
+  /**
+   * ADR-0181: where a follow-up task came from: the ADR-0176 decision that created it, the
+   * acceptance it reviews and the correction it was decided against, resolved as this reader now.
+   * The task must be readable (else not found). `origin` is null, with no hint, unless the reader
+   * can read the decision (its version and the head it names, RLS), the version's whole lineage
+   * now (a restricted version or successor hides it) and the accepted task.
+   */
+  async taskOrigin(scope: TenantScope, taskId: string): Promise<In<typeof TaskKnowledgeOrigin>> {
+    return withTenantTx(this.db, scope, async (trx) => {
+      const t = scope.tenantId;
+      const task = await trx
+        .selectFrom('tasks')
+        .select('id')
+        .where('tenant_id', '=', t)
+        .where('id', '=', taskId)
+        .executeTakeFirst();
+      if (!task) throw notFound();
+      const none = { taskId, origin: null };
+      const { rows } = await sql<{
+        id: string;
+        knowledge_item_id: string;
+        transition_id: string;
+        correction_kind: 'superseded' | 'invalidated';
+        successor_id: string | null;
+        head_id: string | null;
+        head_invalidated: boolean;
+        created_by: string;
+        created_at: Date;
+      }>`
+        SELECT rv.id, rv.knowledge_item_id, rv.transition_id, rv.correction_kind, rv.successor_id,
+               rv.head_id, rv.head_invalidated, rv.created_by, rv.created_at
+          FROM knowledge_acceptance_reviews rv
+         WHERE rv.tenant_id = ${t}::uuid AND rv.follow_up_task_id = ${taskId}::uuid
+         LIMIT 1`.execute(trx);
+      const rv = rows[0];
+      if (!rv) return none;
+      // The lineage as it is now, every step readable by this reader (else no key).
+      const c = await this.correctionOf(trx, t, rv.knowledge_item_id, false);
+      if (!c?.key) return none;
+      const ids = [rv.knowledge_item_id, rv.successor_id, rv.head_id].filter(
+        (x): x is string => x !== null,
+      );
+      const items = new Map(
+        (
+          await trx
+            .selectFrom('knowledge_items')
+            .select(['id', 'company_id', 'title', 'status'])
+            .where('tenant_id', '=', t)
+            .where('id', 'in', ids)
+            .execute()
+        ).map((k) => [k.id, k]),
+      );
+      const version = items.get(rv.knowledge_item_id);
+      if (!version) return none;
+      let correction: NonNullable<In<typeof TaskKnowledgeOrigin>['origin']>['correction'];
+      if (rv.correction_kind === 'superseded') {
+        const successor = rv.successor_id ? items.get(rv.successor_id) : undefined;
+        const head = rv.head_id ? items.get(rv.head_id) : undefined;
+        if (!successor || !head) return none;
+        correction = {
+          kind: 'superseded',
+          successor: { id: successor.id, title: successor.title },
+          current: { id: head.id, title: head.title, invalidated: rv.head_invalidated },
+        };
+      } else {
+        correction = {
+          kind: 'invalidated',
+          at: c.item.invalidated_at ? new Date(c.item.invalidated_at).toISOString() : null,
+        };
+      }
+      const acc = await sql<{
+        transition_id: string;
+        created_at: Date;
+        task_version: number;
+        task_title: string;
+        reviewed_run_id: string;
+        task_id: string;
+        title: string;
+        state: TaskState;
+      }>`
+        SELECT a.transition_id, a.created_at, a.task_version, a.task_title, a.reviewed_run_id,
+               ta.id AS task_id, ta.title, ta.state
+          FROM task_acceptance_receipts a
+          JOIN tasks ta ON ta.tenant_id = a.tenant_id AND ta.id = a.task_id
+         WHERE a.tenant_id = ${t}::uuid AND a.transition_id = ${rv.transition_id}::uuid
+           AND a.reviewed_run_id IS NOT NULL`.execute(trx);
+      const a = acc.rows[0];
+      if (!a) return none;
+      const k = c.key;
+      const stillCurrent =
+        k.kind === rv.correction_kind &&
+        (k.headId ?? null) === rv.head_id &&
+        (k.successorId ?? null) === rv.successor_id &&
+        k.headInvalidated === rv.head_invalidated;
+      return {
+        taskId,
+        origin: {
+          reviewId: rv.id,
+          decidedBy: rv.created_by,
+          decidedAt: new Date(rv.created_at).toISOString(),
+          knowledge: {
+            id: version.id,
+            companyId: version.company_id,
+            title: version.title,
+            status: version.status,
+          },
+          correction,
+          stillCurrent,
+          acceptance: {
+            transitionId: a.transition_id,
+            acceptedAt: new Date(a.created_at).toISOString(),
+            taskVersion: a.task_version,
+            taskTitle: a.task_title,
+            reviewedRunId: a.reviewed_run_id,
+            task: { id: a.task_id, title: a.title, state: a.state },
+          },
+        },
+      };
+    });
   }
 }
 

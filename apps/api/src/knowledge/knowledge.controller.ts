@@ -171,6 +171,16 @@ export class KnowledgeController {
     return send(res, await this.receipts.decide(this.ctx(req), knowledgeId, input));
   }
 
+  /**
+   * ADR-0181: the accepted work and knowledge correction a follow-up task was created to review,
+   * when the reader may see the whole lineage (otherwise `origin: null`, no hint).
+   */
+  @Get('tasks/:taskId/knowledge-origin')
+  @RequireAction('project.read')
+  taskOrigin(@Req() req: AppRequest, @Param('taskId') id: string) {
+    return this.receipts.taskOrigin(this.ctx(req).scope, uuidParam('taskId', id));
+  }
+
   /** ADR-0160: the item versions this run's knowledge_search calls returned to it. */
   @Get('agent-runs/:runId/knowledge-received')
   @RequireAction('run.read')

@@ -1,0 +1,4 @@
+publish-only-if-green exit=0
+test-repair-publication exit=0
+workspace-delete exit=0
+deferred-test-repair exit=0

@@ -489,6 +489,170 @@ describe('find runnable work after the first deliverable (ADR-0152)', () => {
   });
 });
 
+/**
+ * ADR-0182: a continuation relies on an employee skip only after revalidating it. "recover": Ada
+ * and Ben run on private pools that never connected, Cal on the platform worker. Five ready
+ * tasks wait for a gate; a sixth, Ben's, can run. Page one rules Ada and Ben out (their first
+ * previews) and stops before Cal's pair on the sixth task.
+ */
+describe('a continuation revalidates the employees it skipped (ADR-0182)', () => {
+  const r: Record<string, string> = {};
+  const tokens: Record<string, string> = {};
+  const beat = (pool: string, version: string) =>
+    api.anon
+      .post('/v1/worker-pools/heartbeat', { version })
+      .set('Authorization', `Bearer ${tokens[pool]!}`)
+      .expect(200);
+  beforeAll(async () => {
+    r.company = await companyWith('recover');
+    for (const name of ['Ada box', 'Ben box']) {
+      const p = WorkerPoolIssued.parse(
+        (await alice.post(`/v1/companies/${r.company}/worker-pools`, { name }, h).expect(201)).body,
+      );
+      r[name] = p.id;
+      tokens[name] = p.token!;
+    }
+    r.ada = await coder(r.company, 'ada', { workerPoolId: r['Ada box'] });
+    r.ben = await coder(r.company, 'ben', { workerPoolId: r['Ben box'] });
+    r.cal = await coder(r.company, 'cal');
+    const p = await projectWithRepos(r.company, 'recover');
+    r.project = p.project;
+    const gate = await task(p.project, 'Agree the schema', p.repos[0]);
+    for (let i = 1; i <= 5; i += 1) {
+      const id = await task(p.project, `Waits for the schema ${i}`, p.repos[0]);
+      await ready(id);
+      await waitsFor(id, gate);
+    }
+    r.bens = await task(p.project, 'Ben’s task', p.repos[0]);
+    await ready(r.bens);
+    await db.su.query(`UPDATE tasks SET assignee_agent_id = $2 WHERE id = $1`, [r.bens, r.ben]);
+  }, 120_000);
+
+  const firstPage = async () => {
+    const one = await find(r.project!);
+    // Ada and Ben are ruled out on their first previews; Cal judges the other three tasks.
+    expect(one).toMatchObject({
+      outcome: 'blocked',
+      scan: {
+        candidates: 18,
+        evaluated: 5,
+        checked: 5,
+        judged: 17,
+        complete: false,
+        rechecked: 0,
+        recovered: [],
+      },
+      best: {
+        agent: { id: r.cal },
+        blockers: [expect.objectContaining({ code: 'dependency_open' })],
+      },
+    });
+    return one;
+  };
+
+  it('an unchanged offline pool keeps its skip: Cal is found on Ben’s task', async () => {
+    const before = await sideEffects();
+    const one = await firstPage();
+    // The cursor is this project's: another project of the tenant refuses it.
+    const refused = await alice
+      .get(
+        `/v1/projects/${ids.project}/runnable-work?cursor=${encodeURIComponent(one.scan.cursor!)}`,
+        h,
+      )
+      .expect(400);
+    expect(refused.body.code).toBe('invalid_cursor');
+    const two = await find(r.project!, one.scan.cursor!);
+    expect(two).toMatchObject({
+      outcome: 'runnable',
+      match: { task: { id: r.bens }, agent: { id: r.cal } },
+      scan: {
+        continued: true,
+        restarted: false,
+        rechecked: 2,
+        recovered: [],
+        // The two rechecks are charged to the preview bound; only Cal's pair is a new check.
+        evaluated: 3,
+        checked: 6,
+        complete: true,
+        cursor: null,
+      },
+    });
+    expect(await sideEffects()).toEqual(before);
+  });
+
+  it('an unrelated heartbeat with unchanged eligibility changes nothing', async () => {
+    const one = await firstPage();
+    // Ada's pool reports in, but with a worker too old to run anything: still ruled out.
+    await beat('Ada box', PRIVATE_WORKER_VERSION.replace(/\/.*$/, '/0.1.0'));
+    const two = await find(r.project!, one.scan.cursor!);
+    expect(two).toMatchObject({
+      outcome: 'runnable',
+      match: { task: { id: r.bens }, agent: { id: r.cal } },
+      scan: { continued: true, restarted: false, rechecked: 2, recovered: [] },
+    });
+  });
+
+  it('a changed policy restarts the scan', async () => {
+    const one = await firstPage();
+    const cur = ExecutionPolicy.parse(
+      (await alice.get(`/v1/companies/${r.company}/execution-policy`, h).expect(200)).body,
+    );
+    const { version, ...rest } = cur;
+    await alice
+      .put(
+        `/v1/companies/${r.company}/execution-policy`,
+        {
+          allowedTools: rest.allowedTools,
+          allowedModelRoutes: rest.allowedModelRoutes,
+          maxSteps: rest.maxSteps + 1,
+          maxToolCalls: rest.maxToolCalls,
+          maxTotalTokens: rest.maxTotalTokens,
+          maxDurationSeconds: rest.maxDurationSeconds,
+          maxCostMicros: rest.maxCostMicros,
+          routing: rest.routing,
+          sandboxNetwork: rest.sandboxNetwork,
+        },
+        ifm(version),
+      )
+      .expect(200);
+    const fresh = await find(r.project!, one.scan.cursor!);
+    expect(fresh.scan).toMatchObject({
+      continued: false,
+      restarted: true,
+      rechecked: 0,
+      evaluated: 5,
+      checked: 5,
+      judged: 17,
+    });
+  });
+
+  it('a pool that came online is reconsidered: the continuation finds Ben, not Cal', async () => {
+    const before = await sideEffects();
+    const one = await firstPage();
+    expect(one.best!.agent.id).not.toBe(r.ben);
+    await beat('Ben box', PRIVATE_WORKER_VERSION);
+    const two = await find(r.project!, one.scan.cursor!);
+    expect(two).toMatchObject({
+      outcome: 'runnable',
+      match: { task: { id: r.bens }, agent: { id: r.ben }, workerPool: { id: r['Ben box'] } },
+      scan: {
+        continued: true,
+        restarted: false,
+        rechecked: 2,
+        recovered: [{ id: r.ben, name: 'Ben' }],
+        // Two rechecks, then Ben's three skipped waiting tasks and his own task; the recheck of
+        // his first pair is reused, not previewed again. Within the preview bound.
+        evaluated: 6,
+        checked: 9,
+        complete: true,
+        cursor: null,
+      },
+    });
+    // Reading, rechecking and continuing started, authorized and reserved nothing.
+    expect(await sideEffects()).toEqual(before);
+  });
+});
+
 const projectRepo = async (project: string) =>
   (
     await db.su.query<{ id: string }>(

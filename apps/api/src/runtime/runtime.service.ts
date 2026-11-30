@@ -258,6 +258,7 @@ const toRun = (r: RunRow): In<typeof AgentRun> => ({
   instructionsPinned: typeof r.instructions_snapshot === 'string',
   testRepair: r.test_repair === true,
   publishOnlyIfGreen: r.publish_only_if_green === true,
+  repositoryChangeRequired: r.repository_change_required === true,
   baselineCheckId: r.baseline_check_id ?? null,
   baselineSha: r.baseline_sha ?? null,
   modelProvider: r.model_provider,
@@ -316,6 +317,7 @@ const toIntent = (r: IntentRow, now = new Date()): In<typeof RunIntent> => ({
   failureReason: r.failure_reason,
   testRepair: r.test_repair === true,
   publishOnlyIfGreen: r.publish_only_if_green === true,
+  repositoryChangeRequired: r.repository_change_required === true,
   // ADR-0170: all four columns or none (database check).
   startFrom:
     typeof r.start_from_run_id === 'string' &&
@@ -2114,6 +2116,8 @@ export class RuntimeService {
       testRepair?: boolean;
       /** ADR-0169: publish only if the final tests pass (pinned on the run). */
       publishOnlyIfGreen?: boolean;
+      /** ADR-0179: the run must leave a net repository change before review (pinned). */
+      repositoryChangeRequired?: boolean;
       baseline?: { checkId: string; observedHeadSha: string | null };
       /** ADR-0161: the unpublished terminal attempt whose files this run starts from. */
       startFrom?: { runId: string; terminalSeq: number; manifestDigest: string };
@@ -2151,6 +2155,13 @@ export class RuntimeService {
       throw new DomainError(
         'publish_gate_unavailable',
         'Publishing only if the final tests pass needs a task with a repository and an AI employee with workspace tools.',
+      );
+    // ADR-0179: requiring a repository change needs a run that can write to a repository.
+    const changeRequired = options.repositoryChangeRequired === true;
+    if (changeRequired && !(task.repository_id && tools.includes('workspace_write')))
+      throw new DomainError(
+        'repository_change_unavailable',
+        'Requiring a repository change needs a task with a repository and an AI employee that may write workspace files.',
       );
     // ADR-0128: the tested baseline, re-checked under the task lock and a share lock on the
     // repository's test profile (a concurrent profile change waits for, or beats, this start).
@@ -2235,6 +2246,7 @@ export class RuntimeService {
           // Written only when chosen; the column's default (false) covers every other run.
           ...(testRepair ? { test_repair: true } : {}),
           ...(onlyIfGreen ? { publish_only_if_green: true } : {}),
+          ...(changeRequired ? { repository_change_required: true } : {}),
           // ADR-0128: the database fills baseline_sha from the check and re-checks it.
           ...(baseline ? { baseline_check_id: baseline.id } : {}),
         })
@@ -2268,6 +2280,7 @@ export class RuntimeService {
           workerPoolId: agent.worker_pool_id,
           ...(testRepair ? { testRepair: true } : {}),
           ...(onlyIfGreen ? { publishOnlyIfGreen: true } : {}),
+          ...(changeRequired ? { repositoryChangeRequired: true } : {}),
           ...(baseline ? { baselineCheckId: baseline.id, baselineSha: baseline.commit_sha } : {}),
           ...(fileStart ? fileStartPayload(fileStart) : {}),
         }),
@@ -2330,6 +2343,7 @@ export class RuntimeService {
         feedbackTransitionId: feedback?.id ?? null,
         testRepair,
         ...(onlyIfGreen ? { publishOnlyIfGreen: true } : {}),
+        ...(changeRequired ? { repositoryChangeRequired: true } : {}),
         ...(baseline ? { baselineCheckId: baseline.id, baselineSha: baseline.commit_sha } : {}),
         ...(fileStart ? fileStartPayload(fileStart) : {}),
       },
@@ -2530,6 +2544,7 @@ export class RuntimeService {
           expiresAt: new Date(input.expiresAt),
           testRepair: input.testRepair === true,
           publishOnlyIfGreen: input.publishOnlyIfGreen === true,
+          repositoryChangeRequired: input.repositoryChangeRequired === true,
           ...(input.startFrom ? { startFrom: input.startFrom } : {}),
         },
         {
@@ -2558,6 +2573,8 @@ export class RuntimeService {
       testRepair?: boolean;
       /** ADR-0174: publish only if the final tests pass (ADR-0169), for the run it starts. */
       publishOnlyIfGreen?: boolean;
+      /** ADR-0179: the run it starts must leave a net repository change before review. */
+      repositoryChangeRequired?: boolean;
       /** ADR-0170: the earlier attempt's files the run starts from, as the person saw them. */
       startFrom?: { runId: string; terminalSeq: number; manifestDigest: string };
     },
@@ -2620,6 +2637,13 @@ export class RuntimeService {
       const problem = await this.publishGateProblem(trx, task, agent, assessed.tools);
       if (problem) throw new DomainError('publish_gate_unavailable', problem);
     }
+    // ADR-0179: as at a start, now; the run creator checks it again when the intent is used.
+    const changeRequired = input.repositoryChangeRequired === true;
+    if (changeRequired && !(task.repository_id && assessed.tools.includes('workspace_write')))
+      throw new DomainError(
+        'repository_change_unavailable',
+        'Requiring a repository change needs a task with a repository and an AI employee that may write workspace files.',
+      );
     // ADR-0170: the pinned attempt is resolved now with the direct start's checks (ownership,
     // repository, artifacts, deletions, private-worker limits, rework continuation) and must be
     // the files shown; it is resolved again under the task lock when the last blocker clears.
@@ -2689,6 +2713,7 @@ export class RuntimeService {
         // Written only when chosen; the column's default (false) covers every other intent.
         ...(testRepair ? { test_repair: true } : {}),
         ...(onlyIfGreen ? { publish_only_if_green: true } : {}),
+        ...(changeRequired ? { repository_change_required: true } : {}),
         ...(source
           ? {
               start_from_run_id: source.runId,
@@ -2718,6 +2743,7 @@ export class RuntimeService {
         expiresAt: iso(expiresAt),
         testRepair,
         ...(onlyIfGreen ? { publishOnlyIfGreen: true } : {}),
+        ...(changeRequired ? { repositoryChangeRequired: true } : {}),
         ...(source ? fileStartPayload(source) : {}),
         ...opts.meta,
       },
@@ -2914,6 +2940,10 @@ export class RuntimeService {
           {
             testRepair: intent.test_repair === true,
             ...(onlyIfGreen ? { publishOnlyIfGreen: true } : {}),
+            // ADR-0179: the choice made at authorization (false on older intents), pinned now.
+            ...(intent.repository_change_required === true
+              ? { repositoryChangeRequired: true }
+              : {}),
             ...(pin ? { startFrom: pin } : {}),
           },
         );

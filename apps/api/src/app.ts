@@ -37,6 +37,8 @@ import { CompaniesController } from './companies/companies.controller.js';
 import { CompaniesService } from './companies/companies.service.js';
 import { ProjectsController } from './projects/projects.controller.js';
 import { ProjectsService } from './projects/projects.service.js';
+import { NextTaskController } from './projects/next-task.controller.js';
+import { NextTaskService } from './projects/next-task.service.js';
 import { HealthController } from './health/health.controller.js';
 import { CatalogController } from './catalog/catalog.controller.js';
 import { CatalogService } from './catalog/catalog.service.js';
@@ -219,6 +221,7 @@ function appModule(deps: AppDeps) {
       TenantsController,
       CompaniesController,
       ProjectsController,
+      NextTaskController,
       CatalogController,
       RuntimeController,
       RunEvidenceController,
@@ -287,6 +290,7 @@ function appModule(deps: AppDeps) {
       CompaniesService,
       WorkerPoolsService,
       ProjectsService,
+      NextTaskService,
       WorkService,
       InsightsService,
       BlockerImpactService,

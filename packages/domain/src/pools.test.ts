@@ -77,6 +77,7 @@ describe('worker pools (RUN-012)', () => {
       'compact_recovery',
       'workspace_delete',
       'publish_only_if_green',
+      'require_change',
     ]);
     expect(lacks('aicos-private-worker/0.3.4')).toEqual([
       'workspace_state',
@@ -92,6 +93,7 @@ describe('worker pools (RUN-012)', () => {
       'compact_recovery',
       'workspace_delete',
       'publish_only_if_green',
+      'require_change',
     ]);
     expect(lacks('aicos-private-worker/0.4.0')).toEqual([
       'workspace_recovery',
@@ -105,6 +107,7 @@ describe('worker pools (RUN-012)', () => {
       'compact_recovery',
       'workspace_delete',
       'publish_only_if_green',
+      'require_change',
     ]);
     expect(lacks('aicos-private-worker/0.4.0-rc.1')).toEqual([
       'workspace_recovery',
@@ -118,6 +121,7 @@ describe('worker pools (RUN-012)', () => {
       'compact_recovery',
       'workspace_delete',
       'publish_only_if_green',
+      'require_change',
     ]);
     expect(lacks('aicos-private-worker/0.5.0')).toEqual([
       'plan_call',
@@ -129,6 +133,7 @@ describe('worker pools (RUN-012)', () => {
       'compact_recovery',
       'workspace_delete',
       'publish_only_if_green',
+      'require_change',
     ]);
     expect(lacks('aicos-private-worker/0.5.0-rc.1')).toEqual([
       'plan_call',
@@ -140,6 +145,7 @@ describe('worker pools (RUN-012)', () => {
       'compact_recovery',
       'workspace_delete',
       'publish_only_if_green',
+      'require_change',
     ]);
     // ADR-0147: the targeted edit needs 0.7.0.
     expect(lacks('aicos-private-worker/0.6.0')).toEqual([
@@ -151,6 +157,7 @@ describe('worker pools (RUN-012)', () => {
       'compact_recovery',
       'workspace_delete',
       'publish_only_if_green',
+      'require_change',
     ]);
     // ADR-0151: the literal search and the page revision need 0.8.0.
     expect(lacks('aicos-private-worker/0.7.0')).toEqual([
@@ -161,6 +168,7 @@ describe('worker pools (RUN-012)', () => {
       'compact_recovery',
       'workspace_delete',
       'publish_only_if_green',
+      'require_change',
     ]);
     // ADR-0156: listing a directory's immediate entries needs 0.9.0.
     expect(lacks('aicos-private-worker/0.8.0')).toEqual([
@@ -169,6 +177,7 @@ describe('worker pools (RUN-012)', () => {
       'compact_recovery',
       'workspace_delete',
       'publish_only_if_green',
+      'require_change',
     ]);
     expect(poolWorkerHas('aicos-private-worker/0.9.0-rc.1', 'workspace_children')).toBe(false);
     // ADR-0159: the guarded whole-file write and the compact rebuild need 1.0.0.
@@ -177,27 +186,43 @@ describe('worker pools (RUN-012)', () => {
       'compact_recovery',
       'workspace_delete',
       'publish_only_if_green',
+      'require_change',
     ]);
     expect(lacks('aicos-private-worker/0.10.2+build.7')).toEqual([
       'write_precondition',
       'compact_recovery',
       'workspace_delete',
       'publish_only_if_green',
+      'require_change',
     ]);
     expect(lacks('aicos-private-worker/1.0.0-rc.1')).toEqual([
       'workspace_delete',
       'publish_only_if_green',
+      'require_change',
     ]);
     expect(poolWorkerHas('aicos-private-worker/1.0.0-rc.1', 'compact_recovery')).toBe(false);
     expect(lacks('aicos-private-worker/1.0.0')).toEqual([
       'workspace_delete',
       'publish_only_if_green',
+      'require_change',
     ]);
     // ADR-0164: the revision-checked deletion needs 1.1.0.
-    expect(lacks('aicos-private-worker/1.1.0')).toEqual(['publish_only_if_green']);
+    expect(lacks('aicos-private-worker/1.1.0')).toEqual([
+      'publish_only_if_green',
+      'require_change',
+    ]);
     // ADR-0169: withholding a failing publication needs 1.2.0, a release the platform knows.
-    expect(lacks('aicos-private-worker/1.2.0')).toEqual([]);
-    expect(lacks('aicos-private-worker/1.2.0-rc.1')).toEqual(['publish_only_if_green']);
+    expect(lacks('aicos-private-worker/1.2.0')).toEqual(['require_change']);
+    expect(lacks('aicos-private-worker/1.2.0-rc.1')).toEqual([
+      'publish_only_if_green',
+      'require_change',
+    ]);
+    // ADR-0179: refusing an empty change needs 1.4.0, a release the platform knows.
+    expect(lacks('aicos-private-worker/1.3.0')).toEqual(['require_change']);
+    expect(lacks('aicos-private-worker/1.4.0')).toEqual([]);
+    expect(lacks('aicos-private-worker/1.4.0-rc.1')).toEqual(['require_change']);
+    expect(poolJobRelease(['require_change'])).toBe('aicos-private-worker/1.4.0');
+    expect(poolWorkerHas('aicos-private-worker/1.4.0', 'require_change')).toBe(true);
     expect(poolJobRelease(['publish_only_if_green'])).toBe('aicos-private-worker/1.2.0');
     expect(poolWorkerHas('aicos-private-worker/1.2.0', 'publish_only_if_green')).toBe(true);
     expect(poolJobRelease(['workspace_delete'])).toBe('aicos-private-worker/1.1.0');
@@ -215,9 +240,10 @@ describe('worker pools (RUN-012)', () => {
       'compact_recovery',
       'workspace_delete',
       'publish_only_if_green',
+      'require_change',
     ]);
-    expect(lacks('test-pool/1')).toEqual(['plan_call', 'publish_only_if_green']);
-    expect(lacks(null)).toEqual(['plan_call', 'publish_only_if_green']);
+    expect(lacks('test-pool/1')).toEqual(['plan_call', 'publish_only_if_green', 'require_change']);
+    expect(lacks(null)).toEqual(['plan_call', 'publish_only_if_green', 'require_change']);
     expect(poolJobRelease([])).toBe(PRIVATE_WORKER_REQUIRED);
     expect(poolJobRelease(['output_allowance'])).toBe(PRIVATE_WORKER_REQUIRED);
     expect(poolJobRelease(['workspace_state', 'workspace_recovery'])).toBe(

@@ -74,6 +74,16 @@ export const RunnableWork = z
         continued: z.boolean(),
         /** The continuation no longer matched the candidates, so this is a fresh scan. */
         restarted: z.boolean(),
+        /**
+         * ADR-0182: employees an earlier page ruled out whose pair was previewed again before the
+         * skip was relied on (counted in `evaluated`).
+         */
+        rechecked: z.number().int().nonnegative(),
+        /**
+         * ADR-0182: of those, the employees whose blocker cleared since (a pool came online): the
+         * pairs skipped for them were checked again.
+         */
+        recovered: z.array(z.object({ id: Uuid, name: z.string() }).strict()),
         /** Signed position bound to tenant and project; null when found or exhausted. */
         cursor: z.string().nullable(),
       })

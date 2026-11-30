@@ -14,6 +14,7 @@ import {
   Project,
   ProjectDesignSystem,
   ProjectDashboard,
+  ProjectNextTask,
   RequirementList,
   RunnableWork,
   TaskPage,
@@ -63,6 +64,7 @@ import {
 import type { Metadata } from 'next';
 import { CodingSetupPanel } from './coding-setup';
 import { RunnableWorkSection } from './runnable-work';
+import { NextTaskSection } from './next-task';
 import { SpendLimitSection } from './spend-limit';
 import { holdFilters, OutstandingHoldsSection } from './outstanding-holds';
 
@@ -194,6 +196,7 @@ export default async function ProjectRecord({
     codingSetup,
     reviewerIds,
     runnable,
+    nextTask,
   ] = await Promise.all([
     loadTenant(tenantId),
     api(Project, `/v1/projects/${encodeURIComponent(projectId)}`, t).then(must),
@@ -221,6 +224,8 @@ export default async function ProjectRecord({
     // ADR-0094: the reviewer picker offers only who may decide a review.
     loadReviewerIds(tenantId),
     tab === 'tasks' && query.find === '1' ? loadRunnableWork(p, t, query.findCursor) : null,
+    // ADR-0182: the project's Next task, above the active list.
+    tab === 'tasks' ? api(ProjectNextTask, `/v1/projects/${p}/next-task`, t).then(must) : null,
   ]);
   const write = canCreateProjects(tenant.role);
   const [company, apps, objectives, adoption, systems] = await Promise.all([
@@ -550,6 +555,16 @@ export default async function ProjectRecord({
           </Section>
         ) : (
           <div className="grid gap-5">
+            {nextTask && (
+              <NextTaskSection
+                base={base}
+                tenantId={tenantId}
+                next={nextTask}
+                options={active
+                  .filter((x) => x.state !== 'accepted' && x.state !== 'cancelled')
+                  .map((x) => ({ id: x.id, title: x.title }))}
+              />
+            )}
             <Section
               id="tasks-h"
               title={filter ? `${label(stateWord(filter))} tasks` : 'Active tasks'}

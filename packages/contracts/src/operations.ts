@@ -336,6 +336,17 @@ export const WorkQueueKind = z.enum([
    * closing removes it. Link anchor `handoff`: the task's authorization form.
    */
   'authorization_expired',
+  /**
+   * ADR-0181: a corrected (superseded or invalidated) knowledge version with accepted work nobody
+   * has reviewed for its current correction: the ADR-0173 rows (the acceptance's own reviewed run
+   * has a committed receipt of the version, accepted before the correction) with no ADR-0176
+   * decision for the current lineage head. One item per version (`record.id`), shown only when the
+   * reader can read the whole lineage, to roles that may decide (`task.write`); the count is in
+   * `knowledgeCorrection`. A decision by anyone removes that acceptance; a later correction
+   * (a new head, or the head invalidated) reopens it. Derived on every read; never pushed. Link
+   * anchor `accepted_work`: the version's undecided "Accepted work to revisit" rows.
+   */
+  'knowledge_correction',
 ]);
 /** Who may act on an item: the caller in person, or anyone holding at least this role. */
 export const WorkQueueActor = z.discriminatedUnion('type', [
@@ -355,6 +366,8 @@ export const WorkQueueLink = z
       'objective',
       /** ADR-0104: a task run's page. */
       'run',
+      /** ADR-0181: a knowledge version's page (under its company, `companyId`). */
+      'knowledge',
     ]),
     id: Uuid,
     /** ADR-0158: `evidence` is a task's evidence tab (its issue tracker section). */
@@ -387,10 +400,16 @@ export const WorkQueueLink = z
         'tracker_conflict',
         /** ADR-0163: one review question and its answer form on the task page. */
         'review_question',
+        /** ADR-0181: a knowledge version's undecided "Accepted work to revisit" rows. */
+        'accepted_work',
       ])
       .nullable(),
     /** ADR-0095: the plan draft to open on an `objective` (anchor `plan`). */
     draftId: Uuid.optional(),
+    /** ADR-0181: the company of a `knowledge` link (its page lives under the company). */
+    companyId: Uuid.optional(),
+    /** ADR-0181: a `knowledge` link opened from a project-filtered queue: that project's rows. */
+    projectId: Uuid.optional(),
   })
   .strict();
 /** One thing the caller can act on now, across every company of the tenant. */
@@ -415,6 +434,8 @@ export const WorkQueueItem = z
           'tracker_conflict',
           /** ADR-0163: a reviewer's question to a teammate (its title is the task's). */
           'review_question',
+          /** ADR-0181: a corrected knowledge version (its title is the version's). */
+          'knowledge_item',
         ]),
         id: Uuid,
         title: z.string(),
@@ -640,6 +661,22 @@ export const WorkQueueItem = z
         authorizedBy: Uuid,
         blocker: z.object({ taskId: Uuid, title: z.string(), state: z.string() }).strict(),
         openBlockers: z.number().int().min(1),
+      })
+      .strict()
+      .optional(),
+    /**
+     * ADR-0181: a `knowledge_correction` item's correction and how many accepted tasks still wait
+     * for a review of it (in the filtered project, when the queue is filtered by one). `currentId`
+     * is the lineage head the decisions bind to (null for an invalidated version); `since` is when
+     * the current correction came about (the head written or invalidated, or the invalidation).
+     */
+    knowledgeCorrection: z
+      .object({
+        correction: z.enum(['superseded', 'invalidated']),
+        currentId: Uuid.nullable(),
+        currentInvalidated: z.boolean(),
+        correctedAt: Timestamp,
+        outstanding: z.number().int().min(1),
       })
       .strict()
       .optional(),

@@ -371,6 +371,12 @@ export async function cleanCopy(
   remove: () => Promise<void>;
   changes: FileOp[];
   deleted: PublishedDeletion[];
+  /**
+   * ADR-0179: the written paths whose final content is exactly the base commit's bytes (a write
+   * reverted to the original). Only these and the deletions left out of `changes` change nothing
+   * against the base; the publication itself is unchanged by this list.
+   */
+  unchanged: string[];
 }> {
   await removeLeftovers(dir);
   const at = `${dir}.verify-${randomUUID()}`;
@@ -379,8 +385,13 @@ export async function cleanCopy(
     await extractTarball(at, tarball);
     const changes: FileOp[] = [];
     const deleted: PublishedDeletion[] = [];
+    const unchanged: string[] = [];
     for (const f of files) {
       if (f.content !== null) {
+        // A path the base cannot hold as a regular file (refused here) is a change; the write
+        // below then refuses it as it always did.
+        const base = await fileRevisionAt(at, f.path).catch(() => null);
+        if (base !== null && base === contentSha(f.content)) unchanged.push(f.path);
         await writeText(at, f.path, f.content);
         changes.push(f);
         continue;
@@ -398,12 +409,20 @@ export async function cleanCopy(
           throw new Error(`the verification copy still holds the deleted ${f.path}`);
       } else if ((await readText(at, f.path)) !== f.content)
         throw new Error(`the verification copy does not hold the recorded ${f.path}`);
-    return { dir: at, remove, changes, deleted };
+    return { dir: at, remove, changes, deleted, unchanged };
   } catch (e) {
     await remove();
     throw e;
   }
 }
+
+/**
+ * ADR-0179: the clean copy differs from its base commit: a written path holds other bytes than
+ * the base, or a deletion removed a path the base holds. A write followed by a full revert, or a
+ * file created and deleted again, is no change.
+ */
+export const holdsNetChange = (c: { changes: readonly FileOp[]; unchanged: readonly string[] }) =>
+  c.changes.length > c.unchanged.length;
 
 /** The cached base archive of a prepared working copy (written atomically). */
 const tarballPath = (dir: string, baseSha: string) => `${dir}.base-${baseSha}.tgz`;

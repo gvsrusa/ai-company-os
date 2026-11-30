@@ -288,12 +288,14 @@ describe('run finder: Stopped because (ADR-0162)', () => {
           { seq: 999, place: null },
         ],
       },
+      read: null,
     });
     const [inc] = (await ok(alice, { cause: 'incompleteAnswer' })).items;
     expect(inc?.run?.stoppedBecause).toEqual({
       cause: 'incompleteAnswer',
       terminal: { seq: 1, position: 2, pageAfter: -1 },
       refusal: null,
+      read: null,
     });
     const none = (await ok(alice, { cause: 'unavailable', q: TITLE })).items.find(
       (i) => i.id === runs.noTerminal,
@@ -302,6 +304,7 @@ describe('run finder: Stopped because (ADR-0162)', () => {
       cause: 'unavailable',
       terminal: null,
       refusal: null,
+      read: null,
     });
   });
 

@@ -35,6 +35,12 @@ import { editFile, editRequest, fileRevision } from './workspace-edit.js';
 import { checkGuardedWrite, writeGuardRequest } from './workspace-write-guard.js';
 import { checkDelete, removeFile } from './workspace-delete.js';
 import {
+  changeMissingAt,
+  recordChangeMissing,
+  unchangedOutcome,
+  type Unchanged,
+} from './required-change.js';
+import {
   beginDelete,
   beginWrite,
   cacheTarball,
@@ -42,6 +48,7 @@ import {
   cleanCopy,
   contentSha,
   finalFiles,
+  holdsNetChange,
   listingPage,
   materialize,
   stateOf,
@@ -736,7 +743,9 @@ export type HostedPublication =
   | { kind: 'repair'; message: string }
   | { kind: 'conflict'; message: string }
   /** ADR-0169: the final tests did not pass; nothing was written to the repository. */
-  | { kind: 'withheld'; reason: string };
+  | { kind: 'withheld'; reason: string }
+  /** ADR-0179: the run must change the repository and its final files change nothing. */
+  | ({ kind: 'unchanged' } & Unchanged);
 
 /**
  * ADR-0169: the publication withheld at `seq` (its PUBLICATION_WITHHELD), or null. A retried
@@ -813,6 +822,10 @@ export async function publishChanges(
     repair?: boolean;
     /** ADR-0169: the run's pinned choice to publish only if the final tests pass. */
     onlyIfGreen?: boolean;
+    /** ADR-0179: the run's pinned choice that it must leave a net repository change. */
+    requireChange?: boolean;
+    /** ADR-0179: the workflow has allowance left for the run's one correction. */
+    correct?: boolean;
   } = {},
 ): Promise<HostedPublication | null> {
   const existing = await trx
@@ -853,18 +866,35 @@ export async function publishChanges(
         await artifactText(trx, first.payload.artifactId),
       ),
     };
+  // ADR-0179: a retry of the attempt that found no change returns that decision.
+  const missing = await changeMissingAt(trx, env, seq + 1);
+  if (missing) return { kind: 'unchanged', ...unchangedOutcome(missing) };
   // ADR-0127: the tested tree, the published tree and the revision all come from the recorded
   // writes (verified artifacts), never from what the working copy holds on disk.
   const writes = await recordedWrites(trx, env);
-  if (writes.length === 0) return null;
   const files = finalFiles(writes);
   const revision = workspaceRevision(baseSha, files);
+  // ADR-0179: judged on that recorded tree against the base, before any test or provider write.
+  const unchanged = () =>
+    recordChangeMissing(
+      trx,
+      env,
+      seq,
+      { revision, baseSha, operations: writes.length, paths: files.length },
+      opts.correct === true,
+      emit,
+    ).then((u) => ({ kind: 'unchanged' as const, ...u }));
+  if (writes.length === 0) return opts.requireChange ? unchanged() : null;
   const clean = await cleanCopy(
     workspaceDir(env.runId),
     baseSha,
     await baseTarball(trx, env, target, prepared.payload as unknown as Prepared),
     files,
   );
+  if (opts.requireChange && !holdsNetChange(clean)) {
+    await clean.remove();
+    return unchanged();
+  }
   // ADR-0164: the tree changes are the writes plus the deletions of paths the base holds.
   const { changes, deleted } = clean;
   let tests: Awaited<ReturnType<typeof runTests>>;

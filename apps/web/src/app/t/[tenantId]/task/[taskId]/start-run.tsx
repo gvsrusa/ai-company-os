@@ -235,6 +235,28 @@ export function StartRunForm({
             </span>
           </div>
         )}
+      {check.state === 'done' &&
+        expectedRepositoryId &&
+        check.preview.effectiveTools.includes('workspace_write') && (
+          <div className="field check">
+            <label>
+              <input
+                type="checkbox"
+                name="repositoryChangeRequired"
+                value="true"
+                defaultChecked={state.values?.repositoryChangeRequired === 'true'}
+                aria-describedby="run-repositoryChangeRequired-help"
+              />{' '}
+              Repository change required
+            </label>
+            <span className="help" id="run-repositoryChangeRequired-help">
+              For implementation work. If the agent finishes without changing any file (or only
+              reverts its own edits), it gets one correction within the same limits. If it finishes
+              empty again, the run fails with its explanation instead of going to review. Leave it
+              off for investigations that answer in text. The choice is fixed once the run starts.
+            </span>
+          </div>
+        )}
       <Actions
         close={close}
         disabled={

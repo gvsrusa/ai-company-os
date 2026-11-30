@@ -243,6 +243,8 @@ export const RUN_STOP_CAUSES = [
   'repeatedRefusal',
   'tokenLimit',
   'jobTooLarge',
+  // ADR-0183: a run stopped for reading the same workspace page again (ADR-0169, ADR-0177).
+  'repeatedRead',
   'unavailable',
 ] as const;
 export type RunStopCause = (typeof RUN_STOP_CAUSES)[number];
@@ -272,6 +274,19 @@ export const SearchRunStop = z
       .object({
         tool: z.string().nullable(),
         code: z.string().nullable(),
+        cited: z.array(
+          z.object({ seq: z.number().int(), place: SearchEventPlace.nullable() }).strict(),
+        ),
+      })
+      .strict()
+      .nullable(),
+    /**
+     * ADR-0183: for a repeated workspace read, the path it read and the cited reads (resolved in
+     * that run; `place` null for a cited sequence the run never recorded); null otherwise.
+     */
+    read: z
+      .object({
+        path: z.string().nullable(),
         cited: z.array(
           z.object({ seq: z.number().int(), place: SearchEventPlace.nullable() }).strict(),
         ),

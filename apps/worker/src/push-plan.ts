@@ -66,6 +66,8 @@ export const TRACKER_CONFLICT_DETECTED = 'TrackerConflictDetected';
 /** The events a review question asked and answered record (apps/api review-questions.service). */
 export const REVIEW_QUESTION_ASKED = 'TaskReviewQuestionAsked';
 export const REVIEW_QUESTION_ANSWERED = 'TaskReviewQuestionAnswered';
+/** ADR-0183: the event a review question returned to its reviewer records (ADR-0178). */
+export const REVIEW_QUESTION_RETURNED = 'TaskReviewQuestionReturned';
 
 /** Events after which a work-queue item may have become actionable (ADR-0058). */
 export const PUSH_EVENT_TYPES = new Set([
@@ -106,6 +108,8 @@ export const PUSH_EVENT_TYPES = new Set([
   // A review question was asked of a teammate, or answered for its reviewer (ADR-0168).
   REVIEW_QUESTION_ASKED,
   REVIEW_QUESTION_ANSWERED,
+  // A teammate returned a review question: the decision is its reviewer's again (ADR-0183).
+  REVIEW_QUESTION_RETURNED,
 ]);
 const DEPLOYMENT_EVENTS = new Set([
   'DeploymentSucceeded',
@@ -868,10 +872,16 @@ async function trackerConflictCandidate(trx: Trx, ev: PlannedEvent): Promise<Can
  * nothing new. Planned for that one person's subscriptions; their membership, the review, the
  * reviewer, the question's state and the opt-in are the sender's call at send, retry and click
  * time. Neither the question nor the answer text is read here.
+ *
+ * ADR-0183: "Question returned" for the reviewer who asked, once the teammate returned it, while
+ * it is still open and returned (not yet redirected, withdrawn or ended) in that same review with
+ * that reviewer. A question is returned at most once, so the question and the kind are the
+ * episode of its one return. The teammate's reason is not read here.
  */
 async function reviewQuestionCandidate(trx: Trx, ev: PlannedEvent): Promise<Candidate | null> {
   const answered = ev.event_type === REVIEW_QUESTION_ANSWERED;
-  if (!answered && ev.event_type !== REVIEW_QUESTION_ASKED) return null;
+  const returned = ev.event_type === REVIEW_QUESTION_RETURNED;
+  if (!answered && !returned && ev.event_type !== REVIEW_QUESTION_ASKED) return null;
   const id = uuidOf(ev.payload, 'id');
   if (!id) return null;
   const q = await trx
@@ -886,6 +896,7 @@ async function reviewQuestionCandidate(trx: Trx, ev: PlannedEvent): Promise<Cand
       'q.assignee_user_id',
       'q.reviewer_user_id',
       'q.review_transition_id',
+      sql<boolean>`q.return_reason IS NOT NULL`.as('is_returned'),
       't.state',
       't.reviewer_user_id as task_reviewer',
       sql<string | null>`task_review_transition(q.tenant_id, q.task_id)`.as('current'),
@@ -895,26 +906,32 @@ async function reviewQuestionCandidate(trx: Trx, ev: PlannedEvent): Promise<Cand
   if (
     !q ||
     q.status !== (answered ? 'answered' : 'open') ||
+    // An asked question is planned only before a return; a returned one only after it.
+    (!answered && q.is_returned !== returned) ||
     q.state !== 'in_review' ||
     q.task_reviewer !== q.reviewer_user_id ||
     q.current !== q.review_transition_id
   )
     return null;
-  const kind = answered ? 'review_answer' : 'review_question';
+  const kind = answered ? 'review_answer' : returned ? 'review_returned' : 'review_question';
   return {
     kind,
     recordType: 'review_question',
     recordId: q.id,
     companyId: q.company_id,
     episode: `${kind}:${q.id}`,
-    userIds: [answered ? q.reviewer_user_id : q.assignee_user_id],
+    userIds: [answered || returned ? q.reviewer_user_id : q.assignee_user_id],
   };
 }
 
 /** Every queue item the event points at, as it stands now. */
 async function candidates(trx: Trx, ev: PlannedEvent): Promise<Candidate[]> {
   if (!PUSH_EVENT_TYPES.has(ev.event_type)) return [];
-  if (ev.event_type === REVIEW_QUESTION_ASKED || ev.event_type === REVIEW_QUESTION_ANSWERED) {
+  if (
+    ev.event_type === REVIEW_QUESTION_ASKED ||
+    ev.event_type === REVIEW_QUESTION_ANSWERED ||
+    ev.event_type === REVIEW_QUESTION_RETURNED
+  ) {
     const c = await reviewQuestionCandidate(trx, ev);
     return c ? [c] : [];
   }

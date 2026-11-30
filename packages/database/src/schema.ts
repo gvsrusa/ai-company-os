@@ -600,6 +600,8 @@ export interface TaskRunIntentsTable {
   start_from_base_sha: ColumnType<string | null, string | null | undefined, never>;
   /** 0157 (ADR-0174): publish only if the final tests pass, for the run it starts (ADR-0169). */
   publish_only_if_green: ColumnType<boolean, boolean | undefined, never>;
+  /** 0162 (ADR-0179): the run it starts must leave a net repository change before review. */
+  repository_change_required: ColumnType<boolean, boolean | undefined, never>;
 }
 
 export interface RunUsage {
@@ -677,6 +679,8 @@ export interface AgentRunsTable {
   test_repair: ColumnType<boolean, boolean | undefined, never>;
   /** 0152: publish only if the final tests pass (ADR-0169); pinned at queue time. */
   publish_only_if_green: ColumnType<boolean, boolean | undefined, never>;
+  /** 0162: a net repository change is required before review (ADR-0179); pinned at queue time. */
+  repository_change_required: ColumnType<boolean, boolean | undefined, never>;
   /** 0115: the passing baseline check the run started from (ADR-0128); pinned at queue time. */
   baseline_check_id: ColumnType<string | null, string | null | undefined, never>;
   /** 0115: the commit that check tested; filled by the database from the check. */
@@ -744,6 +748,8 @@ export const RUN_EVENT_TYPES = [
   'PUBLICATION_CONFLICT',
   /** 0152 (ADR-0169): the final tests did not pass; nothing was written to the repository. */
   'PUBLICATION_WITHHELD',
+  /** 0162 (ADR-0179): the final answer left no net repository change; nothing was published. */
+  'REPOSITORY_CHANGE_MISSING',
 ] as const;
 export type RunEventType = (typeof RUN_EVENT_TYPES)[number];
 
@@ -1908,6 +1914,7 @@ export interface DB {
   reconciliation_schedules: ReconciliationSchedulesTable;
   project_spend_targets: ProjectSpendTargetsTable;
   project_spend_limits: ProjectSpendLimitsTable;
+  project_next_tasks: ProjectNextTasksTable;
   project_spend_months: ProjectSpendMonthsTable;
   model_spend_reservations: ModelSpendReservationsTable;
   model_spend_reconciliations: ModelSpendReconciliationsTable;
@@ -2661,7 +2668,9 @@ export type PushKind =
   | 'tracker_conflict'
   /** ADR-0168, migration 0151: a review question for its teammate, and its answer for the reviewer. */
   | 'review_question'
-  | 'review_answer';
+  | 'review_answer'
+  /** ADR-0183, migration 0166: a review question its teammate returned, for its reviewer. */
+  | 'review_returned';
 
 /** One push per (subscription, queue-item episode), planned by the relay (ADR-0058). */
 export interface PushDeliveriesTable {
@@ -3252,4 +3261,16 @@ export interface RunFileStartFilesTable {
   artifact_id: string | null;
   /** 0147 (ADR-0164): the source deleted the path (`sha256` is the revision it deleted). */
   deleted: Generated<boolean>;
+}
+
+/** 0165 (ADR-0182): a project's Next task; NULL once cleared (by a member or the task closing). */
+export interface ProjectNextTasksTable {
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  task_id: string | null;
+  version: ColumnType<number, never, never>;
+  updated_by: string;
+  updated_at: ColumnType<Date, never, never>;
+  cleared_state: ColumnType<'accepted' | 'cancelled' | null, never, never>;
 }

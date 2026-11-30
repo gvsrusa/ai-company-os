@@ -360,6 +360,31 @@ function NeedsAttention({
                         </div>
                       </>
                     )}
+                    {/* ADR-0181: accepted work nobody has reviewed for this correction. */}
+                    {i.knowledgeCorrection && (
+                      <>
+                        <span className="block text-[13px] text-muted-foreground">
+                          {i.knowledgeCorrection.correction === 'invalidated'
+                            ? 'Invalidated'
+                            : 'Superseded'}{' '}
+                          <span className="tabular-nums">
+                            {when(i.knowledgeCorrection.correctedAt)}
+                          </span>
+                          {' · '}
+                          {i.knowledgeCorrection.outstanding} not reviewed yet
+                        </span>
+                        <div className="mt-1.5">
+                          <Link
+                            href={queueHref(tenantId, i)}
+                            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                          >
+                            Review {i.knowledgeCorrection.outstanding} accepted{' '}
+                            {i.knowledgeCorrection.outstanding === 1 ? 'task' : 'tasks'}
+                            <span className="sr-only"> for {i.record.title}</span>
+                          </Link>
+                        </div>
+                      </>
+                    )}
                     {/* ADR-0172: answers ready and stranded questions of this review. */}
                     {i.reviewQuestions && (
                       <ReviewFollowUps tenantId={tenantId} item={i} people={people} />

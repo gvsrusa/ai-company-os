@@ -11,6 +11,8 @@ export interface RunStopFields {
   stop_cause: RunStopCause | null;
   /** The terminal event's `repeatedRefusal` object, as recorded (untrusted shape). */
   stop_refusal: unknown;
+  /** ADR-0183: the terminal event's `repeatedRead` object, as recorded (untrusted shape). */
+  stop_read: unknown;
 }
 
 const TERMINAL = sql.raw(`('RUN_COMPLETED','RUN_FAILED','RUN_CANCELLED','BUDGET_EXHAUSTED')`);
@@ -19,7 +21,8 @@ const TERMINAL = sql.raw(`('RUN_COMPLETED','RUN_FAILED','RUN_CANCELLED','BUDGET_
  * ADR-0162: the runs of `from` with the recorded cause of each failed run, classified from its
  * terminal event (the latest, as the inspector reads it) by the fields that event encodes
  * structurally: `repeatedRefusal` (object), `tokenLimit` (number), `jobTooLarge` (object),
- * `incompleteAnswer` (string). A failed run whose terminal event is not a failure, records none
+ * `incompleteAnswer` (string), and (ADR-0183) `repeatedRead` (object: consecutive reads of one
+ * page or an alternating cycle). A failed run whose terminal event is not a failure, records none
  * of them, or is missing is `unavailable`. Runs in any other state have no cause: a cancelled
  * run's earlier tool failures never classify it. Only structured fields are read.
  */
@@ -35,8 +38,11 @@ export function runStopFrom<R>(
                 WHEN jsonb_typeof(te.payload->'tokenLimit') = 'number' THEN 'tokenLimit'
                 WHEN jsonb_typeof(te.payload->'jobTooLarge') = 'object' THEN 'jobTooLarge'
                 WHEN jsonb_typeof(te.payload->'incompleteAnswer') = 'string' THEN 'incompleteAnswer'
+                WHEN jsonb_typeof(te.payload->'repeatedRead') = 'object' THEN 'repeatedRead'
                 ELSE 'unavailable' END AS stop_cause,
-           CASE WHEN te.type = 'RUN_FAILED' THEN te.payload->'repeatedRefusal' END AS stop_refusal
+           CASE WHEN te.type = 'RUN_FAILED' THEN te.payload->'repeatedRefusal' END AS stop_refusal,
+           CASE WHEN te.type IN ('RUN_FAILED','BUDGET_EXHAUSTED') THEN te.payload->'repeatedRead'
+                END AS stop_read
       FROM (${from}) s
       LEFT JOIN LATERAL (
         SELECT e.seq, e.type, e.payload FROM run_events e
@@ -45,43 +51,51 @@ export function runStopFrom<R>(
          ORDER BY e.seq DESC LIMIT 1) te ON true`;
 }
 
+const SEQ_MAX = 2_147_483_647; // run_events.seq is an int
+
 /**
- * The finder's `stoppedBecause` of one row (null when it has no cause), and the cited refused
- * call sequences (at most `max`, distinct, in recorded order) whose places it needs.
+ * Distinct event sequences of an untrusted `seqs` (integers in the column's range; anything
+ * else is dropped), in recorded order, at most `max`.
+ */
+function seqsOf(v: unknown, max: number): number[] {
+  return [
+    ...new Set(
+      (Array.isArray(v) ? v : []).filter(
+        (x): x is number => Number.isInteger(x) && (x as number) >= 0 && (x as number) <= SEQ_MAX,
+      ),
+    ),
+  ].slice(0, max);
+}
+
+/**
+ * The finder's `stoppedBecause` of one row (null when it has no cause), and the cited sequences
+ * (refused calls or repeated reads: at most `max` each, distinct, in recorded order) whose places
+ * it needs.
  */
 export function stopOf(
   r: RunStopFields,
   places: Map<string, EventPlace>,
   max: number,
 ): { stop: SearchRunStop | null; citedSeqs: number[] } {
-  const o = (r.stop_cause === 'repeatedRefusal' ? r.stop_refusal : null) as {
-    tool?: unknown;
-    code?: unknown;
-    seqs?: unknown;
-  } | null;
-  const citedSeqs = o
-    ? [
-        ...new Set(
-          (Array.isArray(o.seqs) ? o.seqs : []).filter(
-            (x): x is number => Number.isInteger(x) && (x as number) >= 0,
-          ),
-        ),
-      ].slice(0, max)
-    : [];
+  const obj = (v: unknown) =>
+    v !== null && typeof v === 'object' && !Array.isArray(v)
+      ? (v as { tool?: unknown; code?: unknown; path?: unknown; seqs?: unknown })
+      : null;
+  const o = r.stop_cause === 'repeatedRefusal' ? obj(r.stop_refusal) : null;
+  const rd = r.stop_cause === 'repeatedRead' ? obj(r.stop_read) : null;
+  const refusalSeqs = o ? seqsOf(o.seqs, max) : [];
+  const readSeqs = rd ? seqsOf(rd.seqs, max) : [];
+  const citedSeqs = [...refusalSeqs, ...readSeqs];
   if (r.stop_cause === null) return { stop: null, citedSeqs };
   const text = (v: unknown) => (typeof v === 'string' ? v : null);
+  const cite = (seq: number) => ({ seq, place: places.get(`${r.id}:${seq}`) ?? null });
   return {
     citedSeqs,
     stop: {
       cause: r.stop_cause,
       terminal: r.stop_seq === null ? null : (places.get(`${r.id}:${r.stop_seq}`) ?? null),
-      refusal: o
-        ? {
-            tool: text(o.tool),
-            code: text(o.code),
-            cited: citedSeqs.map((seq) => ({ seq, place: places.get(`${r.id}:${seq}`) ?? null })),
-          }
-        : null,
+      refusal: o ? { tool: text(o.tool), code: text(o.code), cited: refusalSeqs.map(cite) } : null,
+      read: rd ? { path: text(rd.path)?.slice(0, 1024) ?? null, cited: readSeqs.map(cite) } : null,
     },
   };
 }

@@ -135,6 +135,9 @@ import * as m0156 from './0156_run_path_operation_search_index.js';
 import * as m0157 from './0157_intent_publish_gate.js';
 import * as m0159 from './0159_knowledge_acceptance_reviews.js';
 import * as m0161 from './0161_review_question_returns.js';
+import * as m0162 from './0162_repository_change_required.js';
+import * as m0165 from './0165_project_next_tasks.js';
+import * as m0166 from './0166_review_question_returned_push.js';
 
 /** Ordered, static registry so migrations ship inside the built package. */
 export const migrations: Record<string, Migration> = {
@@ -274,4 +277,7 @@ export const migrations: Record<string, Migration> = {
   '0157_intent_publish_gate': m0157,
   '0159_knowledge_acceptance_reviews': m0159,
   '0161_review_question_returns': m0161,
+  '0162_repository_change_required': m0162,
+  '0165_project_next_tasks': m0165,
+  '0166_review_question_returned_push': m0166,
 };

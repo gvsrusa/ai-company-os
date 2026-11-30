@@ -4,6 +4,7 @@ import { createDocument, type ZodOpenApiOperationObject } from 'zod-openapi';
 export type OpenApiDocument = ReturnType<typeof createDocument>;
 import { ListQuery, Problem, Uuid } from './common.js';
 import { RunnableWork, RunnableWorkQuery } from './runnable-work.js';
+import { ProjectNextTask, ProjectNextTaskUpdate } from './project-next-task.js';
 import { RunnableBlockers, RunnableBlockersQuery } from './runnable-blockers.js';
 import { RunFileStart } from './file-start.js';
 import { FileStartAttempts, FileStartAttemptsQuery } from './file-start-attempts.js';
@@ -13,6 +14,7 @@ import {
   KnowledgeAcceptedWorkQuery,
   KnowledgeAcceptedWorkReviewCreate,
   KnowledgeAcceptedWorkReviewResult,
+  TaskKnowledgeOrigin,
 } from './knowledge-accepted-work.js';
 import {
   PublicationEvidenceAttach,
@@ -712,6 +714,9 @@ export const API_ROUTES = [
   ['get', '/v1/projects/:projectId/dashboard'],
   ['get', '/v1/projects/:projectId/coding-setup'],
   ['get', '/v1/projects/:projectId/runnable-work'],
+  // ADR-0182: the project's Next task (compare-and-set).
+  ['get', '/v1/projects/:projectId/next-task'],
+  ['put', '/v1/projects/:projectId/next-task'],
   ['get', '/v1/tenants/:tenantId/reviewer-candidates'],
   ['get', '/v1/tasks/:taskId/reviewer-assignment'],
   ['get', '/v1/tasks/:taskId/review-questions'],
@@ -752,6 +757,7 @@ export const API_ROUTES = [
   ['get', '/v1/knowledge/:knowledgeId/receipts'],
   ['get', '/v1/knowledge/:knowledgeId/accepted-work'],
   ['post', '/v1/knowledge/:knowledgeId/accepted-work/reviews'],
+  ['get', '/v1/tasks/:taskId/knowledge-origin'],
   ['get', '/v1/companies/:companyId/knowledge/ingest-failures'],
   ['post', '/v1/knowledge/ingest-failures/:failureId/rebuild'],
   ['post', '/v1/companies/:companyId/asset-relations'],
@@ -1195,6 +1201,24 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/projects/{projectId}/runnable-work': {
         get: tenantGet({ projectId: Uuid }, RunnableWork, RunnableWorkQuery),
       },
+      // ADR-0182: the project's Next task, its readiness, and choosing or clearing it.
+      '/v1/projects/{projectId}/next-task': {
+        get: tenantGet({ projectId: Uuid }, ProjectNextTask),
+        put: op({
+          requestParams: {
+            path: z.object({ projectId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(ProjectNextTaskUpdate),
+          responses: {
+            '200': { description: 'Saved', headers: etag, ...json(ProjectNextTask) },
+            ...errors,
+            '409': problem('The task was accepted or cancelled (`next_task_unavailable`)'),
+            '412': problem('Stale version'),
+            '428': problem('If-Match required'),
+          },
+        }),
+      },
       '/v1/tenants/{tenantId}/reviewer-candidates': {
         get: op({
           requestParams: { path: z.object({ tenantId: Uuid }) },
@@ -1353,6 +1377,9 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/knowledge/{knowledgeId}/accepted-work': {
         get: tenantGet({ knowledgeId: Uuid }, KnowledgeAcceptedWork, KnowledgeAcceptedWorkQuery),
+      },
+      '/v1/tasks/{taskId}/knowledge-origin': {
+        get: tenantGet({ taskId: Uuid }, TaskKnowledgeOrigin),
       },
       '/v1/knowledge/{knowledgeId}/accepted-work/reviews': {
         post: op({

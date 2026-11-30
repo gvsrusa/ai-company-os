@@ -62,6 +62,13 @@ export const PushKind = z.enum([
    * still open; its own opt-in. Once per question; the answer stays on the task page.
    */
   'review_answer',
+  /**
+   * ADR-0183: "Question returned": the teammate asked returned the reviewer's question as the
+   * wrong person to answer it (ADR-0178), while that review is still open and the return is
+   * unresolved; its own opt-in. Once per return; the teammate's reason stays on the task page and
+   * the click opens that exact question with its "Ask someone else" control.
+   */
+  'review_returned',
 ]);
 
 const B64URL = /^[A-Za-z0-9_-]+={0,2}$/;
@@ -121,7 +128,7 @@ export const PushSubscriptionCreate = z
     kinds: z
       .array(PushKind)
       .min(1)
-      .max(15)
+      .max(16)
       .refine((k) => new Set(k).size === k.length, 'kinds must not repeat'),
     /** ADR-0141: optional name for this browser; omitted keeps an existing name. */
     label: PushDeviceLabel.nullable().optional(),
@@ -333,6 +340,8 @@ const ANCHOR_ID: Partial<Record<NonNullable<QueueLink['anchor']>, string>> = {
   answer: 'step-h',
   // ADR-0130: the capability request's provider-question panel, where an owner recovers it.
   question: 'question-h',
+  // ADR-0181: the knowledge version's "Accepted work to revisit" section.
+  accepted_work: 'revisit-h',
 };
 
 /**
@@ -358,7 +367,11 @@ export function queueLinkPath(tenantId: string, link: QueueLink, recordId: strin
                 ? `${base}/o/${id}`
                 : resource === 'run'
                   ? `${base}/run/${id}`
-                  : `${base}/cr/${id}`;
+                  : resource === 'knowledge'
+                    ? link.companyId
+                      ? `${base}/c/${link.companyId}/knowledge/${id}`
+                      : base
+                    : `${base}/cr/${id}`;
   // An anchor without its own entry lands on the element of the same id.
   const at =
     anchor === 'migration'
@@ -371,6 +384,14 @@ export function queueLinkPath(tenantId: string, link: QueueLink, recordId: strin
             ? (ANCHOR_ID[anchor] ?? anchor)
             : null;
   // ADR-0095: an objective link opens one exact plan draft (pushed as `plan_ready`, ADR-0101).
-  const query = tab ? `?tab=${tab}` : link.draftId ? `?draft=${link.draftId}` : '';
+  // ADR-0181: accepted work opens on its undecided rows (in one project when the queue was
+  // filtered by it). Never pushed, so the push path pattern does not need to admit it.
+  const query = tab
+    ? `?tab=${tab}`
+    : link.draftId
+      ? `?draft=${link.draftId}`
+      : anchor === 'accepted_work'
+        ? `?review=undecided${link.projectId ? `&project=${link.projectId}` : ''}`
+        : '';
   return `${path}${query}${at ? `#${at}` : ''}`;
 }

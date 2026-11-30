@@ -81,6 +81,9 @@ export const ERROR_CODES = {
    * repository or the employee holds no workspace tools (ADR-0122). */
   test_repair_unavailable: 409,
   publish_gate_unavailable: 409,
+  /** "Repository change required" was asked for a run that cannot change a repository: its task
+   * has no repository or the employee holds no workspace write tool (ADR-0179). */
+  repository_change_unavailable: 409,
   /** The baseline check to recover already ended: its worker finished it or another recovery
    * replaced it (ADR-0123). */
   baseline_check_already_finished: 409,
@@ -148,6 +151,9 @@ export const ERROR_CODES = {
   /** ADR-0171: a first project was asked for, and the company already has a project (perhaps a
    * teammate's, created while the form was open); nothing was created. */
   first_project_exists: 409,
+  /** ADR-0182: the task chosen as a project's next task was accepted or cancelled (perhaps while
+   * the form was open); the choice was not recorded. */
+  next_task_unavailable: 409,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before

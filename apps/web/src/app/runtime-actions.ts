@@ -16,6 +16,7 @@ import {
 import type { z } from 'zod';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
+import { runIntentRequest } from '@/app/run-terms';
 
 const values = (fd: FormData) => {
   const v: Record<string, string> = {};
@@ -162,6 +163,8 @@ export async function startRunAction(
       ...(fd.get('testRepair') === 'true' ? { testRepair: true } : {}),
       // ADR-0169: publish only if the final tests pass, chosen at start and pinned on the run.
       ...(fd.get('publishOnlyIfGreen') === 'true' ? { publishOnlyIfGreen: true } : {}),
+      // ADR-0179: the run must leave a repository change, chosen at start and pinned on the run.
+      ...(fd.get('repositoryChangeRequired') === 'true' ? { repositoryChangeRequired: true } : {}),
       // ADR-0161: start from an attempt's files exactly as shown (terminal event and manifest).
       ...(fd.has('startFromRunId')
         ? {
@@ -272,42 +275,12 @@ export async function setRunIntentAction(
   _p: FormState,
   fd: FormData,
 ): Promise<FormState> {
-  // ADR-0170: an attempt was picked but is not resolved (still checking, or refused): never
-  // authorize a clean start in its place.
-  if (fd.has('startFromUnresolved'))
-    return {
-      error:
-        'The attempt you chose cannot be used. Choose another attempt or select “Start clean instead”. Nothing was authorized.',
-      values: values(fd),
-    };
-  const days = int(fd, 'expiresInDays');
-  const expiresAt = new Date(
-    Date.now() + (Number.isFinite(days) ? days : 0) * 86_400_000,
-  ).toISOString();
+  // ADR-0170/0180: the form's terms (an unresolved or unconfirmed source sends nothing).
+  const req = runIntentRequest(fd, Date.now());
+  if ('error' in req) return { error: req.error, values: values(fd) };
   const r = await api(RunIntent, `/v1/tasks/${encodeURIComponent(taskId)}/run-intent`, {
     method: 'PUT',
-    body: {
-      agentId: text(fd, 'agentId'),
-      expiresAt,
-      // ADR-0128: the one-repair choice, pinned on the intent and the run it starts.
-      ...(fd.get('testRepair') === 'true' ? { testRepair: true } : {}),
-      // ADR-0174: the publish gate, an immutable term of the intent and the run it starts.
-      ...(fd.get('publishOnlyIfGreen') === 'true' ? { publishOnlyIfGreen: true } : {}),
-      // ADR-0174: the pending authorization the form replaced, as shown (empty: none).
-      ...(fd.has('replacesIntentId')
-        ? { replacesIntentId: text(fd, 'replacesIntentId') || null }
-        : {}),
-      // ADR-0170: the earlier attempt's files, exactly as shown.
-      ...(fd.has('startFromRunId')
-        ? {
-            startFrom: {
-              runId: text(fd, 'startFromRunId'),
-              terminalSeq: Number(text(fd, 'startFromSeq')),
-              manifestDigest: text(fd, 'startFromDigest'),
-            },
-          }
-        : {}),
-    },
+    body: req.body,
     tenantId,
     ifMatch: version,
     canWriteCookies: true,

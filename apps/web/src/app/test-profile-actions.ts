@@ -10,6 +10,7 @@ import {
 } from '@aicos/contracts';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
+import { baselineStartBody } from '@/app/run-terms';
 
 /** Chooses the test runner a repository's pull requests are verified with (ADR-0074). */
 export async function setTestProfileAction(
@@ -116,8 +117,9 @@ export async function recoverRepositorySetupCheckAction(
 
 /**
  * ADR-0128: starts the selection's first coding run from the passing baseline check shown. Only
- * the check id is sent; the API resolves and re-checks its facts (repository, profile, runner
- * image, execution environment, outcome and the provider head) and pins the tested commit.
+ * the check id is sent (ADR-0180: with the repair and publish-gate choices); the API resolves
+ * and re-checks its facts (repository, profile, runner image, execution environment, outcome
+ * and the provider head) and pins the tested commit.
  */
 export async function startFromTestedBaselineAction(
   tenantId: string,
@@ -131,14 +133,19 @@ export async function startFromTestedBaselineAction(
 ): Promise<FormState> {
   const r = await api(AgentRun, `/v1/tasks/${encodeURIComponent(taskId)}/runs`, {
     method: 'POST',
-    body: { agentId, expectedRepositoryId: repositoryId, baselineCheckId: checkId },
+    // ADR-0180: the repair and publish-gate choices beside the tested commit, in the same
+    // idempotent start request.
+    body: baselineStartBody(fd, { agentId, repositoryId, checkId }),
     tenantId,
     idempotencyKey: text(fd, 'idempotencyKey'),
     canWriteCookies: true,
   });
   if (!r.ok) {
     revalidatePath(`/t/${tenantId}/p/${projectId}`);
-    return fromProblem(r.problem, {});
+    return fromProblem(r.problem, {
+      testRepair: text(fd, 'testRepair'),
+      publishOnlyIfGreen: text(fd, 'publishOnlyIfGreen'),
+    });
   }
   redirect(`/t/${tenantId}/run/${r.data.id}`);
 }

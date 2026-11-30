@@ -46,6 +46,7 @@ import {
   cachedTarball,
   cleanCopy,
   forgetWorkingCopy,
+  holdsNetChange,
   listingPage,
   materialize,
   materializeCompact,
@@ -647,6 +648,17 @@ export function createPoolActivities(deps: PoolDeps) {
           if (e instanceof WorkspacePathError)
             throw new PoolJobError('RepositoryNotReady', e.message);
           throw e;
+        }
+        // ADR-0179: the run must change the repository and these files change nothing against
+        // the base: nothing is tested or written (the tarball read above is the only provider
+        // call).
+        if (input.requireChange === true && !holdsNetChange(clean)) {
+          await clean.remove();
+          deps.log.info(
+            { runId: input.repo.runId },
+            'pool publication unchanged: the final files hold no change against the base',
+          );
+          return { status: 'unchanged', revision: workspaceRevision(input.baseSha, files) };
         }
         try {
           tests = await sandbox(clean.dir, input.testProfile, signal);

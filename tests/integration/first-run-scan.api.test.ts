@@ -246,13 +246,15 @@ describe('the only runnable employee is ninth for one task', () => {
       task: ids.crowdTask!,
       cursor: one.pairing!.cursor!,
     });
-    // One new preview: page one's eight pairs are not repeated.
+    // One new preview: page one's eight pairs are not judged again. ADR-0182: seven of the
+    // eight employee skips are rechecked first (charged to the preview bound, not to the pairs
+    // checked); the eighth stays skipped, to be rechecked first should the scan go on.
     expect(two.pairing).toMatchObject({
       outcome: 'runnable',
       taskId: ids.crowdTask,
       agentId: ids.nina,
       requestedTaskId: ids.crowdTask,
-      evaluated: 1,
+      evaluated: 8,
       checked: 9,
       judged: 9,
       complete: true,
