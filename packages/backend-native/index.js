@@ -56,6 +56,7 @@ export const {
   NativeRateLimiter,
   NativeCursorCodec,
   can,
+  searchExcerpt,
   openVault,
   sealVault,
   rewrapVault,

@@ -17,6 +17,11 @@ pub mod workspace;
 use napi_derive::napi;
 
 #[napi]
+pub fn search_excerpt(text: String, query: String, max: u32) -> String {
+    aicos_api_core::search::excerpt(&text, &query, max as usize)
+}
+
+#[napi]
 pub fn can(role: String, action: String) -> bool {
     aicos_authz::can(&role, &action)
 }

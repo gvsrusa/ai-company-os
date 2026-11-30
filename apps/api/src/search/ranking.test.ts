@@ -71,6 +71,10 @@ describe('excerpt (ADR-0130)', () => {
     expect(e.length).toBeLessThanOrEqual(162);
     expect(e).not.toMatch(/…\S*a?lph$/);
   });
+  it('preserves whole characters at a UTF-16 window boundary', () => {
+    expect(excerpt('a🔎b', 'a', 2)).toBe('a…');
+    expect(excerpt('🔎x🔎b', 'b', 2)).toBe('…b');
+  });
   it('starts at the beginning when the match is early', () => {
     const e = excerpt(`needle ${'word '.repeat(80)}`, 'needle');
     expect(e.startsWith('needle')).toBe(true);

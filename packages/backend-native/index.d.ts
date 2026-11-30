@@ -417,3 +417,5 @@ export class NativePrototypeRenderer {
   render(html: string, tokens: string): Promise<PrototypeView[]>;
   close(): Promise<void>;
 }
+
+export function searchExcerpt(text: string, query: string, max: number): string;

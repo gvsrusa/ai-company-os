@@ -10,7 +10,8 @@ import {
   TaskDetail,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -23,6 +24,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient; // owner, creates the tasks; the replacement teammate
 let carol: ApiClient; // admin, the named reviewer
 let dave: ApiClient; // member, the teammate asked first
@@ -112,11 +115,16 @@ const redirect = async (qid: string, taskId: string, to: string, who = carol, rt
   );
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   tenant = await createTenant(alice, 'review-question-search');
   for (const [who, role] of [
     [carol, 'admin'],
@@ -138,12 +146,24 @@ beforeAll(async () => {
   h = { 'X-Tenant-Id': tenant };
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
 
-const search = async (q: string, extra: Record<string, string> = {}, who: ApiClient = alice) =>
-  who.get(`/v1/tenants/${tenant}/review-question-search?${new URLSearchParams({ q, ...extra })}`);
+const search = async (q: string, extra: Record<string, string> = {}, who: ApiClient = alice) => {
+  const path = `/v1/tenants/${tenant}/review-question-search?${new URLSearchParams({ q, ...extra })}`;
+  const [result, original] = await Promise.all([migrated.get(who)!, who].map((c) => c.get(path)));
+  expect(result.status).toBe(original.status);
+  if (result.status === 200) {
+    expect(result.body).toEqual(original.body);
+    expect(result.headers.etag).toBe(original.headers.etag);
+  } else {
+    expect(result.body.code).toBe(original.body.code);
+    expect(result.body.errors).toEqual(original.body.errors);
+  }
+  return result;
+};
 const found = async (q: string, extra: Record<string, string> = {}, who: ApiClient = alice) => {
   const r = await search(q, extra, who);
   expect(r.status).toBe(200);

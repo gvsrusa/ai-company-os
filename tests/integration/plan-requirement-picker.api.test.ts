@@ -11,7 +11,8 @@ import {
   SearchPage,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -25,6 +26,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let bob: ApiClient; // owner of another tenant
@@ -38,10 +41,19 @@ const req: Record<string, ReturnType<typeof Requirement.parse>> = {};
 const EARLIER = 505;
 
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
+const pickPath = (project: string, q: Record<string, string>) =>
+  `/v1/projects/${project}/requirement-search?${new URLSearchParams(q)}`;
 const pick = (project: string, q: Record<string, string>, c = alice, hh = h) =>
-  c.get(`/v1/projects/${project}/requirement-search?${new URLSearchParams(q).toString()}`, hh);
-const page = async (project: string, q: Record<string, string>, c = alice) =>
-  ProjectRequirementSearchPage.parse((await pick(project, q, c).expect(200)).body);
+  migrated.get(c)!.get(pickPath(project, q), hh);
+const page = async (project: string, q: Record<string, string>, c = alice) => {
+  const [result, original] = await Promise.all([
+    pick(project, q, c).expect(200),
+    c.get(pickPath(project, q), h).expect(200),
+  ]);
+  expect(result.body).toEqual(original.body);
+  expect(result.headers.etag).toBe(original.headers.etag);
+  return ProjectRequirementSearchPage.parse(result.body);
+};
 const search = (q: Record<string, string>, c = alice) =>
   c.get(`/v1/tenants/${tenant}/search?${new URLSearchParams(q).toString()}`);
 async function requirement(project: string, statement: string, agreed = true) {
@@ -60,10 +72,14 @@ async function requirement(project: string, statement: string, agreed = true) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue: `plan-picker-${randomUUID()}` });
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   tenant = await createTenant(alice, 'plan-picker');
   h = { 'X-Tenant-Id': tenant };
   bh = { 'X-Tenant-Id': await createTenant(bob, 'plan-picker-other') };
@@ -136,6 +152,7 @@ beforeAll(async () => {
     .expect(200);
 }, 180_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

@@ -29,6 +29,7 @@ pub mod requirements;
 pub mod review_questions;
 pub mod runs;
 pub mod runtime_config;
+pub mod search;
 pub mod secrets;
 pub mod subscriptions;
 pub mod task_coordinator;

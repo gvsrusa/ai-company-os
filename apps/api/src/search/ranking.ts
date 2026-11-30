@@ -1,3 +1,4 @@
+import { searchExcerpt } from '@aicos/backend-native';
 import type { SearchIdentifier } from '@aicos/contracts';
 import { isUuid } from '@aicos/domain';
 
@@ -160,19 +161,5 @@ export const EXCERPT_MAX = 160;
  * cut side. The text is untrusted and returned as text; the caller renders it as text only.
  */
 export function excerpt(text: string, q: string, max = EXCERPT_MAX): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  if (flat.length <= max) return flat;
-  const at = Math.max(0, flat.toLowerCase().indexOf(q.toLowerCase()));
-  const lead = Math.max(0, Math.floor((max - q.length) / 3));
-  let start = Math.max(0, Math.min(at - lead, flat.length - max));
-  let end = Math.min(flat.length, start + max);
-  if (start > 0) {
-    const sp = flat.indexOf(' ', start);
-    if (sp !== -1 && sp < at) start = sp + 1;
-  }
-  if (end < flat.length) {
-    const sp = flat.lastIndexOf(' ', end);
-    if (sp > at + q.length) end = sp;
-  }
-  return `${start > 0 ? '…' : ''}${flat.slice(start, end).trim()}${end < flat.length ? '…' : ''}`;
+  return searchExcerpt(text, q, max);
 }
