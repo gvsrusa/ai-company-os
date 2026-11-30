@@ -26,6 +26,7 @@ import type {
   ReviewFeedback,
   RunIntent,
   RunIntentPut,
+  RunIntentRenew,
   RunPreview,
   RunReadinessReason,
   RunReviewFeedback,
@@ -140,6 +141,53 @@ export interface Ctx {
 }
 
 const notFound = () => new DomainError('not_found', 'The requested resource was not found.');
+
+/** ADR-0190: refusals of a renewal that concern its stored terms or source, not the task. */
+const RENEWAL_TERM_CODES: ReadonlySet<string> = new Set([
+  'test_repair_unavailable',
+  'publish_gate_unavailable',
+  'repository_change_unavailable',
+  'file_start_unavailable',
+  'precondition_failed',
+]);
+/** ADR-0190: the stored term a renewal refusal names (`errors[].path`); else the employee. */
+const RENEWAL_TERM_PATHS: Readonly<Record<string, string>> = {
+  test_repair_unavailable: 'testRepair',
+  publish_gate_unavailable: 'publishOnlyIfGreen',
+  repository_change_unavailable: 'repositoryChangeRequired',
+  file_start_unavailable: 'startFrom',
+  precondition_failed: 'startFrom',
+};
+/**
+ * ADR-0190: a renewal copies every term, so a term, employee or source that no longer holds is
+ * explained as needing a deliberate change; task-level refusals (closed, waits for nothing, an
+ * invalid expiry) pass through unchanged.
+ */
+function renewalRefusal(e: unknown, sourceRunId: string | null): unknown {
+  if (!(e instanceof DomainError)) return e;
+  // The pinned attempt was not found (gone or no longer this task's): a source problem.
+  const sourceGone = e.code === 'not_found' && sourceRunId !== null;
+  const term =
+    sourceGone || RENEWAL_TERM_CODES.has(e.code) || (e.code === 'conflict' && 'reason' in e.extra);
+  if (!term || e.extra.reason === 'intent_exists') return e;
+  const why = sourceGone
+    ? 'The attempt this authorization starts from can no longer be found.'
+    : e.detail;
+  const code = sourceGone ? 'file_start_unavailable' : e.code;
+  return new DomainError(
+    code,
+    `${why} Renewing keeps the AI employee, the files and every term of this authorization, so nothing was renewed. Use Change to choose what the run should do now.`,
+    {
+      ...e.extra,
+      errors: [
+        {
+          path: RENEWAL_TERM_PATHS[code] ?? 'agentId',
+          message: 'Renewing keeps this; change it instead.',
+        },
+      ],
+    },
+  );
+}
 export { NON_BLOCKING_STATES };
 
 /**
@@ -2573,6 +2621,96 @@ export class RuntimeService {
   }
 
   /**
+   * ADR-0190: renews the pending authorization `input.intentId` by changing only its expiry.
+   * Under the task lock and the pending row's lock (the same order as a change), the employee,
+   * the exact source (run, terminal event, manifest digest, base commit) and every execution term
+   * are copied from the stored row into its immutable successor through putRunIntentTx, which
+   * checks eligibility and the source again. Another pending row, or one already used, is 412; a
+   * term or source that no longer holds is refused with its reason and `renewal:
+   * 'terms_unavailable'`, so the person makes a deliberate change instead. Nothing is written on
+   * any refusal.
+   */
+  async renewRunIntent(
+    ctx: Ctx,
+    taskId: string,
+    expected: number,
+    input: In<typeof RunIntentRenew>,
+  ): Promise<In<typeof RunIntent>> {
+    return withTenantTx(this.db, ctx.scope, async (trx) => {
+      const task = await trx
+        .selectFrom('tasks')
+        .selectAll()
+        .where('id', '=', taskId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!task) throw notFound();
+      if (task.version !== expected) throw stale('task', task.version);
+      const pending = await trx
+        .selectFrom('task_run_intents')
+        .selectAll()
+        .where('task_id', '=', taskId)
+        .where('state', '=', 'active')
+        .forUpdate()
+        .executeTakeFirst();
+      if (!pending || pending.id !== input.intentId || pending.run_id !== null)
+        throw new DomainError(
+          'precondition_failed',
+          pending?.run_id
+            ? 'The authorization you were renewing was just used: its run is starting. Nothing was renewed.'
+            : 'The run authorization changed since you opened it (a teammate replaced, cancelled or used it). Review the current authorization; nothing was renewed.',
+          { intentId: pending?.id ?? null },
+        );
+      // The stored source, exactly: all four parts or none (a clean start).
+      const r = pending;
+      const stored =
+        r.start_from_run_id === null
+          ? null
+          : r.start_from_terminal_seq !== null &&
+              r.start_from_manifest_digest !== null &&
+              r.start_from_base_sha !== null
+            ? {
+                startFrom: {
+                  runId: r.start_from_run_id,
+                  terminalSeq: r.start_from_terminal_seq,
+                  manifestDigest: r.start_from_manifest_digest,
+                },
+                startFromBaseSha: r.start_from_base_sha,
+              }
+            : undefined;
+      if (stored === undefined)
+        throw renewalRefusal(
+          new DomainError(
+            'file_start_unavailable',
+            'The files this authorization starts from are not fully recorded on it.',
+          ),
+          r.start_from_run_id,
+        );
+      try {
+        return await this.putRunIntentTx(
+          trx,
+          ctx,
+          task,
+          {
+            agentId: r.agent_id,
+            expiresAt: new Date(input.expiresAt),
+            testRepair: r.test_repair,
+            publishOnlyIfGreen: r.publish_only_if_green,
+            repositoryChangeRequired: r.repository_change_required,
+            ...(stored ?? {}),
+          },
+          {
+            replace: true,
+            replaceId: pending.id,
+            meta: { replacesIntentId: pending.id, renewal: true },
+          },
+        );
+      } catch (e) {
+        throw renewalRefusal(e, r.start_from_run_id);
+      }
+    });
+  }
+
+  /**
    * Records a run intent on a task row the caller locked and holds to the version it was
    * authorized for (ADR-0056): the task must be startable later and wait for effective open work,
    * the expiry within RUN_INTENT_MAX_DAYS, the employee one of the company who could run it for
@@ -2594,6 +2732,8 @@ export class RuntimeService {
       repositoryChangeRequired?: boolean;
       /** ADR-0170: the earlier attempt's files the run starts from, as the person saw them. */
       startFrom?: { runId: string; terminalSeq: number; manifestDigest: string };
+      /** ADR-0190: a renewal's stored base commit; the resolved source must still have it. */
+      startFromBaseSha?: string;
     },
     opts: {
       replace: boolean;
@@ -2675,6 +2815,16 @@ export class RuntimeService {
           { startFrom: input.startFrom },
         )
       : null;
+    if (
+      source &&
+      input.startFromBaseSha !== undefined &&
+      source.source.baseSha !== input.startFromBaseSha
+    )
+      throw new DomainError(
+        'precondition_failed',
+        'The attempt’s files now resolve to another base commit than the one authorized.',
+        { runId: source.runId },
+      );
     if (!opts.replace) {
       const existing = await trx
         .selectFrom('task_run_intents')

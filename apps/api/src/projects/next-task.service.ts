@@ -44,7 +44,14 @@ export class NextTaskService {
    * is this reader's, for this project (else `invalid_cursor`), and restarts the check when the
    * choice changed since. Continuing starts, authorizes and reserves nothing.
    */
-  async get(scope: TenantScope, role: Role, projectId: string, cursor?: string): Promise<View> {
+  async get(
+    scope: TenantScope,
+    role: Role,
+    projectId: string,
+    cursor?: string,
+    /** ADR-0191: run the repository-free employee check ("Find an employee for this task"). */
+    find = false,
+  ): Promise<View> {
     const r = await withTenantTx(this.db, scope, async (trx) => {
       const project = await trx
         .selectFrom('projects')
@@ -109,6 +116,7 @@ export class NextTaskService {
         ? await this.codingSetup.nextTaskReadiness(scope, role, projectId, task.id, {
             version: row?.version ?? 0,
             ...(cursor ? { cursor } : {}),
+            find,
           })
         : null,
       generatedAt: new Date().toISOString(),

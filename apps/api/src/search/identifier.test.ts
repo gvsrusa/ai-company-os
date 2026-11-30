@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { identifierOf, pullRequestRefOf } from './ranking.js';
+import { identifierOf, issueRefOf, pullRequestRefOf } from './ranking.js';
 
 describe('identifierOf', () => {
   it('recognizes a record id, a full commit SHA and an artifact digest, case-insensitively', () => {
@@ -68,5 +68,35 @@ describe('pullRequestRefOf (ADR-0115)', () => {
     ])
       expect(pullRequestRefOf(q), q).toBeNull();
     expect(pullRequestRefOf('#2147483647')?.number).toBe(2_147_483_647);
+  });
+});
+
+describe('issueRefOf (ADR-0193)', () => {
+  it('reads a GitHub issue URL, ignoring case, a trailing slash, a query and a fragment', () => {
+    const ref = { owner: 'acme', repo: 'orders.api', number: 7, value: 'acme/orders.api/issues/7' };
+    for (const q of [
+      'https://github.com/Acme/Orders.API/issues/7',
+      'https://www.github.com/acme/orders.api/issues/7/',
+      'https://github.com/acme/orders.api/issues/7?q=1',
+      'https://github.com/acme/orders.api/issues/7#issuecomment-12',
+    ])
+      expect(issueRefOf(q), q).toEqual(ref);
+  });
+
+  it('is null for pull request URLs, references and malformed URLs', () => {
+    for (const q of [
+      'https://github.com/acme/orders/pull/7',
+      'acme/orders#7',
+      '#7',
+      'https://github.com/acme/orders/issues/0',
+      'https://github.com/acme/orders/issues/7abc',
+      'https://github.com/acme/orders/issues/7/comments',
+      'https://github.com/acme/orders/issues',
+      'http://github.com/acme/orders/issues/7',
+      'https://github.com.evil.test/acme/orders/issues/7',
+      'https://github.com/acme/../issues/7',
+      'https://github.com/acme/orders/issues/2147483648',
+    ])
+      expect(issueRefOf(q), q).toBeNull();
   });
 });

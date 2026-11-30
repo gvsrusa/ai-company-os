@@ -41,9 +41,11 @@ import {
   TITLE_TIERS,
   matchTier,
   identifierOf,
+  issueRefOf,
   pullRequestRefOf,
   requirementSeq,
   type Identifier,
+  type IssueRef,
   type MatchTier,
   type PullRequestRef,
   type Ranked,
@@ -125,6 +127,8 @@ const KIND_ACTION: Record<SearchKind, Action> = {
   plan_draft: 'company.read',
   // ADR-0149: the signal detail route's own read.
   signal: 'project.read',
+  // ADR-0193: the tracker link read and its task page.
+  issue: 'project.read',
 };
 
 /**
@@ -145,7 +149,8 @@ type Own =
   | 'capability_request'
   | 'run'
   | 'plan_draft'
-  | 'signal';
+  | 'signal'
+  | 'issue';
 
 /** The alias each kind's SELECT gives its own table (constant SQL, never user input). */
 const ALIAS: Record<Exclude<SearchKind, Own>, string> = {
@@ -428,6 +433,7 @@ function result(
     run,
     planDraft,
     signal: null,
+    issue: null,
     updatedAt: r.ts.toISOString(),
   };
 }
@@ -460,13 +466,13 @@ export class SearchService {
     if (input.projectId !== undefined && input.kind && !PROJECT_SCOPED.has(input.kind))
       throw new DomainError(
         'validation_failed',
-        'The project filter needs kind=task, requirement, pull_request, knowledge, capability_request or run, or no kind.',
+        'The project filter needs kind=task, requirement, pull_request, knowledge, capability_request, run or issue, or no kind.',
         {
           errors: [
             {
               path: 'projectId',
               message:
-                'requires kind=task, requirement, pull_request, knowledge, capability_request or run',
+                'requires kind=task, requirement, pull_request, knowledge, capability_request, run or issue',
             },
           ],
         },
@@ -486,7 +492,10 @@ export class SearchService {
     // ADR-0115: a pull request reference is looked up among tracked pull requests only; every
     // other kind keeps reading it as title text, as before.
     const pr = ident ? null : pullRequestRefOf(q);
-    const text = pr ? `pr:${pr.value}` : q.toLowerCase();
+    // ADR-0193: an issue URL is looked up among tracked issues only (no other kind reads it);
+    // `owner/repo#n` and `#n` find tracked issues as well as pull requests.
+    const issue = ident || pr ? null : issueRefOf(q);
+    const text = issue ? `issue:${issue.value}` : pr ? `pr:${pr.value}` : q.toLowerCase();
     const cursorScope =
       input.kind === 'requirement' && scoped
         ? `search-requirement:${JSON.stringify([scope.tenantId, q.toLowerCase(), filter.projectId ?? null, filter.status ?? null])}`
@@ -498,20 +507,27 @@ export class SearchService {
       (k) =>
         can(role, KIND_ACTION[k]) &&
         (input.projectId === undefined || PROJECT_SCOPED.has(k)) &&
-        (k === 'pull_request'
-          ? // ADR-0154: by its delivered task's title only when asked for kind=pull_request.
-            pr !== null || ident?.type === 'id' || (ident === null && input.kind === 'pull_request')
-          : k === 'run'
-            ? // ADR-0140: by task title only within a project; by id anywhere (not a SHA/digest).
-              ident?.type === 'id' ||
-              (ident === null && pr === null && input.projectId !== undefined)
-            : k === 'plan_draft'
-              ? // ADR-0146: by title text only when asked for; by its exact id in any search.
-                ident?.type === 'id' || (ident === null && input.kind === 'plan_draft')
-              : k === 'signal'
-                ? // ADR-0149: likewise, by reported title only with kind=signal.
-                  ident?.type === 'id' || (ident === null && pr === null && input.kind === 'signal')
-                : ident !== null || !IDENTIFIER_ONLY.has(k)),
+        (issue !== null
+          ? k === 'issue'
+          : k === 'issue'
+            ? ident?.type === 'id' || (pr !== null && pr.via !== 'url')
+            : k === 'pull_request'
+              ? // ADR-0154: by its delivered task's title only when asked for kind=pull_request.
+                pr !== null ||
+                ident?.type === 'id' ||
+                (ident === null && input.kind === 'pull_request')
+              : k === 'run'
+                ? // ADR-0140: by task title only within a project; by id anywhere (not a SHA/digest).
+                  ident?.type === 'id' ||
+                  (ident === null && pr === null && input.projectId !== undefined)
+                : k === 'plan_draft'
+                  ? // ADR-0146: by title text only when asked for; by its exact id in any search.
+                    ident?.type === 'id' || (ident === null && input.kind === 'plan_draft')
+                  : k === 'signal'
+                    ? // ADR-0149: likewise, by reported title only with kind=signal.
+                      ident?.type === 'id' ||
+                      (ident === null && pr === null && input.kind === 'signal')
+                    : ident !== null || !IDENTIFIER_ONLY.has(k)),
     );
     // One more than the page so we know whether another page exists.
     const take = input.kind ? input.limit + 1 : Math.min(input.limit, PER_KIND_CAP);
@@ -559,27 +575,38 @@ export class SearchService {
                             projectId: input.projectId,
                             state: input.runState,
                           })
-                        : kind === 'pull_request'
-                          ? await this.pullRequests(
+                        : kind === 'issue'
+                          ? await this.issues(
                               trx,
                               scope.tenantId,
-                              q,
                               ident,
+                              issue,
                               pr,
                               take,
                               offset,
                               input.projectId,
                             )
-                          : await this.records(
-                              trx,
-                              kind,
-                              scope.tenantId,
-                              q,
-                              ident,
-                              take,
-                              offset,
-                              input.projectId,
-                            )),
+                          : kind === 'pull_request'
+                            ? await this.pullRequests(
+                                trx,
+                                scope.tenantId,
+                                q,
+                                ident,
+                                pr,
+                                take,
+                                offset,
+                                input.projectId,
+                              )
+                            : await this.records(
+                                trx,
+                                kind,
+                                scope.tenantId,
+                                q,
+                                ident,
+                                take,
+                                offset,
+                                input.projectId,
+                              )),
         );
       return all;
     });
@@ -1305,6 +1332,86 @@ export class SearchService {
         },
       ),
     );
+  }
+
+  /**
+   * ADR-0193: tracked GitHub issues, opened on their task's tracker section. Found only by a
+   * reference: the tracker link's id, an issue URL or `owner/repo#n` (matched on the stored
+   * repository identity, case-insensitively, and the stored issue number), or a bare `#n` in
+   * every visible repository. Read from stored tracker links under tenant RLS with the task as
+   * titled now, the last recorded sync state and the link's open conflict (at most one per
+   * link); nothing is fetched from or synced to GitHub, so an untracked issue is not found. The
+   * project filter is in the WHERE, before ranking and paging.
+   */
+  private async issues(
+    trx: Trx,
+    tenantId: string,
+    ident: Identifier | null,
+    url: IssueRef | null,
+    ref: PullRequestRef | null,
+    take: number,
+    offset: number,
+    projectId?: string,
+  ): Promise<SearchResult[]> {
+    const named = url ?? (ref && ref.via !== 'number' ? ref : null);
+    const match =
+      ident?.type === 'id'
+        ? sql`l.id = ${ident.value}::uuid`
+        : named
+          ? sql`l.issue_number = ${named.number} AND lower(g.owner_name) = ${named.owner}
+              AND lower(g.repo_name) = ${named.repo}`
+          : ref?.via === 'number'
+            ? sql`l.issue_number = ${ref.number}`
+            : null;
+    if (!match) return [];
+    const { rows } = await sql<
+      Row & {
+        number: number;
+        url: string;
+        sync_status: NonNullable<SearchResult['issue']>['syncStatus'];
+        last_synced_at: Date | null;
+        needs_sync: boolean;
+        task_id: string;
+        task_title: string;
+        open_conflict_id: string | null;
+      }
+    >`
+      SELECT l.id, g.owner_name || '/' || g.repo_name || '#' || l.issue_number AS title,
+          c.id AS company_id, c.name AS company_name, p.id AS project_id, p.name AS project_name,
+          a.id AS application_id, a.name AS application_name,
+          g.id AS repository_id, g.owner_name || '/' || g.repo_name AS repository_name,
+          l.updated_at AS ts, l.issue_number AS number, l.issue_url AS url,
+          l.last_sync_status AS sync_status, l.last_synced_at, l.needs_sync,
+          k.id AS task_id, k.title AS task_title, oc.id AS open_conflict_id
+        FROM tracker_links l
+        JOIN repositories g ON g.tenant_id = l.tenant_id AND g.company_id = l.company_id
+          AND g.id = l.repository_id
+        JOIN tasks k ON k.tenant_id = l.tenant_id AND k.company_id = l.company_id
+          AND k.id = l.task_id
+        JOIN projects p ON p.tenant_id = k.tenant_id AND p.id = k.project_id
+        JOIN companies c ON c.tenant_id = l.tenant_id AND c.id = l.company_id
+        LEFT JOIN applications a ON a.tenant_id = g.tenant_id AND a.id = g.application_id
+        LEFT JOIN tracker_conflicts oc ON oc.tenant_id = l.tenant_id
+          AND oc.company_id = l.company_id AND oc.link_id = l.id AND oc.status = 'open'
+        WHERE l.tenant_id = ${tenantId} AND ${match}
+          ${projectId === undefined ? sql`` : sql`AND k.project_id = ${projectId}::uuid`}
+        ORDER BY l.updated_at DESC, l.id DESC
+        LIMIT ${take} OFFSET ${offset}`.execute(trx);
+    const via: SearchIdentifier = ident ? 'id' : url ? 'url' : (ref?.via ?? 'id');
+    return rows.map((r) => ({
+      ...result('issue', r, 'exact', via),
+      issue: {
+        repository: r.repository_name ?? '',
+        number: r.number,
+        url: r.url,
+        taskId: r.task_id,
+        taskTitle: r.task_title,
+        syncStatus: r.sync_status,
+        lastSyncedAt: r.last_synced_at?.toISOString() ?? null,
+        needsSync: r.needs_sync,
+        openConflictId: r.open_conflict_id,
+      },
+    }));
   }
 
   /**

@@ -110,6 +110,8 @@ const RECORD_PATH: Record<SearchKind, string> = {
   plan_draft: 'o',
   // ADR-0149: a signal opens on its own page: that occurrence, with its change records.
   signal: 's',
+  // ADR-0193: a tracked issue opens on its task's tracker section; see recordHref.
+  issue: 'task',
 };
 
 /** Where one result opens: its own page, or for a build, that exact build on its application. */
@@ -122,6 +124,8 @@ function recordHref(tenantId: string, r: SearchResult): string {
     return `/t/${tenantId}/o/${r.planDraft.objectiveId}?draft=${r.id}#plan-h`;
   if (r.kind === 'pull_request' && r.pullRequest)
     return `/t/${tenantId}/task/${r.pullRequest.taskId}#pr-${r.id}`;
+  if (r.kind === 'issue' && r.issue)
+    return `/t/${tenantId}/task/${r.issue.taskId}?tab=evidence#tracker-h`;
   return `/t/${tenantId}/${RECORD_PATH[r.kind]}/${r.id}`;
 }
 
@@ -227,6 +231,8 @@ function readAgo(at: string): string {
  */
 function pullRequestContext(r: SearchResult, pr: NonNullable<SearchResult['pullRequest']>): string {
   return [
+    // ADR-0193: `owner/repo#n` and `#n` can name an issue too; each match says which it is.
+    'Pull request',
     r.context.companyName,
     r.context.projectName,
     `${PR_STATE[pr.state]}, ${readAgo(pr.observedAt)}`,
@@ -234,6 +240,39 @@ function pullRequestContext(r: SearchResult, pr: NonNullable<SearchResult['pullR
     r.identifier && r.identifier !== 'id' ? MATCHED[r.identifier] : null,
     // ADR-0154: found by the stored title of the task it delivers, not by a reference.
     pr.matchedOn === 'task_title' ? 'Matched task title' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** ADR-0193: the tracker link's last recorded sync, in the task page's words. */
+const SYNC_STATUS: Record<NonNullable<NonNullable<SearchResult['issue']>['syncStatus']>, string> = {
+  in_sync: 'In sync',
+  pushed: 'Pushed to GitHub',
+  pulled: 'Pulled from GitHub',
+  conflict: 'Conflict',
+  failed: 'Last sync failed',
+};
+
+/**
+ * ADR-0193: a tracked issue's company, project and stored sync state. Search never reads or
+ * syncs GitHub, so the state carries its age; an open conflict is said in words.
+ */
+function issueContext(r: SearchResult, i: NonNullable<SearchResult['issue']>): string {
+  return [
+    'Issue',
+    r.context.companyName,
+    r.context.projectName,
+    i.syncStatus && i.lastSyncedAt
+      ? `${SYNC_STATUS[i.syncStatus]}, synced ${readAgo(i.lastSyncedAt).replace(/^read /, '')}`
+      : 'Never synced',
+    i.needsSync ? 'Changed since the last sync' : null,
+    i.openConflictId ? 'Open conflict to resolve' : null,
+    r.identifier === 'url'
+      ? 'Matches the issue URL'
+      : r.identifier && r.identifier !== 'id'
+        ? MATCHED[r.identifier]
+        : null,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -384,6 +423,7 @@ function contextOf(r: SearchResult): string {
   if (r.knowledge) return knowledgeContext(r, r.knowledge);
   if (r.requirement) return requirementContext(r, r.requirement);
   if (r.pullRequest) return pullRequestContext(r, r.pullRequest);
+  if (r.issue) return issueContext(r, r.issue);
   const c = r.context;
   // Deployment and build titles already name their application; their repository tells two
   // builds of one commit apart (ADR-0095).
@@ -436,7 +476,9 @@ function toRecord(tenantId: string, i: SearchResult, wide = false): PaletteRecor
       ? `${i.requirement.key}: ${clip(i.title)}`
       : i.pullRequest
         ? `${i.title}: ${clip(i.pullRequest.taskTitle)}`
-        : i.title,
+        : i.issue
+          ? `${i.title}: ${clip(i.issue.taskTitle)}`
+          : i.title,
     hint: i.run && wide ? runContext(i, i.run, true) : contextOf(i),
     href: recordHref(tenantId, i),
     ...(i.taskMatch ? { excerpt: taskMatchText(i.taskMatch) } : {}),

@@ -9,6 +9,7 @@ import {
   ProjectNextTaskQuery,
   ProjectNextTaskUpdate,
 } from './project-next-task.js';
+import { TaskCoordinator, TaskCoordinatorUpdate } from './task-coordinator.js';
 import { RunnableBlockers, RunnableBlockersQuery } from './runnable-blockers.js';
 import { RunFileStart } from './file-start.js';
 import { FileStartAttempts, FileStartAttemptsQuery } from './file-start-attempts.js';
@@ -374,6 +375,7 @@ import {
   TaskUpdate,
   RunIntent,
   RunIntentPut,
+  RunIntentRenew,
   RunReviewFeedback,
   RunBrief,
 } from './runtime.js';
@@ -471,6 +473,7 @@ import {
   PushSubscriptionCreate,
   PushSubscriptionList,
   PushSubscriptionUpdate,
+  PushSubscriptionPause,
 } from './notifications.js';
 
 const json = <T extends z.ZodType>(schema: T) => ({ content: { 'application/json': { schema } } });
@@ -503,6 +506,9 @@ export const API_ROUTES = [
   ['delete', '/v1/me/push-subscriptions/:subscriptionId'],
   ['get', '/v1/me/push-subscriptions/:subscriptionId/deliveries'],
   ['get', '/v1/me/push-subscriptions/:subscriptionId/deliveries/:deliveryId/action'],
+  // ADR-0193: pause one of the caller's browsers until a chosen time, or resume it now.
+  ['put', '/v1/me/push-subscriptions/:subscriptionId/pause'],
+  ['delete', '/v1/me/push-subscriptions/:subscriptionId/pause'],
   ['post', '/v1/tenants'],
   ['get', '/v1/tenants/:tenantId'],
   ['post', '/v1/tenants/:tenantId/companies'],
@@ -555,6 +561,8 @@ export const API_ROUTES = [
   ['get', '/v1/tasks/:taskId/run-preview'],
   ['put', '/v1/tasks/:taskId/run-intent'],
   ['delete', '/v1/tasks/:taskId/run-intent'],
+  // ADR-0190: renew the pending authorization, changing only its expiry.
+  ['post', '/v1/tasks/:taskId/run-intent/renew'],
   ['post', '/v1/tasks/:taskId/transitions'],
   ['post', '/v1/tasks/:taskId/runs'],
   ['get', '/v1/agent-runs/:runId'],
@@ -721,6 +729,9 @@ export const API_ROUTES = [
   // ADR-0182: the project's Next task (compare-and-set).
   ['get', '/v1/projects/:projectId/next-task'],
   ['put', '/v1/projects/:projectId/next-task'],
+  // ADR-0192: a task's coordinator (compare-and-set on its own revision).
+  ['get', '/v1/tasks/:taskId/coordinator'],
+  ['put', '/v1/tasks/:taskId/coordinator'],
   ['get', '/v1/tenants/:tenantId/reviewer-candidates'],
   ['get', '/v1/tasks/:taskId/reviewer-assignment'],
   ['get', '/v1/tasks/:taskId/review-questions'],
@@ -1010,6 +1021,24 @@ export function buildOpenApi(): OpenApiDocument {
       '/v1/me/push-subscriptions/{subscriptionId}/deliveries/{deliveryId}/action': {
         get: tenantGet({ subscriptionId: Uuid, deliveryId: Uuid }, PushDeliveryAction),
       },
+      // ADR-0193: one absolute pause end on one of the caller's own browsers; kinds unchanged.
+      '/v1/me/push-subscriptions/{subscriptionId}/pause': {
+        put: op({
+          requestParams: { header: tenantHeader, path: z.object({ subscriptionId: Uuid }) },
+          requestBody: json(PushSubscriptionPause),
+          responses: {
+            '200': { description: 'Paused until the given time', ...json(PushSubscription) },
+            ...errors,
+          },
+        }),
+        delete: op({
+          requestParams: { header: tenantHeader, path: z.object({ subscriptionId: Uuid }) },
+          responses: {
+            '200': { description: 'Resumed now', ...json(PushSubscription) },
+            ...errors,
+          },
+        }),
+      },
       '/v1/tenants': {
         post: op({
           requestParams: { header: idempotencyHeader },
@@ -1234,6 +1263,29 @@ export function buildOpenApi(): OpenApiDocument {
       },
       '/v1/tasks/{taskId}/reviewer-assignment': {
         get: tenantGet({ taskId: Uuid }, ReviewerAssignment),
+      },
+      // ADR-0192: who agreed to move the task forward; take responsibility or hand off.
+      '/v1/tasks/{taskId}/coordinator': {
+        get: tenantGet({ taskId: Uuid }, TaskCoordinator),
+        put: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(TaskCoordinatorUpdate),
+          responses: {
+            '200': { description: 'Saved', headers: etag, ...json(TaskCoordinator) },
+            ...errors,
+            '409': problem('The task was accepted or cancelled (`task_coordination_closed`)'),
+            '412': problem(
+              'Someone changed the coordinator since it was read (`task_coordinator_changed`)',
+            ),
+            '422': problem(
+              'The recipient is not an active member who may change tasks (`coordinator_not_eligible`)',
+            ),
+            '428': problem('If-Match required'),
+          },
+        }),
       },
       // ADR-0163: a reviewer's question to a teammate about one cited record, and its answer.
       '/v1/tasks/{taskId}/review-questions': {
@@ -1655,6 +1707,27 @@ export function buildOpenApi(): OpenApiDocument {
           responses: {
             '200': { description: 'Run intent cancelled', ...json(RunIntent) },
             ...errors,
+          },
+        }),
+      },
+      // ADR-0190: renew the pending authorization with its stored terms; only the expiry changes.
+      '/v1/tasks/{taskId}/run-intent/renew': {
+        post: op({
+          requestParams: {
+            path: z.object({ taskId: Uuid }),
+            header: tenantHeader.extend({ 'if-match': z.string() }),
+          },
+          requestBody: json(RunIntentRenew),
+          responses: {
+            '200': { description: 'Run intent renewed', ...json(RunIntent) },
+            ...errors,
+            '409': problem(
+              'No open dependency, task closed, or a stored term or source no longer holds (change it instead)',
+            ),
+            '412': problem(
+              'Stale task version, or the authorization was replaced, cancelled or used',
+            ),
+            '428': problem('If-Match required'),
           },
         }),
       },

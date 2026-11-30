@@ -720,6 +720,8 @@ export default async function TenantPage({
                   label: s.label,
                   endpointDigest: s.endpointDigest,
                   kinds: s.kinds,
+                  // ADR-0193: the end of a pause still in effect (the API's null otherwise).
+                  pausedUntil: s.pausedUntil,
                   createdAt: s.createdAt,
                   lastDelivery: s.lastDelivery,
                 })),

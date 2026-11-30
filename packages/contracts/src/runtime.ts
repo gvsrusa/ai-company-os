@@ -10,6 +10,7 @@ import {
 } from '@aicos/domain';
 import { DisplayName, pageOf, Slug, Timestamp, Uuid, Version } from './common.js';
 import { AgentDesignRole } from './design-system.js';
+import { TaskCoordinatorPerson } from './task-coordinator.js';
 import { ReworkContinuationRequest } from './test-profiles.js';
 import { PoolWorkerVersionStatus } from './pools.js';
 import { RunStartFromFiles } from './file-start.js';
@@ -218,6 +219,11 @@ export const Task = z
     version: Version,
     createdAt: Timestamp,
     updatedAt: Timestamp,
+    /**
+     * ADR-0192: who agreed to move the task forward (null: unclaimed). Present on the project's
+     * Active view only; never part of the task's version.
+     */
+    coordinator: TaskCoordinatorPerson.nullable().optional(),
   })
   .strict()
   .meta({ id: 'Task' });
@@ -313,7 +319,9 @@ export const TaskTransitionRequest = z
     criterionAssessments: z.array(CriterionAssessmentInput).max(100).optional(),
     /**
      * Acceptance only (ADR-0186), optional: the corrected knowledge shown for the reviewed run (or
-     * "no specific run"). Omitted, no knowledge comparison is made (older clients).
+     * "no specific run"). ADR-0190: omitted on an acceptance that names `reviewedRunId` (older
+     * clients), no correction counts as acknowledged: any visible corrected version of that run
+     * is 409 `review_knowledge_changed`; a clean run, or no run named, proceeds.
      */
     reviewedKnowledge: ReviewedKnowledge.optional(),
   })
@@ -879,6 +887,23 @@ export const RunIntentPut = z
   })
   .strict()
   .meta({ id: 'RunIntentPut' });
+/**
+ * ADR-0190: renew the pending authorization by changing only its expiry. `intentId` is the
+ * pending authorization as the person saw it (If-Match: the task version). The employee, the
+ * exact source and every execution term are copied from the stored authorization into its
+ * immutable successor, and eligibility and source are checked again under the task lock. A
+ * teammate's replacement, cancellation or use is 412 and nothing changes; a term or source that
+ * no longer holds is refused with its reason and code (`errors[].path` names the kept term:
+ * `agentId`, `testRepair`, `publishOnlyIfGreen`, `repositoryChangeRequired` or `startFrom`) and
+ * needs a deliberate change (PUT run-intent).
+ */
+export const RunIntentRenew = z
+  .object({
+    intentId: Uuid,
+    expiresAt: Timestamp,
+  })
+  .strict()
+  .meta({ id: 'RunIntentRenew' });
 export const RunIntent = z
   .object({
     id: Uuid,

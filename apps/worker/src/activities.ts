@@ -3361,6 +3361,8 @@ export function createActivities(deps: Deps) {
       jobTooLarge?: { bytes: number; limitBytes: number; messages: number };
       /** ADR-0184: the calls of the answer that ended the run sharing one ID (positions). */
       ambiguousToolCalls?: { calls: number; positions: number[][] };
+      /** ADR-0189: the answer that ended the run asked for more tool calls than were left. */
+      oversizedToolBatch?: { requested: number; remaining: number; limit: number };
       /** ADR-0184: the event that decided an empty-change or withheld ending. */
       decidedBy?: { kind: 'repositoryChangeMissing' | 'publicationWithheld'; seq: number };
     }): Promise<void> {
@@ -3478,6 +3480,15 @@ export function createActivities(deps: Deps) {
                   positions: input.ambiguousToolCalls.positions
                     .slice(0, 32)
                     .map((g) => g.slice(0, 32)),
+                },
+              }
+            : {}),
+          ...(input.oversizedToolBatch
+            ? {
+                oversizedToolBatch: {
+                  requested: input.oversizedToolBatch.requested,
+                  remaining: input.oversizedToolBatch.remaining,
+                  limit: input.oversizedToolBatch.limit,
                 },
               }
             : {}),

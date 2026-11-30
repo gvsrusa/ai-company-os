@@ -8,12 +8,18 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   Res,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import { ListQuery, PushSubscriptionCreate, PushSubscriptionUpdate } from '@aicos/contracts';
+import {
+  ListQuery,
+  PushSubscriptionCreate,
+  PushSubscriptionPause,
+  PushSubscriptionUpdate,
+} from '@aicos/contracts';
 import { CURSORS } from '../tokens.js';
 import type { CursorCodec } from '../common/cursor.js';
 import { requireActor, requireTenant, type AppRequest } from '../common/request-context.js';
@@ -65,6 +71,24 @@ export class NotificationsController {
       uuidParam('subscriptionId', id),
       parse(PushSubscriptionUpdate, body),
     );
+  }
+
+  /** ADR-0193: pause one of the caller's own browsers until an absolute time. */
+  @Put(':subscriptionId/pause')
+  @RequireAction('tenant.read')
+  pause(@Req() req: AppRequest, @Param('subscriptionId') id: string, @Body() body: unknown) {
+    return this.svc.pause(
+      scope(req),
+      uuidParam('subscriptionId', id),
+      parse(PushSubscriptionPause, body),
+    );
+  }
+
+  /** ADR-0193: resume one of the caller's own browsers now (200 with the device). */
+  @Delete(':subscriptionId/pause')
+  @RequireAction('tenant.read')
+  resume(@Req() req: AppRequest, @Param('subscriptionId') id: string) {
+    return this.svc.resume(scope(req), uuidParam('subscriptionId', id));
   }
 
   /** ADR-0150: one of the caller's own browsers' recent deliveries, newest first, paged. */

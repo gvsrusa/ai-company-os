@@ -1011,7 +1011,9 @@ export const CodingSetupQuery = z
  * what steps 1–8 judge (`followed`). Not followed: `requested`, another task was asked for
  * (`?task=`); `other_work`, the caller looks for other work (`?scan=all`); `delivery`, a coding
  * attempt is underway and the checklist follows its evidence and review; `not_coding`, the
- * chosen task names no repository of an application the project owns.
+ * chosen task names no repository of an application the project owns. ADR-0191: `not_coding` is
+ * now a task naming no repository at all (its employee is found by the Next task's
+ * repository-free check); `repository_outside_project`, one naming another project's repository.
  */
 export const CodingSetupNextTask = z
   .object({
@@ -1020,7 +1022,9 @@ export const CodingSetupNextTask = z
     /** The choice's compare-and-set version (`ProjectNextTask.version`). */
     version: z.number().int().positive(),
     followed: z.boolean(),
-    notFollowed: z.enum(['requested', 'other_work', 'delivery', 'not_coding']).nullable(),
+    notFollowed: z
+      .enum(['requested', 'other_work', 'delivery', 'not_coding', 'repository_outside_project'])
+      .nullable(),
   })
   .strict()
   .meta({ id: 'CodingSetupNextTask' });

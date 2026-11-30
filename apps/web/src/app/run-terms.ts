@@ -89,8 +89,7 @@ export function runIntentRequest(
       error:
         'The files this authorization starts from were not confirmed. Keep them, choose another attempt or select “Start clean instead”. Nothing was authorized.',
     };
-  const days = Number.parseInt(str(fd, 'expiresInDays'), 10);
-  const expiresAt = new Date(nowMs + (Number.isFinite(days) ? days : 0) * 86_400_000).toISOString();
+  const expiresAt = expiryFrom(fd, nowMs);
   return {
     body: {
       agentId: str(fd, 'agentId'),
@@ -124,6 +123,41 @@ export function runIntentRequest(
         : {}),
     },
   };
+}
+
+/** The expiry the authorization forms offer, in days from now (RUN_INTENT_MAX_DAYS is 7). */
+const expiryFrom = (fd: FormData, nowMs: number) => {
+  const days = Number.parseInt(str(fd, 'expiresInDays'), 10);
+  return new Date(nowMs + (Number.isFinite(days) ? days : 0) * 86_400_000).toISOString();
+};
+
+/**
+ * ADR-0190: the renew command's body from the Renew form: the pending authorization as shown and
+ * a new expiry, nothing else. The API copies the employee, the files and every term from the
+ * stored authorization.
+ */
+export function renewIntentRequest(fd: FormData, nowMs: number) {
+  return { intentId: str(fd, 'intentId'), expiresAt: expiryFrom(fd, nowMs) };
+}
+
+/** ADR-0190: what a renewal keeps, in the words the task page uses for the stored terms. */
+export function renewalTerms(
+  intent: Pick<
+    z.infer<typeof RunIntent>,
+    'agentName' | 'testRepair' | 'publishOnlyIfGreen' | 'repositoryChangeRequired' | 'startFrom'
+  >,
+  hasRepository: boolean,
+): string[] {
+  const out = [`${intent.agentName} runs it.`];
+  if (intent.testRepair) out.push('It may repair one failing final test.');
+  if (intent.publishOnlyIfGreen) out.push('It publishes only if the final tests pass.');
+  if (intent.repositoryChangeRequired) out.push('It must change the repository.');
+  if (intent.startFrom)
+    out.push(
+      `It starts from run ${intent.startFrom.runId.slice(0, 8)}’s files at base commit ${intent.startFrom.baseSha.slice(0, 12)}.`,
+    );
+  else if (hasRepository) out.push('It starts clean from the default branch.');
+  return out;
 }
 
 /** ADR-0179/0185: the "Repository change required" choice, as every start path offers it. */

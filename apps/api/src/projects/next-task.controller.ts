@@ -45,6 +45,7 @@ export class NextTaskController {
       requireTenant(req).role,
       projectId,
       q.cursor,
+      q.find === 'employee',
     );
     return send(res, { status: 200, body: view });
   }

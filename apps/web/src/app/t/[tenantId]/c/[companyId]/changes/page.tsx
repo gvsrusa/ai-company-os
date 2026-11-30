@@ -96,7 +96,10 @@ function href(base: string, i: Item) {
     case 'task':
       return questionHref(base, i) ?? `${base}/task/${i.subject.id}`;
     case 'agent_run':
-      return `${base}/run/${i.subject.id}`;
+      // ADR-0193: an owner's closure opens the recorded decision on the run.
+      return i.detail.kind === 'run_outcome' && i.detail.closedBy
+        ? `${base}/run/${i.subject.id}#abandon-h`
+        : `${base}/run/${i.subject.id}`;
     case 'pull_request':
       return i.task ? `${base}/task/${i.task.id}?tab=evidence#pr-${i.subject.id}` : null;
     case 'design_brief':
@@ -181,6 +184,12 @@ function describe(
     case 'run_queued':
       return { text: `Run queued for ${d.agentName}`, note: null };
     case 'run_outcome': {
+      // ADR-0193: an owner's administrative closure, not an observed agent failure.
+      if (d.closedBy)
+        return {
+          text: `Closed by ${personLabel(d.closedBy.userId, people)} · remote outcome unknown`,
+          note: d.failureReason,
+        };
       const o = OUTCOME[d.outcome] ?? { status: d.outcome, text: label(words(d.outcome)) };
       return {
         text: `Run by ${d.agentName} ended`,

@@ -23,6 +23,7 @@ import {
   ModelEndpointCreate,
   ModelEndpointUpdate,
   RunIntentPut,
+  RunIntentRenew,
   RunPreviewQuery,
   RunStart,
   TaskCreate,
@@ -350,6 +351,16 @@ export class RuntimeController {
     const taskId = uuidParam('taskId', id);
     const expected = ifMatch(req.header('if-match'));
     return this.runtime.putRunIntent(this.ctx(req), taskId, expected, parse(RunIntentPut, raw));
+  }
+
+  /** ADR-0190: renew the pending authorization with its stored terms; only the expiry changes. */
+  @Post('tasks/:taskId/run-intent/renew')
+  @HttpCode(200)
+  @RequireAction('run.start')
+  async renewRunIntent(@Req() req: AppRequest, @Param('taskId') id: string, @Body() raw: unknown) {
+    const taskId = uuidParam('taskId', id);
+    const expected = ifMatch(req.header('if-match'));
+    return this.runtime.renewRunIntent(this.ctx(req), taskId, expected, parse(RunIntentRenew, raw));
   }
 
   @Delete('tasks/:taskId/run-intent')

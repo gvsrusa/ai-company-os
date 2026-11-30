@@ -115,6 +115,39 @@ export function toolCallBudgetExhausted(usage: RunUsage, limits: RunLimits): str
     : null;
 }
 
+/** ADR-0189: a tool batch larger than the run's remaining tool-call allowance. */
+export interface OversizedToolBatch {
+  /** Calls in the model's answer. */
+  requested: number;
+  /** Tool calls the run had left before the answer (at least 1). */
+  remaining: number;
+  /** The run's tool-call limit. */
+  limit: number;
+  reason: string;
+}
+
+/**
+ * ADR-0189: checked once per answer, after it is validated and its usage recorded, before its
+ * first tool call: a batch that does not fit what is left of the tool-call allowance runs none
+ * of its calls. Null when the batch fits exactly or with room, and when nothing is left at all
+ * (that case keeps toolCallBudgetExhausted's own reason; it ran none of the calls either).
+ * Deterministic (workflow code).
+ */
+export function oversizedToolBatch(
+  requested: number,
+  usage: Pick<RunUsage, 'toolCalls'>,
+  limits: Pick<RunLimits, 'maxToolCalls'>,
+): OversizedToolBatch | null {
+  const remaining = limits.maxToolCalls - usage.toolCalls;
+  if (remaining <= 0 || requested <= remaining) return null;
+  return {
+    requested,
+    remaining,
+    limit: limits.maxToolCalls,
+    reason: `tool_batch_over_allowance: Requested ${requested} tool calls with ${remaining} remaining. None of them ran; the run's tool-call limit is ${limits.maxToolCalls}`,
+  };
+}
+
 /**
  * Model step sequence numbers (NFR-010): every attempt of the step activity (Temporal retries it
  * up to MODEL_STEP_ATTEMPTS times) gets its own two slots for a fallback/failure record, so an

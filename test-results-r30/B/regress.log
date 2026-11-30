@@ -1,0 +1,21 @@
+== review-knowledge-binding
+      Tests  9 passed (9)
+== knowledge-reopened-push
+      Tests  4 passed (4)
+== knowledge-accepted-work
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  tests/integration/knowledge-accepted-work.api.test.ts > accepted work to revisit (ADR-0173) > shows exactly the acceptance whose reviewed run received the corrected version
+Error: expected 200 "OK", got 409 "Conflict"
+      Tests  1 failed | 4 passed (5)
+== knowledge-accepted-work-reviews
+      Tests  8 passed (8)
+== knowledge-correction-queue
+      Tests  6 passed (6)
+== intent-keep-source
+      Tests  4 passed (4)
+== intent-publish-gate
+      Tests  13 passed (13)
+== change-required-start-paths
+      Tests  7 passed (7)
+== intent-file-source
+      Tests  5 passed (5)

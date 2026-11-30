@@ -163,6 +163,12 @@ export const PushSubscription = z
     label: PushDeviceLabel.nullable(),
     endpointDigest: PushEndpointDigest,
     kinds: z.array(PushKind),
+    /**
+     * ADR-0193: the end of a pause still in effect: until then this browser receives nothing
+     * (each delivery planned meanwhile is recorded as `skipped_device_paused`). Null when it is
+     * not paused: never paused, resumed, or the end has passed.
+     */
+    pausedUntil: Timestamp.nullable(),
     createdAt: Timestamp,
     updatedAt: Timestamp,
   })
@@ -199,6 +205,8 @@ export const PushDeliveryState = z.enum([
   'skipped_expired',
   /** Not sent: the subscriber was not an active member at sending time. */
   'skipped_not_member',
+  /** ADR-0193: not sent: this browser was paused at sending time (a retry included). */
+  'skipped_device_paused',
   /** Not sent: browser push was not configured on the server at sending time. */
   'skipped_not_configured',
   /** Not sent, for another recorded reason. */
@@ -224,6 +232,8 @@ export const PUSH_DELIVERY_EXPLANATION: Record<z.infer<typeof PushDeliveryState>
     'Skipped because you had already marked that answer seen, on this or another device.',
   skipped_expired: 'Skipped because it waited more than an hour to be sent and was no longer news.',
   skipped_not_member: 'Skipped because you were not an active member of this organization then.',
+  skipped_device_paused:
+    'Skipped because this browser was paused then. The work itself stays in My Work; resuming does not resend it.',
   skipped_not_configured: 'Skipped because browser notifications were not set up on the server.',
   skipped: 'Skipped; it was not sent.',
 };
@@ -302,6 +312,19 @@ export const PushSubscriptionList = z
   })
   .strict()
   .meta({ id: 'PushSubscriptionList' });
+
+/** ADR-0193: the longest a browser may be paused, from the moment the pause is set. */
+export const PUSH_PAUSE_MAX_DAYS = 30;
+
+/**
+ * ADR-0193 "Pause until…": one absolute instant, in the future and at most
+ * PUSH_PAUSE_MAX_DAYS ahead (checked by the API against its own clock). Setting it again moves
+ * the end; the kinds the browser notifies about are unchanged.
+ */
+export const PushSubscriptionPause = z
+  .object({ until: Timestamp })
+  .strict()
+  .meta({ id: 'PushSubscriptionPause' });
 
 /** ADR-0141: rename one of the caller's own browsers; null clears the name. */
 export const PushSubscriptionUpdate = z

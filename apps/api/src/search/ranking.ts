@@ -123,6 +123,34 @@ export function pullRequestRefOf(q: string): PullRequestRef | null {
   return { via: 'number', owner: null, repo: null, number, value: `#${number}` };
 }
 
+const ISSUE_URL = new RegExp(
+  `^https://(?:www\\.)?github\\.com/(${OWNER})/(${REPO})/issues/(${NUMBER})/?(?:[?#].*)?$`,
+  'i',
+);
+
+/**
+ * ADR-0193: a pasted GitHub issue URL (a query or fragment, such as a comment anchor, is
+ * ignored), else null: a malformed or other URL stays title text and finds no tracked issue.
+ * Owner and repository are lowercased as for pull requests; `value` binds the cursor.
+ */
+export interface IssueRef {
+  owner: string;
+  repo: string;
+  number: number;
+  value: string;
+}
+
+export function issueRefOf(q: string): IssueRef | null {
+  const m = ISSUE_URL.exec(q);
+  if (!m) return null;
+  const number = Number(m[3]);
+  if (number > PR_NUMBER_MAX) return null;
+  const owner = (m[1] ?? '').toLowerCase();
+  const repo = (m[2] ?? '').toLowerCase();
+  if (repo === '.' || repo === '..') return null;
+  return { owner, repo, number, value: `${owner}/${repo}/issues/${number}` };
+}
+
 /** Longest excerpt a task match shows (ADR-0130). */
 export const EXCERPT_MAX = 160;
 

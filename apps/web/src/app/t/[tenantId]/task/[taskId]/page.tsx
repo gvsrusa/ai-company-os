@@ -43,6 +43,7 @@ import { StartRunForm } from './start-run';
 import { DependencyPicker } from '@/components/dependency-picker';
 import { AcceptanceReceiptSection } from '@/components/acceptance-receipt';
 import { KnowledgeOriginSection } from '@/components/knowledge-origin';
+import { TaskCoordinatorSection } from '@/components/task-coordinator';
 import { briefChangeText } from '@/components/run-brief-text';
 import { ReviewRunBrief } from '@/components/review-run-brief';
 import { loadReviewRunBriefAction } from '@/app/run-brief-actions';
@@ -55,9 +56,14 @@ import {
   updateTaskAction,
 } from '@/app/work-actions';
 import { refreshPullRequestAction } from '@/app/engineering-actions';
-import { cancelRunIntentAction, reworkTaskAction, setRunIntentAction } from '@/app/runtime-actions';
+import {
+  cancelRunIntentAction,
+  renewRunIntentAction,
+  reworkTaskAction,
+  setRunIntentAction,
+} from '@/app/runtime-actions';
 import { IntentSourcePicker } from './intent-source';
-import { intentTermFields } from '@/app/run-terms';
+import { intentTermFields, renewalTerms } from '@/app/run-terms';
 import { requestMergeAction } from '@/app/approval-actions';
 import { api } from '@/server/api';
 import {
@@ -539,21 +545,15 @@ export default async function TaskRecord({
   const renewing = intent?.status === 'expired';
   const intentForm = (
     <FormOverlay
-      trigger={
-        intent?.status === 'active'
-          ? 'Change'
-          : renewing
-            ? 'Review terms and renew'
-            : 'Authorize a start'
-      }
-      variant={intent?.status === 'active' ? 'outline' : 'default'}
-      title={renewing ? 'Renew the authorization' : 'Start when dependencies clear'}
-      description={`The run starts on your authority once everything this task waits for is accepted or cancelled. It is for version ${d.task.version}: any change to the task before then cancels the start.${renewing ? ' The expired terms are filled in; choose a new expiry.' : ''}`}
+      trigger={pendingIntent ? 'Change' : 'Authorize a start'}
+      variant={pendingIntent ? 'outline' : 'default'}
+      title={pendingIntent ? 'Change the authorization' : 'Start when dependencies clear'}
+      description={`The run starts on your authority once everything this task waits for is accepted or cancelled. It is for version ${d.task.version}: any change to the task before then cancels the start.${pendingIntent ? ' The current terms are filled in; what you save replaces them.' : ''}`}
     >
       <ActionForm
         id="run-intent"
         action={setRunIntentAction.bind(null, tenantId, taskId, d.task.version)}
-        submit={renewing ? 'Renew authorization' : 'Authorize start'}
+        submit={pendingIntent ? 'Save authorization' : 'Authorize start'}
         pending="Saving…"
         fields={[
           // ADR-0174: the pending authorization this form replaces, as shown (empty: none). A
@@ -595,6 +595,36 @@ export default async function TaskRecord({
       </ActionForm>
     </FormOverlay>
   );
+  // ADR-0190: Renew changes only the expiry; the API keeps the employee, files and every term.
+  const renewForm = pendingIntent ? (
+    <FormOverlay
+      trigger="Renew"
+      variant={renewing ? 'default' : 'outline'}
+      title="Renew the authorization"
+      description={`Only the expiry changes. ${renewalTerms(pendingIntent, d.task.repositoryId !== null).join(' ')} If any of this no longer holds, nothing is renewed and you are told what to change.`}
+    >
+      <ActionForm
+        id="run-intent-renew"
+        action={renewRunIntentAction.bind(null, tenantId, taskId, d.task.version)}
+        submit="Renew authorization"
+        pending="Renewing…"
+        fields={[
+          { kind: 'hidden', name: 'intentId', value: pendingIntent.id },
+          {
+            kind: 'select',
+            name: 'expiresInDays',
+            label: 'Authorization expires after',
+            defaultValue: '3',
+            options: [
+              { value: '1', label: '1 day' },
+              { value: '3', label: '3 days' },
+              { value: '7', label: '7 days (the longest)' },
+            ],
+          },
+        ]}
+      />
+    </FormOverlay>
+  ) : null;
   // ADR-0112: requested rework whose replacement run has not started (a run refused at dispatch
   // never started). The run preview opens from the work queue (#start-run) on the employee of the
   // run that was sent back, unless the link names one.
@@ -882,8 +912,8 @@ export default async function TaskRecord({
                 <>
                   The authorization for {intent.agentName} expired on{' '}
                   <span className="tabular-nums">{when(intent.expiresAt)}</span> while the work it
-                  waits for is still open, so nothing will start. Review its terms and renew it to
-                  start automatically.
+                  waits for is still open, so nothing will start. Renew it with the same terms, or
+                  change them, to start automatically.
                   {intent.publishOnlyIfGreen
                     ? ' It was to publish only if the final tests pass.'
                     : ''}
@@ -900,6 +930,7 @@ export default async function TaskRecord({
           </div>
           {write && (
             <div className="flex flex-wrap gap-2">
+              {renewForm}
               {agents.length > 0 ? (
                 intentForm
               ) : (
@@ -1187,6 +1218,8 @@ export default async function TaskRecord({
             </div>
           </Section>
           {/* ADR-0181: the accepted work and knowledge correction a follow-up task reviews. */}
+          {/* ADR-0192: who agreed to move this task forward. */}
+          <TaskCoordinatorSection tenantId={tenantId} taskId={taskId} meId={people.me.id} />
           <KnowledgeOriginSection tenantId={tenantId} taskId={taskId} people={people} />
           <Section
             id="details-h"

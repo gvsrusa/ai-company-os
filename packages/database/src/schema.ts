@@ -1915,6 +1915,8 @@ export interface DB {
   project_spend_targets: ProjectSpendTargetsTable;
   project_spend_limits: ProjectSpendLimitsTable;
   project_next_tasks: ProjectNextTasksTable;
+  /** 0175 (ADR-0192). */
+  task_coordinator_assignments: TaskCoordinatorAssignmentsTable;
   project_spend_months: ProjectSpendMonthsTable;
   model_spend_reservations: ModelSpendReservationsTable;
   model_spend_reconciliations: ModelSpendReconciliationsTable;
@@ -2641,6 +2643,8 @@ export interface PushSubscriptionsTable {
   kinds: ColumnType<PushKind[], PushKind[], PushKind[]>;
   /** The subscriber's own name for this browser (ADR-0141, migration 0127). */
   label: ColumnType<string | null, string | null | undefined, string | null>;
+  /** ADR-0193, migration 0176: no notification to this browser before this instant. */
+  paused_until: ColumnType<Date | null, Date | null | undefined, Date | null>;
   created_at: CreatedAt;
   updated_at: ColumnType<Date, never, never>;
 }
@@ -3277,4 +3281,18 @@ export interface ProjectNextTasksTable {
   updated_by: string;
   updated_at: ColumnType<Date, never, never>;
   cleared_state: ColumnType<'accepted' | 'cancelled' | null, never, never>;
+}
+
+/** ADR-0192 (0175): append-only; the latest revision names the task's coordinator. */
+export interface TaskCoordinatorAssignmentsTable {
+  id: Generated<string>;
+  tenant_id: string;
+  company_id: string;
+  project_id: string;
+  task_id: string;
+  revision: number;
+  coordinator_id: string;
+  previous_coordinator_id: ColumnType<string | null, never, never>;
+  assigned_by: string;
+  created_at: ColumnType<Date, never, never>;
 }

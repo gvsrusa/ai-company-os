@@ -5,6 +5,8 @@ import {
   intentSourceInputs,
   intentTermFields,
   keptSource,
+  renewalTerms,
+  renewIntentRequest,
   REPOSITORY_CHANGE_HELP,
   repositoryChangeIntentHelp,
   runIntentRequest,
@@ -216,5 +218,53 @@ describe('repository change required on the authorization form (ADR-0185)', () =
     );
     expect(repositoryChangeIntentHelp(false)).toMatch(/does not require a repository change now/);
     expect(repositoryChangeIntentHelp(null)).toBe(REPOSITORY_CHANGE_HELP);
+  });
+});
+
+describe('Renew (ADR-0190)', () => {
+  it('sends only the pending intent and a new expiry, whatever else the form carries', () => {
+    const fd = new FormData();
+    fd.set('intentId', RUN);
+    fd.set('expiresInDays', '7');
+    fd.set('agentId', 'someone-else');
+    fd.set('testRepair', 'true');
+    const now = Date.parse('2026-11-29T12:00:00Z');
+    expect(renewIntentRequest(fd, now)).toEqual({
+      intentId: RUN,
+      expiresAt: '2026-12-06T12:00:00.000Z',
+    });
+  });
+
+  it('lists every kept term, the files, or a clean start', () => {
+    const base = {
+      agentName: 'Ada',
+      testRepair: false,
+      publishOnlyIfGreen: false,
+      repositoryChangeRequired: false,
+      startFrom: null,
+    };
+    expect(renewalTerms(base, false)).toEqual(['Ada runs it.']);
+    expect(renewalTerms(base, true)).toEqual([
+      'Ada runs it.',
+      'It starts clean from the default branch.',
+    ]);
+    expect(
+      renewalTerms(
+        {
+          ...base,
+          testRepair: true,
+          publishOnlyIfGreen: true,
+          repositoryChangeRequired: true,
+          startFrom: { ...stored, baseSha: 'b'.repeat(40) },
+        },
+        true,
+      ),
+    ).toEqual([
+      'Ada runs it.',
+      'It may repair one failing final test.',
+      'It publishes only if the final tests pass.',
+      'It must change the repository.',
+      `It starts from run ${RUN.slice(0, 8)}’s files at base commit ${'b'.repeat(12)}.`,
+    ]);
   });
 });

@@ -41,6 +41,8 @@ const SKIP = new Map<string, State>(
     'already alerted for this review': 'skipped_already_alerted',
     // ADR-0178: the reviewer marked that answer seen before it was sent.
     'already seen': 'skipped_already_seen',
+    // ADR-0193: the subscriber had paused this browser at sending time.
+    'device paused': 'skipped_device_paused',
   } satisfies Record<string, State>),
 );
 /** The push service's explicit "try again later" answers (ADR-0109). */

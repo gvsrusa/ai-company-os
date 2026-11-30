@@ -201,6 +201,34 @@ export function FirstDeliverableSection({
                 .
               </p>
             )}
+            {/* ADR-0191: a Next task naming no repository is run without one; the coding
+                checklist stays for repository setup. */}
+            {selected.nextTask?.notFollowed === 'not_coding' && (
+              <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] break-words">
+                <span className="text-muted-foreground">
+                  The Next task{' '}
+                  <Link href={`${base}/task/${selected.nextTask.taskId}`}>
+                    “{selected.nextTask.title}”
+                  </Link>{' '}
+                  names no repository; an AI employee can run it without one.
+                </span>
+                <Link
+                  href={`${base}/p/${selected.project.id}?tab=tasks&nextFind=employee#next-task-h`}
+                >
+                  Find an employee for this task
+                  <span className="sr-only"> “{selected.nextTask.title}”</span>
+                </Link>
+              </p>
+            )}
+            {selected.nextTask?.notFollowed === 'repository_outside_project' && (
+              <p className="m-0 text-[13px] break-words text-muted-foreground">
+                The Next task{' '}
+                <Link href={`${base}/task/${selected.nextTask.taskId}`}>
+                  “{selected.nextTask.title}”
+                </Link>{' '}
+                names another project’s repository; choose one of this project’s for it.
+              </p>
+            )}
             {next && (
               <>
                 <p className="m-0 mt-1.5">

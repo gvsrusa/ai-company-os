@@ -16,8 +16,13 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { renamePushDeviceAction, revokePushDeviceAction } from '@/app/notification-actions';
-import { DELIVERY_STATE } from '@/components/push-labels';
+import {
+  pausePushDeviceAction,
+  renamePushDeviceAction,
+  resumePushDeviceAction,
+  revokePushDeviceAction,
+} from '@/app/notification-actions';
+import { DELIVERY_STATE, PAUSE_LENGTHS } from '@/components/push-labels';
 
 export interface PushDevice {
   id: string;
@@ -26,6 +31,8 @@ export interface PushDevice {
   /** SHA-256 of the endpoint (base64url): matched against this browser's, never displayed. */
   endpointDigest: string;
   kinds: string[];
+  /** ADR-0193: the end of a pause still in effect when the page was read; null otherwise. */
+  pausedUntil: string | null;
   createdAt: string;
   /** ADR-0142: the most recent recorded delivery to this browser; null when none is recorded. */
   lastDelivery: z.infer<typeof PushLastDelivery> | null;
@@ -138,6 +145,14 @@ export function PushDevices({
                           This browser
                         </Badge>
                       )}
+                      {d.pausedUntil && (
+                        <span className="block text-[13px]">
+                          <Badge variant="outline">Paused</Badge>{' '}
+                          <span className="text-muted-foreground">
+                            until <span className="tabular-nums">{when(d.pausedUntil)}</span>
+                          </span>
+                        </span>
+                      )}
                       <span className="block text-[13px] text-muted-foreground sm:hidden">
                         Registered <span className="tabular-nums">{when(d.createdAt)}</span> ·{' '}
                         {kinds(d)}
@@ -160,6 +175,51 @@ export function PushDevices({
                         <Link className="text-[13px]" href={`/t/${tenantId}/notifications/${d.id}`}>
                           Recent deliveries<span className="sr-only"> for {name}</span>
                         </Link>
+                        <FormOverlay
+                          size="sm"
+                          title={d.pausedUntil ? 'Change the pause' : 'Pause this browser'}
+                          description={`${name}, id ${shortId(d.id)}. Nothing is sent to it until then; the work stays in My Work and is not sent later. The kinds it notifies about stay as they are.`}
+                          trigger={
+                            <>
+                              {d.pausedUntil ? 'Change pause' : 'Pause until…'}
+                              <span className="sr-only"> {name}</span>
+                            </>
+                          }
+                        >
+                          <ActionForm
+                            id={`pause-${d.id}`}
+                            action={pausePushDeviceAction.bind(null, tenantId, d.id)}
+                            fields={[
+                              {
+                                kind: 'select',
+                                name: 'for',
+                                label: 'Pause for',
+                                defaultValue: '1h',
+                                options: PAUSE_LENGTHS.map((l) => ({
+                                  value: l.value,
+                                  label: l.label,
+                                })),
+                              },
+                            ]}
+                            submit="Pause"
+                            pending="Pausing…"
+                          />
+                        </FormOverlay>
+                        {d.pausedUntil && (
+                          <ActionForm
+                            id={`resume-${d.id}`}
+                            action={resumePushDeviceAction.bind(null, tenantId, d.id)}
+                            fields={[]}
+                            submit={
+                              <>
+                                Resume now<span className="sr-only"> {name}</span>
+                              </>
+                            }
+                            pending="Resuming…"
+                            secondary
+                            compact
+                          />
+                        )}
                         <FormOverlay
                           size="sm"
                           title="Rename this browser"

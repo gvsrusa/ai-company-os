@@ -559,7 +559,10 @@ export class CodingSetupService {
                 : requested
                   ? 'requested'
                   : !chosenCoding
-                    ? 'not_coding'
+                    ? // ADR-0191: a task naming another project's repository is not repository-free.
+                      chosen.repository_id
+                      ? 'repository_outside_project'
+                      : 'not_coding'
                     : 'other_work',
           }
         : null;
@@ -937,6 +940,142 @@ export class CodingSetupService {
   }
 
   /**
+   * ADR-0191: the chosen task names no repository. Offered until asked; then the bounded pair
+   * scan over the company's active employees with a model route (assignee, those whose routes the
+   * policy allows, the rest), with no coding tool required, continued from a position signed in
+   * the Next task scope (reader, project) carrying the chosen task and choice version. Its
+   * fingerprint basis differs from the coding check's, so a cursor of the other check restarts.
+   */
+  private async repositoryFreeReadiness(
+    scope: TenantScope,
+    role: Role,
+    projectId: string,
+    task: {
+      id: string;
+      title: string;
+      version: number;
+      company_id: string;
+      assignee_agent_id: string | null;
+    },
+    agents: { id: string; name: string; model_routes: string[] }[],
+    choice: { version: number; cursor?: string; find?: boolean },
+    resume: ScanPosition | null,
+  ): Promise<z.infer<typeof ProjectNextTaskReadiness>> {
+    const findLabel = 'Find an employee for this task';
+    const empty = { searched: false, findLabel, match: null, best: null };
+    if (!choice.find && !choice.cursor)
+      return {
+        kind: 'not_coding',
+        match: null,
+        best: null,
+        judged: 0,
+        candidates: 0,
+        complete: true,
+        cursor: null,
+        continued: false,
+        restarted: false,
+        recovered: [],
+        employee: empty,
+      };
+    const policy = await this.runtime.getPolicy(scope, task.company_id);
+    const routed = agents.filter((a) => a.model_routes.length > 0);
+    const routesAllowed = (a: (typeof agents)[number]) =>
+      policy.routing === 'ordered'
+        ? policy.allowedModelRoutes.includes(a.model_routes[0] ?? '')
+        : a.model_routes.some((m) => policy.allowedModelRoutes.includes(m));
+    const search = await this.findPair(
+      scope,
+      [task],
+      (t) => [
+        ...routed.filter((a) => a.id === t.assignee_agent_id),
+        ...routed.filter((a) => a.id !== t.assignee_agent_id && routesAllowed(a)),
+        ...routed.filter((a) => a.id !== t.assignee_agent_id && !routesAllowed(a)),
+      ],
+      resume,
+      false,
+      `repository-free policy v${policy.version}`,
+      false,
+    );
+    const pairOf = (p: NonNullable<typeof search.pair>) => ({
+      task: { id: task.id, title: task.title, version: task.version },
+      agent: { id: p.agent.id, name: p.agent.name },
+      workerPool: p.preview.workerPool
+        ? { id: p.preview.workerPool.id, name: p.preview.workerPool.name }
+        : null,
+      modelRoutes: p.preview.modelRoutes,
+      effectiveTools: p.preview.effectiveTools,
+      limits: p.preview.limits,
+      policyVersion: p.preview.policyVersion,
+    });
+    const scan = {
+      kind: 'not_coding' as const,
+      match: null,
+      best: null,
+      judged: search.judged,
+      candidates: search.candidates,
+      complete: search.complete,
+      cursor: search.next
+        ? this.cursors.seal(nextTaskScope(scope, projectId), {
+            ...search.next,
+            nt: task.id,
+            nv: choice.version,
+          })
+        : null,
+      continued: search.continued,
+      restarted: search.restarted,
+      recovered: search.recovered.map((a) => ({ id: a.id, name: a.name })),
+    };
+    const pair = search.pair;
+    if (pair && search.runnable) {
+      const permitted = can(role, 'run.start');
+      return {
+        ...scan,
+        employee: {
+          ...empty,
+          searched: true,
+          match: {
+            ...pairOf(pair),
+            startPermitted: permitted,
+            startLabel: permitted
+              ? `Open ${pair.agent.name}'s run preview`
+              : `${who('run.start')} can start a run`,
+          },
+        },
+      };
+    }
+    if (!pair) return { ...scan, employee: { ...empty, searched: true } };
+    const action = (kind: Kind, label: string, target: Subject): Step['nextAction'] => {
+      const permitted = can(role, NEEDS[kind]);
+      return {
+        kind,
+        label: permitted ? label : `${who(NEEDS[kind])} can: ${label.toLowerCase()}`,
+        permitted,
+        target,
+      };
+    };
+    const blockers = pair.preview.reasons.filter((x) => x.blocking);
+    return {
+      ...scan,
+      employee: {
+        ...empty,
+        searched: true,
+        best: {
+          ...pairOf(pair),
+          blockers,
+          remedy: await this.remedy(scope, blockers[0], {
+            action,
+            company: { type: 'company', id: task.company_id },
+            project: { type: 'project', id: projectId },
+            task: { type: 'task', id: task.id },
+            agent: { type: 'agent', id: pair.agent.id },
+            policyAllowsCoding: true,
+          }),
+        },
+      },
+    };
+  }
+
+  /**
    * ADR-0152: "Find runnable work" on the project Tasks tab, whatever the first deliverable's
    * progress. The same bounded pair scan and authoritative run preview as the first-run checklist
    * (`findPair`), limited to the project's ready coding tasks: state ready, naming one of the
@@ -1152,6 +1291,12 @@ export class CodingSetupService {
    * the bounded pair scan (`findPair`) over the company's active coding employees in the
    * runnable-work order (assignee, then those the policy allows, then the rest). Any task state:
    * a task that is not ready shows that blocker. Reading starts, authorizes and reserves nothing.
+   *
+   * ADR-0191: a task naming no repository at all is `not_coding` with the repository-free
+   * employee check offered (`employee.searched` false) or, when asked (`find`) or continued, run:
+   * the same scan over the company's active employees with a model route, whatever their tools,
+   * judged by the ordinary run preview. A task naming another project's repository is
+   * `repository_outside_project` and never takes that path (`find` on it is 409).
    */
   async nextTaskReadiness(
     scope: TenantScope,
@@ -1162,7 +1307,7 @@ export class CodingSetupService {
      * ADR-0187: the choice's version, and where an earlier page's employee check stopped
      * ("Check more employees"). A cursor for another chosen task or version restarts the check.
      */
-    choice: { version: number; cursor?: string } = { version: 0 },
+    choice: { version: number; cursor?: string; find?: boolean } = { version: 0 },
   ): Promise<z.infer<typeof ProjectNextTaskReadiness>> {
     const resume = choice.cursor
       ? this.openScan(choice.cursor, nextTaskScope(scope, projectId), null, {
@@ -1221,8 +1366,17 @@ export class CodingSetupService {
       recovered: [],
     };
     if (r.authorized) return { kind: 'authorized', ...none };
-    if (!task.repository_id || task.owning_project_id !== projectId)
-      return { kind: 'not_coding', ...none };
+    if (task.repository_id && task.owning_project_id !== projectId) {
+      if (choice.find)
+        throw new DomainError(
+          'next_task_repository_outside_project',
+          'The Next task names a repository of another project, so it is not a repository-free task; choose one of this project’s repositories for it.',
+          { taskId: task.id, repositoryId: task.repository_id },
+        );
+      return { kind: 'repository_outside_project', ...none };
+    }
+    if (!task.repository_id)
+      return this.repositoryFreeReadiness(scope, role, projectId, task, agents, choice, resume);
     const policy = await this.runtime.getPolicy(scope, task.company_id);
     const coders = agents.filter(
       (a) => a.allowed_tools.includes(CODING_TOOL) && a.model_routes.length > 0,
@@ -1564,6 +1718,11 @@ export class CodingSetupService {
     collect = false,
     /** ADR-0182: what else the sequence rests on (the execution policy version). */
     basis = '',
+    /**
+     * ADR-0191: a pair must get the coding tool to count (every caller but the repository-free
+     * Next task check, which judges a run with whatever tools the preview grants).
+     */
+    coding = true,
   ) {
     const flat = taskList.flatMap((task) => agentsFor(task).map((agent) => ({ task, agent })));
     const candidates = flat.length;
@@ -1590,7 +1749,7 @@ export class CodingSetupService {
     const skipTask = new Set<string>();
     const skipAgent = new Map<string, number>();
     const previewedTasks = new Set<string>();
-    const isCoding = (p: Preview) => p.effectiveTools.includes(CODING_TOOL);
+    const isCoding = (p: Preview) => !coding || p.effectiveTools.includes(CODING_TOOL);
     const agentBlocked = (p: Preview) =>
       !isCoding(p) || p.reasons.some((x) => x.blocking && AGENT_BLOCKERS.has(x.code));
     // ADR-0182: revalidate each carried employee skip on the pair that ruled it out.

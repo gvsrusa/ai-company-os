@@ -283,10 +283,15 @@ export class ChangesService {
               FROM task_transitions x JOIN tasks t ON t.id = x.task_id
              WHERE x.company_id = ${c} AND t.project_id IN (${ids}) AND ${between('x.created_at')}
             UNION ALL
+            -- ADR-0193: a terminal event marked as an owner's closure of an unknown outcome is
+            -- attributed to the person the same tenant's abandonment record for that run names
+            -- (one row per run at most); free text alone never makes it one.
             SELECT 'run_event', e.id, e.created_at,
                    CASE WHEN e.type = 'RUN_QUEUED' THEN 'run_queued' ELSE 'run_outcome' END,
-                   CASE WHEN e.type = 'RUN_QUEUED' THEN 'human' ELSE 'agent' END,
-                   CASE WHEN e.type = 'RUN_QUEUED' THEN r.initiated_by ELSE r.agent_id END,
+                   CASE WHEN e.type = 'RUN_QUEUED' OR ab.run_id IS NOT NULL THEN 'human'
+                        ELSE 'agent' END,
+                   CASE WHEN e.type = 'RUN_QUEUED' THEN r.initiated_by
+                        WHEN ab.run_id IS NOT NULL THEN ab.decided_by ELSE r.agent_id END,
                    r.project_id, NULL::uuid,
                    t.id, t.title, t.state,
                    'agent_run', r.id, a.name,
@@ -297,9 +302,13 @@ export class ChangesService {
                        WHEN 'RUN_FAILED' THEN 'failed'
                        WHEN 'RUN_CANCELLED' THEN 'cancelled'
                        ELSE 'budget_exhausted' END),
-                     'failureReason', r.failure_reason)
+                     'failureReason', r.failure_reason,
+                     'closedBy', ab.decided_by, 'closedAt', ab.decided_at)
               FROM run_events e JOIN agent_runs r ON r.id = e.run_id
               JOIN agents a ON a.id = r.agent_id JOIN tasks t ON t.id = r.task_id
+              LEFT JOIN run_abandonments ab
+                ON ab.tenant_id = e.tenant_id AND ab.run_id = e.run_id
+               AND e.type = 'RUN_FAILED' AND e.payload->'abandoned' = 'true'::jsonb
              WHERE e.company_id = ${c} AND r.project_id IN (${ids})
                AND e.type IN ('RUN_QUEUED', 'RUN_COMPLETED', 'RUN_FAILED', 'RUN_CANCELLED', 'BUDGET_EXHAUSTED')
                AND ${between('e.created_at')}
@@ -687,6 +696,14 @@ function detail(r: Row): Item['detail'] {
         agentName: str(d.agentName),
         outcome: d.outcome as RunOutcome,
         failureReason: typeof d.failureReason === 'string' ? d.failureReason : null,
+        closedBy:
+          typeof d.closedBy === 'string' && iso(d.closedAt)
+            ? {
+                userId: d.closedBy,
+                decidedAt: iso(d.closedAt) as string,
+                remoteOutcome: 'unknown' as const,
+              }
+            : null,
       };
     case 'pull_request_opened':
       return { kind: r.kind, number: Number(d.number) };

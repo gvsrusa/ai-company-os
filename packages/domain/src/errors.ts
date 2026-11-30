@@ -157,16 +157,27 @@ export const ERROR_CODES = {
   /** ADR-0182: the task chosen as a project's next task was accepted or cancelled (perhaps while
    * the form was open); the choice was not recorded. */
   next_task_unavailable: 409,
+  /** ADR-0192: the task was accepted or cancelled (perhaps while the form was open), so its
+   * coordinator cannot change; nothing was recorded. */
+  task_coordination_closed: 409,
+  /** ADR-0191: the Next task names a repository of another project's application, so it is not
+   * a repository-free task and no repository-free employee check applies. */
+  next_task_repository_outside_project: 409,
   conflict: 409,
   /** ADR-0168: the review a form was opened in is no longer the one the task is in (it ended,
    * or a later review began, even with the same reviewer); nothing was recorded. Listed before
    * precondition_failed so that a generic 412 still maps to precondition_failed. */
   review_changed: 412,
+  /** ADR-0192: someone took or handed off the task since its coordinator was read (another
+   * claim won); nothing was recorded. Listed before precondition_failed (see above). */
+  task_coordinator_changed: 412,
   precondition_failed: 412,
   payload_too_large: 413,
   idempotency_key_reuse: 422,
   /** Two records that cannot be compared (e.g. deployments of different applications). */
   not_comparable: 422,
+  /** ADR-0192: a task's coordinator must be an active owner, admin or member of the tenant. */
+  coordinator_not_eligible: 422,
   /** A signal, change record or evidence of another application or environment (ADR-0064). */
   verification_out_of_scope: 422,
   precondition_required: 428,

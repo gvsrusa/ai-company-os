@@ -16,7 +16,7 @@ import {
 import type { z } from 'zod';
 import { api } from '@/server/api';
 import { fromProblem, text, type FormState } from '@/server/forms';
-import { runIntentRequest } from '@/app/run-terms';
+import { renewIntentRequest, runIntentRequest } from '@/app/run-terms';
 
 const values = (fd: FormData) => {
   const v: Record<string, string> = {};
@@ -289,6 +289,32 @@ export async function setRunIntentAction(
   if (!r.ok) return fromProblem(r.problem, values(fd));
   return {
     done: `${r.data.agentName} starts as soon as the dependencies clear, if nothing changes first.${r.data.testRepair ? ' The run may repair one failing final test.' : ''}${r.data.publishOnlyIfGreen ? ' It publishes only if the final tests pass.' : ''}${r.data.repositoryChangeRequired ? ' It must change the repository before review.' : fd.has('repositoryChangeOffered') ? ' A repository change is not required.' : ''}${r.data.startFrom ? ` It starts from run ${r.data.startFrom.runId.slice(0, 8)}’s files at ${r.data.startFrom.baseSha.slice(0, 12)}.` : ''}`,
+  };
+}
+
+/**
+ * ADR-0190: renew the pending authorization, changing only its expiry. The API keeps the
+ * employee, files and every term; one that no longer holds is explained, and nothing is renewed.
+ */
+export async function renewRunIntentAction(
+  tenantId: string,
+  taskId: string,
+  version: number,
+  _p: FormState,
+  fd: FormData,
+): Promise<FormState> {
+  const r = await api(RunIntent, `/v1/tasks/${encodeURIComponent(taskId)}/run-intent/renew`, {
+    method: 'POST',
+    body: renewIntentRequest(fd, Date.now()),
+    tenantId,
+    ifMatch: version,
+    canWriteCookies: true,
+  });
+  revalidatePath(`/t/${tenantId}/task/${taskId}`);
+  // The form has no field for the kept terms a refusal names: show the API's explanation.
+  if (!r.ok) return { error: r.problem.detail, values: values(fd) };
+  return {
+    done: `Renewed with the same terms and the new expiry. ${r.data.agentName} starts as soon as the dependencies clear, if nothing changes first.`,
   };
 }
 

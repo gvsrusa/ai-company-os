@@ -121,6 +121,12 @@ export async function runCorrections(
  * lock, must be one the form showed (a version that left the reader's view, say behind a
  * restricted successor, is no conflict and so reveals nothing); `no_run`: only with no reviewed
  * run. Any other combination, or the field on anything but an acceptance, is 400 naming it.
+ *
+ * ADR-0190: an acceptance that names a reviewed run but omits the field (an older client) is
+ * treated as having acknowledged no correction: the run's visible set is computed under the same
+ * locks and, when it is not empty, the acceptance is refused with the same 409 and refresh path.
+ * A clean run (or one whose corrections the reader cannot see) proceeds as before; so does an
+ * acceptance that names no run.
  */
 export async function assertReviewedKnowledge(
   trx: Trx,
@@ -129,7 +135,26 @@ export async function assertReviewedKnowledge(
   reviewedRunId: string | null,
   reviewed: z.output<typeof ReviewedKnowledge> | undefined,
 ): Promise<void> {
-  if (!reviewed) return;
+  if (!reviewed) {
+    if (!accept || !reviewedRunId) return;
+    const corrected = await runCorrections(trx, tenantId, reviewedRunId, true);
+    if (corrected.length)
+      throw new DomainError(
+        'review_knowledge_changed',
+        `Knowledge this run received has been corrected (${
+          corrected.length === 1 ? 'one version' : `${corrected.length} versions`
+        }), and this acceptance does not say the corrections were reviewed. Nothing was accepted. Check the run’s corrected knowledge, then accept again.`,
+        {
+          errors: [
+            {
+              path: 'reviewedKnowledge',
+              message: 'The reviewed run’s knowledge was corrected; confirm what you reviewed.',
+            },
+          ],
+        },
+      );
+    return;
+  }
   const invalid = (path: string, message: string, detail: string) =>
     new DomainError('validation_failed', detail, { errors: [{ path, message }] });
   if (!accept)

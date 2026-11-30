@@ -82,6 +82,23 @@ export const DELIVERY_STATE: Record<Last['state'], { status: string; text: strin
   skipped_already_seen: { status: 'skipped', text: 'Already seen' },
   skipped_expired: { status: 'skipped', text: 'Skipped: too old to send' },
   skipped_not_member: { status: 'skipped', text: 'Skipped: not an active member' },
+  // ADR-0193: told apart from a failed send.
+  skipped_device_paused: { status: 'skipped', text: 'Skipped: device paused' },
   skipped_not_configured: { status: 'skipped', text: 'Skipped: push not set up' },
   skipped: { status: 'skipped', text: 'Skipped' },
 };
+
+/**
+ * ADR-0193 "Pause until…": the lengths offered, each turned into one absolute end when the
+ * person confirms (the server stores that instant, never a length).
+ */
+export const PAUSE_LENGTHS: { value: string; label: string; minutes: number }[] = [
+  { value: '30m', label: '30 minutes', minutes: 30 },
+  { value: '1h', label: '1 hour', minutes: 60 },
+  { value: '2h', label: '2 hours', minutes: 120 },
+  { value: '4h', label: '4 hours', minutes: 240 },
+  { value: '8h', label: '8 hours', minutes: 480 },
+  { value: '1d', label: '1 day', minutes: 1440 },
+  { value: '3d', label: '3 days', minutes: 4320 },
+  { value: '7d', label: '7 days', minutes: 10080 },
+];

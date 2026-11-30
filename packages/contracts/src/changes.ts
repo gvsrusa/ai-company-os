@@ -137,6 +137,17 @@ export const ChangeDetail = z.discriminatedUnion('kind', [
       /** The run's recorded outcome; `completed_unverified` is not an acceptance. */
       outcome: z.enum(RUN_OUTCOMES),
       failureReason: z.string().nullable(),
+      /**
+       * ADR-0193: set when this terminal event is an owner's closure of a run whose outcome was
+       * unknown (ADR-0097): the event is marked as that closure and the same tenant's
+       * abandonment record for the run names who decided and when. The entry's actor is then
+       * that person, and the remote outcome stays unknown: it is no observed agent failure.
+       * Null for every other terminal event, whatever its free text says.
+       */
+      closedBy: z
+        .object({ userId: Uuid, decidedAt: Timestamp, remoteOutcome: z.literal('unknown') })
+        .strict()
+        .nullable(),
     })
     .strict(),
   z.object({ kind: z.literal('pull_request_opened'), number: z.number().int() }).strict(),

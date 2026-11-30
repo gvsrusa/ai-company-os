@@ -47,6 +47,8 @@ const KIND_LABEL: Record<SearchKind, string> = {
   capability_request: 'Capability requests',
   plan_draft: 'Plan drafts',
   signal: 'Signals',
+  // ADR-0193: GitHub issues linked to tasks, by issue URL or reference.
+  issue: 'Tracked issues',
 };
 
 /**

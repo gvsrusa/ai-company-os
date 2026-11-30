@@ -1,0 +1,26 @@
+== tests/integration/pull-request-search.api.test.ts
+      Tests  8 passed (8)
+== tests/integration/search.api.test.ts
+      Tests  22 passed (22)
+== tests/integration/project-scoped-search.api.test.ts
+      Tests  7 passed (7)
+== tests/integration/identifier-search.api.test.ts
+      Tests  14 passed (14)
+== tests/integration/pull-request-task-title-search.api.test.ts
+      Tests  6 passed (6)
+== tests/integration/company-changes.api.test.ts
+      Tests  8 passed (8)
+== tests/integration/push-devices.api.test.ts
+      Tests  12 passed (12)
+== tests/integration/push-last-delivery.api.test.ts
+      Tests  9 passed (9)
+== tests/integration/push-retry.api.test.ts
+      Tests  9 passed (9)
+== tests/integration/push-delivery-history.api.test.ts
+      Tests  6 passed (6)
+== tests/integration/reviewer-handoff-push.api.test.ts
+      Tests  16 passed (16)
+== tests/integration/run-abandon.api.test.ts
+      Tests  10 passed (10)
+== tests/integration/blueprints-trackers.api.test.ts
+      Tests  23 passed (23)

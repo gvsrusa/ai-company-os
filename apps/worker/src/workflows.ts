@@ -20,6 +20,7 @@ import {
   nextReadCycle,
   nextReadStreak,
   nextRefusalStreak,
+  oversizedToolBatch,
   READ_CORRECTION_AT,
   READ_CYCLE_CORRECTION_AT,
   READ_CYCLE_STOP_AT,
@@ -231,6 +232,14 @@ const REQUIRED_CHANGE_PATCH = 'required-repository-change-v1';
  * (where such a batch ran call by call) replay as recorded.
  */
 const UNIQUE_CALL_IDS_PATCH = 'unique-tool-call-ids-v1';
+/**
+ * ADR-0189: a model answer with more tool calls than the run has left runs none of them (hosted
+ * and private alike), checked once after the answer is validated and its usage recorded; during
+ * a repair the workspace from before it is finalized through the usual test and publication
+ * gates. Gated so that histories recorded before it (where such a batch ran call by call until
+ * the per-call check stopped it) replay as recorded.
+ */
+const TOOL_BATCH_FIT_PATCH = 'tool-batch-fits-allowance-v1';
 /** The largest window record a hosted step carries (measured with the input it goes in). */
 const WINDOW_RECORD_MAX = {
   messages: 999_999_999,
@@ -482,6 +491,8 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
       jobTooLarge?: { bytes: number; limitBytes: number; messages: number };
       /** ADR-0184: the calls of the answer that ended the run sharing one ID (positions). */
       ambiguousToolCalls?: { calls: number; positions: number[][] };
+      /** ADR-0189: the answer that ended the run asked for more tool calls than were left. */
+      oversizedToolBatch?: { requested: number; remaining: number; limit: number };
       /** ADR-0184: the event that decided an empty-change or withheld ending (same run). */
       decidedBy?: { kind: 'repositoryChangeMissing' | 'publicationWithheld'; seq: number };
     } = {},
@@ -706,6 +717,17 @@ export async function agentRun(token: string): Promise<Outcome | 'already-finish
           ambiguousToolCalls: { calls: ambiguous.calls, positions: ambiguous.positions },
         });
         return 'failed';
+      }
+      // ADR-0189: the whole batch must fit the remaining tool-call allowance before its first
+      // call runs (after the ID check, which decides first). Usage is already recorded; the
+      // per-call deadline and cancellation checks below still apply to a batch that fits.
+      const oversized = oversizedToolBatch(res.toolCalls.length, usage, ctx.limits);
+      if (oversized && patched(TOOL_BATCH_FIT_PATCH)) {
+        const { reason, ...counts } = oversized;
+        if (repairOf !== null)
+          return await endRepair(repairOf, reason, { oversizedToolBatch: counts });
+        await finish('budget_exhausted', { reason, oversizedToolBatch: counts });
+        return 'budget_exhausted';
       }
 
       if (res.toolCalls.length === 0) {

@@ -241,12 +241,17 @@ test('the decision forms follow the selected run’s brief', async ({ page }) =>
       await expect(brief).toHaveAttribute('data-run-brief-for', runX);
       await expect(brief.locator('[data-brief-state="unavailable"]')).toBeVisible();
       if (form === 'Accept work') {
-        // Submitting it is refused on its field: the API's same-task check still applies.
+        // Submitting it is refused on its field: by the API's same-task check, or first by the
+        // form's ADR-0186 knowledge check, which cannot resolve a run of another task.
         await dialog.getByLabel('Why it meets the criteria').fill('Forged run');
         await dialog.getByLabel('No evidence informed this decision').check();
         await dialog.getByRole('button', { name: 'Accept work' }).click();
         await expect(
-          dialog.getByText(/Not a run of this task|not a run of this task/),
+          dialog
+            .getByText(
+              /Not a run of this task|not a run of this task|knowledge check for this run has not finished/,
+            )
+            .first(),
         ).toBeVisible();
         expect((await current(taskId)).task.state).toBe('in_review');
       }

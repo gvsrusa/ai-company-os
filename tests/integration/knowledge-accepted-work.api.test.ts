@@ -102,7 +102,11 @@ async function search(runId: string, seq: number, versions: string[]) {
     );
 }
 /** The task put in review, then accepted by Dave naming `reviewedRunId` (or no run). */
-async function accept(taskId: string, reviewedRunId: string | null) {
+async function accept(
+  taskId: string,
+  reviewedRunId: string | null,
+  extra: Record<string, unknown> = {},
+) {
   // As the work arranges it: proposed → ready → running → in_review (the state guard's steps).
   for (const state of ['ready', 'running', 'in_review'])
     await su.query(`UPDATE tasks SET state = $2 WHERE id = $1`, [taskId, state]);
@@ -117,6 +121,7 @@ async function accept(taskId: string, reviewedRunId: string | null) {
         to: 'accepted',
         reason: 'Totals match the ledger',
         ...(reviewedRunId ? { reviewedRunId } : {}),
+        ...extra,
       },
       { ...h, 'If-Match': `"${d.task.version}"` },
     )
@@ -221,7 +226,12 @@ describe('accepted work to revisit (ADR-0173)', () => {
     });
 
     const next = await supersede(rate.id, { title: 'VAT rate is 20%', body: 'Use 20%.' });
-    await accept(taskE, reviewedE);
+    // ADR-0190: accepting after a visible correction names what was shown (an omission refuses).
+    const shown = (await dave.get(`/v1/agent-runs/${reviewedE}/knowledge-changes`, h).expect(200))
+      .body as { correctionKeys: string[] };
+    await accept(taskE, reviewedE, {
+      reviewedKnowledge: { basis: 'run', runId: reviewedE, correctionKeys: shown.correctionKeys },
+    });
 
     const before = await acceptances();
     const r = await revisit(rate.id);

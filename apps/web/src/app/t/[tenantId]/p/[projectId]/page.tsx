@@ -65,6 +65,8 @@ import type { Metadata } from 'next';
 import { CodingSetupPanel } from './coding-setup';
 import { RunnableWorkSection } from './runnable-work';
 import { NextTaskSection } from './next-task';
+import { coordinatorName } from '@/components/task-coordinator';
+import { setTaskCoordinatorAction } from '@/app/task-coordinator-actions';
 import { SpendLimitSection } from './spend-limit';
 import { holdFilters, OutstandingHoldsSection } from './outstanding-holds';
 
@@ -94,6 +96,8 @@ const plural = (c: number, one: string, many = `${one}s`) => `${n(c)} ${c === 1 
 const ACTIVE = ACTIVE_TASK_STATES;
 type ActiveState = (typeof ACTIVE)[number];
 const FINISHED = ['accepted', 'cancelled'] as const;
+/** ADR-0192: the Active view's responsible-person filters. */
+const COORDINATOR_FILTERS = ['mine', 'unclaimed'] as const;
 const stateWord = (s: string) => s.replace(/_/g, ' ');
 const TABS = ['tasks', 'plan', 'design', 'activity'] as const;
 
@@ -133,13 +137,21 @@ async function loadCodingSetup(
  * ADR-0187: the project's Next task, continuing its employee check when asked ("Check more
  * employees"); a continuation the API refuses (another reader's, altered) reads it afresh.
  */
-async function loadNextTask(p: string, t: { tenantId: string }, cursor?: string) {
-  if (cursor && cursor.length <= 4096) {
-    const more = await api(
-      ProjectNextTask,
-      `/v1/projects/${p}/next-task?cursor=${encodeURIComponent(cursor)}`,
-      t,
-    );
+async function loadNextTask(
+  p: string,
+  t: { tenantId: string },
+  cursor?: string,
+  /** ADR-0191: "Find an employee for this task" (a task naming no repository). */
+  find?: boolean,
+) {
+  if ((cursor && cursor.length <= 4096) || find) {
+    const qs = new URLSearchParams({
+      ...(find ? { find: 'employee' } : {}),
+      ...(cursor && cursor.length <= 4096 ? { cursor } : {}),
+    }).toString();
+    // A refusal (another reader's cursor, the choice now names another project's repository)
+    // reads the Next task afresh.
+    const more = await api(ProjectNextTask, `/v1/projects/${p}/next-task?${qs}`, t);
     if (more.ok) return more.data;
   }
   return must(await api(ProjectNextTask, `/v1/projects/${p}/next-task`, t));
@@ -175,6 +187,8 @@ export default async function ProjectRecord({
     finished?: string;
     /** ADR-0144: one active state to list (a state count opens it). */
     taskState?: string;
+    /** ADR-0192: `mine` or `unclaimed`, by the task's responsible person. */
+    taskCoordinator?: string;
     holds?: string;
     holdsMonth?: string;
     holdsState?: string;
@@ -186,6 +200,8 @@ export default async function ProjectRecord({
     setupScan?: string;
     /** ADR-0187: where the Next task's employee check stopped ("Check more employees"). */
     nextCursor?: string;
+    /** ADR-0191: `employee` runs the Next task's repository-free employee check. */
+    nextFind?: string;
     /** ADR-0152: "Find runnable work" was asked for, and where its scan stopped. */
     find?: string;
     findCursor?: string;
@@ -203,6 +219,8 @@ export default async function ProjectRecord({
   // ADR-0144: two project-wide views, each filtered and ordered by the API before its limit.
   const activeQuery = new URLSearchParams({ view: 'active', limit: '50' });
   if (filter) activeQuery.set('state', filter);
+  const coordinator = COORDINATOR_FILTERS.find((c) => c === query.taskCoordinator);
+  if (coordinator) activeQuery.set('coordinator', coordinator);
   if (cursor) activeQuery.set('cursor', cursor);
   const finishedQuery = new URLSearchParams({ view: 'finished', limit: '25' });
   if (finishedCursor) finishedQuery.set('cursor', finishedCursor);
@@ -252,7 +270,7 @@ export default async function ProjectRecord({
     loadReviewerIds(tenantId),
     tab === 'tasks' && query.find === '1' ? loadRunnableWork(p, t, query.findCursor) : null,
     // ADR-0182: the project's Next task, above the active list.
-    tab === 'tasks' ? loadNextTask(p, t, query.nextCursor) : null,
+    tab === 'tasks' ? loadNextTask(p, t, query.nextCursor, query.nextFind === 'employee') : null,
   ]);
   const write = canCreateProjects(tenant.role);
   const [company, apps, objectives, adoption, systems] = await Promise.all([
@@ -335,17 +353,29 @@ export default async function ProjectRecord({
   // The other list's cursor and the filter survive paging either list.
   const keepActive = {
     ...(filter ? { taskState: filter } : {}),
+    ...(coordinator ? { taskCoordinator: coordinator } : {}),
     ...(cursor ? { cursor } : {}),
   };
   const keepFinished = {
     ...(filter ? { taskState: filter } : {}),
+    ...(coordinator ? { taskCoordinator: coordinator } : {}),
     ...(finishedCursor ? { finished: finishedCursor } : {}),
   };
   const stateHref = (s: ActiveState) =>
     `${here}?${new URLSearchParams({
       taskState: s,
+      ...(coordinator ? { taskCoordinator: coordinator } : {}),
       ...(finishedCursor ? { finished: finishedCursor } : {}),
     })}#tasks-h`;
+  // ADR-0192: All / Mine / Unclaimed, keeping the state filter and the Finished cursor.
+  const coordinatorHref = (c: (typeof COORDINATOR_FILTERS)[number] | undefined) => {
+    const q = new URLSearchParams({
+      ...(filter ? { taskState: filter } : {}),
+      ...(c ? { taskCoordinator: c } : {}),
+      ...(finishedCursor ? { finished: finishedCursor } : {}),
+    }).toString();
+    return `${here}${q ? `?${q}` : ''}#tasks-h`;
+  };
   // Each count opens the list of that state; the one shown is marked current.
   const counted = (states: readonly ActiveState[], urgentText: boolean) =>
     states.flatMap((s) => {
@@ -412,7 +442,28 @@ export default async function ProjectRecord({
         {x.title}
       </Link>
       <span className="text-muted-foreground">{reasonLine(x.id, x.state, x.updatedAt)}</span>
+      {/* ADR-0192: the Active view names who is responsible; unclaimed work can be taken here. */}
+      {x.coordinator !== undefined && (
+        <span className="text-[13px] text-muted-foreground">
+          {x.coordinator ? coordinatorName(x.coordinator) : 'Unclaimed'}
+        </span>
+      )}
       <StatusBadge status={x.state} />
+      {x.coordinator === null && write && (
+        <ActionForm
+          id={`take-${x.id}`}
+          action={setTaskCoordinatorAction.bind(null, tenantId, x.id, projectId, 0)}
+          submit={
+            <>
+              Take responsibility<span className="sr-only">: {x.title}</span>
+            </>
+          }
+          pending="Saving…"
+          secondary
+          compact
+          fields={[{ kind: 'hidden', name: 'coordinatorId', value: me }]}
+        />
+      )}
       <Peek tenantId={tenantId} kind="task" id={x.id} name={x.title} />
     </li>
   );
@@ -603,8 +654,15 @@ export default async function ProjectRecord({
             )}
             <Section
               id="tasks-h"
-              title={filter ? `${label(stateWord(filter))} tasks` : 'Active tasks'}
-              count={filter ? (byState[filter] ?? 0) : activeTotal}
+              title={`${coordinator === 'mine' ? 'Your ' : coordinator === 'unclaimed' ? 'Unclaimed ' : ''}${
+                filter
+                  ? `${coordinator ? stateWord(filter) : label(stateWord(filter))} tasks`
+                  : coordinator
+                    ? 'active tasks'
+                    : 'Active tasks'
+              }`}
+              // The state counts do not split by responsible person.
+              {...(coordinator ? {} : { count: filter ? (byState[filter] ?? 0) : activeTotal })}
               action={
                 counts.length > 0 && (
                   <p className="m-0 flex flex-wrap gap-x-1 text-[13px] text-muted-foreground">
@@ -618,7 +676,10 @@ export default async function ProjectRecord({
                       <span>
                         <span aria-hidden="true">· </span>
                         <Link
-                          href={`${here}${finishedCursor ? `?${new URLSearchParams({ finished: finishedCursor })}` : ''}#tasks-h`}
+                          href={`${here}?${new URLSearchParams({
+                            ...(coordinator ? { taskCoordinator: coordinator } : {}),
+                            ...(finishedCursor ? { finished: finishedCursor } : {}),
+                          })}#tasks-h`}
                         >
                           All active
                         </Link>
@@ -628,13 +689,42 @@ export default async function ProjectRecord({
                 )
               }
             >
+              <nav
+                aria-label="Active tasks by responsible person"
+                className="flex flex-wrap gap-x-3 border-b px-4 py-2 text-[13px]"
+              >
+                {(
+                  [
+                    [undefined, 'All'],
+                    ['mine', 'Mine'],
+                    ['unclaimed', 'Unclaimed'],
+                  ] as const
+                ).map(([c, text]) => (
+                  <Link
+                    key={text}
+                    href={coordinatorHref(c)}
+                    aria-current={coordinator === c ? 'true' : undefined}
+                    className={
+                      coordinator === c
+                        ? 'font-semibold text-foreground underline'
+                        : 'text-muted-foreground no-underline hover:underline focus-visible:underline'
+                    }
+                  >
+                    {text}
+                  </Link>
+                ))}
+              </nav>
               {active.length === 0 ? (
                 <p className="m-0 px-4 py-5 text-muted-foreground">
                   {cursor
                     ? 'No more tasks here. They may have changed since the last page.'
-                    : filter
-                      ? `No ${stateWord(filter)} tasks.`
-                      : 'No active tasks.'}
+                    : coordinator === 'mine'
+                      ? `You are not responsible for any ${filter ? `${stateWord(filter)} ` : 'active '}tasks. Take one from Unclaimed.`
+                      : coordinator === 'unclaimed'
+                        ? `Every ${filter ? `${stateWord(filter)} ` : 'active '}task has someone responsible.`
+                        : filter
+                          ? `No ${stateWord(filter)} tasks.`
+                          : 'No active tasks.'}
                 </p>
               ) : (
                 <ul className="m-0 list-none divide-y p-0">{active.map(taskRow)}</ul>

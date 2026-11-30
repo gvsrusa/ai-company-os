@@ -159,6 +159,8 @@ const RETURNED_TEXT = 'A teammate returned your review question to you in';
 const REOPENED_TEXT = 'Accepted work you reviewed needs a look after a knowledge correction in';
 /** ADR-0178: the recorded skip reason once the reviewer marked that answer seen. */
 export const ALREADY_SEEN = 'already seen';
+/** ADR-0193: the recorded skip reason while the subscriber paused this browser. */
+export const DEVICE_PAUSED = 'device paused';
 /** A `verification_due` item whose deciding check failed (ADR-0076, link anchor `recovery`). */
 const FAILED_CHECK_TEXT = 'A production release failed its post-release check in';
 /** ADR-0098: a failed run that fell to owners and admins; the reader did not start it. */
@@ -575,17 +577,21 @@ export class PushSender {
 
   /**
    * ADR-0141: the subscription's kinds as they are now, or null once it was revoked: re-read
-   * right before the request, on every attempt (a backoff retry included).
+   * right before the request, on every attempt (a backoff retry included). ADR-0193: with
+   * whether it is paused now (its pause end still ahead by the database clock).
    */
-  private async liveKinds(tenantId: string, subscriptionId: string): Promise<PushKind[] | null> {
+  private async liveKinds(
+    tenantId: string,
+    subscriptionId: string,
+  ): Promise<{ kinds: PushKind[]; paused: boolean } | null> {
     const r = await withServiceTx(this.db, tenantId, (trx) =>
       trx
         .selectFrom('push_subscriptions')
-        .select('kinds')
+        .select(['kinds', sql<boolean>`coalesce(paused_until > now(), false)`.as('paused')])
         .where('id', '=', subscriptionId)
         .executeTakeFirst(),
     );
-    return r?.kinds ?? null;
+    return r ? { kinds: r.kinds, paused: r.paused } : null;
   }
 
   private async send(d: Claimed, payload: string): Promise<Outcome> {
@@ -656,6 +662,7 @@ export class PushSender {
           's.auth',
           's.kinds',
           'd.attempts',
+          sql<boolean>`coalesce(s.paused_until > now(), false)`.as('paused'),
         ])
         .where('d.id', '=', c.delivery_id)
         .where('d.claim_token', '=', c.claim_token)
@@ -670,6 +677,9 @@ export class PushSender {
     if (!d.kinds.includes(d.kind)) outcome = { status: 'skipped', reason: 'kind turned off' };
     else if (Date.now() - d.created_at.getTime() > MAX_AGE_MS)
       outcome = { status: 'skipped', reason: 'expired before sending' };
+    // ADR-0193: a paused browser is skipped before any eligibility work, and again (below) right
+    // before the request. Final: resuming never replays what the pause skipped.
+    else if (d.paused) outcome = { status: 'skipped', reason: DEVICE_PAUSED };
     else if (
       d.kind === 'review_answer' ||
       d.kind === 'review_returned' ||
@@ -690,7 +700,9 @@ export class PushSender {
       else {
         const live = await this.liveKinds(c.tenant_id, d.subscription_id);
         if (!live) return null;
-        if (!live.includes(d.kind)) outcome = { status: 'skipped', reason: 'kind turned off' };
+        if (!live.kinds.includes(d.kind))
+          outcome = { status: 'skipped', reason: 'kind turned off' };
+        else if (live.paused) outcome = { status: 'skipped', reason: DEVICE_PAUSED };
         // ADR-0178: last, right before the request: the reviewer's committed "Mark seen" for this
         // answer (from any device) means none of their browsers is alerted again, a retry
         // included. A delivery already handed to the push service keeps its recorded outcome.
@@ -759,8 +771,9 @@ export class PushSender {
         const live = hold ? null : await this.liveKinds(c.tenant_id, d.subscription_id);
         if (!hold && !live) return null;
         if (hold) outcome = { status: 'skipped', reason: hold };
-        else if (!live?.includes(d.kind))
+        else if (!live?.kinds.includes(d.kind))
           outcome = { status: 'skipped', reason: 'kind turned off' };
+        else if (live.paused) outcome = { status: 'skipped', reason: DEVICE_PAUSED };
         else {
           outcome = await this.send(
             d,

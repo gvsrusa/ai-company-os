@@ -115,6 +115,7 @@ export function signalResult(
     run: null,
     planDraft: null,
     signal,
+    issue: null,
     updatedAt: new Date(r.ts).toISOString(),
   };
 }

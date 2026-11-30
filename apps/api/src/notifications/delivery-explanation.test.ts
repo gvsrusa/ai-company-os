@@ -81,4 +81,10 @@ describe('ADR-0142 delivery explanation', () => {
       ).nextRetryAt,
     ).toBeNull();
   });
+
+  it('a paused skip (ADR-0193) is its own state, never a failed send', () => {
+    const e = explainDelivery(row({ status: 'skipped', reason: 'device paused' }));
+    expect(e).toMatchObject({ state: 'skipped_device_paused', attempts: 0, httpStatus: null });
+    expect(e.explanation).toMatch(/paused/);
+  });
 });

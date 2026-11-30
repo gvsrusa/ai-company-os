@@ -46,6 +46,9 @@ export const SEARCH_KINDS = [
   'plan_draft',
   // ADR-0149: one signal occurrence, by its exact id or (kind=signal) its reported title.
   'signal',
+  // ADR-0193: a GitHub issue a task is linked to, by its issue URL, `owner/repo#n`, `#n` or the
+  // tracker link's id, from the stored link only; it opens on its task's tracker section.
+  'issue',
 ] as const;
 export const SearchKind = z.enum(SEARCH_KINDS).meta({ id: 'SearchKind' });
 export type SearchKind = z.infer<typeof SearchKind>;
@@ -64,6 +67,8 @@ export const PROJECT_SCOPED_KINDS = [
   'capability_request',
   // ADR-0140: a run recorded in that project, found by its task title (pinned brief or current).
   'run',
+  // ADR-0193: a tracked issue whose linked task is in that project.
+  'issue',
 ] as const satisfies readonly SearchKind[];
 
 /** Largest page the search returns; with no `kind`, each kind is capped lower (ADR-0052). */
@@ -76,7 +81,9 @@ export const SearchQuery = z
      * commit SHA or an artifact digest (`sha256:<64 hex>`), case-insensitive (ADR-0095). A pull
      * request reference (`https://github.com/o/r/pull/n`, `o/r#n`, `#n`) is looked up among
      * tracked pull requests, never fetched (ADR-0115). ADR-0154: with `kind=pull_request`, other
-     * text matches the stored title of the task each tracked pull request delivers.
+     * text matches the stored title of the task each tracked pull request delivers. ADR-0193: an
+     * issue URL (`https://github.com/o/r/issues/n`) is looked up among tracked issues only;
+     * `o/r#n` and `#n` find tracked issues and pull requests, each result saying which it is.
      */
     q: z.string().trim().min(2).max(200),
     /** Restrict to one kind; required for paging with `cursor`. */
@@ -192,6 +199,29 @@ export const SearchPullRequest = z
   .strict()
   .meta({ id: 'SearchPullRequest' });
 export type SearchPullRequest = z.infer<typeof SearchPullRequest>;
+
+/**
+ * ADR-0193: what a tracked issue result is: the stored tracker link of one task to one GitHub
+ * issue (repository and number name it; two repositories can share a number), the task as it is
+ * titled now (a renamed task shows its new title), and the link's sync state as last recorded.
+ * Search never reads GitHub and never syncs: `lastSyncedAt` says how old the state is, and
+ * `openConflictId` names a conflict still waiting to be resolved (null once resolved or never).
+ */
+export const SearchIssue = z
+  .object({
+    repository: z.string(),
+    number: z.number().int().positive(),
+    url: z.string(),
+    taskId: Uuid,
+    taskTitle: z.string(),
+    syncStatus: z.enum(['in_sync', 'pushed', 'pulled', 'conflict', 'failed']).nullable(),
+    lastSyncedAt: Timestamp.nullable(),
+    needsSync: z.boolean(),
+    openConflictId: Uuid.nullable(),
+  })
+  .strict()
+  .meta({ id: 'SearchIssue' });
+export type SearchIssue = z.infer<typeof SearchIssue>;
 
 /**
  * ADR-0130: where a task result matched when it was not its title: one of its current acceptance
@@ -461,6 +491,8 @@ export const SearchResult = z
     planDraft: SearchPlanDraft.nullable(),
     /** ADR-0149: set for a `signal` result only; null otherwise. */
     signal: SearchSignal.nullable(),
+    /** ADR-0193: set for an `issue` result only; null otherwise. */
+    issue: SearchIssue.nullable(),
     updatedAt: Timestamp,
   })
   .strict()

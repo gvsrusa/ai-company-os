@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ListQuery } from './common.js';
 import { TaskState } from './runtime.js';
+import { TaskCoordinatorFilter } from './task-coordinator.js';
 
 /**
  * ADR-0144: the project's open work, in the order people should look at it: failed and blocked
@@ -35,9 +36,20 @@ export const TaskListView = z.enum(['created', 'active', 'finished']);
 export const TaskListQuery = ListQuery.extend({
   view: TaskListView.default('created'),
   state: TaskState.optional(),
+  /**
+   * ADR-0192: `mine` (the caller coordinates it) or `unclaimed` (nobody does), on the active view
+   * only, before the page limit; the cursor is bound to it too.
+   */
+  coordinator: TaskCoordinatorFilter.optional(),
 })
   .strict()
   .superRefine((q, ctx) => {
+    if (q.coordinator !== undefined && q.view !== 'active')
+      ctx.addIssue({
+        code: 'custom',
+        path: ['coordinator'],
+        message: 'coordinator filters the active view only',
+      });
     if (q.state === undefined) return;
     const allowed: readonly string[] =
       q.view === 'active' ? ACTIVE_TASK_STATES : q.view === 'finished' ? FINISHED_TASK_STATES : [];

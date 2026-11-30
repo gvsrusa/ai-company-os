@@ -8,8 +8,10 @@ import type {
   PushSubscription,
   PushSubscriptionCreate,
   PushSubscriptionList,
+  PushSubscriptionPause,
   PushSubscriptionUpdate,
 } from '@aicos/contracts';
+import { PUSH_PAUSE_MAX_DAYS } from '@aicos/contracts';
 import { DomainError } from '@aicos/domain';
 import { withTenantTx, type DB as Schema, type TenantScope } from '@aicos/database';
 import { DB, ENV } from '../tokens.js';
@@ -25,6 +27,7 @@ interface Row {
   endpoint: string;
   label: string | null;
   kinds: Sub['kinds'];
+  paused_until: Date | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -42,6 +45,9 @@ const toSub = (r: Row): Sub => ({
   label: r.label,
   endpointDigest: endpointDigest(r.endpoint),
   kinds: r.kinds,
+  // ADR-0193: only a pause still in effect; an end that has passed is no pause.
+  pausedUntil:
+    r.paused_until && r.paused_until.getTime() > Date.now() ? r.paused_until.toISOString() : null,
   createdAt: r.created_at.toISOString(),
   updatedAt: r.updated_at.toISOString(),
 });
@@ -51,6 +57,7 @@ const COLUMNS = [
   'endpoint',
   'label',
   'kinds',
+  'paused_until',
   'created_at',
   'updated_at',
 ] as const;
@@ -280,6 +287,51 @@ export class NotificationsService {
       trx
         .updateTable('push_subscriptions')
         .set({ label: input.label })
+        .where('id', '=', id)
+        .where('user_id', '=', scope.userId)
+        .returning(COLUMNS)
+        .executeTakeFirst(),
+    );
+    if (!row) throw new DomainError('not_found', 'The requested resource was not found.');
+    return toSub(row);
+  }
+
+  /**
+   * ADR-0193 "Pause until…": one absolute end, in the future and at most PUSH_PAUSE_MAX_DAYS
+   * ahead by the server's clock, on one of the caller's own browsers in this tenant. Setting it
+   * again moves the end. The kinds are untouched; nothing already handed to the push service is
+   * changed. RLS (and the owner filter) make another person's or tenant's browser a 404.
+   */
+  async pause(
+    scope: TenantScope,
+    id: string,
+    input: z.infer<typeof PushSubscriptionPause>,
+  ): Promise<Sub> {
+    const until = new Date(input.until);
+    const now = Date.now();
+    if (until.getTime() <= now + 60_000)
+      throw new DomainError('validation_failed', 'Choose a pause end in the future.', {
+        errors: [{ path: 'until', message: 'must be at least a minute from now' }],
+      });
+    if (until.getTime() > now + PUSH_PAUSE_MAX_DAYS * 86_400_000)
+      throw new DomainError(
+        'validation_failed',
+        `A browser can be paused for at most ${PUSH_PAUSE_MAX_DAYS} days.`,
+        { errors: [{ path: 'until', message: `must be within ${PUSH_PAUSE_MAX_DAYS} days` }] },
+      );
+    return this.setPause(scope, id, until);
+  }
+
+  /** ADR-0193 "Resume now": clears the pause; alerts skipped during it are not resent. */
+  resume(scope: TenantScope, id: string): Promise<Sub> {
+    return this.setPause(scope, id, null);
+  }
+
+  private async setPause(scope: TenantScope, id: string, until: Date | null): Promise<Sub> {
+    const row = await withTenantTx(this.db, scope, (trx) =>
+      trx
+        .updateTable('push_subscriptions')
+        .set({ paused_until: until })
         .where('id', '=', id)
         .where('user_id', '=', scope.userId)
         .returning(COLUMNS)

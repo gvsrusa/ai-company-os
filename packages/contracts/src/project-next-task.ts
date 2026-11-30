@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Timestamp, Uuid, Version } from './common.js';
-import { RunReadinessReason, TaskState } from './runtime.js';
+import { RunLimits, RunReadinessReason, TaskState } from './runtime.js';
 import { RunnableWorkPair } from './runnable-work.js';
 import { CodingSetupStep } from './work.js';
 
@@ -14,11 +14,38 @@ export const ProjectNextTaskUpdate = z
   .strict()
   .meta({ id: 'ProjectNextTaskUpdate' });
 
-/** ADR-0187: continue the Next task's employee check ("Check more employees"). */
+/**
+ * ADR-0187: continue the Next task's employee check ("Check more employees"). ADR-0191:
+ * `find=employee` asks for the employee check of a chosen task that names no repository ("Find
+ * an employee for this task"); a continuation (`cursor`) of that check implies it. On a task
+ * naming a repository of another project's application it is 409
+ * `next_task_repository_outside_project`; on a coding task it changes nothing.
+ */
 export const ProjectNextTaskQuery = z
-  .object({ cursor: z.string().min(1).max(4096).optional() })
+  .object({
+    cursor: z.string().min(1).max(4096).optional(),
+    find: z.literal('employee').optional(),
+  })
   .strict()
   .meta({ id: 'ProjectNextTaskQuery' });
+
+/**
+ * ADR-0191: an employee who could run a chosen task that names no repository, as the ordinary
+ * run preview judges it: the private worker pool (null: the platform worker), the routes the
+ * policy allows in order, the effective tools and the limits the run would get.
+ */
+export const RepositoryFreePair = z
+  .object({
+    task: z.object({ id: Uuid, title: z.string(), version: Version }).strict(),
+    agent: z.object({ id: Uuid, name: z.string() }).strict(),
+    workerPool: z.object({ id: Uuid, name: z.string() }).strict().nullable(),
+    modelRoutes: z.array(z.string()),
+    effectiveTools: z.array(z.string()),
+    limits: RunLimits,
+    policyVersion: z.number().int().nonnegative(),
+  })
+  .strict()
+  .meta({ id: 'RepositoryFreePair' });
 
 /**
  * ADR-0182: what the chosen task needs now, judged by the authoritative run preview exactly as
@@ -29,10 +56,22 @@ export const ProjectNextTaskQuery = z
  * preview is offered). `not_coding`: the task names no repository of the project.
  * `no_coding_employee`: no active employee has workspace_write and a model route. Reading
  * starts, authorizes and reserves nothing.
+ *
+ * ADR-0191: `not_coding` is a task naming no repository at all; `employee` offers, and once asked
+ * (`find=employee`) holds, the employee check over the company's active employees with a model
+ * route (any tools). `repository_outside_project`: the task names a repository of another
+ * project's application; it is neither a coding task of this project nor repository-free.
  */
 export const ProjectNextTaskReadiness = z
   .object({
-    kind: z.enum(['runnable', 'blocked', 'authorized', 'not_coding', 'no_coding_employee']),
+    kind: z.enum([
+      'runnable',
+      'blocked',
+      'authorized',
+      'not_coding',
+      'no_coding_employee',
+      'repository_outside_project',
+    ]),
     match: RunnableWorkPair.extend({
       startPermitted: z.boolean(),
       startLabel: z.string(),
@@ -62,6 +101,30 @@ export const ProjectNextTaskReadiness = z
     continued: z.boolean().optional(),
     restarted: z.boolean().optional(),
     recovered: z.array(z.object({ id: Uuid, name: z.string() }).strict()).optional(),
+    /**
+     * ADR-0191: the repository-free employee check (`kind: not_coding` only). `searched` false:
+     * only offered (`findLabel`). Searched: `match` passed the preview, with the start that opens
+     * its run preview; else `best` has the fewest blockers and the control resolving the first;
+     * both null: no candidate (`candidates` 0) or none judged within the bound. The scan fields
+     * above (`judged`, `cursor`, ...) describe this check. Reading starts nothing.
+     */
+    employee: z
+      .object({
+        searched: z.boolean(),
+        findLabel: z.string(),
+        match: RepositoryFreePair.extend({ startPermitted: z.boolean(), startLabel: z.string() })
+          .strict()
+          .nullable(),
+        best: RepositoryFreePair.extend({
+          blockers: z.array(RunReadinessReason),
+          remedy: CodingSetupStep.shape.nextAction,
+        })
+          .strict()
+          .nullable(),
+      })
+      .strict()
+      .nullable()
+      .optional(),
   })
   .strict()
   .meta({ id: 'ProjectNextTaskReadiness' });

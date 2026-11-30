@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import type { z } from 'zod';
 import type { ProjectNextTask } from '@aicos/contracts';
-import { ago } from '@/components/chrome';
+import { ago, usd } from '@/components/chrome';
 import { Section, StatusBadge } from '@/components/bits';
 import { buttonVariants } from '@/components/ui/button';
 import { ActionForm } from '@/components/action-form';
@@ -10,6 +10,15 @@ import { actionHref, taskHref } from '@/components/setup-actions';
 import { setNextTaskAction } from '@/app/next-task-actions';
 
 type Next = z.infer<typeof ProjectNextTask>;
+
+type Limits = NonNullable<
+  NonNullable<NonNullable<Next['readiness']>['employee']>['match']
+>['limits'];
+const minutes = (s: number) =>
+  s % 60 === 0 ? `${s / 60} ${s === 60 ? 'minute' : 'minutes'}` : `${s} seconds`;
+/** ADR-0191: the limits the ordinary run preview gives the run, as the start dialog names them. */
+const stopsAt = (l: Limits) =>
+  `${l.maxSteps} model steps, ${l.maxToolCalls} tool calls, ${l.maxTotalTokens.toLocaleString('en-US')} tokens, ${minutes(l.maxDurationSeconds)}${l.maxCostMicros !== null ? `, ${usd(l.maxCostMicros)}` : ''}`;
 
 const CLEARED: Record<NonNullable<Next['clearedBy']>, string> = {
   accepted: 'The last one was accepted, which cleared it.',
@@ -77,6 +86,12 @@ export function NextTaskSection({
       <Link href={otherWorkHref}>Look for other work</Link>
     </>
   );
+  // ADR-0191: the repository-free employee check, asked for from this panel or from Home.
+  const emp = r?.kind === 'not_coding' ? r.employee : null;
+  const findHref = `${base}/p/${next.projectId}?${new URLSearchParams({
+    tab: 'tasks',
+    nextFind: 'employee',
+  }).toString()}#next-task-h`;
   const choices = options.filter((o) => o.id !== t?.id);
   const chooser = next.choosePermitted && choices.length > 0 && (
     <FormOverlay
@@ -223,10 +238,125 @@ export function NextTaskSection({
               about that. <Link href={`${base}/task/${t.id}`}>Open the task</Link>
             </p>
           )}
-          {r?.kind === 'not_coding' && (
+          {r?.kind === 'not_coding' && !emp?.searched && (
+            <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+              <span className="text-muted-foreground">
+                It names no repository, so the coding checklist does not apply; an AI employee can
+                still run it.
+              </span>
+              {emp ? (
+                <Link
+                  data-slot="button"
+                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                  href={findHref}
+                >
+                  {emp.findLabel}
+                </Link>
+              ) : (
+                <Link href={`${base}/task/${t.id}`}>Open the task</Link>
+              )}
+            </p>
+          )}
+          {emp?.searched && emp.match && (
+            <>
+              <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                <span>
+                  <strong className="font-semibold">{emp.match.agent.name}</strong> can start it
+                  without a repository
+                  {emp.match.workerPool
+                    ? ` on the private worker pool ${emp.match.workerPool.name}.`
+                    : ' on the platform worker.'}
+                </span>
+                {emp.match.startPermitted ? (
+                  <Link
+                    data-slot="button"
+                    className={buttonVariants({ variant: 'default', size: 'sm' })}
+                    href={taskHref(base, { type: 'task', id: t.id, agentId: emp.match.agent.id })}
+                  >
+                    {emp.match.startLabel}
+                  </Link>
+                ) : (
+                  <span className="text-[13px] text-muted-foreground">{emp.match.startLabel}.</span>
+                )}
+              </p>
+              <dl className="m-0 grid gap-x-3 gap-y-0.5 text-[13px] sm:grid-cols-[max-content_1fr]">
+                <dt className="text-muted-foreground">Tools</dt>
+                <dd className="m-0 break-words font-mono">
+                  {emp.match.effectiveTools.join(', ') || 'none'}
+                </dd>
+                <dt className="text-muted-foreground">Model routes</dt>
+                <dd className="m-0 break-words font-mono">{emp.match.modelRoutes.join(', ')}</dd>
+                <dt className="text-muted-foreground">Stops at</dt>
+                <dd className="m-0">{stopsAt(emp.match.limits)}</dd>
+              </dl>
+              <p className="m-0 text-[13px] text-muted-foreground">
+                Nothing has started. The run preview checks everything again before you start it.
+              </p>
+            </>
+          )}
+          {emp?.searched && !emp.match && emp.best && (
+            <>
+              <p className="m-0">
+                Not yet: closest is <strong className="font-semibold">{emp.best.agent.name}</strong>
+                {r?.complete ? '' : ` (judged ${r?.judged} of ${r?.candidates} employees)`}.
+              </p>
+              <ul className="m-0 pl-5 text-muted-foreground">
+                {emp.best.blockers.map((b) => (
+                  <li key={b.code}>{b.message}</li>
+                ))}
+              </ul>
+              <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                {emp.best.remedy &&
+                  (emp.best.remedy.permitted ? (
+                    <Link
+                      data-slot="button"
+                      className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                      href={actionHref(base, next.companyId, emp.best.remedy)}
+                    >
+                      {emp.best.remedy.label}
+                    </Link>
+                  ) : (
+                    <span className="text-[13px] text-muted-foreground">
+                      {emp.best.remedy.label}.
+                    </span>
+                  ))}
+                {more && (
+                  <Link
+                    data-slot="button"
+                    className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                    href={more}
+                  >
+                    Check more employees
+                  </Link>
+                )}
+                <Link href={taskHref(base, { type: 'task', id: t.id, agentId: emp.best.agent.id })}>
+                  Open {emp.best.agent.name}’s run preview
+                </Link>
+              </p>
+            </>
+          )}
+          {emp?.searched && !emp.match && !emp.best && (
+            <p className="m-0 flex flex-wrap items-center gap-x-3 gap-y-2 text-muted-foreground">
+              {r?.candidates === 0 ? (
+                <>
+                  <span>No active AI employee in this company has a model route.</span>
+                  <Link href={`${base}/c/${next.companyId}/agents#agents-h`}>
+                    Open AI employees
+                  </Link>
+                </>
+              ) : (
+                <>
+                  <span>No employee could be judged for it within the preview bound.</span>
+                  {more && <Link href={more}>Check more employees</Link>}
+                </>
+              )}
+            </p>
+          )}
+          {r?.kind === 'repository_outside_project' && (
             <p className="m-0 text-muted-foreground">
-              It names no repository of this project, so no coding run preview applies.{' '}
-              <Link href={`${base}/task/${t.id}`}>Open the task</Link>
+              It names a repository owned by another project, so neither this project’s coding
+              checklist nor a run without a repository applies. Choose one of this project’s
+              repositories for it, or none. <Link href={`${base}/task/${t.id}`}>Open the task</Link>
             </p>
           )}
           {r?.kind === 'no_coding_employee' && (
