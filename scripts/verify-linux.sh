@@ -76,6 +76,11 @@ YAML
 else
   docker network inspect "$NETWORK" >/dev/null 2>&1 || { echo "network $NETWORK missing: run pnpm infra:up or use --isolated-stack" >&2; exit 1; }
 fi
+# Each run retains its own private reports after the temporary containers are removed.
+REPORT_DIR=$(mktemp -d "$SHARED_TMP/results.XXXXXXXX")
+printf 'Verification reports: %s\n' "$REPORT_DIR"
+printf '%s\n' "$REVISION" > "$REPORT_DIR/commit"
+FAILED_SUITES=()
 step() { printf '\n\033[1m==> [%s] %s\033[0m\n' "$PLATFORM" "$*"; }
 has() { case ",$SUITES," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 
@@ -119,11 +124,12 @@ run() { docker exec -w /work "$NAME" bash -c "set -euo pipefail; set -a; . ./.en
 # The db suite must skip only for the known environment guards (live GitHub, Ollama). Sandbox and
 # private-pool Docker tests must run here: report any skipped Docker-gated test as a failure.
 skipcheck() {
-  run "node -e \"const r=require('/tmp/db.json');const sk=r.testResults.flatMap(f=>f.assertionResults.filter(t=>t.status==='skipped').map(t=>f.name.replace('/work/','')+' :: '+t.fullName));require('fs').writeFileSync('$SHARED_TMP/skipped-$(basename "$PLATFORM").txt',sk.sort().join('\n')+'\n');const d=sk.filter(x=>/^tests\\/security\\/sandbox\\.test\\.ts|:: coding run on a pool/.test(x));console.log('skipped:',sk.length,'docker-gated skipped:',d.length);process.exit(d.length?1:0)\""
+  run "node -e \"const r=require('$REPORT_DIR/db.json');const sk=r.testResults.flatMap(f=>f.assertionResults.filter(t=>t.status==='skipped').map(t=>f.name.replace('/work/','')+' :: '+t.fullName));require('fs').writeFileSync('$REPORT_DIR/skipped.txt',sk.sort().join('\n')+'\n');const d=sk.filter(x=>/^tests\\/security\\/sandbox\\.test\\.ts|:: coding run on a pool/.test(x));console.log('skipped:',sk.length,'docker-gated skipped:',d.length);process.exit(d.length?1:0)\""
 }
 
 step 'Build and test the Rust backend for the target platform'
-docker run -d --name "$BUILDER" --platform "$PLATFORM" "$RUST_IMAGE" sleep infinity >/dev/null
+# Leave memory for the development services sharing Docker Desktop during native compilation.
+docker run -d --name "$BUILDER" --platform "$PLATFORM" -e "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}" "$RUST_IMAGE" sleep infinity >/dev/null
 git archive "$REVISION" | docker exec -i "$BUILDER" sh -c 'mkdir -p /work && tar -x -C /work'
 docker exec -w /work "$BUILDER" cargo test --locked --workspace
 docker exec -w /work "$BUILDER" cargo build --release --locked --workspace
@@ -140,8 +146,16 @@ if has unit || has db; then
   run "pnpm --filter './packages/*' build"
   # The design-prototype renderer tests drive Chromium (the host prerequisite, as in CI).
   has db && { step 'Playwright Chromium + OS dependencies (renderer tests)'; run 'pnpm exec playwright install --with-deps chromium'; }
-  has unit && { step 'Unit tests'; run 'pnpm test:unit'; }
-  has db && { step 'DB-backed tests (migrations, security, integration, contracts)'; run 'pnpm exec vitest run --project db --reporter=default --reporter=json --outputFile=/tmp/db.json'; step 'Skip check'; skipcheck; }
+  if has unit; then
+    step 'Unit tests'
+    run 'pnpm test:unit' || FAILED_SUITES+=(unit)
+  fi
+  if has db; then
+    step 'DB-backed tests (migrations, security, integration, contracts)'
+    run "umask 077; pnpm exec vitest run --project db --reporter=default --reporter=json --outputFile='$REPORT_DIR/db.json'" || FAILED_SUITES+=(db)
+    step 'Skip check'
+    skipcheck || FAILED_SUITES+=(skip-check)
+  fi
 fi
 
 if has e2e; then
@@ -154,6 +168,10 @@ if has e2e; then
   step 'Migrate + production builds'
   run 'aicos-migrate && pnpm build'
   step 'Playwright e2e'
-  run 'pnpm test:e2e'
+  run 'pnpm test:e2e' || FAILED_SUITES+=(e2e)
+fi
+if [ "${#FAILED_SUITES[@]}" -gt 0 ]; then
+  printf 'verify-linux [%s] failed suites: %s\n' "$PLATFORM" "${FAILED_SUITES[*]}" >&2
+  exit 1
 fi
 printf '\n\033[1;32mverify-linux [%s] [%s]: passed\033[0m\n' "$PLATFORM" "$SUITES"
