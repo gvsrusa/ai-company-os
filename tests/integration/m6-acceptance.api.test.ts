@@ -439,9 +439,11 @@ describe('M6 acceptance: breaking change and missing capability across two teams
       conn,
       p.company,
     ]);
-    await dave.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(403);
+    await client(native.publicUrl, 'dave@alpha.test')
+      .post(`/v1/companies/${p.company}/reconciliation`, undefined, h)
+      .expect(403);
     const r = ReconciliationResult.parse(
-      (await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200))
+      (await rustAlice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200))
         .body,
     );
     expect(r.repositories.checked).toBe(1);

@@ -493,6 +493,9 @@ export class ReconciliationService {
     // 3. Everything else is decided from recorded state, then all findings are reconciled in
     //    one transaction.
     await actorTx(this.db, ctx, async (trx) => {
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${'reconciliation-drift:' + companyId}::text, 0))`.execute(
+        trx,
+      );
       const now = Date.now();
       const repos = await trx
         .selectFrom('repositories')

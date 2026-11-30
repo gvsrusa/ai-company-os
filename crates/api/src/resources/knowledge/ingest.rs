@@ -148,3 +148,37 @@ async fn summary(
     )
     .await
 }
+
+pub(in crate::resources) async fn finish_stale<T: Default>(
+    tx: &mut Tx,
+    change: &change::Change<'_>,
+    company: &str,
+    mark: Result<T, sqlx::Error>,
+) -> Result<T, Problem> {
+    if mark.is_err() {
+        sqlx::query("ROLLBACK TO SAVEPOINT knowledge_ingest")
+            .execute(&mut **tx)
+            .await?;
+    }
+    sqlx::query("RELEASE SAVEPOINT knowledge_ingest")
+        .execute(&mut **tx)
+        .await?;
+    if let Err(error) = &mark {
+        let code = error.as_database_error().and_then(|e| e.code());
+        let message = error
+            .as_database_error()
+            .map(|e| e.message().to_owned())
+            .unwrap_or_else(|| error.to_string());
+        let failure:String=sqlx::query_scalar("INSERT INTO knowledge_ingest_failures (tenant_id,company_id,subject_type,subject_id,error_code,error,actor_id,correlation_id)
+            VALUES ($1::text::uuid,$2::text::uuid,$8,$3::text::uuid,$4,CASE WHEN length($5::text)>2000 THEN left($5,1999)||'…' ELSE $5 END,$6::text::uuid,$7::text::uuid) RETURNING id::text")
+            .bind(change.tenant).bind(company).bind(change.key).bind(code.as_deref()).bind(message).bind(change.user).bind(&change.id.0).bind(change.kind).fetch_one(&mut **tx).await?;
+        let subject = change.key;
+        let failure_change = change::Change {
+            key: &failure,
+            kind: "knowledge_ingest_failure",
+            ..*change
+        };
+        failure_change.record(tx,"knowledge.ingest_failed","KnowledgeIngestFailed",json!({"subjectType":change.kind,"subjectId":subject,"errorCode":code}),json!({"failureId":failure,"companyId":company,"subjectType":change.kind,"subjectId":subject})).await?;
+    }
+    Ok(mark.unwrap_or_default())
+}

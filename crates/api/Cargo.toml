@@ -18,6 +18,7 @@ base64 = "0.22"
 aicos-temporal = { path = "../temporal" }
 aicos-js-json = { path = "../js-json", features = ["collation"] }
 aicos-render = { path = "../render" }
+aicos-catalog = { path = "../catalog" }
 aicos-api-core = { path = "../api-core" }
 ring = "0.17"
 openssl = "0.10"

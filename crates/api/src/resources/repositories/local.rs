@@ -46,15 +46,22 @@ async fn path(root: &str, owner: &str, name: &str) -> Result<Option<PathBuf>, Pr
     }
     Ok(None)
 }
-async fn read(stream: impl AsyncRead + Unpin) -> Result<Vec<u8>, std::io::Error> {
+async fn read(stream: impl AsyncRead + Unpin, max: usize) -> Result<Vec<u8>, std::io::Error> {
     let mut bytes = vec![];
-    stream.take(65537).read_to_end(&mut bytes).await?;
-    if bytes.len() > 65536 {
+    stream
+        .take((max + 1) as u64)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() > max {
         return Err(std::io::Error::other("git output exceeded limit"));
     }
     Ok(bytes)
 }
 async fn git(repo: &Path, args: &[&str]) -> Result<String, Problem> {
+    let bytes = git_bytes(repo, args, 65536).await?;
+    Ok(String::from_utf8_lossy(&bytes).trim().into())
+}
+async fn git_bytes(repo: &Path, args: &[&str], max: usize) -> Result<Vec<u8>, Problem> {
     let mut command = Command::new("git");
     command
         .env_clear()
@@ -87,7 +94,7 @@ async fn git(repo: &Path, args: &[&str]) -> Result<String, Problem> {
     let stdout = child.stdout.take().ok_or(Problem::Internal)?;
     let stderr = child.stderr.take().ok_or(Problem::Internal)?;
     let (status, out, err) = tokio::time::timeout(Duration::from_secs(10), async {
-        tokio::try_join!(child.wait(), read(stdout), read(stderr))
+        tokio::try_join!(child.wait(), read(stdout, max), read(stderr, 65536))
     })
     .await
     .map_err(|_| unavailable())?
@@ -103,7 +110,7 @@ async fn git(repo: &Path, args: &[&str]) -> Result<String, Problem> {
             .into(),
         ));
     }
-    Ok(String::from_utf8_lossy(&out).trim().into())
+    Ok(out)
 }
 pub(super) async fn observe(
     root: Option<&str>,
@@ -229,4 +236,67 @@ pub(in crate::resources) async fn compare(
         truncated: (commits.len() as u64) < ahead,
         commits,
     })
+}
+
+pub(super) async fn file(
+    root: &str,
+    owner: &str,
+    name: &str,
+    path_in_repo: &str,
+    reference: &str,
+) -> Result<Option<super::file::Blob>, String> {
+    let Some(repo) = path(root, owner, name)
+        .await
+        .map_err(|p| p.description().2.to_owned())?
+    else {
+        return Ok(None);
+    };
+    let rev = if valid_sha(reference) {
+        reference.to_string()
+    } else {
+        format!("refs/heads/{reference}")
+    };
+    let object = format!("{rev}:{path_in_repo}");
+    let kind = match git(&repo, &["cat-file", "-t", &object]).await {
+        Ok(kind) => kind,
+        Err(p) => {
+            let msg = p.description().2.to_lowercase();
+            if [
+                "not a git repository",
+                "does not exist",
+                "exists on disk, but not in",
+                "invalid object name",
+                "bad revision",
+                "unknown revision",
+                "not a valid object name",
+            ]
+            .iter()
+            .any(|s| msg.contains(s))
+            {
+                return Ok(None);
+            }
+            return Err(p.description().2.to_owned());
+        }
+    };
+    if kind != "blob" {
+        return Ok(None);
+    }
+    let sha = git(&repo, &["rev-parse", "--verify", &object])
+        .await
+        .map_err(|p| p.description().2.to_owned())?;
+    if !valid_sha(&sha) {
+        return Err("unreadable blob id".into());
+    }
+    let size = git(&repo, &["cat-file", "-s", &sha])
+        .await
+        .map_err(|p| p.description().2.to_owned())?
+        .parse::<usize>()
+        .map_err(|_| "unreadable file size".to_string())?;
+    if size > super::file::MAX_BYTES {
+        return Err("file exceeds 1 MB".into());
+    }
+    let content = git_bytes(&repo, &["cat-file", "blob", &sha], size)
+        .await
+        .map_err(|p| p.description().2.to_owned())?;
+    Ok(Some(super::file::Blob { sha, content }))
 }

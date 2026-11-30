@@ -72,11 +72,14 @@ const changedSpec = (title: string) => {
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
+  repos = gitRoot();
+  native = await startNative(db.runtimeUrl, {
+    LOCAL_GIT_ROOT: repos.root,
+    ALLOW_LOCAL_GIT_REPOSITORIES: 'true',
+  });
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
   rustDave = client(native.publicUrl, 'dave@alpha.test');
   rustBob = client(native.publicUrl, 'bob@beta.test');
-  repos = gitRoot();
   repos.create('acme', 'orders', { [SPEC]: JSON.stringify(ordersV1(), null, 2) });
   api = await startApi(db, { env: { LOCAL_GIT_ROOT: repos.root } });
   off = await startApi(db, {
@@ -352,10 +355,10 @@ describe('drift detection', () => {
   });
 
   it('keeps one open finding while the discrepancy persists (manual run as a person)', async () => {
-    await dave.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(403);
-    await bob.post(`/v1/companies/${p.company}/reconciliation`, undefined, bh).expect(404);
+    await rustDave.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(403);
+    await rustBob.post(`/v1/companies/${p.company}/reconciliation`, undefined, bh).expect(404);
     const r = ReconciliationResult.parse(
-      (await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200))
+      (await rustAlice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200))
         .body,
     );
     expect(r.drift).toMatchObject({ interfacesChecked: 1, newFindings: 0, stillOpen: 1 });
@@ -379,17 +382,24 @@ describe('drift detection', () => {
     expect(resolved).toMatchObject({ resolution: 'resolved', resolutionReason: body.reason });
     await rustDave.post(url, body, ifm(resolved.version)).expect(409);
     // The same discrepancy stays acknowledged ...
-    await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
+    await rustAlice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
     expect(await findings()).toEqual([]);
     // ... a new change in source is a new finding.
     repos.commit('acme', 'orders', { [SPEC]: changedSpec('Orders (edited again)') });
-    await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
+    const concurrent = await Promise.all(
+      [alice, rustAlice].map((user) =>
+        user.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200),
+      ),
+    );
+    const counts = concurrent.map((reply) => ReconciliationResult.parse(reply.body).drift);
+    expect(counts.map((d) => d.newFindings).sort()).toEqual([0, 1]);
+    expect(counts.map((d) => d.stillOpen).sort()).toEqual([0, 1]);
     const again = await findings();
     expect(again).toHaveLength(1);
     expect(again[0]!.id).not.toBe(finding.id);
     // Restoring the published contract resolves it as no longer detected.
     repos.commit('acme', 'orders', { [SPEC]: JSON.stringify(ordersV1()) });
-    await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
+    await rustAlice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
     expect(await findings()).toEqual([]);
     const gone = (await findings(alice, '?status=resolved')).find((f) => f.id === again[0]!.id);
     expect(gone).toMatchObject({ resolution: 'no_longer_detected' });
@@ -397,7 +407,7 @@ describe('drift detection', () => {
 
   it('closes an open finding when its interface can no longer be compared', async () => {
     repos.commit('acme', 'orders', { [SPEC]: changedSpec('Orders (edited a third time)') });
-    await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
+    await rustAlice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
     const [open] = await findings();
     expect(open?.kind).toBe('api_spec_drift');
     await alice
@@ -407,7 +417,7 @@ describe('drift detection', () => {
         h,
       )
       .expect(200);
-    await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
+    await rustAlice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
     expect(await findings()).toEqual([]);
     const closed = (await findings(alice, '?status=resolved')).find((f) => f.id === open!.id);
     expect(closed).toMatchObject({ resolution: 'no_longer_detected' });
@@ -443,7 +453,7 @@ describe('drift detection', () => {
         `UPDATE repositories SET observed_at = now() - interval '2 days' WHERE id = $1`,
         [spare.id],
       );
-      await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
+      await rustAlice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
     };
     await breakIt();
     const first = (await findings(alice, '?kind=stale_repository'))[0]!;
@@ -455,12 +465,12 @@ describe('drift detection', () => {
         ifm(first.version),
       )
       .expect(200);
-    await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
+    await rustAlice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
     expect(await findings(alice, '?kind=stale_repository')).toEqual([]); // acknowledged
     // Recovery: readable again and re-verified; the next run sees it clean.
     renameSync(`${dir}-gone`, dir);
     await alice.post(`/v1/repositories/${spare.id}/verify`, {}, h).expect(200);
-    await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
+    await rustAlice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
     // The same discrepancy again is a new episode and a new finding.
     await breakIt();
     const second = await findings(alice, '?kind=stale_repository');
@@ -469,7 +479,7 @@ describe('drift detection', () => {
     // Leave it healthy for the next tests.
     renameSync(`${dir}-gone`, dir);
     await alice.post(`/v1/repositories/${spare.id}/verify`, {}, h).expect(200);
-    await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
+    await rustAlice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200);
     expect(await findings()).toEqual([]);
   });
 
@@ -524,7 +534,7 @@ describe('drift detection', () => {
       [p.analyticsApp, member, owner, p.ordersInterface],
     );
     const r = ReconciliationResult.parse(
-      (await alice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200))
+      (await rustAlice.post(`/v1/companies/${p.company}/reconciliation`, undefined, h).expect(200))
         .body,
     );
     expect(r.drift.newFindings).toBe(2);

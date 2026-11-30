@@ -23,6 +23,7 @@ version = "0.1.0"
 dependencies = [
  "aicos-api-core",
  "aicos-authz",
+ "aicos-catalog",
  "aicos-integrations",
  "aicos-js-json",
  "aicos-models",

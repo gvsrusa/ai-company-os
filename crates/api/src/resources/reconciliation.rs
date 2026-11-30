@@ -1,3 +1,4 @@
+mod manual;
 use super::{Tx, change::Change, ensure_company, input, query, scope, uuid_param, write};
 use crate::{
     App,
@@ -16,6 +17,10 @@ use sqlx::Row;
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/companies/{company_id}/reconciliation",
+            post(manual::run),
+        )
         .route(
             "/v1/companies/{company_id}/reconciliation-schedule",
             get(schedule).put(schedule),

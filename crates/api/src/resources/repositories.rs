@@ -3,7 +3,8 @@ pub(super) mod github;
 pub(super) mod local;
 pub(super) mod provider_fields;
 mod pull_refresh;
-pub(super) use pull_refresh::{Checks, fresh_checks, parse_pull};
+pub(super) use pull_refresh::{Checks, fresh_checks, parse_pull, refresh_with};
+pub(super) mod file;
 mod webhook;
 use super::*;
 use crate::tenants::{issue, type_name};
@@ -95,9 +96,19 @@ async fn verify_repository(
     key: &str,
     req: Request,
 ) -> Result<Response, Problem> {
-    let mut ctx = scope(app, req.headers(), None, "catalog.write").await?;
+    let ctx = scope(app, req.headers(), None, "catalog.write").await?;
     let repo = uuid_param("repositoryId", key)?;
     let conn = connection(&req)?.map(str::to_owned);
+    Ok(Entity(verify_with(app, id, ctx, repo, conn).await?).into_response())
+}
+
+pub(super) async fn verify_with(
+    app: &App,
+    id: &RequestId,
+    mut ctx: TenantScope,
+    repo: String,
+    conn: Option<String>,
+) -> Result<Value, Problem> {
     let r=sqlx::query("SELECT provider,company_id::text,owner_name,repo_name FROM repositories WHERE id=$1::text::uuid").bind(&repo).fetch_optional(&mut *ctx.tx).await?.ok_or(Problem::Missing)?;
     let owner: &str = r.try_get("owner_name")?;
     let name: &str = r.try_get("repo_name")?;
@@ -164,7 +175,7 @@ async fn verify_repository(
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(Entity(serde_json::from_str(&dto).map_err(|_| Problem::Internal)?).into_response())
+    serde_json::from_str(&dto).map_err(|_| Problem::Internal)
 }
 
 pub(super) async fn observe(

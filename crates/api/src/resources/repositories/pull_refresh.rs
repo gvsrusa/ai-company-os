@@ -67,8 +67,16 @@ async fn refresh_inner(
     headers: &HeaderMap,
     key: &str,
 ) -> Result<Response, Problem> {
-    let mut ctx = scope(app, headers, None, "task.write").await?;
+    let ctx = scope(app, headers, None, "task.write").await?;
     let key = uuid_param("pullRequestId", key)?;
+    Ok(Entity(refresh_with(app, id, ctx, key).await?).into_response())
+}
+pub(in crate::resources) async fn refresh_with(
+    app: &App,
+    id: &RequestId,
+    mut ctx: TenantScope,
+    key: String,
+) -> Result<Value, Problem> {
     let row=sqlx::query("SELECT p.number,r.id::text AS repository,r.company_id::text AS company,r.owner_name,r.repo_name,c.credential_ref
         FROM pull_requests p JOIN repositories r ON r.id=p.repository_id LEFT JOIN connections c ON c.id=r.connection_id AND c.provider='github'
         WHERE p.id=$1::text::uuid").bind(&key).fetch_optional(&mut *ctx.tx).await?.ok_or(Problem::Missing)?;
@@ -169,7 +177,7 @@ async fn refresh_inner(
     .await?;
     let dto = tasks::pull_dto(serde_json::from_str(&raw).map_err(|_| Problem::Internal)?)?;
     tx.commit().await?;
-    Ok(Entity(dto).into_response())
+    Ok(dto)
 }
 async fn record_checks(
     tx: &mut Tx,
