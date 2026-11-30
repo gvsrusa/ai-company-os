@@ -1,6 +1,9 @@
 //! Consumer capability requests, provider scheduling and queue impact.
+mod create;
+mod escalation;
 mod question;
 mod schedule;
+mod verification;
 use super::*;
 use axum::{
     Router,
@@ -11,6 +14,10 @@ use axum::{
 pub fn router() -> Router<App> {
     Router::new()
         .route(
+            "/v1/capability-requests/{request_id}/verification",
+            post(verification::handler),
+        )
+        .route(
             "/v1/capability-requests/{request_id}/question",
             get(question::get),
         )
@@ -18,8 +25,15 @@ pub fn router() -> Router<App> {
             "/v1/capability-requests/{request_id}/question/assignment",
             post(question::post),
         )
-        .route("/v1/companies/{company_id}/capability-requests", get(list))
+        .route(
+            "/v1/companies/{company_id}/capability-requests",
+            get(list).post(create::handler),
+        )
         .route("/v1/capability-requests/{request_id}", get(detail))
+        .route(
+            "/v1/capability-requests/{request_id}/escalation",
+            post(escalation::handler),
+        )
         .route("/v1/projects/{project_id}/capability-queue", get(queue))
         .route(
             "/v1/capability-requests/{request_id}/schedule",
@@ -121,4 +135,56 @@ async fn request(tx: &mut Tx, id: &str) -> Result<Value, Problem> {
         .await?;
     dto["possibleDuplicates"] = json!(decode(similar)?);
     Ok(dto)
+}
+
+struct Decision<'a> {
+    company: &'a str,
+    request: &'a str,
+    evidence: Option<&'a str>,
+}
+struct StateChange<'a> {
+    from: &'a str,
+    to: &'a str,
+    kind: &'a str,
+    reason: &'a str,
+}
+impl Decision<'_> {
+    async fn apply(
+        &self,
+        ctx: &mut TenantScope,
+        id: &RequestId,
+        version: i32,
+        step: StateChange<'_>,
+    ) -> Result<i32, Problem> {
+        let StateChange {
+            from,
+            to,
+            kind,
+            reason,
+        } = step;
+        let next:i32=sqlx::query_scalar("UPDATE capability_requests SET state=$2 WHERE id=$1::text::uuid AND version=$3 RETURNING version")
+            .bind(self.request).bind(to).bind(version).fetch_optional(&mut *ctx.tx).await?
+            .ok_or(Problem::PreconditionFailed("The request changed concurrently. Reload and retry.",None))?;
+        sqlx::query("INSERT INTO capability_decisions(tenant_id,company_id,request_id,kind,actor_id,reason,from_state,to_state,evidence_id)
+            VALUES ($1::text::uuid,$2::text::uuid,$3::text::uuid,$4,$5::text::uuid,$6,$7,$8,$9::text::uuid)")
+            .bind(&ctx.tenant).bind(self.company).bind(self.request).bind(kind).bind(&ctx.user).bind(reason).bind(from).bind(to).bind(self.evidence)
+            .execute(&mut *ctx.tx).await?;
+        change::Change {
+            tenant: &ctx.tenant,
+            user: &ctx.user,
+            id,
+            key: self.request,
+            kind: "capability_request",
+            version: 1,
+        }
+        .record(
+            &mut ctx.tx,
+            &format!("capability_request.{kind}"),
+            "CapabilityRequestChanged",
+            json!({"from":from,"to":to,"reason":reason}),
+            json!({"requestId":self.request,"from":from,"to":to,"kind":kind}),
+        )
+        .await?;
+        Ok(next)
+    }
 }

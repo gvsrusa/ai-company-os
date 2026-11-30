@@ -571,14 +571,14 @@ describe('capability requests (CAP-001..011)', () => {
         .post(`/v1/projects/${p.analyticsProject}/tasks`, { title: 'Show net revenue' }, h)
         .expect(201)
     ).body.id as string;
-    await dave
+    await nativeDave
       .post(
         `/v1/companies/${p.company}/capability-requests`,
         { ...body(), inspectedVersionIds: [p.analyticsApp] },
         h,
       )
       .expect(400);
-    await dave
+    await nativeDave
       .post(
         `/v1/companies/${p.company}/capability-requests`,
         { ...body(), requesterProjectId: p.commerceProject },
@@ -586,8 +586,11 @@ describe('capability requests (CAP-001..011)', () => {
       )
       .expect(403);
     cr = CapabilityRequest.parse(
-      (await dave.post(`/v1/companies/${p.company}/capability-requests`, body(), h).expect(201))
-        .body,
+      (
+        await nativeDave
+          .post(`/v1/companies/${p.company}/capability-requests`, body(), h)
+          .expect(201)
+      ).body,
     );
     expect(cr).toMatchObject({ state: 'submitted', providerProjectId: p.commerceProject });
     expect(cr.blockedTasks).toEqual([{ id: blocked, title: 'Show net revenue', state: 'blocked' }]);
@@ -709,10 +712,10 @@ describe('capability requests (CAP-001..011)', () => {
         },
         ifm(cr.version),
       );
-    await verify(alice, 'passed').expect(403);
-    cr = CapabilityRequest.parse((await verify(dave, 'failed').expect(200)).body);
+    await verify(nativeAlice, 'passed').expect(403);
+    cr = CapabilityRequest.parse((await verify(nativeDave, 'failed').expect(200)).body);
     expect(cr.state).toBe('published');
-    cr = CapabilityRequest.parse((await verify(dave, 'passed').expect(200)).body);
+    cr = CapabilityRequest.parse((await verify(nativeDave, 'passed').expect(200)).body);
     expect(cr.state).toBe('verified_closed');
     expect(cr.decisions.map((d) => d.kind)).toEqual([
       'submitted',
@@ -726,7 +729,7 @@ describe('capability requests (CAP-001..011)', () => {
       'consumer_integration',
       'verified_closed',
     ]);
-    await dave
+    await nativeDave
       .post(`/v1/capability-requests/${cr.id}/escalation`, { reason: 'late' }, h)
       .expect(409);
   });
@@ -755,7 +758,7 @@ describe('capability requests (CAP-001..011)', () => {
     expect(await taskState(t)).toBe('blocked');
     const esc = CapabilityRequest.parse(
       (
-        await dave
+        await nativeDave
           .post(`/v1/capability-requests/${cr.id}/escalation`, { reason: 'Needed for Q3' }, h)
           .expect(200)
       ).body,

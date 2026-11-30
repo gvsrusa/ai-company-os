@@ -1195,6 +1195,7 @@ export class CapabilityService {
         .selectFrom('capability_requests')
         .selectAll()
         .where('id', '=', id)
+        .forUpdate()
         .executeTakeFirst();
       if (!r) throw notFound();
       if (r.state === 'verified_closed' || r.state === 'cancelled')

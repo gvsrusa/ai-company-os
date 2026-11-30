@@ -50,10 +50,13 @@ const taskState = async (id: string) =>
   (await db.su.query(`SELECT state FROM tasks WHERE id = $1`, [id])).rows[0].state as string;
 const newTask = async (who: ApiClient, project: string, title: string) =>
   (await ok(who.post(`/v1/projects/${project}/tasks`, { title }, h), 201)).id as string;
-const request = async (who: ApiClient, body: Record<string, unknown>) =>
-  CapabilityRequest.parse(
-    await ok(who.post(`/v1/companies/${p.company}/capability-requests`, body, h), 201),
-  );
+const request = async (who: ApiClient, body: Record<string, unknown>) => {
+  const path = `/v1/companies/${p.company}/capability-requests`;
+  const headers = { ...h, 'Idempotency-Key': randomUUID() };
+  const dto = CapabilityRequest.parse(await ok(migrated.get(who)!.post(path, body, headers), 201));
+  expect(await ok(who.post(path, body, headers), 201)).toEqual(dto);
+  return dto;
+};
 const act = async (id: string, action: string, who: ApiClient = alice, status = 200) => {
   const cur = await getCr(id);
   return who
@@ -329,7 +332,7 @@ describe('duplicate detection and consolidation (CAP-012)', () => {
     expect(providerTasks.rowCount).toBe(1);
     // Each consumer verifies its own request.
     const verify = (who: ApiClient, id: string, version: number) =>
-      who.post(
+      migrated.get(who)!.post(
         `/v1/capability-requests/${id}/verification`,
         {
           result: 'passed',
@@ -588,7 +591,7 @@ describe('consolidation edge cases (review fix round 1)', () => {
     for (const step of ['triage', 'accept', 'start', 'submit_review']) await act(follower.id, step);
     await deliver(follower.id);
     const verify = async (who: ApiClient) =>
-      who.post(
+      migrated.get(who)!.post(
         `/v1/capability-requests/${follower.id}/verification`,
         {
           result: 'passed',

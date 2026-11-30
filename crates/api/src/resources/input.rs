@@ -339,3 +339,11 @@ pub(super) fn iso_date(s: &str) -> bool {
         })
         && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
 }
+
+pub(super) fn content_digest(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|h| {
+        h.len() == 64
+            && h.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
+}

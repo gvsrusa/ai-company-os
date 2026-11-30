@@ -47,11 +47,7 @@ fn evidence(raw: Option<&Value>, migrated: bool, issues: &mut Vec<Value>) -> Val
     }
     if let Some(v) = e.get("contentSha256").filter(|v| !v.is_null())
         && let Some(s) = integration_input::string("evidence.contentSha256", Some(v), issues)
-        && !s.strip_prefix("sha256:").is_some_and(|h| {
-            h.len() == 64
-                && h.bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        })
+        && !input::content_digest(s)
     {
         issues.push(issue(
             "evidence.contentSha256",
