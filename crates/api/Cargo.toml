@@ -20,6 +20,7 @@ aicos-js-json = { path = "../js-json" }
 aicos-render = { path = "../render" }
 aicos-api-core = { path = "../api-core" }
 ring = "0.17"
+openssl = "0.10"
 aicos-postgres = { path = "../postgres" }
 aicos-vault = { path = "../vault" }
 aicos-workspace = { path = "../workspace" }

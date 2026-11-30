@@ -15,7 +15,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 use sqlx::Row;
 
-fn random<const N: usize>() -> Result<String, Problem> {
+pub(super) fn random<const N: usize>() -> Result<String, Problem> {
     let mut bytes = [0; N];
     SystemRandom::new()
         .fill(&mut bytes)

@@ -3,7 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createLocalJWKSet, jwtVerify, SignJWT } from 'jose';
 import { Build, Deployment, ServiceCredentialIssued } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -15,6 +16,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let nativeAnon: ApiClient;
 let alice: ApiClient; // owner
 let bob: ApiClient; // another tenant
 let p: Portfolio;
@@ -32,7 +35,7 @@ const exchange = (
   audience: string,
   extra: Record<string, unknown> = {},
 ) =>
-  api.anon.post('/v1/service-tokens', {
+  nativeAnon.post('/v1/service-tokens', {
     grant_type: 'client_credentials',
     client_id: cred.clientId,
     client_secret: cred.clientSecret,
@@ -105,6 +108,8 @@ beforeAll(async () => {
   pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
   process.env.SERVICE_TOKEN_SIGNING_KEY = pem;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  nativeAnon = client(native.publicUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   bob = await api.as('bob@beta.test');
@@ -150,6 +155,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -162,7 +168,12 @@ describe('build token exchange', () => {
       scope: string;
     };
     expect(res).toMatchObject({ expires_in: 300, scope: 'builds.write deployments.report' });
-    const jwks = (await api.anon.get('/.well-known/aicos-service-jwks.json').expect(200)).body;
+    const jwks = await compareApiRead(
+      nativeAnon,
+      api.anon,
+      '/.well-known/aicos-service-jwks.json',
+      {},
+    );
     const { payload, protectedHeader } = await jwtVerify(
       res.access_token,
       createLocalJWKSet(jwks),

@@ -46,6 +46,7 @@ dependencies = [
  "icu_locale_core",
  "jsonwebtoken",
  "mime",
+ "openssl",
  "regex",
  "reqwest",
  "ring",

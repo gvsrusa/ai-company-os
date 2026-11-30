@@ -18,6 +18,7 @@ use tokio::net::TcpListener;
 
 #[derive(Clone)]
 struct App {
+    service_signing: Arc<resources::service_tokens::Signing>,
     ledger_workers: Arc<aicos_temporal::LedgerWorkers>,
     renderer: Arc<aicos_render::Renderer>,
     external_db: Arc<aicos_integrations::Connector>,
@@ -150,6 +151,9 @@ async fn main() -> Result<()> {
         "service principal requires signals.ingest"
     );
     let state = App {
+        service_signing: Arc::new(resources::service_tokens::Signing::from_env(&env::var(
+            "OIDC_ISSUER",
+        )?)?),
         ledger_workers: Arc::new(aicos_temporal::LedgerWorkers::from_env()?),
         renderer: Arc::new(renderer),
         outbound: Arc::new(aicos_outbound::Transport::with_trust(&trust)?),
@@ -187,6 +191,14 @@ async fn main() -> Result<()> {
         .route(
             "/health/live",
             get(|| async { Entity(json!({"status":"ok"})) }),
+        )
+        .route(
+            "/.well-known/aicos-service-jwks.json",
+            get(resources::service_tokens::jwks),
+        )
+        .route(
+            "/v1/service-tokens",
+            axum::routing::post(resources::service_tokens::exchange),
         )
         .route("/v1/me", get(identity::me))
         .route("/v1/tenants", axum::routing::post(tenants::create))

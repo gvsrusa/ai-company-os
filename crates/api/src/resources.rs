@@ -34,6 +34,7 @@ pub mod runtime_config;
 pub mod search;
 pub mod secrets;
 pub mod service_credentials;
+pub mod service_tokens;
 pub mod subscriptions;
 pub mod task_coordinator;
 pub mod task_dependencies;

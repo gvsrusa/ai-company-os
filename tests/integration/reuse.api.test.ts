@@ -19,6 +19,7 @@ import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 let db: TestDatabase;
 let api: TestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
+let nativeAnon: ApiClient;
 let nativeAlice: ApiClient;
 let nativeDave: ApiClient;
 let alice: ApiClient; // owner (provider decider)
@@ -48,6 +49,7 @@ beforeAll(async () => {
     .toString();
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl);
+  nativeAnon = client(native.publicUrl);
   nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   nativeDave = client(native.publicUrl, 'dave@alpha.test');
   api = await startApi(db);
@@ -386,7 +388,7 @@ describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
     expect(stored.rows[0].j).not.toContain(cred.clientSecret);
 
     const req = (extra: Record<string, unknown> = {}) =>
-      api.anon.post('/v1/service-tokens', {
+      nativeAnon.post('/v1/service-tokens', {
         grant_type: 'client_credentials',
         client_id: cred.clientId,
         client_secret: cred.clientSecret,
@@ -399,7 +401,12 @@ describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
       scope: string;
     };
     expect(tok.expires_in).toBe(300);
-    const jwks = (await api.anon.get('/.well-known/aicos-service-jwks.json').expect(200)).body;
+    const jwks = await compareApiRead(
+      nativeAnon,
+      api.anon,
+      '/.well-known/aicos-service-jwks.json',
+      {},
+    );
     const { payload } = await jwtVerify(tok.access_token, createLocalJWKSet(jwks), {
       issuer: 'aicos',
       audience: `interface:${p.ordersInterface}`,
@@ -430,7 +437,7 @@ describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
     await nativeDave.post(`/v1/service-credentials/${spare.id}/revoke`, {}, h).expect(403);
     await nativeAlice.post(`/v1/service-credentials/${spare.id}/revoke`, {}, h).expect(200);
     await nativeAlice.post(`/v1/service-credentials/${spare.id}/revoke`, {}, h).expect(409);
-    await api.anon
+    await nativeAnon
       .post('/v1/service-tokens', {
         grant_type: 'client_credentials',
         client_id: spare.clientId,
@@ -454,7 +461,7 @@ describe('access grants and service tokens (LIF-007, INT-010, SEC-010)', () => {
     await alice
       .post(`/v1/access-grants/${grant.id}/revoke`, { reason: 'Project ended' }, h)
       .expect(200);
-    await api.anon
+    await nativeAnon
       .post('/v1/service-tokens', {
         grant_type: 'client_credentials',
         client_id: cred.clientId,

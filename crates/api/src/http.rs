@@ -118,6 +118,7 @@ pub async fn headers(mut req: Request, next: Next) -> Response {
 
 pub enum Problem {
     Unauthorized,
+    UnauthorizedDetail(&'static str),
     PoolUnauthorized,
     WebhookUnauthorized,
     PushDisabled,
@@ -177,6 +178,9 @@ impl Problem {
                 "unauthenticated",
                 "Webhook signature verification failed.",
             ),
+            Self::UnauthorizedDetail(detail) => {
+                (StatusCode::UNAUTHORIZED, "unauthenticated", *detail)
+            }
             Self::PoolUnauthorized => (
                 StatusCode::UNAUTHORIZED,
                 "unauthenticated",
