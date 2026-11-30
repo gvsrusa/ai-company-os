@@ -61,7 +61,7 @@ export interface ApiClient {
   delete(path: string, headers?: Record<string, string>): request.Test;
 }
 
-function client(server: Server, user?: TestUser): ApiClient {
+export function client(server: Server | string, user?: TestUser): ApiClient {
   const auth = (r: request.Test, headers: Record<string, string> = {}) => {
     if (user) {
       const end = r.end.bind(r);

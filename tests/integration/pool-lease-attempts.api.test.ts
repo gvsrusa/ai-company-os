@@ -14,7 +14,14 @@ import {
 } from '@aicos/contracts';
 import { PRIVATE_WORKER_REQUIRED } from '@aicos/domain';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import {
+  client,
+  createTenant,
+  startApi,
+  type ApiClient,
+  type TestApi,
+  type TestUser,
+} from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -138,10 +145,14 @@ const jobRow = async (jobId: string) =>
   )[0];
 const attemptRows = (jobId: string) =>
   q(`SELECT * FROM pool_job_attempts WHERE job_id = $1 ORDER BY attempt`, [jobId]);
-const timeline = async (runId: string, c: ApiClient = alice, hh = h) =>
-  RunLeaseAttempts.parse(
-    (await c.get(`/v1/agent-runs/${runId}/lease-attempts`, hh).expect(200)).body,
-  );
+const timeline = async (runId: string, user: TestUser = 'alice@alpha.test') => {
+  const path = `/v1/agent-runs/${runId}/lease-attempts`;
+  const legacy = await (await api.as(user)).get(path, h).expect(200);
+  const rust = await client(native.publicUrl, user).get(path, h).expect(200);
+  expect(rust.body).toEqual(legacy.body);
+  expect(rust.headers.etag).toBe(legacy.headers.etag);
+  return RunLeaseAttempts.parse(rust.body);
+};
 
 /** A pool and its engineer of their own, so no test leases another test's leftover job. */
 async function fresh(slug: string) {
@@ -444,9 +455,14 @@ describe('private worker lease history (ADR-0162)', () => {
     const jobId = await placePublish(runId, shared.id);
     await asPool(shared.token).lease();
     await runOut(jobId);
-    expect((await timeline(runId, carol)).jobs).toHaveLength(1); // auditor (run.read)
-    await bob.get(`/v1/agent-runs/${runId}/lease-attempts`, bh).expect(404);
-    const cross = await bob.get(`/v1/agent-runs/${runId}/lease-attempts`, h);
+    expect((await timeline(runId, 'carol@alpha.test')).jobs).toHaveLength(1); // auditor (run.read)
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/agent-runs/${runId}/lease-attempts`, bh)
+      .expect(404);
+    const cross = await client(native.publicUrl, 'bob@beta.test').get(
+      `/v1/agent-runs/${runId}/lease-attempts`,
+      h,
+    );
     expect([403, 404]).toContain(cross.status);
     expect(cross.body.jobs).toBeUndefined();
   });

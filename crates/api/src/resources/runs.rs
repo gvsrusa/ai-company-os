@@ -1,0 +1,81 @@
+//! Tenant-scoped run inspector reads.
+mod events;
+mod evidence;
+mod leases;
+
+use super::{TenantScope, scope, uuid_param};
+use crate::{
+    App,
+    http::{Entity, Problem, RequestId},
+};
+use axum::{
+    extract::{Extension, Path, RawQuery, State},
+    http::HeaderMap,
+    response::{IntoResponse, Response},
+};
+
+async fn visible_run(ctx: &mut TenantScope, run: &str) -> Result<(), Problem> {
+    sqlx::query("SELECT 1 FROM agent_runs WHERE tenant_id=$1::text::uuid AND id=$2::text::uuid")
+        .bind(&ctx.tenant)
+        .bind(run)
+        .fetch_optional(&mut *ctx.tx)
+        .await?
+        .ok_or(Problem::Missing)?;
+    Ok(())
+}
+
+pub async fn attempts(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    Path(run): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let result = async {
+        let mut ctx = scope(&app, &headers, None, "run.read").await?;
+        let run = uuid_param("runId", &run)?;
+        visible_run(&mut ctx, &run).await?;
+        let dto = leases::timeline(&mut ctx.tx, &ctx.tenant, &run).await?;
+        ctx.tx.commit().await?;
+        Ok(Entity(dto).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|p: Problem| p.response(&id))
+}
+
+pub async fn events(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    Path(run): Path<String>,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let result = async {
+        let mut ctx = scope(&app, &headers, None, "run.read").await?;
+        let run = uuid_param("runId", &run)?;
+        let (after, limit) = events::page_query(raw.as_deref().unwrap_or(""))?;
+        visible_run(&mut ctx, &run).await?;
+        let dto = events::page(&mut ctx, &run, after, limit).await?;
+        ctx.tx.commit().await?;
+        Ok(Entity(dto).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|p: Problem| p.response(&id))
+}
+
+pub async fn evidence(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    Path(run): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let result = async {
+        let mut ctx = scope(&app, &headers, None, "run.read").await?;
+        let run = uuid_param("runId", &run)?;
+        visible_run(&mut ctx, &run).await?;
+        let dto = evidence::read(&mut ctx, &run).await?;
+        ctx.tx.commit().await?;
+        Ok(Entity(dto).into_response())
+    }
+    .await;
+    result.unwrap_or_else(|p: Problem| p.response(&id))
+}

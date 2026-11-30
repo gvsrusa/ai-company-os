@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { InvitationCreated, RunEventList, RunEvidence, Task } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -14,6 +15,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let bob: ApiClient; // owner of another tenant
@@ -25,10 +27,18 @@ const ids: Record<string, string> = {};
 const runs: Record<string, string> = {};
 
 const h = () => ({ 'X-Tenant-Id': tenant });
+async function inspect(path: string, user: ApiClient) {
+  const legacy = await user.get(path, h()).expect(200);
+  const account = user === carol ? 'carol@alpha.test' : 'alice@alpha.test';
+  const rust = await client(native.publicUrl, account).get(path, h()).expect(200);
+  expect(rust.body).toEqual(legacy.body);
+  expect(rust.headers.etag).toEqual(legacy.headers.etag);
+  return rust.body;
+}
 const page = async (run: string, q = '', c: ApiClient = alice) =>
-  RunEventList.parse((await c.get(`/v1/agent-runs/${run}/events${q}`, h()).expect(200)).body);
+  RunEventList.parse(await inspect(`/v1/agent-runs/${run}/events${q}`, c));
 const evidence = async (run: string, c: ApiClient = alice) =>
-  RunEvidence.parse((await c.get(`/v1/agent-runs/${run}/evidence`, h()).expect(200)).body);
+  RunEvidence.parse(await inspect(`/v1/agent-runs/${run}/evidence`, c));
 
 async function agent(t: string, company: string, by: string) {
   return (
@@ -95,6 +105,7 @@ async function event(
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: () => {
       githubBuilt += 1;
@@ -169,6 +180,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -220,10 +232,20 @@ describe('run timeline paging (ADR-0149)', () => {
   });
 
   it('refuses an invalid page request', async () => {
-    await alice.get(`/v1/agent-runs/${runs.small}/events?limit=0`, h()).expect(400);
-    await alice.get(`/v1/agent-runs/${runs.small}/events?limit=501`, h()).expect(400);
-    await alice.get(`/v1/agent-runs/${runs.small}/events?after=-2`, h()).expect(400);
-    await alice.get(`/v1/agent-runs/${runs.small}/events?cursor=x`, h()).expect(400);
+    for (const query of [
+      'limit=0',
+      'limit=501',
+      'after=-2',
+      'cursor=x',
+      'after=x&limit=1.4',
+      'limit=2&limit=2',
+    ]) {
+      const path = `/v1/agent-runs/${runs.small}/events?${query}`;
+      const old = await alice.get(path, h()).expect(400);
+      const rust = await client(native.publicUrl, 'alice@alpha.test').get(path, h()).expect(400);
+      expect(rust.body.errors).toEqual(old.body.errors);
+      expect(rust.body.detail).toEqual(old.body.detail);
+    }
   });
 });
 
@@ -286,19 +308,21 @@ describe('run outcome evidence (ADR-0149)', () => {
   });
 
   it('another tenant’s run is not found, and a non-member is refused', async () => {
+    const reader = client(native.publicUrl, 'alice@alpha.test');
+    const outsider = client(native.publicUrl, 'bob@beta.test');
     for (const path of ['events', 'evidence']) {
       // A run of another tenant, under the reader's own tenant.
-      await alice.get(`/v1/agent-runs/${runs.foreign}/${path}`, h()).expect(404);
+      await reader.get(`/v1/agent-runs/${runs.foreign}/${path}`, h()).expect(404);
       // The other tenant's owner cannot read this tenant's run under their own tenant.
-      await bob
+      await outsider
         .get(`/v1/agent-runs/${runs.late}/${path}`, { 'X-Tenant-Id': bobTenant })
         .expect(404);
       // Nor under this tenant, where they are not a member.
-      const r = await bob.get(`/v1/agent-runs/${runs.late}/${path}`, h());
+      const r = await outsider.get(`/v1/agent-runs/${runs.late}/${path}`, h());
       expect([403, 404]).toContain(r.status);
       expect(r.body.items).toBeUndefined();
       // An unknown run.
-      await alice.get(`/v1/agent-runs/${randomUUID()}/${path}`, h()).expect(404);
+      await reader.get(`/v1/agent-runs/${randomUUID()}/${path}`, h()).expect(404);
     }
   });
 

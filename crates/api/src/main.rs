@@ -265,6 +265,18 @@ async fn main() -> Result<()> {
             get(resources::profiles::read).put(resources::profiles::update),
         )
         .merge(resources::pool::router())
+        .route(
+            "/v1/agent-runs/{run_id}/events",
+            get(resources::runs::events),
+        )
+        .route(
+            "/v1/agent-runs/{run_id}/evidence",
+            get(resources::runs::evidence),
+        )
+        .route(
+            "/v1/agent-runs/{run_id}/lease-attempts",
+            get(resources::runs::attempts),
+        )
         .fallback(http::missing)
         .method_not_allowed_fallback(http::missing)
         .layer(middleware::from_fn(management::label));
