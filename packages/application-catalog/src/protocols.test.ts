@@ -85,6 +85,18 @@ describe('AsyncAPI contracts (LIF-011)', () => {
     expect((await errorsOf('asyncapi', badSchema)).join(' ')).toMatch(/required/);
   });
 
+  it('reports nested message alternatives before unknown sibling fields', async () => {
+    const doc = {
+      asyncapi: '2.6.0',
+      info: { title: 'Receipts', version: '1' },
+      channels: { receipts: { subscribe: { message: { oneOf: [], extra: true } } } },
+    };
+    expect(await errorsOf('asyncapi', doc)).toEqual([
+      'channels.receipts.subscribe.message.oneOf: Too small: expected array to have >=1 items',
+      'channels.receipts.subscribe.message: Unrecognized key: "extra"',
+    ]);
+  });
+
   it('refuses channels whose address cannot be an operation name and documents without operations', async () => {
     const spaced = asyncApi3();
     spaced.channels.orderCreated.address = 'orders created';

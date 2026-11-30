@@ -1,4 +1,5 @@
 //! Self-contained interface contract validation.
+pub mod asyncapi;
 pub mod diff;
 pub mod document;
 pub mod event_schema;

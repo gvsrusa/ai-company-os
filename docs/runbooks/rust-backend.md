@@ -30,6 +30,8 @@ Rust compares OpenAPI, AsyncAPI and JSON Schema event contracts for compatibilit
 
 Rust runs manual company reconciliation, compares registered source files with their published contracts, refreshes stale provider observations and records drift, knowledge changes and the run receipt. The manual endpoint and the existing scheduler share finding fingerprints and serialize updates to the same company's findings. Five integration suites passed 45 tests, including a race between the Rust and NestJS endpoints on the same newly detected discrepancy.
 
+Rust validates AsyncAPI 2.0–2.6 and 3.0 documents submitted for publication or impact analysis. Its results matched the previous validator on 1,260 valid and malformed JSON inputs. The catalog unit suite passed 62 tests and six publication and impact integration suites passed 46 tests. OpenAPI publication still uses the TypeScript parser.
+
 The four remaining HTTP routes publish an interface version, run a pull request impact check, propose an interface change and simulate an interface change. Cutover also requires the worker and workflow execution paths, scheduled jobs and production entry points listed below. The ten post-migration runs start once the application runs on that backend.
 
 Rust handles human task transitions, including acceptance, rework, cancellation and release of dependent runs. An acceptance records the reviewer's evidence, criterion assessments and pull request observation in the same transaction. A failed knowledge-summary write preserves the decision and records a recoverable ingestion failure. Sixteen integration suites exercised the Rust endpoint, compared persisted receipts through both APIs, and covered competing knowledge corrections, stale CI observations and continued work.

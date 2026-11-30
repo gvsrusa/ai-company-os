@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import {
   catalogEventOperations,
+  checkAsyncApi,
   checkEventSchema,
   schemaStructureIssues,
 } from '@aicos/backend-native';
-import { exceedsNesting, MAX_NESTING, isObj, preflight, type Obj } from './json-pointer.js';
+import { exceedsNesting, MAX_NESTING, isObj } from './json-pointer.js';
 import { validateOpenApi, type ContractOperation } from './openapi.js';
 
 /**
@@ -26,12 +27,7 @@ export type ProtocolCheck =
     }
   | { ok: false; errors: string[] };
 
-const MAX_OPERATIONS = 2000;
-const MAX_ERRORS = 20;
 export const JSON_SCHEMA_2020_12 = 'https://json-schema.org/draft/2020-12/schema';
-/** Channel addresses and event names become grant operations (`SEND <channel>`): no whitespace. */
-const NAME = /^\S{1,300}$/;
-
 /** Re-reports a nested parse's issues at their own paths (unions would only say "Invalid input"). */
 function forward(r: { success: boolean; error?: z.ZodError }, ctx: z.RefinementCtx) {
   if (!r.success && r.error)
@@ -261,11 +257,6 @@ export const AsyncApi3Document = spec({
   components: Components3.optional(),
 });
 
-const issues = (e: z.ZodError) =>
-  e.issues
-    .slice(0, MAX_ERRORS)
-    .map((i) => `${i.path.length ? `${i.path.join('.')}: ` : ''}${i.message}`);
-
 /** One message an event operation carries, keyed by a stable name. */
 export interface EventMessage {
   name: string;
@@ -292,51 +283,6 @@ export function eventOperations(doc: unknown): EventOperation[] {
   return operations;
 }
 
-function validateAsyncApi(doc: Obj): ProtocolCheck {
-  const v = doc.asyncapi;
-  const parsed =
-    typeof v === 'string' && /^2\.[0-6]\.\d+$/.test(v)
-      ? AsyncApi2Document.safeParse(doc)
-      : typeof v === 'string' && /^3\.0\.\d+$/.test(v)
-        ? AsyncApi3Document.safeParse(doc)
-        : null;
-  if (!parsed)
-    return {
-      ok: false,
-      errors: [
-        `unsupported AsyncAPI version ${JSON.stringify(v ?? null)}: only 2.0–2.6 and 3.0 JSON documents are supported`,
-      ],
-    };
-  if (!parsed.success) return { ok: false, errors: issues(parsed.error) };
-  const errors: string[] = [];
-  // 3.0 operations must point at a channel of this document (not one under components).
-  if (isObj(doc.operations))
-    for (const [id, op] of Object.entries(doc.operations)) {
-      const ref = isObj(op) && isObj(op.channel) ? op.channel.$ref : undefined;
-      if (typeof ref !== 'string' || !/^#\/channels\/[^/]+$/.test(ref))
-        errors.push(`operations.${id}.channel: must reference a channel under #/channels`);
-    }
-  const operations = eventOperations(doc);
-  for (const op of operations)
-    if (!NAME.test(op.channel))
-      errors.push(`channel ${JSON.stringify(op.channel)}: must be 1–300 characters, no spaces`);
-  if (operations.length === 0) errors.push('the document declares no operations');
-  if (errors.length) return { ok: false, errors: errors.slice(0, MAX_ERRORS) };
-  const info = doc.info as Obj;
-  return {
-    ok: true,
-    protocol: 'asyncapi',
-    specVersion: v as string,
-    title: info.title as string,
-    operations: operations.map((o) => ({
-      method: o.action,
-      path: o.channel,
-      operationId: o.operationId,
-      summary: o.summary,
-    })),
-  };
-}
-
 /**
  * Validates a contract for the interface's protocol (LIF-004, LIF-011). Every protocol refuses
  * external references outright: resolving them would fetch attacker-chosen URLs (SSRF) and make
@@ -354,17 +300,10 @@ export async function validateContract(
   }
   if (!isObj(doc)) return { ok: false, errors: ['contract must be a JSON object'] };
   try {
-    if (protocol === 'json_schema_event') {
-      if (exceedsNesting(doc))
-        return { ok: false, errors: [`contract is nested deeper than ${MAX_NESTING} levels`] };
-      return JSON.parse(checkEventSchema(JSON.stringify(doc))) as ProtocolCheck;
-    }
-    const errors = preflight(doc, true);
-    if (errors.length) return { ok: false, errors };
-    const r = validateAsyncApi(doc);
-    if (r.ok && r.operations.length > MAX_OPERATIONS)
-      return { ok: false, errors: [`too many operations (max ${MAX_OPERATIONS})`] };
-    return r;
+    if (exceedsNesting(doc))
+      return { ok: false, errors: [`contract is nested deeper than ${MAX_NESTING} levels`] };
+    const check = protocol === 'json_schema_event' ? checkEventSchema : checkAsyncApi;
+    return JSON.parse(check(JSON.stringify(doc))) as ProtocolCheck;
   } catch (e) {
     // Untrusted input must never surface as a server error (stack exhaustion, malformed URIs).
     if (e instanceof RangeError || e instanceof URIError)

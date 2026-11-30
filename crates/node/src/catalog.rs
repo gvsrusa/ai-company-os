@@ -43,3 +43,8 @@ pub fn diff_catalog_events(baseline: String, candidate: String, asyncapi: bool) 
         aicos_catalog::diff::events::diff(&parse(&baseline)?, &parse(&candidate)?, asyncapi);
     serde_json::to_string(&report).map_err(|e| Error::from_reason(e.to_string()))
 }
+
+#[napi]
+pub fn check_async_api(doc: String) -> Result<String> {
+    Ok(aicos_catalog::asyncapi::validate(&parse(&doc)?).to_string())
+}
