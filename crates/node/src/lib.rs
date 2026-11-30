@@ -1,3 +1,4 @@
+pub mod metrics;
 pub mod stop_reports;
 
 use napi_derive::napi;

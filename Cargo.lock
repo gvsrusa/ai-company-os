@@ -31,6 +31,7 @@ dependencies = [
  "encoding_rs",
  "futures-util",
  "hex",
+ "http-body",
  "jsonwebtoken",
  "mime",
  "reqwest",

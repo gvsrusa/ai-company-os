@@ -1,4 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer, type AddressInfo } from 'node:net';
+import { createMgmtServer } from '../../apps/api/src/health/mgmt-server.js';
 import { once } from 'node:events';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -12,6 +14,7 @@ let db: TestDatabase;
 let legacy: TestApi;
 let native: ChildProcess;
 let base: string;
+let management: string;
 let tenant: string;
 let alice: string;
 let bob: string;
@@ -22,8 +25,15 @@ beforeAll(async () => {
   tenant = await createTenant(await legacy.as('alice@alpha.test'), 'rust-migration');
   alice = await tokenFor('alice@alpha.test');
   bob = await tokenFor('bob@beta.test');
+  const app = await startNative(db.runtimeUrl);
+  native = app.child;
+  base = app.publicUrl;
+  management = app.managementUrl;
+});
+
+async function startNative(databaseUrl: string) {
   const binary = process.env.AICOS_API_BIN;
-  native = spawn(
+  const child = spawn(
     binary || 'cargo',
     binary ? [] : ['run', '--quiet', '--locked', '--bin', 'aicos-api'],
     {
@@ -31,8 +41,10 @@ beforeAll(async () => {
       env: {
         ...process.env,
         API_PORT: '0',
+        MGMT_PORT: '0',
+        DATABASE_POOL_MAX: '4',
         CORS_ORIGINS: origins,
-        DATABASE_URL: db.runtimeUrl,
+        DATABASE_URL: databaseUrl,
         CURSOR_HMAC_KEY: 'test-only-cursor-key-0123456789abcdef',
         OIDC_ISSUER: OIDC.issuer,
         OIDC_AUDIENCE: OIDC.audience,
@@ -40,25 +52,32 @@ beforeAll(async () => {
       },
     },
   );
-  await once(native, 'spawn');
+  await once(child, 'spawn');
   let output = '';
-  for await (const chunk of native.stdout!) {
+  for await (const chunk of child.stdout!) {
     output += String(chunk);
     const port = /listening on 127\.0\.0\.1:(\d+)\n/.exec(output)?.[1];
-    if (port) {
-      base = 'http://127.0.0.1:' + port;
-      break;
-    }
+    const ops = /management on 127\.0\.0\.1:(\d+)\n/.exec(output)?.[1];
+    if (port && ops)
+      return {
+        child,
+        publicUrl: 'http://127.0.0.1:' + port,
+        managementUrl: 'http://127.0.0.1:' + ops,
+      };
   }
-  if (!base) throw new Error('Rust API exited before listening');
-});
+  throw new Error('Rust API exited before both listeners started');
+}
 
-afterAll(async () => {
-  if (native && native.exitCode === null && native.signalCode === null && native.pid) {
-    const closed = once(native, 'exit');
-    native.kill('SIGTERM');
+async function stopNative(child?: ChildProcess) {
+  if (child?.pid && child.exitCode === null && child.signalCode === null) {
+    const closed = once(child, 'exit');
+    child.kill('SIGTERM');
     await closed;
   }
+}
+
+afterAll(async () => {
+  await stopNative(native);
   await legacy?.close();
   await db?.drop();
 });
@@ -665,4 +684,108 @@ it('issues, redeems, pages and revokes invitations across the two servers', asyn
     'invitation.revoked',
   ]);
   expect(JSON.stringify(effects.rows)).not.toContain(invitation.code);
+});
+
+describe('standalone Rust management listener', () => {
+  it('matches internal probe responses and Prometheus series from the running API', async () => {
+    const previous = createMgmtServer(legacy.deps.db, { metrics: legacy.deps.metrics! });
+    await new Promise<void>((done) => previous.listen(0, '127.0.0.1', done));
+    const legacyUrl = 'http://127.0.0.1:' + (previous.address() as AddressInfo).port;
+    try {
+      for (const [method, path] of [
+        ['GET', '/health/live'],
+        ['GET', '/health/ready'],
+        ['GET', '/metrics?q=1'],
+        ['POST', '/health/ready'],
+      ] as const) {
+        const [a, b] = await Promise.all(
+          [legacyUrl, management].map((url) => fetch(url + path, { method })),
+        );
+        expect(b!.status).toBe(a!.status);
+        expect(b!.headers.get('cache-control')).toBe(a!.headers.get('cache-control'));
+        expect(await b!.json()).toEqual(await a!.json());
+      }
+      const privateId = crypto.randomUUID();
+      const matched = '/v1/companies/' + privateId;
+      const headers = { authorization: 'Bearer ' + alice, 'x-tenant-id': tenant };
+      const series =
+        'http_requests_total{route="/v1/companies/:companyId",method="GET",status_class="4xx"}';
+      const baseline = await (await fetch(management + '/metrics')).text();
+      const counter = (scrape: string) =>
+        Number(
+          scrape
+            .split('\n')
+            .find((l) => l.startsWith(series + ' '))
+            ?.slice(series.length + 1) ?? 0,
+        );
+      const response = await fetch(base + matched, { headers });
+      expect(response.status).toBe(404);
+      await response.text();
+      await request(legacy.server).get(matched).set(headers).expect(404);
+      expect((await fetch(base + '/metrics')).status).toBe(404);
+      expect(
+        (
+          await fetch(base + matched, {
+            method: 'OPTIONS',
+            headers: { origin: 'https://frontend.example.test' },
+          })
+        ).status,
+      ).toBe(204);
+      const scrape = await fetch(management + '/metrics');
+      const old = await fetch(legacyUrl + '/metrics');
+      expect(scrape.headers.get('content-type')).toBe(old.headers.get('content-type'));
+      const body = await scrape.text();
+      expect(counter(body)).toBe(counter(baseline) + 1);
+      expect(body).toContain(
+        'http_requests_total{route="unmatched",method="GET",status_class="4xx"}',
+      );
+      expect(body).toContain(
+        'http_requests_total{route="unmatched",method="OPTIONS",status_class="2xx"}',
+      );
+      expect(body).not.toContain(privateId);
+      const reference = await old.text();
+      for (const line of reference
+        .split('\n')
+        .filter(
+          (l) =>
+            l.startsWith('# TYPE') ||
+            /^(aicos_operational_metrics_up|db_pool_max_connections|outbox_unpublished_events) /.test(
+              l,
+            ),
+        )) {
+        expect(body.split('\n')).toContain(line);
+      }
+    } finally {
+      await new Promise<void>((done) => previous.close(() => done()));
+    }
+  });
+
+  it('keeps liveness and request metrics available when the database is unreachable', async () => {
+    const offline = createServer((socket) => socket.destroy());
+    await new Promise<void>((done) => offline.listen(0, '127.0.0.1', done));
+    const url = new URL(db.runtimeUrl);
+    url.hostname = '127.0.0.1';
+    url.port = String((offline.address() as AddressInfo).port);
+    let child: ChildProcess | undefined;
+    try {
+      const app = await startNative(url.toString());
+      child = app.child;
+      const [live, ready, metrics] = await Promise.all(
+        ['/health/live', '/health/ready', '/metrics'].map((path) =>
+          fetch(app.managementUrl + path),
+        ),
+      );
+      expect(live!.status).toBe(200);
+      expect(ready!.status).toBe(503);
+      expect(await ready!.json()).toEqual({ status: 'not_ready' });
+      expect(metrics!.status).toBe(200);
+      const body = await metrics!.text();
+      expect(body).toContain('aicos_operational_metrics_up 0');
+      expect(body).toContain('db_pool_max_connections 4');
+      expect(body).not.toMatch(/^outbox_lag_seconds /m);
+    } finally {
+      await stopNative(child);
+      await new Promise<void>((done) => offline.close(() => done()));
+    }
+  });
 });

@@ -274,5 +274,7 @@ impl From<sqlx::Error> for Problem {
     }
 }
 pub async fn missing(Extension(id): Extension<RequestId>) -> Response {
-    Problem::Missing.response(&id)
+    let mut res = Problem::Missing.response(&id);
+    res.extensions_mut().insert(crate::management::Unmatched);
+    res
 }

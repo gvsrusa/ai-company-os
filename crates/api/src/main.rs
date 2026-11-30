@@ -3,6 +3,7 @@ mod auth;
 mod http;
 mod idempotency;
 mod identity;
+mod management;
 mod request;
 mod resources;
 mod tenants;
@@ -17,6 +18,8 @@ use tokio::net::TcpListener;
 
 #[derive(Clone)]
 struct App {
+    metrics: Arc<std::sync::Mutex<aicos_api_core::metrics::HttpMetrics>>,
+    waiting: Arc<std::sync::atomic::AtomicU32>,
     redeem_limit: Arc<std::sync::Mutex<RateLimiter>>,
     tenant_limit: Arc<std::sync::Mutex<RateLimiter>>,
     cursors: Arc<aicos_api_core::CursorCodec>,
@@ -73,6 +76,8 @@ async fn main() -> Result<()> {
         "CURSOR_HMAC_KEY must be at least 32 characters"
     );
     let state = App {
+        metrics: Default::default(),
+        waiting: Default::default(),
         cursors: Arc::new(aicos_api_core::CursorCodec::new(cursor_key.as_bytes())),
         redeem_limit: Arc::new(std::sync::Mutex::new(RateLimiter::new(10, 60_000))),
         tenant_limit: Arc::new(std::sync::Mutex::new(RateLimiter::new(limit, 60_000))),
@@ -124,7 +129,8 @@ async fn main() -> Result<()> {
             axum::routing::post(resources::invitations::redeem),
         )
         .fallback(http::missing)
-        .method_not_allowed_fallback(http::missing);
+        .method_not_allowed_fallback(http::missing)
+        .layer(middleware::from_fn(management::label));
     let origins: Vec<String> = env::var("CORS_ORIGINS")
         .unwrap_or_default()
         .split(',')
@@ -143,12 +149,34 @@ async fn main() -> Result<()> {
     let router = router
         .layer(middleware::from_fn(request::json))
         .layer(middleware::from_fn(http::headers))
-        .with_state(state);
+        .layer(middleware::from_fn_with_state(
+            state.metrics.clone(),
+            management::observe,
+        ))
+        .with_state(state.clone());
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
-    println!("listening on {}", listener.local_addr()?);
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    let mgmt_port: u16 = env::var("MGMT_PORT")
+        .unwrap_or_else(|_| "4001".into())
+        .parse()?;
+    let mgmt = TcpListener::bind(("127.0.0.1", mgmt_port)).await?;
+    let ops = Router::new().fallback(management::serve).with_state(state);
+    println!(
+        "listening on {}\nmanagement on {}",
+        listener.local_addr()?,
+        mgmt.local_addr()?
+    );
+    tokio::try_join!(
+        async {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(shutdown())
+                .await
+        },
+        async {
+            axum::serve(mgmt, ops)
+                .with_graceful_shutdown(shutdown())
+                .await
+        }
+    )?;
     db.close().await;
     Ok(())
 }

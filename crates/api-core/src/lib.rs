@@ -1,3 +1,4 @@
+pub mod metrics;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
 use std::collections::HashMap;

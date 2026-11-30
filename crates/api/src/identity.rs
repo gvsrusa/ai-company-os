@@ -17,7 +17,7 @@ pub(crate) async fn actor(app: &App, headers: &HeaderMap) -> Result<(String, Str
         .bind(&app.verifier.issuer)
         .bind(&principal.subject)
         .bind(&principal.display_name)
-        .fetch_one(&app.db)
+        .fetch_one(&mut *app.acquire().await?)
         .await?;
     Ok((id, principal.subject))
 }
@@ -26,7 +26,7 @@ pub(crate) async fn user_tx(
     app: &App,
     user: &str,
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, Problem> {
-    let mut tx = app.db.begin().await?;
+    let mut tx = sqlx::Transaction::begin(app.acquire().await?, None).await?;
     sqlx::query("SELECT set_config('app.user_id',$1,true)")
         .bind(user)
         .execute(&mut *tx)

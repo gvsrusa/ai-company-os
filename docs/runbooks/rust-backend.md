@@ -16,6 +16,8 @@ AI Company OS is running a mixed backend during the migration. The Next.js front
 
 The native HTTP middleware applies the configured browser origin allowlist, handles preflight requests and enforces the JSON size limit after decoding gzip, Brotli or deflate. Contract tests compare parser errors, CORS headers and compressed creates with NestJS.
 
+The Rust API serves internal readiness, liveness and Prometheus metrics on a separate loopback listener. Both APIs use the same Rust counters, histograms and gauge renderer. When the database times out, liveness and request metrics stay available and readiness returns 503.
+
 The standalone server implements seventeen of the 357 method/path pairs in the current API route registry. It serves liveness, caller identity, tenant lookup and tenant creation. It serves company and project detail, list, create and update routes. Company and project creates replay across both servers using the same normalized body and user key. Concurrent first-project requests serialize on the original company lock. The two lists accept existing scope-bound cursors and return the same next-page tokens. The read routes preserve ETags and conditional responses. Company and project PATCH requests enforce version preconditions and commit their audit and outbox entries with the change. A syntactically valid version larger than a PostgreSQL integer now consistently produces the stale-version response on both servers. Tenant creation writes membership, audit, outbox and replay data in one transaction. The contract tests retry creates across both implementations and race concurrent requests with the same key.
 
 The member directory and invitation lifecycle also run on the native server. Tests compare owner and auditor visibility of suspension and reinstatement reasons, outsider rejection, status-filtered pagination, and invitation issue, redemption and revocation across both runtimes. The invitation code is returned once and the database stores its SHA-256 digest.
@@ -40,7 +42,7 @@ Use a migrated development database and a running Keycloak instance. From the re
 set -a
 . ./.env
 set +a
-API_PORT=4100 cargo run --locked --bin aicos-api
+API_PORT=4100 MGMT_PORT=4101 cargo run --locked --bin aicos-api
 ```
 
 Use the ordinary `pnpm dev` entry point for the full application. Run local verification from the repository root with the pinned Rust toolchain, Node and Docker available.
@@ -56,7 +58,7 @@ pnpm test:unit
 
 | Order | Task                                                                                                                                                                                         | Acceptance                                                                                                                                                                                             |
 | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 1     | Port the shared HTTP middleware, management listener, identity and tenant guards, then companies, projects and memberships.                                                                  | Compare status, body, errors, headers, conditional requests, CORS, metrics, pagination and tenant isolation with the existing server. Exercise concurrent writes, retries and database unavailability. |
+| 1     | Finish membership administration and check remaining HTTP protocol and guard edge cases.                                                                                                     | Compare status, body, errors, headers, conditional requests, CORS, metrics, pagination and tenant isolation with the existing server. Exercise concurrent writes, retries and database unavailability. |
 | 2     | Port each remaining API controller and its underlying services, database access and scheduled jobs. Track method/path coverage against the exported route registry and the OpenAPI document. | Each route passes its existing tests through a Rust listener. Every mutating path preserves its audit, outbox, concurrency and authorization contracts.                                                |
 | 3     | Port private-pool polling, renewal, workspace operations, provider clients and execution activities, then the hosted Temporal worker.                                                        | Run real pool/worker tests for leases, cancellation, restart and recovery. Replay the checked-in Temporal histories and pre-migration histories for planning and baseline checks with the Rust worker. |
 | 4     | Switch development, CI and deployment launch commands to the Rust API and workers. Retire backend-only TypeScript implementations and migration adapters.                                    | The application boots from a clean checkout with native backend processes. The existing frontend completes sign-in and browser acceptance against those processes.                                     |

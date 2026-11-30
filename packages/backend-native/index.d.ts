@@ -45,3 +45,19 @@ export function stopReportOperation(
   now: number,
   operation: string,
 ): Promise<string>;
+
+export class NativeHttpMetrics {
+  observe(route: string, method: string, status: number, seconds: number): void;
+  render(): string;
+}
+export function escapeMetricLabel(value: string): string;
+export function renderMetricGauges(
+  pool: { total: number; idle: number; max: number; waiting: number } | null,
+  ops: {
+    outbox: number;
+    observedMs: number;
+    oldestMs?: number | undefined;
+    relayMs?: number | undefined;
+    schedulerMs?: number | undefined;
+  } | null,
+): string;
