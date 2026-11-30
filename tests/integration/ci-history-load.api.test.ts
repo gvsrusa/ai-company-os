@@ -1,5 +1,6 @@
+import { githubTransport } from '../support/github-transport.js';
 import { randomUUID } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
+import { createServer, type RequestListener, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BuildList, CiHistoryLoadList, CiHistoryLoadResult, Deployment } from '@aicos/contracts';
@@ -18,6 +19,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 let nativeAlice: ApiClient;
 let alice: ApiClient; // owner
@@ -60,7 +62,7 @@ const github = {
 };
 
 const load = async (path: string, status = 200, c: ApiClient = alice) =>
-  (await c.post(path, {}, h).expect(status)).body;
+  (await c.at(native.publicUrl).post(path, {}, h).expect(status)).body;
 const loadBuild = async (buildId: string) =>
   CiHistoryLoadResult.parse(await load(`/v1/builds/${buildId}/ci-history`));
 const loadDeployment = async (deploymentId: string) =>
@@ -141,7 +143,7 @@ async function release(revision: string, digestChar: string) {
 }
 
 beforeAll(async () => {
-  github.server = createServer((req, res) => {
+  const serve: RequestListener = (req, res) => {
     const u = new URL(req.url ?? '', 'http://x');
     const reply = (status: number, body: unknown, headers: Record<string, string> = {}) => {
       res.writeHead(status, { 'content-type': 'application/json', ...headers });
@@ -163,12 +165,12 @@ beforeAll(async () => {
       return setTimeout(() => reply(200, a), 20);
     }
     return reply(404, { message: 'Not Found' });
-  });
+  };
+  github.server = createServer(serve);
+  transport = await githubTransport(serve);
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
@@ -188,6 +190,8 @@ beforeAll(async () => {
   ids.alice = (await alice.get('/v1/me').expect(200)).body.id;
   const ref = `env:${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-token';
+  native = await startNative(db.runtimeUrl, transport.env);
+  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   ids.connection = (
     await alice
       .post(
@@ -238,6 +242,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopNative(native?.child);
+  await transport?.close();
   await api?.close();
   await db?.drop();
   github.server?.close();
@@ -252,8 +257,12 @@ describe('Load CI history (ADR-0091)', () => {
         updated_at: '2026-11-20T12:05:00Z',
       }),
     ]);
-    const synced = (await alice.post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h).expect(200))
-      .body as { recorded: number };
+    const synced = (
+      await alice
+        .at(native.publicUrl)
+        .post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h)
+        .expect(200)
+    ).body as { recorded: number };
     expect(synced.recorded).toBe(1);
     const [third] = await ofRun('700');
     expect(third).toMatchObject({ runAttempt: 3, status: 'succeeded' });
@@ -318,8 +327,12 @@ describe('Load CI history (ADR-0091)', () => {
     const rel = await release(OLD, '8');
     github.listings.set(OLD, [run(800, 3, OLD, { conclusion: 'success' })]);
     // A sync does not inspect OLD at all.
-    const synced = (await alice.post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h).expect(200))
-      .body as { revisions: { revision: string }[] };
+    const synced = (
+      await alice
+        .at(native.publicUrl)
+        .post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h)
+        .expect(200)
+    ).body as { revisions: { revision: string }[] };
     expect(synced.revisions.map((x) => x.revision)).not.toContain(OLD);
     // Attempt 1 is gone from GitHub (404); attempt 2 is a failure.
     github.attempts.set('800:2', run(800, 2, OLD, { conclusion: 'failure' }));
@@ -438,9 +451,9 @@ describe('Load CI history (ADR-0091)', () => {
     github.attempts.set('950:1', run(950, 1, RACE, { run_started_at: '2026-11-23T09:00:00Z' }));
     github.attempts.set('950:2', run(950, 2, RACE, { conclusion: 'success' }));
     const [a, b, s] = await Promise.all([
-      alice.post(`/v1/builds/${legacy}/ci-history`, {}, h),
+      alice.at(native.publicUrl).post(`/v1/builds/${legacy}/ci-history`, {}, h),
       alice.post(`/v1/builds/${terminal.id}/ci-history`, {}, h),
-      alice.post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h),
+      alice.at(native.publicUrl).post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h),
     ]);
     expect([a.status, b.status, s.status]).toEqual([200, 200, 200]);
     const rows = await db.su.query<{ run_attempt: number | null; n: number }>(
@@ -464,8 +477,8 @@ describe('Load CI history (ADR-0091)', () => {
 
   it('refuses another tenant, a member without integration.manage, and an unconnected repository', async () => {
     const [b] = await ofRun('700');
-    await bob.post(`/v1/builds/${b!.id}/ci-history`, {}, bh).expect(404);
-    await bob.post(`/v1/builds/${b!.id}/ci-history`, {}, h).expect(404);
+    await bob.at(native.publicUrl).post(`/v1/builds/${b!.id}/ci-history`, {}, bh).expect(404);
+    await bob.at(native.publicUrl).post(`/v1/builds/${b!.id}/ci-history`, {}, h).expect(404);
     await bob.get(`/v1/applications/${p.commerceApp}/ci-history`, bh).expect(404);
     await load(`/v1/builds/${b!.id}/ci-history`, 403, dave);
     // Members read the history loads.

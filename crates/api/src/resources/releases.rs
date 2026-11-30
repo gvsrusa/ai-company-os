@@ -11,12 +11,17 @@ mod staging_view;
 mod trace;
 mod verification;
 mod verification_write;
+mod workflow_runs;
 use super::*;
 use super::{change::Change, service_tokens::caller::Caller};
 use crate::tenants::issue;
 use axum::{Router, routing::MethodRouter};
 
 const SYNC_SCOPE: &str = "Inspected revisions are the head and merge commits of the 20 most recently tracked pull requests of the repository; runs of other commits are not read.";
+const BUILDS: &str = concat!(
+    include_str!("releases/build_rows.sql"),
+    include_str!("releases/builds.sql")
+);
 
 #[derive(Clone, Copy, PartialEq)]
 enum View {
@@ -30,6 +35,18 @@ enum View {
 }
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/builds/{build_id}/ci-history",
+            workflow_runs::history::post(true),
+        )
+        .route(
+            "/v1/deployments/{deployment_id}/ci-history",
+            workflow_runs::history::post(false),
+        )
+        .route(
+            "/v1/repositories/{repository_id}/sync-builds",
+            axum::routing::post(workflow_runs::sync::handle),
+        )
         .route(
             "/v1/deployments/{deployment_id}/trace",
             axum::routing::get(trace::handle),
@@ -181,7 +198,7 @@ async fn fetch(
     }
     let rows: Vec<String> = match view {
         View::Build | View::Builds => {
-            sqlx::query_scalar(include_str!("releases/builds.sql"))
+            sqlx::query_scalar(BUILDS)
                 .bind(&key)
                 .bind(view == View::Build)
                 .fetch_all(&mut *ctx.tx)
@@ -201,10 +218,13 @@ async fn fetch(
                 .await?
         }
         View::History => {
-            sqlx::query_scalar(include_str!("releases/history.sql"))
-                .bind(&key)
-                .fetch_all(&mut *ctx.tx)
-                .await?
+            sqlx::query_scalar(concat!(
+                include_str!("releases/history_rows.sql"),
+                include_str!("releases/history.sql")
+            ))
+            .bind(&key)
+            .fetch_all(&mut *ctx.tx)
+            .await?
         }
         View::Deployment | View::Deployments => {
             sqlx::query_scalar(include_str!("releases/deployments.sql"))

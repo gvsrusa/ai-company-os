@@ -1,6 +1,7 @@
+import { githubTransport } from '../support/github-transport.js';
 import { compareTrace } from '../support/deployment-verification.js';
 import { randomUUID } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
+import { createServer, type RequestListener, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -34,6 +35,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustAlice: ApiClient;
 let rustDave: ApiClient;
@@ -157,7 +159,7 @@ const approve = async (id: string, as: ApiClient = carol, status = 200) => {
 };
 
 beforeAll(async () => {
-  github.server = createServer((req, res) => {
+  const serve: RequestListener = (req, res) => {
     const [path, query = ''] = (req.url ?? '').split('?') as [string, string?];
     let raw = '';
     req.on('data', (c: Buffer) => (raw += c.toString('utf8')));
@@ -265,14 +267,12 @@ beforeAll(async () => {
       }
       return reply(404, { message: 'Not Found' });
     });
-  });
+  };
+  github.server = createServer(serve);
+  transport = await githubTransport(serve);
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  rustAlice = client(native.publicUrl, 'alice@alpha.test');
-  rustDave = client(native.publicUrl, 'dave@alpha.test');
-  rustCarol = client(native.publicUrl, 'carol@alpha.test');
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
@@ -304,6 +304,10 @@ beforeAll(async () => {
   // A GitHub connection (tenant-namespaced secret) and a verified repository bound to it.
   const ref = `env:${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-token';
+  native = await startNative(db.runtimeUrl, transport.env);
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
+  rustDave = client(native.publicUrl, 'dave@alpha.test');
+  rustCarol = client(native.publicUrl, 'carol@alpha.test');
   ids.secretVar = ref.slice(4);
   ids.connection = (
     await alice
@@ -418,6 +422,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopNative(native?.child);
+  await transport?.close();
   await closeRenderer();
   await api?.close();
   await db?.drop();
@@ -494,7 +499,12 @@ describe('builds (LIF-009)', () => {
   it('reads GitHub Actions runs for PR heads and records the real result, none included', async () => {
     const sync = async () =>
       BuildSyncResult.parse(
-        (await alice.post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h).expect(200)).body,
+        (
+          await alice
+            .at(native.publicUrl)
+            .post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h)
+            .expect(200)
+        ).body,
       );
     // Billing-blocked or disabled Actions: GitHub has no runs, and the result says so.
     const none = await sync();
@@ -556,12 +566,24 @@ describe('builds (LIF-009)', () => {
     ]);
     // Provider failure is an error, never an empty result (NFR-010).
     github.runsStatus = 500;
-    await alice.post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h).expect(503);
+    await alice
+      .at(native.publicUrl)
+      .post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h)
+      .expect(503);
     github.runsStatus = 0;
     // Local git has no workflow runs; members cannot sync; other tenants cannot see it.
-    await alice.post(`/v1/repositories/${ids.localRepo}/sync-builds`, {}, h).expect(409);
-    await dave.post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h).expect(403);
-    await bob.post(`/v1/repositories/${ids.repo}/sync-builds`, {}, bh).expect(404);
+    await alice
+      .at(native.publicUrl)
+      .post(`/v1/repositories/${ids.localRepo}/sync-builds`, {}, h)
+      .expect(409);
+    await dave
+      .at(native.publicUrl)
+      .post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h)
+      .expect(403);
+    await bob
+      .at(native.publicUrl)
+      .post(`/v1/repositories/${ids.repo}/sync-builds`, {}, bh)
+      .expect(404);
   });
 });
 
@@ -1108,7 +1130,10 @@ describe('tenant isolation and roles', () => {
   it('needs the right role for each write', async () => {
     const auditorless = await requestDeployment('development', LOCAL_2, dg('d'));
     // Members record and promote non-gated deployments; only integration managers sync CI.
-    await dave.post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h).expect(403);
+    await dave
+      .at(native.publicUrl)
+      .post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h)
+      .expect(403);
     const audit = await db.su.query(
       `SELECT action, actor_type FROM audit_events WHERE resource_id = $1 ORDER BY created_at`,
       [auditorless.id],
@@ -1141,7 +1166,10 @@ describe('tenant isolation and roles', () => {
               h,
             ),
         ],
-        ['sync', () => dave.post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h)],
+        [
+          'sync',
+          () => dave.at(native.publicUrl).post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h),
+        ],
         [
           'request deployment',
           () =>

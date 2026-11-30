@@ -1,5 +1,6 @@
+import { githubTransport } from '../support/github-transport.js';
 import { randomUUID } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
+import { createServer, type RequestListener, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BuildList, BuildSyncResult } from '@aicos/contracts';
@@ -19,6 +20,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let transport: Awaited<ReturnType<typeof githubTransport>>;
 let native: Awaited<ReturnType<typeof startNative>>;
 let nativeAlice: ApiClient;
 let alice: ApiClient;
@@ -83,7 +85,12 @@ const respond = (head: string, page: number): { status: number; body: unknown } 
 
 const sync = async (status = 200) =>
   BuildSyncResult.parse(
-    (await alice.post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h).expect(status)).body,
+    (
+      await alice
+        .at(native.publicUrl)
+        .post(`/v1/repositories/${ids.repo}/sync-builds`, {}, h)
+        .expect(status)
+    ).body,
   );
 const builds = async () =>
   BuildList.parse(
@@ -102,7 +109,7 @@ const quiet = () => {
 };
 
 beforeAll(async () => {
-  github.server = createServer((req, res) => {
+  const serve: RequestListener = (req, res) => {
     const u = new URL(req.url ?? '', 'http://x');
     const reply = (status: number, body: unknown) => {
       res.writeHead(status, { 'content-type': 'application/json' });
@@ -126,12 +133,12 @@ beforeAll(async () => {
       return;
     }
     return reply(404, { message: 'Not Found' });
-  });
+  };
+  github.server = createServer(serve);
+  transport = await githubTransport(serve);
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
-  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
@@ -146,6 +153,8 @@ beforeAll(async () => {
   ids.alice = (await alice.get('/v1/me').expect(200)).body.id;
   const ref = `env:${tenantSecretPrefix(tenant)}GH_TOKEN`;
   process.env[ref.slice(4)] = 'test-only-token';
+  native = await startNative(db.runtimeUrl, transport.env);
+  nativeAlice = client(native.publicUrl, 'alice@alpha.test');
   ids.connection = (
     await alice
       .post(
@@ -214,6 +223,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopNative(native?.child);
+  await transport?.close();
   await api?.close();
   await db?.drop();
   github.server?.close();
@@ -445,7 +455,10 @@ describe('GitHub Actions rerun attempts in build history (ADR-0085)', () => {
   });
 
   it('another tenant cannot sync or read the history', async () => {
-    await bob.post(`/v1/repositories/${ids.repo}/sync-builds`, {}, bh).expect(404);
+    await bob
+      .at(native.publicUrl)
+      .post(`/v1/repositories/${ids.repo}/sync-builds`, {}, bh)
+      .expect(404);
     await bob.get(`/v1/applications/${p.commerceApp}/builds`, bh).expect(404);
     const rows = await db.su.query(`SELECT count(*)::int AS n FROM build_syncs`);
     expect((rows.rows[0] as { n: number }).n).toBeGreaterThan(0);

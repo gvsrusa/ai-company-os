@@ -11,20 +11,52 @@ fn unavailable() -> Problem {
     Problem::NotReadyDetail("GitHub is unavailable right now. Try again shortly.".into())
 }
 
-enum ReadError {
+pub(in crate::resources) enum ReadError {
     Temporary,
     Http(StatusCode, String, bool),
     Json,
 }
-async fn request(client: &Client, url: Url, token: &str) -> Result<Value, ReadError> {
+impl ReadError {
+    pub(in crate::resources) fn status(&self) -> u16 {
+        match self {
+            Self::Http(s, _, _) => s.as_u16(),
+            _ => 0,
+        }
+    }
+    pub(in crate::resources) fn message(&self) -> &str {
+        match self {
+            Self::Http(_, m, _) => m,
+            Self::Temporary => "GitHub unreachable (TypeError)",
+            Self::Json => "GitHub returned invalid JSON",
+        }
+    }
+    pub(in crate::resources) fn transient(&self) -> bool {
+        matches!(self, Self::Temporary | Self::Http(_, _, true))
+    }
+}
+pub(in crate::resources) fn repository_url(owner: &str, name: &str) -> Result<Url, ReadError> {
+    for (kind, value) in [("owner", owner), ("repository", name)] {
+        if !NAME.is_match(value) || value.contains("..") {
+            return Err(ReadError::Http(
+                StatusCode::BAD_REQUEST,
+                format!("invalid {kind}"),
+                false,
+            ));
+        }
+    }
+    Url::parse(&format!("https://api.github.com/repos/{owner}/{name}/"))
+        .map_err(|_| ReadError::Json)
+}
+pub(in crate::resources) async fn request(
+    client: &Client,
+    url: Url,
+    token: &str,
+) -> Result<Value, ReadError> {
     tokio::time::timeout(Duration::from_secs(30), async {
         let reply = connections::github::get(client, url, token)
             .await
             .map_err(|_| ReadError::Temporary)?;
         let status = reply.status();
-        if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
-            return Err(ReadError::Temporary);
-        }
         let rate_limited = status == StatusCode::FORBIDDEN
             && reply
                 .headers()
@@ -44,7 +76,11 @@ async fn request(client: &Client, url: Url, token: &str) -> Result<Value, ReadEr
                     &message.encode_utf16().take(200).collect::<Vec<_>>(),
                 ));
             }
-            return Err(ReadError::Http(status, msg, rate_limited));
+            return Err(ReadError::Http(
+                status,
+                msg,
+                rate_limited || status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS,
+            ));
         }
         json.map_err(|_| ReadError::Json)
     })
@@ -55,6 +91,7 @@ async fn read(client: &Client, url: Url, token: &str) -> Result<Option<Value>, P
     match request(client, url, token).await {
         Ok(v) => Ok(Some(v)),
         Err(ReadError::Http(StatusCode::NOT_FOUND | StatusCode::FORBIDDEN, _, _)) => Ok(None),
+        Err(ReadError::Http(_, _, true)) => Err(unavailable()),
         Err(ReadError::Http(_, msg, _)) => Err(Problem::LifecycleConflict(connections::redact(
             format!("GitHub refused the request: {msg}"),
             token,
@@ -98,20 +135,15 @@ pub(in crate::resources) async fn compare(
     base: &str,
     head: &str,
 ) -> Result<CommitRange, CompareFailure> {
-    for (label, valid) in [
-        ("owner", NAME.is_match(owner)),
-        ("repository", NAME.is_match(name)),
-        ("sha", valid_sha(base) && valid_sha(head)),
-    ] {
-        if !valid {
-            return Err(CompareFailure::Refused(format!("invalid {label}")));
-        }
+    let repo =
+        repository_url(owner, name).map_err(|e| CompareFailure::Refused(e.message().into()))?;
+    if !valid_sha(base) || !valid_sha(head) {
+        return Err(CompareFailure::Refused("invalid sha".into()));
     }
     let client = client.ok_or(CompareFailure::Unavailable)?;
-    let url = Url::parse(&format!(
-        "https://api.github.com/repos/{owner}/{name}/compare/{base}...{head}"
-    ))
-    .map_err(|_| CompareFailure::Unavailable)?;
+    let url = repo
+        .join(&format!("compare/{base}...{head}"))
+        .map_err(|_| CompareFailure::Unavailable)?;
     let first = page(client, url.clone(), 1, token).await?;
     let status = first["status"]
         .as_str()

@@ -92,7 +92,7 @@ async fn create(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Re
             ($1::text::uuid,$2::text::uuid,'artifact',$4::text::uuid,'built_from','repository',$5::text::uuid,'catalog',$6::text::uuid)")
             .bind(&ctx.tenant).bind(&company).bind(&key).bind(artifact).bind(repository).bind(&ctx.user).execute(&mut *ctx.tx).await?;
     }
-    let doc: String = sqlx::query_scalar(include_str!("builds.sql"))
+    let doc: String = sqlx::query_scalar(BUILDS)
         .bind(&build)
         .bind(true)
         .fetch_one(&mut *ctx.tx)
