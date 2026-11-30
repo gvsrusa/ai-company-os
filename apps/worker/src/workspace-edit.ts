@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { workspaceRevision, editWorkspaceText } from '@aicos/backend-native';
 import { checkWrite, MAX_FILE_BYTES, readBytes, WorkspacePathError } from './workspace.js';
 
 /**
@@ -19,7 +19,9 @@ export const REVISION_PATTERN = /^sha256:[0-9a-f]{64}$/;
 
 /** The revision of a file's content: the SHA-256 of its bytes (as artifacts record it). */
 export const fileRevision = (b: Uint8Array | string): string =>
-  `sha256:${createHash('sha256').update(b).digest('hex')}`;
+  workspaceRevision(
+    typeof b === 'string' ? Buffer.from(b) : Buffer.from(b.buffer, b.byteOffset, b.byteLength),
+  );
 
 export interface EditRequest {
   revision: string;
@@ -68,16 +70,6 @@ export function editRequest(args: Record<string, unknown>): EditRequest {
   return { revision, oldText, newText, start: at };
 }
 
-const continuation = (b: number | undefined) => b !== undefined && (b & 0xc0) === 0x80;
-
-/** Every byte offset where `needle` occurs (overlapping occurrences too), at most `max`. */
-function occurrences(hay: Buffer, needle: Buffer, max: number): number[] {
-  const out: number[] = [];
-  for (let i = hay.indexOf(needle); i >= 0 && out.length < max; i = hay.indexOf(needle, i + 1))
-    out.push(i);
-  return out;
-}
-
 /**
  * The edited file, or a refusal (WorkspacePathError). `maxSerializedBytes`: on a private pool,
  * the most the edited content may take as a JSON string in the run's publication and rebuild
@@ -88,79 +80,16 @@ export function applyEdit(
   req: EditRequest,
   limits: { maxBytes?: number; maxSerializedBytes?: number } = {},
 ): EditResult {
-  const maxBytes = Math.min(limits.maxBytes ?? MAX_FILE_BYTES, MAX_FILE_BYTES);
-  if (before.length > maxBytes)
-    throw refused(
-      `the file is too large to edit (${before.length} bytes, at most ${maxBytes}); nothing was changed`,
-    );
-  let text: string;
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(before);
-  } catch {
-    throw refused('the file is not UTF-8 text; workspace_edit changes text files only');
-  }
-  if (text.includes('\0'))
-    throw refused('the file is not UTF-8 text (it holds NUL); workspace_edit changes text only');
-  const current = fileRevision(before);
-  if (current !== req.revision)
-    throw refused(
-      `the file changed since revision ${req.revision.slice(0, 19)}… (its revision is now ${current}); nothing was changed. Read the file again and edit its current text`,
+    return editWorkspaceText(
+      before,
+      req,
+      limits.maxBytes ?? MAX_FILE_BYTES,
+      limits.maxSerializedBytes,
     );
-  const old = Buffer.from(req.oldText, 'utf8');
-  let start: number;
-  if (req.start !== null) {
-    start = req.start;
-    if (start > before.length)
-      throw refused(
-        `start ${start} is past the end of the file (${before.length} bytes); nothing was changed`,
-      );
-    if (continuation(before[start]))
-      throw refused(
-        `start ${start} falls inside a character (split character); give the byte offset where the text begins; nothing was changed`,
-      );
-    if (!before.subarray(start, start + old.length).equals(old))
-      throw refused(
-        `the text at byte ${start} is not oldText (text mismatch); nothing was changed. Read the file again and copy the text exactly`,
-      );
-  } else {
-    const at = occurrences(before, old, 6);
-    if (at.length === 0)
-      throw refused(
-        'oldText does not occur in the file (text mismatch); nothing was changed. Read the file again and copy the text exactly, with its whitespace and line breaks',
-      );
-    if (at.length > 1)
-      throw refused(
-        `oldText occurs ${at.length > 5 ? 'more than 5' : at.length} times in the file (at bytes ${at.slice(0, 5).join(', ')}${at.length > 5 ? ', …' : ''}); set start to the byte offset of the one to replace; nothing was changed`,
-      );
-    start = at[0] ?? 0;
+  } catch (err) {
+    throw refused(err instanceof Error ? err.message : String(err));
   }
-  const inserted = Buffer.from(req.newText, 'utf8');
-  const after = Buffer.concat([
-    before.subarray(0, start),
-    inserted,
-    before.subarray(start + old.length),
-  ]);
-  if (after.length > maxBytes)
-    throw refused(
-      `the edited file would be ${after.length} bytes, more than the ${maxBytes} a written file may hold; nothing was changed`,
-    );
-  const content = after.toString('utf8');
-  if (limits.maxSerializedBytes !== undefined) {
-    const serialized = Buffer.byteLength(JSON.stringify(content));
-    if (serialized > limits.maxSerializedBytes)
-      throw refused(
-        `the edited file would take ${serialized} serialized bytes in the run's private publication and rebuild jobs, more than the ${Math.max(0, limits.maxSerializedBytes)} still available within the private worker job limit; nothing was changed. Make a smaller change, or finish with the changes already written`,
-      );
-  }
-  return {
-    content,
-    bytes: after.length,
-    sha256: fileRevision(after),
-    revision: current,
-    start,
-    removedBytes: old.length,
-    insertedBytes: inserted.length,
-  };
 }
 
 /** Reads the file an edit changes (path rules as a write; it must exist) and applies the edit. */

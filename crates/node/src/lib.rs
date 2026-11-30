@@ -1,5 +1,6 @@
 pub mod metrics;
 pub mod stop_reports;
+pub mod workspace;
 
 use napi_derive::napi;
 

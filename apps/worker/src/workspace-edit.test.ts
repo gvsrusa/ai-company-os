@@ -67,6 +67,17 @@ describe('workspace_edit (ADR-0147)', () => {
     ).toThrow(/not UTF-8 text/);
   });
 
+  it('preserves the byte order mark and counts overlapping byte matches', () => {
+    const text = '\uFEFFaaaaaaa😀';
+    const input = Buffer.from(text);
+    const replace = (changes: Record<string, unknown>) =>
+      editRequest({ revision: fileRevision(input), oldText: 'aa', newText: 'x', ...changes });
+    expect(() => applyEdit(input, replace({}))).toThrow(
+      /more than 5 times.*at bytes 3, 4, 5, 6, 7/,
+    );
+    expect(applyEdit(input, replace({ start: 4 })).content).toBe('\uFEFFaxaaaa😀');
+  });
+
   it('validates the arguments without touching any disk', () => {
     expect(() => editRequest({ revision: 'abc', oldText: 'a', newText: 'b' })).toThrow(/revision/);
     expect(() => editRequest({ revision: rev, oldText: '', newText: 'b' })).toThrow(/oldText/);

@@ -24,6 +24,14 @@ afterAll(() => rm(dir, { recursive: true, force: true }));
 
 const REV = `sha256:${'a'.repeat(64)}`;
 
+it('refuses a symlink anywhere along the path when checking a file revision', async () => {
+  await symlink(path.join(dir, 'src'), path.join(dir, 'linked-directory'));
+  await expect(currentRevision(dir, 'linked-directory/a.mjs')).rejects.toThrow(
+    'symlinks are not followed',
+  );
+  expect(await currentRevision(dir, 'src/absent/child')).toBeNull();
+});
+
 describe('writeGuardRequest', () => {
   it('creates without a revision, replaces only a named one', () => {
     expect(writeGuardRequest({ ifAbsent: true })).toEqual({ ifAbsent: true });

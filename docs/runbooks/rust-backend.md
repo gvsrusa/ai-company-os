@@ -14,6 +14,8 @@ AI Company OS is running a mixed backend during the migration. The Next.js front
 | Durable private-worker stop reports | The private worker writes, scans and removes files through the native binding         | Restart, lost acknowledgement, refusal, cross-pool isolation, original Node file compatibility and concurrent capacity checks.                                                                                                              |
 | Standalone HTTP server              | `aicos-api`, on an explicitly selected local port during migration                    | The identity contract suite compares the running Rust and NestJS servers against the same disposable PostgreSQL database and real Keycloak tokens.                                                                                          |
 
+Hosted and private workers use Rust to hash files and apply exact, revision-checked text replacements. File revision checks pin each directory while walking the workspace, reject symlinks and hash large files incrementally. Tests cover multibyte offsets, byte order marks, overlapping matches, private-job size limits, refused operations and rebuilds.
+
 The native HTTP middleware applies the configured browser origin allowlist, handles preflight requests and enforces the JSON size limit after decoding gzip, Brotli or deflate. Contract tests compare parser errors, CORS headers and compressed creates with NestJS.
 
 The Rust API serves internal readiness, liveness and Prometheus metrics on a separate loopback listener. Both APIs use the same Rust counters, histograms and gauge renderer. When the database times out, liveness and request metrics stay available and readiness returns 503.

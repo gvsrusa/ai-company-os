@@ -1,0 +1,13 @@
+[package]
+name = "aicos-workspace"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+hex = "0.4"
+memchr = "2"
+ring = "0.17"
+serde_json = "1"
+rustix = { version = "1", features = ["fs"] }

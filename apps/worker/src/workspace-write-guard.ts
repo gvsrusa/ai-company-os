@@ -1,7 +1,4 @@
-import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import { lstat, open } from 'node:fs/promises';
-import { checkWrite, safePath, WorkspacePathError } from './workspace.js';
+import { checkWrite, revisionAt, WorkspacePathError } from './workspace.js';
 import { REVISION_PATTERN } from './workspace-edit.js';
 
 /**
@@ -68,25 +65,7 @@ export function guardHolds(rel: string, guard: WriteGuard, current: string | nul
 
 /** The revision of the file at `rel` in the working copy, or null when there is none. */
 export async function currentRevision(root: string, rel: string): Promise<string | null> {
-  const abs = safePath(root, rel);
-  const st = await lstat(abs).catch((e: unknown) => {
-    if ((e as { code?: string }).code === 'ENOENT' || (e as { code?: string }).code === 'ENOTDIR')
-      return null;
-    throw e;
-  });
-  if (!st) return null;
-  if (st.isSymbolicLink()) throw refused('symlinks are not followed');
-  if (!st.isFile())
-    throw refused(`${rel.slice(0, 200)} is not a regular file; nothing was written`);
-  // O_NOFOLLOW: a link swapped in after the check is refused by the kernel, never followed.
-  const fh = await open(abs, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const h = createHash('sha256');
-    for await (const chunk of fh.createReadStream({ autoClose: false })) h.update(chunk as Buffer);
-    return `sha256:${h.digest('hex')}`;
-  } finally {
-    await fh.close();
-  }
+  return revisionAt(root, rel, 'write');
 }
 
 /**

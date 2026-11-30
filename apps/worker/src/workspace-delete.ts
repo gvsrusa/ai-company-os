@@ -1,8 +1,6 @@
-import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import { lstat, open, readdir, rmdir, unlink } from 'node:fs/promises';
+import { lstat, readdir, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { assertNoSymlink, safePath, WorkspacePathError } from './workspace.js';
+import { assertNoSymlink, safePath, revisionAt, WorkspacePathError } from './workspace.js';
 import { REVISION_PATTERN } from './workspace-edit.js';
 
 /**
@@ -59,30 +57,7 @@ export function deleteHolds(rel: string, revision: string, current: string | nul
  * ever deleted.
  */
 export async function fileRevisionAt(root: string, rel: string): Promise<string | null> {
-  const abs = safePath(root, rel);
-  await assertNoSymlink(root, path.dirname(abs));
-  const st = await lstat(abs).catch((e: unknown) => {
-    const code = (e as { code?: string }).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
-    throw e;
-  });
-  if (!st) return null;
-  if (st.isSymbolicLink()) throw refused('symlinks are not followed; nothing was deleted');
-  if (st.isDirectory())
-    throw refused(
-      `${rel.slice(0, 200)} is a directory, not a regular file; workspace_delete deletes one file; nothing was deleted`,
-    );
-  if (!st.isFile())
-    throw refused(`${rel.slice(0, 200)} is not a regular file; nothing was deleted`);
-  // O_NOFOLLOW: a link swapped in after the check is refused by the kernel, never followed.
-  const fh = await open(abs, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const h = createHash('sha256');
-    for await (const chunk of fh.createReadStream({ autoClose: false })) h.update(chunk as Buffer);
-    return `sha256:${h.digest('hex')}`;
-  } finally {
-    await fh.close();
-  }
+  return revisionAt(root, rel, 'delete');
 }
 
 /**

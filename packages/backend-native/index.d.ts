@@ -61,3 +61,26 @@ export function renderMetricGauges(
     schedulerMs?: number | undefined;
   } | null,
 ): string;
+
+export function workspaceRevision(bytes: Buffer): string;
+export function editWorkspaceText(
+  before: Buffer,
+  request: { revision: string; oldText: string; newText: string; start: number | null },
+  maxBytes: number,
+  maxSerializedBytes?: number,
+): {
+  content: string;
+  bytes: number;
+  sha256: string;
+  revision: string;
+  start: number;
+  removedBytes: number;
+  insertedBytes: number;
+};
+
+export function workspaceFileRevision(
+  root: string,
+  relative: string,
+  displayPath: string,
+  deleting: boolean,
+): Promise<{ revision?: string; refusal?: string }>;

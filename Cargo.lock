@@ -78,6 +78,7 @@ dependencies = [
  "aicos-authz",
  "aicos-stop-reports",
  "aicos-vault",
+ "aicos-workspace",
  "napi",
  "napi-build",
  "napi-derive",
@@ -146,6 +147,17 @@ dependencies = [
  "temporalio-workflow",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "aicos-workspace"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "memchr",
+ "ring",
+ "rustix",
+ "serde_json",
 ]
 
 [[package]]

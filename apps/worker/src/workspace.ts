@@ -1,3 +1,4 @@
+import { workspaceFileRevision } from '@aicos/backend-native';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
@@ -40,6 +41,18 @@ export function safePath(root: string, rel: unknown): string {
   const abs = path.resolve(root, norm);
   if (!abs.startsWith(root + path.sep)) throw new WorkspacePathError('path escapes the workspace');
   return abs;
+}
+
+/** The current revision of a regular file, read through pinned workspace directory handles. */
+export async function revisionAt(
+  root: string,
+  rel: string,
+  operation: 'write' | 'delete',
+): Promise<string | null> {
+  const name = path.relative(root, safePath(root, rel));
+  const result = await workspaceFileRevision(root, name, rel.slice(0, 200), operation === 'delete');
+  if (result.refusal) throw new WorkspacePathError(result.refusal);
+  return result.revision ?? null;
 }
 
 /** Refuses a path inside `root` any component of which is a symlink. */
