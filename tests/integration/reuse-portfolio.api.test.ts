@@ -15,7 +15,7 @@ import {
   VersionDeprecation,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
@@ -95,7 +95,12 @@ const execute = async (id: string, who: ApiClient, status = 200) => {
 };
 const deprecation = async (versionId: string) =>
   VersionDeprecation.parse(
-    (await alice.get(`/v1/interface-versions/${versionId}/migrations`, h).expect(200)).body,
+    await compareApiRead(
+      migrated.get(alice)!,
+      alice,
+      `/v1/interface-versions/${versionId}/migrations`,
+      h,
+    ),
   );
 const sunset = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
 
@@ -706,7 +711,12 @@ describe('migration plans (LIF-008)', () => {
       )
       .expect(201);
     const plan = MigrationPlan.parse(
-      (await alice.get(`/v1/change-proposals/${prop.id}/migration-plan`, h).expect(200)).body,
+      await compareApiRead(
+        migrated.get(alice)!,
+        alice,
+        `/v1/change-proposals/${prop.id}/migration-plan`,
+        h,
+      ),
     );
     expect(plan.approvedBy).toBeNull();
     expect(plan.items).toHaveLength(2);
@@ -730,14 +740,21 @@ describe('migration plans (LIF-008)', () => {
 
   it('approval by someone other than the proposer readies only tasks with nothing else open', async () => {
     const plan = MigrationPlan.parse(
-      (await alice.get(`/v1/change-proposals/${ids.proposal}/migration-plan`, h).expect(200)).body,
+      await compareApiRead(
+        migrated.get(alice)!,
+        alice,
+        `/v1/change-proposals/${ids.proposal}/migration-plan`,
+        h,
+      ),
     );
     const approve = (who: ApiClient, version = plan.version) =>
-      who.post(
-        `/v1/change-proposals/${ids.proposal}/approve-plan`,
-        { reason: 'Analytics first, billing after the client upgrade' },
-        ifm(version),
-      );
+      migrated
+        .get(who)!
+        .post(
+          `/v1/change-proposals/${ids.proposal}/approve-plan`,
+          { reason: 'Analytics first, billing after the client upgrade' },
+          ifm(version),
+        );
     await approve(dave).expect(403); // proposer (and member)
     await approve(alice, plan.version + 1).expect(412);
     await approve(bob).expect(404);
@@ -774,7 +791,7 @@ describe('multi-stage deprecation (CAP-015)', () => {
     const v = await deprecation(p.ordersV1);
     expect(v).toMatchObject({ lifecycle: 'active', migrations: [] });
     const dep = (who: ApiClient, body: Record<string, unknown>, version = v.lifecycleVersion) =>
-      who.post(
+      migrated.get(who)!.post(
         `/v1/interface-versions/${p.ordersV1}/deprecate`,
         {
           sunsetDate: sunset,
@@ -818,17 +835,20 @@ describe('multi-stage deprecation (CAP-015)', () => {
   it('retirement is refused until every consumer migrated, and migration needs accepted work', async () => {
     const d = await deprecation(p.ordersV1);
     const retire = (who: ApiClient, version: number) =>
-      who.post(
-        `/v1/interface-versions/${p.ordersV1}/retire`,
-        { reason: 'sunset reached' },
-        ifm(version),
-      );
+      migrated
+        .get(who)!
+        .post(
+          `/v1/interface-versions/${p.ordersV1}/retire`,
+          { reason: 'sunset reached' },
+          ifm(version),
+        );
     expect((await retire(alice, d.lifecycleVersion).expect(409)).body.detail).toMatch(
       /2 consumer\(s\) have not migrated/,
     );
     const m = d.migrations.find((x) => x.consumerApplicationId === p.analyticsApp)!;
     const status = (status: string, version: number, code: number, who: ApiClient = dave) =>
-      who
+      migrated
+        .get(who)!
         .post(
           `/v1/consumer-migrations/${m.id}/status`,
           { status, reason: `analytics ${status}` },
@@ -904,7 +924,8 @@ describe('multi-stage deprecation (CAP-015)', () => {
     const d = await deprecation(p.ordersV1);
     // Approved but not executed does not count.
     await decide(ex.id, carol, 200);
-    await alice
+    await migrated
+      .get(alice)!
       .post(
         `/v1/interface-versions/${p.ordersV1}/retire`,
         { reason: 'sunset' },
@@ -916,7 +937,8 @@ describe('multi-stage deprecation (CAP-015)', () => {
     expect(marked.migrations.find((x) => x.consumerApplicationId === ids.billingApp)).toMatchObject(
       { status: 'exception', exceptionApprovalId: ex.id },
     );
-    await dave
+    await migrated
+      .get(dave)!
       .post(
         `/v1/interface-versions/${p.ordersV1}/retire`,
         { reason: 'sunset' },
@@ -925,7 +947,8 @@ describe('multi-stage deprecation (CAP-015)', () => {
       .expect(403);
     const retired = VersionDeprecation.parse(
       (
-        await alice
+        await migrated
+          .get(alice)!
           .post(
             `/v1/interface-versions/${p.ordersV1}/retire`,
             { reason: 'sunset reached with an approved exception' },
@@ -1010,7 +1033,8 @@ describe('multi-stage deprecation (CAP-015)', () => {
     let d = await deprecation(v);
     d = VersionDeprecation.parse(
       (
-        await alice
+        await migrated
+          .get(alice)!
           .post(
             `/v1/interface-versions/${v}/deprecate`,
             { sunsetDate: sunset, reason: 'folded into orders' },
@@ -1027,7 +1051,8 @@ describe('multi-stage deprecation (CAP-015)', () => {
         h,
       )
       .expect(409);
-    await alice
+    await migrated
+      .get(alice)!
       .post(`/v1/interface-versions/${v}/retire`, { reason: 'unused' }, ifm(d.lifecycleVersion))
       .expect(200);
     const g = await migrated
@@ -1085,7 +1110,8 @@ describe('deprecated versions keep their migration list complete', () => {
       )
     ).id as string;
     const d = await deprecation(v);
-    const dep = await alice
+    const dep = await migrated
+      .get(alice)!
       .post(
         `/v1/interface-versions/${v}/deprecate`,
         { sunsetDate: sunset, reason: 'moving to orders' },
@@ -1094,14 +1120,16 @@ describe('deprecated versions keep their migration list complete', () => {
       .expect(200);
     expect(dep.headers.etag).toBe(`"${d.lifecycleVersion + 1}"`);
     // Deprecating twice: 409 with the current version, 412 with the old one.
-    await alice
+    await migrated
+      .get(alice)!
       .post(
         `/v1/interface-versions/${v}/deprecate`,
         { sunsetDate: sunset, reason: 'again' },
         ifm(d.lifecycleVersion + 1),
       )
       .expect(409);
-    await alice
+    await migrated
+      .get(alice)!
       .post(
         `/v1/interface-versions/${v}/deprecate`,
         { sunsetDate: sunset, reason: 'again' },
@@ -1124,7 +1152,8 @@ describe('deprecated versions keep their migration list complete', () => {
     });
     expect(await taskState(after.migrations[0]!.migrationTaskId)).toBe('proposed');
     const m = after.migrations[0]!;
-    const st = await dave
+    const st = await migrated
+      .get(dave)!
       .post(
         `/v1/consumer-migrations/${m.id}/status`,
         { status: 'in_progress', reason: 'started' },

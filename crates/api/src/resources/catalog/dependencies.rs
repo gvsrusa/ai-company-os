@@ -53,7 +53,12 @@ fn truncate(s: String, limit: usize) -> String {
     String::from_utf16_lossy(&s.encode_utf16().take(limit).collect::<Vec<_>>())
 }
 /// A consumer that pins a deprecated version receives a migration task in its owning project.
-async fn migrate_consumer(tx: &mut Tx, edge: &str, actor: &str) -> Result<(), Problem> {
+pub(in crate::resources) async fn migrate_consumer(
+    tx: &mut Tx,
+    edge: &str,
+    actor: &str,
+    reason: &str,
+) -> Result<(), Problem> {
     let row=sqlx::query("SELECT v.id::text,v.semantic_version,v.sunset_date::text,i.name AS interface,r.semantic_version AS replacement,a.name AS consumer,e.environment
         FROM dependency_edges e JOIN applications a ON a.id=e.consumer_application_id JOIN interface_versions v ON v.id=e.interface_version_id
         JOIN interfaces i ON i.id=v.interface_id LEFT JOIN interface_versions r ON r.id=v.replacement_version_id WHERE e.id=$1::text::uuid AND v.lifecycle='deprecated'")
@@ -75,7 +80,7 @@ async fn migrate_consumer(tx: &mut Tx, edge: &str, actor: &str) -> Result<(), Pr
     let title = truncate(format!("Migrate {consumer} off {interface} {version}"), 300);
     let description = truncate(
         format!(
-            "{interface} {version} is deprecated and will be retired after {sunset}. Move {consumer} ({environment}) to {target}.\n\nReason: The dependency was declared after the version was deprecated."
+            "{interface} {version} is deprecated and will be retired after {sunset}. Move {consumer} ({environment}) to {target}.\n\nReason: {reason}"
         ),
         10000,
     );
@@ -165,7 +170,13 @@ async fn insert(
             Some(d) if d.is_unique_violation()=>Problem::ResourceConflict("This dependency is already recorded."),
             Some(d) if d.is_foreign_key_violation()=>Problem::MissingDetail("A referenced resource was not found in this company."),_=>e.into()})?;
     if lifecycle == "deprecated" {
-        migrate_consumer(&mut tx, &edge, &user).await?;
+        migrate_consumer(
+            &mut tx,
+            &edge,
+            &user,
+            "The dependency was declared after the version was deprecated.",
+        )
+        .await?;
     }
     sqlx::query("INSERT INTO asset_relations(tenant_id,company_id,from_type,from_id,relation,to_type,to_id,origin,evidence_id,created_by)
         VALUES($1::text::uuid,$2::text::uuid,'application',$3::text::uuid,'consumes','interface',$4::text::uuid,'catalog',$5::text::uuid,$6::text::uuid)

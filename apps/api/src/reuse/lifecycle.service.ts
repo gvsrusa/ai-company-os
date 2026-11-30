@@ -229,6 +229,7 @@ export class LifecycleService {
       .where('m.interface_version_id', '=', id)
       .orderBy('a.name')
       .orderBy('e.environment')
+      .orderBy('m.id')
       .execute();
     const completions = rows.length
       ? await trx
@@ -758,6 +759,7 @@ export class LifecycleService {
             .select(['id', 'application_id', 'source_uri', 'default_branch'])
             .where('application_id', 'in', appIds)
             .orderBy('source_uri')
+            .orderBy('id')
             .execute()
         : [],
       projectIds.length
@@ -777,6 +779,7 @@ export class LifecycleService {
             .select(['d.task_id', 'o.id', 'o.title', 'o.state'])
             .where('d.task_id', 'in', taskIds)
             .where('o.state', 'not in', NON_BLOCKING)
+            .orderBy('o.id')
             .execute()
         : [],
     ]);

@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, TaskDetail, VersionDeprecation } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -12,6 +13,8 @@ import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+const migrated = new Map<ApiClient, ApiClient>();
 let alice: ApiClient;
 let carol: ApiClient;
 let dave: ApiClient;
@@ -28,7 +31,12 @@ const ok = async <T>(r: Promise<{ status: number; body: T }>, status: number) =>
 };
 const deprecation = async () =>
   VersionDeprecation.parse(
-    (await alice.get(`/v1/interface-versions/${p.ordersV1}/migrations`, h).expect(200)).body,
+    await compareApiRead(
+      migrated.get(alice)!,
+      alice,
+      `/v1/interface-versions/${p.ordersV1}/migrations`,
+      h,
+    ),
   );
 const migrationOf = async (app: string) =>
   (await deprecation()).migrations.find((m) => m.consumerApplicationId === app)!;
@@ -71,7 +79,7 @@ const migratedBody = (app: string, overrides: Record<string, unknown> = {}, ev =
   ...overrides,
 });
 const complete = (who: ApiClient, migrationId: string, body: unknown, version: number) =>
-  who.post(`/v1/consumer-migrations/${migrationId}/complete`, body, ifm(version));
+  migrated.get(who)!.post(`/v1/consumer-migrations/${migrationId}/complete`, body, ifm(version));
 const completions = async (migrationId: string) =>
   Number(
     (
@@ -106,11 +114,16 @@ async function version(semver: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
+  migrated.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  migrated.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  migrated.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   bob = await api.as('bob@beta.test');
+  migrated.set(bob, client(native.publicUrl, 'bob@beta.test'));
   const tenant = await createTenant(alice, 'completion-tenant');
   for (const [who, role] of [
     [carol, 'auditor'],
@@ -149,7 +162,8 @@ beforeAll(async () => {
   ids.v15 = await version('1.5.0');
   ids.v2 = await version('2.0.0');
   const v = await deprecation();
-  await alice
+  await migrated
+    .get(alice)!
     .post(
       `/v1/interface-versions/${p.ordersV1}/deprecate`,
       {
@@ -162,15 +176,17 @@ beforeAll(async () => {
     .expect(200);
 });
 afterAll(async () => {
-  await api.close();
-  await db.drop();
+  await stopNative(native?.child);
+  await api?.close();
+  await db?.drop();
 });
 
 describe('migration completion (ADR-0077)', () => {
   it('progress no longer closes a migration; closing needs the completion form', async () => {
     const m = await migrationOf(ids.analytics!);
     expect(m.status).toBe('pending');
-    await dave
+    await migrated
+      .get(dave)!
       .post(
         `/v1/consumer-migrations/${m.id}/status`,
         { status: 'migrated', reason: 'done' },
@@ -248,9 +264,15 @@ describe('migration completion (ADR-0077)', () => {
     // An obsolete replacement: pinned, but deprecated.
     await pin(ids.analytics!, ids.v15!);
     const v15 = VersionDeprecation.parse(
-      (await alice.get(`/v1/interface-versions/${ids.v15}/migrations`, h).expect(200)).body,
+      await compareApiRead(
+        migrated.get(alice)!,
+        alice,
+        `/v1/interface-versions/${ids.v15}/migrations`,
+        h,
+      ),
     );
-    await alice
+    await migrated
+      .get(alice)!
       .post(
         `/v1/interface-versions/${ids.v15}/deprecate`,
         {
@@ -395,11 +417,13 @@ describe('migration completion (ADR-0077)', () => {
     const [c1, c2, r] = await Promise.all([
       complete(dave, billing.id, body, billing.version),
       complete(alice, billing.id, body, billing.version),
-      alice.post(
-        `/v1/interface-versions/${p.ordersV1}/retire`,
-        { reason: 'sunset reached' },
-        ifm(d.lifecycleVersion),
-      ),
+      migrated
+        .get(alice)!
+        .post(
+          `/v1/interface-versions/${p.ordersV1}/retire`,
+          { reason: 'sunset reached' },
+          ifm(d.lifecycleVersion),
+        ),
     ]);
     const codes = [c1.status, c2.status].sort();
     expect(codes[0]).toBe(200);
@@ -410,7 +434,8 @@ describe('migration completion (ADR-0077)', () => {
     expect([200, 409]).toContain(r.status);
     if (r.status === 409) {
       expect(r.body.detail).toMatch(/1 consumer\(s\) have not migrated/);
-      await alice
+      await migrated
+        .get(alice)!
         .post(
           `/v1/interface-versions/${p.ordersV1}/retire`,
           { reason: 'sunset reached' },
