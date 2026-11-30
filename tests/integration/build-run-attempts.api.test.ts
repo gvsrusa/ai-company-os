@@ -415,7 +415,14 @@ describe('GitHub Actions rerun attempts in build history (ADR-0085)', () => {
     });
     const r = await sync();
     expect(revisionOf(r, PAGED)).toMatchObject({ coverage: 'complete', pages: 2, runs: 101 });
-    expect((await ofRun('905')).map((b) => [b.runAttempt, b.revision])).toEqual([[1, PAGED]]);
+    // This sync stores 301 builds. The public list returns only the latest 100.
+    const pageTwo = await db.su.query<{ id: string }>(
+      `SELECT id FROM builds WHERE repository_id = $1 AND external_id = '905'`,
+      [ids.repo],
+    );
+    expect(pageTwo.rows).toHaveLength(1);
+    const build = await compareApiRead(nativeAlice, alice, `/v1/builds/${pageTwo.rows[0]!.id}`, h);
+    expect(build).toMatchObject({ externalId: '905', runAttempt: 1, revision: PAGED });
     expect(revisionOf(r, REPEATED)).toMatchObject({
       coverage: 'partial',
       pages: 2,
