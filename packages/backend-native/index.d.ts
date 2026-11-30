@@ -400,3 +400,20 @@ export class NativeMcpClient {
   list(transport: NativeOutboundTransport): Promise<NativeMcpReply>;
   call(transport: NativeOutboundTransport, name: string, args: string): Promise<NativeMcpReply>;
 }
+
+export interface PrototypeView {
+  viewport: 'desktop' | 'narrow';
+  width: number;
+  height: number;
+  png: Buffer;
+  violations: { id: string; impact: string | null; help: string; nodes: number }[];
+  critical: number;
+  serious: number;
+  cssVars: Record<string, string>;
+}
+
+export class NativePrototypeRenderer {
+  constructor(node: string, driverScript: string, axeSource: string);
+  render(html: string, tokens: string): Promise<PrototypeView[]>;
+  close(): Promise<void>;
+}

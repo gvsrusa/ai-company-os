@@ -12,6 +12,7 @@ doctest = false
 
 [dependencies]
 aicos-js-json = { path = "../js-json" }
+aicos-render = { path = "../render" }
 aicos-push = { path = "../push" }
 aicos-integrations = { path = "../integrations" }
 aicos-outbound = { path = "../outbound" }

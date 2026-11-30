@@ -78,6 +78,8 @@ The Rust API creates and lists design briefs, loads their concepts, reviews, ren
 
 The Rust API serves implementation review details and records approval or rejection of material deviations. It checks the review revision, the requester’s identity and the reviewer’s design authority before recording a decision.
 
+The API renders design prototypes through Rust at both review viewports. Rust drives the pinned Playwright package over a private pipe, serves the document offline with its content security policy, applies design tokens and runs axe-core. The driver still requires Node and Chromium. Comparisons against the prior renderer produced identical PNG bytes, computed CSS and accessibility findings, including after a browser restart and during queued renders.
+
 Design implementation reviews decode and compare the approved and submitted Chromium screenshots in Rust. The decoder validates chunk checksums, dimensions and decompression limits; the review retains its existing channel tolerance and viewport scoring.
 
 The Rust API reads and changes task coordinators. Each handoff checks the coordination revision, locks the open task and records its history, audit and outbox event together. Both servers return the same history, candidate list and revision ETag.

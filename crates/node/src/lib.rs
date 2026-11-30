@@ -7,6 +7,7 @@ pub mod png;
 pub mod push;
 pub mod readonly;
 pub mod receipt;
+pub mod render;
 pub mod routing;
 pub mod runner;
 pub mod spend;
