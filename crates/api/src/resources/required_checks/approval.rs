@@ -274,6 +274,38 @@ pub(in crate::resources) async fn verify_approval(
     }
 }
 
+pub(in crate::resources) async fn binding(
+    tx: &mut crate::resources::Tx,
+    target: &Value,
+) -> Result<Option<Value>, Problem> {
+    let state = stored_report(tx, target, true).await?;
+    if state["required"] != true {
+        return Ok(None);
+    }
+    let checks = state["checks"].as_array().ok_or(Problem::Internal)?;
+    let head = target["headSha"].as_str().ok_or(Problem::Internal)?;
+    if state["readHeadSha"] != target["headSha"]
+        || state["readCompleteness"] != "complete"
+        || checks.iter().any(|c| c["result"] != "passed")
+    {
+        let why = unmet(
+            &state,
+            &checks.iter().collect::<Vec<_>>(),
+            head.get(..12).ok_or(Problem::Internal)?,
+        );
+        return Err(Problem::ApprovalConflict(
+            "required_checks_unmet",
+            format!("This repository requires named CI checks before merge: {why}."),
+        ));
+    }
+    let runs = checks
+        .iter()
+        .map(|c| json!({"name":c["name"],"appId":c["appId"],"checkRunId":c["checkRunId"]}))
+        .collect::<Vec<_>>();
+    Ok(Some(
+        json!({"policyVersion":state["policyVersion"],"policyDigest":policy_digest(checks),"runs":runs}),
+    ))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

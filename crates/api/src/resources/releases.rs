@@ -1,6 +1,6 @@
 //! Tenant-scoped build, CI history and deployment inspection.
 mod approval_target;
-pub(super) use approval_target::verify_approval;
+pub(super) use approval_target::{promotion_target, verify_approval};
 mod build_input;
 mod compare;
 mod deploy;

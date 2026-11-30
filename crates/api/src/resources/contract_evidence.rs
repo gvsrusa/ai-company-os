@@ -289,3 +289,20 @@ pub(super) async fn verify_approval(tx: &mut Tx, t: &Value) -> Result<(), Proble
     }
     Ok(())
 }
+
+pub(super) async fn binding(tx: &mut Tx, key: &str) -> Result<Option<Value>, Problem> {
+    let pr = pull(tx, key).await?;
+    if !pr.required {
+        return Ok(None);
+    }
+    let check=Check::load(tx,&pr,None,None).await?.ok_or_else(||Problem::ApprovalConflict("contract_evidence_required","This repository requires contract evidence for merge. Run an impact check of the pull request first.".into()))?;
+    if !check.reasons.is_empty() {
+        return Err(Problem::ContractEvidenceStale(format!(
+            "The latest impact check no longer describes the pull request ({}). Run the check again.",
+            check.reasons.join(", ").replace('_', " ")
+        )));
+    }
+    Ok(Some(
+        json!({"checkId":check.dto["id"],"evidenceDigest":snapshot::evidence_digest(&check.dto,check.versions.as_deref())?}),
+    ))
+}

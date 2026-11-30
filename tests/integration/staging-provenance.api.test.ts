@@ -94,11 +94,13 @@ const recordBuild = async (revision: string, digest: string) =>
 const request = (body: Record<string, unknown>) =>
   migrated.get(alice)!.post(`/v1/applications/${p.commerceApp}/deployments`, body, h);
 const askApproval = async (deploymentId: string) => {
-  const r = await carol.post(
-    `/v1/companies/${p.company}/approval-requests`,
-    { action: 'deployment.promote', target: { deploymentId }, reason: 'Release' },
-    h,
-  );
+  const r = await carol
+    .at(native.publicUrl)
+    .post(
+      `/v1/companies/${p.company}/approval-requests`,
+      { action: 'deployment.promote', target: { deploymentId }, reason: 'Release' },
+      h,
+    );
   if (r.status !== 201) throw new Error(`${r.status} ${JSON.stringify(r.body)}`);
   const req = ApprovalRequest.parse(r.body);
   await alice
@@ -589,11 +591,13 @@ describe('promote the exact artifact verified in staging (ADR-0085)', () => {
       artifactDigest: dg('b'),
     }).expect(409);
     expect(r.body.code).toBe('staging_evidence_required');
-    const ask = await carol.post(
-      `/v1/companies/${p.company}/approval-requests`,
-      { action: 'deployment.promote', target: { deploymentId: ids.prodB }, reason: 'Release' },
-      h,
-    );
+    const ask = await carol
+      .at(native.publicUrl)
+      .post(
+        `/v1/companies/${p.company}/approval-requests`,
+        { action: 'deployment.promote', target: { deploymentId: ids.prodB }, reason: 'Release' },
+        h,
+      );
     expect(ask.status).toBe(409);
     expect(ask.body.code).toBe('staging_evidence_required');
     // Staging is unaffected.
@@ -629,11 +633,13 @@ describe('promote the exact artifact verified in staging (ADR-0085)', () => {
     ids.linkA2 = next.linkId;
     expect(ids.checkA2).not.toBe(ids.checkA1);
     // The deployment is still bound to the first check: an approval cannot even be asked.
-    const ask = await carol.post(
-      `/v1/companies/${p.company}/approval-requests`,
-      { action: 'deployment.promote', target: { deploymentId: ids.prodA }, reason: 'Release' },
-      h,
-    );
+    const ask = await carol
+      .at(native.publicUrl)
+      .post(
+        `/v1/companies/${p.company}/approval-requests`,
+        { action: 'deployment.promote', target: { deploymentId: ids.prodA }, reason: 'Release' },
+        h,
+      );
     expect(ask.status).toBe(409);
     expect(ask.body.detail).toMatch(/deciding staging check changed/);
     expect((await trace(ids.prodA!)).stagingEvidence).toMatchObject({ holds: false });

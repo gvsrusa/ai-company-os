@@ -91,7 +91,7 @@ const get = async (id: string, as: ApiClient = alice) => {
   return ApprovalRequest.parse(result.body);
 };
 const ask = async (as: ApiClient, n: number, extra: Record<string, unknown> = {}) => {
-  const r = await as.post(
+  const r = await as.at(native.publicUrl).post(
     `/v1/companies/${p.company}/approval-requests`,
     {
       action: 'pull_request.merge',
@@ -367,21 +367,34 @@ describe('gated pull request merge', () => {
       target: { pullRequestId: prIds[1] },
       reason: 'ready',
     };
-    await dave.post(base, { ...good, action: 'data.export' }, h).expect(400);
+    await dave
+      .at(native.publicUrl)
+      .post(base, { ...good, action: 'data.export' }, h)
+      .expect(400);
     const bad = await dave
+      .at(native.publicUrl)
       .post(base, { ...good, target: { pullRequestId: prIds[1], extra: 1 } }, h)
       .expect(400);
     expect(bad.body.errors[0].path).toMatch(/^target/);
     await dave
+      .at(native.publicUrl)
       .post(base, { ...good, target: { pullRequestId: prIds[1], headSha: sha('e') } }, h)
       .expect(409);
-    await dave.post(base, { ...good, evidenceIds: [randomUUID()] }, h).expect(404);
-    await dave.post(base, { ...good, target: { pullRequestId: randomUUID() } }, h).expect(404);
+    await dave
+      .at(native.publicUrl)
+      .post(base, { ...good, evidenceIds: [randomUUID()] }, h)
+      .expect(404);
+    await dave
+      .at(native.publicUrl)
+      .post(base, { ...good, target: { pullRequestId: randomUUID() } }, h)
+      .expect(404);
     const key = { ...h, 'Idempotency-Key': `approval-${randomUUID()}` };
-    const first = ApprovalRequest.parse((await dave.post(base, good, key).expect(201)).body);
+    const first = ApprovalRequest.parse(
+      (await dave.at(native.publicUrl).post(base, good, key).expect(201)).body,
+    );
     const replay = ApprovalRequest.parse((await dave.post(base, good, key).expect(201)).body);
     expect(replay.id).toBe(first.id);
-    await dave.post(base, good, h).expect(409); // one open request per exact target
+    await dave.at(native.publicUrl).post(base, good, h).expect(409); // one open request per exact target
     expect(first).toMatchObject({
       action: 'pull_request.merge',
       status: 'pending',
@@ -651,6 +664,7 @@ describe('gated pull request merge', () => {
       await dave.post(`/v1/approval-requests/${r.id}/execute`, {}, ifm(r.version)).expect(404);
       await dave.get(`/v1/companies/${p.company}/approval-requests`, h).expect(404);
       await dave
+        .at(native.publicUrl)
         .post(
           `/v1/companies/${p.company}/approval-requests`,
           { action: 'pull_request.merge', target: { pullRequestId: prIds[13] }, reason: 'x' },
@@ -792,6 +806,7 @@ describe('gated pull request merge', () => {
       await bob.get(`/v1/companies/${p.company}/approval-requests`, headers).expect(404);
       await bob.get(`/v1/companies/${p.company}/approval-policies`, headers).expect(404);
       await bob
+        .at(native.publicUrl)
         .post(
           `/v1/companies/${p.company}/approval-requests`,
           { action: 'pull_request.merge', target: { pullRequestId: prIds[7] }, reason: 'x' },
@@ -801,6 +816,7 @@ describe('gated pull request merge', () => {
     }
     // Bob's own company cannot name Alice's pull request.
     await bob
+      .at(native.publicUrl)
       .post(
         `/v1/companies/${bp.company}/approval-requests`,
         { action: 'pull_request.merge', target: { pullRequestId: prIds[7] }, reason: 'x' },

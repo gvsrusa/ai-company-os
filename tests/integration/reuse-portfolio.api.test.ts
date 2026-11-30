@@ -700,6 +700,7 @@ describe('reuse candidates and proposals (CAP-014)', () => {
     });
     // Nobody else can raise the approval for it; the proposer cannot approve it.
     await alice
+      .at(native.publicUrl)
       .post(
         `/v1/companies/${p.company}/approval-requests`,
         { action: 'architecture.reuse', target: { reuseProposalId: prop.id }, reason: 'mine' },
@@ -961,7 +962,7 @@ describe('multi-stage deprecation (CAP-015)', () => {
 
   it('an exception approved and executed by others names exactly the consumers left behind', async () => {
     const ask = (who: ApiClient, versionId = p.ordersV1) =>
-      who.post(
+      who.at(native.publicUrl).post(
         `/v1/companies/${p.company}/approval-requests`,
         {
           action: 'contract.retire_exception',
@@ -1102,6 +1103,7 @@ describe('multi-stage deprecation (CAP-015)', () => {
     );
     expect(d.migrations).toEqual([]);
     await dave
+      .at(native.publicUrl)
       .post(
         `/v1/companies/${p.company}/approval-requests`,
         { action: 'contract.retire_exception', target: { interfaceVersionId: v }, reason: 'none' },

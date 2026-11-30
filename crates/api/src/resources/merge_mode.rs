@@ -251,3 +251,44 @@ pub(super) async fn verify_approval(tx: &mut Tx, raw: &Value) -> Result<(), Prob
     };
     Err(Problem::ApprovalConflict("merge_mode_changed", message))
 }
+
+pub(super) async fn merge_target(
+    tx: &mut Tx,
+    company: &str,
+    key: &str,
+    expected: Option<&str>,
+) -> Result<Value, Problem> {
+    let row=sqlx::query("SELECT p.id::text,p.repository_id::text,p.state,p.number,p.head_sha,p.base_branch,r.owner_name,r.repo_name FROM pull_requests p JOIN repositories r ON r.id=p.repository_id WHERE p.id=$1::text::uuid AND p.company_id=$2::text::uuid")
+        .bind(key).bind(company).fetch_optional(&mut **tx).await?.ok_or(Problem::Missing)?;
+    let head: &str = row.try_get("head_sha")?;
+    let number: i32 = row.try_get("number")?;
+    let state: &str = row.try_get("state")?;
+    if state != "open" {
+        return Err(Problem::LifecycleConflict(format!(
+            "Only an open pull request can be merged (#{number} is {state})."
+        )));
+    }
+    if let Some(expected) = expected
+        && head != expected
+    {
+        return Err(Problem::LifecycleConflict(format!(
+            "Pull request #{number} was last read at {}, not {}. Refresh it and review the new head.",
+            head.chars().take(12).collect::<String>(),
+            &expected[..12]
+        )));
+    }
+    let repository: &str = row.try_get("repository_id")?;
+    let mut target = json!({"pullRequestId":row.try_get::<&str,_>("id")?,"repositoryId":repository,"owner":row.try_get::<&str,_>("owner_name")?,"repo":row.try_get::<&str,_>("repo_name")?,"number":number,"headSha":head,"baseBranch":row.try_get::<&str,_>("base_branch")?});
+    if let Some(binding) = super::contract_evidence::binding(tx, key).await? {
+        target["contractEvidence"] = binding;
+    }
+    if let Some(binding) = super::required_checks::binding(tx, &target).await? {
+        target["requiredChecks"] = binding;
+    }
+    let mode = view(tx, repository).await?;
+    if mode["version"] != 0 {
+        target["mergeMode"] = json!({"mode":mode["mode"],"version":mode["version"]});
+    }
+    Target::parse(&target).ok_or(Problem::Internal)?;
+    Ok(target)
+}

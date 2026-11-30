@@ -4,6 +4,7 @@ mod decision;
 pub(super) use create::create;
 pub(super) use requests::load;
 mod policies;
+mod raise;
 mod requests;
 mod revoke;
 mod title;
@@ -38,7 +39,7 @@ pub fn router() -> Router<App> {
         .route("/v1/tenants/{tenant_id}/approvals", get(center::get))
         .route(
             "/v1/companies/{company_id}/approval-requests",
-            get(requests::list),
+            get(requests::list).post(raise::handle),
         )
         .route(
             "/v1/approval-requests/{request_id}/decisions",

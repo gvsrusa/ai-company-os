@@ -246,11 +246,13 @@ const check = async (prId: string, head: string) =>
     ).body,
   );
 const ask = (prId: string, as: ApiClient = alice) =>
-  as.post(
-    `/v1/companies/${p.company}/approval-requests`,
-    { action: 'pull_request.merge', target: { pullRequestId: prId }, reason: 'Reviewed.' },
-    h,
-  );
+  as
+    .at(native.publicUrl)
+    .post(
+      `/v1/companies/${p.company}/approval-requests`,
+      { action: 'pull_request.merge', target: { pullRequestId: prId }, reason: 'Reviewed.' },
+      h,
+    );
 const get = async (id: string) =>
   ApprovalRequest.parse((await alice.get(`/v1/approval-requests/${id}`, h).expect(200)).body);
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });

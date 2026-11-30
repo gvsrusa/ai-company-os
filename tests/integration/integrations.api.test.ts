@@ -761,6 +761,7 @@ describe('MCP tool gateway and scoped REST tool (INT-005)', () => {
     // A person cannot ask for a path that URL parsing would rewrite either.
     for (const path of ['/v1/orders/.\t./admin', '/v1/orders/x\\..\\admin', '/v1/orders/%5Cadmin'])
       await dave
+        .at(native.publicUrl)
         .post(
           `/v1/companies/${p.company}/approval-requests`,
           {
@@ -1020,6 +1021,42 @@ describe('read-only database connector and approved export (INT-007)', () => {
       summary: expect.objectContaining({ sha256: result.sha256, rows: 4 }),
     });
   });
+});
+
+it('binds manual REST, MCP and database approval targets and replays them across servers', async () => {
+  const path = `/v1/companies/${p.company}/approval-requests`;
+  const cases = [
+    {
+      action: 'http.write',
+      target: {
+        connectionId: ids.http,
+        method: 'PATCH',
+        path: '/v1/orders/52',
+        query: { view: 'full' },
+        body: { quantity: 8 },
+      },
+      expected: { alias: 'orders', url: `${rest.url}/api/v1/orders/52?view=full` },
+    },
+    {
+      action: 'mcp.call',
+      target: { connectionId: ids.mcp, tool: 'create_ticket' },
+      expected: { arguments: {} },
+    },
+    {
+      action: 'data.export',
+      target: { connectionId: ids.pg, query: '  SELECT 42  ' },
+      expected: { query: 'SELECT 42' },
+    },
+  ];
+  for (const { action, target, expected } of cases) {
+    const request = { action, target, reason: 'Manual approval' };
+    const headers = { ...h, 'Idempotency-Key': randomUUID() };
+    const current = await nativeAlice.post(path, request, headers).expect(201);
+    expect(current.body.target).toMatchObject(expected);
+    const replay = await alice.post(path, request, headers).expect(201);
+    expect(replay.body).toEqual(current.body);
+    expect(replay.headers.etag).toBe(current.headers.etag);
+  }
 });
 
 describe('event subscriptions and the outbox relay (INT-012)', () => {

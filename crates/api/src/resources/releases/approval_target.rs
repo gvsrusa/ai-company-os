@@ -111,6 +111,9 @@ pub(in crate::resources) async fn verify_approval(tx: &mut Tx, t: &Value) -> Res
             "This approval was requested before production approvals named the release they replace, so it needs a fresh review. Request a new approval for {revision}."
         )));
     }
+    verify_staging(tx, t).await
+}
+async fn verify_staging(tx: &mut Tx, t: &Value) -> Result<(), Problem> {
     let row=sqlx::query("SELECT d.staging_deployment_id::text AS staging,d.staging_check_id::text AS check_id,coalesce(p.require_verified_staging,false) AS required
         FROM deployments d LEFT JOIN application_release_policies p ON p.application_id=d.application_id
         WHERE d.id=$1::text::uuid AND d.environment='production' AND d.rolls_back_deployment_id IS NULL")
@@ -142,4 +145,42 @@ pub(in crate::resources) async fn verify_approval(tx: &mut Tx, t: &Value) -> Res
         return Err(Problem::StagingStale("The deciding staging check changed after this deployment was bound to it. Review the new check, promote the staging deployment again to bind it, and request a new approval.".into()));
     }
     Ok(())
+}
+
+pub(in crate::resources) async fn promotion_target(
+    tx: &mut Tx,
+    company: &str,
+    key: &str,
+) -> Result<Value, Problem> {
+    let d = deploy::detail(tx, key).await?;
+    if d["companyId"] != company {
+        return Err(Problem::Missing);
+    }
+    let status = d["status"].as_str().ok_or(Problem::Internal)?;
+    if status != "requested" {
+        return Err(Problem::LifecycleConflict(format!(
+            "Only a requested deployment can be promoted (this one is {status})."
+        )));
+    }
+    let env = d["environment"].as_str().ok_or(Problem::Internal)?;
+    if d["requiresApproval"] != true {
+        return Err(Problem::LifecycleConflict(format!(
+            "Promotion to {env} needs no approval under this company's policy; promote it directly."
+        )));
+    }
+    let previous:Option<String>=sqlx::query_scalar("SELECT json_build_object('deploymentId',id,'revision',revision,'artifactDigest',artifact_digest,'buildId',build_id)::text FROM deployments WHERE application_id=$1::text::uuid AND environment=$2 AND status='succeeded' ORDER BY finished_at DESC NULLS LAST,created_at DESC,id DESC LIMIT 1")
+        .bind(d["applicationId"].as_str()).bind(env).fetch_optional(&mut **tx).await?;
+    let previous: Value = previous
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| Problem::Internal)?
+        .unwrap_or_default();
+    let mut target = json!({"deploymentId":d["id"],"applicationId":d["applicationId"],"environment":env,"revision":d["revision"],"artifactDigest":d["artifactDigest"],"artifactId":d["artifactId"],"buildId":d["buildId"],"repositoryId":d["repositoryId"],"replaces":previous});
+    if !d["stagingDeploymentId"].is_null() && !d["stagingCheckId"].is_null() {
+        target["stagingEvidence"] =
+            json!({"deploymentId":d["stagingDeploymentId"],"checkId":d["stagingCheckId"]});
+    }
+    verify_staging(tx, &target).await?;
+    Ok(target)
 }

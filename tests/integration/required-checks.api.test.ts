@@ -252,11 +252,13 @@ const putPolicy = async (requiredChecks: { name: string; appId: string | null }[
     .put(policyUrl(), { requiredChecks }, { ...h, 'If-Match': `"${(await policy()).version}"` })
     .expect(200);
 const ask = (prId: string) =>
-  alice.post(
-    `/v1/companies/${p.company}/approval-requests`,
-    { action: 'pull_request.merge', target: { pullRequestId: prId }, reason: 'Reviewed.' },
-    h,
-  );
+  alice
+    .at(native.publicUrl)
+    .post(
+      `/v1/companies/${p.company}/approval-requests`,
+      { action: 'pull_request.merge', target: { pullRequestId: prId }, reason: 'Reviewed.' },
+      h,
+    );
 const get = async (id: string) =>
   ApprovalRequest.parse((await alice.get(`/v1/approval-requests/${id}`, h).expect(200)).body);
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });

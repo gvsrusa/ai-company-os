@@ -32,6 +32,17 @@ pub(in crate::resources) async fn create(
     target: &Value,
     reason: &str,
 ) -> Result<String, Problem> {
+    with_evidence(ctx, id, company, action, target, reason, &[]).await
+}
+pub(super) async fn with_evidence(
+    ctx: &mut TenantScope,
+    id: &RequestId,
+    company: &str,
+    action: &str,
+    target: &Value,
+    reason: &str,
+    evidence: &[String],
+) -> Result<String, Problem> {
     let digest = aicos_workspace::revision(aicos_js_json::stringify::canonical(target).as_bytes());
     let expired: Vec<(String,String)> = sqlx::query_as(
         "UPDATE approval_requests SET status='expired'
@@ -52,11 +63,11 @@ pub(in crate::resources) async fn create(
     }
     let (request,version): (String,i32) = sqlx::query_as(
         "INSERT INTO approval_requests
-         (tenant_id,company_id,action,target,target_digest,requested_by_type,requested_by_id,correlation_id,reason)
-         VALUES ($1::text::uuid,$2::text::uuid,$3,$4::text::jsonb,$5,'human',$6::text::uuid,$7::text::uuid,$8)
+         (tenant_id,company_id,action,target,target_digest,requested_by_type,requested_by_id,correlation_id,reason,evidence_ids)
+         VALUES ($1::text::uuid,$2::text::uuid,$3,$4::text::jsonb,$5,'human',$6::text::uuid,$7::text::uuid,$8,$9::text[]::uuid[])
          RETURNING id::text,policy_version"
     ).bind(&ctx.tenant).bind(company).bind(action).bind(target.to_string()).bind(&digest)
-        .bind(&ctx.user).bind(&id.0).bind(reason).fetch_one(&mut *ctx.tx).await
+        .bind(&ctx.user).bind(&id.0).bind(reason).bind(evidence).fetch_one(&mut *ctx.tx).await
         .map_err(|e| if e.as_database_error().is_some_and(|d| d.is_unique_violation()) {
             Problem::ResourceConflict("An approval request for this exact target is already open.")
         } else {e.into()})?;

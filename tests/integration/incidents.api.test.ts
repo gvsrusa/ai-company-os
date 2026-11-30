@@ -577,6 +577,7 @@ describe('remediation change records (OPS-005)', () => {
     const req = ApprovalRequest.parse(
       (
         await dave
+          .at(native.publicUrl)
           .post(
             `/v1/companies/${p.company}/approval-requests`,
             {
@@ -592,6 +593,7 @@ describe('remediation change records (OPS-005)', () => {
     // A low-risk record is not approved by request.
     const low = await newChange(ids.incidentTask!, 'low');
     await dave
+      .at(native.publicUrl)
       .post(
         `/v1/companies/${p.company}/approval-requests`,
         { action: 'change.implement', target: { changeRecordId: low.id }, reason: 'x' },
@@ -717,8 +719,11 @@ describe('Dependabot alerts (OPS-004)', () => {
 
   it('403/404 is recorded as not enabled, never as zero; a GitHub outage is recorded and 503', async () => {
     const r = SecurityAlertSyncResult.parse(
-      (await rustAlice.post(`/v1/repositories/${ids.legacy}/sync-security-alerts`, {}, h).expect(200))
-        .body,
+      (
+        await rustAlice
+          .post(`/v1/repositories/${ids.legacy}/sync-security-alerts`, {}, h)
+          .expect(200)
+      ).body,
     );
     expect(r).toMatchObject({
       outcome: 'not_enabled',
@@ -1178,8 +1183,11 @@ describe('recurring signals (ADR-0041 amendment)', () => {
     github.alerts = [alert(500, 'critical', 'Still open upstream')];
     const sync = async () =>
       SecurityAlertSyncResult.parse(
-        (await rustAlice.post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h).expect(200))
-          .body,
+        (
+          await rustAlice
+            .post(`/v1/repositories/${ids.repo}/sync-security-alerts`, {}, h)
+            .expect(200)
+        ).body,
       );
     expect(await sync()).toMatchObject({ outcome: 'synced', recorded: 1 });
     const rows = () =>

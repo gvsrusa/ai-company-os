@@ -314,6 +314,7 @@ const humanAsks = async (prId: string) =>
   ApprovalRequest.parse(
     (
       await alice
+        .at(native.publicUrl)
         .post(
           `/v1/companies/${p.company}/approval-requests`,
           { action: 'pull_request.merge', target: { pullRequestId: prId }, reason: 'Reviewed.' },
