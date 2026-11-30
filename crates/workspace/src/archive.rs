@@ -145,7 +145,9 @@ fn replace(stage: &Path, dest: &Path) -> io::Result<()> {
                 }
                 return Ok(());
             }
-            Err(Errno::NOTSUP | Errno::NOSYS | Errno::INVAL) => {}
+            // Docker Desktop's shared mount returns ENOTEMPTY when it cannot exchange
+            // populated directories even though the same kernel supports the operation.
+            Err(Errno::NOTSUP | Errno::NOSYS | Errno::INVAL | Errno::NOTEMPTY) => {}
             Err(e) => return Err(e.into()),
         }
     }
