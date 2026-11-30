@@ -37,3 +37,11 @@ export class NativeCursorCodec {
   seal(scope: string, json: string): string;
   open(scope: string, token: string): string | null;
 }
+
+export function stopReportOperation(
+  dir: string,
+  platform: string,
+  poolId: string,
+  now: number,
+  operation: string,
+): Promise<string>;

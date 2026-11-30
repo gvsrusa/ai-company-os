@@ -1,3 +1,5 @@
+pub mod stop_reports;
+
 use napi_derive::napi;
 
 #[napi]

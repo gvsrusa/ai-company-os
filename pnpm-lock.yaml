@@ -384,6 +384,9 @@ importers:
       '@aicos/authz':
         specifier: workspace:*
         version: link:../../packages/authz
+      '@aicos/backend-native':
+        specifier: workspace:*
+        version: link:../../packages/backend-native
       '@aicos/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts

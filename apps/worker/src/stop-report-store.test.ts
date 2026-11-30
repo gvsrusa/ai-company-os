@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -192,6 +192,39 @@ describe('persisted stop reports (ADR-0167)', () => {
     expect(st.recorded).toHaveLength(1);
     w2.client.stop();
     await w2.running;
+  });
+
+  it('recovers an entry written in the original Node format and uses its filename on the next save', async () => {
+    const dir = stateDir();
+    const platform = 'https://worker.example.test';
+    const store = createStopReportStore({ dir, platform, poolId: POOL, log: silent });
+    await store.pending();
+    const jobId = randomUUID().toUpperCase();
+    const key = createHash('sha1').update([platform, POOL, jobId, '2'].join('\n')).digest('hex');
+    const name = `stop-${key}.json`;
+    const legacy = {
+      v: 1,
+      platform,
+      poolId: POOL,
+      jobId,
+      attempt: 2,
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 3600000).toISOString(),
+      body: {
+        leaseId: randomUUID(),
+        reason: 'renewal_refused' as const,
+        confirmedLeaseExpiresAt: '2026-01-01T12:00:00.100-06:00',
+        mutations: [],
+      },
+    };
+    writeFileSync(join(dir, name), JSON.stringify(legacy), { mode: 0o600 });
+    expect(await store.pending()).toEqual([legacy]);
+    await store.remove(jobId, 2);
+    expect(files(dir)).toEqual([]);
+    const saved = await store.save({ jobId, attempt: 2, body: legacy.body, ttlMs: 3600000 });
+    expect(saved).toBeTruthy();
+    expect(files(dir)).toEqual([name]);
+    expect(JSON.parse(readFileSync(join(dir, name), 'utf8'))).toEqual(saved);
   });
 
   it('a definitive refusal drops the entry', async () => {

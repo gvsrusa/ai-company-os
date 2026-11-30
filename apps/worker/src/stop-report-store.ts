@@ -1,6 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { chmod, mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
-import path from 'node:path';
+import { stopReportOperation } from '@aicos/backend-native';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 
@@ -20,11 +18,6 @@ import { z } from 'zod';
  */
 
 export const POOL_STOP_REPORT_STORE_MAX = 256;
-/** Largest entry read back (an entry is well under 4 KB). */
-const ENTRY_MAX_BYTES = 16 * 1024;
-const NAME = /^stop-[0-9a-f]{40}\.json$/;
-const TEMP = /^\.stop-[0-9a-f]{40}\.[0-9a-f-]{36}\.tmp$/;
-
 export const StoredStopReportBody = z
   .object({
     leaseId: z.uuid(),
@@ -50,19 +43,16 @@ export const StoredStopReportBody = z
   .strict();
 export type StoredStopReportBody = z.infer<typeof StoredStopReportBody>;
 
-const Entry = z
-  .object({
-    v: z.literal(1),
-    platform: z.string().min(1).max(300),
-    poolId: z.uuid(),
-    jobId: z.uuid(),
-    attempt: z.number().int().min(1).max(3),
-    createdAt: z.iso.datetime({ offset: true }),
-    expiresAt: z.iso.datetime({ offset: true }),
-    body: StoredStopReportBody,
-  })
-  .strict();
-export type StoredStopReport = z.infer<typeof Entry>;
+export interface StoredStopReport {
+  v: 1;
+  platform: string;
+  poolId: string;
+  jobId: string;
+  attempt: number;
+  createdAt: string;
+  expiresAt: string;
+  body: StoredStopReportBody;
+}
 
 export interface StopReportStore {
   /** Persists a report before its first delivery; false when it could not be kept. */
@@ -89,106 +79,55 @@ export interface StopReportStoreOptions {
   maxEntries?: number;
 }
 
-/** An entry's file key: its whole scope, so no two workers or attempts share a file. */
-const keyOf = (platform: string, poolId: string, jobId: string, attempt: number) =>
-  createHash('sha1').update(`${platform}\n${poolId}\n${jobId}\n${attempt}`).digest('hex');
+interface StoreOutcome {
+  entries: StoredStopReport[];
+  warnings: (
+    { kind: 'corrupt'; file: string } | { kind: 'expired'; jobId: string; attempt: number }
+  )[];
+  full: boolean;
+}
 
 export function createStopReportStore(opts: StopReportStoreOptions): StopReportStore {
   const now = opts.now ?? Date.now;
   const platform = new URL(opts.platform).origin;
-  const max = opts.maxEntries ?? POOL_STOP_REPORT_STORE_MAX;
-  const key = (jobId: string, attempt: number) => keyOf(platform, opts.poolId, jobId, attempt);
-  const file = (k: string) => path.join(opts.dir, `stop-${k}.json`);
-  let ready: Promise<void> | null = null;
-
-  /** The directory, created private; a looser existing directory is tightened. */
-  const prepare = () =>
-    (ready ??= (async () => {
-      await mkdir(opts.dir, { recursive: true, mode: 0o700 });
-      const st = await stat(opts.dir);
-      if (!st.isDirectory()) throw new Error('the stop report directory is not a directory');
-      if ((st.mode & 0o077) !== 0) await chmod(opts.dir, 0o700);
-    })().catch((e: unknown) => {
-      ready = null;
-      throw e;
-    }));
-
-  /** Reads every entry file; corrupt ones (and stale temporary files) are removed. */
-  async function scan(): Promise<{ name: string; entry: StoredStopReport }[]> {
-    await prepare();
-    const out: { name: string; entry: StoredStopReport }[] = [];
-    for (const name of await readdir(opts.dir)) {
-      const full = path.join(opts.dir, name);
-      if (TEMP.test(name)) {
-        // A write interrupted by a crash; left a minute in case another worker is writing it.
-        const st = await stat(full).catch(() => null);
-        if (st && now() - st.mtimeMs > 60_000) await rm(full, { force: true });
-        continue;
-      }
-      if (!NAME.test(name)) continue;
-      let entry: StoredStopReport | null = null;
-      try {
-        const st = await stat(full);
-        if (st.isFile() && st.size <= ENTRY_MAX_BYTES) {
-          const parsed = Entry.safeParse(JSON.parse(await readFile(full, 'utf8')));
-          // The name binds the entry to its scope: an edited or moved file is corrupt.
-          const e = parsed.success ? parsed.data : null;
-          if (e && name === `stop-${keyOf(e.platform, e.poolId, e.jobId, e.attempt)}.json`)
-            entry = e;
-        }
-      } catch {
-        entry = null;
-      }
-      if (!entry) {
-        opts.log.warn({ file: name }, 'stop report entry is corrupt; removed');
-        await rm(full, { force: true });
-        continue;
-      }
-      out.push({ name, entry });
-    }
-    return out;
-  }
-
-  return {
-    async save({ jobId, attempt, body, ttlMs }) {
-      try {
-        await prepare();
-        const mine = (await scan()).filter(
-          (e) => e.entry.platform === platform && e.entry.poolId === opts.poolId,
+  const execute = async (operation: object) => {
+    const raw = await stopReportOperation(
+      opts.dir,
+      platform,
+      opts.poolId,
+      now(),
+      JSON.stringify(operation),
+    );
+    const outcome = JSON.parse(raw) as StoreOutcome;
+    for (const warning of outcome.warnings) {
+      if (warning.kind === 'corrupt') {
+        opts.log.warn({ file: warning.file }, 'stop report entry is corrupt; removed');
+      } else {
+        opts.log.warn(
+          { jobId: warning.jobId, attempt: warning.attempt },
+          'stop report expired before delivery; removed',
         );
-        if (mine.length >= max) {
+      }
+    }
+    return outcome;
+  };
+  return {
+    async save({ jobId, attempt, ttlMs, body }) {
+      try {
+        const out = await execute({
+          op: 'save',
+          jobId,
+          attempt,
+          ttlMs,
+          body,
+          maxEntries: opts.maxEntries ?? POOL_STOP_REPORT_STORE_MAX,
+        });
+        if (out.full)
           opts.log.warn(
             { jobId, attempt },
             'stop report store is full; the report is kept in memory only',
           );
-          return null;
-        }
-        const at = now();
-        const entry: StoredStopReport = Entry.parse({
-          v: 1,
-          platform,
-          poolId: opts.poolId,
-          jobId,
-          attempt,
-          createdAt: new Date(at).toISOString(),
-          expiresAt: new Date(at + ttlMs).toISOString(),
-          body: StoredStopReportBody.parse(body),
-        });
-        const k = key(jobId, attempt);
-        const temp = path.join(opts.dir, `.stop-${k}.${randomUUID()}.tmp`);
-        const fh = await open(temp, 'wx', 0o600);
-        try {
-          await fh.writeFile(JSON.stringify(entry), 'utf8');
-          await fh.sync();
-        } finally {
-          await fh.close();
-        }
-        await rename(temp, file(k));
-        // Best effort: the rename itself survives a power loss once the directory is flushed.
-        const d = await open(opts.dir, 'r').catch(() => null);
-        await d?.sync().catch(() => undefined);
-        await d?.close();
-        return entry;
+        return out.entries[0] ?? null;
       } catch (e) {
         opts.log.warn(
           { jobId, attempt, err: (e as Error).message },
@@ -198,28 +137,17 @@ export function createStopReportStore(opts: StopReportStoreOptions): StopReportS
       }
     },
     async remove(jobId, attempt) {
-      await rm(file(key(jobId, attempt)), { force: true }).catch((e: unknown) =>
+      try {
+        await execute({ op: 'remove', jobId, attempt });
+      } catch (e) {
         opts.log.warn(
           { jobId, attempt, err: (e as Error).message },
           'stop report entry not removed',
-        ),
-      );
+        );
+      }
     },
     async pending() {
-      const out: StoredStopReport[] = [];
-      for (const { name, entry } of await scan()) {
-        if (Date.parse(entry.expiresAt) <= now()) {
-          opts.log.warn(
-            { jobId: entry.jobId, attempt: entry.attempt },
-            'stop report expired before delivery; removed',
-          );
-          await rm(path.join(opts.dir, name), { force: true });
-          continue;
-        }
-        if (entry.platform !== platform || entry.poolId !== opts.poolId) continue;
-        out.push(entry);
-      }
-      return out.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+      return (await execute({ op: 'pending' })).entries;
     },
   };
 }
