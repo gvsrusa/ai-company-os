@@ -1,7 +1,8 @@
 import { compareTrace } from '../support/deployment-verification.js';
 import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
+import { createServer, type RequestListener, type Server } from 'node:http';
+import { githubTransport } from '../support/github-transport.js';
 import type { AddressInfo } from 'node:net';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -29,6 +30,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let native: Awaited<ReturnType<typeof startNative>>;
+let transport: Awaited<ReturnType<typeof githubTransport>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -141,7 +143,7 @@ const outcomes = async (deploymentId: string) => {
 };
 
 beforeAll(async () => {
-  github.server = createServer((req, res) => {
+  const serve: RequestListener = (req, res) => {
     const [path] = (req.url ?? '').split('?') as [string];
     let raw = '';
     req.on('data', (c: Buffer) => (raw += c.toString('utf8')));
@@ -198,7 +200,9 @@ beforeAll(async () => {
       }
       return reply(404, { message: 'Not Found' });
     });
-  });
+  };
+  github.server = createServer(serve);
+  transport = await githubTransport(serve);
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   // The real adapter over HTTP; a timeout is simulated where the client would see one.
@@ -207,7 +211,6 @@ beforeAll(async () => {
       ? Promise.reject(new DOMException('The operation timed out.', 'TimeoutError'))
       : fetch(input, init);
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetchImpl, github.url),
   });
@@ -231,6 +234,7 @@ beforeAll(async () => {
   process.env[ids.ghVar] = 'test-only-token';
   ids.hookVar = `${tenantSecretPrefix(tenant)}GH_HOOK`;
   process.env[ids.hookVar] = WEBHOOK_SECRET;
+  native = await startNative(db.runtimeUrl, transport.env);
   ids.connection = (
     await alice
       .post(
@@ -285,6 +289,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await stopNative(native?.child);
+  await transport?.close();
   await api?.close();
   await db?.drop();
   github.server?.close();
@@ -369,7 +374,7 @@ describe('GitHub deployments finish without a browser action (ADR-0089)', () => 
     });
     expect((await readRow(id))?.prompts).toBe(2);
     const [manual, a, b] = await Promise.all([
-      alice.post(`/v1/deployments/${id}/refresh`, {}, h),
+      alice.at(native.publicUrl).post(`/v1/deployments/${id}/refresh`, {}, h),
       reconciler.runOnce(),
       reconciler.runOnce(),
     ]);

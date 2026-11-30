@@ -130,7 +130,6 @@ async fn finish(
             None,
         ));
     }
-    let mut rolled_back = None;
     let (action, event, metadata, version) = match outcome {
         Outcome::Abandon(reason) => {
             if !matches!(status, "in_progress" | "approved") {
@@ -183,24 +182,22 @@ async fn finish(
                     ));
                 }
             }
-            let version=sqlx::query_scalar("UPDATE deployments SET status=$2,finished_at=now(),status_detail=$3,environment_url=coalesce($4,environment_url),log_url=coalesce($5,log_url) WHERE id=$1::text::uuid RETURNING version")
-                .bind(&key).bind(&outcome).bind(detail.unwrap_or_else(||format!("Reported {outcome}."))).bind(environment_url).bind(log_url).fetch_one(&mut *ctx.tx).await?;
-            if success
-                && let Some(prior) = row.try_get::<Option<&str>, _>("rolls_back_deployment_id")?
-            {
-                rolled_back=sqlx::query_scalar::<_,String>("UPDATE deployments SET status='rolled_back' WHERE id=$1::text::uuid AND status='succeeded' RETURNING id::text").bind(prior).fetch_optional(&mut *ctx.tx).await?;
-            }
-            let (action, event) = if success {
-                ("deployment.succeeded", "DeploymentSucceeded")
-            } else {
-                ("deployment.failed", "DeploymentFailed")
-            };
-            (
-                action,
-                event,
-                json!({"applicationId":application,"environment":env,"revision":revision,"source":"report","rolledBack":rolled_back}),
-                version,
+            let dto = complete(
+                &mut ctx,
+                id,
+                &key,
+                service.as_ref(),
+                Completion {
+                    outcome: &outcome,
+                    detail: &detail.unwrap_or_else(|| format!("Reported {outcome}.")),
+                    environment_url: environment_url.as_deref(),
+                    log_url: log_url.as_deref(),
+                    source: "report",
+                },
             )
+            .await?;
+            ctx.tx.commit().await?;
+            return Ok(write::versioned(dto));
         }
     };
     let change = Change {
@@ -220,6 +217,53 @@ async fn finish(
         metadata,
     )
     .await?;
+    let dto = deploy::detail(&mut ctx.tx, &key).await?;
+    ctx.tx.commit().await?;
+    Ok(write::versioned(dto))
+}
+
+pub(super) struct Completion<'a> {
+    pub outcome: &'a str,
+    pub detail: &'a str,
+    pub environment_url: Option<&'a str>,
+    pub log_url: Option<&'a str>,
+    pub source: &'static str,
+}
+pub(super) async fn complete(
+    ctx: &mut TenantScope,
+    id: &RequestId,
+    key: &str,
+    service: Option<&Caller>,
+    completion: Completion<'_>,
+) -> Result<Value, Problem> {
+    let success = completion.outcome == "succeeded";
+    let row=sqlx::query("UPDATE deployments SET status=$2,finished_at=date_trunc('milliseconds',clock_timestamp()),status_detail=$3,
+        environment_url=coalesce($4,environment_url),log_url=coalesce($5,log_url) WHERE id=$1::text::uuid
+        RETURNING version,rolls_back_deployment_id::text,application_id::text,environment,revision")
+        .bind(key).bind(completion.outcome).bind(completion.detail).bind(completion.environment_url).bind(completion.log_url).fetch_one(&mut *ctx.tx).await?;
+    let prior: Option<&str> = row.try_get("rolls_back_deployment_id")?;
+    let rolled_back = if success && prior.is_some() {
+        sqlx::query_scalar::<_,String>("UPDATE deployments SET status='rolled_back' WHERE id=$1::text::uuid AND status='succeeded' RETURNING id::text")
+            .bind(prior).fetch_optional(&mut *ctx.tx).await?
+    } else {
+        None
+    };
+    let change = Change {
+        tenant: &ctx.tenant,
+        user: &ctx.user,
+        id,
+        key,
+        kind: "deployment",
+        version: row.try_get("version")?,
+    };
+    let (action, event) = if success {
+        ("deployment.succeeded", "DeploymentSucceeded")
+    } else {
+        ("deployment.failed", "DeploymentFailed")
+    };
+    let revision: &str = row.try_get("revision")?;
+    audit(&mut ctx.tx,&change,service,action,event,json!({"applicationId":row.try_get::<&str,_>("application_id")?,
+        "environment":row.try_get::<&str,_>("environment")?,"revision":revision,"source":completion.source,"rolledBack":rolled_back})).await?;
     if let Some(prior) = rolled_back {
         audit(
             &mut ctx.tx,
@@ -228,14 +272,12 @@ async fn finish(
                 version: 1,
                 ..change
             },
-            service.as_ref(),
+            service,
             "deployment.rolled_back",
             "DeploymentRolledBack",
             json!({"byDeploymentId":key,"revision":revision}),
         )
         .await?;
     }
-    let dto = deploy::detail(&mut ctx.tx, &key).await?;
-    ctx.tx.commit().await?;
-    Ok(write::versioned(dto))
+    deploy::detail(&mut ctx.tx, key).await
 }

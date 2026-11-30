@@ -662,7 +662,12 @@ describe('production promotion (OPS-003)', () => {
 
     // The status comes from GitHub: nothing yet, then the deploying pipeline's success.
     const pending = Deployment.parse(
-      (await alice.post(`/v1/deployments/${ids.prod}/refresh`, {}, h).expect(200)).body,
+      (
+        await alice
+          .at(native.publicUrl)
+          .post(`/v1/deployments/${ids.prod}/refresh`, {}, h)
+          .expect(200)
+      ).body,
     );
     expect(pending.status).toBe('in_progress');
     github.statuses.set(1000, [
@@ -676,14 +681,19 @@ describe('production promotion (OPS-003)', () => {
       },
     ]);
     const live = Deployment.parse(
-      (await alice.post(`/v1/deployments/${ids.prod}/refresh`, {}, h).expect(200)).body,
+      (
+        await alice
+          .at(native.publicUrl)
+          .post(`/v1/deployments/${ids.prod}/refresh`, {}, h)
+          .expect(200)
+      ).body,
     );
     expect(live).toMatchObject({
       status: 'succeeded',
       environmentUrl: 'https://orders.acme.example',
       statusDetail: 'GitHub reports success: Rolled out',
     });
-    await alice.post(`/v1/deployments/${ids.prod}/refresh`, {}, h).expect(409);
+    await alice.at(native.publicUrl).post(`/v1/deployments/${ids.prod}/refresh`, {}, h).expect(409);
   });
 
   it('a digest change after approval invalidates the approval', async () => {
@@ -890,7 +900,7 @@ describe('non-production promotion and rollback', () => {
       approvalRequestId: null,
     });
     expect(promoted.statusDetail).toMatch(/Recorded in the platform only/);
-    await alice.post(`/v1/deployments/${first.id}/refresh`, {}, h).expect(409);
+    await alice.at(native.publicUrl).post(`/v1/deployments/${first.id}/refresh`, {}, h).expect(409);
     expect((await report(first.id, 'succeeded')).status).toBe('succeeded');
     ids.stagingFirst = first.id;
 
@@ -1084,7 +1094,10 @@ describe('tenant isolation and roles', () => {
             { ...bh, 'If-Match': `"${d.version}"` },
           ),
       ],
-      ['refresh', () => bob.post(`/v1/deployments/${ids.prod}/refresh`, {}, bh)],
+      [
+        'refresh',
+        () => bob.at(native.publicUrl).post(`/v1/deployments/${ids.prod}/refresh`, {}, bh),
+      ],
       ['builds', () => bob.get(`/v1/applications/${p.commerceApp}/builds`, bh)],
       ['deployments', () => bob.get(`/v1/applications/${p.commerceApp}/deployments`, bh)],
       [
@@ -1187,7 +1200,7 @@ describe('tenant isolation and roles', () => {
         ['promote', () => dave.post(`/v1/deployments/${d.id}/promote`, {}, v)],
         ['report', () => dave.post(`/v1/deployments/${d.id}/report`, { outcome: 'failed' }, v)],
         ['abandon', () => dave.post(`/v1/deployments/${d.id}/abandon`, { reason: 'x' }, v)],
-        ['refresh', () => dave.post(`/v1/deployments/${d.id}/refresh`, {}, h)],
+        ['refresh', () => dave.at(native.publicUrl).post(`/v1/deployments/${d.id}/refresh`, {}, h)],
         [
           'approval',
           () =>

@@ -22,7 +22,7 @@ The native HTTP middleware applies the configured browser origin allowlist, hand
 
 The Rust API serves internal readiness, liveness and Prometheus metrics on a separate loopback listener. Both APIs use the same Rust counters, histograms and gauge renderer. When the database times out, liveness and request metrics stay available and readiness returns 503.
 
-The standalone server implements 325 of the 357 method/path pairs in the current API route registry. It serves liveness, caller identity, tenant lookup and tenant creation. It serves company and project detail, list, create and update routes. Company and project creates replay across both servers using the same normalized body and user key. Concurrent first-project requests serialize on the original company lock. The two lists accept existing scope-bound cursors and return the same next-page tokens. The read routes preserve ETags and conditional responses. Company and project PATCH requests enforce version preconditions and commit their audit and outbox entries with the change. A syntactically valid version larger than a PostgreSQL integer now consistently produces the stale-version response on both servers. Tenant creation writes membership, audit, outbox and replay data in one transaction. The contract tests retry creates across both implementations and race concurrent requests with the same key.
+The standalone server implements 326 of the 357 method/path pairs in the current API route registry. It serves liveness, caller identity, tenant lookup and tenant creation. It serves company and project detail, list, create and update routes. Company and project creates replay across both servers using the same normalized body and user key. Concurrent first-project requests serialize on the original company lock. The two lists accept existing scope-bound cursors and return the same next-page tokens. The read routes preserve ETags and conditional responses. Company and project PATCH requests enforce version preconditions and commit their audit and outbox entries with the change. A syntactically valid version larger than a PostgreSQL integer now consistently produces the stale-version response on both servers. Tenant creation writes membership, audit, outbox and replay data in one transaction. The contract tests retry creates across both implementations and race concurrent requests with the same key.
 
 The Rust API selects a repository baseline, requests a check on the selected hosted or private worker, and atomically replaces a past-deadline check. Selection reports the latest check for the repository and pool, the observed provider head, and whether that result is current. The baseline, recovery, repository verification and dispatch recovery suites passed 24 tests. The two baseline suites also passed all 13 tests with byte-for-byte selection and ETag comparisons, including a log clipped inside a UTF-16 surrogate pair.
 
@@ -233,6 +233,8 @@ To verify the committed tree on Linux without sharing database fixtures, run the
 ```sh
 scripts/verify-linux.sh --platform linux/arm64 --isolated-stack --suites unit,db,e2e
 ```
+
+Rust refreshes in-progress GitHub deployments from provider status history. Six release suites passed 63 tests, including a manual refresh racing the background reconciler and checks on who may report an outcome.
 
 ## Remaining work
 

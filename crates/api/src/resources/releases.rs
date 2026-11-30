@@ -6,6 +6,7 @@ mod outcome;
 mod overview;
 mod pick;
 mod record;
+mod refresh;
 mod staging;
 mod staging_view;
 mod trace;
@@ -35,6 +36,10 @@ enum View {
 }
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/deployments/{deployment_id}/refresh",
+            axum::routing::post(refresh::handle),
+        )
         .route(
             "/v1/builds/{build_id}/ci-history",
             workflow_runs::history::post(true),

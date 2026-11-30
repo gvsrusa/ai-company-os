@@ -114,7 +114,7 @@ impl Repository {
     pub fn clean(&self, message: String, max: usize) -> String {
         clip(&connections::redact(message, &self.token), max)
     }
-    async fn read(&self, app: &App, url: Url) -> Result<Value, ReadError> {
+    pub(super) async fn read(&self, app: &App, url: Url) -> Result<Value, ReadError> {
         github::request(
             app.provider_http.as_ref().ok_or(ReadError::Temporary)?,
             url,
