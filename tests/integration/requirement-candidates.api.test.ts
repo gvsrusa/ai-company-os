@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, RequirementLinkCandidatePage } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -13,6 +14,8 @@ import { ordersV1, seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let nativeDave: ApiClient;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
 let dave: ApiClient; // member
@@ -24,15 +27,21 @@ let bh: Record<string, string>;
 const ids: Record<string, string> = {};
 const sha = (c: string) => c.repeat(40);
 
-const candidates = async (query: string, who = dave, status = 200) =>
-  RequirementLinkCandidatePage.parse(
-    (await who.get(`/v1/requirements/${ids.req}/link-candidates?${query}`, h).expect(status)).body,
-  );
+const candidates = async (query: string, who = dave) => {
+  const path = `/v1/requirements/${ids.req}/link-candidates?${query}`;
+  const rust = who === alice ? client(native.publicUrl, 'alice@alpha.test') : nativeDave;
+  const [old, current] = await Promise.all([who, rust].map((c) => c.get(path, h).expect(200)));
+  expect(current.text).toBe(old.text);
+  expect(current.headers.etag).toBe(old.headers.etag);
+  return RequirementLinkCandidatePage.parse(current.body);
+};
 const me = async (c: ApiClient) => (await c.get('/v1/me').expect(200)).body.id as string;
 
 beforeAll(async () => {
   db = await createTestDatabase();
   api = await startApi(db);
+  native = await startNative(db.runtimeUrl);
+  nativeDave = client(native.publicUrl, 'dave@alpha.test');
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -156,6 +165,7 @@ beforeAll(async () => {
   for (const [k, v] of Object.entries(ids)) if (!v) throw new Error(`setup failed for ${k}`);
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api.close();
   await db.drop();
 });
@@ -276,11 +286,17 @@ describe('requirement link candidates (WORK-004)', () => {
   });
 
   it('validates the query strictly', async () => {
-    await dave.get(`/v1/requirements/${ids.req}/link-candidates`, h).expect(400);
-    await dave.get(`/v1/requirements/${ids.req}/link-candidates?type=pull_req`, h).expect(400);
-    await dave.get(`/v1/requirements/${ids.req}/link-candidates?type=task&limit=51`, h).expect(400);
-    await dave.get(`/v1/requirements/${ids.req}/link-candidates?type=task&extra=1`, h).expect(400);
-    await dave.get(`/v1/requirements/not-a-uuid/link-candidates?type=task`, h).expect(400);
+    await nativeDave.get(`/v1/requirements/${ids.req}/link-candidates`, h).expect(400);
+    await nativeDave
+      .get(`/v1/requirements/${ids.req}/link-candidates?type=pull_req`, h)
+      .expect(400);
+    await nativeDave
+      .get(`/v1/requirements/${ids.req}/link-candidates?type=task&limit=51`, h)
+      .expect(400);
+    await nativeDave
+      .get(`/v1/requirements/${ids.req}/link-candidates?type=task&extra=1`, h)
+      .expect(400);
+    await nativeDave.get(`/v1/requirements/not-a-uuid/link-candidates?type=task`, h).expect(400);
   });
 
   it('follows the link-write rules: members yes, auditors no', async () => {
@@ -297,7 +313,9 @@ describe('requirement link candidates (WORK-004)', () => {
     await alice.get(path, bh).expect(404);
     // Not a member of this tenant: 404 as well, nothing disclosed.
     await bob.get(path, h).expect(404);
-    await dave.get(`/v1/requirements/${randomUUID()}/link-candidates?type=task`, h).expect(404);
+    await nativeDave
+      .get(`/v1/requirements/${randomUUID()}/link-candidates?type=task`, h)
+      .expect(404);
   });
 
   it('a superseded requirement offers nothing to link', async () => {
@@ -308,6 +326,6 @@ describe('requirement link candidates (WORK-004)', () => {
         { ...h, 'If-Match': '"1"' },
       )
       .expect(200);
-    await dave.get(`/v1/requirements/${ids.req}/link-candidates?type=task`, h).expect(409);
+    await nativeDave.get(`/v1/requirements/${ids.req}/link-candidates?type=task`, h).expect(409);
   });
 });

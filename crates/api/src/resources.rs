@@ -210,8 +210,10 @@ enum PageKind {
     Invitations,
     Applications,
     DependencyCandidates,
+    RequirementCandidates,
 }
 struct Page {
+    subject: Option<String>,
     query: String,
     project: Option<String>,
     open: bool,
@@ -221,7 +223,8 @@ struct Page {
 impl Page {
     fn parse(raw: &str, kind: PageKind) -> Result<Self, Problem> {
         let invitations = kind == PageKind::Invitations;
-        let candidates = kind == PageKind::DependencyCandidates;
+        let requirements = kind == PageKind::RequirementCandidates;
+        let candidates = requirements || kind == PageKind::DependencyCandidates;
         let mut fields: HashMap<String, Vec<String>> = HashMap::new();
         let mut extras = Vec::new();
         for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
@@ -229,6 +232,7 @@ impl Page {
                 && !(invitations && key == "status")
                 && !(kind == PageKind::Applications && key == "project")
                 && !(candidates && key == "q")
+                && !(requirements && key == "type")
                 && !fields.contains_key(key.as_ref())
             {
                 extras.push(json!(key).to_string());
@@ -239,6 +243,18 @@ impl Page {
                 .push(value.into_owned());
         }
         let mut errors = Vec::new();
+        let mut subject = None;
+        if requirements {
+            match fields.get("type").map(Vec::as_slice) {
+                Some([s]) if requirements::links::subject_lookup(s).is_some() => {
+                    subject = Some(s.clone())
+                }
+                _ => errors.push(crate::tenants::issue(
+                    "type",
+                    requirements::links::SUBJECT_ERROR,
+                )),
+            }
+        }
         let mut query = String::new();
         if candidates && let Some(values) = fields.get("q") {
             query = values[0].trim_matches(input::js_whitespace).to_owned();
@@ -281,7 +297,7 @@ impl Page {
         });
         let mut limit = match kind {
             PageKind::Invitations => 100,
-            PageKind::DependencyCandidates => 20,
+            PageKind::DependencyCandidates | PageKind::RequirementCandidates => 20,
             _ => 25,
         };
         if let Some(v) = fields.get("limit") {
@@ -337,6 +353,7 @@ impl Page {
             ));
         }
         Ok(Self {
+            subject,
             query,
             project,
             limit,

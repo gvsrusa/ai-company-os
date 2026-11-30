@@ -23,6 +23,7 @@ pub(super) fn router() -> Router<App> {
         )
 }
 
+pub(in crate::resources) const SUBJECT_ERROR: &str = r#"Invalid option: expected one of "task"|"design_brief"|"pull_request"|"evidence"|"interface_version""#;
 struct Subject<'a> {
     kind: &'a str,
     id: &'a str,
@@ -40,32 +41,36 @@ macro_rules! subject_lookup {
     };
 }
 
-fn subject(req: &Request) -> Result<Subject<'_>, Problem> {
-    let obj = input::object(req)?;
-    let kind = obj.get("subjectType").and_then(Value::as_str);
-    let target = match kind {
-        Some("task") => Some((subject_lookup!("tasks"), "The task was not found.")),
-        Some("design_brief") => Some((
+pub(in crate::resources) fn subject_lookup(kind: &str) -> Option<(&'static str, &'static str)> {
+    match kind {
+        "task" => Some((subject_lookup!("tasks"), "The task was not found.")),
+        "design_brief" => Some((
             subject_lookup!("design_briefs"),
             "The design brief was not found.",
         )),
-        Some("pull_request") => Some((
+        "pull_request" => Some((
             subject_lookup!("pull_requests"),
             "The pull request was not found.",
         )),
-        Some("evidence") => Some((
+        "evidence" => Some((
             subject_lookup!("evidence_records"),
             "The evidence was not found.",
         )),
-        Some("interface_version") => Some((
+        "interface_version" => Some((
             subject_lookup!("interface_versions"),
             "The interface version was not found.",
         )),
         _ => None,
-    };
+    }
+}
+
+fn subject(req: &Request) -> Result<Subject<'_>, Problem> {
+    let obj = input::object(req)?;
+    let kind = obj.get("subjectType").and_then(Value::as_str);
+    let target = kind.and_then(subject_lookup);
     let mut errors = Vec::new();
     if target.is_none() {
-        errors.push(issue("subjectType",r#"Invalid option: expected one of "task"|"design_brief"|"pull_request"|"evidence"|"interface_version""#));
+        errors.push(issue("subjectType", SUBJECT_ERROR));
     }
     let raw = obj.get("subjectId");
     let id = raw.and_then(Value::as_str);

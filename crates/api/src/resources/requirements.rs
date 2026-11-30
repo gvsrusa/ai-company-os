@@ -1,4 +1,5 @@
-mod links;
+mod candidates;
+pub(super) mod links;
 mod supersession;
 use super::{TenantScope, change::Change, input, scope, uuid_param, write};
 use crate::{
@@ -25,6 +26,10 @@ const STALE: Problem = Problem::PreconditionFailed(
 pub fn router() -> Router<App> {
     Router::new()
         .merge(links::router())
+        .route(
+            "/v1/requirements/{requirement_id}/link-candidates",
+            get(candidates::list),
+        )
         .route(
             "/v1/requirements/{requirement_id}/supersede",
             axum::routing::post(supersession::replace_or_drop),
