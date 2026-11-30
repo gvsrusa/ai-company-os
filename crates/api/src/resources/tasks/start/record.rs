@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) struct Run<'a> {
+    pub authorization: Option<&'a authorized::Authorization<'a>>,
     pub task: &'a str,
     pub agent: &'a str,
     pub name: &'a str,
@@ -31,6 +32,13 @@ impl Run<'_> {
 
     pub(super) async fn save(&self, tx: &mut Tx, c: &Change<'_>) -> Result<(), Problem> {
         let authz = self.authz(tx).await?;
+        let author = self.authorization.map_or(c.user, |a| a.author);
+        let intent = self.authorization.map(|a| a.id);
+        let reason = if intent.is_some() {
+            format!("started run with {}, authorized in advance", self.name)
+        } else {
+            format!("started run with {}", self.name)
+        };
         let route = self.routes.first().ok_or(Problem::Internal)?;
         let (provider, model) = route.split_once(':').unwrap_or((route, ""));
         let repair = self.data["testRepair"] == true;
@@ -48,7 +56,7 @@ impl Run<'_> {
             .bind(self.routes)
             .bind(routing)
             .bind(authz.to_string())
-            .bind(c.user)
+            .bind(author)
             .bind(&c.id.0)
             .bind(self.feedback)
             .bind(repair)
@@ -73,7 +81,10 @@ impl Run<'_> {
         if inserted.rows_affected() != 1 {
             return Err(Problem::Missing);
         }
-        let mut common = json!({"tools":self.tools,"modelRoutes":self.routes,"routing":routing,"authz":authz,"workerPoolId":self.pool,"initiatedBy":c.user});
+        let mut common = json!({"tools":self.tools,"modelRoutes":self.routes,"routing":routing,"authz":authz,"workerPoolId":self.pool,"initiatedBy":author});
+        if let Some(intent) = intent {
+            common["runIntentId"] = json!(intent);
+        }
         if let Some((run, files)) = self.files {
             files
                 .copy_to_run(tx, c, self.company, self.task, run)
@@ -102,13 +113,13 @@ impl Run<'_> {
         sqlx::query("INSERT INTO run_events(tenant_id,company_id,run_id,seq,type,payload) VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,0,'RUN_QUEUED',$4::text::jsonb)")
             .bind(c.tenant).bind(self.company).bind(c.key).bind(event.to_string()).execute(&mut **tx).await?;
         sqlx::query("INSERT INTO run_dispatches(tenant_id,company_id,task_id,run_id,workflow_id,intent_id,cause,execution_route,created_by)
-            VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,'agent-run-'||$4,NULL,'{}','ledger',$5::text::uuid)")
-            .bind(c.tenant).bind(self.company).bind(self.task).bind(c.key).bind(c.user).execute(&mut **tx).await?;
+            VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,'agent-run-'||$4,$6::text::uuid,$7::text::jsonb,'ledger',$5::text::uuid)")
+            .bind(c.tenant).bind(self.company).bind(self.task).bind(c.key).bind(c.user).bind(intent).bind(self.authorization.map_or_else(||"{}".into(),|a|a.cause.to_string())).execute(&mut **tx).await?;
         sqlx::query("UPDATE tasks SET state='running', assignee_agent_id=$2::text::uuid WHERE id=$1::text::uuid")
             .bind(self.task).bind(self.agent).execute(&mut **tx).await?;
         sqlx::query("INSERT INTO task_transitions(tenant_id,company_id,task_id,from_state,to_state,actor_type,actor_id,reason,run_id,correlation_id)
             VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,'ready','running','human',$4::text::uuid,$5,$6::text::uuid,$7::text::uuid)")
-            .bind(c.tenant).bind(self.company).bind(self.task).bind(c.user).bind(format!("started run with {}",self.name)).bind(c.key).bind(&c.id.0).execute(&mut **tx).await?;
+            .bind(c.tenant).bind(self.company).bind(self.task).bind(author).bind(reason).bind(c.key).bind(&c.id.0).execute(&mut **tx).await?;
         common["taskId"] = json!(self.task);
         common["agentId"] = json!(self.agent);
         common["feedbackTransitionId"] = json!(self.feedback);

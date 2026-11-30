@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -9,7 +10,7 @@ import {
   TaskDetail,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -21,9 +22,10 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
-let apiDown: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let nativeDown: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
 let alice: ApiClient; // owner: the provider team's decisions and deliveries
-let aliceDown: ApiClient; // alice, through the API whose execution service is unavailable
 let carol: ApiClient; // auditor
 let dave: ApiClient; // member: the consumer team, authorizes runs in advance
 let bob: ApiClient; // owner of another tenant
@@ -90,7 +92,7 @@ async function dependOnOpenWork(taskId: string) {
     .expect(201);
   return d.id;
 }
-const removeEdge = (taskId: string, dependsOn: string, who: ApiClient = alice, headers = h) =>
+const removeEdge = (taskId: string, dependsOn: string, who: ApiClient = rustAlice, headers = h) =>
   who.delete(`/v1/tasks/${taskId}/dependencies/${dependsOn}`, headers);
 
 /**
@@ -131,7 +133,7 @@ async function capabilityFor(taskId: string) {
     ).body;
   return cr;
 }
-const deliver = (cr: { id: string; version: number }, who: ApiClient = alice, headers = h) =>
+const deliver = (cr: { id: string; version: number }, who: ApiClient = rustAlice, headers = h) =>
   who.post(
     `/v1/capability-requests/${cr.id}/delivery`,
     { interfaceVersionId: p.ordersV1, providerEvidenceIds: [ids.evidence], reason: 'Published' },
@@ -140,11 +142,19 @@ const deliver = (cr: { id: string; version: number }, who: ApiClient = alice, he
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl, {
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    WORKER_POOLS_ENABLED: 'true',
+  });
+  nativeDown = await startNative(db.runtimeUrl, {
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    WORKER_POOLS_ENABLED: 'true',
+    TEMPORAL_ADDRESS: '127.0.0.1:9',
+  });
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue });
   // Same database, but an execution service that refuses connections.
-  apiDown = await startApi(db, { taskQueue, env: { TEMPORAL_ADDRESS: '127.0.0.1:9' } });
   alice = await api.as('alice@alpha.test');
-  aliceDown = await apiDown.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   dave = await api.as('dave@alpha.test');
   bob = await api.as('bob@beta.test');
@@ -190,7 +200,8 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  await apiDown?.close();
+  await stopNative(native?.child);
+  await stopNative(nativeDown?.child);
   await api?.close();
   await db?.drop();
 });
@@ -318,7 +329,7 @@ describe('removing a dependency edge', () => {
     const w = await task('Rebuild search index');
     const dep = await dependOnOpenWork(w.id);
     const intent = await authorize(w.id);
-    await removeEdge(w.id, dep, aliceDown).expect(204);
+    await removeEdge(w.id, dep, client(nativeDown.publicUrl, 'alice@alpha.test')).expect(204);
     const d = await detail(w.id);
     expect(d.dependsOn).toEqual([]);
     const runs = await runsOf(w.id);
@@ -378,9 +389,9 @@ describe('races and isolation', () => {
     const cr = await capabilityFor(w.id);
     const dep = await dependOnOpenWork(w.id);
     await authorize(w.id);
-    await removeEdge(w.id, dep, bob, bh).expect(404);
-    await deliver(cr, bob, bh).expect(404);
-    await removeEdge(w.id, dep, carol).expect(403);
+    await removeEdge(w.id, dep, client(native.publicUrl, 'bob@beta.test'), bh).expect(404);
+    await deliver(cr, client(native.publicUrl, 'bob@beta.test'), bh).expect(404);
+    await removeEdge(w.id, dep, client(native.publicUrl, 'carol@alpha.test')).expect(403);
     expect(await runsOf(w.id)).toHaveLength(0);
     const d = await detail(w.id);
     expect(d.runIntent?.status).toBe('active');

@@ -1,3 +1,5 @@
+mod authorized;
+pub(in crate::resources) use authorized::{released, settle};
 mod baseline;
 mod record;
 use super::*;
@@ -62,7 +64,7 @@ async fn handle(app: &App, id: &RequestId, task: &str, req: Request) -> Result<R
     let (status, dto) = if let Some(stored) = idem.replay(&mut ctx.tx).await? {
         stored
     } else {
-        let dto = create(app, &mut ctx, id, &task, &data, head.as_deref()).await?;
+        let dto = create(app, &mut ctx, id, &task, &data, head.as_deref(), None).await?;
         idem.store_status(&mut ctx.tx, StatusCode::ACCEPTED, &dto)
             .await?;
         (StatusCode::ACCEPTED, dto)
@@ -101,6 +103,7 @@ async fn create(
     task: &str,
     data: &Value,
     head: Option<&str>,
+    authorization: Option<&authorized::Authorization<'_>>,
 ) -> Result<Value, Problem> {
     let t = readiness::task_row(&mut ctx.tx, task, true).await?;
     let repo = t.try_get::<Option<&str>, _>("repository_id")?;
@@ -208,6 +211,7 @@ async fn create(
         version: 1,
     };
     record::Run {
+        authorization,
         task,
         agent,
         name: a.try_get("name")?,

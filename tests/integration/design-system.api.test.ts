@@ -770,7 +770,7 @@ describe('capability delivery respects the design gate (DES-006)', () => {
       await db.su.query(`SELECT id FROM evidence_records WHERE subject_id = $1`, [p.ordersV1])
     ).rows[0].id as string;
     cr = (
-      await alice
+      await client(native.publicUrl, 'alice@alpha.test')
         .post(
           `/v1/capability-requests/${cr.id}/delivery`,
           { interfaceVersionId: p.ordersV1, providerEvidenceIds: [ev], reason: 'Published' },

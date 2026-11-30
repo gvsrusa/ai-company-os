@@ -639,15 +639,15 @@ describe('capability requests (CAP-001..011)', () => {
         { interfaceVersionId: versionId, providerEvidenceIds: [ev], reason: 'Published' },
         ifm(cr.version),
       );
-    await deliver(dave, p.ordersV1).expect(403);
-    await deliver(alice, cr.id).expect(400);
+    await deliver(client(native.publicUrl, 'dave@alpha.test'), p.ordersV1).expect(403);
+    await deliver(nativeAlice, cr.id).expect(400);
     // Evidence that is not about the provider's work (the consumer's dependency declaration) is refused.
     const consumerEv = (
       await db.su.query(
         `SELECT id FROM evidence_records WHERE evidence_type = 'declaration' LIMIT 1`,
       )
     ).rows[0].id as string;
-    await alice
+    await nativeAlice
       .post(
         `/v1/capability-requests/${cr.id}/delivery`,
         { interfaceVersionId: p.ordersV1, providerEvidenceIds: [consumerEv], reason: 'x' },
@@ -665,7 +665,7 @@ describe('capability requests (CAP-001..011)', () => {
     const before = TaskDetail.parse(
       (await alice.get(`/v1/tasks/${providerTask}`, h).expect(200)).body,
     );
-    cr = CapabilityRequest.parse((await deliver(alice, p.ordersV1).expect(200)).body);
+    cr = CapabilityRequest.parse((await deliver(nativeAlice, p.ordersV1).expect(200)).body);
     expect(cr.state).toBe('published');
     expect(await taskState(blocked)).toBe('ready');
     const d = TaskDetail.parse((await alice.get(`/v1/tasks/${providerTask}`, h).expect(200)).body);
@@ -809,7 +809,7 @@ describe('capability requests (CAP-001..011)', () => {
     ).rows[0].id as string;
     c = CapabilityRequest.parse(
       (
-        await alice
+        await nativeAlice
           .post(
             `/v1/capability-requests/${c.id}/delivery`,
             { interfaceVersionId: p.ordersV1, providerEvidenceIds: [ev], reason: 'Published' },

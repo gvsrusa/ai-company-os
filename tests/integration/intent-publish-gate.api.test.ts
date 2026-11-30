@@ -57,6 +57,8 @@ let db: TestDatabase;
 let api: TestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustDave: ApiClient;
+let rustIdle: Awaited<ReturnType<typeof startNative>>;
+let rustIdleAlice: ApiClient;
 let idle: TestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -251,6 +253,11 @@ const heartbeat = (name: string, version: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  rustIdle = await startNative(db.runtimeUrl, {
+    TEMPORAL_TASK_QUEUE: idleQueue,
+    WORKER_POOLS_ENABLED: 'true',
+  });
+  rustIdleAlice = client(rustIdle.publicUrl, 'alice@alpha.test');
   native = await startNative(db.runtimeUrl, {
     TEMPORAL_TASK_QUEUE: taskQueue,
     WORKER_POOLS_ENABLED: 'true',
@@ -335,6 +342,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await worker?.stop();
   await stopNative(native?.child);
+  await stopNative(rustIdle?.child);
   await api?.close();
   await idle?.close();
   await db?.drop();
@@ -397,7 +405,7 @@ describe('publish only if green through authorizations (ADR-0174)', () => {
     ).rejects.toThrow(/keeps its scope and terms/);
 
     // The last blocker clears: exactly one run, pinned to the choice, on dave's authority.
-    await removeEdge(idleAlice, w, b).expect(204);
+    await removeEdge(rustIdleAlice, w, b).expect(204);
     const runs = await runsOf(w);
     expect(runs).toHaveLength(1);
     expect(runs[0]).toMatchObject({ publish_only_if_green: true, initiated_by: ids.dave });
@@ -417,7 +425,7 @@ describe('publish only if green through authorizations (ADR-0174)', () => {
     // An authorization without the field, as every intent recorded before 0157.
     const intent = RunIntent.parse((await authorize(alice, w, {})).body);
     expect(intent.publishOnlyIfGreen).toBe(false);
-    await removeEdge(idleAlice, w, b).expect(204);
+    await removeEdge(rustIdleAlice, w, b).expect(204);
     const [run] = await runsOf(w);
     expect(run?.publish_only_if_green).toBe(false);
     expect(await queued(run?.id ?? '')).not.toHaveProperty('publishOnlyIfGreen');
@@ -430,7 +438,10 @@ describe('publish only if green through authorizations (ADR-0174)', () => {
     const intent = RunIntent.parse(
       (await authorize(rustDave, w, { publishOnlyIfGreen: true })).body,
     );
-    const [r1, r2] = await Promise.all([removeEdge(idleAlice, w, b1), removeEdge(idleDave, w, b2)]);
+    const [r1, r2] = await Promise.all([
+      removeEdge(rustIdleAlice, w, b1),
+      removeEdge(idleDave, w, b2),
+    ]);
     expect([r1.status, r2.status]).toEqual([204, 204]);
     const runs = await runsOf(w);
     expect(runs).toHaveLength(1);
@@ -454,7 +465,7 @@ describe('publish only if green through authorizations (ADR-0174)', () => {
     );
     await heartbeat('Gate pool', 'aicos-private-worker/1.1.0');
     try {
-      await removeEdge(idleAlice, w, b).expect(204);
+      await removeEdge(rustIdleAlice, w, b).expect(204);
       // The clearance committed; nothing started, nothing was handed to any worker.
       expect(await q('SELECT 1 FROM task_dependencies WHERE task_id = $1', [w])).toEqual([]);
       expect(await runsOf(w)).toEqual([]);
@@ -604,7 +615,7 @@ describe('publish only if green through authorizations (ADR-0174)', () => {
     );
     expect(again.items[0]).toMatchObject({ outcome: 'started', publishOnlyIfGreen: false });
     // The deferred row: its blocker clears and the run it starts is gated.
-    await removeEdge(idleAlice, apiTask.taskId, schema.taskId).expect(204);
+    await removeEdge(rustIdleAlice, apiTask.taskId, schema.taskId).expect(204);
     const [deferred] = await runsOf(apiTask.taskId);
     expect(deferred?.publish_only_if_green).toBe(true);
     expect(await queued(deferred?.id ?? '')).toMatchObject({ publishOnlyIfGreen: true });
@@ -629,7 +640,7 @@ describe('publish only if green through authorizations (ADR-0174)', () => {
               ],
             }
           : { content: 'Done.' };
-      await removeEdge(alice, w, b).expect(204);
+      await removeEdge(client(native.publicUrl, 'alice@alpha.test'), w, b).expect(204);
       const [started] = await runsOf(w);
       if (!started) throw new Error('no run started');
       const r = AgentRun.parse(
@@ -889,7 +900,7 @@ describe('expired authorizations in My Work (ADR-0174)', () => {
         { agentId: ids.hosted, expiresAt: later(), replacesIntentId: x.intent },
         ifm(v),
       ),
-      removeEdge(idleAlice, x.task, x.blocker),
+      removeEdge(rustIdleAlice, x.task, x.blocker),
     ]);
     expect(clear.status).toBe(204);
     const runs = await runsOf(x.task);

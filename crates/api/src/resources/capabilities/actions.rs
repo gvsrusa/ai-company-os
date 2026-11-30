@@ -223,6 +223,7 @@ async fn act(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Respo
         _ => return Err(Problem::Internal),
     };
     Decision {
+        delivered: None,
         company: row.try_get("company_id")?,
         request: &key,
         evidence: None,

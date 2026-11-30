@@ -2,6 +2,7 @@ mod detail;
 pub(super) use detail::run_view;
 mod edit;
 mod evidence;
+pub(super) use evidence::latest_pull;
 mod fields;
 mod intent;
 mod list;
@@ -14,6 +15,7 @@ use axum::{
     http::StatusCode,
     routing::{patch, post},
 };
+pub(super) use start::{released, settle};
 
 pub fn router() -> Router<App> {
     Router::new()

@@ -1,8 +1,9 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, RequirementTrace, TaskDetail } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -13,6 +14,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let rustAlice: ApiClient;
 let alice: ApiClient; // owner: the provider decider who publishes
 let carol: ApiClient; // admin: named as a different reviewer
 let dave: ApiClient; // member: the consumer team's requester
@@ -68,7 +71,7 @@ async function prepared() {
     await db.su.query(`UPDATE tasks SET state = $2 WHERE id = $1 AND state <> $2`, [task, s]);
   return { cr, task };
 }
-const deliver = (cr: { id: string; version: number }, who = alice) =>
+const deliver = (cr: { id: string; version: number }, who = rustAlice) =>
   who.post(
     `/v1/capability-requests/${cr.id}/delivery`,
     { interfaceVersionId: p.ordersV1, providerEvidenceIds: [ids.evidence], reason: 'Published' },
@@ -90,6 +93,8 @@ const edit = async (taskId: string, body: Record<string, unknown>) => {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue: `test-delivery-receipts-${randomUUID()}` });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -118,6 +123,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

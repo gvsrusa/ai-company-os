@@ -146,6 +146,7 @@ async fn verify(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Re
         VALUES ($1::text::uuid,$2::text::uuid,'capability_request',$3::text::uuid,'consumer_test',$4,$5,$6,$7::text::jsonb,$8::text::uuid) RETURNING id::text")
         .bind(&ctx.tenant).bind(company).bind(&key).bind(e.origin).bind(e.uri).bind(e.digest).bind(e.summary.to_string()).bind(&ctx.user).fetch_one(&mut *ctx.tx).await?;
     let change = super::Decision {
+        delivered: None,
         company,
         request: &key,
         evidence: Some(&evidence),

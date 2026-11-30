@@ -71,6 +71,23 @@ pub(super) async fn pull(
     .await;
     result.unwrap_or_else(|e| e.response(&id))
 }
+pub(in crate::resources) async fn latest_pull(
+    tx: &mut Tx,
+    task: &str,
+) -> Result<Option<Value>, Problem> {
+    rows(
+        tx,
+        task,
+        concat!(
+            include_str!("pull.sql"),
+            " WHERE p.task_id=$1::text::uuid ORDER BY p.created_at DESC,p.id DESC LIMIT 1"
+        ),
+    )
+    .await?
+    .pop()
+    .map(pull_dto)
+    .transpose()
+}
 async fn related(
     tx: &mut Tx,
     key: Option<&str>,

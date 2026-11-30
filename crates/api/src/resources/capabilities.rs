@@ -2,6 +2,7 @@
 mod actions;
 mod consolidation;
 mod create;
+mod delivery;
 mod escalation;
 mod question;
 mod schedule;
@@ -15,6 +16,10 @@ use axum::{
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/capability-requests/{request_id}/delivery",
+            post(delivery::handler),
+        )
         .route(
             "/v1/capability-requests/{request_id}/actions",
             post(actions::handler),
@@ -153,6 +158,7 @@ struct Decision<'a> {
     evidence: Option<&'a str>,
     provider_task: Option<&'a str>,
     alternative: Option<&'a str>,
+    delivered: Option<&'a str>,
     action: Option<&'a str>,
 }
 struct StateChange<'a> {
@@ -175,8 +181,8 @@ impl Decision<'_> {
             kind,
             reason,
         } = step;
-        let next:i32=sqlx::query_scalar("UPDATE capability_requests SET state=$2, provider_task_id=coalesce($4::text::uuid,provider_task_id),alternative_version_id=coalesce($5::text::uuid,alternative_version_id) WHERE id=$1::text::uuid AND version=$3 RETURNING version")
-            .bind(self.request).bind(to).bind(version).bind(self.provider_task).bind(self.alternative).fetch_optional(&mut *ctx.tx).await.map_err(|e|actions::constraint(e,self.action,from))?
+        let next:i32=sqlx::query_scalar("UPDATE capability_requests SET state=$2, provider_task_id=coalesce($4::text::uuid,provider_task_id),alternative_version_id=coalesce($5::text::uuid,alternative_version_id),delivered_version_id=coalesce($6::text::uuid,delivered_version_id) WHERE id=$1::text::uuid AND version=$3 RETURNING version")
+            .bind(self.request).bind(to).bind(version).bind(self.provider_task).bind(self.alternative).bind(self.delivered).fetch_optional(&mut *ctx.tx).await.map_err(|e|actions::constraint(e,self.action,from))?
             .ok_or(Problem::PreconditionFailed("The request changed concurrently. Reload and retry.",None))?;
         sqlx::query("INSERT INTO capability_decisions(tenant_id,company_id,request_id,kind,actor_id,reason,from_state,to_state,evidence_id)
             VALUES ($1::text::uuid,$2::text::uuid,$3::text::uuid,$4,$5::text::uuid,$6,$7,$8,$9::text::uuid)")

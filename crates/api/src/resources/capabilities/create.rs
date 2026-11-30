@@ -5,7 +5,11 @@ use crate::{
 };
 use axum::http::StatusCode;
 
-fn uuid<'a>(v: Option<&'a Value>, name: &str, errors: &mut Vec<Value>) -> Option<&'a str> {
+pub(super) fn uuid<'a>(
+    v: Option<&'a Value>,
+    name: &str,
+    errors: &mut Vec<Value>,
+) -> Option<&'a str> {
     let s = integration_input::string(name, v, errors);
     if s.is_some_and(|s| !valid_dto_uuid(s)) {
         errors.push(issue(name, "Invalid UUID"));

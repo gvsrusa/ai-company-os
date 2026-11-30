@@ -20,6 +20,10 @@ const CYCLE: &str = "This change would create a cycle in the task dependencies."
 pub fn router() -> Router<App> {
     Router::new()
         .route("/v1/tasks/{task_id}/dependencies", post(create))
+        .route(
+            "/v1/tasks/{task_id}/dependencies/{depends_on_task_id}",
+            axum::routing::delete(remove),
+        )
         .route("/v1/tasks/{task_id}/dependency-candidates", get(candidates))
 }
 
@@ -242,4 +246,29 @@ async fn list(app: &App, headers: &HeaderMap, task: &str, query: &str) -> Result
     };
     ctx.tx.commit().await?;
     Ok(json!({"items":items,"nextCursor":next}))
+}
+
+async fn remove(
+    State(app): State<App>,
+    Extension(id): Extension<RequestId>,
+    Path((task, on)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let result=async{
+        let mut ctx=scope(&app,&headers,None,"task.write").await?;
+        let task=uuid_param("taskId",&task)?;
+        let on=uuid_param("dependsOnTaskId",&on)?;
+        let managed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM capability_request_links l JOIN capability_requests r ON r.id=l.request_id WHERE l.blocked_task_id=$1::text::uuid AND r.provider_task_id=$2::text::uuid)")
+            .bind(&task).bind(&on).fetch_one(&mut *ctx.tx).await?;
+        if managed{return Err(Problem::ResourceConflict("This dependency belongs to a capability request; it is released by that request."));}
+        let removed=sqlx::query("DELETE FROM task_dependencies WHERE task_id=$1::text::uuid AND depends_on_task_id=$2::text::uuid")
+            .bind(&task).bind(&on).execute(&mut *ctx.tx).await?;
+        if removed.rows_affected()!=1{return Err(Problem::Missing);}
+        Change{tenant:&ctx.tenant,user:&ctx.user,id:&id,key:&task,kind:"task",version:1}.record(&mut ctx.tx,"task.dependency_removed","TaskDependencyRemoved",json!({"dependsOnTaskId":on}),json!({"taskId":task,"dependsOnTaskId":on})).await?;
+        let mut outcomes=super::tasks::released(&app,&mut ctx,&id,&[task],&json!({"removedDependencyOn":on})).await?;
+        ctx.tx.commit().await?;
+        super::tasks::settle(&app,&ctx.tenant,&ctx.user,&id,&mut outcomes).await;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    }.await;
+    result.unwrap_or_else(|p: Problem| p.response(&id))
 }

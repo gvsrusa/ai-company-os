@@ -119,6 +119,7 @@ pub(super) async fn catch_up(
             provider_task = Some(task);
         }
         version = Decision {
+            delivered: None,
             company,
             request: key,
             evidence: None,

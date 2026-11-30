@@ -310,14 +310,16 @@ describe('duplicate detection and consolidation (CAP-012)', () => {
       await db.su.query(`SELECT id FROM evidence_records WHERE subject_id = $1`, [p.ordersV1])
     ).rows[0].id as string;
     const r1 = await getCr(ids.r1!);
-    await alice
+    await migrated
+      .get(alice)!
       .post(
         `/v1/capability-requests/${ids.r2}/delivery`,
         { interfaceVersionId: p.ordersV1, providerEvidenceIds: [ev], reason: 'x' },
         ifm((await getCr(ids.r2!)).version),
       )
       .expect(409);
-    await alice
+    await migrated
+      .get(alice)!
       .post(
         `/v1/capability-requests/${r1.id}/delivery`,
         { interfaceVersionId: p.ordersV1, providerEvidenceIds: [ev], reason: 'Published' },
@@ -511,7 +513,8 @@ describe('consolidation edge cases (review fix round 1)', () => {
         ifm((await getCr(id)).version),
       );
   const deliver = async (id: string) =>
-    alice
+    migrated
+      .get(alice)!
       .post(
         `/v1/capability-requests/${id}/delivery`,
         { interfaceVersionId: p.ordersV1, providerEvidenceIds: [await ev()], reason: 'Published' },

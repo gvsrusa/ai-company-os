@@ -147,6 +147,7 @@ pub enum Problem {
     MissingDetail(&'static str),
     MissingFields(&'static str, serde_json::Value),
     InvalidDetail(&'static str),
+    InvalidMessage(String),
     InvalidInput(&'static str, serde_json::Value),
     ValidationDetail(String, serde_json::Value),
     MediaType,
@@ -179,8 +180,8 @@ pub enum Problem {
     Throttled,
 }
 impl Problem {
-    pub fn response(self, id: &RequestId) -> Response {
-        let (status, code, detail) = match &self {
+    pub(crate) fn description(&self) -> (StatusCode, &'static str, &str) {
+        match self {
             Self::RunTerm { code, detail, .. } => (
                 if *code == "precondition_failed" {
                     StatusCode::PRECONDITION_FAILED
@@ -409,13 +410,18 @@ impl Problem {
                 "invalid_cursor",
                 "The pagination cursor is invalid.",
             ),
+            Self::InvalidMessage(detail) => (StatusCode::BAD_REQUEST, "validation_failed", detail),
             Self::InvalidDetail(detail) => (StatusCode::BAD_REQUEST, "validation_failed", *detail),
             Self::InvalidTenant => (
                 StatusCode::BAD_REQUEST,
                 "validation_failed",
                 "tenantId must be a UUID",
             ),
-        };
+        }
+    }
+
+    pub fn response(self, id: &RequestId) -> Response {
+        let (status, code, detail) = self.description();
         let mut body = json!({"type":format!("urn:aicos:problem:{code}"),"title":match self { Self::KeyReuse | Self::CoordinatorIneligible(_) => Some("Unprocessable Content"), Self::LargeBody => Some("Content Too Large"), _ => status.canonical_reason() },"status":status.as_u16(),"code":code,"detail":detail,"correlationId":id.0});
         if let Self::ArtifactAmbiguous(_, choices) = &self {
             body["choices"] = json!(choices);

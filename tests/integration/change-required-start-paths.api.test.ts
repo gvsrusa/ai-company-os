@@ -60,6 +60,8 @@ let db: TestDatabase;
 let api: TestApi;
 let native: Awaited<ReturnType<typeof startNative>>;
 let rustAlice: ApiClient;
+let rustIdle: Awaited<ReturnType<typeof startNative>>;
+let rustIdleAlice: ApiClient;
 let idle: TestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -270,6 +272,11 @@ const heartbeat = (name: string, version: string) =>
 beforeAll(async () => {
   db = await createTestDatabase();
   // Both APIs read the provider head through the same GitHub stand-in.
+  rustIdle = await startNative(db.runtimeUrl, {
+    TEMPORAL_TASK_QUEUE: idleQueue,
+    WORKER_POOLS_ENABLED: 'true',
+  });
+  rustIdleAlice = client(rustIdle.publicUrl, 'alice@alpha.test');
   native = await startNative(db.runtimeUrl, {
     TEMPORAL_TASK_QUEUE: taskQueue,
     WORKER_POOLS_ENABLED: 'true',
@@ -342,6 +349,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await worker?.stop();
   await stopNative(native?.child);
+  await stopNative(rustIdle?.child);
   await api?.close();
   await idle?.close();
   await db?.drop();
@@ -397,7 +405,7 @@ describe('a run authorized in advance keeps "Repository change required" (ADR-01
       [renewed.id, 'active', true],
     ]);
     // The dependency clears: the run it starts still requires a change.
-    await removeEdge(idleAlice, w, b).expect(204);
+    await removeEdge(rustIdleAlice, w, b).expect(204);
     const [run] = await runsOf(w);
     expect(run?.repository_change_required).toBe(true);
     expect(await queuedPayload(run?.id ?? '')).toMatchObject({ repositoryChangeRequired: true });
@@ -495,7 +503,7 @@ describe('a run authorized in advance keeps "Repository change required" (ADR-01
     );
     expect(created.repositoryChangeRequired).toBe(false);
     // The cleared run carries what the last authorization said: off.
-    await removeEdge(idleAlice, w, b).expect(204);
+    await removeEdge(rustIdleAlice, w, b).expect(204);
     const [run] = await runsOf(w);
     expect(run?.repository_change_required).toBe(false);
     expect(await queuedPayload(run?.id ?? '')).not.toHaveProperty('repositoryChangeRequired');
@@ -584,7 +592,7 @@ describe('re-checked when the run actually starts (ADR-0185)', () => {
         ifm(temp.version),
       )
       .expect(200);
-    await removeEdge(idleAlice, w, b).expect(204);
+    await removeEdge(rustIdleAlice, w, b).expect(204);
     expect(await runsOf(w)).toEqual([]);
     const [i] = await intentsOf(w);
     expect(i).toMatchObject({ state: 'failed', run_id: null });
@@ -610,7 +618,7 @@ describe('re-checked when the run actually starts (ADR-0185)', () => {
     script = () => ({ content: 'should never be asked' });
     modelCalls.n = 0;
     // Cleared through the API whose worker runs the start.
-    await removeEdge(alice, w, b).expect(204);
+    await removeEdge(client(native.publicUrl, 'alice@alpha.test'), w, b).expect(204);
     const [row] = await runsOf(w);
     expect(row?.repository_change_required).toBe(true);
     const done = AgentRun.parse(
@@ -865,7 +873,7 @@ describe('plan launch carries the choice on every row (ADR-0185)', () => {
     expect(again.items[0]).toMatchObject({ outcome: 'started', repositoryChangeRequired: false });
     expect((await runsOf(notes.taskId))[0]?.repository_change_required).toBe(false);
     // The deferred row: its blocker clears and the run it starts requires a change.
-    await removeEdge(idleAlice, apiTask.taskId, schema.taskId).expect(204);
+    await removeEdge(rustIdleAlice, apiTask.taskId, schema.taskId).expect(204);
     const [deferred] = await runsOf(apiTask.taskId);
     expect(deferred?.repository_change_required).toBe(true);
     expect(await queuedPayload(deferred?.id ?? '')).toMatchObject({
