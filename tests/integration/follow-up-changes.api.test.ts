@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -24,6 +25,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * acceptance and the follow-ups go through the public API.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner: creates the follow-ups
 let dave: ApiClient; // member: reviews, and reads the feed
@@ -139,7 +141,7 @@ const url = (q: Record<string, string | string[]> = {}) => {
   return `/v1/companies/${p.company}/changes?${sp}`;
 };
 const changes = async (q: Record<string, string | string[]> = {}, as: ApiClient = dave) =>
-  ChangesPage.parse((await as.get(url(q), h).expect(200)).body);
+  ChangesPage.parse((await as.at(native.publicUrl).get(url(q), h).expect(200)).body);
 /** Every entry of one session, page by page. */
 const walk = async (q: Record<string, string | string[]> = {}, limit = 100, as = dave) => {
   const out: Item[] = [];
@@ -160,6 +162,7 @@ const followUps = async (q: Record<string, string | string[]> = {}, limit = 100,
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue: `test-follow-up-changes-${randomUUID()}` });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -182,6 +185,7 @@ beforeAll(async () => {
   await seedPortfolio(bob, bobTenant, 'other');
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -358,8 +362,8 @@ describe('follow-up creation in "Changes since" (ADR-0131)', () => {
     expect(analytics[0]!.project.id).toBe(p.analyticsProject);
     expect((await followUps()).map((i) => i.source.id)).toContain(sibling.id);
     // Another tenant cannot read this company's feed, with either tenant header.
-    await bob.get(url(), h).expect(404);
-    await bob.get(url(), { 'X-Tenant-Id': bobTenant }).expect(404);
+    await bob.at(native.publicUrl).get(url(), h).expect(404);
+    await bob.at(native.publicUrl).get(url(), { 'X-Tenant-Id': bobTenant }).expect(404);
     // Its own feed shows none of these entries.
     const bobCompany = (
       await db.su.query<{ id: string }>(`SELECT id FROM companies WHERE tenant_id = $1`, [
@@ -369,6 +373,7 @@ describe('follow-up creation in "Changes since" (ADR-0131)', () => {
     const theirs = ChangesPage.parse(
       (
         await bob
+          .at(native.publicUrl)
           .get(`/v1/companies/${bobCompany}/changes?${new URLSearchParams({ since })}`, {
             'X-Tenant-Id': bobTenant,
           })

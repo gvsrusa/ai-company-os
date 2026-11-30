@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -28,6 +29,7 @@ import {
  * the superuser only where a test needs two entries at the same instant.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -79,7 +81,7 @@ const url = (company: string, q: Record<string, string | string[]> = {}) => {
   return `/v1/companies/${company}/changes?${sp}`;
 };
 const changes = async (q: Record<string, string | string[]> = {}, company = p.company) =>
-  ChangesPage.parse((await alice.get(url(company, q), h).expect(200)).body);
+  ChangesPage.parse((await alice.at(native.publicUrl).get(url(company, q), h).expect(200)).body);
 /** Every page of one session. */
 const walk = async (q: Record<string, string | string[]>, limit: number) => {
   const out: Item[] = [];
@@ -107,6 +109,7 @@ const ordered = (items: Item[]) => {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, () => model);
   alice = await api.as('alice@alpha.test');
@@ -240,6 +243,7 @@ beforeAll(async () => {
   for (const [k, v] of Object.entries(ids)) if (!v) throw new Error(`setup failed for ${k}`);
 }, 180_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker.stop();
   await api.close();
   await db.drop();
@@ -320,8 +324,12 @@ describe('company changes since (ADR-0110)', () => {
     expect(recovery?.detail).toMatchObject({ reason: 'Retry with a smaller step budget' });
     // An auditor reads the same view.
     const audited = ChangesPage.parse(
-      (await carol.get(url(p.company, { project: p.commerceProject, limit: '100' }), h).expect(200))
-        .body,
+      (
+        await carol
+          .at(native.publicUrl)
+          .get(url(p.company, { project: p.commerceProject, limit: '100' }), h)
+          .expect(200)
+      ).body,
     );
     expect(audited.items.map(key)).toEqual(all.items.map(key));
   });
@@ -417,7 +425,12 @@ describe('company changes since (ADR-0110)', () => {
   it('returns an empty window, and a project with no changes, as empty', async () => {
     const now = new Date(Date.now() - 1).toISOString();
     const empty = ChangesPage.parse(
-      (await alice.get(url(p.company, { since: now }), h).expect(200)).body,
+      (
+        await alice
+          .at(native.publicUrl)
+          .get(url(p.company, { since: now }), h)
+          .expect(200)
+      ).body,
     );
     expect(empty).toMatchObject({ items: [], nextCursor: null, window: { since: now } });
     const quiet = await changes({ project: ids.quiet });
@@ -433,13 +446,18 @@ describe('company changes since (ADR-0110)', () => {
     expect(globex.items.length).toBeGreaterThan(0);
     expect(globex.items.every((i) => i.project.id === ids.otherProject)).toBe(true);
     // Naming the other company's project under this one is not found, alone or with one of ours.
-    await alice.get(url(p.company, { project: ids.otherProject }), h).expect(404);
     await alice
+      .at(native.publicUrl)
+      .get(url(p.company, { project: ids.otherProject }), h)
+      .expect(404);
+    await alice
+      .at(native.publicUrl)
       .get(url(p.company, { project: [p.commerceProject, ids.otherProject] }), h)
       .expect(404);
     // A cursor from one company does not continue another's session.
     const first = await changes({ limit: '1' });
     const r = await alice
+      .at(native.publicUrl)
       .get(url(ids.otherCompany, { limit: '1', cursor: first.nextCursor! }), h)
       .expect(400);
     expect(r.body.code).toBe('invalid_cursor');
@@ -454,7 +472,7 @@ describe('company changes since (ADR-0110)', () => {
       { limit: '1', cursor: 'abc.def' },
       { limit: '1', cursor: `${cursor}x` },
     ]) {
-      const r = await alice.get(url(p.company, q), h).expect(400);
+      const r = await alice.at(native.publicUrl).get(url(p.company, q), h).expect(400);
       expect(r.body.code).toBe('invalid_cursor');
     }
     for (const s of [
@@ -462,27 +480,36 @@ describe('company changes since (ADR-0110)', () => {
       new Date(Date.now() - 91 * 86_400_000).toISOString(),
       'yesterday',
     ]) {
-      const r = await alice.get(url(p.company, { since: s }), h).expect(400);
+      const r = await alice
+        .at(native.publicUrl)
+        .get(url(p.company, { since: s }), h)
+        .expect(400);
       expect(r.body.code).toBe('validation_failed');
     }
-    await alice.get(`/v1/companies/${p.company}/changes`, h).expect(400);
-    await alice.get(url(p.company, { project: 'nope' }), h).expect(400);
-    await alice.get(url(p.company, { extra: '1' }), h).expect(400);
+    await alice.at(native.publicUrl).get(`/v1/companies/${p.company}/changes`, h).expect(400);
+    await alice
+      .at(native.publicUrl)
+      .get(url(p.company, { project: 'nope' }), h)
+      .expect(400);
+    await alice
+      .at(native.publicUrl)
+      .get(url(p.company, { extra: '1' }), h)
+      .expect(400);
   });
 
   it('is not disclosed to another tenant, a suspended member or an unknown company', async () => {
-    await bob.get(url(p.company), bh).expect(404);
-    await bob.get(url(p.company), h).expect(404);
-    await alice.get(url(ids.bobCompany), h).expect(404);
-    await alice.get(url(randomUUID()), h).expect(404);
-    await api.anon.get(url(p.company), h).expect(401);
-    await dave.get(url(p.company), h).expect(200);
+    await bob.at(native.publicUrl).get(url(p.company), bh).expect(404);
+    await bob.at(native.publicUrl).get(url(p.company), h).expect(404);
+    await alice.at(native.publicUrl).get(url(ids.bobCompany), h).expect(404);
+    await alice.at(native.publicUrl).get(url(randomUUID()), h).expect(404);
+    await api.anon.at(native.publicUrl).get(url(p.company), h).expect(401);
+    await dave.at(native.publicUrl).get(url(p.company), h).expect(200);
     await db.su.query(
       `UPDATE memberships SET state = 'suspended' WHERE user_id = $1 AND tenant_id = $2`,
       [ids.dave, tenant],
     );
     try {
-      await dave.get(url(p.company), h).expect(404);
+      await dave.at(native.publicUrl).get(url(p.company), h).expect(404);
     } finally {
       await db.su.query(
         `UPDATE memberships SET state = 'active' WHERE user_id = $1 AND tenant_id = $2`,

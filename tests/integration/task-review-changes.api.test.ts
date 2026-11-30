@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -22,6 +23,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * evidence) is arranged.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner; the second teammate asked
 let carol: ApiClient; // admin, the named reviewer
@@ -69,7 +71,7 @@ type Q = Record<string, string | string[]>;
 const read = async (c: ApiClient, q: Q, headers = h) => {
   const s = new URLSearchParams();
   for (const [k, v] of Object.entries(q)) for (const x of [v].flat()) s.append(k, x);
-  return c.get(`/v1/companies/${p.company}/changes?${s}`, headers);
+  return c.at(native.publicUrl).get(`/v1/companies/${p.company}/changes?${s}`, headers);
 };
 /** Every entry of the window, page by page, and the raw bodies. */
 async function feed(c: ApiClient, q: Q, limit = 100) {
@@ -96,6 +98,7 @@ const handoffs = (items: Item[]) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -192,6 +195,7 @@ beforeAll(async () => {
   await alice.post(`/v1/review-questions/${q2.id}/answer`, { answer: ANSWER }, h).expect(200);
 }, 180_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -260,6 +264,7 @@ describe('Task review question handoffs in company Changes since (ADR-0188)', ()
     const res = ChangeReviewResult.parse(
       (
         await alice
+          .at(native.publicUrl)
           .post(
             `/v1/companies/${p.company}/changes/reviews`,
             { token: page.reviewToken, since: start },
@@ -278,11 +283,13 @@ describe('Task review question handoffs in company Changes since (ADR-0188)', ()
     expect(daveLeft.every((i) => i.reviewedAt === null)).toBe(true);
     // Dave's token cannot be replayed by Alice.
     const davePage = ChangesPage.parse((await read(dave, { since: start, limit: '100' })).body);
-    const replay = await alice.post(
-      `/v1/companies/${p.company}/changes/reviews`,
-      { token: davePage.reviewToken, since: start },
-      h,
-    );
+    const replay = await alice
+      .at(native.publicUrl)
+      .post(
+        `/v1/companies/${p.company}/changes/reviews`,
+        { token: davePage.reviewToken, since: start },
+        h,
+      );
     expect(replay.status).toBe(400);
   });
 

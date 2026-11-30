@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -18,6 +19,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * timestamps are moved with the superuser only where a test needs equal or earlier instants.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -47,7 +49,14 @@ const url = (company: string, q: Q = {}) => {
   return `/v1/companies/${company}/changes?${sp}`;
 };
 const changes = async (who: ApiClient, q: Q = {}, company = p.company) =>
-  ChangesPage.parse((await who.get(url(company, { limit: '100', ...q }), h).expect(200)).body);
+  ChangesPage.parse(
+    (
+      await who
+        .at(native.publicUrl)
+        .get(url(company, { limit: '100', ...q }), h)
+        .expect(200)
+    ).body,
+  );
 const reviewUrl = (company = p.company) => `/v1/companies/${company}/changes/reviews`;
 const body = (page: Page, project?: string[]) => ({
   token: page.reviewToken,
@@ -55,7 +64,9 @@ const body = (page: Page, project?: string[]) => ({
   ...(project ? { project } : {}),
 });
 const review = async (who: ApiClient, page: Page, project?: string[]) =>
-  ChangeReviewResult.parse((await who.post(reviewUrl(), body(page, project), h).expect(200)).body);
+  ChangeReviewResult.parse(
+    (await who.at(native.publicUrl).post(reviewUrl(), body(page, project), h).expect(200)).body,
+  );
 const reviewRows = async () =>
   Number((await db.su.query<{ n: string }>(`SELECT count(*) AS n FROM change_reviews`)).rows[0]!.n);
 
@@ -80,6 +91,7 @@ const setTime = async (sqlTime: string, args: unknown[]) => {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -142,6 +154,7 @@ beforeAll(async () => {
   for (const [k, v] of Object.entries(ids)) if (!v) throw new Error(`setup failed for ${k}`);
 }, 180_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api.close();
   await db.drop();
 });
@@ -175,7 +188,10 @@ describe('marking company changes reviewed (ADR-0135)', () => {
       seen.push(...page.items.map(key));
       expect(await review(alice, page)).toEqual({ marked: page.items.length, alreadyReviewed: 0 });
       // The same page twice: nothing more is marked.
-      expect(await review(alice, page)).toEqual({ marked: 0, alreadyReviewed: page.items.length });
+      expect((await alice.post(reviewUrl(), body(page), h).expect(200)).body).toEqual({
+        marked: 0,
+        alreadyReviewed: page.items.length,
+      });
     }
     expect(seen).toEqual(all);
     expect(new Set(seen).size).toBe(all.length);
@@ -198,8 +214,11 @@ describe('marking company changes reviewed (ADR-0135)', () => {
     expect(commerce.items).toHaveLength(3);
     expect(commerce.items.every((i) => i.project.id === p.commerceProject)).toBe(true);
     // The token is bound to the filter it was issued under.
-    await dave.post(reviewUrl(), body(commerce), h).expect(400);
-    await dave.post(reviewUrl(), body(commerce, [p.analyticsProject]), h).expect(400);
+    await dave.at(native.publicUrl).post(reviewUrl(), body(commerce), h).expect(400);
+    await dave
+      .at(native.publicUrl)
+      .post(reviewUrl(), body(commerce, [p.analyticsProject]), h)
+      .expect(400);
     expect(await review(dave, commerce, [p.commerceProject])).toEqual({
       marked: 3,
       alreadyReviewed: 0,
@@ -264,12 +283,13 @@ describe('marking company changes reviewed (ADR-0135)', () => {
     const page = await changes(alice, { limit: '2' });
     const before = await reviewRows();
     // Another reader (same tenant, same page).
-    const r = await dave.post(reviewUrl(), body(page), h).expect(400);
+    const r = await dave.at(native.publicUrl).post(reviewUrl(), body(page), h).expect(400);
     expect(r.body.code).toBe('invalid_cursor');
-    await carol.post(reviewUrl(), body(page), h).expect(400);
+    await carol.at(native.publicUrl).post(reviewUrl(), body(page), h).expect(400);
     // Another company in the same tenant, and another window start.
-    await alice.post(reviewUrl(ids.otherCompany), body(page), h).expect(400);
+    await alice.at(native.publicUrl).post(reviewUrl(ids.otherCompany), body(page), h).expect(400);
     await alice
+      .at(native.publicUrl)
       .post(reviewUrl(), { ...body(page), since: new Date(Date.parse(since) - 1).toISOString() }, h)
       .expect(400);
     // A modified page: payload edited (an entry added), or a tag that does not match.
@@ -279,36 +299,55 @@ describe('marking company changes reviewed (ADR-0135)', () => {
     };
     value.e.push([0, randomUUID()]);
     const forged = `${Buffer.from(JSON.stringify(value)).toString('base64url')}.${tag}`;
-    await alice.post(reviewUrl(), { ...body(page), token: forged }, h).expect(400);
-    await alice.post(reviewUrl(), { ...body(page), token: `${payload}.x${tag}` }, h).expect(400);
+    await alice
+      .at(native.publicUrl)
+      .post(reviewUrl(), { ...body(page), token: forged }, h)
+      .expect(400);
+    await alice
+      .at(native.publicUrl)
+      .post(reviewUrl(), { ...body(page), token: `${payload}.x${tag}` }, h)
+      .expect(400);
     // A cursor is not a review token.
     const paged = await changes(alice, { limit: '1' });
-    await alice.post(reviewUrl(), { ...body(paged), token: paged.nextCursor }, h).expect(400);
-    // Strict body.
-    await alice.post(reviewUrl(), { ...body(page), until: since }, h).expect(400);
-    await alice.post(reviewUrl(), { since }, h).expect(400);
-    // A cursor from the full view does not continue the unreviewed view.
-    await alice.get(url(p.company, { limit: '1', cursor: paged.nextCursor! }), h).expect(200);
     await alice
+      .at(native.publicUrl)
+      .post(reviewUrl(), { ...body(paged), token: paged.nextCursor }, h)
+      .expect(400);
+    // Strict body.
+    await alice
+      .at(native.publicUrl)
+      .post(reviewUrl(), { ...body(page), until: since }, h)
+      .expect(400);
+    await alice.at(native.publicUrl).post(reviewUrl(), { since }, h).expect(400);
+    // A cursor from the full view does not continue the unreviewed view.
+    await alice
+      .at(native.publicUrl)
+      .get(url(p.company, { limit: '1', cursor: paged.nextCursor! }), h)
+      .expect(200);
+    await alice
+      .at(native.publicUrl)
       .get(url(p.company, { limit: '1', view: 'unreviewed', cursor: paged.nextCursor! }), h)
       .expect(400);
-    await alice.get(url(p.company, { view: 'later' }), h).expect(400);
+    await alice
+      .at(native.publicUrl)
+      .get(url(p.company, { view: 'later' }), h)
+      .expect(400);
     expect(await reviewRows()).toBe(before);
   });
 
   it('is not usable from another tenant, without membership or signed out', async () => {
     const page = await changes(dave, { limit: '2' });
-    await bob.post(reviewUrl(), body(page), bh).expect(404);
-    await bob.post(reviewUrl(), body(page), h).expect(404);
-    await dave.post(reviewUrl(ids.bobCompany), body(page), h).expect(404);
-    await dave.post(reviewUrl(randomUUID()), body(page), h).expect(404);
-    await api.anon.post(reviewUrl(), body(page), h).expect(401);
+    await bob.at(native.publicUrl).post(reviewUrl(), body(page), bh).expect(404);
+    await bob.at(native.publicUrl).post(reviewUrl(), body(page), h).expect(404);
+    await dave.at(native.publicUrl).post(reviewUrl(ids.bobCompany), body(page), h).expect(404);
+    await dave.at(native.publicUrl).post(reviewUrl(randomUUID()), body(page), h).expect(404);
+    await api.anon.at(native.publicUrl).post(reviewUrl(), body(page), h).expect(401);
     await db.su.query(
       `UPDATE memberships SET state = 'suspended' WHERE user_id = $1 AND tenant_id = $2`,
       [ids.dave, tenant],
     );
     try {
-      await dave.post(reviewUrl(), body(page), h).expect(404);
+      await dave.at(native.publicUrl).post(reviewUrl(), body(page), h).expect(404);
     } finally {
       await db.su.query(
         `UPDATE memberships SET state = 'active' WHERE user_id = $1 AND tenant_id = $2`,

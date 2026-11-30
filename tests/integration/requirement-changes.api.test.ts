@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -21,6 +22,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * timestamps are moved with the superuser only where a test needs entries at one instant.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner: decides
 let dave: ApiClient; // member: the colleague who reads the feed
@@ -69,7 +71,7 @@ const url = (q: Record<string, string | string[]> = {}) => {
   return `/v1/companies/${p.company}/changes?${sp}`;
 };
 const changes = async (q: Record<string, string | string[]> = {}, as: ApiClient = dave) =>
-  ChangesPage.parse((await as.get(url(q), h).expect(200)).body);
+  ChangesPage.parse((await as.at(native.publicUrl).get(url(q), h).expect(200)).body);
 /** Every requirement entry of one session, page by page. */
 const walk = async (q: Record<string, string | string[]>, limit = 100) => {
   const out: Item[] = [];
@@ -89,6 +91,7 @@ const about = (items: Item[], requirementId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue: `test-req-changes-${randomUUID()}` });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -109,6 +112,7 @@ beforeAll(async () => {
   p = await seedPortfolio(alice, tenant);
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -336,7 +340,7 @@ describe('requirement decisions in "Changes since" (ADR-0126)', () => {
     expect(only[0]!.project).toEqual({ id: p.analyticsProject, name: expect.any(String) });
     expect(about(await decisions(), other.id)).toHaveLength(1);
     // Not disclosed to another tenant; the decision record is not writable at runtime for others.
-    await bob.get(url(), h).expect(404);
-    await carol.get(url(), h).expect(200);
+    await bob.at(native.publicUrl).get(url(), h).expect(404);
+    await carol.at(native.publicUrl).get(url(), h).expect(200);
   });
 });

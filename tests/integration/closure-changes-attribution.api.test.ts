@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pino } from 'pino';
@@ -19,6 +20,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * execution service answering WorkflowNotFoundError (no workflow was ever started).
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner, who closes
 let dave: ApiClient; // member, the teammate reading Changes
@@ -54,7 +56,7 @@ type Item = Page['items'][number];
 const url = (q: Record<string, string>) =>
   `/v1/companies/${p.company}/changes?${new URLSearchParams({ since, ...q })}`;
 const changes = async (c: ApiClient, q: Record<string, string> = {}) =>
-  ChangesPage.parse((await c.get(url(q), h).expect(200)).body);
+  ChangesPage.parse((await c.at(native.publicUrl).get(url(q), h).expect(200)).body);
 /** Every page of one session, `limit` entries at a time. */
 async function walk(c: ApiClient, limit: number, q: Record<string, string> = {}) {
   const out: Item[] = [];
@@ -161,6 +163,7 @@ const recoveryState = async () =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue: `closure-changes-${randomUUID()}` });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -264,6 +267,7 @@ beforeAll(async () => {
   ids.unrecordedRun = unrecorded.runId;
 }, 180_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -323,6 +327,7 @@ describe('an owner closing an unknown-outcome run, as a teammate reads Changes (
   it('keeps the review mark on the closure entry', async () => {
     const page = await changes(dave, { limit: '100' });
     await dave
+      .at(native.publicUrl)
       .post(`/v1/companies/${p.company}/changes/reviews`, { since, token: page.reviewToken }, h)
       .expect((r) => expect([200, 201]).toContain(r.status));
     const again = await changes(dave, { limit: '100' });
@@ -365,9 +370,9 @@ describe('an owner closing an unknown-outcome run, as a teammate reads Changes (
 
 describe('isolation (negative)', () => {
   it('another tenant sees neither the company nor the closure', async () => {
-    const r = await bob.get(url({}), { 'X-Tenant-Id': bobTenant }).expect(404);
+    const r = await bob.at(native.publicUrl).get(url({}), { 'X-Tenant-Id': bobTenant }).expect(404);
     expect(r.body.code).toBe('not_found');
-    const r2 = await bob.get(url({}), h).expect(404);
+    const r2 = await bob.at(native.publicUrl).get(url({}), h).expect(404);
     expect(r2.body.code).toBe('not_found');
   });
 });

@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -20,6 +21,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * superuser only to place them around the boundary.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
@@ -49,10 +51,17 @@ const url = (q: Record<string, string | string[]>, company = p.company) => {
   return `/v1/companies/${company}/changes?${sp}`;
 };
 const changes = async (who: ApiClient, q: Record<string, string | string[]>) =>
-  ChangesPage.parse((await who.get(url({ limit: '100', ...q }), h).expect(200)).body);
+  ChangesPage.parse(
+    (
+      await who
+        .at(native.publicUrl)
+        .get(url({ limit: '100', ...q }), h)
+        .expect(200)
+    ).body,
+  );
 const reviewUrl = `/v1/companies/${'{c}'}/changes/reviews`;
 const review = (who: ApiClient, b: Record<string, unknown>) =>
-  who.post(reviewUrl.replace('{c}', p.company), b, h);
+  who.at(native.publicUrl).post(reviewUrl.replace('{c}', p.company), b, h);
 
 const task = async (title: string, project: string) =>
   Task.parse((await alice.post(`/v1/projects/${project}/tasks`, { title }, h).expect(201)).body);
@@ -87,6 +96,7 @@ const transition = (id: string) => `task_transition:${id}`;
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -109,6 +119,7 @@ beforeAll(async () => {
   );
 }, 180_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -149,7 +160,14 @@ describe('reading an earlier period of company changes (ADR-0140)', () => {
   });
 
   it('binds the end to cursors', async () => {
-    const page = await changes(alice, { ...earlier, limit: '1' });
+    const page = ChangesPage.parse(
+      (await alice.get(url({ ...earlier, limit: '1' }), h).expect(200)).body,
+    );
+    const continued = url({ ...earlier, limit: '1', cursor: page.nextCursor! });
+    const legacy = (await alice.get(continued, h).expect(200)).body;
+    const migrated = (await alice.at(native.publicUrl).get(continued, h).expect(200)).body;
+    expect(migrated.items).toEqual(legacy.items);
+    expect(migrated.nextCursor).toEqual(legacy.nextCursor);
     expect(page.nextCursor).toEqual(expect.any(String));
     for (const q of [
       { since: earlier.since },
@@ -157,12 +175,16 @@ describe('reading an earlier period of company changes (ADR-0140)', () => {
       { since: earlier.since, until: B, view: 'unreviewed' },
       { since: earlier.since, until: B, project: p.commerceProject },
     ]) {
-      const r = await alice.get(url({ ...q, limit: '1', cursor: page.nextCursor! }), h).expect(400);
+      const r = await alice
+        .at(native.publicUrl)
+        .get(url({ ...q, limit: '1', cursor: page.nextCursor! }), h)
+        .expect(400);
       expect(r.body.code).toBe('invalid_cursor');
     }
     // A latest-window cursor is not accepted with an end either.
     const fresh = await changes(alice, { since: earlier.since, limit: '1' });
     const r = await alice
+      .at(native.publicUrl)
       .get(url({ ...earlier, limit: '1', cursor: fresh.nextCursor! }), h)
       .expect(400);
     expect(r.body.code).toBe('invalid_cursor');
@@ -231,16 +253,19 @@ describe('reading an earlier period of company changes (ADR-0140)', () => {
       // Not a timestamp.
       { since: earlier.since, until: 'yesterday' },
     ]) {
-      const r = await alice.get(url(q), h).expect(400);
+      const r = await alice.at(native.publicUrl).get(url(q), h).expect(400);
       expect(r.body.code).toBe('validation_failed');
     }
     // Exactly 90 days is allowed.
-    await alice.get(url({ since: iso(boundary.getTime() - 90 * DAY), until: B }), h).expect(200);
+    await alice
+      .at(native.publicUrl)
+      .get(url({ since: iso(boundary.getTime() - 90 * DAY), until: B }), h)
+      .expect(200);
   });
 
   it('keeps other tenants and unknown companies out', async () => {
-    await bob.get(url(earlier), h).expect(404);
-    await alice.get(url(earlier, randomUUID()), h).expect(404);
-    await api.anon.get(url(earlier), h).expect(401);
+    await bob.at(native.publicUrl).get(url(earlier), h).expect(404);
+    await alice.at(native.publicUrl).get(url(earlier, randomUUID()), h).expect(404);
+    await api.anon.at(native.publicUrl).get(url(earlier), h).expect(401);
   });
 });

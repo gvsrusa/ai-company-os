@@ -167,6 +167,7 @@ pub enum Problem {
     ForbiddenDetail(&'static str),
     Cursor,
     ListCursor,
+    ReviewCursor(&'static str),
     PreconditionRequired,
     CoordinatorRevisionRequired,
     CoordinatorChanged(String, i32),
@@ -462,6 +463,7 @@ impl Problem {
                 "invalid_cursor",
                 "The cursor is not valid for this list; start from page one.",
             ),
+            Self::ReviewCursor(detail) => (StatusCode::BAD_REQUEST, "invalid_cursor", detail),
             Self::Cursor => (
                 StatusCode::BAD_REQUEST,
                 "invalid_cursor",

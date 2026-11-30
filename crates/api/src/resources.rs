@@ -8,6 +8,7 @@ pub mod cancellation;
 pub mod capabilities;
 pub mod catalog;
 mod change;
+pub mod changes;
 mod collation;
 pub mod connections;
 pub mod contract_evidence;

@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -24,6 +25,7 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  * PostgreSQL with RLS, Temporal and the planning worker with a scripted model.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -94,7 +96,10 @@ type Q = Record<string, string | string[]>;
 const read = async (c: ApiClient, q: Q, status = 200) => {
   const s = new URLSearchParams();
   for (const [k, v] of Object.entries(q)) for (const x of [v].flat()) s.append(k, x);
-  const r = await c.get(`/v1/companies/${p.company}/changes?${s}`, h).expect(status);
+  const r = await c
+    .at(native.publicUrl)
+    .get(`/v1/companies/${p.company}/changes?${s}`, h)
+    .expect(status);
   return r;
 };
 /** Every plan-review entry of the window, page by page (`limit` per page). */
@@ -118,6 +123,7 @@ async function planEntries(c: ApiClient, q: Q, limit = 100) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, (route) => {
     if (route !== SCRIPTED) throw new Error(`no model for ${route}`);
@@ -203,6 +209,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker?.stop();
   await api?.close();
   await db?.drop();
@@ -363,6 +370,7 @@ describe('Plan-review exchanges in company Changes since (ADR-0158)', () => {
     const res = ChangeReviewResult.parse(
       (
         await alice
+          .at(native.publicUrl)
           .post(
             `/v1/companies/${p.company}/changes/reviews`,
             { token: r.reviewToken, since: start, project: [p.commerceProject] },
@@ -392,7 +400,9 @@ describe('Plan-review exchanges in company Changes since (ADR-0158)', () => {
     );
     // Bob is no member of this tenant: refused whichever tenant header he sends.
     const since = encodeURIComponent(start);
-    const r = await bob.get(`/v1/companies/${p.company}/changes?since=${since}`, h);
+    const r = await bob
+      .at(native.publicUrl)
+      .get(`/v1/companies/${p.company}/changes?since=${since}`, h);
     expect([403, 404]).toContain(r.status);
     expect(JSON.stringify(r.body)).not.toContain(ids.question);
   });
