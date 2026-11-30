@@ -119,7 +119,7 @@ export class CompaniesService {
         .updateTable('companies')
         .set(changes)
         .where('id', '=', id)
-        .where('version', '=', expected)
+        .where('version', '=', sql<number>`${expected}::bigint`)
         .returningAll()
         .executeTakeFirst();
       if (!row) {

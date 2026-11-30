@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn type_name(v: Option<&Value>) -> &'static str {
+pub(super) fn type_name(v: Option<&Value>) -> &'static str {
     match v {
         None => "undefined",
         Some(Value::String(_)) => "string",
@@ -24,7 +24,7 @@ fn type_name(v: Option<&Value>) -> &'static str {
         Some(Value::Bool(_)) => "boolean",
     }
 }
-fn issue(path: &str, message: &str) -> Value {
+pub(super) fn issue(path: &str, message: &str) -> Value {
     json!({"path":path,"message":message})
 }
 

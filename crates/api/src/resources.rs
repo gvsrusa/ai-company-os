@@ -1,3 +1,4 @@
+pub mod write;
 use crate::http::Entity;
 use crate::{
     App,
@@ -33,7 +34,7 @@ async fn scope(
     headers: &HeaderMap,
     path_tenant: Option<&str>,
     action: &str,
-) -> Result<(Tx, String), Problem> {
+) -> Result<(Tx, String, String), Problem> {
     let (user, _) = actor(app, headers).await?;
     let tenant = match path_tenant {
         Some(s) => uuid_param("tenantId", s)?,
@@ -62,7 +63,7 @@ async fn scope(
         .bind(&tenant)
         .execute(&mut *tx)
         .await?;
-    Ok((tx, tenant))
+    Ok((tx, tenant, user))
 }
 
 #[derive(Clone, Copy)]
@@ -220,8 +221,15 @@ async fn get(
     resource: Resource,
     id: &str,
 ) -> Result<Response, Problem> {
-    let (mut tx, _) = scope(app, headers, None, resource.action()).await?;
+    let (mut tx, _, _) = scope(app, headers, None, resource.action()).await?;
     let id = uuid_param(resource.id_field(), id)?;
+    let item = lookup(&mut tx, resource, &id).await?;
+    let version = item["version"].as_i64().ok_or(Problem::Internal)?;
+    tx.commit().await?;
+    Ok(([(header::ETAG, format!("\"{version}\""))], Entity(item)).into_response())
+}
+
+async fn lookup(tx: &mut Tx, resource: Resource, id: &str) -> Result<Value, Problem> {
     let query = match resource {
         Resource::Company => select_resource!(" FROM companies WHERE id=$1::text::uuid"),
         Resource::Project => select_resource!(
@@ -230,13 +238,10 @@ async fn get(
     };
     let row = sqlx::query(query)
         .bind(id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or(Problem::Missing)?;
-    let version: i32 = row.try_get("version")?;
-    let item = resource.item(&row)?;
-    tx.commit().await?;
-    Ok(([(header::ETAG, format!("\"{version}\""))], Entity(item)).into_response())
+    resource.item(&row)
 }
 
 async fn list(
@@ -250,7 +255,7 @@ async fn list(
         Resource::Company => Some(parent),
         Resource::Project => None,
     };
-    let (mut tx, tenant) = scope(app, headers, path_tenant, resource.action()).await?;
+    let (mut tx, tenant, _) = scope(app, headers, path_tenant, resource.action()).await?;
     let page = Page::parse(query)?;
     let (scope, parent) = match resource {
         Resource::Company => (format!("companies:{tenant}"), tenant),

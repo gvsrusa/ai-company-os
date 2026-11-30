@@ -170,7 +170,7 @@ describe('tenant creation across Rust and NestJS', () => {
   });
 });
 
-describe('company and project reads across runtimes', () => {
+describe('company and project operations across runtimes', () => {
   let company: string;
   let project: string;
   beforeAll(async () => {
@@ -238,6 +238,95 @@ describe('company and project reads across runtimes', () => {
       await compare(path + '?other=x&limit=1.5', alice, tenant, 400);
     }
   });
+  it.each(['company', 'project'] as const)(
+    'preserves %s write errors, ETags, audit and outbox effects',
+    async (kind) => {
+      const resourceId = kind === 'company' ? company : project;
+      const path = (kind === 'company' ? '/v1/companies/' : '/v1/projects/') + resourceId;
+      const headers = {
+        'x-tenant-id': tenant,
+        authorization: 'Bearer ' + alice,
+        'content-type': 'application/json',
+      };
+      const original = await fetch(base + path, { headers });
+      const tag = original.headers.get('etag')!;
+      const options: [Record<string, unknown>, string | null, number][] = [
+        [{ name: 'new' }, null, 428],
+        [{ name: 'new' }, 'W/' + tag, 412],
+        [{ name: 'new' }, '"9999999999"', 412],
+        [{}, tag, 400],
+        [{ name: 5, status: 'bad' }, tag, 400],
+        [{ extra: 1 }, tag, 400],
+      ];
+      if (kind === 'project')
+        options.push(
+          [{ objectiveId: 'invalid' }, tag, 400],
+          [{ objectiveId: crypto.randomUUID() }, tag, 404],
+        );
+      for (const [input, match, status] of options) {
+        const h = {
+          ...headers,
+          'x-request-id': crypto.randomUUID(),
+          ...(match ? { 'if-match': match } : {}),
+        };
+        const [a, b] = await Promise.all([
+          request(legacy.server).patch(path).set(h).send(input),
+          fetch(base + path, { method: 'PATCH', headers: h, body: JSON.stringify(input) }),
+        ]);
+        expect(a.status).toBe(status);
+        expect(b.status).toBe(a.status);
+        expect(await b.json()).toEqual(a.body);
+        expect(b.headers.get('etag')).toBe(a.get('etag'));
+      }
+      const input =
+        kind === 'company'
+          ? { status: 'paused', name: '  After migration  ' }
+          : {
+              objectiveId: null,
+              description: ' trimmed ',
+              name: 'After migration',
+              status: 'paused',
+            };
+      const writes = await Promise.all(
+        [0, 1].map(() =>
+          fetch(base + path, {
+            method: 'PATCH',
+            headers: { ...headers, 'if-match': tag },
+            body: JSON.stringify(input),
+          }),
+        ),
+      );
+      expect(writes.map((r) => r.status).sort()).toEqual([200, 412]);
+      const success = writes.find((r) => r.status === 200)!;
+      const updated = await success.json();
+      const legacyRead = await request(legacy.server).get(path).set(headers).expect(200);
+      expect(updated).toEqual(legacyRead.body);
+      expect(success.headers.get('etag')).toBe(legacyRead.get('etag'));
+      const audit = await db.su.query(
+        'SELECT event_metadata, correlation_id FROM audit_events WHERE resource_id=$1 AND action=$2',
+        [resourceId, kind + '.updated'],
+      );
+      expect(audit.rows).toHaveLength(1);
+      expect(audit.rows[0].correlation_id).toBe(success.headers.get('x-request-id'));
+      expect(audit.rows[0].event_metadata).toMatchObject({
+        changed:
+          kind === 'company'
+            ? ['name', 'status']
+            : ['name', 'description', 'status', 'objective_id'],
+        fromVersion: updated.version - 1,
+        toVersion: updated.version,
+      });
+      const events = await db.su.query(
+        'SELECT payload FROM outbox_events WHERE aggregate_id=$1 AND event_type=$2',
+        [resourceId, kind === 'company' ? 'CompanyUpdated' : 'ProjectUpdated'],
+      );
+      expect(events.rows).toHaveLength(1);
+      expect(events.rows[0].payload).toMatchObject({
+        correlationId: success.headers.get('x-request-id'),
+        [kind + 'Id']: resourceId,
+      });
+    },
+  );
 });
 
 it('answers a conditional liveness request with the existing entity tag', async () => {

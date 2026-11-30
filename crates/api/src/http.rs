@@ -113,6 +113,9 @@ pub enum Problem {
     TenantRequired,
     Forbidden,
     Cursor,
+    PreconditionRequired,
+    PreconditionFailed(&'static str, Option<i32>),
+    ObjectiveMissing,
     InvalidInput(&'static str, serde_json::Value),
     MediaType,
     MalformedBody,
@@ -188,6 +191,21 @@ impl Problem {
                 "forbidden",
                 "Your role does not permit this action.",
             ),
+            Self::PreconditionRequired => (
+                StatusCode::PRECONDITION_REQUIRED,
+                "precondition_required",
+                "If-Match with the current version ETag is required.",
+            ),
+            Self::PreconditionFailed(detail, _) => (
+                StatusCode::PRECONDITION_FAILED,
+                "precondition_failed",
+                *detail,
+            ),
+            Self::ObjectiveMissing => (
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "The objective was not found in this company.",
+            ),
             Self::Cursor => (
                 StatusCode::BAD_REQUEST,
                 "invalid_cursor",
@@ -211,6 +229,12 @@ impl Problem {
             "content-type",
             HeaderValue::from_static("application/problem+json; charset=utf-8"),
         );
+        if let Self::PreconditionFailed(_, Some(version)) = &self {
+            res.headers_mut().insert(
+                header::ETAG,
+                HeaderValue::from_str(&format!("\"{version}\"")).expect("version tag"),
+            );
+        }
         if matches!(self, Self::Unavailable) {
             res.headers_mut()
                 .insert("retry-after", HeaderValue::from_static("5"));

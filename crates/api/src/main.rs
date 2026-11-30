@@ -92,12 +92,18 @@ async fn main() -> Result<()> {
             "/v1/tenants/{tenant_id}/companies",
             get(resources::companies),
         )
-        .route("/v1/companies/{company_id}", get(resources::company))
+        .route(
+            "/v1/companies/{company_id}",
+            get(resources::company).patch(resources::write::company),
+        )
         .route(
             "/v1/companies/{company_id}/projects",
             get(resources::projects),
         )
-        .route("/v1/projects/{project_id}", get(resources::project))
+        .route(
+            "/v1/projects/{project_id}",
+            get(resources::project).patch(resources::write::project),
+        )
         .fallback(http::missing)
         .method_not_allowed_fallback(http::missing);
     let origins: Vec<String> = env::var("CORS_ORIGINS")
