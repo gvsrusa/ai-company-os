@@ -261,11 +261,13 @@ const get = async (id: string) =>
   ApprovalRequest.parse((await alice.get(`/v1/approval-requests/${id}`, h).expect(200)).body);
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const decide = async (id: string) =>
-  carol.post(
-    `/v1/approval-requests/${id}/decisions`,
-    { decision: 'approve', reason: 'ok' },
-    ifm((await get(id)).version),
-  );
+  carol
+    .at(native.publicUrl)
+    .post(
+      `/v1/approval-requests/${id}/decisions`,
+      { decision: 'approve', reason: 'ok' },
+      ifm((await get(id)).version),
+    );
 const execute = async (id: string) =>
   alice.post(`/v1/approval-requests/${id}/execute`, {}, ifm((await get(id)).version));
 const state = async (id: string, as: ApiClient = alice, headers = h) => {

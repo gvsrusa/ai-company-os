@@ -140,32 +140,138 @@ fn report(
         "readCompleteness":completeness,"checks":outcomes})
 }
 
+async fn stored_report(
+    tx: &mut crate::resources::Tx,
+    target: &Value,
+    require_pull: bool,
+) -> Result<Value, Problem> {
+    let state=sqlx::query("SELECT r.id IS NOT NULL AS has_pull,coalesce(r.checks,'[]'::jsonb)::text AS checks,r.checks_head_sha,r.checks_completeness,p.version,p.required_checks::text
+        FROM (SELECT 1) a LEFT JOIN pull_requests r ON r.id=$1::text::uuid LEFT JOIN repository_check_policies p ON p.repository_id=$2::text::uuid")
+        .bind(target["pullRequestId"].as_str()).bind(target["repositoryId"].as_str()).fetch_one(&mut **tx).await?;
+    if require_pull && !state.try_get::<bool, _>("has_pull")? {
+        return Err(Problem::Missing);
+    }
+    let checks: Vec<Value> = serde_json::from_str(
+        state
+            .try_get::<Option<&str>, _>("required_checks")?
+            .unwrap_or("[]"),
+    )
+    .map_err(|_| Problem::Internal)?;
+    let runs: Vec<Value> =
+        serde_json::from_str(state.try_get("checks")?).map_err(|_| Problem::Internal)?;
+    Ok(report(
+        target,
+        state.try_get("version")?,
+        &checks,
+        state.try_get("checks_head_sha")?,
+        state.try_get("checks_completeness")?,
+        &runs,
+    ))
+}
+
 pub(super) async fn read(
     State(app): State<App>,
     Extension(id): Extension<RequestId>,
     Path(key): Path<String>,
     h: HeaderMap,
 ) -> Response {
-    let result=async{
-        let mut ctx=scope(&app,&h,None,"approval.read").await?;
-        let key=uuid_param("requestId",&key)?;
-        let row=sqlx::query("SELECT action,target::text FROM approval_requests WHERE id=$1::text::uuid")
-            .bind(key).fetch_optional(&mut *ctx.tx).await?.ok_or(Problem::Missing)?;
-        if row.try_get::<&str,_>("action")?!="pull_request.merge" {
-            return Err(Problem::ResourceConflict("Only a pull request merge requires CI checks."));
+    let result = async {
+        let mut ctx = scope(&app, &h, None, "approval.read").await?;
+        let key = uuid_param("requestId", &key)?;
+        let row = sqlx::query(
+            "SELECT action,target::text FROM approval_requests WHERE id=$1::text::uuid",
+        )
+        .bind(key)
+        .fetch_optional(&mut *ctx.tx)
+        .await?
+        .ok_or(Problem::Missing)?;
+        if row.try_get::<&str, _>("action")? != "pull_request.merge" {
+            return Err(Problem::ResourceConflict(
+                "Only a pull request merge requires CI checks.",
+            ));
         }
-        let target:Value=serde_json::from_str(row.try_get("target")?).map_err(|_|Problem::Internal)?;
-        let state=sqlx::query("SELECT r.checks::text,r.checks_head_sha,r.checks_completeness,p.version,p.required_checks::text
-            FROM pull_requests r LEFT JOIN repository_check_policies p ON p.repository_id=$2::text::uuid
-            WHERE r.id=$1::text::uuid").bind(target["pullRequestId"].as_str()).bind(target["repositoryId"].as_str())
-            .fetch_optional(&mut *ctx.tx).await?.ok_or(Problem::Missing)?;
-        let checks:Vec<Value>=serde_json::from_str(state.try_get::<Option<&str>,_>("required_checks")?.unwrap_or("[]")).map_err(|_|Problem::Internal)?;
-        let runs:Vec<Value>=serde_json::from_str(state.try_get("checks")?).map_err(|_|Problem::Internal)?;
-        let body=report(&target,state.try_get("version")?,&checks,state.try_get("checks_head_sha")?,state.try_get("checks_completeness")?,&runs);
+        let target: Value =
+            serde_json::from_str(row.try_get("target")?).map_err(|_| Problem::Internal)?;
+        let body = stored_report(&mut ctx.tx, &target, true).await?;
         ctx.tx.commit().await?;
         Ok(Entity(body).into_response())
-    }.await;
+    }
+    .await;
     result.unwrap_or_else(|e: Problem| e.response(&id))
+}
+
+fn label(c: &Value) -> String {
+    let name = c["name"].as_str().unwrap_or_default();
+    let slug = c["appSlug"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" ({s})"))
+        .unwrap_or_default();
+    format!("\"{name}\"{slug}")
+}
+fn unmet(report: &Value, checks: &[&Value], head: &str) -> String {
+    if report["readHeadSha"] != report["headSha"] {
+        return format!("The checks of {head} have not been read. Refresh the pull request.");
+    }
+    if report["readCompleteness"] != "complete" {
+        return format!(
+            "The last read of the checks at {head} was partial ({}); success cannot be established. Refresh the pull request.",
+            report["readCompleteness"].as_str().unwrap_or("null")
+        );
+    }
+    checks
+        .iter()
+        .filter(|c| c["result"] != "passed")
+        .map(|c| {
+            let why = match c["result"].as_str() {
+                Some("missing") => "did not run",
+                Some("pending") => "has not completed",
+                Some("not_passed") => "did not pass",
+                Some("ambiguous") => "is reported by more than one app (pin the app in the policy)",
+                _ => "was not read",
+            };
+            let conclusion = if c["result"] == "not_passed" {
+                c["conclusion"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!(" ({s})"))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            format!("{} {why}{conclusion}", label(c))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+pub(in crate::resources) async fn verify_approval(
+    tx: &mut crate::resources::Tx,
+    target: &Value,
+) -> Result<(), Problem> {
+    let r = stored_report(tx, target, false).await?;
+    if matches!(r["state"].as_str(), Some("met" | "not_required")) {
+        return Ok(());
+    }
+    let head = &target["headSha"].as_str().ok_or(Problem::Internal)?[..12];
+    let checks: Vec<&Value> = r["checks"]
+        .as_array()
+        .ok_or(Problem::Internal)?
+        .iter()
+        .collect();
+    let stale = |s: String| Problem::ApprovalConflict("required_checks_stale", s);
+    match r["staleReasons"][0].as_str() {
+        Some("not_bound")=>Err(stale("This repository now requires named CI checks, and this request was raised without them. Raise a new request.".into())),
+        Some("policy_changed")=>Err(stale("The required CI checks of this repository changed after this request was raised. Raise a new request.".into())),
+        Some("head_changed")=>Err(stale(format!("The checks were last read at {}, not the approved head {head}. Raise a new request for the new head.",r["readHeadSha"].as_str().unwrap_or_default().chars().take(12).collect::<String>()))),
+        Some("run_changed")=>{
+            let changed:Vec<_>=checks.iter().copied().filter(|c|!c["boundCheckRunId"].is_null() && !c["checkRunId"].is_null() && c["boundCheckRunId"]!=c["checkRunId"]).collect();
+            if changed.is_empty(){return Err(stale(format!("{}. Raise a new request.",unmet(&r,&checks,head))));}
+            let why=unmet(&r,&changed,head);
+            let names=changed.iter().map(|c|label(c)).collect::<Vec<_>>().join(", ");
+            Err(stale(format!("A newer run of {names} exists than the one this request is bound to ({}). Raise a new request.",if why.is_empty(){"it passed again"}else{&why})))
+        }
+        _=>Err(Problem::ApprovalConflict("required_checks_unmet",unmet(&r,&checks,head))),
+    }
 }
 
 #[cfg(test)]

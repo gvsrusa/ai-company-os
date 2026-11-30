@@ -221,3 +221,33 @@ async fn completion(
     }.await;
     result.unwrap_or_else(|e: Problem| e.response(&id))
 }
+
+pub(super) async fn verify_approval(tx: &mut Tx, raw: &Value) -> Result<(), Problem> {
+    let target = Target::parse(raw).ok_or(Problem::Internal)?;
+    super::contract_evidence::verify_approval(tx, raw).await?;
+    super::required_checks::verify_approval(tx, raw).await?;
+    let current = view(tx, target.repository).await?;
+    if current["mode"] == target.mode && current["version"] == target.version {
+        return Ok(());
+    }
+    let how = |mode: &str| {
+        if mode == "external" {
+            "on GitHub"
+        } else {
+            "through the platform"
+        }
+    };
+    let message = if current["mode"] == target.mode {
+        format!(
+            "The merge mode of this repository was changed after this request was raised (version {} → {}). Raise a new request.",
+            target.version, current["version"]
+        )
+    } else {
+        format!(
+            "This repository now completes merges {}, not {} as when this request was raised. Raise a new request.",
+            how(current["mode"].as_str().ok_or(Problem::Internal)?),
+            how(target.mode)
+        )
+    };
+    Err(Problem::ApprovalConflict("merge_mode_changed", message))
+}

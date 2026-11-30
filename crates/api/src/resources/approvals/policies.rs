@@ -3,7 +3,11 @@ use regex::Regex;
 use serde_json::Map;
 use std::{collections::HashSet, sync::LazyLock};
 
-async fn views(tx: &mut Tx, company: &str, actions: &[&str]) -> Result<Vec<Value>, Problem> {
+pub(super) async fn views(
+    tx: &mut Tx,
+    company: &str,
+    actions: &[&str],
+) -> Result<Vec<Value>, Problem> {
     let rows: Vec<(String, Vec<String>)> = sqlx::query_as(include_str!("policies.sql"))
         .bind(company)
         .bind(actions)

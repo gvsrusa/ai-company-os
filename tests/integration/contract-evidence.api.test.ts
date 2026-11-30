@@ -256,6 +256,7 @@ const get = async (id: string) =>
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const decide = async (id: string, status: number, as: ApiClient = carol) =>
   as
+    .at(native.publicUrl)
     .post(
       `/v1/approval-requests/${id}/decisions`,
       { decision: 'approve', reason: 'ok' },

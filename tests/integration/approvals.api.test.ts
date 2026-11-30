@@ -107,6 +107,7 @@ const ask = async (as: ApiClient, n: number, extra: Record<string, unknown> = {}
 const decide = async (as: ApiClient, id: string, decision: 'approve' | 'reject', status = 200) => {
   const cur = await get(id);
   const r = await as
+    .at(native.publicUrl)
     .post(
       `/v1/approval-requests/${id}/decisions`,
       { decision, reason: `${decision}d` },
@@ -419,9 +420,11 @@ describe('gated pull request merge', () => {
     expect(self.body.code).toBe('forbidden');
     await decide(dave, r.id, 'approve', 403); // member below the admin policy
     await alice
+      .at(native.publicUrl)
       .post(`/v1/approval-requests/${r.id}/decisions`, { decision: 'approve', reason: 'x' }, h)
       .expect(428);
     await carol
+      .at(native.publicUrl)
       .post(
         `/v1/approval-requests/${r.id}/decisions`,
         { decision: 'approve', reason: 'x' },
@@ -429,6 +432,7 @@ describe('gated pull request merge', () => {
       )
       .expect(412);
     await carol
+      .at(native.publicUrl)
       .post(
         `/v1/approval-requests/${r.id}/decisions`,
         { decision: 'maybe', reason: 'x' },
@@ -637,6 +641,7 @@ describe('gated pull request merge', () => {
     try {
       await dave.get(`/v1/approval-requests/${r.id}`, h).expect(404);
       await dave
+        .at(native.publicUrl)
         .post(
           `/v1/approval-requests/${r.id}/decisions`,
           { decision: 'approve', reason: 'x' },
@@ -774,6 +779,7 @@ describe('gated pull request merge', () => {
     for (const headers of [bh, h]) {
       await bob.get(`/v1/approval-requests/${id}`, headers).expect(404);
       await bob
+        .at(native.publicUrl)
         .post(
           `/v1/approval-requests/${id}/decisions`,
           { decision: 'approve', reason: 'x' },

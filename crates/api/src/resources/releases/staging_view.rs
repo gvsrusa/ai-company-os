@@ -1,11 +1,11 @@
 use super::*;
 
-struct Decision {
-    check: Option<String>,
-    problem: Option<String>,
+pub(super) struct Decision {
+    pub(super) check: Option<String>,
+    pub(super) problem: Option<String>,
 }
 impl Decision {
-    async fn read(tx: &mut Tx, id: &str, lock: bool) -> Result<Self, Problem> {
+    pub(super) async fn read(tx: &mut Tx, id: &str, lock: bool) -> Result<Self, Problem> {
         let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT check_id::text,problem FROM staging_verified_check($1::text::uuid,$2)",
         )

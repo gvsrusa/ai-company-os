@@ -82,23 +82,9 @@ async fn withdraw(app: &App, id: &RequestId, key: &str, req: Request) -> Result<
     let deadline: chrono::DateTime<chrono::Utc> = r.try_get("expires_at")?;
     if deadline.timestamp_millis() <= chrono::Utc::now().timestamp_millis() {
         let at = deadline.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        sqlx::query("UPDATE approval_requests SET status='expired' WHERE id=$1::text::uuid")
-            .bind(&key)
-            .execute(&mut *ctx.tx)
-            .await?;
-        create::record(
-            &mut ctx,
-            id,
-            &key,
-            "approval_request.expired",
-            "ApprovalExpired",
-            json!({"expiresAt":at}),
-        )
-        .await?;
+        let problem = decision::expire(&mut ctx, id, &key, &at).await?;
         ctx.tx.commit().await?;
-        return Err(Problem::LifecycleConflict(format!(
-            "This request expired at {at}. Raise a new one."
-        )));
+        return Err(problem);
     }
     sqlx::query("UPDATE approval_requests SET status='revoked',revoked_by=$2::text::uuid,revoked_at=clock_timestamp(),revoke_reason=$3 WHERE id=$1::text::uuid")
         .bind(&key).bind(&ctx.user).bind(reason).execute(&mut *ctx.tx).await?;

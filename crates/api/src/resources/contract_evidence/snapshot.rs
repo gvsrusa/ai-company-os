@@ -57,6 +57,17 @@ fn recorded(check: &Value, versions: Option<&[Value]>) -> Result<Vec<Interface>,
     Ok(interfaces)
 }
 
+pub(super) fn evidence_digest(
+    check: &Value,
+    versions: Option<&[Value]>,
+) -> Result<String, Problem> {
+    let before = recorded(check, versions)?;
+    let snapshot = json!({"headSha":check["headSha"],"interfaces":before});
+    Ok(aicos_workspace::revision(
+        aicos_js_json::stringify::canonical(&snapshot).as_bytes(),
+    ))
+}
+
 fn pins<'a>(
     versions: &'a [Value],
     before: Option<&str>,

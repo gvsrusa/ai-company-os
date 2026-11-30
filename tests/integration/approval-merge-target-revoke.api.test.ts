@@ -277,6 +277,7 @@ const get = async (id: string, as: ApiClient = alice) =>
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const approve = async (id: string) =>
   carol
+    .at(native.publicUrl)
     .post(
       `/v1/approval-requests/${id}/decisions`,
       { decision: 'approve', reason: 'ok' },
@@ -341,6 +342,7 @@ describe('one merge target for people and agents (ADR-0075)', () => {
     // Actionable: separation of duties holds (alice started the run), carol approves, and the
     // merge executes with its bound evidence re-checked.
     await alice
+      .at(native.publicUrl)
       .post(
         `/v1/approval-requests/${agent.id}/decisions`,
         { decision: 'approve', reason: 'mine' },
@@ -497,6 +499,7 @@ describe('revoking an outstanding approval (ADR-0075)', () => {
     expect(outbox.rowCount).toBe(1);
     // Closed: no decision, no execution, no second revocation (the detail names the state).
     await carol
+      .at(native.publicUrl)
       .post(
         `/v1/approval-requests/${req.id}/decisions`,
         { decision: 'approve', reason: 'ok' },

@@ -192,6 +192,7 @@ pub enum Problem {
     ResourceConflict(&'static str),
     LifecycleConflict(String),
     PlanConflict(&'static str, String),
+    ApprovalConflict(&'static str, String),
     PlanVersionChanged(String, Option<i32>),
     PlanReviewerIneligible(&'static str),
     OutcomeKnown(String),
@@ -346,7 +347,9 @@ impl Problem {
                 "run_outcome_not_unknown",
                 detail.as_str(),
             ),
-            Self::PlanConflict(code, detail) => (StatusCode::CONFLICT, *code, detail.as_str()),
+            Self::PlanConflict(code, detail) | Self::ApprovalConflict(code, detail) => {
+                (StatusCode::CONFLICT, *code, detail.as_str())
+            }
             Self::PlanReviewerIneligible(detail) => {
                 (StatusCode::CONFLICT, "plan_reviewer_ineligible", *detail)
             }

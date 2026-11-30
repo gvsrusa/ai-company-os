@@ -102,6 +102,7 @@ const askApproval = async (deploymentId: string) => {
   if (r.status !== 201) throw new Error(`${r.status} ${JSON.stringify(r.body)}`);
   const req = ApprovalRequest.parse(r.body);
   await alice
+    .at(native.publicUrl)
     .post(
       `/v1/approval-requests/${req.id}/decisions`,
       { decision: 'approve', reason: 'checked' },

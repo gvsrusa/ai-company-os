@@ -271,11 +271,13 @@ const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const get = async (id: string) =>
   ApprovalRequest.parse((await alice.get(`/v1/approval-requests/${id}`, h).expect(200)).body);
 const decide = async (id: string) =>
-  carol.post(
-    `/v1/approval-requests/${id}/decisions`,
-    { decision: 'approve', reason: 'ok' },
-    ifm((await get(id)).version),
-  );
+  carol
+    .at(native.publicUrl)
+    .post(
+      `/v1/approval-requests/${id}/decisions`,
+      { decision: 'approve', reason: 'ok' },
+      ifm((await get(id)).version),
+    );
 /** ADR-0116: the state changes recorded for one pull request, oldest first. */
 const stateChanges = async (pr: string) =>
   (

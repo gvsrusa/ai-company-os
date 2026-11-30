@@ -239,3 +239,53 @@ async fn store_exception(
     ctx.tx.commit().await?;
     Ok((StatusCode::CREATED, Entity(exception)).into_response())
 }
+
+pub(super) async fn verify_approval(tx: &mut Tx, t: &Value) -> Result<(), Problem> {
+    let required:bool=sqlx::query_scalar("SELECT require_contract_evidence FROM repository_merge_policies WHERE repository_id=$1::text::uuid")
+        .bind(t["repositoryId"].as_str()).fetch_optional(&mut **tx).await?.unwrap_or(false);
+    if !required {
+        return Ok(());
+    }
+    let b=t.get("contractEvidence").ok_or_else(||Problem::ApprovalConflict("contract_evidence_required","This repository requires contract evidence for merge, and this request was raised without it. Run an impact check and raise a new request.".into()))?;
+    let stale = |reasons: &[&str]| {
+        Problem::ContractEvidenceStale(format!(
+            "The impact check this merge is bound to no longer describes the pull request ({}). Run the check again and raise a new request.",
+            reasons.join(", ").replace('_', " ")
+        ))
+    };
+    let pr = match pull(tx, t["pullRequestId"].as_str().ok_or(Problem::Internal)?).await {
+        Err(Problem::Missing) => return Err(stale(&["evidence_changed"])),
+        other => other?,
+    };
+    let check = Check::load(tx, &pr, b["checkId"].as_str(), None)
+        .await?
+        .ok_or_else(|| stale(&["evidence_changed"]))?;
+    if b["evidenceDigest"] != snapshot::evidence_digest(&check.dto, check.versions.as_deref())? {
+        return Err(stale(&["evidence_changed"]));
+    }
+    if !check.reasons.is_empty() {
+        return Err(stale(&check.reasons));
+    }
+    if check.clean() {
+        return Ok(());
+    }
+    let exception: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM contract_evidence_exceptions WHERE check_id=$1::text::uuid)",
+    )
+    .bind(b["checkId"].as_str())
+    .fetch_one(&mut **tx)
+    .await?;
+    if !exception {
+        let result = check.dto["compatibility"]
+            .as_str()
+            .unwrap_or("unknown")
+            .replace('_', " ");
+        return Err(Problem::ApprovalConflict(
+            "contract_evidence_required",
+            format!(
+                "The impact check this merge is bound to is {result}. An owner or admin must record an exception for that check before this merge."
+            ),
+        ));
+    }
+    Ok(())
+}
