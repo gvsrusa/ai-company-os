@@ -18,7 +18,6 @@ use axum::{
     routing::{get, post, put},
 };
 use chrono::{DateTime, SecondsFormat, Utc};
-pub(crate) use github::client as github_client;
 pub(super) use query::redact;
 use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};

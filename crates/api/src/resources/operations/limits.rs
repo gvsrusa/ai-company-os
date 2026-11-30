@@ -218,7 +218,7 @@ pub(super) async fn put(
         .unwrap_or_else(|e| e.response(&id))
 }
 
-fn dollars(micros: f64) -> String {
+pub(super) fn dollars(micros: f64) -> String {
     let whole = (micros / 1_000_000.0).floor() as u64;
     let fraction = format!("{:06}", (micros % 1_000_000.0) as u32);
     let fraction = fraction.trim_end_matches('0');

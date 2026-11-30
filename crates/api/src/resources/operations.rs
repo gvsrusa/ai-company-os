@@ -1,6 +1,7 @@
 mod delivery;
 mod holds;
 mod limits;
+mod reconciliation;
 mod usage;
 use super::{Page, PageKind, Position, change::Change, input, query, scope, uuid_param, write};
 use crate::{
@@ -36,6 +37,10 @@ pub fn router() -> Router<App> {
             get(holds::read),
         )
         .route("/v1/tenants/{tenant_id}/usage", get(usage::month))
+        .route(
+            "/v1/projects/{project_id}/spend-limit/holds/{reservation_id}/reconciliation",
+            get(reconciliation::preview).post(reconciliation::settle),
+        )
         .route("/v1/projects/{project_id}/spend-target", put(usage::target))
 }
 

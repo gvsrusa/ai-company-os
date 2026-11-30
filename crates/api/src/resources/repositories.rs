@@ -141,7 +141,7 @@ pub(super) async fn observe(
     token: Option<&str>,
 ) -> Result<Option<Info>, Problem> {
     match token {
-        Some(token) => github::observe(app.github.as_ref(), owner, name, token).await,
+        Some(token) => github::observe(app.provider_http.as_ref(), owner, name, token).await,
         None => local::observe(app.local_git_root.as_deref(), owner, name).await,
     }
 }

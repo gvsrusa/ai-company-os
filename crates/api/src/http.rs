@@ -9,6 +9,37 @@ use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use serde_json::json;
 use uuid::Uuid;
 
+pub(crate) fn provider_client(
+    trust: &aicos_outbound::tls::Trust,
+) -> anyhow::Result<reqwest::Client> {
+    use std::{env, time::Duration};
+    let mut builder = reqwest::Client::builder()
+        .use_preconfigured_tls(trust.builder().build()?)
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .referer(false)
+        .connect_timeout(Duration::from_secs(10))
+        .no_proxy();
+    if aicos_outbound::tls::env_proxy_enabled() {
+        // Undici gives lowercase environment variables precedence and uses http_proxy
+        // as the HTTPS fallback. The default deployment bypasses environment proxies.
+        let var = |lower, upper| env::var(lower).ok().or_else(|| env::var(upper).ok());
+        let http = var("http_proxy", "HTTP_PROXY").filter(|s| !s.is_empty());
+        let https = var("https_proxy", "HTTPS_PROXY")
+            .filter(|s| !s.is_empty())
+            .or_else(|| http.clone());
+        let bypass =
+            var("no_proxy", "NO_PROXY").and_then(|value| reqwest::NoProxy::from_string(&value));
+        if let Some(url) = http {
+            builder = builder.proxy(reqwest::Proxy::http(url)?.no_proxy(bypass.clone()));
+        }
+        if let Some(url) = https {
+            builder = builder.proxy(reqwest::Proxy::https(url)?.no_proxy(bypass));
+        }
+    }
+    Ok(builder.build()?)
+}
+
 /// Express computes a weak entity tag over the exact JSON bytes before handling HEAD.
 pub struct Entity(pub serde_json::Value);
 impl IntoResponse for Entity {
@@ -173,7 +204,7 @@ pub enum Problem {
     ReviewTeammate(&'static str),
     QuestionAssignee(&'static str),
     ConflictFields(String, serde_json::Value),
-    RequirementConflict(&'static str, String, Option<serde_json::Value>),
+    CodedConflict(&'static str, String, Option<serde_json::Value>),
     RunTerm {
         code: &'static str,
         detail: String,
@@ -341,7 +372,7 @@ impl Problem {
                 detail.as_str(),
             ),
             Self::ConflictFields(detail, _) => (StatusCode::CONFLICT, "conflict", detail.as_str()),
-            Self::RequirementConflict(code, detail, _) => (StatusCode::CONFLICT, code, detail),
+            Self::CodedConflict(code, detail, _) => (StatusCode::CONFLICT, code, detail),
             Self::FirstProjectExists => (
                 StatusCode::CONFLICT,
                 "first_project_exists",
@@ -464,7 +495,7 @@ impl Problem {
         | Self::MissingFields(_, errors)
         | Self::ValidationDetail(_, errors)
         | Self::SummaryUnavailable(_, errors)
-        | Self::RequirementConflict(_, _, Some(errors))
+        | Self::CodedConflict(_, _, Some(errors))
         | Self::ConflictFields(_, errors) = &self
         {
             body["errors"] = errors.clone();

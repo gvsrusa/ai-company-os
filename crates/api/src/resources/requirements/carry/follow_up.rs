@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 fn refuse(reason: String) -> Problem {
     let errors = json!([issue("predecessorTaskId", &reason)]);
-    Problem::RequirementConflict("follow_up_source_ineligible", reason, Some(errors))
+    Problem::CodedConflict("follow_up_source_ineligible", reason, Some(errors))
 }
 
 pub(super) async fn create(

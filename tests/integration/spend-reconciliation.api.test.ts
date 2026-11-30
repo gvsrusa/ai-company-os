@@ -24,7 +24,7 @@ import { workflowsPath } from '../../apps/worker/src/worker.js';
 import { SpendLedgerWorkers } from '../../apps/api/src/runtime/ledger-workers.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { startTestWorker, waitForRun, type TestWorker } from '../support/runtime.js';
@@ -134,7 +134,7 @@ const holdPath = (projectId: string, reservationId: string) =>
   `/v1/projects/${projectId}/spend-limit/holds/${reservationId}/reconciliation`;
 const preview = async (projectId: string, reservationId: string) =>
   SpendReconciliationPreview.parse(
-    (await alice.get(holdPath(projectId, reservationId), h).expect(200)).body,
+    await compareApiRead(alice.at(native.publicUrl), alice, holdPath(projectId, reservationId), h),
   );
 const months = async (projectId: string) =>
   (
@@ -257,6 +257,7 @@ async function startLegacyWorker() {
 beforeAll(async () => {
   db = await createTestDatabase();
   native = await startNative(db.runtimeUrl, {
+    ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'true',
     TEMPORAL_TASK_QUEUE: taskQueue,
     TEMPORAL_LEDGER_TASK_QUEUE: taskQueue + '-ledger-v1',
   });
@@ -291,7 +292,7 @@ beforeAll(async () => {
         object: 'chat.completion',
         id: decodeURIComponent(id!),
         model: rec.model,
-        created: Math.floor(Date.now() / 1000),
+        created: 1_789_000_000,
         usage: {
           prompt_tokens: rec.prompt,
           completion_tokens: rec.completion,
@@ -545,6 +546,7 @@ describe('reconciling an ambiguous hold from the provider usage record', () => {
       settlement: null,
     });
     const r = await alice
+      .at(native.publicUrl)
       .post(holdPath(pr, hold.reservationId), { providerResponseId: 'chatcmpl-guess' }, h)
       .expect(409);
     expect(r.body).toMatchObject({ code: 'spend_reconciliation_unmatched' });
@@ -560,6 +562,7 @@ describe('reconciling an ambiguous hold from the provider usage record', () => {
     const pv = await preview(pr, hold.reservationId);
     expect(pv.unmatched?.code).toBe('provider_record_not_found');
     await alice
+      .at(native.publicUrl)
       .post(
         holdPath(pr, hold.reservationId),
         { providerResponseId: hold.providerResponseId, promptTokens: 1, completionTokens: 1 },
@@ -567,6 +570,7 @@ describe('reconciling an ambiguous hold from the provider usage record', () => {
       )
       .expect(400);
     await alice
+      .at(native.publicUrl)
       .post(holdPath(pr, hold.reservationId), { providerResponseId: hold.providerResponseId }, h)
       .expect(409);
     expect((await reservation(hold.reservationId)).state).toBe('ambiguous');
@@ -608,11 +612,21 @@ describe('reconciling an ambiguous hold from the provider usage record', () => {
 
     // Members without spend-management authority, other tenants and stale evidence are refused.
     await dave.get(holdPath(pr, hold.reservationId), h).expect(403);
-    await dave.post(holdPath(pr, hold.reservationId), { providerResponseId: rid }, h).expect(403);
+    await dave
+      .at(native.publicUrl)
+      .post(holdPath(pr, hold.reservationId), { providerResponseId: rid }, h)
+      .expect(403);
     await bob.get(holdPath(pr, hold.reservationId), bh).expect(404);
-    await bob.post(holdPath(pr, hold.reservationId), { providerResponseId: rid }, bh).expect(404);
-    await bob.post(holdPath(pr, hold.reservationId), { providerResponseId: rid }, h).expect(404);
+    await bob
+      .at(native.publicUrl)
+      .post(holdPath(pr, hold.reservationId), { providerResponseId: rid }, bh)
+      .expect(404);
+    await bob
+      .at(native.publicUrl)
+      .post(holdPath(pr, hold.reservationId), { providerResponseId: rid }, h)
+      .expect(404);
     const wrong = await alice
+      .at(native.publicUrl)
       .post(holdPath(pr, hold.reservationId), { providerResponseId: 'chatcmpl-other' }, h)
       .expect(409);
     expect(wrong.body).toMatchObject({ code: 'spend_reconciliation_conflict' });
@@ -628,6 +642,7 @@ describe('reconciling an ambiguous hold from the provider usage record', () => {
     const done = SpendReconciliation.parse(
       (
         await alice
+          .at(native.publicUrl)
           .post(holdPath(pr, hold.reservationId), { providerResponseId: rid }, h)
           .expect(200)
       ).body,
@@ -693,7 +708,10 @@ describe('reconciling an ambiguous hold from the provider usage record', () => {
       [dup, rid],
     );
     await db.su.query('COMMIT');
-    const reused = await alice.post(holdPath(pr, dup), { providerResponseId: rid }, h).expect(409);
+    const reused = await alice
+      .at(native.publicUrl)
+      .post(holdPath(pr, dup), { providerResponseId: rid }, h)
+      .expect(409);
     expect(reused.body).toMatchObject({ code: 'spend_reconciliation_conflict' });
     expect(reused.body.detail).toMatch(/settles one call only/);
     expect((await reservation(dup)).state).toBe('ambiguous');
@@ -715,7 +733,9 @@ describe('reconciling an ambiguous hold from the provider usage record', () => {
       [pr, `${month}-01`],
     );
     const operator = Promise.resolve(
-      alice.post(holdPath(pr, hold.reservationId), { providerResponseId: rid }, h),
+      alice
+        .at(native.publicUrl)
+        .post(holdPath(pr, hold.reservationId), { providerResponseId: rid }, h),
     );
     const late = asWorker<{ r: { outcome: string } }>(
       r.run_id,
@@ -763,6 +783,7 @@ describe('reconciling an ambiguous hold from the provider usage record', () => {
     );
     expect(c2.rows[0]!.r.outcome).toBe('conflicting_usage');
     await alice
+      .at(native.publicUrl)
       .post(holdPath(pr, hold.reservationId), { providerResponseId: hold.providerResponseId }, h)
       .expect(409);
     expect(await months(pr)).toEqual([{ m: (await limit(pr)).month, s: '99', h: '0' }]);
@@ -789,6 +810,7 @@ describe('reconciling an ambiguous hold from the provider usage record', () => {
         unmatched: { code: 'endpoint_changed' },
       });
       const r = await alice
+        .at(native.publicUrl)
         .post(holdPath(pr, hold.reservationId), { providerResponseId: hold.providerResponseId }, h)
         .expect(409);
       expect(r.body.code).toBe('spend_reconciliation_unmatched');
@@ -850,7 +872,12 @@ describe('reconciling an ambiguous hold from the provider usage record', () => {
       available: null, // the limit set this month does not bind last month
     });
     const done = SpendReconciliation.parse(
-      (await alice.post(holdPath(pr, old), { providerResponseId: rid }, h).expect(200)).body,
+      (
+        await alice
+          .at(native.publicUrl)
+          .post(holdPath(pr, old), { providerResponseId: rid }, h)
+          .expect(200)
+      ).body,
     );
     expect(done).toMatchObject({
       month: prev.slice(0, 7),

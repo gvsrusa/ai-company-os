@@ -1,4 +1,11 @@
 //! Evidence accepted when reconciling a stored chat completion with one recorded call.
+pub fn valid_id(s: &str) -> bool {
+    s.len() <= 200
+        && s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+}
+
 pub struct Receipt<'a> {
     pub object: Option<&'a [u16]>,
     pub id: Option<&'a [u16]>,

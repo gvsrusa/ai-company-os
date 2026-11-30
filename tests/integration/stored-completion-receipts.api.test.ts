@@ -1,3 +1,4 @@
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
@@ -36,6 +37,7 @@ import { startTestWorker, waitForRun, type TestWorker } from '../support/runtime
  * reserves 4096 micros; a retained record of 10 completion tokens costs 10.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -156,11 +158,12 @@ const holdPath = (projectId: string, reservationId: string) =>
   `/v1/projects/${projectId}/spend-limit/holds/${reservationId}/reconciliation`;
 const preview = async (projectId: string, reservationId: string) =>
   SpendReconciliationPreview.parse(
-    (await alice.get(holdPath(projectId, reservationId), h).expect(200)).body,
+    await compareApiRead(alice.at(native.publicUrl), alice, holdPath(projectId, reservationId), h),
   );
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl, { ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'true' });
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, registry, { modelTimeoutMs: 2_500 });
   alice = await api.as('alice@alpha.test');
@@ -192,7 +195,7 @@ beforeAll(async () => {
         object: 'chat.completion',
         id: decodeURIComponent(id!),
         model: rec.model,
-        created: Math.floor(Date.now() / 1000),
+        created: 1_789_000_000,
         usage: {
           prompt_tokens: rec.prompt,
           completion_tokens: rec.completion,
@@ -267,6 +270,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker?.stop();
   await api?.close();
   standIn?.close();
@@ -457,6 +461,7 @@ describe('settling from a stored receipt', () => {
     const done = SpendReconciliation.parse(
       (
         await alice
+          .at(native.publicUrl)
           .post(holdPath(pr, hold!.reservationId), { providerResponseId: rid }, h)
           .expect(200)
       ).body,
@@ -490,6 +495,7 @@ describe('settling from a stored receipt', () => {
       message: expect.stringMatching(/store: true\), but the provider retained nothing/),
     });
     await alice
+      .at(native.publicUrl)
       .post(holdPath(pr, hold!.reservationId), { providerResponseId: hold!.providerResponseId }, h)
       .expect(409);
     expect((await reservations(pr)).map((x) => x.state)).toEqual(['ambiguous']);
@@ -529,6 +535,7 @@ describe('settling from a stored receipt', () => {
     expect(pv.unmatched?.code).toBe('endpoint_changed');
     expect(lookups.edited ?? 0).toBe(looked);
     await alice
+      .at(native.publicUrl)
       .post(holdPath(pr, hold!.reservationId), { providerResponseId: hold!.providerResponseId }, h)
       .expect(409);
     expect((await reservations(pr)).map((x) => x.state)).toEqual(['ambiguous']);
@@ -547,6 +554,7 @@ describe('settling from a stored receipt', () => {
     const pv = await preview(pr, hold.reservationId);
     expect(pv.unmatched?.code).toBe('no_provider_response');
     await alice
+      .at(native.publicUrl)
       .post(holdPath(pr, hold.reservationId), { providerResponseId: 'chatcmpl-guess' }, h)
       .expect(409);
     expect((await reservations(pr)).find((x) => x.route === route('hangstore'))?.state).toBe(

@@ -1,36 +1,7 @@
 //! GitHub's fixed identity endpoint. Credentials may only follow same-origin redirects.
-use aicos_outbound::tls::Trust;
 use reqwest::{Client, StatusCode, Url, header};
 use serde_json::Value;
-use std::{env, time::Duration};
-
-pub(crate) fn client(trust: &Trust) -> anyhow::Result<Client> {
-    let mut builder = Client::builder()
-        .use_preconfigured_tls(trust.builder().build()?)
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .referer(false)
-        .connect_timeout(Duration::from_secs(10))
-        .no_proxy();
-    if aicos_outbound::tls::env_proxy_enabled() {
-        // Undici gives lowercase environment variables precedence and uses http_proxy
-        // as the HTTPS fallback. The default deployment bypasses environment proxies.
-        let var = |lower, upper| env::var(lower).ok().or_else(|| env::var(upper).ok());
-        let http = var("http_proxy", "HTTP_PROXY").filter(|s| !s.is_empty());
-        let https = var("https_proxy", "HTTPS_PROXY")
-            .filter(|s| !s.is_empty())
-            .or_else(|| http.clone());
-        let bypass =
-            var("no_proxy", "NO_PROXY").and_then(|value| reqwest::NoProxy::from_string(&value));
-        if let Some(url) = http {
-            builder = builder.proxy(reqwest::Proxy::http(url)?.no_proxy(bypass.clone()));
-        }
-        if let Some(url) = https {
-            builder = builder.proxy(reqwest::Proxy::https(url)?.no_proxy(bypass));
-        }
-    }
-    Ok(builder.build()?)
-}
+use std::time::Duration;
 
 pub(super) enum Failure {
     Temporary,

@@ -224,20 +224,18 @@ async fn probe(app: &App, row: &PgRow, token: Option<&str>) -> Check {
                     "GitHub is unavailable right now. Try again shortly.".into(),
                 )
             };
-            active.login = match github::identity(
-                app.github.as_ref().ok_or_else(unavailable)?,
-                secret,
-            )
-            .await
-            {
-                Ok(login) => login,
-                Err(github::Failure::Temporary) => {
-                    return Err(unavailable());
-                }
-                Err(github::Failure::Rejected(reason)) => {
-                    return Ok(Verification::Failed(query::redact(reason, secret)));
-                }
-            };
+            active.login =
+                match github::identity(app.provider_http.as_ref().ok_or_else(unavailable)?, secret)
+                    .await
+                {
+                    Ok(login) => login,
+                    Err(github::Failure::Temporary) => {
+                        return Err(unavailable());
+                    }
+                    Err(github::Failure::Rejected(reason)) => {
+                        return Ok(Verification::Failed(query::redact(reason, secret)));
+                    }
+                };
             active.capabilities = &[
                 "read",
                 "branch",

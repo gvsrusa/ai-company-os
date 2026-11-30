@@ -58,7 +58,7 @@ pub(super) async fn apply(
         reasons.push(reason);
     }
     if !errors.is_empty() {
-        return Err(Problem::RequirementConflict(
+        return Err(Problem::CodedConflict(
             "carry_forward_task_ineligible",
             format!(
                 "Only unstarted tasks of this project that are linked to {} can be carried forward to {}: {}",
@@ -74,7 +74,7 @@ pub(super) async fn apply(
         VALUES($1::text::uuid,$2::text::uuid,$3::text::uuid,$4::text::uuid,$5,$6::text::uuid,$7,$8::text[]::uuid[],$9::text::uuid) RETURNING id::text")
         .bind(&ctx.tenant).bind(&pair.company).bind(&pair.project).bind(&pair.predecessor).bind(pair.predecessor_version)
         .bind(&pair.id).bind(pair.version).bind(&wanted).bind(&ctx.user).fetch_one(&mut *ctx.tx).await.map_err(|e|{
-            if e.as_database_error().is_some_and(|d|d.is_check_violation()){Problem::RequirementConflict("carry_forward_task_ineligible","A chosen task or requirement changed; reload and choose again.".into(),None)}else{e.into()}
+            if e.as_database_error().is_some_and(|d|d.is_check_violation()){Problem::CodedConflict("carry_forward_task_ineligible","A chosen task or requirement changed; reload and choose again.".into(),None)}else{e.into()}
         })?;
     let links:Vec<String>=sqlx::query_scalar("INSERT INTO requirement_links (tenant_id,company_id,requirement_id,subject_type,subject_id,created_by)
         SELECT $1::text::uuid,$2::text::uuid,$3::text::uuid,'task',tid,$5::text::uuid FROM unnest($4::text[]::uuid[]) AS tid RETURNING id::text")

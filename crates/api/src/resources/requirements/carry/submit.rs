@@ -138,9 +138,8 @@ async fn lineage(
     }
     let label: &str = s.try_get("key")?;
     let status: &str = s.try_get("status")?;
-    let unavailable = |detail: String| {
-        Problem::RequirementConflict("requirement_successor_unavailable", detail, None)
-    };
+    let unavailable =
+        |detail: String| Problem::CodedConflict("requirement_successor_unavailable", detail, None);
     let Some(predecessor) = s.try_get::<Option<String>, _>("replaces_id")? else {
         let why = match op {
             Operation::Forward => "there are no tasks to carry forward to it.",

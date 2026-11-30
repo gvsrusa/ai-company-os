@@ -60,11 +60,7 @@ fn finish(raw: Option<&RawValue>) -> Option<String> {
 }
 fn response_id(raw: Option<&RawValue>) -> Option<String> {
     let s: String = serde_json::from_str(raw?.get()).ok()?;
-    (s.len() <= 200
-        && s.as_bytes().first()?.is_ascii_alphanumeric()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b)))
-    .then_some(s)
+    crate::receipt::valid_id(&s).then_some(s)
 }
 
 #[derive(Debug)]
