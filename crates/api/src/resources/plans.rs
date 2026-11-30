@@ -9,6 +9,7 @@ mod graph;
 mod launch;
 mod remap;
 mod review;
+use super::integration_input::uuid;
 use super::*;
 use crate::tenants::{issue, type_name};
 use axum::{
@@ -173,14 +174,6 @@ fn task_key<'a>(path: &str, value: Option<&'a Value>, errors: &mut Vec<Value>) -
     }
     Some(key)
 }
-fn uuid<'a>(path: &str, value: Option<&'a Value>, errors: &mut Vec<Value>) -> Option<&'a str> {
-    let raw = integration_input::string(path, value, errors)?;
-    if !valid_dto_uuid(raw) {
-        errors.push(crate::tenants::issue(path, "Invalid UUID"));
-    }
-    Some(raw)
-}
-
 fn list_field(name: &str, field: &str, value: &Value, errors: &mut Vec<Value>) -> Value {
     let Some(items) = value.as_array() else {
         errors.push(issue(

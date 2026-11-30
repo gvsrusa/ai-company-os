@@ -4,50 +4,8 @@ use crate::tenants::type_name;
 pub(super) fn parse(req: &Request, create: bool) -> Result<Value, Problem> {
     let obj = input::object(req)?;
     let mut errors = Vec::new();
-    let mut data = json!({});
     let mut keys = vec!["title", "description", "acceptanceCriteria"];
-    if create || obj.contains_key("title") {
-        data["title"] = json!(input::text(obj.get("title"), "title", 1, 300, &mut errors));
-    }
-    if let Some(v) = obj.get("description") {
-        data["description"] = json!(input::text(Some(v), "description", 0, 10_000, &mut errors));
-    } else if create {
-        data["description"] = json!("");
-    }
-    if let Some(v) = obj.get("acceptanceCriteria") {
-        if let Some(items) = v.as_array() {
-            let parsed: Vec<_> = items
-                .iter()
-                .enumerate()
-                .map(|(i, v)| {
-                    input::text(
-                        Some(v),
-                        &format!("acceptanceCriteria.{i}"),
-                        1,
-                        500,
-                        &mut errors,
-                    )
-                })
-                .collect();
-            if items.len() > 20 {
-                errors.push(issue(
-                    "acceptanceCriteria",
-                    "Too big: expected array to have <=20 items",
-                ));
-            }
-            data["acceptanceCriteria"] = json!(parsed);
-        } else {
-            errors.push(issue(
-                "acceptanceCriteria",
-                &format!(
-                    "Invalid input: expected array, received {}",
-                    type_name(Some(v))
-                ),
-            ));
-        }
-    } else if create {
-        data["acceptanceCriteria"] = json!([]);
-    }
+    let mut data = content(obj, create, &mut errors);
     let refs = if create {
         ["repositoryId", "designBriefId", "reviewerUserId"]
     } else {
@@ -78,4 +36,49 @@ pub(super) fn parse(req: &Request, create: bool) -> Result<Value, Problem> {
     } else {
         Err(input::invalid(errors))
     }
+}
+
+pub(in crate::resources) fn content(
+    obj: &serde_json::Map<String, Value>,
+    create: bool,
+    errors: &mut Vec<Value>,
+) -> Value {
+    let mut data = json!({});
+    if create || obj.contains_key("title") {
+        data["title"] = json!(input::text(obj.get("title"), "title", 1, 300, errors));
+    }
+    if let Some(v) = obj.get("description") {
+        data["description"] = json!(input::text(Some(v), "description", 0, 10_000, errors));
+    } else if create {
+        data["description"] = json!("");
+    }
+    if let Some(v) = obj.get("acceptanceCriteria") {
+        if let Some(items) = v.as_array() {
+            let parsed: Vec<_> = items
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    input::text(Some(v), &format!("acceptanceCriteria.{i}"), 1, 500, errors)
+                })
+                .collect();
+            if items.len() > 20 {
+                errors.push(issue(
+                    "acceptanceCriteria",
+                    "Too big: expected array to have <=20 items",
+                ));
+            }
+            data["acceptanceCriteria"] = json!(parsed);
+        } else {
+            errors.push(issue(
+                "acceptanceCriteria",
+                &format!(
+                    "Invalid input: expected array, received {}",
+                    type_name(Some(v))
+                ),
+            ));
+        }
+    } else if create {
+        data["acceptanceCriteria"] = json!([]);
+    }
+    data
 }

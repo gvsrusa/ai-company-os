@@ -173,6 +173,7 @@ pub enum Problem {
     ReviewTeammate(&'static str),
     QuestionAssignee(&'static str),
     ConflictFields(String, serde_json::Value),
+    RequirementConflict(&'static str, String, Option<serde_json::Value>),
     RunTerm {
         code: &'static str,
         detail: String,
@@ -340,6 +341,7 @@ impl Problem {
                 detail.as_str(),
             ),
             Self::ConflictFields(detail, _) => (StatusCode::CONFLICT, "conflict", detail.as_str()),
+            Self::RequirementConflict(code, detail, _) => (StatusCode::CONFLICT, code, detail),
             Self::FirstProjectExists => (
                 StatusCode::CONFLICT,
                 "first_project_exists",
@@ -462,6 +464,7 @@ impl Problem {
         | Self::MissingFields(_, errors)
         | Self::ValidationDetail(_, errors)
         | Self::SummaryUnavailable(_, errors)
+        | Self::RequirementConflict(_, _, Some(errors))
         | Self::ConflictFields(_, errors) = &self
         {
             body["errors"] = errors.clone();

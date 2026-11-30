@@ -5,6 +5,7 @@ pub(super) use edit::attach_for_plan;
 mod evidence;
 pub(super) use evidence::latest_pull;
 mod fields;
+pub(super) use fields::content as task_content;
 mod intent;
 pub(super) use intent::{Mode as AuthorizationMode, record as authorize_run};
 mod list;

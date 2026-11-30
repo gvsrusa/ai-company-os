@@ -1,3 +1,4 @@
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -22,6 +23,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * decision under test goes through the public API.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner, creates the work
 let dave: ApiClient; // member, reviews it
@@ -149,7 +151,9 @@ async function requirement(statement: string, taskIds: string[]) {
   return id;
 }
 const trace = async (id: string, who = carol) =>
-  RequirementTrace.parse((await who.get(`/v1/requirements/${id}/trace`, h).expect(200)).body);
+  RequirementTrace.parse(
+    await compareApiRead(who.at(native.publicUrl), who, `/v1/requirements/${id}/trace`, h),
+  );
 const listed = async (id: string) =>
   RequirementList.parse(
     (await carol.get(`/v1/projects/${p.analyticsProject}/requirements`, h).expect(200)).body,
@@ -186,6 +190,7 @@ async function acceptedOutsideReview(taskId: string, receipt: 'workflow' | 'hist
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue: `test-cited-${randomUUID()}` });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -235,6 +240,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

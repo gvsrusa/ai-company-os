@@ -680,6 +680,7 @@ export class RequirementsService {
                 ]),
               )
               .orderBy('created_at')
+              .orderBy('id')
               .execute()
           : [];
       const runIds = taskIds.length

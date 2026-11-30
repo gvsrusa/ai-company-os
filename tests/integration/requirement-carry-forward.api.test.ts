@@ -1,3 +1,4 @@
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -26,6 +27,7 @@ import { ScriptedModel, startTestWorker, type TestWorker } from '../support/runt
  * Real Keycloak, PostgreSQL with RLS, Temporal and the planning worker (scripted model).
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let worker: TestWorker;
 let alice: ApiClient; // owner
@@ -102,15 +104,15 @@ async function task(project: string, title: string, link: string[] = []) {
 }
 const view = async (id: string, as: ApiClient = alice) =>
   RequirementCarryForward.parse(
-    (await as.get(`/v1/requirements/${id}/carry-forward`, h).expect(200)).body,
+    await compareApiRead(as.at(native.publicUrl), as, `/v1/requirements/${id}/carry-forward`, h),
   );
 const carry = (
   id: string,
   version: number,
   taskIds: string[],
-  opts: { as?: ApiClient; key?: string; th?: Record<string, string> } = {},
+  opts: { as?: ApiClient; key?: string; th?: Record<string, string>; original?: boolean } = {},
 ) =>
-  (opts.as ?? dave).post(
+  (opts.original ? (opts.as ?? dave) : (opts.as ?? dave).at(native.publicUrl)).post(
     `/v1/requirements/${id}/carry-forward`,
     { taskIds },
     {
@@ -147,6 +149,7 @@ const runOf = (c: pg.Client | pg.ClientBase, taskId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, (route) => {
     if (route !== SCRIPTED) throw new Error(`no model for ${route}`);
@@ -226,6 +229,7 @@ beforeAll(async () => {
   bobTenant = await createTenant(bob, 'carry-forward-other');
 }, 180_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await worker?.stop();
   await api?.close();
   await db?.drop();
@@ -384,7 +388,7 @@ describe('a plan applied against a requirement that is replaced afterwards', () 
       },
     ]);
     // The same submission again: replayed with its key, refused without; one link.
-    const replay = await carry(next.id, next.version, [page], { key }).expect(200);
+    const replay = await carry(next.id, next.version, [page], { key, original: true }).expect(200);
     expect(replay.body).toEqual(res.body);
     const again = await carry(next.id, next.version, [page]).expect(409);
     expect(again.body.code).toBe('carry_forward_task_ineligible');

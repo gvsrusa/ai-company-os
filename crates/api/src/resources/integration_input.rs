@@ -20,6 +20,18 @@ pub(super) fn string<'a>(
     None
 }
 
+pub(super) fn uuid<'a>(
+    path: &str,
+    value: Option<&'a Value>,
+    errors: &mut Vec<Value>,
+) -> Option<&'a str> {
+    let raw = string(path, value, errors)?;
+    if !super::valid_dto_uuid(raw) {
+        errors.push(crate::tenants::issue(path, "Invalid UUID"));
+    }
+    Some(raw)
+}
+
 pub(super) fn http_url<'a>(
     field: &str,
     value: Option<&'a Value>,

@@ -1,3 +1,4 @@
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -24,6 +25,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * Real Keycloak users and PostgreSQL with RLS; the acceptance goes through the public API.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member: creates follow-ups
@@ -129,16 +131,20 @@ const followUp = (
   id: string,
   version: number,
   body: Record<string, unknown>,
-  opts: { as?: ApiClient; key?: string; th?: Record<string, string> } = {},
+  opts: { as?: ApiClient; key?: string; th?: Record<string, string>; original?: boolean } = {},
 ) =>
-  (opts.as ?? dave).post(`/v1/requirements/${id}/follow-ups`, body, {
-    ...(opts.th ?? h),
-    'If-Match': `"${version}"`,
-    ...(opts.key ? { 'Idempotency-Key': opts.key } : {}),
-  });
+  (opts.original ? (opts.as ?? dave) : (opts.as ?? dave).at(native.publicUrl)).post(
+    `/v1/requirements/${id}/follow-ups`,
+    body,
+    {
+      ...(opts.th ?? h),
+      'If-Match': `"${version}"`,
+      ...(opts.key ? { 'Idempotency-Key': opts.key } : {}),
+    },
+  );
 const view = async (id: string, as: ApiClient = alice) =>
   RequirementCarryForward.parse(
-    (await as.get(`/v1/requirements/${id}/carry-forward`, h).expect(200)).body,
+    await compareApiRead(as.at(native.publicUrl), as, `/v1/requirements/${id}/carry-forward`, h),
   );
 const linksOf = async (taskId: string) =>
   (
@@ -162,6 +168,7 @@ const followUpRows = async (successor: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue: `test-follow-ups-${randomUUID()}` });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -184,6 +191,7 @@ beforeAll(async () => {
   bobTenant = await createTenant(bob, 'follow-ups-other');
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -346,7 +354,7 @@ describe('a follow-up task for work that can no longer be carried forward', () =
       expect.objectContaining({ action: 'task.created', actor_id: daveId }),
     ]);
     // Replayed with its key: the same task; without it, refused. One task, one link.
-    const replay = await followUp(next.id, next.version, body, { key }).expect(201);
+    const replay = await followUp(next.id, next.version, body, { key, original: true }).expect(201);
     expect(replay.body).toEqual(res.body);
     const again = await followUp(next.id, next.version, body).expect(409);
     expect(again.body.code).toBe('follow_up_source_ineligible');

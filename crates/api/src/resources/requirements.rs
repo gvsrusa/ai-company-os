@@ -1,6 +1,8 @@
 mod candidates;
+mod carry;
 pub(super) mod links;
 mod supersession;
+mod trace;
 use super::{TenantScope, change::Change, input, scope, uuid_param, write};
 use crate::{
     App,
@@ -26,6 +28,15 @@ const STALE: Problem = Problem::PreconditionFailed(
 pub fn router() -> Router<App> {
     Router::new()
         .merge(links::router())
+        .route(
+            "/v1/requirements/{requirement_id}/carry-forward",
+            get(carry::read).post(carry::forward),
+        )
+        .route(
+            "/v1/requirements/{requirement_id}/follow-ups",
+            axum::routing::post(carry::follow_up),
+        )
+        .route("/v1/requirements/{requirement_id}/trace", get(trace::read))
         .route(
             "/v1/requirements/{requirement_id}/link-candidates",
             get(candidates::list),

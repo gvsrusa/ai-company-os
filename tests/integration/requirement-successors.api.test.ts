@@ -1,3 +1,4 @@
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -10,7 +11,6 @@ import {
   TaskDetail,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
@@ -50,7 +50,9 @@ const agree = async (r: Requirement) =>
     ).body,
   );
 const trace = async (id: string, c: ApiClient = carol) =>
-  RequirementTrace.parse((await c.get(`/v1/requirements/${id}/trace`, h).expect(200)).body);
+  RequirementTrace.parse(
+    await compareApiRead(c.at(native.publicUrl), c, `/v1/requirements/${id}/trace`, h),
+  );
 const supersede = (id: string, version: number, body: Record<string, unknown>, c = nativeDave) =>
   c.post(`/v1/requirements/${id}/supersede`, body, ifm(version));
 const replace = (id: string, version: number, statement = 'The replacement statement') =>
