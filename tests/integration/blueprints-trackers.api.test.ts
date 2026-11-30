@@ -23,7 +23,8 @@ import {
 } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { TrackerSyncScheduler } from '../../apps/api/src/trackers/tracker-sync.scheduler.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -41,6 +42,9 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+let blueprintOwner: ApiClient;
+let blueprintMember: ApiClient;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
 let dave: ApiClient; // member
@@ -161,6 +165,9 @@ beforeAll(async () => {
   await new Promise<void>((r) => gh.server!.listen(0, '127.0.0.1', r));
   gh.url = `http://127.0.0.1:${(gh.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
+  blueprintOwner = client(native.publicUrl, 'alice@alpha.test');
+  blueprintMember = client(native.publicUrl, 'dave@alpha.test');
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, gh.url),
   });
@@ -221,6 +228,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   await new Promise((r) => gh.server?.close(r));
@@ -364,20 +372,41 @@ describe('blueprints (ORG-006)', () => {
   });
 
   it('only owners and admins create and capture; the capture holds no secrets, pools or people', async () => {
-    await dave.post(`/v1/companies/${p.company}/blueprints`, { name: 'Starter' }, h).expect(403);
+    await blueprintMember
+      .post(`/v1/companies/${p.company}/blueprints`, { name: 'Starter' }, h)
+      .expect(403);
     const b = Blueprint.parse(
       (
-        await alice
-          .post(`/v1/companies/${p.company}/blueprints`, { name: 'Starter' }, h)
+        await blueprintOwner
+          .post(
+            `/v1/companies/${p.company}/blueprints`,
+            { name: ' Starter ' },
+            { ...h, 'Idempotency-Key': 'starter-blueprint-create' },
+          )
           .expect(201)
       ).body,
     );
     await alice.post(`/v1/companies/${p.company}/blueprints`, { name: 'Starter' }, h).expect(409);
+    expect(
+      (
+        await alice
+          .post(
+            `/v1/companies/${p.company}/blueprints`,
+            { name: 'Starter', description: '' },
+            { ...h, 'Idempotency-Key': 'starter-blueprint-create' },
+          )
+          .expect(201)
+      ).body,
+    ).toEqual(b);
     ids.blueprint = b.id;
-    await dave.post(`/v1/companies/${p.company}/blueprints/${b.id}/versions`, {}, h).expect(403);
+    await blueprintMember
+      .post(`/v1/companies/${p.company}/blueprints/${b.id}/versions`, {}, h)
+      .expect(403);
     // Captured from the company that owns it.
     const other = await company('bp-elsewhere');
-    await alice.post(`/v1/companies/${other}/blueprints/${b.id}/versions`, {}, h).expect(404);
+    await blueprintOwner
+      .post(`/v1/companies/${other}/blueprints/${b.id}/versions`, {}, h)
+      .expect(404);
     const v = BlueprintVersionSummary.parse(
       (
         await carol
@@ -423,7 +452,7 @@ describe('blueprints (ORG-006)', () => {
     // Re-capturing an unchanged company yields the same digest under a new number.
     const v2 = BlueprintVersionSummary.parse(
       (
-        await alice
+        await blueprintOwner
           .post(`/v1/companies/${p.company}/blueprints/${b.id}/versions`, {}, h)
           .expect(201)
       ).body,
@@ -432,6 +461,19 @@ describe('blueprints (ORG-006)', () => {
     const d = BlueprintDetail.parse((await dave.get(`/v1/blueprints/${b.id}`, h).expect(200)).body);
     expect(d.versions.map((x) => x.number)).toEqual([2, 1]);
     expect(d.blueprint.latestVersion).toBe(2);
+    for (const url of [
+      '/v1/blueprints',
+      `/v1/blueprints/${b.id}`,
+      `/v1/blueprint-versions/${v.id}`,
+      `/v1/blueprint-versions/${v2.id}`,
+    ]) {
+      const [node, rust] = await Promise.all([
+        dave.get(url, h).expect(200),
+        blueprintMember.get(url, h).expect(200),
+      ]);
+      expect(rust.text).toBe(node.text);
+      expect(rust.headers.etag).toBe(node.headers.etag);
+    }
   });
 
   it('a dry run returns the exact plan and writes nothing', async () => {
@@ -698,8 +740,12 @@ describe('blueprints (ORG-006)', () => {
 
   it('members cannot apply; another tenant can neither read nor apply (404)', async () => {
     await apply(ids.target!, ids.version!, true, dave).expect(403);
-    await bob.get(`/v1/blueprint-versions/${ids.version}`, bh).expect(404);
-    await bob.get(`/v1/blueprints/${ids.blueprint}`, bh).expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/blueprint-versions/${ids.version}`, bh)
+      .expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .get(`/v1/blueprints/${ids.blueprint}`, bh)
+      .expect(404);
     expect((await bob.get('/v1/blueprints', bh).expect(200)).body.items).toEqual([]);
     await apply(bp.company, ids.version!, true, bob, bh).expect(404);
     await apply(bp.company, ids.version!, false, bob, bh).expect(404);

@@ -1,5 +1,6 @@
 pub mod artifacts;
 pub mod baselines;
+pub mod blueprints;
 pub mod briefs;
 pub mod catalog;
 mod change;
@@ -80,6 +81,7 @@ fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
         "connectionId" => "connectionId must be a UUID",
         "checkId" => "checkId must be a UUID",
         "designSystemId" => "designSystemId must be a UUID",
+        "blueprintId" => "blueprintId must be a UUID",
         "briefId" => "briefId must be a UUID",
         "companyId" => "companyId must be a UUID",
         "departmentId" => "departmentId must be a UUID",
