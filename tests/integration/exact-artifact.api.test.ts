@@ -406,6 +406,7 @@ describe('restore a known-good artifact built from the same commit (ADR-0087)', 
     // The failed-check recovery applies the same eligibility.
     for (const target of [ids.prodB0, ids.stagingS, ids.analyticsProd])
       await carol
+        .at(native.publicUrl)
         .post(
           `/v1/deployments/${ids.prodB}/checks/${ids.checkB}/rollbacks`,
           { targetDeploymentId: target },
@@ -446,6 +447,7 @@ describe('restore a known-good artifact built from the same commit (ADR-0087)', 
     const v = DeploymentVerification.parse(
       (
         await carol
+          .at(native.publicUrl)
           .post(
             `/v1/deployments/${ids.prodB}/checks/${ids.checkB}/rollbacks`,
             { targetDeploymentId: ids.prodA, note: 'Back to the known-good build of 1111' },

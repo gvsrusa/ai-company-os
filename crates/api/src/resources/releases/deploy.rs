@@ -52,9 +52,21 @@ async fn create(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Re
         ctx.tx.commit().await?;
         return Ok((status, write::versioned(dto)).into_response());
     }
+    let dto = request_deployment(&mut ctx, id, &key, &body).await?;
+    idem.store(&mut ctx.tx, &dto).await?;
+    ctx.tx.commit().await?;
+    Ok((StatusCode::CREATED, write::versioned(dto)).into_response())
+}
+
+pub(super) async fn request_deployment(
+    ctx: &mut TenantScope,
+    id: &RequestId,
+    key: &str,
+    body: &Value,
+) -> Result<Value, Problem> {
     let row=sqlx::query("SELECT a.company_id::text,coalesce(p.require_verified_staging,false) AS required FROM applications a
         LEFT JOIN application_release_policies p ON p.tenant_id=a.tenant_id AND p.application_id=a.id WHERE a.id=$1::text::uuid")
-        .bind(&key).fetch_optional(&mut *ctx.tx).await?.ok_or(Problem::Missing)?;
+        .bind(key).fetch_optional(&mut *ctx.tx).await?.ok_or(Problem::Missing)?;
     let env = body["environment"].as_str().ok_or(Problem::Internal)?;
     let rollback = body["rollsBackDeploymentId"].as_str();
     if env == "production" && rollback.is_none() && row.try_get::<bool, _>("required")? {
@@ -71,19 +83,19 @@ async fn create(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Re
             ));
         }
         let later:Option<String>=sqlx::query_scalar("SELECT id::text FROM deployments WHERE application_id=$1::text::uuid AND environment=$2 AND status='succeeded' AND id<>$3::text::uuid AND finished_at>$4::text::timestamptz LIMIT 1")
-            .bind(&key).bind(env).bind(replaces).bind(prev.try_get::<Option<&str>,_>("finished")?).fetch_optional(&mut *ctx.tx).await?;
+            .bind(key).bind(env).bind(replaces).bind(prev.try_get::<Option<&str>,_>("finished")?).fetch_optional(&mut *ctx.tx).await?;
         if let Some(later) = later {
             return Err(Problem::LifecycleConflict(format!(
                 "Only the deployment live in {env} can be rolled back ({later} succeeded later)."
             )));
         }
-        pick::restore(&mut ctx.tx, &prev, &body).await?
+        pick::restore(&mut ctx.tx, &prev, body).await?
     } else {
-        pick::forward(&mut ctx.tx, &key, &body).await?
+        pick::forward(&mut ctx.tx, key, body).await?
     };
     let deployment:String=sqlx::query_scalar("INSERT INTO deployments (tenant_id,company_id,application_id,environment,repository_id,build_id,artifact_id,revision,artifact_digest,rolls_back_deployment_id,restores_deployment_id,requested_by)
         VALUES ($1::text::uuid,$2::text::uuid,$3::text::uuid,$4,$5::text::uuid,$6::text::uuid,$7::text::uuid,$8,$9,$10::text::uuid,$11::text::uuid,$12::text::uuid) RETURNING id::text")
-        .bind(&ctx.tenant).bind(row.try_get::<&str,_>("company_id")?).bind(&key).bind(env).bind(&a.repository).bind(&a.build).bind(&a.artifact).bind(&a.revision).bind(&a.digest)
+        .bind(&ctx.tenant).bind(row.try_get::<&str,_>("company_id")?).bind(key).bind(env).bind(&a.repository).bind(&a.build).bind(&a.artifact).bind(&a.revision).bind(&a.digest)
         .bind(rollback).bind(&a.restored).bind(&ctx.user).fetch_one(&mut *ctx.tx).await?;
     let dto = detail(&mut ctx.tx, &deployment).await?;
     let metadata = json!({"applicationId":key,"environment":env,"revision":a.revision,"artifactDigest":a.digest,"rollsBackDeploymentId":dto["rollsBackDeploymentId"],
@@ -104,9 +116,7 @@ async fn create(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Re
         metadata,
     )
     .await?;
-    idem.store(&mut ctx.tx, &dto).await?;
-    ctx.tx.commit().await?;
-    Ok((StatusCode::CREATED, write::versioned(dto)).into_response())
+    Ok(dto)
 }
 async fn update(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Response, Problem> {
     let mut ctx = scope(app, req.headers(), None, "catalog.write").await?;
@@ -190,7 +200,7 @@ async fn update(app: &App, id: &RequestId, key: &str, req: Request) -> Result<Re
     ctx.tx.commit().await?;
     Ok(write::versioned(dto))
 }
-async fn lock(tx: &mut Tx, key: &str) -> Result<(), Problem> {
+pub(super) async fn lock(tx: &mut Tx, key: &str) -> Result<(), Problem> {
     sqlx::query("SELECT 1 FROM deployments WHERE id=$1::text::uuid FOR UPDATE NOWAIT")
         .bind(key)
         .fetch_optional(&mut **tx)

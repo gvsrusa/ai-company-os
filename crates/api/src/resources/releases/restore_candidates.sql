@@ -1,10 +1,10 @@
 WITH target AS (
     SELECT d.id,d.application_id,d.environment,d.status,d.rolls_back_deployment_id,
         p.id AS prior,p.status AS prior_status,date_trunc('milliseconds',p.finished_at) AS bound,p.revision,p.artifact_digest,p.artifact_id
-    FROM deployments d LEFT JOIN deployments p ON p.tenant_id=d.tenant_id AND p.id=d.rolls_back_deployment_id
+    FROM deployments d LEFT JOIN deployments p ON p.tenant_id=d.tenant_id AND p.id=CASE WHEN $2 THEN d.id ELSE d.rolls_back_deployment_id END
     WHERE d.id=$1::text::uuid
 ), state AS (
-    SELECT t.*,CASE WHEN t.rolls_back_deployment_id IS NULL THEN 'This deployment is not a rollback.'
+    SELECT t.*,CASE WHEN $2 THEN NULL WHEN t.rolls_back_deployment_id IS NULL THEN 'This deployment is not a rollback.'
         WHEN t.status<>'requested' THEN 'This rollback is ' || replace(t.status,'_',' ') || '; what it restores is fixed.'
         WHEN t.prior_status IS DISTINCT FROM 'succeeded' OR t.bound IS NULL THEN
             'The deployment this rollback was meant to replace is ' || coalesce(t.prior_status,'gone') || ', so the rollback no longer applies. Request a new one from what is live now.'

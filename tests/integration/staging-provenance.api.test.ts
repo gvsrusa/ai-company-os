@@ -137,21 +137,25 @@ const deploy = async (environment: string, revision: string, artifactDigest: str
 const promoteVerified = (stagingId: string, as: ApiClient = alice, headers = h) =>
   migrated.get(as)!.post(`/v1/deployments/${stagingId}/promote-verified-staging`, {}, headers);
 const check = (id: string, body: Record<string, unknown>) =>
-  dave.post(
-    `/v1/deployments/${id}/checks`,
-    { checked: 'Checkout 5xx rate under 0.1% for 30 minutes', observedAt: soon(), ...body },
-    h,
-  );
+  dave
+    .at(native.publicUrl)
+    .post(
+      `/v1/deployments/${id}/checks`,
+      { checked: 'Checkout 5xx rate under 0.1% for 30 minutes', observedAt: soon(), ...body },
+      h,
+    );
 const latestCheck = async (id: string) =>
   DeploymentVerification.parse(
     (await alice.get(`/v1/deployments/${id}/verification`, h).expect(200)).body,
   ).summary.checkId!;
 const withdraw = (id: string, linkId: string) =>
-  dave.post(
-    `/v1/deployments/${id}/verification-links/${linkId}/withdraw`,
-    { reason: 'The change record belongs to another release.' },
-    h,
-  );
+  dave
+    .at(native.publicUrl)
+    .post(
+      `/v1/deployments/${id}/verification-links/${linkId}/withdraw`,
+      { reason: 'The change record belongs to another release.' },
+      h,
+    );
 const step = async (id: string, action: string, as: ApiClient, body: unknown = {}) => {
   const cur = ChangeRecord.parse((await alice.get(`/v1/change-records/${id}`, h).expect(200)).body);
   return ChangeRecord.parse(

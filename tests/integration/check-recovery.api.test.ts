@@ -1,3 +1,5 @@
+import { startNative, stopNative } from '../support/native-api.js';
+import { compareVerification } from '../support/deployment-verification.js';
 import { createDecipheriv, createECDH, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -32,6 +34,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * everything goes through the public API. Only the push service is a stand-in.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let relayDb: Kysely<DB>;
 let alice: ApiClient; // owner
@@ -243,6 +246,7 @@ beforeAll(async () => {
   const vapid = createECDH('prime256v1');
   vapid.generateKeys();
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     env: {
       VAPID_PUBLIC_KEY: vapid.getPublicKey().toString('base64url'),
@@ -295,6 +299,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await relayDb?.destroy();
   await api?.close();
   await db?.drop();
@@ -305,10 +310,8 @@ beforeEach(() => {
   push.seen.length = 0;
 });
 
-const verification = async (id: string, who: ApiClient = alice) =>
-  DeploymentVerification.parse(
-    (await who.get(`/v1/deployments/${id}/verification`, h).expect(200)).body,
-  );
+const verification = (id: string, who: ApiClient = alice) =>
+  compareVerification(who, native.publicUrl, id, h);
 const failed = (id: string, body: Record<string, unknown> = {}) =>
   check(id, { outcome: 'failed', checked: 'Checkout 5xx rate above 2% for 10 minutes', ...body });
 const recover = (
@@ -318,7 +321,7 @@ const recover = (
   what: string,
   body: unknown,
   hh = h,
-) => who.post(`/v1/deployments/${id}/checks/${checkId}/${what}`, body, hh);
+) => who.at(native.publicUrl).post(`/v1/deployments/${id}/checks/${checkId}/${what}`, body, hh);
 const askPromotion = async (deploymentId: string) =>
   ApprovalRequest.parse(
     (

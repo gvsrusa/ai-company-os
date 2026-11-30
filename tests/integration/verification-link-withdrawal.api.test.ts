@@ -1,3 +1,4 @@
+import { compareVerification } from '../support/deployment-verification.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -37,10 +38,8 @@ const dg = (c: string) => `sha256:${c.repeat(64)}`;
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const soon = () => new Date(Date.now() + 1000).toISOString();
 
-const verification = async (id: string, as: ApiClient = alice) =>
-  DeploymentVerification.parse(
-    (await as.get(`/v1/deployments/${id}/verification`, h).expect(200)).body,
-  );
+const verification = (id: string, as: ApiClient = alice) =>
+  compareVerification(as, native.publicUrl, id, h);
 const cell = async () => {
   const page = ReleaseOverviewPage.parse(
     await compareApiRead(rustAlice, alice, `/v1/companies/${p.company}/release-overview`, h),
@@ -127,20 +126,25 @@ const verifiedChange = async (taskId: string) => {
   return step(c.id, 'verify', dave, { summary: '5xx rate 0.02% over 30 minutes' });
 };
 const check = (id: string, body: Record<string, unknown>, as: ApiClient = dave) =>
-  as.post(
-    `/v1/deployments/${id}/checks`,
-    { checked: 'Checkout 5xx rate under 0.1% for 30 minutes', observedAt: soon(), ...body },
-    h,
-  );
+  as
+    .at(native.publicUrl)
+    .post(
+      `/v1/deployments/${id}/checks`,
+      { checked: 'Checkout 5xx rate under 0.1% for 30 minutes', observedAt: soon(), ...body },
+      h,
+    );
 const link = (id: string, body: Record<string, unknown>, as: ApiClient = dave) =>
-  as.post(`/v1/deployments/${id}/verification-links`, body, h);
+  as.at(native.publicUrl).post(`/v1/deployments/${id}/verification-links`, body, h);
 const withdraw = (
   id: string,
   linkId: string,
   body: Record<string, unknown> = { reason: 'The fix shipped in the next release.' },
   as: ApiClient = dave,
   headers: Record<string, string> = h,
-) => as.post(`/v1/deployments/${id}/verification-links/${linkId}/withdraw`, body, headers);
+) =>
+  as
+    .at(native.publicUrl)
+    .post(`/v1/deployments/${id}/verification-links/${linkId}/withdraw`, body, headers);
 
 /** A staging signal with a verified change record, both linked to `deploymentId`. */
 const linkedChange = async (deploymentId: string) => {

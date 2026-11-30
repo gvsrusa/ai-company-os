@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -30,6 +31,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * local stand-in; everything else is real: PostgreSQL with RLS, Keycloak tokens.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // admin
@@ -135,11 +137,13 @@ const deploy = async (environment: string, revision: string, artifactDigest: str
   return d.id;
 };
 const check = (id: string, body: Record<string, unknown>, as: ApiClient = dave) =>
-  as.post(
-    `/v1/deployments/${id}/checks`,
-    { checked: 'Checkout 5xx rate under 0.1% for 30 minutes', observedAt: soon(), ...body },
-    h,
-  );
+  as
+    .at(native.publicUrl)
+    .post(
+      `/v1/deployments/${id}/checks`,
+      { checked: 'Checkout 5xx rate under 0.1% for 30 minutes', observedAt: soon(), ...body },
+      h,
+    );
 const latestCheck = async (id: string) =>
   DeploymentVerification.parse(
     (await alice.get(`/v1/deployments/${id}/verification`, h).expect(200)).body,
@@ -276,6 +280,7 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
@@ -354,6 +359,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   github.server?.close();

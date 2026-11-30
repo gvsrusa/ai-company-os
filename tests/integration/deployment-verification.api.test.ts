@@ -1,3 +1,4 @@
+import { compareVerification } from '../support/deployment-verification.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -37,10 +38,8 @@ const dg = (c: string) => `sha256:${c.repeat(64)}`;
 const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 const soon = () => new Date(Date.now() + 1000).toISOString();
 
-const verification = async (id: string, as: ApiClient = alice) =>
-  DeploymentVerification.parse(
-    (await as.get(`/v1/deployments/${id}/verification`, h).expect(200)).body,
-  );
+const verification = (id: string, as: ApiClient = alice) =>
+  compareVerification(as, native.publicUrl, id, h);
 const cell = async (environment: 'staging' | 'production') => {
   const page = ReleaseOverviewPage.parse(
     await compareApiRead(rustAlice, alice, `/v1/companies/${p.company}/release-overview`, h),
@@ -127,13 +126,15 @@ const verifiedChange = async (taskId: string) => {
   return step(c.id, 'verify', dave, { summary: '5xx rate 0.02% over 30 minutes' });
 };
 const check = (id: string, body: Record<string, unknown>, as: ApiClient = dave) =>
-  as.post(
-    `/v1/deployments/${id}/checks`,
-    { checked: 'Checkout 5xx rate under 0.1% for 30 minutes', observedAt: soon(), ...body },
-    h,
-  );
+  as
+    .at(native.publicUrl)
+    .post(
+      `/v1/deployments/${id}/checks`,
+      { checked: 'Checkout 5xx rate under 0.1% for 30 minutes', observedAt: soon(), ...body },
+      h,
+    );
 const link = (id: string, body: Record<string, unknown>, as: ApiClient = dave) =>
-  as.post(`/v1/deployments/${id}/verification-links`, body, h);
+  as.at(native.publicUrl).post(`/v1/deployments/${id}/verification-links`, body, h);
 
 beforeAll(async () => {
   db = await createTestDatabase();
@@ -369,22 +370,27 @@ describe('deployment verification', () => {
 
   it("is 404 for another tenant's deployment", async () => {
     for (const r of [
-      await bob.get(`/v1/deployments/${ids.first}/verification`, bh),
-      await bob.post(
-        `/v1/deployments/${ids.first}/checks`,
-        { checked: 'x', observedAt: soon(), outcome: 'verified' },
-        bh,
-      ),
-      await bob.post(
-        `/v1/deployments/${ids.first}/verification-links`,
-        { signalId: ids.signal },
-        bh,
-      ),
+      await bob.at(native.publicUrl).get(`/v1/deployments/${ids.first}/verification`, bh),
+      await bob
+        .at(native.publicUrl)
+        .post(
+          `/v1/deployments/${ids.first}/checks`,
+          { checked: 'x', observedAt: soon(), outcome: 'verified' },
+          bh,
+        ),
+      await bob
+        .at(native.publicUrl)
+        .post(`/v1/deployments/${ids.first}/verification-links`, { signalId: ids.signal }, bh),
     ])
       expect(r.status).toBe(404);
     // Bob naming Alice's tenant is not a member there.
-    const denied = await bob.get(`/v1/deployments/${ids.first}/verification`, h);
+    const denied = await bob
+      .at(native.publicUrl)
+      .get(`/v1/deployments/${ids.first}/verification`, h);
     expect([403, 404]).toContain(denied.status);
-    await alice.get(`/v1/deployments/${randomUUID()}/verification`, h).expect(404);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/deployments/${randomUUID()}/verification`, h)
+      .expect(404);
   });
 });

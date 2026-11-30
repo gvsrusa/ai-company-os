@@ -213,6 +213,7 @@ pub enum Problem {
     SummaryUnavailable(String, serde_json::Value),
     KeyReuse,
     NotComparable,
+    VerificationScope(String, serde_json::Value),
     Throttled,
 }
 impl Problem {
@@ -384,6 +385,11 @@ impl Problem {
                 "conflict",
                 "This tenant slug is already in use.",
             ),
+            Self::VerificationScope(detail, _) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "verification_out_of_scope",
+                detail,
+            ),
             Self::NotComparable => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "not_comparable",
@@ -498,6 +504,7 @@ impl Problem {
             body["errors"] = json!([{"path":"tenantId","message":"must be a UUID"}]);
         }
         if let Self::InvalidInput(_, errors)
+        | Self::VerificationScope(_, errors)
         | Self::MissingFields(_, errors)
         | Self::ValidationDetail(_, errors)
         | Self::SummaryUnavailable(_, errors)

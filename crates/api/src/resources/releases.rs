@@ -7,6 +7,8 @@ mod overview;
 mod pick;
 mod record;
 mod staging;
+mod verification;
+mod verification_write;
 use super::*;
 use super::{change::Change, service_tokens::caller::Caller};
 use crate::tenants::issue;
@@ -26,6 +28,30 @@ enum View {
 }
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/deployments/{deployment_id}/checks/{check_id}/remediation-tasks",
+            verification_write::recovery::post(false),
+        )
+        .route(
+            "/v1/deployments/{deployment_id}/checks/{check_id}/rollbacks",
+            verification_write::recovery::post(true),
+        )
+        .route(
+            "/v1/deployments/{deployment_id}/checks",
+            axum::routing::post(verification_write::check),
+        )
+        .route(
+            "/v1/deployments/{deployment_id}/verification-links",
+            axum::routing::post(verification_write::link),
+        )
+        .route(
+            "/v1/deployments/{deployment_id}/verification-links/{link_id}/withdraw",
+            axum::routing::post(verification_write::withdraw),
+        )
+        .route(
+            "/v1/deployments/{deployment_id}/verification",
+            axum::routing::get(verification::get),
+        )
         .route(
             "/v1/deployments/{deployment_id}/compare",
             axum::routing::get(compare::handle),
@@ -155,15 +181,18 @@ async fn fetch(
                 .fetch_all(&mut *ctx.tx)
                 .await?
         }
-        View::Live | View::RestoreCandidates => {
-            sqlx::query_scalar(if view == View::Live {
-                include_str!("releases/live.sql")
-            } else {
-                include_str!("releases/restore_candidates.sql")
-            })
-            .bind(&key)
-            .fetch_all(&mut *ctx.tx)
-            .await?
+        View::Live => {
+            sqlx::query_scalar(include_str!("releases/live.sql"))
+                .bind(&key)
+                .fetch_all(&mut *ctx.tx)
+                .await?
+        }
+        View::RestoreCandidates => {
+            sqlx::query_scalar(include_str!("releases/restore_candidates.sql"))
+                .bind(&key)
+                .bind(false)
+                .fetch_all(&mut *ctx.tx)
+                .await?
         }
         View::History => {
             sqlx::query_scalar(include_str!("releases/history.sql"))

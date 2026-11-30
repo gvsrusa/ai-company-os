@@ -36,12 +36,19 @@ pub(super) fn http_url<'a>(
     if !obj.contains_key(key) {
         return None;
     }
-    let raw = string(key, obj.get(key), errors)?;
+    url_value(key, obj.get(key), errors)
+}
+pub(super) fn url_value<'a>(
+    key: &str,
+    value: Option<&'a Value>,
+    errors: &mut Vec<Value>,
+) -> Option<&'a str> {
+    let raw = string(key, value, errors)?;
     let url = raw.trim_matches(input::js_whitespace);
     if !url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
         errors.push(issue(key, "Invalid URL"));
     }
-    if url.chars().count() > 500 {
+    if url.encode_utf16().count() > 500 {
         errors.push(issue(
             key,
             "Too big: expected string to have <=500 characters",
