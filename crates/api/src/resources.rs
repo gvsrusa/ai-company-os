@@ -1,4 +1,5 @@
 pub mod artifacts;
+pub mod baselines;
 pub mod catalog;
 mod change;
 pub mod connections;
@@ -71,6 +72,7 @@ fn valid_dto_uuid(s: &str) -> bool {
 fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
     let detail = match name {
         "connectionId" => "connectionId must be a UUID",
+        "checkId" => "checkId must be a UUID",
         "companyId" => "companyId must be a UUID",
         "departmentId" => "departmentId must be a UUID",
         "productId" => "productId must be a UUID",

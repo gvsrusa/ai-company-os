@@ -42,6 +42,34 @@ static RUNNERS: LazyLock<Vec<Runner>> = LazyLock::new(|| {
 const STALE: Problem =
     Problem::PreconditionFailed("If-Match does not match the current version.", None);
 
+/// Historic or malformed snapshots fall back to the original Node test runner.
+pub(super) fn snapshot(value: &Value, image: &str) -> Value {
+    let stored = value["runner"]
+        .as_str()
+        .and_then(|name| RUNNERS.iter().find(|r| r.runner == name));
+    let integer = |field: &str| value[field].as_f64().filter(|v| v.fract() == 0.0);
+    let (runner, version, timeout) = match (stored, integer("version"), integer("timeoutSeconds")) {
+        (Some(r), Some(v), Some(t)) if v >= 0.0 && (30.0..=150.0).contains(&t) => (
+            r,
+            if v < u64::MAX as f64 {
+                json!(v as u64)
+            } else {
+                json!(v)
+            },
+            t as u32,
+        ),
+        _ => (
+            RUNNERS
+                .iter()
+                .find(|r| r.runner == "node_test")
+                .expect("default test runner"),
+            json!(0),
+            120,
+        ),
+    };
+    json!({"runner":runner.runner,"version":version,"timeoutSeconds":timeout,"command":runner.argv.join(" "),"image":image})
+}
+
 async fn view(tx: &mut Tx, repository: &str) -> Result<Value, Problem> {
     let row = sqlx::query(r#"SELECT coalesce(p.runner,'node_test') AS runner,
                  coalesce(p.timeout_seconds,120) AS timeout, coalesce(p.version,0) AS version,

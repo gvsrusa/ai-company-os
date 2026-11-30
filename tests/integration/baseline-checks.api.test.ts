@@ -1,3 +1,4 @@
+import { startNative, stopNative as stopNativeApi } from '../support/native-api.js';
 import { startNativeWorkflows } from '../support/native-workflows.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -15,7 +16,7 @@ import { tenantSecretPrefix, type RepositoryService } from '@aicos/integrations'
 import { createPoolActivities } from '../../apps/worker/src/pool.js';
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { startTestWorker, type TestWorker } from '../support/runtime.js';
 import { repoStandIn, type RepoStandIn } from '../support/repo-stand-in.js';
@@ -32,6 +33,8 @@ const dockerUp = spawnSync('docker', ['info'], { stdio: 'ignore' }).status === 0
 
 let db: TestDatabase;
 let api: TestApi;
+let nativeApi: Awaited<ReturnType<typeof startNative>>;
+let nativeAlice: ApiClient;
 let worker: TestWorker;
 let stopNative: (() => Promise<void>) | undefined;
 let alice: ApiClient; // owner
@@ -160,7 +163,7 @@ async function finished(checkId: string, timeoutMs = 150_000) {
   const until = Date.now() + timeoutMs;
   for (;;) {
     const c = BaselineCheck.parse(
-      (await alice.get(`/v1/baseline-checks/${checkId}`, h).expect(200)).body,
+      (await nativeAlice.get(`/v1/baseline-checks/${checkId}`, h).expect(200)).body,
     );
     if (c.status === 'completed' || c.status === 'failed') return c;
     if (Date.now() > until) throw new Error(`check ${checkId} still ${c.status}`);
@@ -193,6 +196,8 @@ async function sideEffects(taskId: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  nativeApi = await startNative(db.runtimeUrl);
+  nativeAlice = client(nativeApi.publicUrl, 'alice@alpha.test');
   const planningTaskQueue = taskQueue + '-rust';
   stopNative = await startNativeWorkflows(planningTaskQueue);
   api = await startApi(db, {
@@ -247,7 +252,7 @@ beforeAll(async () => {
     .set('Authorization', `Bearer ${pool.token}`)
     .expect(200);
   // The pool offers only the Node.js runner.
-  const client = createPoolClient({
+  const poolClient = createPoolClient({
     apiUrl,
     token: pool.token!,
     version: 'test-pool/1',
@@ -262,9 +267,9 @@ beforeAll(async () => {
     concurrency: 1,
     waitSeconds: 2,
   });
-  const running = client.run();
+  const running = poolClient.run();
   stops.push(async () => {
-    client.stop();
+    poolClient.stop();
     await running;
   });
   ids.pooled = await agent('baseline-pooled', pool.id);
@@ -273,6 +278,7 @@ beforeAll(async () => {
 afterAll(async () => {
   for (const stop of stops.reverse()) await stop().catch(() => undefined);
   await stopNative?.();
+  await stopNativeApi(nativeApi?.child);
   await worker?.stop();
   await api?.close();
   await db?.drop();
@@ -386,7 +392,16 @@ describe.skipIf(!dockerUp)('baseline checks in the real sandbox (ADR-0118)', () 
     expect(c.logSha256).toBe(c.report!.logSha256);
     expect(c.log).toContain('# pass 2');
     // Another tenant never sees the check; an auditor reads it.
-    await bob.get(`/v1/baseline-checks/${c.id}`, bh).expect(404);
+    const route = `/v1/baseline-checks/${c.id}`;
+    const [nativeResult, nestResult] = await Promise.all(
+      [nativeAlice, alice].map((who) => who.get(route, h).expect(200)),
+    );
+    expect(nativeResult.text).toBe(nestResult.text);
+    expect(nativeResult.headers.etag).toBe(nestResult.headers.etag);
+    await client(nativeApi.publicUrl, 'bob@beta.test').get(route, bh).expect(404);
+    await client(nativeApi.publicUrl, 'carol@alpha.test').get(route, h).expect(200);
+    await nativeAlice.get('/v1/baseline-checks/bad', h).expect(400);
+    await bob.get(route, bh).expect(404);
     await carol.get(`/v1/baseline-checks/${c.id}`, h).expect(200);
     const sel = await selection(taskId, ids.hosted!);
     expect(sel).toMatchObject({ current: true, stale: [], headSha: c.commitSha });

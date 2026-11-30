@@ -291,6 +291,10 @@ async fn main() -> Result<()> {
             get(resources::merge_policy::read).put(resources::merge_policy::update),
         )
         .merge(resources::required_checks::router())
+        .route(
+            "/v1/baseline-checks/{check_id}",
+            get(resources::baselines::detail),
+        )
         .merge(resources::objectives::router())
         .merge(resources::task_dependencies::router())
         .merge(resources::merge_mode::router())
