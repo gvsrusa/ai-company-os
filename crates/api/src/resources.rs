@@ -26,6 +26,7 @@ mod query;
 pub mod reconciliation;
 pub mod required_checks;
 pub mod requirements;
+pub mod review_questions;
 pub mod runs;
 pub mod runtime_config;
 pub mod secrets;
@@ -110,6 +111,8 @@ fn uuid_param(name: &'static str, value: &str) -> Result<String, Problem> {
         "jobId" => "jobId must be a UUID",
         "objectiveId" => "objectiveId must be a UUID",
         "reviewId" => "reviewId must be a UUID",
+        "questionId" => "questionId must be a UUID",
+        "pullRequestId" => "pullRequestId must be a UUID",
         "requestId" => "requestId must be a UUID",
         "requirementId" => "requirementId must be a UUID",
         "repositoryId" => "repositoryId must be a UUID",

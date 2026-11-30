@@ -16,7 +16,14 @@ import { createDb, withRunTx } from '@aicos/database';
 import { reworkFeedback } from '../../apps/worker/src/activities.js';
 import { startNative, stopNative } from '../support/native-api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import {
+  client,
+  createTenant,
+  startApi,
+  type ApiClient,
+  type TestApi,
+  type TestUser,
+} from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { pgUrl } from '../support/env.js';
 
@@ -238,7 +245,7 @@ describe('reviewer feedback carried into rework (ADR-0056)', () => {
     }
 
     // Both run pages read the feedback: what the next run was given, what rejected the first.
-    const feedback = async (id: string, original: ApiClient, email: string) => {
+    const feedback = async (id: string, original: ApiClient, email: TestUser) => {
       const path = `/v1/agent-runs/${id}/review-feedback`;
       const [migrated, previous] = await Promise.all(
         [client(native.publicUrl, email), original].map((c) => c.get(path, h).expect(200)),
@@ -367,7 +374,9 @@ describe('run intents: one employee handoff authorized in advance (ADR-0056)', (
     // A replay of the acceptance changes nothing; the intent cannot start a second run.
     await accept(deps[0]!, 409);
     expect(await runsOf(w.id)).toHaveLength(1);
-    await dave.delete(`/v1/tasks/${w.id}/run-intent`, h).expect(404);
+    await client(native.publicUrl, 'dave@alpha.test')
+      .delete(`/v1/tasks/${w.id}/run-intent`, h)
+      .expect(404);
     const audit = await db.su.query<{ action: string }>(
       `SELECT action FROM audit_events WHERE resource_id = $1 AND action LIKE 'task.run_intent.%' ORDER BY created_at`,
       [w.id],
@@ -422,7 +431,7 @@ describe('run intents: one employee handoff authorized in advance (ADR-0056)', (
     const { w, deps } = await waiting('Race');
     await put(w.id, w.version).expect(200);
     const [cancel, acc] = await Promise.all([
-      dave.delete(`/v1/tasks/${w.id}/run-intent`, h),
+      client(native.publicUrl, 'dave@alpha.test').delete(`/v1/tasks/${w.id}/run-intent`, h),
       accept(deps[0]!),
     ]);
     expect(acc.status).toBe(200);
@@ -466,7 +475,11 @@ describe('run intents: one employee handoff authorized in advance (ADR-0056)', (
     const { w, deps } = await waiting('Cancelled');
     await put(w.id, w.version).expect(200);
     const c = RunIntent.parse(
-      (await alice.delete(`/v1/tasks/${w.id}/run-intent`, h).expect(200)).body,
+      (
+        await client(native.publicUrl, 'alice@alpha.test')
+          .delete(`/v1/tasks/${w.id}/run-intent`, h)
+          .expect(200)
+      ).body,
     );
     expect(c).toMatchObject({ status: 'cancelled', cancelledBy: ids.alice });
     await accept(deps[0]!, 200);
@@ -492,10 +505,14 @@ describe('run intents: one employee handoff authorized in advance (ADR-0056)', (
   it('another tenant gets 404 and an auditor 403', async () => {
     const { w } = await waiting('Guarded intent');
     await put(w.id, w.version, bob, { ...bh, 'If-Match': `"${w.version}"` }).expect(404);
-    await bob.delete(`/v1/tasks/${w.id}/run-intent`, bh).expect(404);
+    await client(native.publicUrl, 'bob@beta.test')
+      .delete(`/v1/tasks/${w.id}/run-intent`, bh)
+      .expect(404);
     await put(w.id, w.version, carol).expect(403);
     await put(w.id, w.version).expect(200);
-    await carol.delete(`/v1/tasks/${w.id}/run-intent`, h).expect(403);
+    await client(native.publicUrl, 'carol@alpha.test')
+      .delete(`/v1/tasks/${w.id}/run-intent`, h)
+      .expect(403);
     expect((await detail(w.id)).runIntent?.status).toBe('active');
   });
 });

@@ -1,3 +1,5 @@
+#[path = "dashboard.rs"]
+mod dashboard;
 use super::{Page, PageKind, Position, scope, uuid_param};
 use crate::{
     App,
@@ -20,6 +22,10 @@ pub fn router() -> Router<App> {
             get(candidates),
         )
         .route("/v1/tasks/{task_id}/reviewer-assignment", get(assignment))
+        .route(
+            "/v1/projects/{project_id}/dashboard",
+            get(dashboard::handler),
+        )
         .route("/v1/projects/{project_id}/timeline", get(timeline))
 }
 
@@ -37,10 +43,7 @@ async fn candidates(
 
 async fn read_candidates(app: &App, headers: &HeaderMap, tenant: &str) -> Result<Entity, Problem> {
     let mut ctx = scope(app, headers, Some(tenant), "tenant.read").await?;
-    let roles: Vec<&str> = ["owner", "admin", "member", "auditor"]
-        .into_iter()
-        .filter(|role| aicos_authz::can(role, "task.review"))
-        .collect();
+    let roles = review_roles();
     let rows = sqlx::query(
         "SELECT user_id::text,display_name,role FROM auth.tenant_members()
             WHERE state='active' AND role=ANY($1::text[]) ORDER BY display_name,user_id",
@@ -55,6 +58,13 @@ async fn read_candidates(app: &App, headers: &HeaderMap, tenant: &str) -> Result
     }
     ctx.tx.commit().await?;
     Ok(Entity(json!({"roles":roles,"items":items})))
+}
+
+pub(super) fn review_roles() -> Vec<&'static str> {
+    ["owner", "admin", "member", "auditor"]
+        .into_iter()
+        .filter(|role| aicos_authz::can(role, "task.review"))
+        .collect()
 }
 
 pub(super) fn ineligibility(

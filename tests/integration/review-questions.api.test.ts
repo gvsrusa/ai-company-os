@@ -12,7 +12,8 @@ import {
   queueLinkPath,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { expectQueueParity } from '../support/queue-parity.js';
 
@@ -27,6 +28,9 @@ import { expectQueueParity } from '../support/queue-parity.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+const nativeUsers = new Map<ApiClient, ApiClient>();
+const nativeFor = (who: ApiClient) => nativeUsers.get(who)!;
 let alice: ApiClient; // owner, creates the tasks
 let carol: ApiClient; // admin, the named reviewer
 let dave: ApiClient; // member, the teammate asked
@@ -87,7 +91,7 @@ const ask = (taskId: string, body: Record<string, unknown>, who = carol) => ({
       `SELECT task_review_transition(tenant_id, id) AS id FROM tasks WHERE id = $1`,
       [taskId],
     );
-    return who
+    return nativeFor(who)
       .post(
         `/v1/tasks/${taskId}/review-questions`,
         { reviewTransitionId: rt.rows[0]?.id ?? '00000000-0000-4000-8000-000000000000', ...body },
@@ -96,17 +100,22 @@ const ask = (taskId: string, body: Record<string, unknown>, who = carol) => ({
       .expect(status);
   },
 });
-const list = async (taskId: string, who = carol) =>
-  ReviewQuestionList.parse(
-    (await who.get(`/v1/tasks/${taskId}/review-questions`, h).expect(200)).body,
+const list = async (taskId: string, who = carol) => {
+  const path = `/v1/tasks/${taskId}/review-questions`;
+  const [migrated, original] = await Promise.all(
+    [nativeFor(who), who].map((c) => c.get(path, h).expect(200)),
   );
+  expect(migrated.body).toEqual(original.body);
+  expect(migrated.headers.etag).toBe(original.headers.etag);
+  return ReviewQuestionList.parse(migrated.body);
+};
 const queue = async (who: ApiClient) =>
   WorkQueuePage.parse(
     (await who.get(`/v1/tenants/${tenant}/work-queue?kind=review_question&limit=100`).expect(200))
       .body,
   ).items;
 const answer = (id: string, text: string, who = dave) =>
-  who.post(`/v1/review-questions/${id}/answer`, { answer: text }, h);
+  nativeFor(who).post(`/v1/review-questions/${id}/answer`, { answer: text }, h);
 const memberVersion = async (userId: string) =>
   MemberList.parse((await alice.get(`/v1/tenants/${tenant}/members`).expect(200)).body).items.find(
     (m) => m.userId === userId,
@@ -114,11 +123,16 @@ const memberVersion = async (userId: string) =>
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
+  nativeUsers.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  nativeUsers.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  nativeUsers.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   bob = await api.as('bob@beta.test');
+  nativeUsers.set(bob, client(native.publicUrl, 'bob@beta.test'));
   tenant = await createTenant(alice, 'review-questions');
   for (const [who, role] of [
     [carol, 'admin'],
@@ -140,6 +154,7 @@ beforeAll(async () => {
   h = { 'X-Tenant-Id': tenant };
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -313,9 +328,10 @@ describe('a second opinion during review (ADR-0163)', () => {
         .body,
     );
     // Withdraw: only the reviewer.
-    await dave.post(`/v1/review-questions/${q.id}/withdrawal`, {}, h).expect(403);
+    await nativeFor(dave).post(`/v1/review-questions/${q.id}/withdrawal`, {}, h).expect(403);
     const w = ReviewQuestion.parse(
-      (await carol.post(`/v1/review-questions/${q.id}/withdrawal`, {}, h).expect(200)).body,
+      (await nativeFor(carol).post(`/v1/review-questions/${q.id}/withdrawal`, {}, h).expect(200))
+        .body,
     );
     expect(w).toMatchObject({ status: 'withdrawn', endReason: 'withdrawn' });
     await answer(q.id, 'gone').expect(409);
@@ -340,6 +356,17 @@ describe('a second opinion during review (ADR-0163)', () => {
     const other = await inReview('Other task');
     const ev = await evidence(task);
     const foreign = await evidence(other);
+    const path = `/v1/tasks/${task}/review-questions`;
+    const overlong = {
+      reviewTransitionId: (await list(task)).reviewTransitionId,
+      assigneeUserId: ids.dave,
+      evidenceId: ev,
+      question: '🔎'.repeat(2001),
+    };
+    const [nativeError, previousError] = await Promise.all(
+      [nativeFor(carol), carol].map((c) => c.post(path, overlong, h).expect(400)),
+    );
+    expect(nativeError.body.errors).toEqual(previousError.body.errors);
     // Not the named reviewer.
     await ask(task, { assigneeUserId: ids.dave, evidenceId: ev, question: 'x' }, alice).expect(403);
     // Oneself, or someone not in the tenant.
@@ -352,7 +379,7 @@ describe('a second opinion during review (ADR-0163)', () => {
       400,
     );
     // Another tenant sees nothing.
-    await bob.get(`/v1/tasks/${task}/review-questions`, h).expect(404);
+    await nativeFor(bob).get(`/v1/tasks/${task}/review-questions`, h).expect(404);
     const q = ReviewQuestion.parse(
       (
         await ask(task, {
@@ -362,7 +389,9 @@ describe('a second opinion during review (ADR-0163)', () => {
         }).expect(201)
       ).body,
     );
-    await bob.post(`/v1/review-questions/${q.id}/answer`, { answer: 'x' }, h).expect(404);
+    await nativeFor(bob)
+      .post(`/v1/review-questions/${q.id}/answer`, { answer: 'x' }, h)
+      .expect(404);
     // A suspended teammate cannot answer, and cannot be asked.
     await alice
       .post(
@@ -390,7 +419,7 @@ describe('a second opinion during review (ADR-0163)', () => {
       await c.end();
     }
     // The reviewer withdraws it while the teammate is unavailable.
-    await carol.post(`/v1/review-questions/${q.id}/withdrawal`, {}, h).expect(200);
+    await nativeFor(carol).post(`/v1/review-questions/${q.id}/withdrawal`, {}, h).expect(200);
     await alice
       .post(
         `/v1/tenants/${tenant}/members/${ids.dave}/reinstatement`,

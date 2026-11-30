@@ -63,8 +63,15 @@ const runTo = async (taskId: string, done: string) => {
   );
   return AgentRun.parse(await waitForRun(alice, tenant, run.id, (r) => r.state === done));
 };
-const dashboard = async (project = p.commerceProject, who = alice) =>
-  ProjectDashboard.parse((await who.get(`/v1/projects/${project}/dashboard`, h).expect(200)).body);
+const dashboard = async (project = p.commerceProject, who = alice) => {
+  const path = `/v1/projects/${project}/dashboard`;
+  const reader = client(native.publicUrl, who === carol ? 'carol@alpha.test' : 'alice@alpha.test');
+  const [migrated, original] = await Promise.all(
+    [reader, who].map((c) => c.get(path, h).expect(200)),
+  );
+  expect(migrated.body).toEqual(original.body);
+  return ProjectDashboard.parse(migrated.body);
+};
 
 // Arranged once by real flows; asserted by the tests below.
 const t = {} as Record<
@@ -717,6 +724,8 @@ describe('cross-tenant probes return 404', () => {
       if (method === 'delete') return c.delete(path(), headers);
       return c[method](path(), body, headers);
     };
+    if (_label === 'GET dashboard')
+      await send(client(native.publicUrl, 'bob@beta.test'), ifm(1, bh)).expect(404);
     await send(bob, ifm(1, bh)).expect(404);
     await send(alice, ifm(1, bh)).expect(404);
   });

@@ -155,6 +155,9 @@ pub enum Problem {
     FirstProjectExists,
     BlueprintPlanChanged,
     LimitBelowObligations(String),
+    ReviewChanged(&'static str),
+    ReviewConflict(&'static str, &'static str),
+    ReviewTeammate(&'static str),
     ConflictFields(String, serde_json::Value),
     KeyReuse,
     Throttled,
@@ -162,6 +165,13 @@ pub enum Problem {
 impl Problem {
     pub fn response(self, id: &RequestId) -> Response {
         let (status, code, detail) = match &self {
+            Self::ReviewChanged(detail) => {
+                (StatusCode::PRECONDITION_FAILED, "review_changed", *detail)
+            }
+            Self::ReviewConflict(code, detail) => (StatusCode::CONFLICT, *code, *detail),
+            Self::ReviewTeammate(detail) => {
+                (StatusCode::CONFLICT, "review_teammate_ineligible", *detail)
+            }
             Self::WebhookUnauthorized => (
                 StatusCode::UNAUTHORIZED,
                 "unauthenticated",
@@ -335,6 +345,9 @@ impl Problem {
             ),
         };
         let mut body = json!({"type":format!("urn:aicos:problem:{code}"),"title":match self { Self::KeyReuse | Self::CoordinatorIneligible(_) => Some("Unprocessable Content"), Self::LargeBody => Some("Content Too Large"), _ => status.canonical_reason() },"status":status.as_u16(),"code":code,"detail":detail,"correlationId":id.0});
+        if let Self::ReviewTeammate(detail) = &self {
+            body["errors"] = json!([{"path":"assigneeUserId","message":detail}]);
+        }
         if matches!(self, Self::InvalidTenant) {
             body["errors"] = json!([{"path":"tenantId","message":"must be a UUID"}]);
         }

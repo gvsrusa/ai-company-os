@@ -6,4 +6,4 @@ SELECT json_build_object(
     'testRepair',i.test_repair IS TRUE,'publishOnlyIfGreen',i.publish_only_if_green IS TRUE,'repositoryChangeRequired',i.repository_change_required IS TRUE,
     'startFrom',CASE WHEN i.start_from_run_id IS NOT NULL THEN json_build_object('runId',i.start_from_run_id,'terminalSeq',i.start_from_terminal_seq,
     'manifestDigest',i.start_from_manifest_digest,'baseSha',i.start_from_base_sha) END
-)::text FROM task_run_intents i JOIN agents a ON a.id=i.agent_id WHERE i.task_id=$1::text::uuid ORDER BY i.created_at DESC,i.id DESC LIMIT 1
+)::text FROM task_run_intents i JOIN agents a ON a.id=i.agent_id

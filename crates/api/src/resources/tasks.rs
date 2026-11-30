@@ -2,6 +2,7 @@ mod detail;
 mod edit;
 mod evidence;
 mod fields;
+mod intent;
 mod list;
 use super::*;
 use crate::{idempotency::PostKey, tenants::issue};
@@ -26,6 +27,10 @@ pub fn router() -> Router<App> {
         .route(
             "/v1/pull-requests/{pull_id}",
             axum::routing::get(evidence::pull),
+        )
+        .route(
+            "/v1/tasks/{task_id}/run-intent",
+            axum::routing::delete(intent::cancel),
         )
         .route("/v1/agent-runs/{run_id}", axum::routing::get(detail::run))
 }

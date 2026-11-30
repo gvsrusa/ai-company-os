@@ -10,7 +10,8 @@ import {
   WorkQueuePage,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { expectQueueParity } from '../support/queue-parity.js';
 
@@ -25,6 +26,9 @@ import { expectQueueParity } from '../support/queue-parity.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
+const nativeUsers = new Map<ApiClient, ApiClient>();
+const nativeFor = (who: ApiClient) => nativeUsers.get(who)!;
 let alice: ApiClient; // owner, creates the tasks; the replacement teammate
 let carol: ApiClient; // admin, the named reviewer
 let dave: ApiClient; // member, the teammate asked first
@@ -89,7 +93,7 @@ const transition = async (taskId: string) =>
 async function ask(taskId: string, assignee: string, evidenceId: string, question: string) {
   return ReviewQuestion.parse(
     (
-      await carol
+      await nativeFor(carol)
         .post(
           `/v1/tasks/${taskId}/review-questions`,
           {
@@ -105,17 +109,22 @@ async function ask(taskId: string, assignee: string, evidenceId: string, questio
   );
 }
 const answer = (qid: string, text: string, who: ApiClient) =>
-  who.post(`/v1/review-questions/${qid}/answer`, { answer: text }, h);
+  nativeFor(who).post(`/v1/review-questions/${qid}/answer`, { answer: text }, h);
 const redirect = async (qid: string, taskId: string, to: string, who = carol, rt?: string) =>
-  who.post(
+  nativeFor(who).post(
     `/v1/review-questions/${qid}/redirection`,
     { reviewTransitionId: rt ?? (await transition(taskId)), assigneeUserId: to },
     h,
   );
-const list = async (taskId: string, who = carol) =>
-  ReviewQuestionList.parse(
-    (await who.get(`/v1/tasks/${taskId}/review-questions`, h).expect(200)).body,
+const list = async (taskId: string, who = carol) => {
+  const path = `/v1/tasks/${taskId}/review-questions`;
+  const [migrated, original] = await Promise.all(
+    [nativeFor(who), who].map((c) => c.get(path, h).expect(200)),
   );
+  expect(migrated.body).toEqual(original.body);
+  expect(migrated.headers.etag).toBe(original.headers.etag);
+  return ReviewQuestionList.parse(migrated.body);
+};
 const queue = async (who: ApiClient, kind?: string) =>
   WorkQueuePage.parse(
     (
@@ -165,11 +174,16 @@ async function asRuntime(userId: string, fn: (c: pg.Client) => Promise<void>) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
+  nativeUsers.set(alice, client(native.publicUrl, 'alice@alpha.test'));
   carol = await api.as('carol@alpha.test');
+  nativeUsers.set(carol, client(native.publicUrl, 'carol@alpha.test'));
   dave = await api.as('dave@alpha.test');
+  nativeUsers.set(dave, client(native.publicUrl, 'dave@alpha.test'));
   bob = await api.as('bob@beta.test');
+  nativeUsers.set(bob, client(native.publicUrl, 'bob@beta.test'));
   tenant = await createTenant(alice, 'review-question-returns');
   for (const [who, role] of [
     [carol, 'admin'],
@@ -191,12 +205,13 @@ beforeAll(async () => {
   h = { 'X-Tenant-Id': tenant };
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
 
 const giveBack = async (qid: string, taskId: string, reason: string, who = dave, rt?: string) =>
-  who.post(
+  nativeFor(who).post(
     `/v1/review-questions/${qid}/return`,
     { reviewTransitionId: rt ?? (await transition(taskId)), reason },
     h,
@@ -248,7 +263,7 @@ describe('Return to reviewer (ADR-0178)', () => {
       if (code) expect(res.body.code).toBe(code);
       expect((await list(task)).items[0]?.returned).toBeNull();
     }
-    await dave
+    await nativeFor(dave)
       .post(
         `/v1/review-questions/${q.id}/return`,
         { reviewTransitionId: await transition(task), reason: 'x', extra: 1 },
@@ -370,7 +385,7 @@ describe('Return to reviewer (ADR-0178)', () => {
         ]),
       ).rejects.toThrow(/returned once/);
     });
-    await carol.post(`/v1/review-questions/${q2.id}/withdrawal`, {}, h).expect(200);
+    await nativeFor(carol).post(`/v1/review-questions/${q2.id}/withdrawal`, {}, h).expect(200);
     expect((await giveBack(q2.id, task, 'Again')).body.code).toBe('review_question_closed');
     expect((await list(task)).items.find((x) => x.id === q2.id)).toMatchObject({
       status: 'withdrawn',
@@ -392,7 +407,7 @@ describe('Return to reviewer (ADR-0178)', () => {
           other === 'answer'
             ? answer(q.id, 'Racing answer', dave)
             : other === 'withdraw'
-              ? carol.post(`/v1/review-questions/${q.id}/withdrawal`, {}, h)
+              ? nativeFor(carol).post(`/v1/review-questions/${q.id}/withdrawal`, {}, h)
               : carol.post(
                   `/v1/tasks/${task}/transitions`,
                   { to: 'accepted', reason: 'ok', noEvidenceCited: true },
