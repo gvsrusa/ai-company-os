@@ -1,3 +1,5 @@
+#[path = "blocker_impact.rs"]
+pub(in crate::resources) mod blocker_impact;
 #[path = "dashboard.rs"]
 mod dashboard;
 use super::{Page, PageKind, Position, scope, uuid_param};
@@ -17,6 +19,10 @@ use sqlx::Row;
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/companies/{company_id}/blocker-impact",
+            get(blocker_impact::handler),
+        )
         .route(
             "/v1/tenants/{tenant_id}/reviewer-candidates",
             get(candidates),

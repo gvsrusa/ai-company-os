@@ -1,3 +1,4 @@
+import { startNative, stopNative } from '../support/native-api.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -21,6 +22,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * read models only read those records.
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -105,6 +107,7 @@ const cost = (n?: number) => ({
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db);
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -145,15 +148,22 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
 
 describe('blocker impact (WORK-001)', () => {
-  const impact = async (who = alice, company = p.company) =>
-    BlockerImpact.parse(
-      (await who.get(`/v1/companies/${company}/blocker-impact`, h).expect(200)).body,
+  const impact = async (who = alice, company = p.company) => {
+    const path = `/v1/companies/${company}/blocker-impact`;
+    const [nativeResult, legacy] = await Promise.all(
+      [who.at(native.publicUrl), who].map((c) => c.get(path, h).expect(200)),
     );
+    const result = BlockerImpact.parse(nativeResult.body);
+    expect(result.items).toEqual(legacy.body.items);
+    expect(result.partial).toEqual(legacy.body.partial);
+    return result;
+  };
   const item = (r: BlockerImpact, id: string) =>
     r.items.find((i) =>
       i.blocker.kind === 'task' ? i.blocker.task.id === id : i.blocker.request.id === id,
@@ -284,10 +294,13 @@ describe('blocker impact (WORK-001)', () => {
   });
 
   it('is 404 for another tenant and for an unknown company', async () => {
-    await bob.get(`/v1/companies/${p.company}/blocker-impact`, bh).expect(404);
-    await bob.get(`/v1/companies/${p.company}/blocker-impact`, h).expect(404);
-    await alice.get(`/v1/companies/${randomUUID()}/blocker-impact`, h).expect(404);
-    await alice.get(`/v1/companies/not-a-uuid/blocker-impact`, h).expect(400);
+    await bob.at(native.publicUrl).get(`/v1/companies/${p.company}/blocker-impact`, bh).expect(404);
+    await bob.at(native.publicUrl).get(`/v1/companies/${p.company}/blocker-impact`, h).expect(404);
+    await alice
+      .at(native.publicUrl)
+      .get(`/v1/companies/${randomUUID()}/blocker-impact`, h)
+      .expect(404);
+    await alice.at(native.publicUrl).get(`/v1/companies/not-a-uuid/blocker-impact`, h).expect(400);
   });
 });
 
