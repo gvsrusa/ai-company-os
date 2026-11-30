@@ -997,6 +997,10 @@ it('matches catalog browsing, signed page cursors and conditional detail respons
   await compare(company + '/products?cursor=' + encodeURIComponent(products.nextCursor));
   await compare('/v1/products/' + products.items[0].id);
   await compare(company + '/departments');
+  for (const q of ['Orders', 'Commerce', '%_', String.raw`a\b`])
+    await compare(company + '/catalog/search?q=' + encodeURIComponent(q));
+  await compare(company + '/catalog/search?q=a&extra=true', 400);
+  await compare(company + '/catalog/search?q=orders&q=orders', 400);
   await compare(company + '/applications?project=' + p.commerceProject);
   const apps = (await compare(company + '/applications?limit=1')).body;
   await compare(company + '/applications?cursor=' + encodeURIComponent(apps.nextCursor));

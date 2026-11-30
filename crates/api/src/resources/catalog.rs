@@ -16,6 +16,7 @@ use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 pub enum View {
+    Search,
     Departments,
     Products,
     Applications,
@@ -139,6 +140,30 @@ async fn application(tx: &mut Tx, id: &str) -> Result<Value, Problem> {
     doc["consumedBy"] = json!(many(tx, queries::CONSUMED_BY, id).await?);
     Ok(doc)
 }
+fn search_term(raw: &str) -> Result<String, Problem> {
+    use super::input::{check_keys, invalid, text};
+    let mut params = serde_json::Map::new();
+    for (field, value) in url::form_urlencoded::parse(raw.as_bytes()) {
+        let v = params.entry(field.into_owned()).or_insert(Value::Null);
+        *v = match std::mem::take(v) {
+            Value::Null => json!(value),
+            Value::Array(mut a) => {
+                a.push(json!(value));
+                Value::Array(a)
+            }
+            first => json!([first, value]),
+        };
+    }
+    let mut errors = vec![];
+    let term = text(params.get("q"), "q", 2, 100, &mut errors);
+    check_keys(&params, &["q"], &mut errors);
+    if errors.is_empty() {
+        Ok(term.ok_or(Problem::Internal)?.to_string())
+    } else {
+        Err(invalid(errors))
+    }
+}
+
 async fn get(
     app: &App,
     headers: &HeaderMap,
@@ -149,6 +174,25 @@ async fn get(
     let mut ctx = scope(app, headers, None, "catalog.read").await?;
     let tx = &mut ctx.tx;
     let data = match view {
+        View::Search => {
+            let term = search_term(query)?;
+            let id = uuid_param("companyId", id)?;
+            company(tx, &id).await?;
+            let rows: Vec<String> = sqlx::query_scalar(include_str!(
+                "../../../../packages/database/sql/catalog-search.sql"
+            ))
+            .bind(&id)
+            .bind(term)
+            .bind(51_i64)
+            .fetch_all(&mut **tx)
+            .await?;
+            let items = rows
+                .iter()
+                .take(50)
+                .map(|s| decode(s))
+                .collect::<Result<Vec<_>, _>>()?;
+            json!({"items":items,"truncated":rows.len()>50,"coverage":"registered_only"})
+        }
         View::Departments => {
             let company_id = uuid_param("companyId", id)?;
             company(tx, &company_id).await?;

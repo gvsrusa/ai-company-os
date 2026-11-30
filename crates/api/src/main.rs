@@ -198,6 +198,10 @@ async fn main() -> Result<()> {
             "/v1/departments/{department_id}",
             axum::routing::patch(catalog::write::patch).layer(axum::Extension(Kind::Department)),
         )
+        .route(
+            "/v1/companies/{company_id}/catalog/search",
+            get(catalog::read).layer(axum::Extension(View::Search)),
+        )
         .fallback(http::missing)
         .method_not_allowed_fallback(http::missing)
         .layer(middleware::from_fn(management::label));
