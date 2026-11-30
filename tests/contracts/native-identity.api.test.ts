@@ -1,16 +1,15 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { createServer, type AddressInfo } from 'node:net';
 import { createMgmtServer } from '../../apps/api/src/health/mgmt-server.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { masterKeyringFromEnv, openSecret } from '@aicos/integrations';
-import { once } from 'node:events';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createTenant, startApi, tokenFor, type TestApi } from '../support/api.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { seedPortfolio } from '../support/catalog.js';
-import { OIDC } from '../support/env.js';
+import { startNative, stopNative } from '../support/native-api.js';
 
 const origins = 'https://frontend.example.test, https://other.example.test';
 let db: TestDatabase;
@@ -28,57 +27,11 @@ beforeAll(async () => {
   tenant = await createTenant(await legacy.as('alice@alpha.test'), 'rust-migration');
   alice = await tokenFor('alice@alpha.test');
   bob = await tokenFor('bob@beta.test');
-  const app = await startNative(db.runtimeUrl);
+  const app = await startNative(db.runtimeUrl, { CORS_ORIGINS: origins });
   native = app.child;
   base = app.publicUrl;
   management = app.managementUrl;
 });
-
-async function startNative(databaseUrl: string, env: Record<string, string> = {}) {
-  const binary = process.env.AICOS_API_BIN;
-  const child = spawn(
-    binary || 'cargo',
-    binary ? [] : ['run', '--quiet', '--locked', '--bin', 'aicos-api'],
-    {
-      stdio: ['ignore', 'pipe', 'inherit'],
-      env: {
-        ...process.env,
-        API_PORT: '0',
-        MGMT_PORT: '0',
-        DATABASE_POOL_MAX: '4',
-        CORS_ORIGINS: origins,
-        DATABASE_URL: databaseUrl,
-        CURSOR_HMAC_KEY: 'test-only-cursor-key-0123456789abcdef',
-        OIDC_ISSUER: OIDC.issuer,
-        OIDC_AUDIENCE: OIDC.audience,
-        OIDC_JWKS_URL: OIDC.jwksUrl,
-        ...env,
-      },
-    },
-  );
-  await once(child, 'spawn');
-  let output = '';
-  for await (const chunk of child.stdout!) {
-    output += String(chunk);
-    const port = /listening on 127\.0\.0\.1:(\d+)\n/.exec(output)?.[1];
-    const ops = /management on 127\.0\.0\.1:(\d+)\n/.exec(output)?.[1];
-    if (port && ops)
-      return {
-        child,
-        publicUrl: 'http://127.0.0.1:' + port,
-        managementUrl: 'http://127.0.0.1:' + ops,
-      };
-  }
-  throw new Error('Rust API exited before both listeners started');
-}
-
-async function stopNative(child?: ChildProcess) {
-  if (child?.pid && child.exitCode === null && child.signalCode === null) {
-    const closed = once(child, 'exit');
-    child.kill('SIGTERM');
-    await closed;
-  }
-}
 
 afterAll(async () => {
   await stopNative(native);

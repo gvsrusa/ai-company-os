@@ -13,6 +13,10 @@ use std::{
 };
 use uuid::Uuid;
 
+pub fn valid_report_timestamp(s: &str) -> bool {
+    timestamp(s).is_ok()
+}
+
 pub struct Store {
     pub dir: PathBuf,
     pub platform: String,

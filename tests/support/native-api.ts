@@ -1,0 +1,49 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { OIDC } from './env.js';
+
+export async function startNative(databaseUrl: string, env: Record<string, string> = {}) {
+  const binary = process.env.AICOS_API_BIN;
+  const child = spawn(
+    binary || 'cargo',
+    binary ? [] : ['run', '--quiet', '--locked', '--bin', 'aicos-api'],
+    {
+      stdio: ['ignore', 'pipe', 'inherit'],
+      env: {
+        ...process.env,
+        API_PORT: '0',
+        MGMT_PORT: '0',
+        DATABASE_POOL_MAX: '4',
+        CORS_ORIGINS: '',
+        DATABASE_URL: databaseUrl,
+        CURSOR_HMAC_KEY: 'test-only-cursor-key-0123456789abcdef',
+        OIDC_ISSUER: OIDC.issuer,
+        OIDC_AUDIENCE: OIDC.audience,
+        OIDC_JWKS_URL: OIDC.jwksUrl,
+        ...env,
+      },
+    },
+  );
+  await once(child, 'spawn');
+  let output = '';
+  for await (const chunk of child.stdout!) {
+    output += String(chunk);
+    const port = /listening on 127\.0\.0\.1:(\d+)\n/.exec(output)?.[1];
+    const ops = /management on 127\.0\.0\.1:(\d+)\n/.exec(output)?.[1];
+    if (port && ops)
+      return {
+        child,
+        publicUrl: 'http://127.0.0.1:' + port,
+        managementUrl: 'http://127.0.0.1:' + ops,
+      };
+  }
+  throw new Error('Rust API exited before both listeners started');
+}
+
+export async function stopNative(child?: ChildProcess) {
+  if (child?.pid && child.exitCode === null && child.signalCode === null) {
+    const closed = once(child, 'exit');
+    child.kill('SIGTERM');
+    await closed;
+  }
+}

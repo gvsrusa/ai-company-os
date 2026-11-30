@@ -1,3 +1,5 @@
+import releases from './pool-feature-releases.json' with { type: 'json' };
+
 /**
  * Private outbound-only worker pools (PRD RUN-012; ADR-0035, transport ADR-0046).
  */
@@ -126,23 +128,7 @@ export const POOL_JOB_FEATURES = [
 ] as const;
 export type PoolJobFeature = (typeof POOL_JOB_FEATURES)[number];
 /** The first private worker release that understands each feature. */
-export const POOL_JOB_FEATURE_RELEASES: Record<PoolJobFeature, string> = {
-  output_allowance: '0.3.0',
-  workspace_state: '0.4.0',
-  publish_files: '0.4.0',
-  workspace_recovery: '0.5.0',
-  read_window: '0.5.0',
-  plan_call: '0.6.0',
-  workspace_edit: '0.7.0',
-  read_revision: '0.8.0',
-  workspace_search: '0.8.0',
-  workspace_children: '0.9.0',
-  write_precondition: '1.0.0',
-  compact_recovery: '1.0.0',
-  workspace_delete: '1.1.0',
-  publish_only_if_green: '1.2.0',
-  require_change: '1.4.0',
-};
+export const POOL_JOB_FEATURE_RELEASES: Record<PoolJobFeature, string> = releases;
 /** Why a worker without the feature leaves the job for another one (completes "it …"). */
 export const POOL_JOB_FEATURE_TEXT: Record<PoolJobFeature, string> = {
   output_allowance: "cannot enforce the run's output allowance",

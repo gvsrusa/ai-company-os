@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
+import request from 'supertest';
+import { startNative, stopNative } from '../support/native-api.js';
 import pg from 'pg';
 import { pino } from 'pino';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -24,7 +25,7 @@ import {
 import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { firstIssue, PoolModelInput } from '../../apps/worker/src/pool-contract.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { createTenant, startApi, tokenFor, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { startTestWorker, waitForRun } from '../support/runtime.js';
 import { startOllamaStub, type OllamaStub } from '../support/ollama-stub.js';
@@ -45,7 +46,7 @@ import { startOllamaStub, type OllamaStub } from '../support/ollama-stub.js';
 let db: TestDatabase;
 let api: TestApi;
 let wapi: TestApi;
-let wapiUrl: string;
+let poolUrl: string;
 let alice: ApiClient; // owner (api)
 let walice: ApiClient; // owner (wapi)
 let carol: ApiClient; // auditor
@@ -69,17 +70,26 @@ const ifm = (v: number) => ({ ...h, 'If-Match': `"${v}"` });
 
 async function pool(name: string) {
   return WorkerPoolIssued.parse(
-    (await alice.post(`/v1/companies/${p.company}/worker-pools`, { name }, h).expect(201)).body,
+    (
+      await request(poolUrl)
+        .post(`/v1/companies/${p.company}/worker-pools`)
+        .set(h)
+        .set('authorization', 'Bearer ' + (await tokenFor('alice@alpha.test')))
+        .send({ name })
+        .expect(201)
+    ).body,
   );
 }
 const heartbeat = (token: string, version: string) =>
-  api.anon
-    .post('/v1/worker-pools/heartbeat', { version })
+  request(poolUrl)
+    .post('/v1/worker-pools/heartbeat')
+    .send({ version })
     .set('Authorization', `Bearer ${token}`)
     .expect(200);
 const lease = (token: string, version: string, waitSeconds = 0) =>
-  api.anon
-    .post('/v1/worker-pools/jobs/lease', { version, waitSeconds })
+  request(poolUrl)
+    .post('/v1/worker-pools/jobs/lease')
+    .send({ version, waitSeconds })
     .set('Authorization', `Bearer ${token}`);
 async function leased(token: string, version: string) {
   const r = await lease(token, version);
@@ -200,7 +210,7 @@ function startClient(token: string, version: string, legacy: boolean) {
     legacy,
   );
   const client = createPoolClient({
-    apiUrl: wapiUrl,
+    apiUrl: poolUrl,
     token,
     version,
     activities,
@@ -230,8 +240,9 @@ beforeAll(async () => {
   db = await createTestDatabase();
   api = await startApi(db, { taskQueue: idleQueue, env });
   wapi = await startApi(db, { taskQueue, env });
-  await new Promise<void>((res) => wapi.server.listen(0, '127.0.0.1', res));
-  wapiUrl = `http://127.0.0.1:${(wapi.server.address() as AddressInfo).port}`;
+  const native = await startNative(db.runtimeUrl, { ...env, WORKER_POOLS_ENABLED: 'true' });
+  poolUrl = native.publicUrl;
+  stops.push(() => stopNative(native.child));
   stub = await startOllamaStub(() => ({ content: 'Done.' }));
   stops.push(() => stub.close());
   alice = await api.as('alice@alpha.test');
@@ -308,6 +319,17 @@ describe('the lease claim matches the job to the polling worker (ADR-0129)', () 
     expect((await job(constrained)).attempts).toBe(0);
     // The pool shows the job waiting, and both versions online.
     const shown = (await poolList()).items.find((x) => x.id === pl.id)!;
+    const readHeaders = { ...h, authorization: 'Bearer ' + (await tokenFor('alice@alpha.test')) };
+    const migrated = await request(poolUrl)
+      .get('/v1/worker-pools/' + pl.id)
+      .set(readHeaders)
+      .expect(200);
+    expect(migrated.body).toEqual(shown);
+    const list = await request(poolUrl)
+      .get('/v1/companies/' + p.company + '/worker-pools')
+      .set(readHeaders)
+      .expect(200);
+    expect(WorkerPoolList.parse(list.body)).toEqual(await poolList());
     expect(shown.waitingJobs).toEqual([
       expect.objectContaining({ jobId: constrained, kind: 'model_step', passedOverVersion: OLD }),
     ]);
@@ -888,4 +910,120 @@ describe('guarded writes and compact rebuilds are matched at lease time (ADR-015
     expect(await leased(pl.token!, V10)).toMatchObject({ jobId: compact, attempt: 1 });
     expect(await leased(pl.token!, V10)).toBeNull();
   });
+});
+
+it('keeps the pool address limit ahead of authentication and scopes lease limits to matched pools', async () => {
+  const pl = await pool('Rate-limited pool');
+  const api = await startNative(db.runtimeUrl, {
+    WORKER_POOLS_ENABLED: 'true',
+    POOL_HEARTBEAT_IP_LIMIT_PER_MIN: '5',
+    POOL_HEARTBEAT_LIMIT_PER_MIN: '1',
+  });
+  const url = api.publicUrl;
+  const client = request(url);
+  const heartbeat = (token: string) =>
+    client
+      .post('/v1/worker-pools/heartbeat')
+      .set('Authorization', 'Bearer ' + token)
+      .send({ version: NEW });
+  try {
+    await heartbeat('bad').set('x-forwarded-for', '192.0.2.1').expect(401);
+    await heartbeat(pl.token!).expect(200);
+    await heartbeat(pl.token!).expect(429);
+    const body = { version: NEW, waitSeconds: 0 };
+    await client
+      .post('/v1/worker-pools/jobs/lease')
+      .set('Authorization', 'Bearer ' + pl.token!)
+      .send(body)
+      .expect(204);
+    await client
+      .post('/v1/worker-pools/jobs/lease')
+      .set('Authorization', 'Bearer ' + pl.token!)
+      .send(body)
+      .expect(429);
+    await heartbeat('bad').set('x-forwarded-for', '192.0.2.2').expect(429);
+  } finally {
+    await stopNative(api.child);
+  }
+});
+
+it('matches Nest validation messages and the disabled private-worker response', async () => {
+  const pl = await pool('Private validation');
+  const path = '/v1/worker-pools/jobs/' + randomUUID();
+  const cases: [string, object][] = [
+    ['/v1/worker-pools/heartbeat', { version: 'bad version', extra: 1 }],
+    ['/v1/worker-pools/jobs/lease', { version: null, waitSeconds: 21 }],
+    [path + '/renew', { leaseId: 'bad' }],
+    [path + '/result', { leaseId: null, result: [] }],
+    [path + '/fail', { errorType: 'unknown', message: '', retryable: 0 }],
+    [
+      path + '/stopped',
+      {
+        reason: 'x',
+        confirmedLeaseExpiresAt: '2025-02-29T10:00:00Z',
+        mutations: [{ method: 3, other: true }],
+        version: null,
+      },
+    ],
+  ];
+  for (const [route, body] of cases) {
+    const h = { Authorization: 'Bearer ' + pl.token, 'x-request-id': randomUUID() };
+    const old = await api.anon.post(route, body, h).expect(400);
+    const next = await request(poolUrl).post(route).set(h).send(body).expect(400);
+    expect(next.body).toEqual(old.body);
+  }
+  const off = await startNative(db.runtimeUrl, { WORKER_POOLS_ENABLED: 'false' });
+  try {
+    const r = await request(off.publicUrl)
+      .post('/v1/worker-pools/heartbeat')
+      .send({ version: NEW })
+      .expect(409);
+    expect(r.body.code).toBe('conflict');
+  } finally {
+    await stopNative(off.child);
+  }
+});
+
+it('replays a pool create across runtimes without disclosing the issued token twice', async () => {
+  const path = '/v1/companies/' + p.company + '/worker-pools';
+  const owner = { ...h, authorization: 'Bearer ' + (await tokenFor('alice@alpha.test')) };
+  for (const nativeFirst of [true, false]) {
+    const headers = { ...owner, 'idempotency-key': randomUUID() };
+    const data = { name: '  Interop pool  ' };
+    const create = (rust: boolean) =>
+      rust ? request(poolUrl).post(path).set(headers).send(data) : alice.post(path, data, headers);
+    const original = await create(nativeFirst).expect(201);
+    const replay = await create(!nativeFirst).expect(201);
+    expect(original.body.token).toMatch(/^aicos_pool_/);
+    expect(replay.body).toEqual({ ...original.body, token: null });
+    const token = original.body.token as string;
+    const poolPath = '/v1/worker-pools/' + original.body.id;
+    const unrelated = await request(poolUrl)
+      .get(poolPath)
+      .set({ ...bh, authorization: 'Bearer ' + (await tokenFor('bob@beta.test')) })
+      .expect(404);
+    expect(unrelated.body.code).toBe('not_found');
+    const revoke = (auth: string) =>
+      request(poolUrl)
+        .post(poolPath + '/revoke')
+        .set({ ...h, authorization: 'Bearer ' + auth });
+    await revoke(await tokenFor('carol@alpha.test')).expect(403);
+    const rr = await revoke(await tokenFor('alice@alpha.test')).expect(200);
+    expect(rr.body).toMatchObject({
+      status: 'revoked',
+      online: false,
+      waitingJobs: [],
+      onlineVersions: [],
+    });
+    await revoke(await tokenFor('alice@alpha.test')).expect(409);
+    await request(poolUrl)
+      .post('/v1/worker-pools/heartbeat')
+      .set('authorization', 'Bearer ' + token)
+      .send({ version: NEW })
+      .expect(401);
+    const stored = await q('SELECT response_body FROM idempotency_keys WHERE key=$1', [
+      headers['idempotency-key'],
+    ]);
+    expect(stored[0]?.response_body.token).toBeNull();
+  }
 });

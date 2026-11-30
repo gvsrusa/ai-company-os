@@ -105,3 +105,10 @@ export function sandboxTestOutcome(
   todo: number | null;
   expectedFailures: number | null;
 };
+
+export function signWorkEnvelope(json: string, key: string): string;
+export function verifyWorkEnvelope(
+  token: string,
+  key: string,
+  now: number,
+): { runId: string; tenantId: string; exp: number };

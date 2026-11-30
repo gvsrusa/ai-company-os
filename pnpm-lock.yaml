@@ -427,7 +427,11 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
-  packages/agent-runtime: {}
+  packages/agent-runtime:
+    dependencies:
+      '@aicos/backend-native':
+        specifier: workspace:*
+        version: link:../backend-native
 
   packages/application-catalog:
     dependencies:

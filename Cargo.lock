@@ -24,6 +24,7 @@ dependencies = [
  "aicos-api-core",
  "aicos-authz",
  "aicos-postgres",
+ "aicos-stop-reports",
  "aicos-vault",
  "anyhow",
  "async-compression",
@@ -53,6 +54,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "ring",
+ "serde_json",
 ]
 
 [[package]]

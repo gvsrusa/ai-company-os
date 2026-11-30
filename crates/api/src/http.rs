@@ -106,6 +106,7 @@ pub async fn headers(mut req: Request, next: Next) -> Response {
 
 pub enum Problem {
     Unauthorized,
+    PoolUnauthorized,
     Missing,
     Internal,
     Unavailable,
@@ -121,6 +122,7 @@ pub enum Problem {
     ObjectiveMissing,
     InvitationNotOpen(&'static str),
     MissingDetail(&'static str),
+    InvalidDetail(&'static str),
     InvalidInput(&'static str, serde_json::Value),
     MediaType,
     MalformedBody,
@@ -136,6 +138,11 @@ pub enum Problem {
 impl Problem {
     pub fn response(self, id: &RequestId) -> Response {
         let (status, code, detail) = match &self {
+            Self::PoolUnauthorized => (
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated",
+                "A valid, active worker pool token is required.",
+            ),
             Self::Unauthorized => (
                 StatusCode::UNAUTHORIZED,
                 "unauthenticated",
@@ -244,6 +251,7 @@ impl Problem {
                 "invalid_cursor",
                 "The pagination cursor is invalid.",
             ),
+            Self::InvalidDetail(detail) => (StatusCode::BAD_REQUEST, "validation_failed", *detail),
             Self::InvalidTenant => (
                 StatusCode::BAD_REQUEST,
                 "validation_failed",

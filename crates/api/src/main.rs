@@ -18,6 +18,7 @@ use tokio::net::TcpListener;
 
 #[derive(Clone)]
 struct App {
+    pools: Arc<resources::pool::Access>,
     keyring: Option<Arc<aicos_vault::Keyring>>,
     local_git_root: Option<Arc<str>>,
     metrics: Arc<std::sync::Mutex<aicos_api_core::metrics::HttpMetrics>>,
@@ -100,6 +101,7 @@ async fn main() -> Result<()> {
         )?))
     };
     let state = App {
+        pools: Arc::new(resources::pool::Access::from_env()?),
         keyring,
         local_git_root: root.filter(|_| local_git_enabled).map(Arc::from),
         metrics: Default::default(),
@@ -262,6 +264,7 @@ async fn main() -> Result<()> {
             "/v1/repositories/{repository_id}/test-profile",
             get(resources::profiles::read).put(resources::profiles::update),
         )
+        .merge(resources::pool::router())
         .fallback(http::missing)
         .method_not_allowed_fallback(http::missing)
         .layer(middleware::from_fn(management::label));
@@ -301,9 +304,12 @@ async fn main() -> Result<()> {
     );
     tokio::try_join!(
         async {
-            axum::serve(listener, router)
-                .with_graceful_shutdown(shutdown())
-                .await
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .with_graceful_shutdown(shutdown())
+            .await
         },
         async {
             axum::serve(mgmt, ops)

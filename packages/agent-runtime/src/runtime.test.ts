@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   authorizeToolCall,
@@ -22,6 +23,23 @@ const env = {
 
 describe('work envelope', () => {
   it('round-trips', () => expect(verifyEnvelope(signEnvelope(env, KEY), KEY)).toEqual(env));
+  it('preserves original Node envelope bytes, fractional expiry and field order', () => {
+    const historical = { exp: 1234.5, tenantId: env.tenantId.toUpperCase(), runId: env.runId };
+    const key = 'historical-fixture-κλειδί';
+    const signLegacy = (payload: string) => {
+      const body = Buffer.from(payload).toString('base64url');
+      return body + '.' + createHmac('sha256', key).update(body).digest('base64url');
+    };
+    const old = signLegacy(JSON.stringify(historical));
+    expect(signEnvelope(historical, key)).toBe(old);
+    expect(verifyEnvelope(old, key, 1234500)).toEqual(historical);
+    expect(() => verifyEnvelope(old, key, 1234501)).toThrow('envelope expired');
+    expect(() => verifyEnvelope(signLegacy('null'), key, 0)).toThrow(EnvelopeRejected);
+    expect(() => verifyEnvelope(signLegacy('{'), key, 0)).toThrow('malformed envelope');
+    expect(() =>
+      verifyEnvelope(signLegacy(JSON.stringify({ ...historical, runId: 'bad' })), key, 0),
+    ).toThrow('invalid envelope fields');
+  });
   it('rejects tampering, wrong key and expiry', () => {
     const t = signEnvelope(env, KEY);
     const forged = `${Buffer.from(JSON.stringify({ ...env, tenantId: '00000000-0000-4000-8000-000000000000' })).toString('base64url')}.${t.split('.')[1]}`;

@@ -111,3 +111,26 @@ impl NativeRateLimiter {
         self.0.consume(&key, now)
     }
 }
+
+#[napi]
+pub fn sign_work_envelope(json: String, key: String) -> String {
+    aicos_api_core::envelope::sign(&json, key.as_bytes())
+}
+
+#[napi(object)]
+pub struct VerifiedWorkEnvelope {
+    pub run_id: String,
+    pub tenant_id: String,
+    pub exp: f64,
+}
+
+#[napi]
+pub fn verify_work_envelope(token: String, key: String, now: f64) -> Result<VerifiedWorkEnvelope> {
+    let env = aicos_api_core::envelope::verify(&token, key.as_bytes(), now)
+        .map_err(Error::from_reason)?;
+    Ok(VerifiedWorkEnvelope {
+        run_id: env.run_id,
+        tenant_id: env.tenant_id,
+        exp: env.exp,
+    })
+}

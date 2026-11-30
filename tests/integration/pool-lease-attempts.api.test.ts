@@ -1,4 +1,6 @@
 import pg from 'pg';
+import request from 'supertest';
+import { startNative, stopNative } from '../support/native-api.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   AgentRun,
@@ -26,6 +28,8 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  * pool-lease-attempts-recovery.api.test.ts).
  */
 let db: TestDatabase;
+let native: Awaited<ReturnType<typeof startNative>>;
+const poolPost = (path: string, body: object) => request(native.publicUrl).post(path).send(body);
 let api: TestApi;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -46,32 +50,35 @@ async function pool(name: string) {
     (await alice.post(`/v1/companies/${p.company}/worker-pools`, { name }, h).expect(201)).body,
   );
   const token = issued.token ?? '';
-  await api.anon
-    .post('/v1/worker-pools/heartbeat', { version: VERSION })
+  await poolPost('/v1/worker-pools/heartbeat', { version: VERSION })
     .set('Authorization', `Bearer ${token}`)
     .expect(200);
   return { id: issued.id, token };
 }
 const asPool = (token: string) => ({
   lease: async () => {
-    const r = await api.anon
-      .post('/v1/worker-pools/jobs/lease', { version: VERSION, waitSeconds: 0 })
-      .set('Authorization', `Bearer ${token}`);
+    const r = await poolPost('/v1/worker-pools/jobs/lease', {
+      version: VERSION,
+      waitSeconds: 0,
+    }).set('Authorization', `Bearer ${token}`);
     expect(r.status).toBe(200);
     return WorkerPoolJob.parse(r.body);
   },
   renew: (jobId: string, leaseId: string) =>
-    api.anon
-      .post(`/v1/worker-pools/jobs/${jobId}/renew`, { leaseId })
-      .set('Authorization', `Bearer ${token}`),
+    poolPost(`/v1/worker-pools/jobs/${jobId}/renew`, { leaseId }).set(
+      'Authorization',
+      `Bearer ${token}`,
+    ),
   result: (jobId: string, leaseId: string) =>
-    api.anon
-      .post(`/v1/worker-pools/jobs/${jobId}/result`, { leaseId, result: { status: 'published' } })
-      .set('Authorization', `Bearer ${token}`),
+    poolPost(`/v1/worker-pools/jobs/${jobId}/result`, {
+      leaseId,
+      result: { status: 'published' },
+    }).set('Authorization', `Bearer ${token}`),
   stopped: (jobId: string, body: Record<string, unknown>) =>
-    api.anon
-      .post(`/v1/worker-pools/jobs/${jobId}/stopped`, body)
-      .set('Authorization', `Bearer ${token}`),
+    poolPost(`/v1/worker-pools/jobs/${jobId}/stopped`, body).set(
+      'Authorization',
+      `Bearer ${token}`,
+    ),
 });
 
 async function agent(slug: string, workerPoolId: string) {
@@ -145,6 +152,7 @@ async function fresh(slug: string) {
 beforeAll(async () => {
   db = await createTestDatabase();
   api = await startApi(db, { env });
+  native = await startNative(db.runtimeUrl, { ...env, WORKER_POOLS_ENABLED: 'true' });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
   bob = await api.as('bob@beta.test');
@@ -179,6 +187,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });
@@ -409,7 +418,7 @@ describe('private worker lease history (ADR-0162)', () => {
       .stopped(jobId, { ...ok, leaseId: '00000000-0000-4000-8000-000000000000' })
       .expect(404);
     await asPool('aicos_pool_not-a-real-token').stopped(jobId, ok).expect(401);
-    await api.anon.post(`/v1/worker-pools/jobs/${jobId}/stopped`, ok).expect(401);
+    await poolPost(`/v1/worker-pools/jobs/${jobId}/stopped`, ok).expect(401);
     const bad = async (body: Record<string, unknown>) =>
       expect((await asPool(shared.token).stopped(jobId, body).expect(400)).body.code).toBe(
         'validation_failed',
@@ -441,4 +450,24 @@ describe('private worker lease history (ADR-0162)', () => {
     expect([403, 404]).toContain(cross.status);
     expect(cross.body.jobs).toBeUndefined();
   });
+});
+
+it('records a private worker failure once under the active lease', async () => {
+  const { pl, agentId } = await fresh('failed-attempt');
+  const id = await placePublish(await queuedRun(agentId, 'Failed attempt'), pl.id);
+  const leased = await asPool(pl.token).lease();
+  const report = {
+    leaseId: leased.leaseId,
+    errorType: 'ProviderError',
+    message: 'fixture unavailable',
+    retryable: true,
+  };
+  const path = '/v1/worker-pools/jobs/' + id + '/fail';
+  await poolPost(path, report)
+    .set('Authorization', 'Bearer ' + pl.token)
+    .expect(204);
+  await poolPost(path, report)
+    .set('Authorization', 'Bearer ' + pl.token)
+    .expect(409);
+  expect((await jobRow(id)).status).toBe('failed');
 });
