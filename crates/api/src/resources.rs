@@ -5,6 +5,7 @@ pub mod baselines;
 pub mod blueprints;
 pub mod briefs;
 pub mod cancellation;
+pub mod capabilities;
 pub mod catalog;
 mod change;
 mod collation;

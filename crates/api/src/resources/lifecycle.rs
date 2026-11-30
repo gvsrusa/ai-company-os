@@ -122,19 +122,8 @@ fn parsed(req: &Request, action: Action) -> Result<Value, Problem> {
     if action == Action::Deprecate {
         keys.extend(["sunsetDate", "replacementVersionId"]);
         let date = integration_input::string("sunsetDate", obj.get("sunsetDate"), &mut errors);
-        if let Some(s) = date {
-            let valid = s.len() == 10
-                && s.bytes().enumerate().all(|(i, b)| {
-                    if i == 4 || i == 7 {
-                        b == b'-'
-                    } else {
-                        b.is_ascii_digit()
-                    }
-                })
-                && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok();
-            if !valid {
-                errors.push(issue("sunsetDate", "Invalid ISO date"));
-            }
+        if date.is_some_and(|s| !input::iso_date(s)) {
+            errors.push(issue("sunsetDate", "Invalid ISO date"));
         }
         out["sunsetDate"] = json!(date);
         if let Some(v) = obj.get("replacementVersionId") {

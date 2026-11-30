@@ -43,7 +43,9 @@ const ok = async <T>(r: Promise<{ status: number; body: T }>, status: number) =>
   return res.body;
 };
 const getCr = async (id: string) =>
-  CapabilityRequest.parse((await alice.get(`/v1/capability-requests/${id}`, h).expect(200)).body);
+  CapabilityRequest.parse(
+    await compareApiRead(migrated.get(alice)!, alice, `/v1/capability-requests/${id}`, h),
+  );
 const taskState = async (id: string) =>
   (await db.su.query(`SELECT state FROM tasks WHERE id = $1`, [id])).rows[0].state as string;
 const newTask = async (who: ApiClient, project: string, title: string) =>
@@ -384,7 +386,8 @@ describe('provider scheduling and queue (CAP-013)', () => {
       body: Record<string, unknown>,
       status = 200,
     ) =>
-      who
+      migrated
+        .get(who)!
         .post(
           `/v1/capability-requests/${id}/schedule`,
           { reason: 'capacity planning', ...body },
@@ -426,6 +429,12 @@ describe('provider scheduling and queue (CAP-013)', () => {
     await schedule(ids.r4!, alice, { providerPriority: 2, scheduledFor: '2027-02-01' });
     // A re-schedule appends another decision; history keeps both.
     await schedule(ids.r4!, alice, { providerPriority: 2, scheduledFor: '2026-12-20' });
+    await compareApiRead(
+      migrated.get(alice)!,
+      alice,
+      `/v1/companies/${p.company}/capability-requests`,
+      h,
+    );
     const r4 = await getCr(ids.r4!);
     expect(r4.decisions.filter((d) => d.kind === 'scheduled').map((d) => d.scheduledFor)).toEqual([
       '2027-02-01',
@@ -435,11 +444,19 @@ describe('provider scheduling and queue (CAP-013)', () => {
     await schedule(ids.r2!, alice, { providerPriority: 1 }, 409); // consolidated
 
     const q = CapabilityQueue.parse(
-      (await dave.get(`/v1/projects/${p.commerceProject}/capability-queue`, h).expect(200)).body,
+      await compareApiRead(
+        migrated.get(dave)!,
+        dave,
+        `/v1/projects/${p.commerceProject}/capability-queue`,
+        h,
+      ),
     );
     expect(q.items.map((i) => i.requestId)).toEqual([ids.r5, ids.r4, ids.r3, ids.r6]);
     expect(q.items[0]).toMatchObject({ consumingApplications: 1, providerPriority: 1 });
-    await bob.get(`/v1/projects/${p.commerceProject}/capability-queue`, h).expect(404);
+    await migrated
+      .get(bob)!
+      .get(`/v1/projects/${p.commerceProject}/capability-queue`, h)
+      .expect(404);
   });
 
   it('counts every consuming application waiting on consolidated work', async () => {
@@ -461,7 +478,12 @@ describe('provider scheduling and queue (CAP-013)', () => {
       )
       .expect(200);
     const q = CapabilityQueue.parse(
-      (await alice.get(`/v1/projects/${p.commerceProject}/capability-queue`, h).expect(200)).body,
+      await compareApiRead(
+        migrated.get(alice)!,
+        alice,
+        `/v1/projects/${p.commerceProject}/capability-queue`,
+        h,
+      ),
     );
     const r4 = q.items.find((i) => i.requestId === ids.r4)!;
     expect(r4).toMatchObject({ consumingApplications: 2, consolidatedRequestIds: [extra.id] });
@@ -552,7 +574,12 @@ describe('consolidation edge cases (review fix round 1)', () => {
       relatedRequestId: primary.id,
     });
     const q = CapabilityQueue.parse(
-      (await alice.get(`/v1/projects/${p.commerceProject}/capability-queue`, h).expect(200)).body,
+      await compareApiRead(
+        migrated.get(alice)!,
+        alice,
+        `/v1/projects/${p.commerceProject}/capability-queue`,
+        h,
+      ),
     );
     expect(q.items.map((i) => i.requestId)).toContain(follower.id);
     expect(q.items.map((i) => i.requestId)).not.toContain(primary.id);

@@ -152,6 +152,7 @@ export class CapabilityService {
       .where(sim, '>=', DUPLICATE_SIMILARITY)
       .orderBy('similarity', 'desc')
       .orderBy('c.created_at')
+      .orderBy('c.id')
       .limit(10)
       .execute();
     return rows.map((d) => ({
@@ -176,18 +177,22 @@ export class CapabilityService {
       .innerJoin('tasks as t', 't.id', 'l.blocked_task_id')
       .select(['t.id', 't.title', 't.state'])
       .where('l.request_id', '=', id)
+      .orderBy('l.created_at')
+      .orderBy('t.id')
       .execute();
     const decisions = await trx
       .selectFrom('capability_decisions')
       .selectAll()
       .where('request_id', '=', id)
       .orderBy('created_at')
+      .orderBy('id')
       .execute();
     const consolidated = await trx
       .selectFrom('capability_requests')
       .select('id')
       .where('consolidated_into_id', '=', id)
       .orderBy('created_at')
+      .orderBy('id')
       .execute();
     return {
       id: r.id,
@@ -526,6 +531,7 @@ export class CapabilityService {
         .select('id')
         .where('company_id', '=', companyId)
         .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
         .limit(200)
         .execute();
       return { items: await Promise.all(ids.map((r) => this.load(trx, r.id))) };
@@ -1835,6 +1841,7 @@ export class CapabilityService {
             .select(['id', 'consolidated_into_id', 'consumer_application_id'])
             .where('consolidated_into_id', 'in', ids)
             .orderBy('created_at')
+            .orderBy('id')
             .execute()
         : [];
       const all = [...ids, ...children.map((c) => c.id)];

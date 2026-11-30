@@ -327,3 +327,15 @@ pub(super) fn choice(key: &str, v: Option<&Value>, options: &[&str], errors: &mu
         ));
     }
 }
+
+pub(super) fn iso_date(s: &str) -> bool {
+    s.len() == 10
+        && s.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+        && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
+}
