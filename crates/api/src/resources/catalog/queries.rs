@@ -125,6 +125,11 @@ pub(super) const APPLICATION: &str = concat!("SELECT json_build_object('applicat
     'owningDepartment',CASE WHEN d.id IS NOT NULL THEN json_build_object('id',d.id,'name',d.name) END)::text
     FROM applications a JOIN products p ON a.product_id=p.id JOIN projects j ON a.owning_project_id=j.id
     LEFT JOIN departments d ON a.owning_department_id=d.id WHERE a.id=$1::text::uuid");
+pub(in crate::resources) const REPOSITORY: &str = concat!(
+    "SELECT ",
+    doc!(repository),
+    "::text FROM repositories r WHERE r.id=$1::text::uuid"
+);
 pub(super) const REPOS: &str = concat!(
     "SELECT ",
     doc!(repository),

@@ -1,5 +1,6 @@
 mod detail;
 mod edit;
+mod evidence;
 mod fields;
 mod list;
 use super::*;
@@ -18,6 +19,14 @@ pub fn router() -> Router<App> {
             post(create).get(list::handler),
         )
         .route("/v1/tasks/{task_id}", patch(edit::update).get(detail::task))
+        .route(
+            "/v1/tasks/{task_id}/evidence",
+            axum::routing::get(evidence::task),
+        )
+        .route(
+            "/v1/pull-requests/{pull_id}",
+            axum::routing::get(evidence::pull),
+        )
         .route("/v1/agent-runs/{run_id}", axum::routing::get(detail::run))
 }
 async fn view(tx: &mut Tx, key: &str, lock: bool) -> Result<Value, Problem> {

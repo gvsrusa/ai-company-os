@@ -10,7 +10,8 @@ import {
   TaskEvidence,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -21,6 +22,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner, creates the work
 let dave: ApiClient; // member, reviews it
 let bob: ApiClient; // owner of another tenant
@@ -136,9 +138,14 @@ async function pullRequest(s: Side, taskId: string, runId: string, head: string)
 }
 /** The pull request as the task page shows it to the reviewer (id, head, observation digest). */
 async function seen(taskId: string, prId: string, s = a) {
-  const ev = TaskEvidence.parse(
-    (await s.who.get(`/v1/tasks/${taskId}/evidence`, s.h).expect(200)).body,
+  const reader = client(native.publicUrl, s === a ? 'alice@alpha.test' : 'bob@beta.test');
+  const path = `/v1/tasks/${taskId}/evidence`;
+  const [current, original] = await Promise.all(
+    [reader, s.who].map((who) => who.get(path, s.h).expect(200)),
   );
+  expect(current.body).toEqual(original.body);
+  expect(current.headers.etag).toBe(original.headers.etag);
+  const ev = TaskEvidence.parse(current.body);
   const pr = ev.pullRequests.find((x) => x.id === prId)!;
   return {
     pullRequestId: pr.id,
@@ -172,6 +179,7 @@ async function nothingAccepted(taskId: string) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, { taskQueue: `test-pr-selection-${randomUUID()}` });
   alice = await api.as('alice@alpha.test');
   dave = await api.as('dave@alpha.test');
@@ -185,6 +193,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

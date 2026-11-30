@@ -1,6 +1,7 @@
 pub mod dependencies;
 pub mod entries;
 mod queries;
+pub(super) use queries::REPOSITORY;
 pub mod write;
 use super::{Page, PageKind, Position, Tx, scope, uuid_param};
 use crate::{

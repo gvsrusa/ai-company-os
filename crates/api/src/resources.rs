@@ -5,6 +5,7 @@ pub mod blueprints;
 pub mod briefs;
 pub mod catalog;
 mod change;
+mod collation;
 pub mod connections;
 pub mod design_systems;
 pub mod incidents;

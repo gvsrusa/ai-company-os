@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InvitationCreated, PullRequest } from '@aicos/contracts';
 import { GitHubRepositoryService, tenantSecretPrefix } from '@aicos/integrations';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
 /**
@@ -19,6 +20,7 @@ import { seedPortfolio, type Portfolio } from '../support/catalog.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let alice: ApiClient; // owner
 let dave: ApiClient; // member
 let bob: ApiClient; // another tenant
@@ -48,8 +50,15 @@ const runs = (from: number, n: number, conclusion = 'success') =>
     html_url: `https://github.com/acme/orders/runs/${from + i}`,
   }));
 
-const refresh = async (pr: string, as: ApiClient = alice) =>
-  PullRequest.parse((await as.post(`/v1/pull-requests/${pr}/refresh`, {}, h).expect(200)).body);
+const refresh = async (pr: string, as: ApiClient = alice) => {
+  const result = await as.post(`/v1/pull-requests/${pr}/refresh`, {}, h).expect(200);
+  const nativeRead = await client(native.publicUrl, 'alice@alpha.test')
+    .get(`/v1/pull-requests/${pr}`, h)
+    .expect(200);
+  expect(nativeRead.body).toEqual(result.body);
+  expect(nativeRead.headers.etag).toBe(result.headers.etag);
+  return PullRequest.parse(nativeRead.body);
+};
 const ciEvidence = async (pr: string) =>
   (
     await db.su.query<{ summary: Record<string, unknown>; content_sha256: string; id: string }>(
@@ -133,6 +142,7 @@ beforeAll(async () => {
   await new Promise<void>((r) => github.server!.listen(0, '127.0.0.1', r));
   github.url = `http://127.0.0.1:${(github.server.address() as AddressInfo).port}`;
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl);
   api = await startApi(db, {
     github: (token) => new GitHubRepositoryService(token, fetch, github.url),
   });
@@ -202,6 +212,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   await new Promise((r) => github.server?.close(r));

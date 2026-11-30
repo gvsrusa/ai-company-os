@@ -419,7 +419,12 @@ describe('Integration Hub: connections and webhooks (INT-001, INT-011)', () => {
       .set('X-Hub-Signature-256', signGitHubPayload(body, secret))
       .send(tampered.toString('utf8'))
       .expect(401);
-    const ev = (await alice.get(`/v1/tasks/${task}/evidence`, h).expect(200)).body;
+    const path = `/v1/tasks/${task}/evidence`;
+    const original = await alice.get(path, h).expect(200);
+    const migrated = await rustAlice.get(path, h).expect(200);
+    expect(migrated.body).toEqual(original.body);
+    expect(migrated.headers.etag).toBe(original.headers.etag);
+    const ev = migrated.body;
     expect(ev.pullRequests[0]).toMatchObject({ number: 7, needsRefresh: true });
   });
 });
@@ -459,7 +464,11 @@ describe('M4 routes are tenant-isolated', () => {
         h['X-Tenant-Id'],
       ])
     ).rows[0]!.id;
+    const rustBob = client(native.publicUrl, 'bob@beta.test');
     for (const hdr of [{ 'X-Tenant-Id': beta }, h]) {
+      await rustBob.get(`/v1/tasks/${anyTask}`, hdr).expect(404);
+      await rustBob.get(`/v1/tasks/${anyTask}/evidence`, hdr).expect(404);
+      await rustBob.get(`/v1/pull-requests/${anyPr}`, hdr).expect(404);
       for (const [m, path, b] of [
         ['get', `/v1/design-briefs/${brief}`],
         [

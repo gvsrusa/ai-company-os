@@ -1,7 +1,11 @@
 use super::*;
 use axum::http::header::ETAG;
 
-async fn rows(tx: &mut Tx, key: &str, query: &'static str) -> Result<Vec<Value>, Problem> {
+pub(super) async fn rows(
+    tx: &mut Tx,
+    key: &str,
+    query: &'static str,
+) -> Result<Vec<Value>, Problem> {
     let rows: Vec<String> = sqlx::query_scalar(query)
         .bind(key)
         .fetch_all(&mut **tx)
@@ -28,7 +32,7 @@ pub(super) async fn run(
         .pop()
         .ok_or(Problem::Missing)?;
         ctx.tx.commit().await?;
-        Ok::<_, Problem>(Entity(dto).into_response())
+        Ok::<_, Problem>(Entity(run_defaults(dto)).into_response())
     }
     .await;
     result.unwrap_or_else(|e| e.response(&id))
@@ -48,15 +52,7 @@ async fn read(app: &App, headers: &HeaderMap, key: &str) -> Result<Response, Pro
     let key = uuid_param("taskId", key)?;
     let task = view(&mut ctx.tx, &key, false).await?;
     let history = rows(&mut ctx.tx, &key, include_str!("history.sql")).await?;
-    let runs = rows(
-        &mut ctx.tx,
-        &key,
-        concat!(
-            include_str!("run.sql"),
-            " WHERE r.task_id=$1::text::uuid ORDER BY r.created_at DESC"
-        ),
-    )
-    .await?;
+    let runs = task_runs(&mut ctx.tx, &key).await?;
     let intent = rows(&mut ctx.tx, &key, include_str!("intent.sql"))
         .await?
         .pop();
@@ -96,4 +92,28 @@ async fn read(app: &App, headers: &HeaderMap, key: &str) -> Result<Response, Pro
     let etag = format!("\"{}\"", task["version"]);
     Ok(([(ETAG,etag)],Entity(json!({"task":task,"runIntent":intent,"transitions":history,"runs":runs,"dependsOn":dependencies,"blocks":blocks,
         "blockingTaskIds":blocking,"reviewBasis":basis,"outcome":outcome,"acceptance":acceptance}))).into_response())
+}
+
+pub(super) async fn task_runs(tx: &mut Tx, key: &str) -> Result<Vec<Value>, Problem> {
+    rows(
+        tx,
+        key,
+        concat!(
+            include_str!("run.sql"),
+            " WHERE r.task_id=$1::text::uuid ORDER BY r.created_at DESC"
+        ),
+    )
+    .await
+    .map(|runs| runs.into_iter().map(run_defaults).collect())
+}
+
+// Old runs predate the cost fields. Preserve object order for HTTP cache validators.
+fn run_defaults(mut run: Value) -> Value {
+    if run["limits"].get("maxCostMicros").is_none() {
+        run["limits"]["maxCostMicros"] = Value::Null;
+    }
+    if run["usage"]["costMicros"].is_null() {
+        run["usage"]["costMicros"] = json!(0);
+    }
+    run
 }

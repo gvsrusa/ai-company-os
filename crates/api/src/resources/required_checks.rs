@@ -1,6 +1,7 @@
 //! Repository check policies are derived from the most recent reads of tracked pull requests.
 mod approval;
 mod input;
+use super::collation::COLLATOR;
 use super::{Tx, change::Change, scope, uuid_param, write};
 use crate::{
     App,
@@ -13,28 +14,11 @@ use axum::{
     response::Response,
     routing::get,
 };
-use icu_collator::{Collator, CollatorBorrowed};
-use icu_locale_core::Locale;
 use serde_json::{Value, json};
 use sqlx::Row;
-use std::{collections::HashSet, env, sync::LazyLock};
+use std::collections::HashSet;
 const STALE: Problem =
     Problem::PreconditionFailed("If-Match does not match the current version.", None);
-
-static COLLATOR: LazyLock<CollatorBorrowed<'static>> = LazyLock::new(|| {
-    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
-        .into_iter()
-        .filter_map(|key| env::var(key).ok())
-        .find(|s| !s.is_empty())
-        .unwrap_or_default();
-    let name = locale
-        .split(['.', '@'])
-        .next()
-        .unwrap_or_default()
-        .replace('_', "-");
-    let prefs = name.parse::<Locale>().map(|l| l.into()).unwrap_or_default();
-    Collator::try_new(prefs, Default::default()).expect("compiled collation data")
-});
 
 pub fn router() -> Router<App> {
     Router::new()
