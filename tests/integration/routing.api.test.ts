@@ -14,7 +14,7 @@ import { AGENT_RUNTIME_VERSION, OpenAICompatibleAdapter } from '@aicos/agent-run
 import { tenantSecretPrefix } from '@aicos/integrations';
 import { modelRegistry } from '../../apps/worker/src/models.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
@@ -123,7 +123,14 @@ async function agent(slug: string, modelRoutes: string[]): Promise<string> {
 
 async function run(agentId: string, repositoryId: string | null = null) {
   const taskId = await readyTask(`Task ${randomUUID().slice(0, 8)}`, repositoryId);
+  const preview = await compareApiRead(
+    rustAlice,
+    alice,
+    `/v1/tasks/${taskId}/run-preview?agentId=${agentId}`,
+    h,
+  );
   const r = await alice.post(`/v1/tasks/${taskId}/runs`, { agentId }, h).expect(202);
+  if (r.body.routing === 'observed') expect(r.body.modelRoutes).toEqual(preview.modelRoutes);
   return AgentRun.parse(r.body);
 }
 
@@ -176,7 +183,10 @@ const endpoint = (body: Record<string, unknown>, who = rustAlice, headers = h) =
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl, { ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'true' });
+  native = await startNative(db.runtimeUrl, {
+    ALLOW_LOOPBACK_MODEL_ENDPOINTS: 'true',
+    TEMPORAL_TASK_QUEUE: taskQueue,
+  });
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, (route, ctx) =>
@@ -721,8 +731,8 @@ describe.skipIf(!ollamaUp)("live: Ollama's OpenAI-compatible endpoint", () => {
   it('falls back from a closed port to Ollama in a real run', { timeout: 300_000 }, async () => {
     const r = await run(await agent('live-fallback', [ROUTES.down, ROUTES.local]));
     const done = await finished(r.id, 280_000);
-    expect(done.outcome).toBe('completed_unverified');
     const ev = await events(alice, h['X-Tenant-Id']!, r.id);
+    expect(done.outcome, JSON.stringify(ev.slice(-3))).toBe('completed_unverified');
     expect(ev.find((e) => e.type === 'MODEL_FALLBACK')?.payload).toMatchObject({
       from: ROUTES.down,
       to: ROUTES.local,

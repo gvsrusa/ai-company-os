@@ -25,6 +25,7 @@ dependencies = [
  "aicos-authz",
  "aicos-integrations",
  "aicos-js-json",
+ "aicos-models",
  "aicos-outbound",
  "aicos-postgres",
  "aicos-push",

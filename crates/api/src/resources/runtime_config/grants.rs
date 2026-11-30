@@ -87,10 +87,7 @@ pub(super) async fn available(tx: &mut Tx, company: &str, tools: &[String]) -> R
     if wanted.is_empty() {
         return Ok(());
     }
-    let rows:Vec<String>=sqlx::query_scalar("SELECT 'http:'||alias FROM connections WHERE company_id=$1::text::uuid AND status='active' AND provider='http'
-        UNION ALL SELECT 'mcp:'||alias||':'||(tool->>'name') FROM connections CROSS JOIN LATERAL jsonb_array_elements(discovered_tools) tool WHERE company_id=$1::text::uuid AND status='active' AND provider='mcp'")
-        .bind(company).fetch_all(&mut **tx).await?;
-    let known: HashSet<_> = rows.into_iter().collect();
+    let known: HashSet<_> = active_tools(tx, company).await?.into_iter().collect();
     let errors: Vec<_> = wanted
         .into_iter()
         .filter(|s| !known.contains(*s))
@@ -104,4 +101,13 @@ pub(super) async fn available(tx: &mut Tx, company: &str, tools: &[String]) -> R
             Value::Array(errors),
         ))
     }
+}
+
+pub(in crate::resources) async fn active_tools(
+    tx: &mut Tx,
+    company: &str,
+) -> Result<Vec<String>, Problem> {
+    Ok(sqlx::query_scalar("SELECT 'http:'||alias FROM connections WHERE company_id=$1::text::uuid AND status='active' AND provider='http'
+        UNION ALL SELECT 'mcp:'||alias||':'||(tool->>'name') FROM connections CROSS JOIN LATERAL jsonb_array_elements(discovered_tools) tool WHERE company_id=$1::text::uuid AND status='active' AND provider='mcp'")
+        .bind(company).fetch_all(&mut **tx).await?)
 }

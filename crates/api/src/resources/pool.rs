@@ -1,5 +1,5 @@
 //! Private worker transport. Pool credentials are checked by the database's pool-scoped functions.
-mod admin;
+pub(super) mod admin;
 use super::{input, uuid_param, valid_dto_uuid};
 use crate::{
     App,

@@ -20,6 +20,8 @@ struct Source {
     repository_id: Option<String>,
     files: Vec<Value>,
     total_bytes: i64,
+    #[serde(skip)]
+    artifacts: Vec<(String, String)>,
     manifest_digest: Option<String>,
     last_test: Option<Value>,
 }
@@ -125,6 +127,9 @@ async fn resolve(tx: &mut Tx, run: &str, row: PgRow) -> Result<Source, Problem> 
                 return Ok(missing(source));
             };
             mismatch |= !v.try_get::<bool, _>("verified")?;
+            source
+                .artifacts
+                .push((v.try_get("artifact_id")?, path.to_owned()));
             size
         };
         let mut file = json!({"path":path,"sha256":sha,"bytes":bytes});
@@ -172,6 +177,55 @@ async fn facts(tx: &mut Tx, run: &str) -> Result<PgRow, Problem> {
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(Problem::Missing)
+}
+
+pub(super) async fn preview_problem(
+    tx: &mut Tx,
+    task: &str,
+    run: &str,
+    coding: bool,
+    pool: bool,
+) -> Result<Option<String>, Problem> {
+    let row = sqlx::query(include_str!("file_starts/facts.sql"))
+        .bind(run)
+        .fetch_optional(&mut **tx)
+        .await?;
+    let Some(row) = row else {
+        return Ok(Some("That attempt is not a run of this task.".into()));
+    };
+    if row.try_get::<&str, _>("task_id")? != task {
+        return Ok(Some("That attempt is not a run of this task.".into()));
+    }
+    let source = resolve(tx, run, row).await?;
+    if let Some(refusal) = source.refusal {
+        return Ok(Some(
+            refusal["message"].as_str().ok_or(Problem::Internal)?.into(),
+        ));
+    }
+    if !coding {
+        return Ok(Some("Starting from files needs a task with a repository and an AI employee with workspace tools.".into()));
+    }
+    let continuation:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM rework_continuations WHERE transition_id=(
+        SELECT id FROM task_transitions WHERE task_id=$1::text::uuid AND from_state='in_review' AND to_state='ready' ORDER BY created_at DESC,id DESC LIMIT 1))")
+        .bind(task).fetch_one(&mut **tx).await?;
+    if continuation {
+        return Ok(Some("The task was sent back to continue from a reviewed pull request; the next run starts there, not from these files.".into()));
+    }
+    if pool {
+        let (ids, paths): (Vec<_>, Vec<_>) = source.artifacts.into_iter().unzip();
+        let mut bytes:i64=sqlx::query_scalar("SELECT coalesce(sum(octet_length(json_build_object('path',m.path,'content',convert_from(a.bytes,'UTF8'))::text)+1),0)::bigint
+            FROM unnest($1::text[]::uuid[],$2::text[]) m(id,path) JOIN artifacts a ON a.id=m.id")
+            .bind(ids).bind(paths).fetch_one(&mut **tx).await?;
+        for f in source.files.iter().filter(|f| f["deleted"] == true) {
+            bytes +=
+                1 + aicos_js_json::stringify::ordinary(&json!({"path":f["path"],"content":null}))
+                    .len() as i64;
+        }
+        if bytes > 960 * 1024 {
+            return Ok(Some("These files are more than one private worker job can carry (960 KB). Start a clean run, or use an employee on the platform worker.".into()));
+        }
+    }
+    Ok(None)
 }
 
 async fn describe(

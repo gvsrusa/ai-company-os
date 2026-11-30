@@ -14,7 +14,8 @@ import {
   type GitHubRepositoryService,
 } from '@aicos/integrations';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { gitRoot, type GitRoot } from '../support/git.js';
 import { actionHref, setupLink } from '../../apps/web/src/components/setup-actions.js';
 import { repositoryFix } from '../../apps/web/src/components/repository-blocker.js';
@@ -31,6 +32,7 @@ import { repositoryFix } from '../../apps/web/src/components/repository-blocker.
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let repos: GitRoot;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -74,7 +76,12 @@ const setup = async (project: string, task?: string) =>
   );
 const preview = async (task: string, agent: string, who = alice) =>
   RunPreview.parse(
-    (await who.get(`/v1/tasks/${task}/run-preview`, h).query({ agentId: agent }).expect(200)).body,
+    await compareApiRead(
+      client(native.publicUrl, who === alice ? 'alice@alpha.test' : 'carol@alpha.test'),
+      who,
+      `/v1/tasks/${task}/run-preview?agentId=${agent}`,
+      h,
+    ),
   );
 const counts = async () =>
   (
@@ -126,6 +133,10 @@ beforeAll(async () => {
   db = await createTestDatabase();
   repos = gitRoot();
   repos.create('acme', 'shop', { 'README.md': '# shop\n' });
+  native = await startNative(db.runtimeUrl, {
+    TEMPORAL_TASK_QUEUE: 'agent-runs-unused-in-test',
+    WORKER_POOLS_ENABLED: 'true',
+  });
   api = await startApi(db, { env: { LOCAL_GIT_ROOT: repos.root }, github });
   alice = await api.as('alice@alpha.test');
   carol = await api.as('carol@alpha.test');
@@ -183,6 +194,7 @@ beforeAll(async () => {
   ids.nora = await agent('nora', ['task_details']);
 }, 120_000);
 afterAll(async () => {
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
   repos?.remove();

@@ -33,6 +33,7 @@ pub mod portfolio;
 pub mod profiles;
 pub mod project_insights;
 mod query;
+pub mod readiness;
 pub mod reconciliation;
 pub mod release_policy;
 pub mod releases;

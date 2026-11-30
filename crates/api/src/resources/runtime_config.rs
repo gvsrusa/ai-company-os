@@ -1,6 +1,6 @@
 mod agents;
 mod endpoints;
-mod grants;
+pub(super) mod grants;
 mod policy_write;
 use super::*;
 use crate::idempotency::PostKey;
@@ -120,7 +120,7 @@ impl View {
     }
 }
 
-async fn policy(tx: &mut Tx, key: &str) -> Result<Value, Problem> {
+pub(super) async fn policy(tx: &mut Tx, key: &str) -> Result<Value, Problem> {
     let saved: Option<String> = sqlx::query_scalar(include_str!("runtime_config/policy.sql"))
         .bind(key)
         .fetch_optional(&mut **tx)

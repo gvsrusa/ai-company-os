@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use std::collections::HashMap;
 
-const REQUIRED: &str = "aicos-private-worker/0.4.0";
+pub(in crate::resources) const REQUIRED: &str = "aicos-private-worker/0.4.0";
 const POOLS: &str = r#"SELECT id::text,company_id::text,name,task_queue,status,last_version,
     coalesce(last_seen_at>now()-interval '120 seconds',false) AS online,
     to_char(last_seen_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS seen,
@@ -46,11 +46,8 @@ async fn details(tx: &mut Tx, ids: &[String]) -> Result<HashMap<String, Details>
     if ids.is_empty() {
         return Ok(out);
     }
-    for r in sqlx::query(VERSIONS).bind(ids).fetch_all(&mut **tx).await? {
-        let v: &str = r.try_get("version")?;
-        out.entry(r.try_get("pool_id")?).or_default().versions.push(json!({
-            "version":v,"versionStatus":version_status(release(v), BASE_RELEASE),"lastSeenAt":r.try_get::<&str,_>("seen")?
-        }));
+    for (key, values) in observations(tx, ids).await? {
+        out.entry(key).or_default().versions = values;
     }
     for r in sqlx::query(JOBS)
         .bind(ids)
@@ -122,15 +119,7 @@ fn pool_dto(row: &sqlx::postgres::PgRow, id: &str, details: Details) -> Result<V
     let online = status == "active" && row.try_get::<bool, _>("online")?;
     let last = row.try_get::<Option<&str>, _>("last_version")?;
     let versions = if online { details.versions } else { vec![] };
-    let state = if versions.is_empty() {
-        version_status(release(last.unwrap_or("")), BASE_RELEASE)
-    } else if versions.iter().any(|v| v["versionStatus"] == "compatible") {
-        "compatible"
-    } else if versions.iter().all(|v| v["versionStatus"] == "outdated") {
-        "outdated"
-    } else {
-        "unknown"
-    };
+    let state = compatibility(last, &versions);
     Ok(json!({
         "id": id,
         "companyId": row.try_get::<&str, _>("company_id")?,
@@ -298,4 +287,30 @@ pub async fn revoke(
         Ok(Entity(dto).into_response())
     }.await;
     result.unwrap_or_else(|p: Problem| p.response(&id))
+}
+
+pub(in crate::resources) async fn observations(
+    tx: &mut Tx,
+    ids: &[String],
+) -> Result<HashMap<String, Vec<Value>>, Problem> {
+    let mut out: HashMap<String, Vec<Value>> = HashMap::new();
+    for r in sqlx::query(VERSIONS).bind(ids).fetch_all(&mut **tx).await? {
+        let v: &str = r.try_get("version")?;
+        out.entry(r.try_get("pool_id")?).or_default().push(json!({
+            "version":v,"versionStatus":version_status(release(v), BASE_RELEASE),"lastSeenAt":r.try_get::<&str,_>("seen")?
+        }));
+    }
+    Ok(out)
+}
+
+pub(in crate::resources) fn compatibility(last: Option<&str>, versions: &[Value]) -> &'static str {
+    if versions.is_empty() {
+        version_status(release(last.unwrap_or("")), BASE_RELEASE)
+    } else if versions.iter().any(|v| v["versionStatus"] == "compatible") {
+        "compatible"
+    } else if versions.iter().all(|v| v["versionStatus"] == "outdated") {
+        "outdated"
+    } else {
+        "unknown"
+    }
 }

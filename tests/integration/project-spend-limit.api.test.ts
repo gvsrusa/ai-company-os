@@ -17,7 +17,7 @@ import {
 import { modelRegistry } from '../../apps/worker/src/models.js';
 import { asRuntime, createTestDatabase, type TestDatabase } from '../support/db.js';
 import { pgUrl } from '../support/env.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import {
@@ -529,7 +529,7 @@ describe('admission before any network I/O', () => {
     const free = await agent('zero-free', [R.free]);
     const taskId = await readyTask(pr);
     const preview = RunPreview.parse(
-      (await alice.get(`/v1/tasks/${taskId}/run-preview?agentId=${paid}`, h).expect(200)).body,
+      await compareApiRead(rustAlice, alice, `/v1/tasks/${taskId}/run-preview?agentId=${paid}`, h),
     );
     expect(preview.ready).toBe(false);
     expect(preview.reasons.find((x) => x.code === 'spend_limit_exhausted')).toMatchObject({

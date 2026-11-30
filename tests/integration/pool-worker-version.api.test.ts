@@ -23,7 +23,8 @@ import { createPoolClient } from '../../apps/worker/src/pool-client.js';
 import { firstIssue, PoolModelInput } from '../../apps/worker/src/pool-contract.js';
 import { PRIVATE_WORKER_VERSION } from '../../apps/worker/src/private-env.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
+import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 import { startTestWorker, waitForRun } from '../support/runtime.js';
 import { startOllamaStub, type OllamaStub } from '../support/ollama-stub.js';
@@ -40,6 +41,7 @@ import { startOllamaStub, type OllamaStub } from '../support/ollama-stub.js';
  */
 let db: TestDatabase;
 let api: TestApi;
+let native: Awaited<ReturnType<typeof startNative>>;
 let apiUrl: string;
 let alice: ApiClient; // owner
 let carol: ApiClient; // auditor
@@ -104,7 +106,12 @@ async function readyTask(title: string) {
 }
 const preview = async (taskId: string, agentId: string, c: ApiClient = alice) =>
   RunPreview.parse(
-    (await c.get(`/v1/tasks/${taskId}/run-preview?agentId=${agentId}`, h).expect(200)).body,
+    await compareApiRead(
+      client(native.publicUrl, c === alice ? 'alice@alpha.test' : 'carol@alpha.test'),
+      c,
+      `/v1/tasks/${taskId}/run-preview?agentId=${agentId}`,
+      h,
+    ),
   );
 const versionReasons = (r: { reasons: { code: string }[] }) =>
   r.reasons.filter((x) => x.code.startsWith('pool_'));
@@ -138,6 +145,10 @@ function legacyActivities(deps: PoolDeps): PoolActivities {
 
 beforeAll(async () => {
   db = await createTestDatabase();
+  native = await startNative(db.runtimeUrl, {
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    WORKER_POOLS_ENABLED: 'true',
+  });
   api = await startApi(db, { taskQueue });
   await new Promise<void>((res) => api.server.listen(0, '127.0.0.1', res));
   apiUrl = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
@@ -180,6 +191,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   for (const stop of stops.reverse()) await stop().catch(() => undefined);
+  await stopNative(native?.child);
   await api?.close();
   await db?.drop();
 });

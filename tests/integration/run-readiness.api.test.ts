@@ -10,7 +10,7 @@ import {
   WorkerPoolIssued,
 } from '@aicos/contracts';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { startNative, stopNative } from '../support/native-api.js';
+import { compareApiRead, startNative, stopNative } from '../support/native-api.js';
 import { client, createTenant, startApi, type ApiClient, type TestApi } from '../support/api.js';
 import { seedPortfolio, type Portfolio } from '../support/catalog.js';
 
@@ -74,12 +74,17 @@ async function agent(slug: string, over: Record<string, unknown> = {}): Promise<
     ).body,
   );
 }
-const preview = (taskId: string, agentId: string, who = alice, headers = h) =>
+const preview = (taskId: string, agentId: string, who = rustAlice, headers = h) =>
   who.get(`/v1/tasks/${taskId}/run-preview?agentId=${agentId}`, headers);
+const compared = (taskId: string, agentId: string) =>
+  compareApiRead(rustAlice, alice, `/v1/tasks/${taskId}/run-preview?agentId=${agentId}`, h);
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl, { WORKER_POOLS_ENABLED: 'true' });
+  native = await startNative(db.runtimeUrl, {
+    WORKER_POOLS_ENABLED: 'true',
+    TEMPORAL_TASK_QUEUE: taskQueue,
+  });
   rustAlice = client(native.publicUrl, 'alice@alpha.test');
   api = await startApi(db, { taskQueue });
   alice = await api.as('alice@alpha.test');
@@ -308,7 +313,7 @@ describe('run readiness before dispatch (RUN-013)', () => {
   it('ready: ordered routes, effective tools, limits, no pool', async () => {
     const a = await agent('ready-one', { allowedTools: ['task_details', 'workspace_read'] });
     const t = await readyTask();
-    const r = RunPreview.parse((await preview(t.id, a.id).expect(200)).body);
+    const r = RunPreview.parse(await compared(t.id, a.id));
     expect(r).toMatchObject({
       taskId: t.id,
       agentId: a.id,
@@ -329,7 +334,7 @@ describe('run readiness before dispatch (RUN-013)', () => {
       ['ledger_worker_offline', false],
     ]);
     // The auditor may read the preview too; it does not start anything.
-    await preview(t.id, a.id, carol).expect(200);
+    await preview(t.id, a.id, client(native.publicUrl, 'carol@alpha.test')).expect(200);
   });
 
   it('names every blocking reason: paused agent, missing route, task not ready, offline pool', async () => {
@@ -338,7 +343,7 @@ describe('run readiness before dispatch (RUN-013)', () => {
       .patch(`/v1/agents/${paused.id}`, { status: 'paused' }, ifm(paused.version))
       .expect(200);
     const proposed = await task(p.analyticsProject, 'Not ready yet');
-    const r = RunPreview.parse((await preview(proposed.id, paused.id).expect(200)).body);
+    const r = RunPreview.parse(await compared(proposed.id, paused.id));
     expect(r.ready).toBe(false);
     expect(r.modelRoutes).toEqual([]);
     expect(r.reasons.filter((x) => x.blocking).map((x) => x.code)).toEqual([
@@ -361,13 +366,13 @@ describe('run readiness before dispatch (RUN-013)', () => {
       ).body,
     );
     const pooled = await agent('quiet-pool', { workerPoolId: pool.id });
-    const offline = RunPreview.parse((await preview(ready.id, pooled.id).expect(200)).body);
+    const offline = RunPreview.parse(await compared(ready.id, pooled.id));
     expect(offline.workerPool).toMatchObject({ id: pool.id, online: false, lastSeenAt: null });
     expect(offline.reasons.filter((x) => !x.code.startsWith('ledger_worker_'))).toEqual([
       expect.objectContaining({ code: 'pool_offline', blocking: true }),
     ]);
     await alice.post(`/v1/worker-pools/${pool.id}/revoke`, {}, h).expect(200);
-    const revoked = RunPreview.parse((await preview(ready.id, pooled.id).expect(200)).body);
+    const revoked = RunPreview.parse(await compared(ready.id, pooled.id));
     expect(
       revoked.reasons.map((x) => x.code).filter((c) => !c.startsWith('ledger_worker_')),
     ).toEqual(['pool_revoked']);
@@ -376,7 +381,7 @@ describe('run readiness before dispatch (RUN-013)', () => {
   it('is 404 for another tenant, an agent of another company, and validates the query', async () => {
     const a = await agent('private-one');
     const t = await readyTask();
-    await preview(t.id, a.id, bob, bh).expect(404);
+    await preview(t.id, a.id, client(native.publicUrl, 'bob@beta.test'), bh).expect(404);
     const foreign = Agent.parse(
       (
         await rustAlice

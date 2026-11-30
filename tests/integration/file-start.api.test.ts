@@ -259,7 +259,10 @@ async function untriggered(table: string, text: string, values: unknown[]) {
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  native = await startNative(db.runtimeUrl);
+  native = await startNative(db.runtimeUrl, {
+    TEMPORAL_TASK_QUEUE: taskQueue,
+    WORKER_POOLS_ENABLED: 'true',
+  });
   api = await startApi(db, { taskQueue });
   worker = await startTestWorker(db, taskQueue, modelFor, { repoFor });
   alice = await api.as('alice@alpha.test');
@@ -425,11 +428,12 @@ describe('start a fresh run from an unpublished attempt (ADR-0161)', () => {
       .expect(404);
     // The preview of such a start is ready.
     const preview = RunPreview.parse(
-      (
-        await alice
-          .get(`/v1/tasks/${task}/run-preview?agentId=${ids.hosted}&fromRunId=${attempt}`, h)
-          .expect(200)
-      ).body,
+      await compareApiRead(
+        client(native.publicUrl, 'alice@alpha.test'),
+        alice,
+        `/v1/tasks/${task}/run-preview?agentId=${ids.hosted}&fromRunId=${attempt}`,
+        h,
+      ),
     );
     expect(preview.ready).toBe(true);
     expect(preview.reasons.map((r) => r.code)).not.toContain('file_start_refused');
@@ -446,11 +450,12 @@ describe('start a fresh run from an unpublished attempt (ADR-0161)', () => {
       .expect(404);
     expect(foreign.body.code).toBe('not_found');
     const otherPreview = RunPreview.parse(
-      (
-        await alice
-          .get(`/v1/tasks/${other}/run-preview?agentId=${ids.hosted}&fromRunId=${attempt}`, h)
-          .expect(200)
-      ).body,
+      await compareApiRead(
+        client(native.publicUrl, 'alice@alpha.test'),
+        alice,
+        `/v1/tasks/${other}/run-preview?agentId=${ids.hosted}&fromRunId=${attempt}`,
+        h,
+      ),
     );
     expect(otherPreview.ready).toBe(false);
     expect(otherPreview.reasons.find((r) => r.code === 'file_start_refused')?.blocking).toBe(true);
@@ -693,11 +698,12 @@ describe('refusals of an attempt that cannot be reproduced or is not unpublished
       .set('Authorization', `Bearer ${ids.poolToken}`)
       .expect(200);
     const pooled = RunPreview.parse(
-      (
-        await alice
-          .get(`/v1/tasks/${t}/run-preview?agentId=${ids.pooled}&fromRunId=${big.runId}`, h)
-          .expect(200)
-      ).body,
+      await compareApiRead(
+        client(native.publicUrl, 'alice@alpha.test'),
+        alice,
+        `/v1/tasks/${t}/run-preview?agentId=${ids.pooled}&fromRunId=${big.runId}`,
+        h,
+      ),
     );
     expect(pooled.reasons.find((r) => r.code === 'file_start_refused')?.message).toMatch(
       /private worker job/,
@@ -708,11 +714,12 @@ describe('refusals of an attempt that cannot be reproduced or is not unpublished
     expect(r.body.code).toBe('file_start_unavailable');
     expect(r.body.detail).toMatch(/private worker job/);
     const hosted = RunPreview.parse(
-      (
-        await alice
-          .get(`/v1/tasks/${t}/run-preview?agentId=${ids.hosted}&fromRunId=${big.runId}`, h)
-          .expect(200)
-      ).body,
+      await compareApiRead(
+        client(native.publicUrl, 'alice@alpha.test'),
+        alice,
+        `/v1/tasks/${t}/run-preview?agentId=${ids.hosted}&fromRunId=${big.runId}`,
+        h,
+      ),
     );
     expect(hosted.reasons.map((x) => x.code)).not.toContain('file_start_refused');
     expect(await runsOf(t)).toBe(1);

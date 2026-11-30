@@ -15,7 +15,7 @@ WITH versions AS (
         count(*) OVER (PARTITION BY path) AS writes
     FROM versions WINDOW path_order AS (PARTITION BY path ORDER BY phase,position)
 )
-SELECT v.path,v.sha256,v.seq,v.writes,v.deleted,octet_length(a.bytes) AS bytes,
+SELECT a.id::text AS artifact_id,v.path,v.sha256,v.seq,v.writes,v.deleted,octet_length(a.bytes) AS bytes,
        a.sha256=v.sha256 AND 'sha256:'||encode(sha256(a.bytes),'hex')=v.sha256 AS verified
 FROM ranked v LEFT JOIN artifacts a ON a.run_id=$1::text::uuid AND a.kind='file_content' AND NOT v.deleted
     AND a.id=CASE WHEN v.artifact ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN v.artifact::uuid END

@@ -48,5 +48,8 @@ export function openDependencies(trx: Trx, dependent: string | RawBuilder<string
 
 /** The first effective open dependency of `taskId`, if any (oldest edge first). */
 export function firstOpenDependency(trx: Trx, taskId: string) {
-  return openDependencies(trx, taskId).orderBy('dd.created_at').executeTakeFirst();
+  return openDependencies(trx, taskId)
+    .orderBy('dd.created_at')
+    .orderBy('dd.depends_on_task_id')
+    .executeTakeFirst();
 }
